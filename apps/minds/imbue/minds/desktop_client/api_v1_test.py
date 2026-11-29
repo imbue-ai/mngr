@@ -38,11 +38,13 @@ from imbue.minds.config.data_types import MNGR_BINARY
 from imbue.minds.desktop_client import restic_cli
 from imbue.minds.desktop_client import workspace_ssh
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
+from imbue.minds.desktop_client.account_settings_store import SETTINGS_UNREADABLE_SENTENCE
 from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptInfo
 from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptStatus
 from imbue.minds.desktop_client.agent_creator import AgentCreator
 from imbue.minds.desktop_client.agent_creator import CreateAttemptErrorKind
 from imbue.minds.desktop_client.api_models import PreviousBackupRepository
+from imbue.minds.desktop_client.api_transport import LOCAL_TRUSTED_ENVIRON_KEY
 from imbue.minds.desktop_client.api_v1 import CONNECTION_GONE_DURING_UPDATE_MESSAGE
 from imbue.minds.desktop_client.api_v1 import CREATE_IN_FLIGHT_ON_CONNECTION_MESSAGE
 from imbue.minds.desktop_client.api_v1 import REGISTRATION_IN_FLIGHT_ON_CONNECTION_MESSAGE
@@ -52,7 +54,6 @@ from imbue.minds.desktop_client.api_v1 import _describe_mngr_exec_failure
 from imbue.minds.desktop_client.api_v1 import _drain_backup_summary_rows
 from imbue.minds.desktop_client.api_v1 import _list_previous_repositories_safely
 from imbue.minds.desktop_client.api_v1 import _stream_workspace_backup_summaries
-from imbue.minds.desktop_client.app import _BackupSetupFailureReporter
 from imbue.minds.desktop_client.app import create_desktop_client
 from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
@@ -65,8 +66,6 @@ from imbue.minds.desktop_client.backup_env_store import archive_canonical_env
 from imbue.minds.desktop_client.backup_env_store import list_archived_envs
 from imbue.minds.desktop_client.backup_env_store import write_canonical_env
 from imbue.minds.desktop_client.backup_provisioning import BackupSetupRequest
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailure
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureKind
 from imbue.minds.desktop_client.backup_update import BELOW_UPDATE_FLOOR_MESSAGE
 from imbue.minds.desktop_client.backup_update import BLOCKED_BY_RUNNING_CHATS_PREFIX
 from imbue.minds.desktop_client.backup_verification_store import is_backup_verification_enabled
@@ -86,6 +85,8 @@ from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.conftest import make_share_probe_result
 from imbue.minds.desktop_client.conftest import make_shared_share
 from imbue.minds.desktop_client.conftest import make_shared_with_me_store_for_test
+from imbue.minds.desktop_client.conftest import rewrite_record_as_a_newer_app
+from imbue.minds.desktop_client.conftest import seed_shared_with_me_entry
 from imbue.minds.desktop_client.conftest import seed_shared_with_me_listing
 from imbue.minds.desktop_client.conftest import session_store_account_source
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
@@ -121,6 +122,10 @@ from imbue.minds.desktop_client.imbue_cloud_cli import UserIdentityCliInfo
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.mock_agent_creator_test import InFlightCreateAttempt
 from imbue.minds.desktop_client.mock_agent_creator_test import make_in_flight_agent_creator
+from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRecord
+from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRequest
+from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptState
+from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptStore
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeStore
@@ -128,30 +133,46 @@ from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.system_interface_health import AgentHealth
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.testing import ChatInWorkspaceResolver
+from imbue.minds.desktop_client.testing import DOORWAY_DEFAULT_CLIENT_ENV_CONFIG
+from imbue.minds.desktop_client.testing import DOORWAY_OFFERING_CLIENT_ENV_CONFIG
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_USER_SEGMENT
+from imbue.minds.desktop_client.testing import ForwardHandler
 from imbue.minds.desktop_client.testing import SYSTEM_SERVICES_PROVIDER_NAME
 from imbue.minds.desktop_client.testing import blocking_release_wait_body
 from imbue.minds.desktop_client.testing import build_resolver_with_system_services
 from imbue.minds.desktop_client.testing import capture_error_logs
 from imbue.minds.desktop_client.testing import drain_ui_channel_frames
 from imbue.minds.desktop_client.testing import flushed_trace_events
+from imbue.minds.desktop_client.testing import forward_supervisor_holding_the_doorway_package
 from imbue.minds.desktop_client.testing import install_stub_mngr_on_path
 from imbue.minds.desktop_client.testing import is_span_within
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
 from imbue.minds.desktop_client.testing import restic_backup_a_file
+from imbue.minds.desktop_client.testing import routing_workspace_forward
+from imbue.minds.desktop_client.testing import too_new_workspace_forward
 from imbue.minds.desktop_client.testing import trace_spans_named
 from imbue.minds.desktop_client.testing import wait_until_synced
+from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.testing import write_fake_mngr_pair_script
 from imbue.minds.desktop_client.testing import write_stub_mngr
+from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.minds.desktop_client.ui_models import UiNotificationEntry
 from imbue.minds.desktop_client.workspace_create import CreateOnCreatedCallback
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_template_ref
+from imbue.minds.desktop_client.workspace_initial_data import WorkspaceInitialData
 from imbue.minds.desktop_client.workspace_operations import OperationFailureReason
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationKind
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationStatus
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
+from imbue.minds.desktop_client.workspace_record_changes import RECORD_TOO_NEW_MESSAGE
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
-from imbue.minds.desktop_client.workspace_record_store import RECORD_TOO_NEW_MESSAGE
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupDestination
+from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupDestinationRequest
+from imbue.minds.desktop_client.workspace_routes import WorkspaceOwnStorage
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_update_state import UpdateAvailability
 from imbue.minds.desktop_client.workspace_update_state import UpdateDetection
 from imbue.minds.errors import WorkspaceNameInUseError
@@ -178,9 +199,13 @@ from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.utils.polling import poll_for_value
 from imbue.mngr.utils.polling import wait_for
+from imbue.mngr_forward.proxy_pages import PROXY_REASON_HEADER
 from imbue.mngr_forward.ssh_tunnel import RemoteSSHInfo
+from imbue.mngr_latchkey.forward_supervisor import LatchkeyForwardSupervisor
 
 _TEST_KEY = "test-minds-api-key"
+_RECORD_OWNER_ID = "0f8fad5bd9cb469fa16570867728950e"
+_RECORD_OWNER_EMAIL = "record-owner@example.com"
 
 
 def _client_with_workspace(tmp_path: Path, agent_id: AgentId) -> FlaskClient:
@@ -207,6 +232,12 @@ def _client_with_workspace(tmp_path: Path, agent_id: AgentId) -> FlaskClient:
 
 def _auth_header() -> dict[str, str]:
     return {"Authorization": f"Bearer {_TEST_KEY}"}
+
+
+def _sign_in_as_the_window(client: FlaskClient) -> None:
+    """Give the client the window's session cookie, which a route an agent may not call asks for."""
+    signing_key = get_state(client.application).auth_store.get_signing_key()
+    client.set_cookie(SESSION_COOKIE_NAME, create_session_cookie(signing_key=signing_key))
 
 
 class _RecordingAgentCreator(AgentCreator):
@@ -240,6 +271,9 @@ class _RecordingAgentCreator(AgentCreator):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        is_machine_on_doorway: bool = False,
+        initial_data: WorkspaceInitialData | None = None,
+        write_record: Callable[[AgentId, HostId], None] | None = None,
     ) -> CreateAttemptId:
         self._last_call = {
             "repo_source": repo_source,
@@ -258,8 +292,11 @@ class _RecordingAgentCreator(AgentCreator):
             "docker_runtime": docker_runtime,
             "original_minds_version": original_minds_version,
             "account_id": account_id,
+            "is_machine_on_doorway": is_machine_on_doorway,
             "on_created": on_created,
             "backup_request": backup_request,
+            "initial_data": initial_data,
+            "write_record": write_record,
         }
         return CreateAttemptId()
 
@@ -288,6 +325,8 @@ def _client_with_agent_creator(
     minds_config: MindsConfig | None = None,
     connection_store: ConnectionStore | None = None,
     configured_host_name_base: HostName | None = None,
+    client_env_config: ClientEnvConfig | None = None,
+    latchkey_forward_supervisor: LatchkeyForwardSupervisor | None = None,
 ) -> FlaskClient:
     """Build a test client whose ``/api/v1`` create route has an ``AgentCreator`` wired.
 
@@ -317,6 +356,8 @@ def _client_with_agent_creator(
         minds_api_key=_TEST_KEY,
         minds_config=minds_config,
         configured_host_name_base=configured_host_name_base,
+        client_env_config=client_env_config,
+        latchkey_forward_supervisor=latchkey_forward_supervisor,
     )
     return app.test_client()
 
@@ -640,7 +681,14 @@ def test_list_workspaces_includes_the_rows_shared_with_a_signed_in_account(tmp_p
     shared_store = make_shared_with_me_store_for_test(tmp_path / "shared", cli)
     shared_store.refresh(user_id, "viewer@example.com", datetime.now(timezone.utc))
     # A pasted link is the user's own note, not a share an agent can act on.
-    shared_store.add_manual_link(user_id, "https://shell-9.other.us1.shares.example/", "Elsewhere")
+    seed_shared_with_me_entry(
+        cli,
+        "viewer@example.com",
+        "c" * 40,
+        {"kind": "manual", "link": "https://shell-9.other.us1.shares.example/", "label": "Elsewhere"},
+    )
+    shared_store.sync_documents(user_id, "viewer@example.com")
+    assert any(row.is_manual for row in shared_store.list_rows(user_id))
     client = _build_client(
         tmp_path,
         make_resolver_with_data(make_agents_json(agent_id)),
@@ -1647,6 +1695,193 @@ def test_create_workspace_passes_no_machine_size_for_a_mode_sized_another_way(
     assert creator.last_call["machine_size"] is None
 
 
+def test_create_workspace_marks_the_machine_for_the_doorway_only_when_asked(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        agent_creator=creator,
+        client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+
+    asked = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "launch_mode": "VULTR", "use_doorway": True},
+    )
+    assert asked.status_code == 202
+    assert creator.last_call["is_machine_on_doorway"] is True
+
+    not_asked = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "launch_mode": "VULTR"},
+    )
+    assert not_asked.status_code == 202
+    assert creator.last_call["is_machine_on_doorway"] is False
+
+
+def test_create_workspace_follows_the_envs_default_for_the_doorway_unless_it_says_otherwise(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        agent_creator=creator,
+        client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+
+    def is_created_on_doorway(body: dict[str, object]) -> object:
+        response = client.post("/api/v1/workspaces", headers=_auth_header(), json=body)
+        assert response.status_code == 202
+        return creator.last_call["is_machine_on_doorway"]
+
+    assert is_created_on_doorway({"git_url": "https://example/repo", "launch_mode": "VULTR"}) is True
+    assert (
+        is_created_on_doorway({"git_url": "https://example/repo", "launch_mode": "VULTR", "use_doorway": False})
+        is False
+    )
+    # A workspace with no machine of its own has nothing to run the doorway on, and is created all the same.
+    assert is_created_on_doorway({"git_url": "https://example/repo", "launch_mode": "DOCKER"}) is False
+
+
+def test_create_workspace_on_an_env_with_the_default_and_an_app_with_no_package_uses_the_gateway(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        agent_creator=creator,
+        client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG,
+    )
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "launch_mode": "VULTR"},
+    )
+
+    assert response.status_code == 202
+    assert creator.last_call["is_machine_on_doorway"] is False
+
+
+def test_create_workspace_refuses_a_doorway_switch_that_is_not_a_boolean(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """A string is true to Python whatever it says, so "false" must not reach the handler as a switch."""
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "launch_mode": "VULTR", "use_doorway": "false"},
+    )
+
+    assert response.status_code == 422
+    errors = json.loads(response.data)["errors"]
+    assert any(error["field"] == "use_doorway" for error in errors)
+
+
+@pytest.mark.parametrize("launch_mode", ["DOCKER", "LIMA", "MODAL"])
+def test_create_workspace_refuses_the_doorway_for_a_mode_with_no_machine_of_its_own(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    launch_mode: str,
+) -> None:
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "launch_mode": launch_mode, "use_doorway": True},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["field"] == "use_doorway"
+    assert "no machine of its own" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize(
+    "client_env_config",
+    [
+        None,
+        ClientEnvConfig(
+            connector_url=AnyUrl("https://connector.plain.example"),
+            litellm_proxy_url=AnyUrl("https://llm.plain.example"),
+        ),
+    ],
+)
+def test_create_workspace_refuses_the_doorway_where_the_env_does_not_offer_it(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    client_env_config: ClientEnvConfig | None,
+) -> None:
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        client_env_config=client_env_config,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "launch_mode": "VULTR", "use_doorway": True},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["field"] == "use_doorway"
+    assert "not offered" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize(
+    "latchkey_forward_supervisor",
+    [None, LatchkeyForwardSupervisor(latchkey_directory=Path("/nonexistent/latchkey"))],
+)
+def test_create_workspace_refuses_the_doorway_in_an_app_that_has_no_package_to_install(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    latchkey_forward_supervisor: LatchkeyForwardSupervisor | None,
+) -> None:
+    """A machine marked for the doorway by an app that cannot install it would run no gateway at all."""
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=latchkey_forward_supervisor,
+    )
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "launch_mode": "VULTR", "use_doorway": True},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["field"] == "use_doorway"
+    assert "no doorway package" in response.get_json()["error"]
+
+
 def test_create_workspace_threads_the_modal_sandbox_timeout_only_for_a_modal_create(
     tmp_path: Path,
     root_concurrency_group: ConcurrencyGroup,
@@ -1895,6 +2130,49 @@ def test_destroying_a_machine_keeps_the_app_from_starting_it_back_up(tmp_path: P
     assert response.status_code == 202
     tracker.record_probe_success(agent_id)
     assert tracker.is_unattended_recovery_suppressed(agent_id) is True
+
+
+# this tests: IF a workspace is destroyed that a failed create made and its owner kept THEN: the failed attempt's
+# record goes with it, so its row is not listed again once the workspace is gone; another workspace's is kept
+def test_destroying_a_workspace_forgets_the_failed_create_that_made_it(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    agent_id = AgentId()
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+    made_here, made_elsewhere = f"create-attempt-{uuid4().hex}", f"create-attempt-{uuid4().hex}"
+    for create_attempt_id, made_agent_id in ((made_here, agent_id), (made_elsewhere, AgentId())):
+        now = datetime.now(timezone.utc)
+        store.write_record(
+            PendingCreateAttemptRecord(
+                create_attempt_id=create_attempt_id,
+                state=PendingCreateAttemptState.IN_FLIGHT,
+                provider_instance_name="docker",
+                created_at=now,
+                updated_at=now,
+                request=PendingCreateAttemptRequest(
+                    repo_source="https://example.com/repo.git", host_name="kept", launch_mode=LaunchMode.DOCKER
+                ),
+            )
+        )
+        store.mark_done(create_attempt_id, agent_id=str(made_agent_id), host_id="host-" + "0" * 31 + "1")
+        store.mark_failed(create_attempt_id, error="did not take its settings", error_kind=None, log_tail=())
+    client = _build_client(
+        tmp_path,
+        _ResolverOnAParseableHost(url_by_agent_and_service={str(agent_id): {}}),
+        mngr_binary=_write_fake_mngr(tmp_path / "bin"),
+        agent_creator=AgentCreator(
+            paths=InstallationPaths(data_dir=tmp_path / "minds"),
+            root_concurrency_group=root_concurrency_group,
+            system_interface_health_tracker=SystemInterfaceHealthTracker(),
+            pending_create_attempt_store=store,
+        ),
+    )
+
+    response = client.post(f"/api/v1/workspaces/{agent_id}/destroy", headers=_auth_header())
+
+    assert response.status_code == 202
+    assert store.read_record(made_here) is None
+    assert store.read_record(made_elsewhere) is not None
 
 
 @pytest.mark.witnesses("remote-compatibility.newer-records-read-only", partial="covers the destroy API gate only")
@@ -2453,6 +2731,7 @@ def _build_client(
     account_settings_store: AccountSettingsStore | None = None,
     workspace_profile_writer: WorkspaceProfileWriter | None = None,
     shared_with_me_store: SharedWithMeStore | None = None,
+    workspace_routes_client: WorkspaceRoutesClient | None = None,
 ) -> FlaskClient:
     """Build a desktop-client test client with the /api/v1 surface and the given deps."""
     app = create_desktop_client(
@@ -2476,15 +2755,20 @@ def _build_client(
         account_settings_store=account_settings_store,
         workspace_profile_writer=workspace_profile_writer,
         shared_with_me_store=shared_with_me_store,
+        workspace_routes_client=workspace_routes_client,
     )
     return app.test_client()
 
 
-def _write_fake_mngr(directory: Path, exit_code: int = 0) -> str:
-    """Write an executable fake ``mngr`` that always exits ``exit_code``; return its path."""
+def _write_fake_mngr(directory: Path, exit_code: int = 0, calls_path: Path | None = None) -> str:
+    """Write an executable fake ``mngr`` that always exits ``exit_code``; return its path.
+
+    With ``calls_path``, each invocation appends its arguments to that file.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     script = directory / "mngr"
-    script.write_text(f"#!/bin/sh\nexit {exit_code}\n")
+    record_call = f'echo "$@" >> {shlex.quote(str(calls_path))}\n' if calls_path is not None else ""
+    script.write_text(f"#!/bin/sh\n{record_call}exit {exit_code}\n")
     script.chmod(0o755)
     return str(script)
 
@@ -2604,6 +2888,115 @@ def test_patch_workspace_color_shows_the_pick_before_the_label_write_and_reverts
     assert response.status_code == 502
     assert colors_at_each_change == ["#abcdef", "#0b292b"]
     assert resolver.get_workspace_color(agent_id) == "#0b292b"
+
+
+def _record_owning_session_store(
+    tmp_path: Path, cli: FakeImbueCloudCli, agent_id: AgentId, resolver: BackendResolverInterface
+) -> MultiAccountSessionStore:
+    """A session store whose signed-in account holds the record of the workspace ``resolver`` discovers."""
+    cli.add_account(user_id=_RECORD_OWNER_ID, email=_RECORD_OWNER_EMAIL)
+    session_store = make_session_store_for_test(tmp_path / "sessions", cli=cli)
+    session_store.associate_workspace(_RECORD_OWNER_ID, str(agent_id), resolver)
+    return session_store
+
+
+def test_patch_workspace_color_writes_the_color_to_the_workspaces_record(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    agent_id = AgentId()
+    resolver = make_resolver_with_data(make_agents_json(agent_id, host_name="my-ws"))
+    cli = make_fake_imbue_cloud_cli()
+    session_store = _record_owning_session_store(tmp_path, cli, agent_id, resolver)
+    client = _build_client(
+        tmp_path,
+        resolver,
+        root_concurrency_group=root_concurrency_group,
+        mngr_binary=_write_fake_mngr(tmp_path / "bin"),
+        session_store=session_store,
+    )
+
+    response = client.patch(f"/api/v1/workspaces/{agent_id}", headers=_auth_header(), json={"color": "#fff"})
+
+    assert response.status_code == 200
+    assert cli.sync_records_by_email[_RECORD_OWNER_EMAIL][str(agent_id)]["color"] == "#ffffff"
+
+
+def test_rename_writes_the_display_name_to_the_workspaces_record_as_well_as_its_label(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The record is the truth for a workspace's name, so every other client shows the rename."""
+    agent_id = AgentId()
+    resolver = make_resolver_with_data(make_agents_json(agent_id, host_name="my-ws"))
+    cli = make_fake_imbue_cloud_cli()
+    session_store = _record_owning_session_store(tmp_path, cli, agent_id, resolver)
+    assert cli.sync_records_by_email[_RECORD_OWNER_EMAIL][str(agent_id)]["display_name"] == "my-ws"
+    client = _build_client(
+        tmp_path,
+        resolver,
+        root_concurrency_group=root_concurrency_group,
+        mngr_binary=_write_fake_mngr(tmp_path / "bin"),
+        session_store=session_store,
+    )
+
+    # The name normalizes to the host name it has, so only the display name changes.
+    response = client.post(f"/api/v1/workspaces/{agent_id}/rename", headers=_auth_header(), json={"name": "My Ws"})
+
+    assert response.status_code == 200
+    assert json.loads(response.data) == {"agent_id": str(agent_id), "name": "My Ws"}
+    assert resolver.get_workspace_name(agent_id) == "My Ws"
+    assert cli.sync_records_by_email[_RECORD_OWNER_EMAIL][str(agent_id)]["display_name"] == "My Ws"
+    record_store = session_store.record_store
+    assert record_store is not None
+    assert record_store.label_correction_for(_RECORD_OWNER_ID, str(agent_id), resolver) is None
+
+
+def test_rename_leaves_the_record_alone_when_the_label_cannot_be_written(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    agent_id = AgentId()
+    resolver = make_resolver_with_data(make_agents_json(agent_id, host_name="my-ws"))
+    cli = make_fake_imbue_cloud_cli()
+    session_store = _record_owning_session_store(tmp_path, cli, agent_id, resolver)
+    client = _build_client(
+        tmp_path,
+        resolver,
+        root_concurrency_group=root_concurrency_group,
+        mngr_binary=_write_fake_mngr(tmp_path / "bin", exit_code=1),
+        session_store=session_store,
+    )
+
+    response = client.post(f"/api/v1/workspaces/{agent_id}/rename", headers=_auth_header(), json={"name": "My Ws"})
+
+    assert response.status_code == 502
+    assert cli.sync_records_by_email[_RECORD_OWNER_EMAIL][str(agent_id)]["display_name"] == "my-ws"
+
+
+def test_rename_is_refused_for_a_record_a_newer_app_wrote(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """Such a record cannot be written, and a label renamed without it would say what no other client shows."""
+    agent_id = AgentId()
+    resolver = make_resolver_with_data(make_agents_json(agent_id, host_name="my-ws"))
+    cli = make_fake_imbue_cloud_cli()
+    session_store = _record_owning_session_store(tmp_path, cli, agent_id, resolver)
+    record_store = session_store.record_store
+    assert record_store is not None
+    rewrite_record_as_a_newer_app(cli, record_store, _RECORD_OWNER_ID, _RECORD_OWNER_EMAIL, agent_id)
+    mngr_calls_path = tmp_path / "mngr-calls.txt"
+    client = _build_client(
+        tmp_path,
+        resolver,
+        root_concurrency_group=root_concurrency_group,
+        mngr_binary=_write_fake_mngr(tmp_path / "bin", calls_path=mngr_calls_path),
+        session_store=session_store,
+    )
+
+    response = client.post(f"/api/v1/workspaces/{agent_id}/rename", headers=_auth_header(), json={"name": "My Ws"})
+
+    assert response.status_code == 409
+    assert json.loads(response.data)["code"] == "RECORD_TOO_NEW"
+    assert resolver.get_workspace_name(agent_id) == "my-ws"
+    assert not mngr_calls_path.exists()
 
 
 def test_patch_workspace_color_invalid_hex(tmp_path: Path) -> None:
@@ -2896,6 +3289,28 @@ def test_put_account_keybindings_refuses_a_too_new_settings_record(tmp_path: Pat
     assert "newer version" in json.loads(response.data)["error"]
 
 
+def test_put_account_keybindings_refuses_a_settings_record_that_holds_a_value_its_setting_does_not_take(
+    tmp_path: Path,
+) -> None:
+    agent_id = AgentId()
+    user_id = "66666666-6666-6666-6666-666666666666"
+    resolver = make_resolver_with_data(make_agents_json(agent_id))
+    cli = _fake_sharing_cli()
+    store = _associated_session_store(tmp_path, cli, agent_id, user_id=user_id, email="owner@example.com")
+    settings_store = AccountSettingsStore(data_dir=tmp_path / "settings-data", cli=None)
+    settings_store.seed_if_absent(user_id, {"auto_update_prompt_decision": "maybe"})
+    stored = settings_store.get_record(user_id, "default")
+    client = _build_client(
+        tmp_path, resolver, imbue_cloud_cli=cli, session_store=store, account_settings_store=settings_store
+    )
+
+    response = client.put(_account_keybindings_url(agent_id), headers=_auth_header(), json=_KEYBINDINGS_BODY)
+
+    assert response.status_code == 409
+    assert json.loads(response.data)["error"] == SETTINGS_UNREADABLE_SENTENCE
+    assert settings_store.get_record(user_id, "default") == stored
+
+
 def test_dismiss_destroy_operation_is_idempotent_noop(tmp_path: Path) -> None:
     client = _client_with_workspace(tmp_path, AgentId())
 
@@ -3052,11 +3467,8 @@ class _GatewayStatusCaller(RecordingMngrCaller):
         timeout: float | None = None,
         env_overrides: Mapping[str, str] | None = None,
         cwd: Path | None = None,
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
-        result = super().call(
-            argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd, on_process_claimed=on_process_claimed
-        )
+        result = super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
         if any("share_gateway/status.json" in part for part in argv):
             envelope = {"results": [{"agent": argv[1], "stdout": self.status_json, "stderr": "", "success": True}]}
             return MngrCallResult(returncode=0, stdout=json.dumps(envelope))
@@ -3248,11 +3660,8 @@ class _ShareProbeCaller(RecordingMngrCaller):
         timeout: float | None = None,
         env_overrides: Mapping[str, str] | None = None,
         cwd: Path | None = None,
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
-        result = super().call(
-            argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd, on_process_claimed=on_process_claimed
-        )
+        result = super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
         if any("MNGR_SHARE_GATEWAY" in part for part in argv):
             return make_share_probe_result(
                 is_gateway_present=self.is_gateway_present,
@@ -5495,10 +5904,11 @@ def test_backup_service_configure_refusals_name_the_input_that_was_wrong(
     agent_id = AgentId()
     resolver = make_resolver_with_data(make_agents_json(agent_id))
     client = _build_client(tmp_path, resolver, root_concurrency_group=root_concurrency_group)
+    _sign_in_as_the_window(client)
     configure_url = f"/api/v1/workspaces/{agent_id}/backup-service/configure"
 
     def refusal_code(body: dict[str, str]) -> str:
-        response = client.post(configure_url, headers=_auth_header(), json=body)
+        response = client.post(configure_url, json=body)
         assert response.status_code == 400
         return json.loads(response.data)["code"]
 
@@ -5511,107 +5921,14 @@ def test_backup_service_configure_refusals_name_the_input_that_was_wrong(
     )
 
 
-def test_a_failed_backup_setup_is_told_plainly_shown_on_the_backups_page_and_run_again(
-    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
-) -> None:
-    # A new workspace's backup setup gave up with nobody watching: the
-    # notification says what is true without the raw text, the Backups page's
-    # listing carries the failure (text and all), and "Set up backups" runs the
-    # same setup again as a tracked configure operation.
-    agent_id = AgentId()
-    resolver = make_resolver_with_data(make_agents_json(agent_id))
-    client = _build_client(tmp_path, resolver, root_concurrency_group=root_concurrency_group)
-    state = get_state(client.application)
-    feed = state.notification_feed
-    assert feed is not None
-    # An API_KEY setup with no repository fails inside the worker without
-    # reaching any workspace.
-    failed_request = BackupSetupRequest(backup_provider=BackupProvider.API_KEY, api_key_env_text="")
-    reporter = _BackupSetupFailureReporter(
-        notification_feed=feed, backend_resolver=resolver, failure_store=state.backup_setup_failures
-    )
-
-    reporter(
-        agent_id,
-        BackupSetupFailure(
-            kind=BackupSetupFailureKind.OTHER,
-            detail="api_key backups require RESTIC_REPOSITORY to be set in the env block",
-            request=failed_request,
-        ),
-    )
-
-    (entry,) = feed.reconcile((), {}).entries
-    assert entry.title == "Backup setup failed"
-    assert entry.body == "Backups aren't set up for this workspace yet."
-    listing = json.loads(client.get(f"/api/v1/workspaces/{agent_id}/backups", headers=_auth_header()).data)
-    assert listing["setup_failure"] == {
-        "kind": "OTHER",
-        "detail": "api_key backups require RESTIC_REPOSITORY to be set in the env block",
-    }
-
-    retry = client.post(f"/api/v1/workspaces/{agent_id}/backup-service/setup/retry", headers=_auth_header())
-
-    assert retry.status_code == 202
-    _wait_for_operation_to_end(client, agent_id)
-    record = state.workspace_operation_registry.get(agent_id)
-    assert record is not None
-    assert record.kind == WorkspaceOperationKind.BACKUP_CONFIGURE
-    assert record.status == WorkspaceOperationStatus.FAILED
-    assert record.error is not None and "RESTIC_REPOSITORY" in record.error
-
-
-def test_backup_setup_retry_refuses_when_no_setup_failed(
-    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
-) -> None:
-    agent_id = AgentId()
-    resolver = make_resolver_with_data(make_agents_json(agent_id))
-    client = _build_client(tmp_path, resolver, root_concurrency_group=root_concurrency_group)
-
-    response = client.post(f"/api/v1/workspaces/{agent_id}/backup-service/setup/retry", headers=_auth_header())
-
-    assert response.status_code == 404
-    assert json.loads(response.data)["code"] == "NO_SETUP_TO_RETRY"
-    listing = json.loads(client.get(f"/api/v1/workspaces/{agent_id}/backups", headers=_auth_header()).data)
-    assert listing["setup_failure"] is None
-
-
-def test_a_failed_backup_setup_stays_history_once_backups_were_set_up_and_turned_off(
-    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
-) -> None:
-    # Turning backups off archives the canonical env, so the workspace reads
-    # unconfigured again; the creation-time failure must not come back with it.
-    agent_id = AgentId()
-    resolver = make_resolver_with_data(make_agents_json(agent_id))
-    client = _build_client(tmp_path, resolver, root_concurrency_group=root_concurrency_group)
-    state = get_state(client.application)
-    state.backup_setup_failures.record(
-        agent_id,
-        BackupSetupFailure(
-            kind=BackupSetupFailureKind.OTHER,
-            detail="workspace never became reachable",
-            request=BackupSetupRequest(backup_provider=BackupProvider.API_KEY, api_key_env_text=""),
-        ),
-    )
-    paths = InstallationPaths(data_dir=tmp_path / "minds")
-    write_canonical_env(paths, agent_id, "RESTIC_REPOSITORY=/tmp/repo\n")
-    archive_canonical_env(paths, agent_id, now=datetime.now(timezone.utc))
-
-    listing = json.loads(client.get(f"/api/v1/workspaces/{agent_id}/backups", headers=_auth_header()).data)
-    retry = client.post(f"/api/v1/workspaces/{agent_id}/backup-service/setup/retry", headers=_auth_header())
-
-    assert listing["is_configured"] is False
-    assert listing["setup_failure"] is None
-    assert retry.status_code == 404
-    assert json.loads(retry.data)["code"] == "NO_SETUP_TO_RETRY"
-
-
 def test_backup_service_disable_unknown_workspace_returns_404(
     tmp_path: Path, root_concurrency_group: ConcurrencyGroup
 ) -> None:
     resolver = make_resolver_with_data(make_agents_json(AgentId()))
     client = _build_client(tmp_path, resolver, root_concurrency_group=root_concurrency_group)
+    _sign_in_as_the_window(client)
 
-    response = client.post(f"/api/v1/workspaces/{AgentId()}/backup-service/disable", headers=_auth_header())
+    response = client.post(f"/api/v1/workspaces/{AgentId()}/backup-service/disable")
 
     assert response.status_code == 404
 
@@ -5622,10 +5939,11 @@ def test_backup_service_disable_conflicts_with_a_running_operation(
     agent_id = AgentId()
     resolver = make_resolver_with_data(make_agents_json(agent_id))
     client = _build_client(tmp_path, resolver, root_concurrency_group=root_concurrency_group)
+    _sign_in_as_the_window(client)
     registry = get_state(client.application).workspace_operation_registry
     registry.start(agent_id, WorkspaceOperationKind.RECOVERY, datetime.now(timezone.utc))
 
-    response = client.post(f"/api/v1/workspaces/{agent_id}/backup-service/disable", headers=_auth_header())
+    response = client.post(f"/api/v1/workspaces/{agent_id}/backup-service/disable")
 
     assert response.status_code == 409
 
@@ -5683,15 +6001,16 @@ def test_backup_operation_status_surfaces_blocked_chats(tmp_path: Path) -> None:
 def test_backup_verification_toggle_round_trips(tmp_path: Path) -> None:
     agent_id = AgentId()
     client = _client_with_workspace(tmp_path, agent_id)
+    _sign_in_as_the_window(client)
     facts_cache = get_state(client.application).workspace_facts_cache
     assert facts_cache is not None
     toggle_url = f"/api/v1/workspaces/{agent_id}/backup-service/verification"
 
-    disabled = client.post(toggle_url, headers=_auth_header(), json={"enabled": False})
+    disabled = client.post(toggle_url, json={"enabled": False})
     assert disabled.status_code == 200
     assert is_backup_verification_enabled(facts_cache, agent_id) is False
 
-    enabled = client.post(toggle_url, headers=_auth_header(), json={"enabled": True})
+    enabled = client.post(toggle_url, json={"enabled": True})
     assert enabled.status_code == 200
     assert is_backup_verification_enabled(facts_cache, agent_id) is True
 
@@ -5701,10 +6020,9 @@ def test_backup_verification_toggle_requires_the_enabled_field(tmp_path: Path) -
     # front with the uniform 422 contract.
     agent_id = AgentId()
     client = _client_with_workspace(tmp_path, agent_id)
+    _sign_in_as_the_window(client)
 
-    response = client.post(
-        f"/api/v1/workspaces/{agent_id}/backup-service/verification", headers=_auth_header(), json={}
-    )
+    response = client.post(f"/api/v1/workspaces/{agent_id}/backup-service/verification", json={})
 
     assert response.status_code == 422
     errors = json.loads(response.data)["errors"]
@@ -5713,14 +6031,57 @@ def test_backup_verification_toggle_requires_the_enabled_field(tmp_path: Path) -
 
 def test_backup_verification_toggle_unknown_workspace_returns_404(tmp_path: Path) -> None:
     client = _client_with_workspace(tmp_path, AgentId())
+    _sign_in_as_the_window(client)
 
-    response = client.post(
-        f"/api/v1/workspaces/{AgentId()}/backup-service/verification",
-        headers=_auth_header(),
-        json={"enabled": False},
-    )
+    response = client.post(f"/api/v1/workspaces/{AgentId()}/backup-service/verification", json={"enabled": False})
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("is_over_the_local_socket", [False, True], ids=["bearer", "local-socket"])
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("configure", {"backup_provider": "IMBUE_CLOUD"}),
+        ("disable", None),
+        ("verification", {"enabled": False}),
+    ],
+)
+def test_an_agent_is_told_that_backups_are_changed_in_the_window(
+    tmp_path: Path, route: str, body: dict[str, object] | None, is_over_the_local_socket: bool
+) -> None:
+    """The permission to manage a workspace's backups does not cover what the window composes."""
+    agent_id = AgentId()
+    client = _client_with_workspace(tmp_path, agent_id)
+    facts_cache = get_state(client.application).workspace_facts_cache
+    assert facts_cache is not None
+
+    # An agent reaches the API through the gateway, with the bearer, or over the local socket, with no credential.
+    response = client.post(
+        f"/api/v1/workspaces/{agent_id}/backup-service/{route}",
+        headers=None if is_over_the_local_socket else _auth_header(),
+        environ_base={LOCAL_TRUSTED_ENVIRON_KEY: True} if is_over_the_local_socket else {},
+        json=body,
+    )
+
+    assert response.status_code == 409
+    answer = json.loads(response.data)
+    assert answer["code"] == "WINDOW_ONLY"
+    assert "changed in Imbue Studio's window" in answer["error"]
+    assert get_state(client.application).workspace_operation_registry.get(agent_id) is None
+    assert is_backup_verification_enabled(facts_cache, agent_id) is True
+
+
+def test_an_agent_may_still_cancel_an_update_of_the_backup_service(tmp_path: Path) -> None:
+    agent_id = AgentId()
+    client = _client_with_workspace(tmp_path, agent_id)
+    registry = get_state(client.application).workspace_operation_registry
+    registry.start(agent_id, WorkspaceOperationKind.BACKUP_UPDATE, datetime.now(timezone.utc))
+
+    response = client.post(f"/api/v1/workspaces/{agent_id}/backup-service/update/cancel", headers=_auth_header())
+
+    assert response.status_code == 200
+    assert registry.is_cancel_requested(agent_id) is True
 
 
 def test_backup_routes_require_bearer(tmp_path: Path) -> None:
@@ -6876,6 +7237,9 @@ class _NameConflictAgentCreator(_RecordingAgentCreator):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        is_machine_on_doorway: bool = False,
+        initial_data: WorkspaceInitialData | None = None,
+        write_record: Callable[[AgentId, HostId], None] | None = None,
     ) -> CreateAttemptId:
         raise WorkspaceNameInUseError(
             "A machine named 'contended' is already being created. "
@@ -7029,6 +7393,116 @@ def test_create_workspace_honours_an_explicit_backup_provider_under_an_account(
     assert response.status_code == 202
     backup_request = _recorded_backup_request(creator)
     assert backup_request.backup_provider is BackupProvider.CONFIGURE_LATER
+
+
+def _recorded_initial_data(creator: _RecordingAgentCreator) -> WorkspaceInitialData:
+    initial_data = creator.last_call["initial_data"]
+    assert isinstance(initial_data, WorkspaceInitialData)
+    return initial_data
+
+
+# this tests: IF a workspace is created under an account, with the account's default backups
+# THEN: the create is handed initial data built for that account (its profile, the app's release channel and the
+# Imbue Cloud destination with no storage), and the hook that writes its record apart from the after-create hook
+def test_create_workspace_hands_the_create_initial_data_built_for_the_account(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator, client = _recording_creator_and_client_under_account(
+        tmp_path, root_concurrency_group, user_id="user-73190", email="user-73190@example.com"
+    )
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "host_name": "handed-over", "account_id": "user-73190"},
+    )
+
+    assert response.status_code == 202, response.data
+    initial_data = _recorded_initial_data(creator)
+    assert initial_data.profile is not None
+    assert initial_data.profile["account_id"] == "user-73190"
+    assert initial_data.profile["owner_user_id"] == "user-73190"
+    assert initial_data.update_settings is not None
+    assert initial_data.update_settings.channel == "stable"
+    assert initial_data.backups == WorkspaceBackupDestinationRequest(
+        destination=WorkspaceBackupDestination.IMBUE_CLOUD, imbue_cloud_storage=None, own_storage=None
+    )
+    on_created = creator.last_call["on_created"]
+    assert isinstance(on_created, CreateOnCreatedCallback)
+    assert creator.last_call["write_record"] == on_created.write_record
+
+
+def test_create_workspace_under_no_account_hands_over_the_devices_profile_and_no_backups(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.post(
+        "/api/v1/workspaces", headers=_auth_header(), json={"git_url": "https://example/repo", "host_name": "private"}
+    )
+
+    assert response.status_code == 202, response.data
+    initial_data = _recorded_initial_data(creator)
+    assert initial_data.profile is not None and initial_data.profile["account_id"] == LOCAL_PROFILE_USER_ID
+    assert initial_data.backups is not None
+    assert initial_data.backups.destination is WorkspaceBackupDestination.NONE
+
+
+# this tests: IF a create sends its backups to storage of the user's own
+# THEN: the initial data carries the repository and the variables as typed, for the workspace to set up from
+def test_create_workspace_hands_over_the_users_own_backup_storage_as_typed(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={
+            "git_url": "https://example/repo",
+            "host_name": "own-storage",
+            "backup_provider": "API_KEY",
+            "backup_api_key_env": "RESTIC_REPOSITORY=s3:https://s3.example.com/bucket\nAWS_ACCESS_KEY_ID=access-key\n",
+        },
+    )
+
+    assert response.status_code == 202, response.data
+    backups = _recorded_initial_data(creator).backups
+    assert backups is not None and backups.destination is WorkspaceBackupDestination.OWN_STORAGE
+    assert backups.own_storage == WorkspaceOwnStorage(
+        repository="s3:https://s3.example.com/bucket", backend_env={"AWS_ACCESS_KEY_ID": "access-key"}
+    )
+
+
+# this tests: IF the user's own storage names no repository
+# THEN: the create is refused on the form's field, before any create attempt starts
+def test_create_workspace_refuses_own_backup_storage_that_names_no_repository(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={
+            "git_url": "https://example/repo",
+            "backup_provider": "API_KEY",
+            "backup_api_key_env": "AWS_ACCESS_KEY_ID=access-key\n",
+        },
+    )
+
+    assert response.status_code == 400
+    body = json.loads(response.data)
+    assert body["field"] == "backup_api_key_env"
+    assert "RESTIC_REPOSITORY" in body["error"]
+    assert creator._last_call is None
 
 
 def test_create_workspace_accepts_and_ignores_the_retired_onboarding_examples_flag(
@@ -7780,12 +8254,9 @@ class _VisitingAgentsCaller(_ShareProbeCaller):
         timeout: float | None = None,
         env_overrides: Mapping[str, str] | None = None,
         cwd: Path | None = None,
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
         if len(argv) > 2 and "agent-access" in argv[2]:
-            super().call(
-                argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd, on_process_claimed=on_process_claimed
-            )
+            super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
             envelope = {
                 "results": [
                     {
@@ -7799,9 +8270,7 @@ class _VisitingAgentsCaller(_ShareProbeCaller):
             return MngrCallResult(
                 returncode=self.agent_access_returncode, stdout=json.dumps(envelope), stderr=self.agent_access_stderr
             )
-        return super().call(
-            argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd, on_process_claimed=on_process_claimed
-        )
+        return super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
 
 
 def _visiting_agents_client(
@@ -8208,3 +8677,223 @@ def test_list_cloud_accounts_requires_bearer(tmp_path: Path) -> None:
     response = client.get("/api/v1/workspaces/cloud-accounts")
 
     assert response.status_code == 401
+
+
+_NEWER_WORKSPACE_REFUSAL: Final[dict[str, str]] = {
+    "error": NEWER_WORKSPACE_SENTENCE,
+    "code": NEWER_WORKSPACE_CODE,
+    "remedy": str(ErrorRemedy.UPDATE_APP),
+}
+
+
+def _client_of_an_owned_workspace(
+    tmp_path: Path, agent_id: AgentId, root_concurrency_group: ConcurrencyGroup, handler: ForwardHandler
+) -> tuple[FakeSharingCli, FlaskClient]:
+    """The app in front of one workspace owned by a signed-in account, with ``handler`` standing in for its shell.
+
+    Also the cloud CLI, whose caller records every ``mngr`` call.
+    """
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
+    store = _associated_session_store(
+        tmp_path, cli, agent_id, user_id="33333333-3333-3333-3333-333333333333", email="owner@example.com"
+    )
+    client = _build_client(
+        tmp_path,
+        make_resolver_with_data(make_agents_json(agent_id)),
+        root_concurrency_group=root_concurrency_group,
+        imbue_cloud_cli=cli,
+        session_store=store,
+        client_env_config=_TEST_CLIENT_ENV_CONFIG,
+        mngr_caller=cli.mngr_caller,
+        workspace_routes_client=make_fake_workspace_routes_client(handler),
+    )
+    return cli, client
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/backup-service/configure", {"backup_provider": "IMBUE_CLOUD"}),
+        ("/backup-service/configure", {"backup_provider": "API_KEY", "api_key_env": "RESTIC_REPOSITORY=s3:x"}),
+        ("/backup-service/disable", None),
+    ],
+)
+def test_this_apps_own_backup_setup_and_turn_off_refuse_a_workspace_that_sets_up_its_own_backups(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, path: str, body: dict[str, object] | None
+) -> None:
+    agent_id = AgentId()
+    # A workspace on a current template: its status names the route a destination is written through.
+    requests, handler = routing_workspace_forward({})
+    cli, client = _client_of_an_owned_workspace(tmp_path, agent_id, root_concurrency_group, handler)
+    _sign_in_as_the_window(client)
+
+    response = client.post(f"/api/v1/workspaces/{agent_id}{path}", json=body)
+
+    assert response.status_code == 409, response.data
+    assert json.loads(response.data)["code"] == "WORKSPACE_SETS_UP_ITS_OWN_BACKUPS"
+    # Neither the connector nor the workspace was asked for anything, and no operation was claimed.
+    assert _recorded_mngr_calls(cli) == []
+    assert workspace_route_requests(requests) == []
+    assert get_state(client.application).workspace_operation_registry.get(agent_id) is None
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        httpx2.Response(502, headers={PROXY_REASON_HEADER: "UNREACHABLE"}),
+        httpx2.Response(503),
+        httpx2.ConnectError("refused"),
+    ],
+    ids=["forward-unreachable", "status-503", "no-answer"],
+)
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/backup-service/configure", {"backup_provider": "API_KEY", "api_key_env": "RESTIC_REPOSITORY=s3:x"}),
+        ("/backup-service/disable", None),
+    ],
+)
+def test_this_apps_own_backup_setup_and_turn_off_refuse_a_workspace_that_could_not_be_asked_what_it_serves(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    status: httpx2.Response | Exception,
+    path: str,
+    body: dict[str, object] | None,
+) -> None:
+    agent_id = AgentId()
+    # The workspace may set up its own backups: reading it as one on an older template would ask the connector
+    # for its repository again and write over its ``restic.env``.
+    requests, handler = routing_workspace_forward({}, status=status)
+    cli, client = _client_of_an_owned_workspace(tmp_path, agent_id, root_concurrency_group, handler)
+    _sign_in_as_the_window(client)
+
+    response = client.post(f"/api/v1/workspaces/{agent_id}{path}", json=body)
+
+    assert response.status_code == 502, response.data
+    assert json.loads(response.data)["code"] == "BACKUP_WORKSPACE_UNREACHED"
+    assert _recorded_mngr_calls(cli) == []
+    assert workspace_route_requests(requests) == []
+    assert get_state(client.application).workspace_operation_registry.get(agent_id) is None
+
+
+def _client_of_a_too_new_workspace(
+    tmp_path: Path, agent_id: AgentId, root_concurrency_group: ConcurrencyGroup
+) -> tuple[list[httpx2.Request], FakeSharingCli, FlaskClient]:
+    """The app in front of one workspace, owned by a signed-in account, that is too new for this build.
+
+    Also what the workspace's shell was sent, and the cloud CLI, whose caller records every ``mngr`` call.
+    """
+    requests, handler = too_new_workspace_forward()
+    cli, client = _client_of_an_owned_workspace(tmp_path, agent_id, root_concurrency_group, handler)
+    return requests, cli, client
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "is_asked_by_the_window"),
+    [
+        ("GET", "/version", None, False),
+        ("GET", "/backup-check", None, False),
+        ("POST", "/backups/0123abcd/restore", {}, False),
+        ("POST", "/backup-service/update", {}, False),
+        (
+            "POST",
+            "/backup-service/configure",
+            {"backup_provider": "API_KEY", "api_key_env": "RESTIC_REPOSITORY=s3:x"},
+            True,
+        ),
+        ("POST", "/backup-service/disable", None, True),
+        ("POST", "/backup-service/verification", {"enabled": False}, True),
+        (
+            "POST",
+            "/ssh",
+            {"public_key": "ssh-ed25519 AAAAC3Nz test", "requester_workspace_id": "agent-" + "9" * 32},
+            False,
+        ),
+        ("PATCH", "", {"account_id": None}, False),
+        ("PATCH", "", {"color": "#112233"}, False),
+        ("POST", "/rename", {"name": "renamed"}, False),
+    ],
+)
+def test_a_route_that_would_run_something_inside_a_workspace_that_is_too_new_refuses_and_runs_nothing(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    method: str,
+    path: str,
+    body: dict[str, object] | None,
+    is_asked_by_the_window: bool,
+) -> None:
+    agent_id = AgentId()
+    requests, cli, client = _client_of_a_too_new_workspace(tmp_path, agent_id, root_concurrency_group)
+    # A change to a workspace's backups is the window's alone: an agent is refused it before the workspace is asked.
+    if is_asked_by_the_window:
+        _sign_in_as_the_window(client)
+    headers = None if is_asked_by_the_window else _auth_header()
+
+    response = client.open(f"/api/v1/workspaces/{agent_id}{path}", method=method, headers=headers, json=body)
+
+    assert response.status_code == 409, response.data
+    assert json.loads(response.data) == _NEWER_WORKSPACE_REFUSAL
+    assert _recorded_mngr_calls(cli) == []
+    assert workspace_route_requests(requests) == []
+    # No operation was claimed for the workspace, and its account is still linked.
+    status = client.get(f"/api/v1/workspaces/operations/backup/{agent_id}", headers=_auth_header())
+    assert (status.status_code, json.loads(status.data)) == (404, {"error": f"Unknown operation {agent_id}"})
+    assert cli.deleted_share_host_ids == []
+    session_store = get_state(client.application).session_store
+    assert session_store is not None
+    account = session_store.get_account_for_workspace(str(agent_id))
+    assert account is not None and account.email == "owner@example.com"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "", None),
+        ("GET", "/local", None),
+        ("PUT", "", None),
+        ("DELETE", "", None),
+        ("PUT", "/grants", {"grants": {"workspace": {"emails": ["friend@example.com"]}, "services": {}}}),
+        ("GET", "/agents", None),
+        ("POST", "/agents/invites", {"scope": "workspace"}),
+        ("DELETE", "/agents/va-" + "1" * 32, None),
+    ],
+)
+def test_a_sharing_route_of_a_workspace_that_is_too_new_refuses_with_the_reason_and_leaves_its_share_alone(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    method: str,
+    path: str,
+    body: dict[str, object] | None,
+) -> None:
+    agent_id = AgentId()
+    requests, cli, client = _client_of_a_too_new_workspace(tmp_path, agent_id, root_concurrency_group)
+
+    response = client.open(
+        f"/api/v1/workspace-sharing/{agent_id}{path}", method=method, headers=_auth_header(), json=body
+    )
+
+    assert response.status_code == 409, response.data
+    assert json.loads(response.data) == {**_NEWER_WORKSPACE_REFUSAL, "reason": "NEWER_WORKSPACE"}
+    assert _recorded_mngr_calls(cli) == []
+    assert workspace_route_requests(requests) == []
+    assert cli.deleted_share_host_ids == []
+    assert cli.pushed_grants_documents == []
+
+
+def test_an_invite_refused_as_out_of_date_reads_nothing_from_a_workspace_that_is_too_new(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    agent_id = AgentId()
+    requests, cli, client = _client_of_a_too_new_workspace(tmp_path, agent_id, root_concurrency_group)
+    cli.invite_results.append(_out_of_date_error())
+
+    response = client.post(
+        f"/api/v1/workspace-sharing/{agent_id}/invitations", headers=_auth_header(), json={"email": "bob@example.com"}
+    )
+
+    assert response.status_code == 409, response.data
+    assert json.loads(response.data) == {**_NEWER_WORKSPACE_REFUSAL, "reason": "NEWER_WORKSPACE"}
+    assert len(cli.invite_calls) == 1
+    assert _recorded_mngr_calls(cli) == []
+    assert workspace_route_requests(requests) == []
+    assert cli.pushed_grants_documents == []

@@ -11,6 +11,7 @@ import {
   WORKSPACE_FRAME_ALLOW,
   buildEmbedHandlers,
   fetchPermissionResolutionEntries,
+  openRequestOnceHeld,
   pushResolutionSnapshot,
   requestIdFromMessage,
 } from "./WorkspaceFrame";
@@ -31,8 +32,7 @@ describe("WORKSPACE_FRAME_ALLOW", () => {
   });
 });
 
-// The live pattern from the embed contract module (served by Flask at
-// /_static/embed_contract.js, so it cannot be imported into the bundle):
+// The pattern as the embed contract module has it:
 // apps/minds/imbue/minds/desktop_client/static/embed_contract.js.
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -67,8 +67,8 @@ describe("requestIdFromMessage", () => {
   });
 });
 
-// A stand-in for the Flask-served contract module: only the message-type
-// constants and the id pattern matter to the handler map.
+// A stand-in for the contract module: only the message-type constants and
+// the id pattern matter to the handler map.
 function makeContract() {
   return {
     OPEN_REQUEST_MODAL: "minds:open-request-modal",
@@ -296,7 +296,8 @@ describe("buildEmbedHandlers", () => {
 
   it("answers a readiness announcement with what this chrome can do", () => {
     // The workspace's pull-out gesture turns on only where a desktop window
-    // can be made; a plain browser says so and the gesture stays off.
+    // can be made; a plain browser says so and the gesture stays off. Each of
+    // these chromes has a computer behind it, so none declines a sign-in's relay.
     const browser = makeHandlers();
     browser.handlers[browser.contract.WORKSPACE_READY]({});
     expect(browser.acks).toEqual([browser.contract.EMBEDDER_CAPABILITIES]);
@@ -311,6 +312,7 @@ describe("buildEmbedHandlers", () => {
         showsCoachMarks: true,
         immersive: true,
         washesFirstRunExit: true,
+        declinesProviderRelay: false,
       },
     ]);
     const desktop = makeHandlers({ canPopOut: true, opensExternalLinks: true });
@@ -325,6 +327,7 @@ describe("buildEmbedHandlers", () => {
         showsCoachMarks: true,
         immersive: true,
         washesFirstRunExit: true,
+        declinesProviderRelay: false,
       },
     ]);
     const frameless = makeHandlers({ canImmerse: false });
@@ -339,6 +342,7 @@ describe("buildEmbedHandlers", () => {
         showsCoachMarks: true,
         immersive: false,
         washesFirstRunExit: true,
+        declinesProviderRelay: false,
       },
     ]);
     // Someone else's workspace is neither pulled out nor given local files,
@@ -355,6 +359,7 @@ describe("buildEmbedHandlers", () => {
         showsCoachMarks: false,
         immersive: true,
         washesFirstRunExit: false,
+        declinesProviderRelay: false,
       },
     ]);
   });
@@ -648,6 +653,64 @@ describe("buildEmbedHandlers", () => {
   });
 });
 
+describe("openRequestOnceHeld", () => {
+  it("opens at once a request the stores hold, and reads nothing", () => {
+    const read = vi.fn(() => Promise.resolve());
+    const open = vi.fn();
+
+    openRequestOnceHeld("req-1", "agent-1", () => true, { readPendingRequestsNow: read }, open);
+
+    expect(open).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("opens at once where the feed is sent each request as it is filed, and has nothing to read", () => {
+    const open = vi.fn();
+
+    openRequestOnceHeld("req-1", "agent-1", () => false, {}, open);
+    openRequestOnceHeld(null, "agent-1", () => false, { readPendingRequestsNow: () => Promise.resolve() }, open);
+
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the requests of the card's workspace first for a request the stores do not hold, and opens once they are read", async () => {
+    let finishReading: () => void = () => undefined;
+    const read = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishReading = resolve;
+        }),
+    );
+    const open = vi.fn();
+
+    openRequestOnceHeld("req-1", "agent-1", () => false, { readPendingRequestsNow: read }, open);
+    const openedBeforeTheRead = open.mock.calls.length;
+    finishReading();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(read).toHaveBeenCalledWith("agent-1");
+    expect(openedBeforeTheRead).toBe(0);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it("opens all the same when the read fails, so the review says what it could not find", async () => {
+    const open = vi.fn();
+
+    openRequestOnceHeld(
+      "req-1",
+      "agent-1",
+      () => false,
+      { readPendingRequestsNow: () => Promise.reject(new Error("no")) },
+      open,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(open).toHaveBeenCalledOnce();
+  });
+});
+
 describe("fetchPermissionResolutionEntries", () => {
   afterEach(() => {
     // restoreAllMocks does NOT undo vi.stubGlobal; only this does.
@@ -662,9 +725,8 @@ describe("fetchPermissionResolutionEntries", () => {
       "fetch",
       vi.fn(async (url: string) => {
         requested.push(url);
-        return {
-          ok: true,
-          json: async () => ({
+        return new Response(
+          JSON.stringify({
             resolutions: [
               { request_id: "evt-1", resolution: "granted" },
               { request_id: "evt-2", resolution: "shredded" },
@@ -672,7 +734,7 @@ describe("fetchPermissionResolutionEntries", () => {
               { request_id: "evt-3", resolution: "denied" },
             ],
           }),
-        } as unknown as Response;
+        );
       }),
     );
     expect(await fetchPermissionResolutionEntries("agent-ab12")).toEqual([
@@ -685,15 +747,12 @@ describe("fetchPermissionResolutionEntries", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ ok: false, status: 500 }) as unknown as Response),
+      vi.fn(async () => new Response("", { status: 500 })),
     );
     expect(await fetchPermissionResolutionEntries("agent-ab12")).toBeNull();
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        async () =>
-          ({ ok: true, json: async () => ({}) }) as unknown as Response,
-      ),
+      vi.fn(async () => new Response("{}")),
     );
     expect(await fetchPermissionResolutionEntries("agent-ab12")).toBeNull();
   });

@@ -18,27 +18,36 @@ import { Button } from "../components/Button";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import type { UserFacingError } from "../../models/errors";
 import type { RecoveryKind } from "../../models/health";
-import type { AnyVnode } from "../../testing";
+import type { AnyVnode, LifecycleRequestsFake } from "../../testing";
 import {
   allText,
   attrsOf,
   byId,
   collectVnodes,
+  platformOverLifecycleDeps,
   renderDeep,
   renderRoot,
   renderedText,
 } from "../../testing";
 
-/** Deps that answer nothing and schedule nothing: these tests render a state,
- * they do not drive one. */
-const IDLE_DEPS: LifecycleDeps = {
+const IDLE_REQUESTS: LifecycleRequestsFake = {
   getJson: async () => null,
   postJson: async () => ({ status: 500, body: null }),
   deleteResource: async () => 500,
   openEventSource: () => ({ close: () => {}, onmessage: null, onerror: null }),
-  schedule: () => {},
-  redraw: () => {},
 };
+
+/** Deps that schedule nothing, over requests that answer nothing but for the
+ * ones given: these tests render a state, they do not drive one. */
+function idleDeps(requests: Partial<LifecycleRequestsFake> = {}): LifecycleDeps {
+  return {
+    platform: platformOverLifecycleDeps({ ...IDLE_REQUESTS, ...requests }),
+    schedule: () => {},
+    redraw: () => {},
+  };
+}
+
+const IDLE_DEPS = idleDeps();
 
 const UNRESPONSIVE: RecoveryInfo = {
   agent_id: "agent-33",
@@ -68,10 +77,10 @@ function modelShowing(info: RecoveryInfo): RecoveryModel {
  * dispatch, so a card rendered off one of these sees the state production holds
  * -- which `modelShowing` cannot reproduce. */
 async function modelAttachedTo(info: RecoveryInfo): Promise<RecoveryModel> {
-  const model = new RecoveryModel("agent-33", {
-    ...IDLE_DEPS,
-    getJson: async () => info,
-  });
+  const model = new RecoveryModel(
+    "agent-33",
+    idleDeps({ getJson: async () => info }),
+  );
   await model.load();
   return model;
 }
@@ -82,10 +91,10 @@ async function modelRecoveringOwn(
   info: RecoveryInfo,
   kind: RecoveryKind,
 ): Promise<RecoveryModel> {
-  const model = new RecoveryModel("agent-33", {
-    ...IDLE_DEPS,
-    postJson: async () => ({ status: 202, body: null }),
-  });
+  const model = new RecoveryModel(
+    "agent-33",
+    idleDeps({ postJson: async () => ({ status: 202, body: null }) }),
+  );
   model.info = info;
   await model.dispatchRecovery(kind);
   return model;
@@ -921,10 +930,12 @@ describe("recovery failures on the card", () => {
 
   it("states a restart the app could not begin once, though the refusal wraps the reason in its status", async () => {
     const reason = "Could not start the recovery worker: group exited";
-    const model = new RecoveryModel("agent-33", {
-      ...IDLE_DEPS,
-      postJson: async () => ({ status: 503, body: { error: reason } }),
-    });
+    const model = new RecoveryModel(
+      "agent-33",
+      idleDeps({
+        postJson: async () => ({ status: 503, body: { error: reason } }),
+      }),
+    );
     model.info = { ...UNRESPONSIVE, health: "stuck" };
     await model.dispatchRecovery("restart");
     model.info = {

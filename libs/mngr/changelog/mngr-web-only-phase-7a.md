@@ -1,0 +1,1 @@
+The generated reference for `mngr latchkey` (`docs/commands/secondary/latchkey.md`) covers the new `set-machine-generation` command and the `--gateway-port` and `--doorway-package-directory` options of `forward`.

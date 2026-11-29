@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,6 +15,7 @@ from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr_latchkey.agent_setup import register_agent_for_host
 from imbue.mngr_latchkey.baseline_permissions import SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED
+from imbue.mngr_latchkey.computer_policy import take_over_computer_policy
 from imbue.mngr_latchkey.core import CONFIG_FILENAME
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import SERVICES_CATALOG_FILENAME
@@ -40,8 +42,14 @@ from imbue.mngr_latchkey.remote.credentials import MachineCredentials
 from imbue.mngr_latchkey.remote.credentials import MachineCredentialsError
 from imbue.mngr_latchkey.remote.credentials import _write_machine_policy_record
 from imbue.mngr_latchkey.remote.credentials import can_edit_host_policy_without_reading
+from imbue.mngr_latchkey.remote.credentials import host_policy_path_to_show
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
 from imbue.mngr_latchkey.remote.credentials import migrate_permissions_and_push
+from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import read_host_desktop_egress_rules
+from imbue.mngr_latchkey.remote.credentials import read_host_permissions
+from imbue.mngr_latchkey.remote.credentials import read_host_policy_format_version
+from imbue.mngr_latchkey.remote.errors import MachineOperationOwnedError
 from imbue.mngr_latchkey.remote.errors import MachinePolicyChangedError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 from imbue.mngr_latchkey.remote.mock_outer_host_test import AnsweringVps
@@ -50,18 +58,23 @@ from imbue.mngr_latchkey.remote.mock_outer_host_test import SLACK_GRANTED
 from imbue.mngr_latchkey.remote.mock_outer_host_test import UnreachableVps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import as_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import desktop_latchkey
+from imbue.mngr_latchkey.remote.mock_outer_host_test import documents_sent
 from imbue.mngr_latchkey.remote.mock_outer_host_test import fake_latchkey_binary
 from imbue.mngr_latchkey.remote.mock_outer_host_test import fake_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import grant_host_permissions
 from imbue.mngr_latchkey.remote.mock_outer_host_test import store_accounts
 from imbue.mngr_latchkey.remote.mock_outer_host_test import store_document
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
+from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import desktop_egress_rules_path_for_host
 from imbue.mngr_latchkey.store import dump_permissions_text
+from imbue.mngr_latchkey.store import machine_operations_record_path
+from imbue.mngr_latchkey.store import newer_machine_permissions_path
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.store import plugin_data_dir
 from imbue.mngr_latchkey.store import read_permissions_format_version
 from imbue.mngr_latchkey.store import write_permissions_format_version
+from imbue.mngr_latchkey.testing import MIGRATING_DEVICE_ID
 from imbue.mngr_latchkey.testing import MIGRATION_CONTEXT
 from imbue.mngr_latchkey.testing import rule_keys_of_permissions_json
 
@@ -563,19 +576,32 @@ def test_a_read_of_a_machine_at_this_builds_format_pushes_nothing_back(tmp_path:
     assert len(as_vps(outer).recorded) == 1
 
 
-def test_a_read_adopts_the_machines_stamp_and_refuses_a_policy_a_newer_build_wrote(tmp_path: Path) -> None:
-    """The stamp comes along with the policy it describes; a build that does not know the format then stops."""
+def _a_copy_here_of_a_machine_whose_policy_a_newer_build_wrote(tmp_path: Path) -> MachineCredentials:
+    """A machine holding a policy stamped newer than this build reads, and a copy here from before it was."""
     host_id = HostId.generate()
     outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
     as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION + 1)
+    as_vps(outer).hold_desktop_egress_rules(_SLACK_ROUTED)
     credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    grant_host_permissions(credentials.latchkey, host_id, _SLACK_WRITE_GRANTED)
+    write_permissions_format_version(
+        plugin_data_dir(credentials.latchkey.latchkey_directory), host_id, CURRENT_PERMISSIONS_FORMAT_VERSION
+    )
+    return credentials
+
+
+def test_a_read_refuses_a_policy_a_newer_build_wrote_and_leaves_the_copy_here_as_it_was(tmp_path: Path) -> None:
+    """A build that does not know the format stops before the policy becomes what its own gateway enforces."""
+    credentials = _a_copy_here_of_a_machine_whose_policy_a_newer_build_wrote(tmp_path)
+    host_id, outer = credentials.host_id, credentials.host
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
 
     with pytest.raises(PermissionsFormatNewerError, match=f"format version {CURRENT_PERMISSIONS_FORMAT_VERSION + 1}"):
         credentials.refresh(MIGRATION_CONTEXT)
 
-    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
-    assert permissions_path_for_host(data_dir, host_id).read_text() == SLACK_GRANTED
-    assert read_permissions_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION + 1
+    assert permissions_path_for_host(data_dir, host_id).read_text() == _SLACK_WRITE_GRANTED
+    assert read_permissions_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION
+    assert read_host_policy_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION + 1
     assert as_vps(outer).machine_permissions() == SLACK_GRANTED
     assert len(as_vps(outer).recorded) == 1
 
@@ -861,24 +887,6 @@ def test_a_grant_lands_both_halves_on_the_machine_in_one_round_trip(tmp_path: Pa
 
     assert as_vps(outer).machine_accounts() == {"github": ["kept@example.com"], "slack": ["a@example.com"]}
     assert as_vps(outer).machine_permissions() == project_policy_for_machine(SLACK_GRANTED)
-    assert len(as_vps(outer).recorded) == 1
-    assert as_vps(outer).written == []
-
-
-def test_a_grant_that_changes_a_route_lands_all_three_on_the_machine_in_one_round_trip(tmp_path: Path) -> None:
-    host_id = HostId.generate()
-    outer = fake_vps(tmp_path, {"github": ["kept@example.com"]})
-    credentials = _having_read_the_machine(
-        _credentials_of(tmp_path, host_id, outer, machine_accounts={"slack": ["a@example.com"]})
-    )
-
-    credentials.connect_service_with_permissions_and_desktop_egress_rules(
-        "slack", "a@example.com", SLACK_GRANTED, _SLACK_ROUTED
-    )
-
-    assert as_vps(outer).machine_accounts() == {"github": ["kept@example.com"], "slack": ["a@example.com"]}
-    assert as_vps(outer).machine_permissions() == project_policy_for_machine(SLACK_GRANTED)
-    assert as_vps(outer).machine_desktop_egress_rules() == _SLACK_ROUTED
     assert len(as_vps(outer).recorded) == 1
     assert as_vps(outer).written == []
 
@@ -1243,3 +1251,610 @@ def test_forgetting_a_request_with_an_unsafe_id_is_refused_by_the_machine(tmp_pa
 
     with pytest.raises(RemoteGatewayError, match="refusing a request id with unexpected characters"):
         _credentials_of(tmp_path, host_id, outer).forget_permission_request("../escape")
+
+
+# Every operation a doorway names (``OPERATION_NAMES`` in ``libs/doorway/src/operations/types.ts``).
+_EVERY_OPERATION = (
+    "snapshot",
+    "catalog",
+    "credentials.add",
+    "credentials.clear",
+    "credentials.check",
+    "services.register",
+    "services.remove",
+    "policy.grant",
+    "policy.toggle",
+    "policy.revoke",
+    "devices.announce",
+    "devices",
+)
+_CUSTOM_SERVICE = "custom_https_example_com"
+_CUSTOM_SERVICE_REGISTERED = (
+    '{"registeredServices": {"custom_https_example_com": {"baseApiUrl": "https://example.com/"}, '
+    '"custom_https_other_test": {"baseApiUrl": "https://other.test/"}}}'
+)
+
+
+def _having_read_a_machine_that_names(
+    credentials: MachineCredentials, operations: Sequence[str]
+) -> MachineCredentials:
+    """``credentials`` after a read of its machine that named ``operations``, with the read taken off the recording."""
+    as_vps(credentials.host).name_operations(operations)
+    credentials.refresh(MIGRATION_CONTEXT)
+    as_vps(credentials.host).recorded.clear()
+    return credentials
+
+
+def _sign_in_here(credentials: MachineCredentials, accounts_by_service: Mapping[str, Sequence[str]]) -> None:
+    """Leave accounts in the machine store here, as a sign-in made after the last read of the machine does."""
+    write_machine_credentials(_machine_store_of(credentials), store_document(accounts_by_service), "2")
+
+
+def _custom_services_registered_on_the_machine(outer: OuterHostInterface) -> dict[str, JsonValue]:
+    """The custom services the machine's config registers, without the bundled ones every snapshot carries."""
+    registered = json.loads(as_vps(outer).machine_config() or "{}").get("registeredServices", {})
+    return {name: entry for name, entry in registered.items() if name.startswith("custom_")}
+
+
+def test_a_read_records_the_operations_the_machine_names(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    as_vps(outer).name_operations(["snapshot", "credentials.add"])
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    named_before_the_read = operations_named_by_machine(data_dir, host_id)
+
+    fetched = credentials.refresh(MIGRATION_CONTEXT)
+
+    assert named_before_the_read == frozenset()
+    assert fetched.operations == frozenset({"snapshot", "credentials.add"})
+    assert operations_named_by_machine(data_dir, host_id) == frozenset({"snapshot", "credentials.add"})
+
+
+def test_a_later_read_that_names_no_operation_records_none(tmp_path: Path) -> None:
+    """A machine taken back to the package stops being treated as one whose doorway owns anything."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), _EVERY_OPERATION
+    )
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    named_by_the_first_read = operations_named_by_machine(data_dir, host_id)
+    as_vps(outer).name_operations([])
+
+    fetched = credentials.refresh(MIGRATION_CONTEXT)
+
+    assert named_by_the_first_read == frozenset(_EVERY_OPERATION)
+    assert fetched.operations == frozenset()
+    assert operations_named_by_machine(data_dir, host_id) == frozenset()
+
+
+def test_the_operations_a_machine_named_stay_on_record_when_its_policy_record_is_dropped(tmp_path: Path) -> None:
+    """A push the machine refuses drops what is on record of its policy, which says nothing of what it serves."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), ["credentials.add"]
+    )
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    as_vps(outer).hold_permissions(_SLACK_WRITE_GRANTED)
+
+    with pytest.raises(MachinePolicyChangedError, match="holds another policy"):
+        credentials.set_permissions(_EMPTY_POLICY)
+
+    assert not can_edit_host_policy_without_reading(data_dir, host_id)
+    assert operations_named_by_machine(data_dir, host_id) == frozenset({"credentials.add"})
+
+
+def test_a_record_of_operations_that_cannot_be_read_is_an_error_rather_than_no_operation(tmp_path: Path) -> None:
+    """Reading it as naming nothing would let through the pushes it is there to stop."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {"slack": ["gone@example.com"]})
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    machine_operations_record_path(data_dir, host_id).write_text('{"operations": "credentials.clear"}')
+
+    with pytest.raises(LatchkeyStoreError, match="not one this build can read"):
+        operations_named_by_machine(data_dir, host_id)
+    with pytest.raises(LatchkeyStoreError, match="not one this build can read"):
+        credentials.disconnect_account("slack", "gone@example.com", is_service_deregistered=False)
+
+    assert as_vps(outer).recorded == []
+
+
+_CONNECTS = [
+    pytest.param(lambda credentials: credentials.connect_service("slack", "a@example.com"), id="connect"),
+    pytest.param(
+        lambda credentials: credentials.connect_service_with_permissions("slack", "a@example.com", SLACK_GRANTED),
+        id="grant",
+    ),
+]
+
+
+@pytest.mark.parametrize("connect", _CONNECTS)
+def test_no_credential_is_pushed_to_a_machine_that_names_the_operation_that_adds_one(
+    tmp_path: Path, connect: Callable[[MachineCredentials], None]
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {"github": ["kept@example.com"]})
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), ["credentials.add"]
+    )
+    _sign_in_here(credentials, {"slack": ["a@example.com"]})
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation credentials\.add") as refused:
+        connect(credentials)
+
+    assert (refused.value.host_id, refused.value.operation) == (host_id, "credentials.add")
+    assert as_vps(outer).recorded == []
+    assert as_vps(outer).machine_accounts() == {"github": ["kept@example.com"]}
+    assert as_vps(outer).machine_permissions() is None
+    assert as_vps(outer).machine_desktop_egress_rules() is None
+
+
+@pytest.mark.parametrize("connect", _CONNECTS)
+def test_a_credential_is_pushed_to_a_machine_whose_last_read_named_no_operation(
+    tmp_path: Path, connect: Callable[[MachineCredentials], None]
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {"github": ["kept@example.com"]})
+    credentials = _having_read_a_machine_that_names(_credentials_of(tmp_path, host_id, outer, machine_accounts={}), [])
+    _sign_in_here(credentials, {"slack": ["a@example.com"]})
+
+    connect(credentials)
+
+    assert as_vps(outer).machine_accounts() == {"github": ["kept@example.com"], "slack": ["a@example.com"]}
+    assert len(as_vps(outer).recorded) == 1
+
+
+def test_no_custom_service_is_connected_on_a_machine_that_names_the_operation_that_registers_one(
+    tmp_path: Path,
+) -> None:
+    """The config a connect of a custom service installs is a registration, whatever owns the credential."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), ["services.register"]
+    )
+    _sign_in_here(credentials, {_CUSTOM_SERVICE: [""], "slack": ["a@example.com"]})
+    _register_in_machine_store(credentials, _CUSTOM_SERVICE, "example.com")
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation services\.register"):
+        credentials.connect_service(_CUSTOM_SERVICE, "")
+    commands_sent_by_the_refused_connect = list(as_vps(outer).recorded)
+    credentials.connect_service("slack", "a@example.com")
+
+    assert commands_sent_by_the_refused_connect == []
+    assert as_vps(outer).machine_config() is None
+    # A builtin service registers nothing, so its credential is not this operation's to carry.
+    assert as_vps(outer).machine_accounts() == {"slack": ["a@example.com"]}
+
+
+def test_no_account_is_cleared_on_a_machine_that_names_the_operation_that_clears_one(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {"slack": ["gone@example.com"]})
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), ["credentials.clear"]
+    )
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation credentials\.clear"):
+        credentials.disconnect_account("slack", "gone@example.com", is_service_deregistered=False)
+
+    assert as_vps(outer).recorded == []
+    assert as_vps(outer).machine_accounts() == {"slack": ["gone@example.com"]}
+
+
+def test_no_custom_service_is_deregistered_on_a_machine_that_names_the_operation_that_removes_one(
+    tmp_path: Path,
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {_CUSTOM_SERVICE: [""]})
+    as_vps(outer).hold_config(_CUSTOM_SERVICE_REGISTERED)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), ["services.remove"]
+    )
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation services\.remove"):
+        credentials.disconnect_account(_CUSTOM_SERVICE, "", is_service_deregistered=True)
+    commands_sent_by_the_refused_disconnect = list(as_vps(outer).recorded)
+    accounts_after_the_refused_disconnect = as_vps(outer).machine_accounts()
+    credentials.disconnect_account(_CUSTOM_SERVICE, "", is_service_deregistered=False)
+
+    assert commands_sent_by_the_refused_disconnect == []
+    assert accounts_after_the_refused_disconnect == {_CUSTOM_SERVICE: [""]}
+    # A clear that deregisters nothing is not this operation's to carry.
+    assert as_vps(outer).machine_accounts() == {}
+    assert set(_custom_services_registered_on_the_machine(outer)) == {_CUSTOM_SERVICE, "custom_https_other_test"}
+
+
+def test_a_connect_stops_at_a_read_of_the_config_that_finds_the_machine_naming_its_operation(tmp_path: Path) -> None:
+    """A machine moved to a doorway since this computer last read it says so in the read a connect begins with."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={_CUSTOM_SERVICE: [""]})
+    _register_in_machine_store(credentials, _CUSTOM_SERVICE, "example.com")
+    as_vps(outer).name_operations(["credentials.add", "services.register"])
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation credentials\.add"):
+        credentials.connect_service(_CUSTOM_SERVICE, "")
+
+    assert len(as_vps(outer).recorded) == 1
+    assert documents_sent(as_vps(outer).recorded_commands(), "apply-state") == []
+    assert as_vps(outer).machine_config() is None
+    assert as_vps(outer).machine_accounts() == {}
+    assert operations_named_by_machine(plugin_data_dir(credentials.latchkey.latchkey_directory), host_id) == frozenset(
+        {"credentials.add", "services.register"}
+    )
+
+
+def test_a_deregistering_disconnect_stops_at_a_read_of_the_config_that_finds_the_machine_naming_its_operation(
+    tmp_path: Path,
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {_CUSTOM_SERVICE: [""]})
+    as_vps(outer).hold_config(_CUSTOM_SERVICE_REGISTERED)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    as_vps(outer).name_operations(["services.remove"])
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation services\.remove"):
+        credentials.disconnect_account(_CUSTOM_SERVICE, "", is_service_deregistered=True)
+
+    assert len(as_vps(outer).recorded) == 1
+    assert documents_sent(as_vps(outer).recorded_commands(), "apply-state") == []
+    assert as_vps(outer).machine_accounts() == {_CUSTOM_SERVICE: [""]}
+    assert as_vps(outer).machine_config() == _CUSTOM_SERVICE_REGISTERED
+
+
+def test_a_push_of_the_policy_reaches_a_machine_that_names_every_operation(tmp_path: Path) -> None:
+    """The policy, alone or with the desktop egress rules, travels on the fingerprint whatever the machine names."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), _EVERY_OPERATION
+    )
+
+    credentials.set_permissions(_SLACK_WRITE_GRANTED)
+    policy_after_the_first_push = as_vps(outer).machine_permissions()
+    credentials.set_permissions_and_desktop_egress_rules(_EMPTY_POLICY, _SLACK_ROUTED)
+
+    assert policy_after_the_first_push == project_policy_for_machine(_SLACK_WRITE_GRANTED)
+    assert as_vps(outer).machine_permissions() == project_policy_for_machine(_EMPTY_POLICY)
+    assert as_vps(outer).machine_desktop_egress_rules() == _SLACK_ROUTED
+    assert len(as_vps(outer).recorded) == 2
+
+
+def test_a_read_seeds_a_machine_that_names_every_operation(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    latchkey = desktop_latchkey(tmp_path, host_id=host_id, machine_accounts={})
+    grant_host_permissions(latchkey, host_id, SLACK_GRANTED)
+    write_permissions_format_version(
+        plugin_data_dir(latchkey.latchkey_directory), host_id, CURRENT_PERMISSIONS_FORMAT_VERSION
+    )
+    outer = fake_vps(tmp_path, machine_permissions=None)
+    as_vps(outer).name_operations(_EVERY_OPERATION)
+
+    MachineCredentials(host=outer, latchkey=latchkey, host_id=host_id).refresh(MIGRATION_CONTEXT)
+
+    assert as_vps(outer).machine_permissions() == project_policy_for_machine(SLACK_GRANTED)
+
+
+def test_a_read_hands_a_migrated_policy_back_to_a_machine_that_names_every_operation(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
+    as_vps(outer).name_operations(_EVERY_OPERATION)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    stamp_before_the_read = as_vps(outer).machine_permissions_format_version()
+
+    fetched = credentials.refresh(MIGRATION_CONTEXT)
+
+    assert stamp_before_the_read is None
+    assert fetched.permissions_format_version == CURRENT_PERMISSIONS_FORMAT_VERSION
+    assert as_vps(outer).machine_permissions_format_version() == CURRENT_PERMISSIONS_FORMAT_VERSION
+    assert len(as_vps(outer).recorded) == 2
+
+
+def test_a_read_without_a_migration_context_adopts_an_older_policy_as_the_machine_holds_it(tmp_path: Path) -> None:
+    """Nothing is migrated and nothing is pushed: the copy here and what is returned say the format the machine does."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+
+    fetched = credentials.refresh(None)
+
+    assert fetched.permissions_format_version == 0
+    assert fetched.permissions_json == SLACK_GRANTED
+    assert permissions_path_for_host(data_dir, host_id).read_text() == SLACK_GRANTED
+    assert read_permissions_format_version(data_dir, host_id) == 0
+    assert as_vps(outer).machine_permissions() == SLACK_GRANTED
+    assert as_vps(outer).machine_permissions_format_version() is None
+    assert len(as_vps(outer).recorded) == 1
+    assert can_edit_host_policy_without_reading(data_dir, host_id)
+
+
+def test_a_read_without_a_migration_context_reports_a_policy_a_newer_build_wrote_and_adopts_none_of_it(
+    tmp_path: Path,
+) -> None:
+    credentials = _a_copy_here_of_a_machine_whose_policy_a_newer_build_wrote(tmp_path)
+    host_id, outer = credentials.host_id, credentials.host
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+
+    fetched = credentials.refresh(None)
+
+    assert fetched.permissions_format_version == CURRENT_PERMISSIONS_FORMAT_VERSION + 1
+    assert fetched.permissions_json == SLACK_GRANTED
+    # What a caller shows is the machine's policy, in the machine's format, from a file that is not the copy.
+    assert read_host_policy_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION + 1
+    assert host_policy_path_to_show(data_dir, host_id) != permissions_path_for_host(data_dir, host_id)
+    assert host_policy_path_to_show(data_dir, host_id).read_text() == SLACK_GRANTED
+    assert permissions_path_for_host(data_dir, host_id).read_text() == _SLACK_WRITE_GRANTED
+    assert read_permissions_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION
+    assert read_host_desktop_egress_rules(data_dir, host_id) == _SLACK_ROUTED
+    assert as_vps(outer).machine_permissions() == SLACK_GRANTED
+    assert as_vps(outer).machine_permissions_format_version() == CURRENT_PERMISSIONS_FORMAT_VERSION + 1
+    assert len(as_vps(outer).recorded) == 1
+
+
+def test_no_policy_is_pushed_on_top_of_one_a_newer_build_wrote(tmp_path: Path) -> None:
+    """The copy here is not the machine's, so what was on record of the machine's policy goes with the read."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    credentials.refresh(None)
+    was_editable_before_the_newer_build_wrote = can_edit_host_policy_without_reading(data_dir, host_id)
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION + 1)
+    credentials.refresh(None)
+    as_vps(outer).recorded.clear()
+
+    with pytest.raises(MachinePolicyChangedError, match="has not read the machine"):
+        credentials.set_permissions(_SLACK_WRITE_GRANTED)
+
+    assert was_editable_before_the_newer_build_wrote
+    assert not can_edit_host_policy_without_reading(data_dir, host_id)
+    assert as_vps(outer).recorded == []
+    assert as_vps(outer).machine_permissions() == SLACK_GRANTED
+
+
+def test_a_read_of_a_policy_back_in_a_format_this_build_reads_adopts_it_and_forgets_the_newer_format(
+    tmp_path: Path,
+) -> None:
+    credentials = _a_copy_here_of_a_machine_whose_policy_a_newer_build_wrote(tmp_path)
+    host_id, outer = credentials.host_id, credentials.host
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    credentials.refresh(None)
+    format_while_the_machines_was_newer = read_host_policy_format_version(data_dir, host_id)
+    as_vps(outer).hold_permissions_format_version(0)
+
+    credentials.refresh(None)
+
+    assert format_while_the_machines_was_newer == CURRENT_PERMISSIONS_FORMAT_VERSION + 1
+    assert read_host_policy_format_version(data_dir, host_id) == 0
+    assert read_permissions_format_version(data_dir, host_id) == 0
+    assert host_policy_path_to_show(data_dir, host_id) == permissions_path_for_host(data_dir, host_id)
+    assert permissions_path_for_host(data_dir, host_id).read_text() == SLACK_GRANTED
+    assert not newer_machine_permissions_path(data_dir, host_id).exists()
+
+
+def test_registering_a_service_installs_the_machines_config_with_the_one_entry_added(tmp_path: Path) -> None:
+    """The registration another computer made there stays, and nothing but the config travels."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {"slack": ["kept@example.com"]})
+    as_vps(outer).hold_config(
+        '{"registeredServices": {"custom_https_other_test": {"baseApiUrl": "https://other.test/"}}}'
+    )
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={_CUSTOM_SERVICE: [""]})
+    _register_in_machine_store(credentials, _CUSTOM_SERVICE, "example.com")
+
+    credentials.register_service(_CUSTOM_SERVICE)
+
+    assert _custom_services_registered_on_the_machine(outer) == {
+        "custom_https_other_test": {"baseApiUrl": "https://other.test/"},
+        _CUSTOM_SERVICE: {"baseApiUrl": "https://example.com/"},
+    }
+    assert as_vps(outer).machine_accounts() == {"slack": ["kept@example.com"]}
+    # One read, then one apply that carries the config alone.
+    assert len(as_vps(outer).recorded) == 2
+    assert [set(document) for document in documents_sent(as_vps(outer).recorded_commands(), "apply-state")] == [
+        {"config_json"}
+    ]
+    assert set(_machine_store_custom_services(credentials)) == {_CUSTOM_SERVICE, "custom_https_other_test"}
+
+
+def test_registering_a_service_that_is_not_a_custom_one_is_refused_before_the_machine_is_reached(
+    tmp_path: Path,
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+
+    with pytest.raises(MachineCredentialsError, match="only a custom service"):
+        credentials.register_service("slack")
+
+    assert as_vps(outer).recorded == []
+
+
+def test_deregistering_a_service_installs_the_machines_config_without_the_one_entry(tmp_path: Path) -> None:
+    """Only the registration goes: the service's credential and every other registration stay."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {_CUSTOM_SERVICE: [""]})
+    as_vps(outer).hold_config(_CUSTOM_SERVICE_REGISTERED)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+
+    credentials.deregister_service(_CUSTOM_SERVICE)
+
+    assert _custom_services_registered_on_the_machine(outer) == {
+        "custom_https_other_test": {"baseApiUrl": "https://other.test/"}
+    }
+    assert as_vps(outer).machine_accounts() == {_CUSTOM_SERVICE: [""]}
+    assert len(as_vps(outer).recorded) == 2
+    assert [set(document) for document in documents_sent(as_vps(outer).recorded_commands(), "apply-state")] == [
+        {"config_json"}
+    ]
+
+
+def test_no_service_is_registered_or_deregistered_alone_on_a_machine_that_names_the_operation_that_does_it(
+    tmp_path: Path,
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    as_vps(outer).hold_config(_CUSTOM_SERVICE_REGISTERED)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}), ["services.register", "services.remove"]
+    )
+    _register_in_machine_store(credentials, "custom_https_new_test", "new.test")
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation services\.register"):
+        credentials.register_service("custom_https_new_test")
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation services\.remove"):
+        credentials.deregister_service(_CUSTOM_SERVICE)
+
+    assert as_vps(outer).recorded == []
+    assert as_vps(outer).machine_config() == _CUSTOM_SERVICE_REGISTERED
+
+
+# What a doorway names once it keeps its machine's policy, its routes and its requests itself.
+_OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY = (
+    *_EVERY_OPERATION,
+    "policy.route",
+    "requests",
+    "requests.resolve",
+)
+
+
+def test_the_policy_this_computer_keeps_is_its_own_once_the_machine_names_the_operation_that_sets_a_route(
+    tmp_path: Path,
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    credentials = _credentials_of(tmp_path, host_id, outer, machine_accounts={})
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    is_own_before_any_read = is_host_policy_this_computers_own(data_dir, host_id)
+
+    _having_read_a_machine_that_names(credentials, _EVERY_OPERATION)
+    is_own_for_a_machine_that_takes_whole_policies = is_host_policy_this_computers_own(data_dir, host_id)
+    _having_read_a_machine_that_names(credentials, _OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY)
+
+    assert not is_own_before_any_read
+    assert not is_own_for_a_machine_that_takes_whole_policies
+    assert is_host_policy_this_computers_own(data_dir, host_id)
+
+
+def test_a_read_of_a_machine_that_keeps_its_own_policy_adopts_its_credentials_and_neither_its_policy_nor_its_rules(
+    tmp_path: Path,
+) -> None:
+    host_id = HostId.generate()
+    latchkey = desktop_latchkey(tmp_path, host_id=host_id, machine_accounts={})
+    grant_host_permissions(latchkey, host_id, _SLACK_WRITE_GRANTED)
+    data_dir = plugin_data_dir(latchkey.latchkey_directory)
+    outer = fake_vps(tmp_path, {"slack": ["a@example.com"]}, machine_permissions=SLACK_GRANTED)
+    as_vps(outer).hold_desktop_egress_rules(_SLACK_ROUTED)
+    as_vps(outer).hold_permissions_format_version(2)
+    as_vps(outer).name_operations(_OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY)
+
+    MachineCredentials(host=outer, latchkey=latchkey, host_id=host_id).refresh(MIGRATION_CONTEXT)
+
+    assert store_accounts(machine_credentials_path(data_dir, host_id).read_bytes()) == {"slack": ["a@example.com"]}
+    assert read_host_permissions(data_dir, host_id) == _SLACK_WRITE_GRANTED
+    assert read_host_desktop_egress_rules(data_dir, host_id) is None
+    assert read_permissions_format_version(data_dir, host_id) == 0
+    assert not can_edit_host_policy_without_reading(data_dir, host_id)
+    # One read, and nothing sent: the policy the machine holds is neither migrated nor replaced.
+    assert len(as_vps(outer).recorded) == 1
+    assert as_vps(outer).machine_permissions() == SLACK_GRANTED
+    assert as_vps(outer).machine_permissions_format_version() == 2
+
+
+def test_a_first_read_of_a_machine_that_answers_the_stamp_of_its_own_policy_and_no_policy_seeds_nothing(
+    tmp_path: Path,
+) -> None:
+    """A doorway answers the stamp of its machine's own policy and none of the policy, which is no machine to seed."""
+    host_id = HostId.generate()
+    latchkey = desktop_latchkey(tmp_path, host_id=host_id, machine_accounts={})
+    grant_host_permissions(latchkey, host_id, SLACK_GRANTED)
+    data_dir = plugin_data_dir(latchkey.latchkey_directory)
+    write_permissions_format_version(data_dir, host_id, CURRENT_PERMISSIONS_FORMAT_VERSION)
+    outer = fake_vps(tmp_path, {"slack": ["a@example.com"]}, machine_permissions=None)
+    as_vps(outer).hold_permissions_format_version(2)
+    as_vps(outer).name_operations(_OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY)
+
+    fetched = MachineCredentials(host=outer, latchkey=latchkey, host_id=host_id).refresh(MIGRATION_CONTEXT)
+
+    assert (fetched.permissions_json, fetched.permissions_format_version) == (None, 2)
+    assert store_accounts(machine_credentials_path(data_dir, host_id).read_bytes()) == {"slack": ["a@example.com"]}
+    assert read_host_permissions(data_dir, host_id) == SLACK_GRANTED
+    assert read_permissions_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION
+    assert host_policy_path_to_show(data_dir, host_id) == permissions_path_for_host(data_dir, host_id)
+    # One read, and nothing sent: no seed, no migration.
+    assert len(as_vps(outer).recorded) == 1
+    assert as_vps(outer).machine_permissions() is None
+    assert as_vps(outer).machine_permissions_format_version() == 2
+
+
+_POLICY_PUSHES = [
+    pytest.param(lambda credentials: credentials.set_permissions(_SLACK_WRITE_GRANTED), id="policy"),
+    pytest.param(
+        lambda credentials: credentials.set_permissions_and_desktop_egress_rules(_SLACK_WRITE_GRANTED, _SLACK_ROUTED),
+        id="policy-with-rules",
+    ),
+    pytest.param(
+        lambda credentials: migrate_permissions_and_push(
+            credentials.host, credentials.latchkey, credentials.host_id, MIGRATION_CONTEXT, None
+        ),
+        id="migration",
+    ),
+]
+
+
+@pytest.mark.parametrize("push", _POLICY_PUSHES)
+def test_no_policy_is_pushed_to_a_machine_that_keeps_its_own(
+    tmp_path: Path, push: Callable[[MachineCredentials], object]
+) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}),
+        _OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY,
+    )
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    # A copy from before stamps, which a migration would otherwise rewrite and push.
+    grant_host_permissions(credentials.latchkey, host_id, _SLACK_WRITE_GRANTED)
+
+    with pytest.raises(MachineOperationOwnedError, match=r"names the operation policy\.route") as refused:
+        push(credentials)
+
+    assert (refused.value.host_id, refused.value.operation) == (host_id, "policy.route")
+    assert as_vps(outer).recorded == []
+    assert as_vps(outer).machine_permissions() == SLACK_GRANTED
+    assert as_vps(outer).machine_desktop_egress_rules() is None
+    assert read_host_permissions(data_dir, host_id) == _SLACK_WRITE_GRANTED
+
+
+def test_a_policy_this_computer_took_over_stays_its_own_when_a_later_read_names_no_operation(tmp_path: Path) -> None:
+    """What a machine says of itself later cannot make the file a copy of its policy again."""
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=SLACK_GRANTED)
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION)
+    credentials = _having_read_a_machine_that_names(
+        _credentials_of(tmp_path, host_id, outer, machine_accounts={}),
+        _OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY,
+    )
+    data_dir = plugin_data_dir(credentials.latchkey.latchkey_directory)
+    take_over_computer_policy(data_dir, host_id, MIGRATING_DEVICE_ID, None, ())
+    policy_path = permissions_path_for_host(data_dir, host_id)
+    policy_taken_over = policy_path.read_bytes()
+    as_vps(outer).name_operations([])
+
+    credentials.refresh(MIGRATION_CONTEXT)
+    with pytest.raises(MachineOperationOwnedError, match=r"policy\.route"):
+        credentials.set_permissions(_SLACK_WRITE_GRANTED)
+
+    assert operations_named_by_machine(data_dir, host_id) == frozenset()
+    assert is_host_policy_this_computers_own(data_dir, host_id)
+    assert policy_path.read_bytes() == policy_taken_over
+    # The read alone: nothing was sent to the machine.
+    assert len(as_vps(outer).recorded) == 1
+    assert as_vps(outer).machine_permissions() == SLACK_GRANTED

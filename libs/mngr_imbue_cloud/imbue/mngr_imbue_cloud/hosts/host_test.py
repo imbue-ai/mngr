@@ -1,6 +1,7 @@
 import json
 import shlex
 from collections.abc import Mapping
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,9 @@ from pydantic import PrivateAttr
 
 from imbue.mngr.errors import AgentNotFoundOnHostError
 from imbue.mngr.interfaces.data_types import CommandResult
+from imbue.mngr.interfaces.host import AgentProvisioningOptions
 from imbue.mngr.interfaces.host import CreateAgentOptions
+from imbue.mngr.interfaces.host import UploadFileSpec
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import AgentTypeName
@@ -449,3 +452,78 @@ def test_freshly_leased_host_answers_published_endpoints_from_its_lease(
 
     assert host.get_published_endpoints() == [leased]
     assert source.asked_host_ids == []
+
+
+def _options_uploading(uploads: Sequence[UploadFileSpec]) -> CreateAgentOptions:
+    return CreateAgentOptions(
+        name=AgentName("system-services"),
+        agent_type=AgentTypeName("generic"),
+        command=CommandString("sleep 1"),
+        provisioning=AgentProvisioningOptions(upload_files=tuple(uploads)),
+    )
+
+
+def _adopt_baked_agent_and_provision(
+    host: ImbueCloudHost, local_provider: LocalProviderInstance, work_dir: Path, options: CreateAgentOptions
+) -> None:
+    """Run the fast path's create steps up to the point where the create starts the agent."""
+    assert host.pre_baked_agent_id is not None
+    _write_baked_agent_data(
+        local_provider, host.pre_baked_agent_id, _baked_agent_data(host.pre_baked_agent_id, work_dir)
+    )
+    agent = host.create_agent_state(work_dir, options)
+    host.provision_agent(agent, options, host.mngr_ctx)
+
+
+# this tests: IF a create on the fast path (the baked agent adopted, mngr's provisioning skipped) names uploads
+# THEN: each is on the host when provisioning returns, which is before the create starts the agent
+def test_the_fast_path_writes_the_uploads_of_the_create(
+    local_provider: LocalProviderInstance, temp_work_dir: Path, tmp_path: Path
+) -> None:
+    lease_agent_id = AgentId.generate()
+    host = make_local_host_of_class(
+        local_provider,
+        ImbueCloudHost,
+        pre_baked_agent_id=lease_agent_id,
+        published_endpoint_source=MockLeasePublishedEndpoints(),
+    )
+    local_file = tmp_path / "local-note.txt"
+    local_file.write_text("uploaded-39117")
+    remote_file = tmp_path / "remote" / "note.txt"
+
+    _adopt_baked_agent_and_provision(
+        host,
+        local_provider,
+        temp_work_dir,
+        _options_uploading([UploadFileSpec(local_path=local_file, remote_path=remote_file)]),
+    )
+
+    assert remote_file.read_text() == "uploaded-39117"
+    assert not _agent_shared_lib_path(local_provider, lease_agent_id).exists()
+
+
+# this tests: IF a fast-path create names a mode for a document it uploads
+# THEN: the document is on the host as it came, with that mode
+def test_the_fast_path_writes_an_upload_as_it_came_with_the_mode_it_names(
+    local_provider: LocalProviderInstance, temp_work_dir: Path, tmp_path: Path
+) -> None:
+    host = make_local_host_of_class(
+        local_provider,
+        ImbueCloudHost,
+        pre_baked_agent_id=AgentId.generate(),
+        published_endpoint_source=MockLeasePublishedEndpoints(),
+    )
+    document = {"schema": 1, "timezone": {"zone": "Europe/Berlin"}, "backups": {"destination": "IMBUE_CLOUD"}}
+    local_document = tmp_path / "local_initial_data.json"
+    local_document.write_text(json.dumps(document))
+    remote_document = tmp_path / "host-dir" / "initial_data.json"
+
+    _adopt_baked_agent_and_provision(
+        host,
+        local_provider,
+        temp_work_dir,
+        _options_uploading([UploadFileSpec(local_path=local_document, remote_path=remote_document, mode="0600")]),
+    )
+
+    assert json.loads(remote_document.read_text()) == document
+    assert remote_document.stat().st_mode & 0o777 == 0o600

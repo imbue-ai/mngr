@@ -52,7 +52,6 @@ from imbue.imbue_common.logging import setup_logging
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.public_email_domains import PUBLIC_EMAIL_DOMAINS
 from imbue.minds.desktop_client.api_models import IdentityRecordResponse
-from imbue.minds.desktop_client.api_models import InvitationOutcomesResponse
 from imbue.minds.desktop_client.api_models import MachineSharingResponse
 from imbue.minds.desktop_client.api_models import SharingGrantList
 from imbue.minds.desktop_client.api_models import SharingGrantsDocument
@@ -60,6 +59,7 @@ from imbue.minds.desktop_client.api_models import SharingReadinessResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentsResponse
 from imbue.minds.desktop_client.ui_api_options import WorkspaceOptionsAccount
 from imbue.minds.desktop_client.ui_api_options import WorkspaceOptionsData
+from imbue.minds.desktop_client.ui_api_passthrough import PASSTHROUGH_UPSTREAM_HEADER
 from imbue.minds.errors import MindError
 
 # Wide enough for the options card with room around it, tall enough that the
@@ -75,6 +75,10 @@ HOST_ID: Final[str] = "host-00000000000000000000000000000001"
 GRANTER_EMAIL: Final[str] = "alice@example.com"
 
 WHOLE_SERVICE: Final[str] = "system_interface"
+GRANTER_USER_ID: Final[str] = "user-alice"
+# Where the panel's requests to the workspace's shell and to the connector travel on the desktop.
+_WORKSPACE_PASSTHROUGH: Final[str] = f"/ui/api/passthrough/workspace/{AGENT_ID}/{WHOLE_SERVICE}"
+_CONNECTOR_PASSTHROUGH: Final[str] = f"/ui/api/passthrough/connector/{GRANTER_USER_ID}"
 APP_SERVICES: Final[tuple[str, ...]] = ("notes", "kanban")
 # The mock's third nav entry, chat, is a system app: listed under the nav's
 # collapsed System group.
@@ -213,9 +217,9 @@ def _options_payload(labels: Mapping[str, str]) -> str:
         account_email=GRANTER_EMAIL,
         account_display_name="Alice Nguyen",
         current_account=WorkspaceOptionsAccount(
-            user_id="user-alice", email=GRANTER_EMAIL, display_name="Alice Nguyen"
+            user_id=GRANTER_USER_ID, email=GRANTER_EMAIL, display_name="Alice Nguyen"
         ),
-        accounts=(WorkspaceOptionsAccount(user_id="user-alice", email=GRANTER_EMAIL, display_name="Alice Nguyen"),),
+        accounts=(WorkspaceOptionsAccount(user_id=GRANTER_USER_ID, email=GRANTER_EMAIL, display_name="Alice Nguyen"),),
         app_services=APP_SERVICES,
         system_services=SYSTEM_SERVICES,
         service_labels=dict(labels),
@@ -258,8 +262,17 @@ class ShareRouteStubs(MutableModel):
         if path == f"/ui/api/workspaces/{AGENT_ID}/options":
             _fulfill(route, _options_payload(self.frame.sharing.service_labels))
             return
-        if path == "/ui/api/users/resolve":
+        if path == f"{_WORKSPACE_PASSTHROUGH}/api/workspace/status":
+            # A workspace on a template from before the workspace routes, so the panel reads and saves
+            # through the backend's routes below.
+            _fulfill_forwarded(route, json.dumps({"detail": "Not Found"}), status=404)
+            return
+        if path == f"{_CONNECTOR_PASSTHROUGH}/users/resolve":
             self._handle_resolve(route)
+            return
+        if path == f"{_CONNECTOR_PASSTHROUGH}/shares/{HOST_ID}/invitation-outcomes":
+            # Nobody in these frames has been invited or has visited yet.
+            _fulfill_forwarded(route, json.dumps({"host_id": HOST_ID, "outcomes": []}))
             return
         share_base = f"/api/v1/workspace-sharing/{AGENT_ID}"
         if path == f"{share_base}/readiness":
@@ -271,10 +284,6 @@ class ShareRouteStubs(MutableModel):
         if path == f"{share_base}/agents":
             # No frame invites an agent, so the section under the list is empty.
             _fulfill(route, VisitingAgentsResponse(agents=()).model_dump_json())
-            return
-        if path == f"{share_base}/invitation-outcomes":
-            # Nobody in these frames has been invited or has visited yet.
-            _fulfill(route, InvitationOutcomesResponse(outcomes=()).model_dump_json())
             return
         if path == share_base:
             self._handle_share_state(route)
@@ -292,9 +301,7 @@ class ShareRouteStubs(MutableModel):
         Every account the mock draws is already a stored grant, so it arrives
         with the status document's identities rather than through this lookup.
         """
-        body = json.loads(route.request.post_data or "{}")
-        email = str(body.get("email", "")).strip()
-        _fulfill(route, json.dumps({"error": f"No Imbue account has the verified email {email}"}), status=404)
+        _fulfill_forwarded(route, json.dumps({"detail": "No account has that verified email"}), status=404)
 
     def _handle_share_state(self, route: Route) -> None:
         method = route.request.method
@@ -330,6 +337,16 @@ class ShareRouteStubs(MutableModel):
 
 def _fulfill(route: Route, body: str, *, status: int = 200) -> None:
     route.fulfill(status=status, content_type="application/json", body=body)
+
+
+def _fulfill_forwarded(route: Route, body: str, *, status: int = 200) -> None:
+    """Answer as a pass-through does for what the server behind it said: with the mark of a forwarded answer."""
+    route.fulfill(
+        status=status,
+        content_type="application/json",
+        body=body,
+        headers={PASSTHROUGH_UPSTREAM_HEADER: "1"},
+    )
 
 
 def _hover_for_tooltip(page: Page, selector: str) -> None:

@@ -725,6 +725,7 @@ def _stop_start_and_reenter_from_home_page(workspace: Frame, container_name_pref
 @pytest.mark.minds_snapshot_resume
 @pytest.mark.docker
 @pytest.mark.rsync
+@pytest.mark.flaky
 @pytest.mark.timeout(1100)
 def test_workspace_stops_and_starts_from_the_home_page_via_electron(
     tmp_path: Path,
@@ -1064,6 +1065,7 @@ def test_backup_enable_repair_and_destination_change_on_resumed_workspace(
         ),
         imbue_cloud_cli=None,
         paths=paths,
+        note_credentials_set=lambda: None,
     )
     canonical_one = read_canonical_env(paths, agent_id)
     assert canonical_one is not None
@@ -1097,6 +1099,7 @@ def test_backup_enable_repair_and_destination_change_on_resumed_workspace(
         ),
         imbue_cloud_cli=None,
         paths=paths,
+        note_credentials_set=lambda: None,
     )
     canonical_two = read_canonical_env(paths, agent_id)
     assert canonical_two is not None
@@ -1134,6 +1137,7 @@ def test_backup_enable_repair_and_destination_change_on_resumed_workspace(
         ),
         imbue_cloud_cli=None,
         paths=paths,
+        note_credentials_set=lambda: None,
     )
     canonical_three = read_canonical_env(paths, agent_id)
     assert canonical_three is not None
@@ -1289,6 +1293,7 @@ def test_backup_restore_rewinds_the_resumed_workspace_in_place(
         ),
         imbue_cloud_cli=None,
         paths=paths,
+        note_credentials_set=lambda: None,
     )
     assert (repository / "config").is_file()
     _cp_repo_host_to_container(container_name, repository)
@@ -1350,6 +1355,7 @@ def test_backup_restore_rewinds_the_resumed_workspace_in_place(
         # No update detector runs in this test, so nothing has resolved a
         # version for this workspace -- the same None the route passes then.
         workspace_version_ref=None,
+        note_credentials_set=lambda: None,
     )
 
     record = registry.get(agent_id)

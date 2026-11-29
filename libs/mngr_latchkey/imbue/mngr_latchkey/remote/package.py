@@ -102,6 +102,7 @@ from imbue.mngr_latchkey.remote._machine import OUTCOME_POLICY_CHANGED_MARKER
 from imbue.mngr_latchkey.remote._machine import REMOTE_LATCHKEY_DIR_NAME
 from imbue.mngr_latchkey.remote._machine import RUNTIME_DIR
 from imbue.mngr_latchkey.remote._machine import machine_generation_check
+from imbue.mngr_latchkey.remote._machine import machine_generation_requirement
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 from imbue.mngr_latchkey.service_plugins import INSTALLED_COMMIT_STAMP_FILENAME
 from imbue.mngr_latchkey.service_plugins import KNOWN_SERVICE_PLUGINS
@@ -111,7 +112,7 @@ from imbue.mngr_latchkey.store import DESKTOP_EGRESS_RULES_FILENAME
 from imbue.mngr_latchkey.store import PERMISSIONS_FORMAT_VERSION_FILENAME
 
 # Version of the upstream ``latchkey`` CLI the package installs on the machine.
-LATCHKEY_VERSION: Final[str] = "3.26.0"
+LATCHKEY_VERSION: Final[str] = "3.27.0"
 
 # latchkey-curl-shims release the machine fetches the curl router + the
 # Chrome-impersonating curl from (``latchkey-curl-shims-<triple>.tar.gz``). The
@@ -730,12 +731,24 @@ def build_remote_package(context: RemotePackageContext) -> RemotePackageArtifact
     return RemotePackageArtifact(version=version, filename=filename, content=_ar_archive(control_tar, data_tar))
 
 
+# The Debian package of the doorway, which conflicts with this one. A machine
+# taken back from the doorway has it purged before this package is installed.
+DOORWAY_PACKAGE_NAME: Final[str] = "imbue-doorway"
+
+# What the bootstrap script runs before it stops at a machine this package is
+# not for: the upload is of no use there.
+_REMOVE_UPLOADED_PACKAGE_COMMAND: Final[str] = 'rm -f "$_lk_deb"'
+
+
 def render_bootstrap_script(context: RemotePackageContext, artifact: RemotePackageArtifact) -> str:
     """Render the POSIX ``sh`` script that installs ``artifact`` (already uploaded) on the machine.
 
-    On a machine whose software is of a newer generation than this build's the
-    script installs nothing: it removes the upload and ends with
+    On a machine whose software is of a newer generation than this build
+    drives the script installs nothing: it removes the upload and ends with
     :data:`~imbue.mngr_latchkey.remote._machine.OUTCOME_MACHINE_NEWER_MARKER`.
+    On a machine marked for another generation this build drives (one that
+    runs the doorway, or is about to) it removes the upload and fails, since
+    this package must not be installed over that generation's.
 
     Raises:
         RemoteGatewayError: when the template cannot be read or rendered.
@@ -743,7 +756,13 @@ def render_bootstrap_script(context: RemotePackageContext, artifact: RemotePacka
     sources = _read_package_sources()
     variables = {
         **_template_variables(context, artifact.version, artifact.filename),
-        "machine_generation_check": machine_generation_check(context.layout.generation_file, 'rm -f "$_lk_deb"'),
+        "doorway_package_name": DOORWAY_PACKAGE_NAME,
+        "machine_generation_check": "\n".join(
+            (
+                machine_generation_check(context.layout.generation_file, _REMOVE_UPLOADED_PACKAGE_COMMAND),
+                machine_generation_requirement(MACHINE_GENERATION, _REMOVE_UPLOADED_PACKAGE_COMMAND),
+            )
+        ),
         "owner_exec_removal_script": _render_owner_exec_removal_script(sources, context),
     }
     return _render(_BOOTSTRAP_TEMPLATE_NAME, sources[_BOOTSTRAP_TEMPLATE_NAME], variables).decode("utf-8")

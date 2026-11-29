@@ -6,15 +6,19 @@ behavior by ``test_rsync_does_not_delete_existing_files_by_default`` in test_hos
 These unit tests cover the branch-agnostic logic and the local branch.
 """
 
+import stat
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import Field
 
 from imbue.mngr.api.testing import FakeHost
 from imbue.mngr.errors import MngrError
 from imbue.mngr.hosts.file_upload import resolve_remote_path
+from imbue.mngr.hosts.file_upload import upload_file_specs
 from imbue.mngr.hosts.file_upload import upload_files_in_bulk
+from imbue.mngr.interfaces.host import UploadFileSpec
 
 
 def _local_host() -> Any:
@@ -120,3 +124,133 @@ def test_skip_missing_true_skips_missing_sources(tmp_path: Path) -> None:
     assert count == 1
     assert (dest_dir / "a.txt").read_text() == "here"
     assert not (dest_dir / "b.txt").exists()
+
+
+# --- upload_file_specs ---
+
+
+class _RemoteHostRecordingStagedModes(FakeHost):
+    """A host that is not local, which records the mode each staged file is handed to the transfer with.
+
+    The real transfer is ``rsync -p``, which carries a file's permissions over, so the staged mode is the mode
+    the file has on the host.
+    """
+
+    staged_modes: dict[str, int] = Field(default_factory=dict)
+    transfer_targets: list[Path] = Field(default_factory=list)
+
+    def copy_local_directory(self, source_path: Path, target_path: Path, extra_args: str | None = None) -> None:
+        self.transfer_targets.append(Path(target_path))
+        for staged in Path(source_path).rglob("*"):
+            if staged.is_file():
+                self.staged_modes[str(target_path / staged.relative_to(source_path))] = stat.S_IMODE(
+                    staged.stat().st_mode
+                )
+        super().copy_local_directory(source_path, target_path, extra_args)
+
+
+def test_upload_file_specs_writes_a_file_that_names_a_mode_with_that_mode_and_the_rest_as_before(
+    tmp_path: Path,
+) -> None:
+    secret = tmp_path / "secret.json"
+    secret.write_text("credentials")
+    plain = tmp_path / "plain.txt"
+    plain.write_text("plain")
+    dest_dir = tmp_path / "dest"
+    # A file already at the destination with a looser mode ends with the mode the upload names.
+    dest_dir.mkdir()
+    (dest_dir / "secret.json").write_text("older")
+    (dest_dir / "secret.json").chmod(0o644)
+    specs = (
+        UploadFileSpec(local_path=secret, remote_path=dest_dir / "secret.json", mode="0600"),
+        UploadFileSpec(local_path=plain, remote_path=dest_dir / "sub" / "plain.txt"),
+    )
+
+    count = upload_file_specs(_local_host(), specs, "")
+
+    assert count == 2
+    assert (dest_dir / "secret.json").read_text() == "credentials"
+    assert stat.S_IMODE((dest_dir / "secret.json").stat().st_mode) == 0o600
+    assert (dest_dir / "sub" / "plain.txt").read_text() == "plain"
+
+
+def test_upload_file_specs_stages_files_of_one_directory_for_a_remote_host_with_their_modes_in_one_transfer(
+    tmp_path: Path,
+) -> None:
+    secret = tmp_path / "secret.json"
+    secret.write_text("credentials")
+    secret.chmod(0o644)
+    plain = tmp_path / "plain.txt"
+    plain.write_text("plain")
+    plain.chmod(0o644)
+    # An upload that names no mode is staged as any new file is, whatever the umask leaves of that.
+    probe = tmp_path / "probe"
+    probe.write_text("")
+    mode_of_a_new_file = stat.S_IMODE(probe.stat().st_mode)
+    remote_home = tmp_path / "remote-home"
+    host = _RemoteHostRecordingStagedModes(host_dir=Path("/tmp/mngr-test/host"), is_local=False)
+    specs = (
+        UploadFileSpec(local_path=secret, remote_path=Path("~/.mngr/secret.json"), mode="0600"),
+        UploadFileSpec(local_path=plain, remote_path=Path("~/.mngr/plain.txt")),
+    )
+
+    # A FakeHost stands in for the host interface structurally, as ``_local_host`` does.
+    target_host: Any = host
+    upload_file_specs(target_host, specs, str(remote_home))
+
+    assert (remote_home / ".mngr" / "secret.json").read_text() == "credentials"
+    assert host.staged_modes[str(remote_home / ".mngr" / "secret.json")] == 0o600
+    assert host.staged_modes[str(remote_home / ".mngr" / "plain.txt")] == mode_of_a_new_file
+    assert host.transfer_targets == [remote_home / ".mngr"]
+
+
+def test_upload_file_specs_makes_no_transfer_into_a_directory_above_the_ones_its_files_land_in(
+    tmp_path: Path,
+) -> None:
+    """A transfer gives the directory it is made into the staging directory's permissions, so two files
+    under unrelated directories are never sent in one transfer into what they share, which may be ``/``."""
+    first = tmp_path / "first.json"
+    first.write_text("first")
+    second = tmp_path / "second.token"
+    second.write_text("second")
+    remote_root = tmp_path / "remote-root"
+    host = _RemoteHostRecordingStagedModes(host_dir=Path("/tmp/mngr-test/host"), is_local=False)
+    specs = (
+        UploadFileSpec(local_path=first, remote_path=remote_root / "home" / "user" / "first.json", mode="0600"),
+        UploadFileSpec(local_path=second, remote_path=remote_root / "run" / "secrets" / "second.token", mode="0600"),
+    )
+
+    target_host: Any = host
+    count = upload_file_specs(target_host, specs, str(tmp_path / "remote-home"))
+
+    assert count == 2
+    assert host.transfer_targets == [remote_root / "home" / "user", remote_root / "run" / "secrets"]
+    assert (remote_root / "home" / "user" / "first.json").read_text() == "first"
+    assert (remote_root / "run" / "secrets" / "second.token").read_text() == "second"
+
+
+def test_upload_file_specs_transfers_nothing_when_one_of_several_sources_does_not_exist(tmp_path: Path) -> None:
+    present = tmp_path / "present.json"
+    present.write_text("present")
+    remote_root = tmp_path / "remote-root"
+    host = _RemoteHostRecordingStagedModes(host_dir=Path("/tmp/mngr-test/host"), is_local=False)
+    specs = (
+        UploadFileSpec(local_path=present, remote_path=remote_root / "a" / "present.json"),
+        UploadFileSpec(local_path=tmp_path / "missing.json", remote_path=remote_root / "b" / "missing.json"),
+    )
+
+    target_host: Any = host
+    with pytest.raises(MngrError, match="do not exist locally"):
+        upload_file_specs(target_host, specs, str(tmp_path / "remote-home"))
+
+    assert host.transfer_targets == []
+
+
+@pytest.mark.parametrize("mode", [None, "0600"])
+def test_upload_file_specs_raises_for_a_source_that_does_not_exist(tmp_path: Path, mode: str | None) -> None:
+    spec = UploadFileSpec(local_path=tmp_path / "missing.json", remote_path=tmp_path / "dest.json", mode=mode)
+
+    with pytest.raises(MngrError, match="do not exist locally"):
+        upload_file_specs(_local_host(), (spec,), "")
+
+    assert not (tmp_path / "dest.json").exists()

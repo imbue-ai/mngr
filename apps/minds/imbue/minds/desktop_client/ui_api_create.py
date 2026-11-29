@@ -56,6 +56,7 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.ids import InvalidRandomIdError
 from imbue.imbue_common.primitives import NonNegativeInt
 from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptStatus
+from imbue.minds.desktop_client.agent_creator import is_doorway_available_for_launch
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.connections.account_lifecycle import account_panel_state
 from imbue.minds.desktop_client.connections.account_lifecycle import is_connection_owner_eligible
@@ -96,6 +97,7 @@ from imbue.minds.desktop_client.region_preference import VULTR_PROVIDER_KEY
 from imbue.minds.desktop_client.region_preference import known_regions_for_provider
 from imbue.minds.desktop_client.region_preference import modal_region_choices
 from imbue.minds.desktop_client.responses import make_json_error_response
+from imbue.minds.desktop_client.responses import make_newer_workspace_response
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.session_store import get_owning_account_id_for_workspace
 from imbue.minds.desktop_client.state import get_state
@@ -245,6 +247,20 @@ class CreateFormDefaultsResponse(FrozenModel):
     )
     local_launch_mode: str = Field(
         description="The compute mode the local preset selects: the first local backend that is ready here"
+    )
+    doorway_launch_modes: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "The compute modes whose create may ask for the workspace's machine to run the doorway (`use_doorway`); "
+            "empty where the env does not offer it, and in an app that has no doorway package to install"
+        ),
+    )
+    is_doorway_on_by_default: bool = Field(
+        default=False,
+        description=(
+            "Whether a create for one of those modes runs its machine on the doorway unless it says otherwise, "
+            "which is where the form's switch starts"
+        ),
     )
     is_first_run_local: bool = Field(
         default=False,
@@ -548,6 +564,12 @@ def _handle_create_form_defaults() -> Response:
         prefill=_read_retry_prefill(request.args.get("retry", ""), cloud_accounts),
         local_prerequisites=local_prerequisites,
         local_launch_mode=local_launch_mode_for(host_platform, local_prerequisites).value,
+        doorway_launch_modes=(
+            tuple(mode.value for mode in LaunchMode if is_doorway_available_for_launch(mode))
+            if state.is_doorway_offered_here()
+            else ()
+        ),
+        is_doorway_on_by_default=state.is_doorway_on_by_default_here(),
         is_first_run_local=is_local_workspace_defaults_opt_in() and os.environ.get(FIRST_RUN_ON_CLOUD_ENV_VAR) != "1",
     )
     return _json_response(response)
@@ -880,6 +902,8 @@ def _handle_seed_welcome_chat(create_attempt_id: str) -> Response:
         workspace_agent_id,
     )
     outcome = seeder.seed(CreateAttemptId(create_attempt_id), workspace_agent_id)
+    if outcome.is_refused_as_too_new:
+        return make_newer_workspace_response()
     if not outcome.is_seeded:
         return make_json_error_response(
             "Couldn't open the welcome chat in the workspace.", 502, detail=outcome.failure_detail

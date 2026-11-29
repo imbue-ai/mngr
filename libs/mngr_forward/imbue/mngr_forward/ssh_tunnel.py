@@ -260,7 +260,9 @@ class SSHTunnelManager(MutableModel):
     Reverse tunnels are keyed by ``(conn_key, local_port)`` so a single SSH
     host can host multiple concurrent tunnels for different purposes -- e.g.
     one for ``--reverse 8420:8420`` and one per agent for the Latchkey
-    gateway. Optional :attr:`ReverseTunnelInfo.agent_id` tags let the
+    gateway. The tunnels of one host share its connection, whose inbound
+    channels a ``_ReverseForwardDispatcher`` relays by the remote port each
+    arrived on. Optional :attr:`ReverseTunnelInfo.agent_id` tags let the
     Latchkey destruction path tear down all tunnels belonging to a
     destroyed agent via :meth:`remove_reverse_tunnels_for_agent`.
 
@@ -303,6 +305,12 @@ class SSHTunnelManager(MutableModel):
     # is bound to one transport, so a replacement client under the same conn_key
     # means the tunnel is gone. Guarded by ``_lock``, dropped with ``_reverse_tunnels``.
     _reverse_tunnel_clients: dict[tuple[str, int], paramiko.SSHClient] = PrivateAttr(default_factory=dict)
+    # The dispatcher of each connection's reverse forwards, with the client it is
+    # registered on: a replacement client under the same conn_key starts a new one.
+    # Guarded by ``_lock``.
+    _reverse_forward_dispatchers: dict[str, tuple[paramiko.SSHClient, "_ReverseForwardDispatcher"]] = PrivateAttr(
+        default_factory=dict
+    )
     _reverse_tunnel_setup_locks: dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
     _health_check_thread: threading.Thread | None = PrivateAttr(default=None)
     _on_tunnel_repaired_callbacks: list[Callable[["ReverseTunnelInfo"], None]] = PrivateAttr(default_factory=list)
@@ -590,6 +598,20 @@ class SSHTunnelManager(MutableModel):
             return False
         return _ssh_connection_is_active(client)
 
+    def _reverse_forward_dispatcher_locked(
+        self, conn_key: str, client: paramiko.SSHClient
+    ) -> "_ReverseForwardDispatcher":
+        """The dispatcher of ``client``'s reverse forwards, made on the first forward of the connection.
+
+        Must hold ``self._lock``.
+        """
+        held = self._reverse_forward_dispatchers.get(conn_key)
+        if held is not None and held[0] is client:
+            return held[1]
+        dispatcher = _ReverseForwardDispatcher(shutdown_event=self._shutdown_event)
+        self._reverse_forward_dispatchers[conn_key] = (client, dispatcher)
+        return dispatcher
+
     def _get_reverse_tunnel_setup_lock(self, conn_key: str) -> threading.Lock:
         """Get or create a per-host setup lock for reverse tunnels."""
         with self._lock:
@@ -639,24 +661,26 @@ class SSHTunnelManager(MutableModel):
 
                 client = self._get_or_create_connection(ssh_info)
                 transport = _ssh_connection_transport(client)
+                dispatcher = self._reverse_forward_dispatcher_locked(conn_key, client)
 
-            # Register a per-forward handler so paramiko dispatches each
-            # inbound channel to the correct local port, preserving the
-            # ``(server_addr, server_port)`` routing info. The default
-            # ``handler=None`` path puts every channel on a single transport-
-            # wide queue keyed only by arrival order, which silently cross-
-            # routes connections when multiple reverse tunnels share one
-            # transport (e.g. multiple Latchkey gateway tunnels to the same
-            # agent host).
-            handler = _ForwardedTunnelHandler(local_port=local_port, shutdown_event=self._shutdown_event)
-            # A transport whose peer has just hung up raises a bare ``EOFError`` here.
+            # A fixed remote port is routed before sshd is asked to bind it, so
+            # that a connection made the moment it is bound finds its local port.
+            is_route_added_ahead = remote_port != 0 and dispatcher.add_route_if_absent(remote_port, local_port)
             try:
-                assigned_remote_port = transport.request_port_forward("127.0.0.1", remote_port, handler=handler)
+                assigned_remote_port = transport.request_port_forward("127.0.0.1", remote_port, handler=dispatcher)
+            # A transport whose peer has just hung up raises a bare ``EOFError`` here.
             except EOFError as e:
+                if is_route_added_ahead:
+                    dispatcher.forget_route(remote_port)
                 raise SSHTunnelError(
                     f"SSH host {conn_key} closed the connection while setting up the reverse tunnel",
                     SSHTunnelPhase.HOST_CONNECT,
                 ) from e
+            except paramiko.SSHException:
+                if is_route_added_ahead:
+                    dispatcher.forget_route(remote_port)
+                raise
+            dispatcher.set_route(assigned_remote_port, local_port)
             logger.info(
                 "Reverse tunnel established: remote 127.0.0.1:{} -> local 127.0.0.1:{}",
                 assigned_remote_port,
@@ -888,6 +912,11 @@ class SSHTunnelManager(MutableModel):
                 self._connection_established_at.pop(conn_key, None)
                 if client is not None:
                     orphaned_clients[conn_key] = client
+            dispatchers = {
+                conn_key: self._reverse_forward_dispatchers.get(conn_key) for conn_key in affected_conn_keys
+            }
+            for conn_key in orphaned_conn_keys:
+                self._reverse_forward_dispatchers.pop(conn_key, None)
             # Snapshot remaining clients for shared-host tunnel cancellation
             # so we don't reach back into ``_connections`` after dropping the
             # lock (another thread could mutate the dict in the meantime).
@@ -898,6 +927,12 @@ class SSHTunnelManager(MutableModel):
         for tunnel_key, info in removed_infos:
             conn_key, _local_port = tunnel_key
             client = orphaned_clients.get(conn_key) or remaining_clients.get(conn_key)
+            # Forgotten before the cancel is sent: a tunnel set up on the same
+            # remote port while the cancel is on its way routes the port anew,
+            # and forgetting afterwards would take that route with it.
+            held_dispatcher = dispatchers.get(conn_key)
+            if held_dispatcher is not None and held_dispatcher[0] is client:
+                held_dispatcher[1].forget_route(info.remote_port)
             # Best-effort cancel -- if the transport is already dead this is
             # a no-op. We still want to ask paramiko nicely first so an alive
             # remote sshd actually frees the bound port.
@@ -905,7 +940,7 @@ class SSHTunnelManager(MutableModel):
                 try:
                     transport = client.get_transport()
                     if transport is not None and transport.is_active():
-                        transport.cancel_port_forward("127.0.0.1", info.remote_port)
+                        _cancel_reverse_forward(transport, info.remote_port)
                 # ``EOFError``: what paramiko raises from the cancel's write when
                 # the peer hung up under a transport still reporting active.
                 except (paramiko.SSHException, EOFError, OSError) as e:
@@ -950,8 +985,8 @@ class SSHTunnelManager(MutableModel):
         # (best-effort) instead of skipping it when the connection looks
         # inactive: a half-dead transport that paramiko has not yet noticed
         # would otherwise leave the remote sshd's forwarded listener bound,
-        # orphaning the port across restarts. ``cancel_port_forward`` is itself
-        # a no-op on a transport paramiko already considers dead, so this is
+        # orphaning the port across restarts. The cancelling request returns
+        # at once on a transport paramiko already considers dead, so this is
         # safe even when the connection is genuinely gone.
         for tunnel_key, tunnel_info in self._reverse_tunnels.items():
             conn_key, _local_port = tunnel_key
@@ -961,11 +996,12 @@ class SSHTunnelManager(MutableModel):
             try:
                 transport = client.get_transport()
                 if transport is not None:
-                    transport.cancel_port_forward("127.0.0.1", tunnel_info.remote_port)
+                    _cancel_reverse_forward(transport, tunnel_info.remote_port)
             except (paramiko.SSHException, EOFError, OSError) as e:
                 logger.trace("Error cancelling reverse port forward: {}", e)
         self._reverse_tunnels.clear()
         self._reverse_tunnel_clients.clear()
+        self._reverse_forward_dispatchers.clear()
         self._failure_state.clear()
         # Safe to drop only here, where every tunnel is being retired: a probe
         # armed against a live tunnel compares two readings of its own, and
@@ -1536,63 +1572,90 @@ def _tunnel_accept_loop(
             logger.trace("Error unlinking tunnel socket: {}", e)
 
 
-class _ForwardedTunnelHandler(FrozenModel):
-    """Per-forward port-forward handler that relays inbound channels to ``127.0.0.1:local_port``.
+def _cancel_reverse_forward(transport: paramiko.Transport, remote_port: int) -> None:
+    """Ask the remote sshd to stop forwarding ``remote_port`` of its loopback.
 
-    Registered with paramiko via ``Transport.request_port_forward(..., handler=self)``.
-    Paramiko invokes ``__call__`` on its own dispatch thread for every inbound
-    connection to the specific reverse-forwarded port this handler is registered
-    against. Using a per-forward handler is load-bearing: it is the only way
-    paramiko preserves the ``(server_addr, server_port)`` routing info. The
-    default queue-based ``Transport.accept()`` path discards that info, which
-    silently cross-routes connections when multiple reverse tunnels share a
-    single transport.
+    Sent as the global request itself, because ``Transport.cancel_port_forward``
+    also drops the transport's one handler of forwarded channels, which stops
+    every other reverse forward of the connection.
+    """
+    transport.global_request("cancel-tcpip-forward", ("127.0.0.1", remote_port), wait=True)
 
-    Keeping ``__call__`` short is important: paramiko runs it on the transport's
-    internal dispatch thread, so any slow work would back up the transport.
-    We only do a non-blocking local ``connect()`` against loopback and hand
-    off to a dedicated relay thread.
+
+class _ReverseForwardDispatcher(MutableModel):
+    """The handler of all of one connection's reverse forwards, which relays each inbound channel to its forward's local port.
+
+    Paramiko keeps one handler for the ``forwarded-tcpip`` channels of a
+    transport, and each ``Transport.request_port_forward`` replaces it. So every
+    forward of a connection registers this same object, which tells them apart
+    by the port the remote sshd bound, named by each channel.
+
+    Paramiko calls it on the transport's own dispatch thread, so it only
+    connects to loopback and hands the relaying to a thread of its own.
     """
 
-    # ``threading.Event`` is not pydantic-native; opt into arbitrary types for
-    # this handler specifically. The parent ``FrozenModel`` disallows them by
-    # default.
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+    model_config = ConfigDict(frozen=False, extra="forbid", arbitrary_types_allowed=True)
 
-    local_port: int = Field(description="127.0.0.1 TCP port inbound channels are relayed to")
     shutdown_event: threading.Event = Field(
-        description="Shared shutdown flag; when set, newly arrived channels are closed without relaying"
+        frozen=True, description="Shared shutdown flag; when set, newly arrived channels are closed without relaying"
     )
+    _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    _local_port_by_remote_port: dict[int, int] = PrivateAttr(default_factory=dict)
+
+    def set_route(self, remote_port: int, local_port: int) -> None:
+        """Relay the channels of the forward bound on ``remote_port`` to ``127.0.0.1:local_port``."""
+        with self._lock:
+            self._local_port_by_remote_port[remote_port] = local_port
+
+    def add_route_if_absent(self, remote_port: int, local_port: int) -> bool:
+        """Route ``remote_port`` unless a forward already holds it, and say whether it was added."""
+        with self._lock:
+            if remote_port in self._local_port_by_remote_port:
+                return False
+            self._local_port_by_remote_port[remote_port] = local_port
+            return True
+
+    def forget_route(self, remote_port: int) -> None:
+        with self._lock:
+            self._local_port_by_remote_port.pop(remote_port, None)
 
     def __call__(
         self,
         channel: paramiko.Channel,
         _origin_addr: tuple[str, int],
-        _server_addr: tuple[str, int],
+        server_addr: tuple[str, int],
     ) -> None:
         if self.shutdown_event.is_set():
-            try:
-                channel.close()
-            except (paramiko.SSHException, OSError) as e:
-                logger.trace("Error closing channel during shutdown: {}", e)
+            _close_forwarded_channel(channel)
+            return
+        remote_port = server_addr[1]
+        with self._lock:
+            local_port = self._local_port_by_remote_port.get(remote_port)
+        if local_port is None:
+            logger.warning("No reverse tunnel is bound on remote port {}; closing its connection", remote_port)
+            _close_forwarded_channel(channel)
             return
         local_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            local_sock.connect(("127.0.0.1", self.local_port))
+            local_sock.connect(("127.0.0.1", local_port))
         except OSError as e:
-            logger.warning("Failed to connect to local port {} for reverse tunnel: {}", self.local_port, e)
+            logger.warning("Failed to connect to local port {} for reverse tunnel: {}", local_port, e)
             local_sock.close()
-            try:
-                channel.close()
-            except (paramiko.SSHException, OSError) as close_err:
-                logger.trace("Error closing channel after failed local connect: {}", close_err)
+            _close_forwarded_channel(channel)
             return
         threading.Thread(
             target=relay_data,
             args=(local_sock, channel),
             daemon=True,
-            name=f"reverse-relay-127.0.0.1:{self.local_port}",
+            name=f"reverse-relay-127.0.0.1:{local_port}",
         ).start()
+
+
+def _close_forwarded_channel(channel: paramiko.Channel) -> None:
+    try:
+        channel.close()
+    except (paramiko.SSHException, OSError) as e:
+        logger.trace("Error closing a forwarded channel that is not relayed: {}", e)
 
 
 def parse_url_host_port(url: str) -> tuple[str, int]:

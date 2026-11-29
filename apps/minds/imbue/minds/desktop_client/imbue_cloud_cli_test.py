@@ -12,7 +12,6 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudEmailNotVerifiedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudLeaseActiveCliError
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudPlanRefusedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudShareRefusedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
@@ -77,19 +76,6 @@ def test_expect_success_raises_typed_quota_error_with_server_message() -> None:
     assert "bucket create" in str(exc_info.value)
     # The cap and its use ride the error, so a caller can say them in its own words.
     assert (exc_info.value.limit, exc_info.value.current) == (5.0, 5.0)
-
-
-def test_expect_success_raises_the_typed_plan_refusal_carrying_the_connectors_reason() -> None:
-    cli = make_fake_imbue_cloud_cli()
-    reason = "The 'ally' plan requires partner access (a paid-listed email)"
-    body = json.dumps(
-        {"error": reason, "error_class": "ImbueCloudPlanRefusedError", "code": "plan_refused"},
-        indent=2,
-    )
-    result = MngrCallResult(returncode=1, stdout="", stderr="some log line\n" + body + "\n")
-    with pytest.raises(ImbueCloudPlanRefusedCliError) as exc_info:
-        cli._expect_success(result, "account set-plan")
-    assert exc_info.value.reason == reason
 
 
 def test_expect_success_raises_typed_auth_error_carrying_the_connector_status() -> None:
@@ -823,34 +809,22 @@ def test_send_mobile_access_link_names_the_app_only_when_asked_for_one() -> None
     ]
 
 
-def test_notification_preferences_round_trip_through_the_plugin() -> None:
-    caller = ScriptedMngrCaller(
-        results=(
-            MngrCallResult(returncode=0, stdout=json.dumps({"email_enabled": True, "in_app_enabled": True})),
-            MngrCallResult(returncode=0, stdout=json.dumps({"email_enabled": False, "in_app_enabled": True})),
-        )
-    )
-    cli = ImbueCloudCli(connector_url=AnyUrl("https://connector.example"), mngr_caller=caller)
-
-    before = cli.get_notification_preferences(account="owner@example.com")
-    after = cli.set_notification_preferences(account="owner@example.com", email_enabled=False, in_app_enabled=True)
-
-    assert before.email_enabled is True
-    assert after.email_enabled is False
-    assert caller.calls[0][:5] == ["imbue_cloud", "account", "notification-preferences", "show", "--account"]
-    assert caller.calls[1][:6] == [
-        "imbue_cloud",
-        "account",
-        "notification-preferences",
-        "set",
-        "--no-email",
-        "--in-app",
-    ]
-
-
 def _cli_with_result(result: MngrCallResult) -> tuple[ImbueCloudCli, RecordingMngrCaller]:
     caller = RecordingMngrCaller(result=result)
     return ImbueCloudCli(mngr_caller=caller, connector_url=AnyUrl("https://connector.example/")), caller
+
+
+def test_a_repository_create_answered_with_no_credentials_is_a_cli_error_that_quotes_none_of_the_answer() -> None:
+    answer = {"workspace_id": "agent-1", "repository_url": "rest:https://store.example/a/", "rest_password": "t0ken"}
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps(answer)))
+
+    with pytest.raises(ImbueCloudCliError) as raised:
+        cli.create_backup_repository(account="alice@example.com", workspace_id="agent-1")
+
+    assert not isinstance(raised.value, ImbueCloudQuotaExceededCliError)
+    assert "rest_username" in str(raised.value)
+    assert "t0ken" not in str(raised.value)
+    assert raised.value.__cause__ is None
 
 
 def test_auth_refresh_outcome_reports_a_refreshed_session() -> None:
@@ -1042,33 +1016,6 @@ def test_list_shared_with_me_relays_an_old_connectors_refusal_as_unavailable() -
         cli.list_shared_with_me(account="viewer@example.com")
 
     assert exc_info.value.code == "shared_with_me_unavailable"
-
-
-def test_respond_to_share_and_clear_share_response_pass_the_host_and_parse_the_result() -> None:
-    body = {"host_id": "host-1", "share_key": "agent-1", "response": "declined"}
-    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout=json.dumps(body)))
-    cli = ImbueCloudCli(connector_url=AnyUrl("https://connector.example"), mngr_caller=caller)
-
-    responded = cli.respond_to_share(account="viewer@example.com", host_id="host-1", response="declined")
-    caller.result = MngrCallResult(returncode=0, stdout=json.dumps({**body, "response": None}))
-    cleared = cli.clear_share_response(account="viewer@example.com", host_id="host-1")
-
-    assert (responded.share_key, responded.response) == ("agent-1", "declined")
-    assert cleared.response is None
-    assert caller.calls[0][:5] == ["imbue_cloud", "shares", "respond", "host-1", "--response"]
-    assert caller.calls[0][5] == "declined"
-    assert caller.calls[1][:4] == ["imbue_cloud", "shares", "clear-response", "host-1"]
-
-
-@pytest.mark.parametrize("code", ["already_reported", "rate_limited"])
-def test_respond_to_share_raises_the_typed_refusal_for_the_recipient_codes(code: str) -> None:
-    caller = RecordingMngrCaller(result=_refusal_result(code))
-    cli = ImbueCloudCli(connector_url=AnyUrl("https://connector.example"), mngr_caller=caller)
-
-    with pytest.raises(ImbueCloudShareRefusedCliError) as exc_info:
-        cli.respond_to_share(account="viewer@example.com", host_id="host-1", response="reported")
-
-    assert exc_info.value.code == code
 
 
 def test_mint_browser_session_code_reads_the_code() -> None:

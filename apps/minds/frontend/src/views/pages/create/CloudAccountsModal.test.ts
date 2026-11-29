@@ -1,8 +1,9 @@
 import m from "mithril";
 import { describe, expect, it } from "vitest";
 import type { CloudAccountOption, ConnectionBackendOption } from "../../../models/create";
+import { requireComputer } from "../../../platform/adapter";
 import type { AnyVnode } from "../../../testing";
-import { allText, attrsOf, collectVnodes } from "../../../testing";
+import { allText, attrsOf, collectVnodes, jsonResponse, platformOverFetch } from "../../../testing";
 import { ALPHA_FEATURE_TITLE, COMMUNITY_DISCORD_URL } from "./ComputeNotices";
 import { LOCAL_PROFILE_USER_ID } from "../../../models/providers";
 import { CONNECTION_BACKEND_OPTIONS } from "../../../testing";
@@ -24,6 +25,17 @@ function backendOption(name: string): ConnectionBackendOption {
   const option = CONNECTION_BACKEND_OPTIONS.find((candidate) => candidate.name === name);
   if (option === undefined) throw new Error(`no backend option named ${name}`);
   return option;
+}
+
+/** The method and URL a submit of `state` is sent to. */
+function requestTargetOf(state: CloudAccountsModalState): { method: string | undefined; url: string } | undefined {
+  const sent: Array<{ method: string | undefined; url: string }> = [];
+  const platform = platformOverFetch((url, init) => {
+    sent.push({ method: init?.method, url });
+    return Promise.resolve(jsonResponse({}));
+  });
+  void state.send(requireComputer(platform).cloudAccounts, {});
+  return sent[0];
 }
 
 describe("CloudAccountsModalState", () => {
@@ -415,7 +427,7 @@ describe("CloudAccountsModalState edit mode", () => {
   it("sends the alias and the full credential set as a PUT to the connection's own route, with no owner and no region", () => {
     const state = new CloudAccountsModalState();
     state.openForEdit(AWS_CONNECTION, backendOption("aws"), ALICE, NO_PROFILES);
-    expect(state.requestTarget()).toEqual({
+    expect(requestTargetOf(state)).toEqual({
       method: "PUT",
       url: `/api/v1/desktop/cloud-accounts/${AWS_INSTANCE}`,
     });
@@ -439,7 +451,7 @@ describe("CloudAccountsModalState edit mode", () => {
     state.openForEdit(AWS_CONNECTION, backendOption("aws"), ALICE, NO_PROFILES);
     state.openForBackend(backendOption("modal"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     expect(state.mode).toBe("add");
-    expect(state.requestTarget()).toEqual({ method: "POST", url: "/api/v1/desktop/cloud-accounts" });
+    expect(requestTargetOf(state)).toEqual({ method: "POST", url: "/api/v1/desktop/cloud-accounts" });
     state.alias = "fresh";
     state.modalTokenId = "ak";
     state.modalTokenSecret = "as";

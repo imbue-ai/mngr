@@ -1,0 +1,11 @@
+#!/bin/sh
+# On removal, stop the doorway before its files go away. An upgrade keeps it
+# running: the install that follows restarts it.
+set -eu
+
+case "${1:-}" in
+  remove)
+    systemctl disable --now imbue-doorway >/dev/null 2>&1 || true
+    ;;
+  *) ;;
+esac

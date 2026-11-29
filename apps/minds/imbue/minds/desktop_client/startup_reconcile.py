@@ -19,7 +19,8 @@ Policy (see the lima-workspace-reliability decision log):
   its pending record is older than a 60-minute grace window (or gone
   entirely). The grace exists because after a CRASH the orphaned ``mngr
   create`` subprocess can still be mid-provisioning at the next startup. The
-  record itself is kept: it backs the interrupted row's retry / dismiss.
+  record itself is kept: it backs the interrupted row's retry / dismiss. A
+  host its record names is never destroyed: its create finished making it.
 - Hosts WITHOUT the label are never touched -- an agent-less one only gets a
   warning naming the manual cleanup command.
 - Finally ``mngr gc`` (scoped to the lima + docker providers) sweeps stale
@@ -34,6 +35,8 @@ Everything mngr-facing goes through the CLI (``mngr list --hosts``,
 import os
 import threading
 import time
+from collections.abc import Callable
+from collections.abc import Set
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -93,19 +96,24 @@ class PendingCreateAttemptDiscoverySweep(MutableModel):
     happens exactly when the workspace first appears in a snapshot -- the
     create attempt row can then hand off to the real workspace row without flicker.
     Cheap on every other change: the store answers ``has_done_records`` from
-    memory.
+    memory. The record of an attempt that is still running in this process is
+    left until the attempt has ended, whose own change notification runs this
+    again.
     """
 
     store: PendingCreateAttemptStore = Field(frozen=True, description="The pending-create-attempt record store")
     backend_resolver: BackendResolverInterface = Field(
         frozen=True, description="Resolver whose known-workspace set confirms a create attempt"
     )
+    live_create_attempt_ids: Callable[[], Set[str]] = Field(
+        frozen=True, description="Answers the ids of the create attempts still running in this process"
+    )
 
     def __call__(self) -> None:
         if not self.store.has_done_records():
             return
         known_agent_id_strs = frozenset(str(aid) for aid in self.backend_resolver.list_known_workspace_ids())
-        self.store.sweep_confirmed_records(known_agent_id_strs)
+        self.store.sweep_confirmed_records(known_agent_id_strs, self.live_create_attempt_ids())
 
 
 class StartupHostReconciler(MutableModel):
@@ -286,7 +294,16 @@ class StartupHostReconciler(MutableModel):
         (when present) is deliberately kept: it backs the interrupted row's
         retry / dismiss, which work the same whether or not the host still
         exists.
+
+        A host its record names is never destroyed here, whatever it looks
+        like: ``mngr create`` finished making it, so it is a workspace its
+        owner may have kept.
         """
+        if record is not None and record.host_id == host.id:
+            logger.debug(
+                "Leaving {} host '{}' ({}) alone: its create finished making it", host.provider, host.name, host.id
+            )
+            return
         if record is not None:
             age_seconds = (datetime.now(timezone.utc) - record.created_at).total_seconds()
             if age_seconds < self.half_built_grace_seconds:

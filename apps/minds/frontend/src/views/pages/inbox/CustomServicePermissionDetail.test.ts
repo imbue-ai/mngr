@@ -1,7 +1,8 @@
 import m from "mithril";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InboxModel } from "../../../models/inbox";
 import type { CustomServicePermissionDetail } from "../../../models/inbox";
+import type { PlatformAdapter } from "../../../platform/adapter";
 import { panelIdFor } from "../../components/Collapsible";
 import {
   CAPTURE_LOGIN_RISK_ATTR,
@@ -19,11 +20,28 @@ import {
   collapsibleTrigger,
   collectText,
   collectVnodes,
+  jsonResponse,
+  platformOverFetch,
   pressCollapsible,
   renderDeep,
   required,
   withAttr,
+  withoutComputer,
 } from "../../../testing";
+
+// The adapter the view finds as the running app's.
+const running = vi.hoisted(() => ({
+  platform: null as PlatformAdapter | null,
+}));
+vi.mock("../../../platform/current", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../../platform/current")>();
+  return { getPlatform: () => running.platform ?? original.getPlatform() };
+});
+
+afterEach(() => {
+  running.platform = null;
+});
 
 const DETAIL: CustomServicePermissionDetail = {
   kind: "custom_service",
@@ -39,6 +57,7 @@ const DETAIL: CustomServicePermissionDetail = {
   is_system_browser_login_supported: false,
   is_capture_login: false,
   credential_header: "X-Api-Key: {token}",
+  unconnectable_reason: null,
   proxy: null,
 };
 
@@ -139,6 +158,24 @@ describe("CustomServicePermissionDetailView", () => {
     expect(findHeaderDisclosure(rendered.body)).toBeUndefined();
     expect(collectText(rendered.body).join(" ")).toContain(
       "You will be sent to",
+    );
+  });
+
+  it("names who holds a connection that exists already: this computer, or the workspace's machine on a client with no computer", () => {
+    const connected = { ...DETAIL, is_already_registered: true };
+    const sentence = (holder: string): string =>
+      `${holder} already has a connection to https://api.example.com/; approving stores credentials for this workspace as well.`;
+
+    const onAComputer = collectText(renderBody(connected).body);
+    running.platform = withoutComputer(
+      platformOverFetch(() => Promise.resolve(jsonResponse({}))),
+    );
+    const withNoComputer = collectText(renderBody(connected).body);
+
+    expect(onAComputer).toContain(sentence("This computer"));
+    expect(withNoComputer).toContain(sentence("This workspace's machine"));
+    expect(collectText(renderBody(DETAIL).body).join(" ")).not.toContain(
+      "already has a connection",
     );
   });
 

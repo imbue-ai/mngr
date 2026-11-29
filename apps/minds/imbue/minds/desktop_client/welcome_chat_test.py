@@ -7,17 +7,23 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import httpx2
+import pytest
 from starlette.testclient import TestClient
 
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.testing import FAKE_FORWARD_PORT
 from imbue.minds.desktop_client.testing import FIXED_WELCOME_CHAT_SEED_BODY
 from imbue.minds.desktop_client.testing import ForwardHandler
+from imbue.minds.desktop_client.testing import WORKSPACE_STATUS_NOT_FOUND
 from imbue.minds.desktop_client.testing import answering_forward
-from imbue.minds.desktop_client.testing import make_fake_chat_app_forward_route
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
+from imbue.minds.desktop_client.testing import make_fake_workspace_service_forward_route
+from imbue.minds.desktop_client.testing import routing_workspace_forward
+from imbue.minds.desktop_client.testing import too_new_workspace_forward
 from imbue.minds.desktop_client.testing import welcome_chat_seed_body_sent_through_mngr_exec
-from imbue.minds.desktop_client.welcome_chat import ChatAppForwardRoute
+from imbue.minds.desktop_client.testing import workspace_status_response
 from imbue.minds.desktop_client.welcome_chat import ForwardSeedAttempt
+from imbue.minds.desktop_client.welcome_chat import ForwardSeedRetryWindow
 from imbue.minds.desktop_client.welcome_chat import SEED_SCRIPT_PATH
 from imbue.minds.desktop_client.welcome_chat import SEED_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.welcome_chat import WelcomeChatOutcome
@@ -25,6 +31,9 @@ from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
 from imbue.minds.desktop_client.welcome_chat import build_seed_welcome_chat_args
 from imbue.minds.desktop_client.welcome_chat import seed_welcome_chat
 from imbue.minds.desktop_client.welcome_chat import seed_welcome_chat_through_forward
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_PATH
+from imbue.minds.desktop_client.workspace_service_route import WorkspaceServiceForwardRoute
 from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
@@ -265,20 +274,31 @@ _CHAT_APP_NOT_READY = httpx2.Response(
 )
 
 
-def _forward_seeder(caller: MngrCaller, route: ChatAppForwardRoute) -> WelcomeChatSeeder:
-    return WelcomeChatSeeder(mngr_caller=caller, backend_resolver=MngrCliBackendResolver(), chat_app_route=route)
+def _retry_window_without_waits(window_seconds: float = 30.0) -> ForwardSeedRetryWindow:
+    return ForwardSeedRetryWindow(window_seconds=window_seconds, retry_interval_seconds=0.0)
 
 
-def _seed_over(route: ChatAppForwardRoute) -> ForwardSeedAttempt:
+def _forward_seeder(
+    caller: MngrCaller, route: WorkspaceServiceForwardRoute, window_seconds: float = 30.0
+) -> WelcomeChatSeeder:
+    return WelcomeChatSeeder(
+        mngr_caller=caller,
+        backend_resolver=MngrCliBackendResolver(),
+        workspace_service_route=route,
+        forward_seed_retry_window=_retry_window_without_waits(window_seconds),
+    )
+
+
+def _seed_over(route: WorkspaceServiceForwardRoute) -> ForwardSeedAttempt:
     with route.make_client() as client:
-        return seed_welcome_chat_through_forward(route, client, _AGENT_ID)
+        return seed_welcome_chat_through_forward(route, client, _AGENT_ID, _retry_window_without_waits())
 
 
 def test_the_seed_is_posted_to_the_chat_apps_origin_through_the_forward_without_running_mngr() -> None:
     requests, handler = answering_forward(_CREATED)
     caller = RecordingMngrCaller(result=_SEEDED)
 
-    outcome = _forward_seeder(caller, make_fake_chat_app_forward_route(handler)).seed(_ATTEMPT_ID, _AGENT_ID)
+    outcome = _forward_seeder(caller, make_fake_workspace_service_forward_route(handler)).seed(_ATTEMPT_ID, _AGENT_ID)
 
     assert outcome == WelcomeChatOutcome(chat_id="agent-over-forward")
     (request,) = requests
@@ -294,7 +314,7 @@ def test_the_forward_route_retries_while_the_chat_app_cannot_be_reached_or_is_no
         httpx2.ConnectError("connection refused"), _FORWARD_NOT_ROUTED, _CHAT_APP_NOT_READY, _CREATED
     )
 
-    attempt = _seed_over(make_fake_chat_app_forward_route(handler))
+    attempt = _seed_over(make_fake_workspace_service_forward_route(handler))
 
     assert attempt == ForwardSeedAttempt(outcome=WelcomeChatOutcome(chat_id="agent-over-forward"))
     assert len(requests) == 4
@@ -305,7 +325,7 @@ def test_a_seed_the_forward_cannot_deliver_within_its_window_goes_through_mngr_e
     caller = RecordingMngrCaller(result=_SEEDED)
 
     with capture_loguru(level="INFO") as log_output:
-        outcome = _forward_seeder(caller, make_fake_chat_app_forward_route(handler, window_seconds=0.0)).seed(
+        outcome = _forward_seeder(caller, make_fake_workspace_service_forward_route(handler), window_seconds=0.0).seed(
             _ATTEMPT_ID, _AGENT_ID
         )
 
@@ -328,7 +348,9 @@ def test_an_answer_only_an_unreachable_route_gives_sends_the_seed_through_mngr_e
         requests, handler = answering_forward(answer)
         caller = RecordingMngrCaller(result=_SEEDED)
 
-        outcome = _forward_seeder(caller, make_fake_chat_app_forward_route(handler)).seed(_ATTEMPT_ID, _AGENT_ID)
+        outcome = _forward_seeder(caller, make_fake_workspace_service_forward_route(handler)).seed(
+            _ATTEMPT_ID, _AGENT_ID
+        )
 
         assert outcome == WelcomeChatOutcome(chat_id="agent-seeded")
         assert len(requests) == 1
@@ -340,7 +362,7 @@ def test_a_route_whose_client_cannot_be_built_sends_the_seed_through_mngr_exec()
         raise FileNotFoundError("no such file: forward-ca.pem")
 
     caller = RecordingMngrCaller(result=_SEEDED)
-    route = ChatAppForwardRoute(forward_port=FAKE_FORWARD_PORT, make_client=no_ca_certificate)
+    route = WorkspaceServiceForwardRoute(forward_port=FAKE_FORWARD_PORT, make_client=no_ca_certificate)
 
     outcome = _forward_seeder(caller, route).seed(_ATTEMPT_ID, _AGENT_ID)
 
@@ -351,7 +373,7 @@ def test_a_route_whose_client_cannot_be_built_sends_the_seed_through_mngr_exec()
 def test_a_request_that_failed_after_it_went_out_is_not_retried_over_the_forward() -> None:
     requests, handler = answering_forward(httpx2.ReadTimeout("timed out"))
 
-    attempt = _seed_over(make_fake_chat_app_forward_route(handler))
+    attempt = _seed_over(make_fake_workspace_service_forward_route(handler))
 
     assert attempt == ForwardSeedAttempt(unavailable_reason="the request failed: ReadTimeout: timed out")
     assert len(requests) == 1
@@ -361,7 +383,7 @@ def test_the_chat_apps_refusal_is_the_seeds_outcome_rather_than_a_reason_to_run_
     _requests, handler = answering_forward(httpx2.Response(409, json={"detail": "A chat named Main already exists"}))
     caller = RecordingMngrCaller(result=_SEEDED)
 
-    outcome = _forward_seeder(caller, make_fake_chat_app_forward_route(handler)).seed(_ATTEMPT_ID, _AGENT_ID)
+    outcome = _forward_seeder(caller, make_fake_workspace_service_forward_route(handler)).seed(_ATTEMPT_ID, _AGENT_ID)
 
     assert outcome == WelcomeChatOutcome(
         failure_detail="the chat app refused the seed: A chat named Main already exists"
@@ -372,7 +394,7 @@ def test_the_chat_apps_refusal_is_the_seeds_outcome_rather_than_a_reason_to_run_
 def test_a_created_answer_without_a_chat_id_is_a_failed_seed() -> None:
     _requests, handler = answering_forward(httpx2.Response(201, json={"name": "main"}))
 
-    attempt = _seed_over(make_fake_chat_app_forward_route(handler))
+    attempt = _seed_over(make_fake_workspace_service_forward_route(handler))
 
     assert attempt == ForwardSeedAttempt(
         outcome=WelcomeChatOutcome(failure_detail="the chat app answered without a chat id")
@@ -383,7 +405,7 @@ def test_a_seed_through_the_forward_logs_its_start_its_duration_and_the_chat_it_
     _requests, handler = answering_forward(_CREATED)
 
     with capture_loguru(level="DEBUG") as log_output:
-        _forward_seeder(RecordingMngrCaller(result=_SEEDED), make_fake_chat_app_forward_route(handler)).seed(
+        _forward_seeder(RecordingMngrCaller(result=_SEEDED), make_fake_workspace_service_forward_route(handler)).seed(
             _ATTEMPT_ID, _AGENT_ID
         )
 
@@ -430,10 +452,10 @@ def _seed_through_a_real_forward(
         forward, base_url=f"https://127.0.0.1:{FAKE_FORWARD_PORT}", cookies={MNGR_FORWARD_SESSION_COOKIE_NAME: cookie}
     ) as client:
         forward.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(backend))
-        route = ChatAppForwardRoute(
-            forward_port=FAKE_FORWARD_PORT, make_client=lambda: client, window_seconds=5.0, retry_interval_seconds=0.01
+        route = WorkspaceServiceForwardRoute(forward_port=FAKE_FORWARD_PORT, make_client=lambda: client)
+        attempt = seed_welcome_chat_through_forward(
+            route, client, _AGENT_ID, ForwardSeedRetryWindow(window_seconds=5.0, retry_interval_seconds=0.01)
         )
-        attempt = seed_welcome_chat_through_forward(route, client, _AGENT_ID)
     return attempt, backend_requests
 
 
@@ -457,3 +479,89 @@ def test_a_forward_that_refuses_the_session_leaves_the_seed_to_mngr_exec(tmp_pat
 
     assert attempt == ForwardSeedAttempt(unavailable_reason="the forward answered HTTP 403")
     assert backend_requests == []
+
+
+def _seeder_of_a_too_new_workspace(caller: MngrCaller) -> tuple[list[httpx2.Request], WelcomeChatSeeder]:
+    """A seeder whose forward stands in for a workspace too new for this build, and every request it was sent."""
+    requests, handler = too_new_workspace_forward()
+    return requests, WelcomeChatSeeder(
+        mngr_caller=caller,
+        backend_resolver=MngrCliBackendResolver(),
+        workspace_service_route=make_fake_workspace_service_forward_route(handler),
+        forward_seed_retry_window=_retry_window_without_waits(),
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+
+
+def test_a_workspace_that_is_too_new_is_sent_no_seed_by_the_forward_or_by_mngr_exec() -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    requests, seeder = _seeder_of_a_too_new_workspace(caller)
+
+    outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert outcome == WelcomeChatOutcome(failure_detail=NEWER_WORKSPACE_SENTENCE, is_refused_as_too_new=True)
+    assert [request.url.path for request in requests] == [WORKSPACE_STATUS_PATH]
+    assert caller.calls == []
+
+
+def test_an_owed_seed_of_a_workspace_that_is_too_new_is_skipped_with_one_debug_line() -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    requests, seeder = _seeder_of_a_too_new_workspace(caller)
+    seeder.owe(_ATTEMPT_ID)
+
+    with capture_loguru(level="DEBUG") as log_output:
+        seeder.seed_if_owed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert [request.url.path for request in requests] == [WORKSPACE_STATUS_PATH]
+    assert caller.calls == []
+    assert [line for line in log_output.getvalue().splitlines() if "welcome chat" in line] == [
+        f"Not seeding the welcome chat of {_AGENT_ID}: {NEWER_WORKSPACE_SENTENCE}"
+    ]
+
+
+def _seeder_of_a_workspace_answering(
+    caller: MngrCaller, status: httpx2.Response | Exception
+) -> tuple[list[httpx2.Request], WelcomeChatSeeder]:
+    requests, handler = routing_workspace_forward({}, status=status)
+    seeder = WelcomeChatSeeder(
+        mngr_caller=caller,
+        backend_resolver=MngrCliBackendResolver(),
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+    return requests, seeder
+
+
+def test_an_owed_seed_of_a_workspace_that_opens_its_own_welcome_chat_is_left_to_the_workspace() -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    _, seeder = _seeder_of_a_workspace_answering(caller, workspace_status_response(is_holding_update_settings=True))
+    seeder.owe(_ATTEMPT_ID)
+
+    seeder.seed_if_owed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert caller.calls == []
+
+
+def test_the_creation_page_is_still_answered_the_chat_of_a_workspace_that_opens_its_own() -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    _, seeder = _seeder_of_a_workspace_answering(caller, workspace_status_response(is_holding_update_settings=True))
+
+    outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert outcome.chat_id == "agent-seeded"
+
+
+@pytest.mark.parametrize(
+    "status",
+    [workspace_status_response(), WORKSPACE_STATUS_NOT_FOUND, httpx2.ConnectError("refused")],
+    ids=["routes-but-no-welcome-chat-of-its-own", "older-template", "status-not-reached"],
+)
+def test_an_owed_seed_runs_for_a_workspace_that_does_not_say_it_opens_its_own_welcome_chat(
+    status: httpx2.Response | Exception,
+) -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    _, seeder = _seeder_of_a_workspace_answering(caller, status)
+    seeder.owe(_ATTEMPT_ID)
+
+    seeder.seed_if_owed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert len(caller.calls) == 1

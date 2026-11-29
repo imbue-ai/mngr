@@ -31,6 +31,9 @@ its unit go by live here, beside the address resolution they belong with.
 
 from typing import Final
 
+from pydantic import Field
+
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION_FILE
@@ -43,11 +46,17 @@ from imbue.mngr_latchkey.remote.errors import MachineNewerError
 # default gateway (e.g. 172.17.0.1).
 DOCKER_BRIDGE_INTERFACE_NAME: Final[str] = "docker0"
 
+# How the first command of a provisioning pass says which generation the
+# machine is of, on a line of its own ahead of the address.
+_GENERATION_LINE_PREFIX: Final[str] = "MNGR_LATCHKEY_GENERATION="
+
 # The first command a provisioning pass sends, so it carries the check that
-# stops the pass at a machine of a newer generation before anything is uploaded.
-_RESOLVE_BRIDGE_ADDRESS_SCRIPT: Final[str] = "\n".join(
+# stops the pass at a machine of a newer generation before anything is uploaded,
+# and says which generation the machine is of, which decides what is uploaded.
+_RESOLVE_BRIDGE_SCRIPT: Final[str] = "\n".join(
     (
         machine_generation_check(MACHINE_GENERATION_FILE, None),
+        f"printf '{_GENERATION_LINE_PREFIX}%s\\n' \"$_lk_generation\"",
         f"ip -4 -o addr show {DOCKER_BRIDGE_INTERFACE_NAME} 2>/dev/null | awk '{{print $4}}' | cut -d/ -f1 | head -n1",
     )
 )
@@ -75,8 +84,17 @@ class DockerBridgeAddressError(LatchkeyError, RuntimeError):
     """Raised when the docker bridge address of an outer host cannot be resolved."""
 
 
-def resolve_docker_bridge_address(host: OuterHostInterface) -> str:
-    """The docker bridge address on ``host``. Raises rather than yielding a wildcard.
+class DockerBridge(FrozenModel):
+    """What the first command of a provisioning pass learns of a machine."""
+
+    address: str = Field(description="The docker bridge address, which the machine's gateway binds.")
+    machine_generation: int = Field(
+        description="The generation of the machine's software, which decides the package the pass installs."
+    )
+
+
+def resolve_docker_bridge(host: OuterHostInterface) -> DockerBridge:
+    """The docker bridge address on ``host`` and the generation of its software. Raises rather than yielding a wildcard.
 
     An unresolvable address fails closed: falling back to a wildcard bind on a
     VPS would put the service on the public interface, which no caller here
@@ -84,17 +102,28 @@ def resolve_docker_bridge_address(host: OuterHostInterface) -> str:
 
     Raises:
         MachineNewerError: when the host's software is of a newer generation
-            than this build's, which is left alone.
-        DockerBridgeAddressError: when the address cannot be resolved.
+            than this build drives, which is left alone.
+        DockerBridgeAddressError: when the address or the generation cannot be resolved.
     """
-    result = host.execute_idempotent_command(_RESOLVE_BRIDGE_ADDRESS_SCRIPT, timeout_seconds=_COMMAND_TIMEOUT_SECONDS)
+    result = host.execute_idempotent_command(_RESOLVE_BRIDGE_SCRIPT, timeout_seconds=_COMMAND_TIMEOUT_SECONDS)
     if result.success and is_machine_newer_outcome(result.stdout):
         raise MachineNewerError(host.get_name())
-    bridge_address = result.stdout.strip()
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    generation_texts = [
+        line.removeprefix(_GENERATION_LINE_PREFIX) for line in lines if line.startswith(_GENERATION_LINE_PREFIX)
+    ]
+    address_lines = [line for line in lines if not line.startswith(_GENERATION_LINE_PREFIX)]
+    bridge_address = address_lines[-1] if address_lines else ""
     if not result.success or bridge_address in _WILDCARD_LISTEN_HOSTS:
         raise DockerBridgeAddressError(
             "Could not resolve a docker bridge address on host {} (got {!r}; stderr: {})".format(
                 host.get_name(), bridge_address, result.stderr.strip() or "empty output"
             )
         )
-    return bridge_address
+    if len(generation_texts) != 1 or not generation_texts[0].isascii() or not generation_texts[0].isdigit():
+        raise DockerBridgeAddressError(
+            "Could not read the generation of the software on host {} (got {!r})".format(
+                host.get_name(), generation_texts
+            )
+        )
+    return DockerBridge(address=bridge_address, machine_generation=int(generation_texts[0]))

@@ -1,0 +1,5887 @@
+{
+  "components": {
+    "schemas": {
+      "AccountDocumentListResponse": {
+        "description": "Every document of one kind for the caller.",
+        "properties": {
+          "documents": {
+            "description": "The documents, tombstones included",
+            "items": {
+              "$ref": "#/components/schemas/AccountDocumentModel"
+            },
+            "title": "Documents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "documents"
+        ],
+        "title": "AccountDocumentListResponse",
+        "type": "object"
+      },
+      "AccountDocumentModel": {
+        "description": "Wire form of one account document (also the PUT body).",
+        "properties": {
+          "created_at": {
+            "default": "",
+            "description": "Server timestamp (response only)",
+            "title": "Created At",
+            "type": "string"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Server tombstone stamp (response only): set on the transition to 'deleted', kept across deleted-state updates, cleared on resurrection. Client-sent values are ignored.",
+            "title": "Deleted At"
+          },
+          "doc_id": {
+            "description": "Document id within its kind (letters, digits, dashes, underscores)",
+            "title": "Doc Id",
+            "type": "string"
+          },
+          "document_format": {
+            "default": 1,
+            "description": "Semantic format of the document. A push whose value is below the stored row's is rejected with a structured 409 (code: document_format_too_new).",
+            "minimum": 1.0,
+            "title": "Document Format",
+            "type": "integer"
+          },
+          "encrypted_payload": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Base64 of the client-encrypted payload (opaque to the server)",
+            "title": "Encrypted Payload"
+          },
+          "kind": {
+            "description": "Document kind, e.g. 'connection' (lowercase letters and underscores)",
+            "title": "Kind",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Plaintext JSON object the server stores whole and never interprets; required, since a PUT replaces the stored object whole",
+            "title": "Metadata",
+            "type": "object"
+          },
+          "revision": {
+            "description": "Per-row monotonic revision; PUT is CAS on this",
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AccountDocumentState",
+            "description": "Lifecycle state; 'deleted' is a tombstone"
+          },
+          "updated_at": {
+            "default": "",
+            "description": "Server timestamp (response only)",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "doc_id",
+          "metadata",
+          "state",
+          "revision"
+        ],
+        "title": "AccountDocumentModel",
+        "type": "object"
+      },
+      "AccountDocumentState": {
+        "description": "Lifecycle state of an account document (lowercase wire/DB values).",
+        "enum": [
+          "active",
+          "deleted"
+        ],
+        "title": "AccountDocumentState",
+        "type": "string"
+      },
+      "AccountInfoWithTunnelFields": {
+        "description": "The caller's plan, entitlement values and live usage as ``GET /account`` sends them.\n\n``AccountInfoResponse`` with the tunnel-era fields the route adds to its\nentitlements and its usage. A subclass cannot narrow those two fields'\ntypes, so the fields are declared again here.",
+        "properties": {
+          "available_plans": {
+            "description": "Plan names for a plan selector: every seeded plan but the waitlist's guest plan",
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Plans",
+            "type": "array"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's user-editable display name",
+            "title": "Display Name"
+          },
+          "email": {
+            "description": "The caller's email -- a verified login-method email when one exists, otherwise the unverified primary email (empty when the account has none)",
+            "title": "Email",
+            "type": "string"
+          },
+          "entitlements": {
+            "$ref": "#/components/schemas/PlanEntitlementsWithTunnelFields",
+            "description": "The account's current entitlement values"
+          },
+          "plan_name": {
+            "description": "Current plan name",
+            "title": "Plan Name",
+            "type": "string"
+          },
+          "profile_picture_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's content-hashed profile picture URL",
+            "title": "Profile Picture Url"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AccountUsageWithTunnelFields",
+            "description": "Live usage, computed at request time"
+          },
+          "user_id": {
+            "description": "SuperTokens user id",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "plan_name",
+          "entitlements",
+          "usage",
+          "available_plans",
+          "display_name",
+          "profile_picture_url"
+        ],
+        "title": "AccountInfoWithTunnelFields",
+        "type": "object"
+      },
+      "AccountKeyBundleModel": {
+        "description": "Wire form of the per-account password-wrapped data key (also the PUT body).",
+        "properties": {
+          "kdf_memory_kib": {
+            "description": "argon2id memory (KiB)",
+            "exclusiveMinimum": 0.0,
+            "title": "Kdf Memory Kib",
+            "type": "integer"
+          },
+          "kdf_parallelism": {
+            "description": "argon2id lane count",
+            "exclusiveMinimum": 0.0,
+            "title": "Kdf Parallelism",
+            "type": "integer"
+          },
+          "kdf_salt": {
+            "description": "Base64 argon2id salt",
+            "minLength": 1,
+            "title": "Kdf Salt",
+            "type": "string"
+          },
+          "kdf_time_cost": {
+            "description": "argon2id iteration count",
+            "exclusiveMinimum": 0.0,
+            "title": "Kdf Time Cost",
+            "type": "integer"
+          },
+          "key_epoch": {
+            "description": "Bumped only on compromise recovery",
+            "minimum": 1.0,
+            "title": "Key Epoch",
+            "type": "integer"
+          },
+          "updated_at": {
+            "default": "",
+            "description": "Server timestamp (response only)",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "wrapped_dek": {
+            "description": "Base64 password-wrapped DEK (opaque to the server)",
+            "minLength": 1,
+            "title": "Wrapped Dek",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kdf_salt",
+          "kdf_time_cost",
+          "kdf_memory_kib",
+          "kdf_parallelism",
+          "wrapped_dek",
+          "key_epoch"
+        ],
+        "title": "AccountKeyBundleModel",
+        "type": "object"
+      },
+      "AccountUsageWithTunnelFields": {
+        "description": "The account's live usage as ``GET /account`` sends it, tunnel-era field included.",
+        "properties": {
+          "active_machine_units": {
+            "default": 0,
+            "description": "Machine units counted against max_active_machine_units (running machines, pending resize targets included)",
+            "title": "Active Machine Units",
+            "type": "integer"
+          },
+          "active_synced_workspaces": {
+            "description": "Current ACTIVE synced workspace records",
+            "title": "Active Synced Workspaces",
+            "type": "integer"
+          },
+          "buckets": {
+            "description": "Current R2 buckets",
+            "title": "Buckets",
+            "type": "integer"
+          },
+          "llm_budget_resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the rolling LLM budget period resets (from LiteLLM), if known",
+            "title": "Llm Budget Resets At"
+          },
+          "llm_spend_usd_this_period": {
+            "description": "LiteLLM aggregate spend in the current budget period",
+            "title": "Llm Spend Usd This Period",
+            "type": "number"
+          },
+          "remote_workspaces": {
+            "description": "Current running workspaces (leased/stopping/starting rows)",
+            "title": "Remote Workspaces",
+            "type": "integer"
+          },
+          "shared_workspaces": {
+            "default": 0,
+            "description": "Active shares counted against max_shared_workspaces; a share of a destroyed or missing workspace still counts until it is retired",
+            "title": "Shared Workspaces",
+            "type": "integer"
+          },
+          "total_bucket_bytes": {
+            "description": "Total bytes across the account's buckets (live REST usage)",
+            "title": "Total Bucket Bytes",
+            "type": "integer"
+          },
+          "total_machine_disk_gb": {
+            "default": 0,
+            "description": "Data-disk GB counted against max_total_machine_disk_gb (running + stopped machines)",
+            "title": "Total Machine Disk Gb",
+            "type": "integer"
+          },
+          "total_workspaces": {
+            "default": 0,
+            "description": "Current running + stopped workspaces",
+            "title": "Total Workspaces",
+            "type": "integer"
+          },
+          "tunnels": {
+            "deprecated": true,
+            "description": "Always 0: Cloudflare tunnels no longer exist. Kept for v0.3.11 clients",
+            "title": "Tunnels",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "remote_workspaces",
+          "buckets",
+          "total_bucket_bytes",
+          "llm_spend_usd_this_period",
+          "active_synced_workspaces",
+          "tunnels"
+        ],
+        "title": "AccountUsageWithTunnelFields",
+        "type": "object"
+      },
+      "AuthSandboxState": {
+        "description": "What the status answer reports (lowercase: the wire value).",
+        "enum": [
+          "ready",
+          "destroyed"
+        ],
+        "title": "AuthSandboxState",
+        "type": "string"
+      },
+      "AuthSandboxStatusResponse": {
+        "description": "How one of the caller's sandboxes stands.",
+        "properties": {
+          "expires_at": {
+            "description": "When the session ends, as an RFC 3339 UTC time: the claim's end until the session starts",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AuthSandboxState",
+            "description": "Whether the sandbox's row is live or destroyed"
+          }
+        },
+        "required": [
+          "state",
+          "expires_at"
+        ],
+        "title": "AuthSandboxStatusResponse",
+        "type": "object"
+      },
+      "BackupUsage": {
+        "properties": {
+          "hard_limit_bytes": {
+            "description": "The limit the store refuses data uploads past",
+            "title": "Hard Limit Bytes",
+            "type": "integer"
+          },
+          "mode": {
+            "description": "active, readonly, or disabled",
+            "title": "Mode",
+            "type": "string"
+          },
+          "quota_bytes": {
+            "description": "The soft limit (the max_total_bucket_bytes entitlement)",
+            "title": "Quota Bytes",
+            "type": "integer"
+          },
+          "used_bytes": {
+            "description": "Bytes across every repository of the account",
+            "title": "Used Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used_bytes",
+          "quota_bytes",
+          "hard_limit_bytes",
+          "mode"
+        ],
+        "title": "BackupUsage",
+        "type": "object"
+      },
+      "ClaimBackupDestination": {
+        "description": "Where a workspace made on the web keeps its backups.",
+        "enum": [
+          "IMBUE_CLOUD",
+          "NONE"
+        ],
+        "title": "ClaimBackupDestination",
+        "type": "string"
+      },
+      "ClaimHostRequest": {
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The release channel whose web pin (``<channel>-web.json`` on the tier's update feed) selects the template tag to lease: the web user's own choice from the chrome's Settings. Unset or unknown means stable.",
+            "title": "Channel"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's accent color (#rrggbb), for the record the claim writes",
+            "title": "Color"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Arbitrary human-readable workspace display name, stamped as the ``workspace_display_name`` label on the adopted agent. Defaults to ``host_name``.",
+            "title": "Display Name"
+          },
+          "encrypted_secrets": {
+            "description": "Base64 of the client-encrypted part of the workspace's record, which holds the private key of ``ssh_public_key`` (opaque to the server, and stored under the limit a record's is). The claim writes the workspace's whole record with it, in the step that leases the machine.",
+            "title": "Encrypted Secrets",
+            "type": "string"
+          },
+          "host_name": {
+            "description": "User-chosen slug name for the workspace host. Must satisfy mngr's SafeName regex (alphanumeric, dashes/underscores allowed in the middle). Required.",
+            "title": "Host Name",
+            "type": "string"
+          },
+          "initial_data": {
+            "$ref": "#/components/schemas/ClaimInitialData",
+            "description": "What the connector does not know of the workspace's initial data. The claim writes the initial data document into the machine before it starts the workspace's services."
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hard region requirement (lease-region label). Unset means region-agnostic.",
+            "title": "Region"
+          },
+          "ssh_public_key": {
+            "description": "SSH public key to authorize on the claimed host",
+            "title": "Ssh Public Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ssh_public_key",
+          "host_name",
+          "encrypted_secrets",
+          "initial_data"
+        ],
+        "title": "ClaimHostRequest",
+        "type": "object"
+      },
+      "ClaimHostResponse": {
+        "description": "Response from POST /hosts/claim: the lease plus the share bring-up result.",
+        "properties": {
+          "agent_id": {
+            "description": "Pre-provisioned mngr agent ID (the services agent)",
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "container_host_public_key": {
+            "description": "Pinned container sshd host public key",
+            "title": "Container Host Public Key",
+            "type": "string"
+          },
+          "container_ssh_port": {
+            "description": "SSH port mapped to the Docker container",
+            "title": "Container Ssh Port",
+            "type": "integer"
+          },
+          "display_name": {
+            "description": "Human-readable workspace display name",
+            "title": "Display Name",
+            "type": "string"
+          },
+          "entry_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's shell-service origin label (the chrome's routable entry origin is <entry_label>.<workspace_domain>); None until the workspace's tunnel has claimed its service labels (the frps NewProxy callback records it).",
+            "title": "Entry Label"
+          },
+          "host_db_id": {
+            "description": "Database ID of the claimed lease",
+            "format": "uuid",
+            "title": "Host Db Id",
+            "type": "string"
+          },
+          "host_id": {
+            "description": "Host ID in the mngr provider",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "host_name": {
+            "description": "User-chosen slug name for the host",
+            "title": "Host Name",
+            "type": "string"
+          },
+          "outer_host_public_key": {
+            "description": "Pinned VPS sshd host public key",
+            "title": "Outer Host Public Key",
+            "type": "string"
+          },
+          "published_ports": {
+            "description": "The slice's published ports, reachable at vps_address (specs/published-ports)",
+            "items": {
+              "$ref": "#/components/schemas/SlicePublishedPort"
+            },
+            "title": "Published Ports",
+            "type": "array"
+          },
+          "region": {
+            "description": "The relay region the share is pinned to",
+            "title": "Region",
+            "type": "string"
+          },
+          "ssh_port": {
+            "description": "SSH port on the VPS",
+            "title": "Ssh Port",
+            "type": "integer"
+          },
+          "ssh_user": {
+            "description": "SSH user on the VPS",
+            "title": "Ssh User",
+            "type": "string"
+          },
+          "vps_address": {
+            "description": "SSH-reachable address of the host's bare-metal box",
+            "title": "Vps Address",
+            "type": "string"
+          },
+          "workspace_domain": {
+            "description": "The share's bare workspace domain",
+            "title": "Workspace Domain",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_db_id",
+          "vps_address",
+          "ssh_port",
+          "ssh_user",
+          "container_ssh_port",
+          "agent_id",
+          "host_id",
+          "host_name",
+          "display_name",
+          "outer_host_public_key",
+          "container_host_public_key",
+          "workspace_domain",
+          "region"
+        ],
+        "title": "ClaimHostResponse",
+        "type": "object"
+      },
+      "ClaimInitialData": {
+        "description": "What a claim's request says of the new workspace's initial data: the parts the connector does not know.",
+        "properties": {
+          "backup_destination": {
+            "$ref": "#/components/schemas/ClaimBackupDestination",
+            "description": "IMBUE_CLOUD or NONE. For IMBUE_CLOUD the connector asks the backup store for the workspace's repository and hands the workspace its credentials"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The browser's timezone, an IANA name; null, or a name the tz database does not know, writes none into the workspace",
+            "title": "Timezone"
+          },
+          "update_settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClaimUpdateSettings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's update settings; null writes none into the workspace"
+          }
+        },
+        "required": [
+          "backup_destination"
+        ],
+        "title": "ClaimInitialData",
+        "type": "object"
+      },
+      "ClaimUpdateSettings": {
+        "description": "The account's update settings, as a claim's request carries them.",
+        "properties": {
+          "is_auto_update_enabled": {
+            "description": "Whether the account's workspaces arm their own updates",
+            "title": "Is Auto Update Enabled",
+            "type": "boolean"
+          },
+          "window_end_hour": {
+            "description": "The hour of the owner's day an armed update must have started by",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Window End Hour",
+            "type": "integer"
+          },
+          "window_start_hour": {
+            "description": "The hour of the owner's day an armed update may start from",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Window Start Hour",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "is_auto_update_enabled",
+          "window_start_hour",
+          "window_end_hour"
+        ],
+        "title": "ClaimUpdateSettings",
+        "type": "object"
+      },
+      "ClientApiError": {
+        "description": "What a client-API route answers when it fails.",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/ClientApiErrorDetail"
+              }
+            ],
+            "description": "A sentence describing the failure, or its structured form with a code",
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ClientApiError",
+        "type": "object"
+      },
+      "ClientApiErrorDetail": {
+        "additionalProperties": true,
+        "description": "The structured form of a failure's detail: a stable code, a sentence, and whatever else that code carries.",
+        "properties": {
+          "code": {
+            "description": "Stable identifier of the failure, for a client to branch on",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "description": "A sentence describing the failure",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ClientApiErrorDetail",
+        "type": "object"
+      },
+      "ClientApiInvalidRequestError": {
+        "description": "What a client-API route answers, with a 422, to a request FastAPI could not read into the handler's arguments.",
+        "properties": {
+          "detail": {
+            "description": "Every problem found with the request",
+            "items": {
+              "$ref": "#/components/schemas/ClientApiRequestProblem"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ClientApiInvalidRequestError",
+        "type": "object"
+      },
+      "ClientApiRequestProblem": {
+        "additionalProperties": true,
+        "description": "One thing FastAPI found wrong with a request's path, query or body.",
+        "properties": {
+          "loc": {
+            "description": "Where the problem is, e.g. ['body', 'email']",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "msg": {
+            "description": "A sentence describing the problem",
+            "title": "Msg",
+            "type": "string"
+          },
+          "type": {
+            "description": "FastAPI's identifier of the kind of problem",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ClientApiRequestProblem",
+        "type": "object"
+      },
+      "CreateAuthSandboxRequest": {
+        "description": "What a mint is given: the digests of the client's two tokens, and where the sign-in is from and for.",
+        "properties": {
+          "control_token_sha256": {
+            "description": "The lower-case hex SHA-256 of the token that admits the client to the sandbox's service",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Control Token Sha256",
+            "type": "string"
+          },
+          "screen_token_sha256": {
+            "description": "The lower-case hex SHA-256 of the token that admits the client to the sandbox's Screen",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Screen Token Sha256",
+            "type": "string"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's IANA timezone; the mint claims in the pooled region nearest to it",
+            "title": "Timezone"
+          },
+          "workspace_host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The host id of the workspace the sign-in is for, recorded on the claim",
+            "title": "Workspace Host Id"
+          }
+        },
+        "required": [
+          "control_token_sha256",
+          "screen_token_sha256"
+        ],
+        "title": "CreateAuthSandboxRequest",
+        "type": "object"
+      },
+      "CreateAuthSandboxResponse": {
+        "description": "A minted sandbox: where its Screen and its service answer, and when its claim ends.",
+        "properties": {
+          "auth_sandbox_id": {
+            "description": "The sandbox's id, which the other routes name it by",
+            "title": "Auth Sandbox Id",
+            "type": "string"
+          },
+          "control_url": {
+            "description": "The bare https origin of the sandbox's service, with no trailing slash",
+            "title": "Control Url",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When the claim ends, as an RFC 3339 UTC time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "is_pooled": {
+            "description": "Whether the sandbox came warm from the pool; one that did not is still starting its services",
+            "title": "Is Pooled",
+            "type": "boolean"
+          },
+          "screen_url": {
+            "description": "The bare https origin of the sandbox's Screen, with no trailing slash",
+            "title": "Screen Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_sandbox_id",
+          "screen_url",
+          "control_url",
+          "expires_at",
+          "is_pooled"
+        ],
+        "title": "CreateAuthSandboxResponse",
+        "type": "object"
+      },
+      "CreateKeyResponse": {
+        "properties": {
+          "base_url": {
+            "description": "The LiteLLM proxy base URL for ANTHROPIC_BASE_URL",
+            "title": "Base Url",
+            "type": "string"
+          },
+          "key": {
+            "description": "The generated LiteLLM virtual key",
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "base_url"
+        ],
+        "title": "CreateKeyResponse",
+        "type": "object"
+      },
+      "CreateRepositoryRequest": {
+        "properties": {
+          "workspace_id": {
+            "description": "The workspace the repository belongs to (its agent id)",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "title": "CreateRepositoryRequest",
+        "type": "object"
+      },
+      "DeleteAuthSandboxResponse": {
+        "description": "A sandbox that has been destroyed.",
+        "properties": {
+          "auth_sandbox_id": {
+            "description": "The sandbox's id",
+            "title": "Auth Sandbox Id",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AuthSandboxState",
+            "description": "Always ``destroyed``"
+          }
+        },
+        "required": [
+          "auth_sandbox_id",
+          "state"
+        ],
+        "title": "DeleteAuthSandboxResponse",
+        "type": "object"
+      },
+      "GranterVisibleOutcome": {
+        "description": "What the granter may learn about an invitation (opacity requirement O1).",
+        "enum": [
+          "invited",
+          "could_not_invite",
+          "over_allowance",
+          "too_soon",
+          "joined"
+        ],
+        "title": "GranterVisibleOutcome",
+        "type": "string"
+      },
+      "IdentityRecord": {
+        "description": "One user's identity as every other party sees it.",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "User-editable display name",
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The user's verified email; None when no login method is verified",
+            "title": "Email"
+          },
+          "profile_picture_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Content-hashed, immutably cacheable profile picture URL",
+            "title": "Profile Picture Url"
+          },
+          "user_id": {
+            "description": "SuperTokens user id",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "email",
+          "display_name",
+          "profile_picture_url"
+        ],
+        "title": "IdentityRecord",
+        "type": "object"
+      },
+      "InvitationOutcomeEntry": {
+        "additionalProperties": false,
+        "description": "One open user or email grant of a share with what the granter may learn about it (section 6.5).",
+        "properties": {
+          "app": {
+            "description": "The app the grant is on",
+            "title": "App",
+            "type": "string"
+          },
+          "invited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the last delivery that left Imbue was sent",
+            "title": "Invited At"
+          },
+          "joined_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The grantee's first authorized visit",
+            "title": "Joined At"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ShareGrantKind",
+            "description": "user or email"
+          },
+          "last_visited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The grantee's latest authorized visit",
+            "title": "Last Visited At"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GranterVisibleOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The granter-visible outcome; None when nothing to say"
+          },
+          "value": {
+            "description": "The account id or the address",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value",
+          "app",
+          "outcome",
+          "invited_at",
+          "joined_at",
+          "last_visited_at"
+        ],
+        "title": "InvitationOutcomeEntry",
+        "type": "object"
+      },
+      "InvitationOutcomesResponse": {
+        "description": "The granter-visible outcome of every open user grant and email grant of a share.",
+        "properties": {
+          "host_id": {
+            "description": "The shared workspace's host id",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "outcomes": {
+            "description": "One entry per open user or email grant",
+            "items": {
+              "$ref": "#/components/schemas/InvitationOutcomeEntry"
+            },
+            "title": "Outcomes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "host_id",
+          "outcomes"
+        ],
+        "title": "InvitationOutcomesResponse",
+        "type": "object"
+      },
+      "InviteRequest": {
+        "description": "Body of ``POST /shares/{host_id}/invitations``: the subject, and what the desktop knows about the link.",
+        "properties": {
+          "app": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The app the invitation is for; the whole workspace when absent",
+            "title": "App"
+          },
+          "app_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name a person reads for that app, as the desktop shows it",
+            "title": "App Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The address of an email grant",
+            "title": "Email"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The share URL of that app, under the share's domain; the shell's entry origin when absent",
+            "title": "Link"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account of a user grant",
+            "title": "User Id"
+          },
+          "workspace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's display name, as the desktop shows it",
+            "title": "Workspace Name"
+          }
+        },
+        "title": "InviteRequest",
+        "type": "object"
+      },
+      "InviteResponse": {
+        "description": "What the granter is told about one invitation attempt.",
+        "properties": {
+          "invited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the delivery was sent, for an invited outcome",
+            "title": "Invited At"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/GranterVisibleOutcome",
+            "description": "The granter-visible outcome of the attempt"
+          }
+        },
+        "required": [
+          "outcome",
+          "invited_at"
+        ],
+        "title": "InviteResponse",
+        "type": "object"
+      },
+      "MachineSizeOptions": {
+        "description": "What one machine may be resized to right now, and the quotas of its account that bound it.",
+        "properties": {
+          "host_db_id": {
+            "description": "The machine the options are for",
+            "format": "uuid",
+            "title": "Host Db Id",
+            "type": "string"
+          },
+          "is_memory_units_capped_by_plan": {
+            "description": "Whether the plan's units quota, and not the largest machine there is, bounds the choices",
+            "title": "Is Memory Units Capped By Plan",
+            "type": "boolean"
+          },
+          "max_active_machine_units": {
+            "description": "The plan's units quota across running machines",
+            "title": "Max Active Machine Units",
+            "type": "integer"
+          },
+          "max_disk_gb": {
+            "description": "The largest data disk in GB the machine may be grown to; its current size when it may not grow",
+            "title": "Max Disk Gb",
+            "type": "integer"
+          },
+          "max_total_machine_disk_gb": {
+            "description": "The plan's data-disk quota in GB across running + stopped machines",
+            "title": "Max Total Machine Disk Gb",
+            "type": "integer"
+          },
+          "memory_units_choices": {
+            "description": "The sizes in units the machine may be set to, ascending: each is one a resize would be granted now and the machine's next start would still be granted. Its current size is always among them",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Memory Units Choices",
+            "type": "array"
+          },
+          "other_machines_active_units": {
+            "description": "Units the account's other running machines count for against that quota",
+            "title": "Other Machines Active Units",
+            "type": "integer"
+          },
+          "other_machines_disk_gb": {
+            "description": "Data-disk GB the account's other running + stopped machines count for against that quota",
+            "title": "Other Machines Disk Gb",
+            "type": "integer"
+          },
+          "plan_name": {
+            "description": "The plan of the machine's account, whose quotas bound the options",
+            "title": "Plan Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_db_id",
+          "plan_name",
+          "memory_units_choices",
+          "is_memory_units_capped_by_plan",
+          "max_active_machine_units",
+          "other_machines_active_units",
+          "max_disk_gb",
+          "max_total_machine_disk_gb",
+          "other_machines_disk_gb"
+        ],
+        "title": "MachineSizeOptions",
+        "type": "object"
+      },
+      "MobileAccessLinkBody": {
+        "description": "Body of ``POST /shares/{host_id}/mobile-access-link``: what the desktop knows about the workspace.",
+        "properties": {
+          "app_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The display name of the one app the link opens; the message is about the whole workspace when absent",
+            "title": "App Name"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The share URL the message carries, under the share's domain: the workspace's, or the app's when the request names one; the shell's entry origin when absent",
+            "title": "Link"
+          },
+          "workspace_name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's display name, as the desktop shows it",
+            "title": "Workspace Name"
+          }
+        },
+        "title": "MobileAccessLinkBody",
+        "type": "object"
+      },
+      "MobileAccessLinkOutcome": {
+        "description": "How one request for a mobile access link ended.",
+        "enum": [
+          "sent",
+          "failed"
+        ],
+        "title": "MobileAccessLinkOutcome",
+        "type": "string"
+      },
+      "MobileAccessLinkResponse": {
+        "description": "What the requester is told about one request to be emailed their workspace's link.",
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/MobileAccessLinkOutcome",
+            "description": "How the request ended"
+          },
+          "recipient_email": {
+            "description": "The requester's own address the message went to",
+            "title": "Recipient Email",
+            "type": "string"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the message went out, for a sent outcome",
+            "title": "Sent At"
+          }
+        },
+        "required": [
+          "outcome",
+          "recipient_email",
+          "sent_at"
+        ],
+        "title": "MobileAccessLinkResponse",
+        "type": "object"
+      },
+      "NotificationPreferences": {
+        "additionalProperties": false,
+        "description": "The channels one account accepts notifications on.",
+        "properties": {
+          "email_enabled": {
+            "description": "Whether notification email may be sent to the account's address",
+            "title": "Email Enabled",
+            "type": "boolean"
+          },
+          "in_app_enabled": {
+            "description": "Whether in-app notifications may be delivered to the account",
+            "title": "In App Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "email_enabled",
+          "in_app_enabled"
+        ],
+        "title": "NotificationPreferences",
+        "type": "object"
+      },
+      "NotificationPreferencesRequest": {
+        "properties": {
+          "email_enabled": {
+            "description": "Whether notification email may be sent to the account's address",
+            "title": "Email Enabled",
+            "type": "boolean"
+          },
+          "in_app_enabled": {
+            "description": "Whether in-app notifications may be delivered to the account",
+            "title": "In App Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "email_enabled",
+          "in_app_enabled"
+        ],
+        "title": "NotificationPreferencesRequest",
+        "type": "object"
+      },
+      "PlanEntitlementsWithTunnelFields": {
+        "description": "The account's entitlement values as the plan switch sends them, tunnel-era fields included.",
+        "properties": {
+          "max_active_machine_units": {
+            "description": "Max machine units (1 unit = 1GiB guest RAM) summed across running remote machines",
+            "title": "Max Active Machine Units",
+            "type": "integer"
+          },
+          "max_active_synced_workspaces": {
+            "description": "Max ACTIVE synced workspace records",
+            "title": "Max Active Synced Workspaces",
+            "type": "integer"
+          },
+          "max_buckets": {
+            "description": "Max R2 buckets",
+            "title": "Max Buckets",
+            "type": "integer"
+          },
+          "max_remote_workspaces": {
+            "description": "Max running remote machines (leased/stopping/starting pool rows; wire name kept for compat)",
+            "title": "Max Remote Workspaces",
+            "type": "integer"
+          },
+          "max_services_per_tunnel": {
+            "deprecated": true,
+            "description": "Always 0: Cloudflare tunnels no longer exist. Kept for v0.3.11 clients",
+            "title": "Max Services Per Tunnel",
+            "type": "integer"
+          },
+          "max_shared_workspaces": {
+            "description": "Max workspaces the account may have shared at once",
+            "title": "Max Shared Workspaces",
+            "type": "integer"
+          },
+          "max_total_bucket_bytes": {
+            "description": "Max total bytes across all the account's buckets",
+            "title": "Max Total Bucket Bytes",
+            "type": "integer"
+          },
+          "max_total_machine_disk_gb": {
+            "description": "Max machine data-disk GB summed across running + stopped remote machines",
+            "title": "Max Total Machine Disk Gb",
+            "type": "integer"
+          },
+          "max_total_workspaces": {
+            "description": "Max total remote machines, running + stopped (wire name kept for compat)",
+            "title": "Max Total Workspaces",
+            "type": "integer"
+          },
+          "max_tunnels": {
+            "deprecated": true,
+            "description": "Always 0: Cloudflare tunnels no longer exist. Kept for v0.3.11 clients",
+            "title": "Max Tunnels",
+            "type": "integer"
+          },
+          "max_turn_relay_gb_per_month": {
+            "description": "GB of WebRTC traffic the TURN relay may send to the account's viewers per calendar month (0 refuses every credential mint)",
+            "title": "Max Turn Relay Gb Per Month",
+            "type": "integer"
+          },
+          "monthly_llm_spend_usd": {
+            "description": "Monthly LLM spend cap in USD (rolling; 0 disables key minting)",
+            "title": "Monthly Llm Spend Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "max_remote_workspaces",
+          "max_total_workspaces",
+          "max_buckets",
+          "max_total_bucket_bytes",
+          "monthly_llm_spend_usd",
+          "max_active_synced_workspaces",
+          "max_active_machine_units",
+          "max_total_machine_disk_gb",
+          "max_shared_workspaces",
+          "max_turn_relay_gb_per_month",
+          "max_tunnels",
+          "max_services_per_tunnel"
+        ],
+        "title": "PlanEntitlementsWithTunnelFields",
+        "type": "object"
+      },
+      "ReleaseHostResponse": {
+        "properties": {
+          "status": {
+            "description": "Release status: 'released' on first call, 'already_released' on idempotent retries",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ReleaseHostResponse",
+        "type": "object"
+      },
+      "RepositoryCredentials": {
+        "description": "What a client needs to write ``restic.env``: the repository URL and its one token.",
+        "properties": {
+          "repository_url": {
+            "description": "restic ``rest:`` repository URL (no credential inside)",
+            "title": "Repository Url",
+            "type": "string"
+          },
+          "rest_password": {
+            "description": "RESTIC_REST_PASSWORD: the repository token, shown once",
+            "title": "Rest Password",
+            "type": "string"
+          },
+          "rest_username": {
+            "description": "RESTIC_REST_USERNAME: the workspace id",
+            "title": "Rest Username",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "The workspace id",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "repository_url",
+          "rest_username",
+          "rest_password"
+        ],
+        "title": "RepositoryCredentials",
+        "type": "object"
+      },
+      "RepositoryDeletedResponse": {
+        "description": "A repository delete that finished: nothing of the repository remains.",
+        "properties": {
+          "status": {
+            "description": "Always 'deleted'",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "RepositoryDeletedResponse",
+        "type": "object"
+      },
+      "RepositoryDeletingResponse": {
+        "description": "A repository delete that reached its per-call bound: repeat the request to continue.",
+        "properties": {
+          "remaining": {
+            "description": "Always true: objects remain to delete",
+            "title": "Remaining",
+            "type": "boolean"
+          },
+          "status": {
+            "description": "Always 'deleting'",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "remaining"
+        ],
+        "title": "RepositoryDeletingResponse",
+        "type": "object"
+      },
+      "RepositoryInfo": {
+        "properties": {
+          "created_at": {
+            "description": "When the repository was created (ISO 8601)",
+            "title": "Created At",
+            "type": "string"
+          },
+          "repository_url": {
+            "description": "restic ``rest:`` repository URL",
+            "title": "Repository Url",
+            "type": "string"
+          },
+          "used_bytes": {
+            "description": "Bytes the repository holds, as counted by the store",
+            "title": "Used Bytes",
+            "type": "integer"
+          },
+          "workspace_id": {
+            "description": "The workspace id",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "repository_url",
+          "used_bytes",
+          "created_at"
+        ],
+        "title": "RepositoryInfo",
+        "type": "object"
+      },
+      "ResizeMachineRequest": {
+        "description": "The resize targets to stamp; omitted fields leave that dimension unchanged.",
+        "properties": {
+          "target_disk_gb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Desired data-disk size in GB. Grow-only: a value below the current size is refused.",
+            "title": "Target Disk Gb"
+          },
+          "target_memory_units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Desired size in units (1 unit = 1GiB guest RAM); any multiple of 8 in [8, 128]. Up or down.",
+            "title": "Target Memory Units"
+          }
+        },
+        "title": "ResizeMachineRequest",
+        "type": "object"
+      },
+      "ResizeMachineResponse": {
+        "description": "The machine's recorded sizes after the request.",
+        "properties": {
+          "disk_gb": {
+            "description": "Current data-disk GB",
+            "title": "Disk Gb",
+            "type": "integer"
+          },
+          "host_db_id": {
+            "description": "The machine the resize applies to",
+            "format": "uuid",
+            "title": "Host Db Id",
+            "type": "string"
+          },
+          "memory_units": {
+            "description": "Current size in units",
+            "title": "Memory Units",
+            "type": "integer"
+          },
+          "status": {
+            "description": "The machine's lifecycle status (DB vocabulary)",
+            "title": "Status",
+            "type": "string"
+          },
+          "target_disk_gb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pending disk target (None when nothing is pending)",
+            "title": "Target Disk Gb"
+          },
+          "target_memory_units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pending unit target (None when nothing is pending)",
+            "title": "Target Memory Units"
+          }
+        },
+        "required": [
+          "host_db_id",
+          "status",
+          "memory_units",
+          "target_memory_units",
+          "disk_gb",
+          "target_disk_gb"
+        ],
+        "title": "ResizeMachineResponse",
+        "type": "object"
+      },
+      "SetPlanRequest": {
+        "properties": {
+          "plan": {
+            "description": "Plan name to switch to (e.g. 'explorer' or 'ally')",
+            "title": "Plan",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "title": "SetPlanRequest",
+        "type": "object"
+      },
+      "SetPlanResponse": {
+        "description": "The account's plan and entitlement values after a plan switch.",
+        "properties": {
+          "entitlements": {
+            "$ref": "#/components/schemas/PlanEntitlementsWithTunnelFields",
+            "description": "The account's entitlement values now"
+          },
+          "plan_name": {
+            "description": "The plan the account is on now",
+            "title": "Plan Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_name",
+          "entitlements"
+        ],
+        "title": "SetPlanResponse",
+        "type": "object"
+      },
+      "ShareDisabledResponse": {
+        "description": "Acknowledgement of a disabled share.",
+        "properties": {
+          "host_id": {
+            "description": "The share's host id",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "state": {
+            "description": "Always 'inactive'",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id",
+          "state"
+        ],
+        "title": "ShareDisabledResponse",
+        "type": "object"
+      },
+      "ShareGrantKind": {
+        "description": "What a grant names: an account, an address, or a domain (stored lowercase, as the spec spells them).",
+        "enum": [
+          "user",
+          "email",
+          "domain"
+        ],
+        "title": "ShareGrantKind",
+        "type": "string"
+      },
+      "ShareGrantList": {
+        "description": "One section of a grants document: the three kinds of entry, normalized and deduplicated.",
+        "properties": {
+          "email_domains": {
+            "description": "Domains granted access",
+            "items": {
+              "type": "string"
+            },
+            "title": "Email Domains",
+            "type": "array"
+          },
+          "emails": {
+            "description": "Addresses granted access (email grants)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Emails",
+            "type": "array"
+          },
+          "users": {
+            "description": "Account ids granted access",
+            "items": {
+              "type": "string"
+            },
+            "title": "Users",
+            "type": "array"
+          }
+        },
+        "title": "ShareGrantList",
+        "type": "object"
+      },
+      "ShareGrantsPushRequest": {
+        "description": "The grants push: the document, plus what the owner's client knows about the share's targets.\n\n``targets`` and ``workspace_name`` are optional and additive\n(specs/shared-with-me/spec.md, section 4.3): a push that omits both\nleaves the share's recorded targets untouched, so an older client never\nerases what a newer one recorded.",
+        "properties": {
+          "services": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ShareGrantList"
+            },
+            "description": "Per-app sections by app name",
+            "title": "Services",
+            "type": "object"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ShareTargetInput"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Each grantable target's origin label and display name, by app name",
+            "title": "Targets"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/ShareGrantList",
+            "description": "The [workspace] section"
+          },
+          "workspace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's display name, as the granter wrote it",
+            "title": "Workspace Name"
+          }
+        },
+        "title": "ShareGrantsPushRequest",
+        "type": "object"
+      },
+      "ShareGrantsPushResponse": {
+        "additionalProperties": false,
+        "description": "What the push answers: the appended count and everything the share panel reads after a push.",
+        "properties": {
+          "appended": {
+            "description": "Events appended to the centralized grants table by this push",
+            "title": "Appended",
+            "type": "integer"
+          },
+          "host_id": {
+            "description": "The share's host id",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "identities": {
+            "description": "The identity record of every granted account that exists",
+            "items": {
+              "$ref": "#/components/schemas/IdentityRecord"
+            },
+            "title": "Identities",
+            "type": "array"
+          },
+          "outcomes": {
+            "description": "The granter-visible outcome of every open user or email grant, as the outcomes route answers",
+            "items": {
+              "$ref": "#/components/schemas/InvitationOutcomeEntry"
+            },
+            "title": "Outcomes",
+            "type": "array"
+          },
+          "share": {
+            "$ref": "#/components/schemas/ShareStatusDocument",
+            "description": "The share's status, as GET /shares/{host_id}/status answers it"
+          }
+        },
+        "required": [
+          "host_id",
+          "appended",
+          "share",
+          "outcomes",
+          "identities"
+        ],
+        "title": "ShareGrantsPushResponse",
+        "type": "object"
+      },
+      "ShareListResponse": {
+        "description": "The caller's share records.",
+        "properties": {
+          "shares": {
+            "description": "Active and inactive share records",
+            "items": {
+              "$ref": "#/components/schemas/ShareRecord"
+            },
+            "title": "Shares",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shares"
+        ],
+        "title": "ShareListResponse",
+        "type": "object"
+      },
+      "ShareRecord": {
+        "description": "One of the caller's share records.",
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the share was first enabled",
+            "title": "Created At"
+          },
+          "entry_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's shell-service origin label, once registered",
+            "title": "Entry Label"
+          },
+          "host_id": {
+            "description": "The share's host id",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the share's tunnel was last seen alive",
+            "title": "Last Seen At"
+          },
+          "last_tunnel_login_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the workspace's tunnel last logged in to a relay",
+            "title": "Last Tunnel Login At"
+          },
+          "listing_version": {
+            "description": "Advanced by every write that changes what a recipient's listing shows",
+            "title": "Listing Version",
+            "type": "integer"
+          },
+          "media_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The relay port the screen-media proxy binds",
+            "title": "Media Port"
+          },
+          "needs_reshare": {
+            "description": "Whether the share must be enabled again to move onto the current domain",
+            "title": "Needs Reshare",
+            "type": "boolean"
+          },
+          "region": {
+            "description": "The relay region the share is pinned to",
+            "title": "Region",
+            "type": "string"
+          },
+          "share_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The share's own domain label; null on a legacy host-led domain",
+            "title": "Share Label"
+          },
+          "state": {
+            "description": "active or inactive",
+            "title": "State",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the share row last changed",
+            "title": "Updated At"
+          },
+          "user_id": {
+            "description": "The owner's share user label",
+            "title": "User Id",
+            "type": "string"
+          },
+          "workspace_domain": {
+            "description": "The share's bare workspace domain",
+            "title": "Workspace Domain",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The share's workspace id; null on a legacy host-keyed share",
+            "title": "Workspace Id"
+          }
+        },
+        "required": [
+          "host_id",
+          "user_id",
+          "region",
+          "workspace_domain",
+          "state",
+          "created_at",
+          "updated_at",
+          "last_tunnel_login_at",
+          "entry_label",
+          "workspace_id",
+          "share_label",
+          "media_port",
+          "last_seen_at",
+          "listing_version",
+          "needs_reshare"
+        ],
+        "title": "ShareRecord",
+        "type": "object"
+      },
+      "ShareRelayEndpoint": {
+        "additionalProperties": false,
+        "description": "One relay a share's tunnel connects to.",
+        "properties": {
+          "endpoint": {
+            "description": "The relay's tunnel endpoint, host:port",
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "relay_id": {
+            "description": "The relay's id",
+            "title": "Relay Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relay_id",
+          "endpoint"
+        ],
+        "title": "ShareRelayEndpoint",
+        "type": "object"
+      },
+      "ShareRelayLogin": {
+        "additionalProperties": false,
+        "description": "When a share's tunnel last logged in to one relay.",
+        "properties": {
+          "last_login_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last tunnel login at this relay; None when it never logged in",
+            "title": "Last Login At"
+          },
+          "relay_id": {
+            "description": "The relay's id",
+            "title": "Relay Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relay_id",
+          "last_login_at"
+        ],
+        "title": "ShareRelayLogin",
+        "type": "object"
+      },
+      "ShareResponseKind": {
+        "description": "What a recipient said about a share.",
+        "enum": [
+          "accepted",
+          "declined",
+          "reported"
+        ],
+        "title": "ShareResponseKind",
+        "type": "string"
+      },
+      "ShareResponseRequest": {
+        "properties": {
+          "response": {
+            "$ref": "#/components/schemas/ShareResponseKind",
+            "description": "accepted, declined, or reported"
+          }
+        },
+        "required": [
+          "response"
+        ],
+        "title": "ShareResponseRequest",
+        "type": "object"
+      },
+      "ShareResponseStanding": {
+        "description": "The caller's response to one share after a change to it.",
+        "properties": {
+          "host_id": {
+            "description": "The share's host id",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "response": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShareResponseKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's response now; null once it was cleared"
+          },
+          "share_key": {
+            "description": "The share's durable key",
+            "title": "Share Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id",
+          "share_key",
+          "response"
+        ],
+        "title": "ShareResponseStanding",
+        "type": "object"
+      },
+      "ShareStatus": {
+        "description": "Where a listed share stands for its recipient; a reported share is never listed, so it has no status.",
+        "enum": [
+          "invited",
+          "accepted",
+          "declined"
+        ],
+        "title": "ShareStatus",
+        "type": "string"
+      },
+      "ShareStatusDocument": {
+        "additionalProperties": false,
+        "description": "One share's state as the sharing UI reads it: domain, tunnel liveness signal, cert expiry.\n\nAnswered by ``GET /shares/{host_id}/status`` and carried by the grants push\n(``share_grants_push.py``), so a desktop that pushed needs no status read.\nTimestamps are the strings the share row carries.",
+        "properties": {
+          "cert_not_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expiry of the latest certificate issued for the domain",
+            "title": "Cert Not After"
+          },
+          "chrome_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The origin the share's web chrome is served from",
+            "title": "Chrome Origin"
+          },
+          "created_at": {
+            "description": "When the share was created",
+            "title": "Created At",
+            "type": "string"
+          },
+          "entry_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The service label visitors enter through",
+            "title": "Entry Label"
+          },
+          "host_id": {
+            "description": "The share's host id",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tunnel's last heartbeat",
+            "title": "Last Seen At"
+          },
+          "last_tunnel_login_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the tunnel last logged in to a relay",
+            "title": "Last Tunnel Login At"
+          },
+          "media_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The media relay port the share uses",
+            "title": "Media Port"
+          },
+          "needs_reshare": {
+            "description": "Whether the share is active on a content domain the tier moved away from",
+            "title": "Needs Reshare",
+            "type": "boolean"
+          },
+          "region": {
+            "description": "The relay region the share tunnels to",
+            "title": "Region",
+            "type": "string"
+          },
+          "relay_endpoints": {
+            "description": "Every active relay of the region; empty when the region lost them all",
+            "items": {
+              "$ref": "#/components/schemas/ShareRelayEndpoint"
+            },
+            "title": "Relay Endpoints",
+            "type": "array"
+          },
+          "relays": {
+            "description": "The tunnel's last login per relay",
+            "items": {
+              "$ref": "#/components/schemas/ShareRelayLogin"
+            },
+            "title": "Relays",
+            "type": "array"
+          },
+          "share_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The publisher's label for the share",
+            "title": "Share Label"
+          },
+          "state": {
+            "description": "'active' while the share is enabled, 'inactive' after unshare",
+            "title": "State",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When the share row last changed",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "workspace_domain": {
+            "description": "The share's registrable domain",
+            "title": "Workspace Domain",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace the share belongs to; None on rows from old clients",
+            "title": "Workspace Id"
+          }
+        },
+        "required": [
+          "host_id",
+          "workspace_id",
+          "workspace_domain",
+          "region",
+          "state",
+          "relay_endpoints",
+          "last_tunnel_login_at",
+          "last_seen_at",
+          "created_at",
+          "updated_at",
+          "share_label",
+          "relays",
+          "cert_not_after",
+          "entry_label",
+          "chrome_origin",
+          "needs_reshare",
+          "media_port"
+        ],
+        "title": "ShareStatusDocument",
+        "type": "object"
+      },
+      "ShareTargetInput": {
+        "description": "One target as the owner's client pushes it; validated and sanitized on the way in.",
+        "properties": {
+          "display_name": {
+            "description": "The name a person reads for the target, as the granter wrote it",
+            "title": "Display Name",
+            "type": "string"
+          },
+          "label": {
+            "description": "The target's origin label under the workspace domain",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "display_name"
+        ],
+        "title": "ShareTargetInput",
+        "type": "object"
+      },
+      "SharedWithMeListing": {
+        "additionalProperties": false,
+        "description": "What ``GET /shares/shared-with-me`` answers.",
+        "properties": {
+          "matches": {
+            "description": "The match set the listing was built from",
+            "items": {
+              "$ref": "#/components/schemas/SharedWithMeMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "shares": {
+            "description": "Newest grant first",
+            "items": {
+              "$ref": "#/components/schemas/SharedWithMeShare"
+            },
+            "title": "Shares",
+            "type": "array"
+          }
+        },
+        "required": [
+          "matches",
+          "shares"
+        ],
+        "title": "SharedWithMeListing",
+        "type": "object"
+      },
+      "SharedWithMeMatch": {
+        "additionalProperties": false,
+        "description": "One share naming the recipient, as a client's change detection compares it (spec 4.4).\n\nA client refetches the listing when its match set differs from the last\none it saw: the version advances on every write that changes what the\nlisting shows for the share, and the recipient's own response and visits\ndecide its status. The share's liveness stamp is deliberately absent, so\na heartbeat moves nothing; clients refresh liveness on their own schedule.",
+        "properties": {
+          "is_visited": {
+            "description": "Whether the recipient has an authorized visit on the share",
+            "title": "Is Visited",
+            "type": "boolean"
+          },
+          "response": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShareResponseKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The recipient's current response, if any"
+          },
+          "share_key": {
+            "description": "The share's durable key",
+            "title": "Share Key",
+            "type": "string"
+          },
+          "version": {
+            "description": "The share's listing version",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "share_key",
+          "version",
+          "response",
+          "is_visited"
+        ],
+        "title": "SharedWithMeMatch",
+        "type": "object"
+      },
+      "SharedWithMeMatchesResponse": {
+        "description": "The match set alone, without the listing built from it.",
+        "properties": {
+          "matches": {
+            "description": "One entry per share naming the caller",
+            "items": {
+              "$ref": "#/components/schemas/SharedWithMeMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "matches"
+        ],
+        "title": "SharedWithMeMatchesResponse",
+        "type": "object"
+      },
+      "SharedWithMeShare": {
+        "additionalProperties": false,
+        "description": "One share the listing answers.",
+        "properties": {
+          "first_visited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The recipient's first authorized visit",
+            "title": "First Visited At"
+          },
+          "granted_via": {
+            "$ref": "#/components/schemas/ShareGrantKind",
+            "description": "The strongest kind of grant admitting the recipient anywhere"
+          },
+          "host_id": {
+            "description": "The share's host id",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the share's tunnel was last seen alive",
+            "title": "Last Seen At"
+          },
+          "last_visited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The recipient's latest authorized visit",
+            "title": "Last Visited At"
+          },
+          "latest_grant_at": {
+            "description": "When the newest open grant naming the recipient was observed",
+            "format": "date-time",
+            "title": "Latest Grant At",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/IdentityRecord",
+            "description": "The owner's identity record"
+          },
+          "share_key": {
+            "description": "The share's durable key",
+            "title": "Share Key",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ShareStatus",
+            "description": "Where the share stands for the recipient"
+          },
+          "targets": {
+            "description": "What the recipient may open, the shell first",
+            "items": {
+              "$ref": "#/components/schemas/SharedWithMeTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "workspace_domain": {
+            "description": "The share's bare workspace domain",
+            "title": "Workspace Domain",
+            "type": "string"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The share's workspace id; None on a legacy row",
+            "title": "Workspace Id"
+          },
+          "workspace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's display name; None when never pushed",
+            "title": "Workspace Name"
+          }
+        },
+        "required": [
+          "host_id",
+          "workspace_id",
+          "share_key",
+          "workspace_domain",
+          "workspace_name",
+          "owner",
+          "status",
+          "granted_via",
+          "last_seen_at",
+          "latest_grant_at",
+          "first_visited_at",
+          "last_visited_at",
+          "targets"
+        ],
+        "title": "SharedWithMeShare",
+        "type": "object"
+      },
+      "SharedWithMeTarget": {
+        "additionalProperties": false,
+        "description": "One target a recipient may open.",
+        "properties": {
+          "app": {
+            "description": "The app; system_interface for the whole workspace",
+            "title": "App",
+            "type": "string"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name a person reads; None when the owner's client never pushed one",
+            "title": "Display Name"
+          },
+          "granted_via": {
+            "$ref": "#/components/schemas/ShareGrantKind",
+            "description": "The strongest kind of grant admitting the recipient to it"
+          },
+          "is_granted_as_app": {
+            "default": false,
+            "description": "Whether a grant names this app itself, beside any whole-workspace grant: the recipient's home page lists such an app as an icon of its own as well as part of the workspace",
+            "title": "Is Granted As App",
+            "type": "boolean"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The target's share URL; None when the workspace has registered no address yet",
+            "title": "Link"
+          }
+        },
+        "required": [
+          "app",
+          "display_name",
+          "link",
+          "granted_via"
+        ],
+        "title": "SharedWithMeTarget",
+        "type": "object"
+      },
+      "SlicePortProtocol": {
+        "description": "The transport protocol of one published slice port, in its wire and env-file spelling.",
+        "enum": [
+          "tcp",
+          "udp"
+        ],
+        "title": "SlicePortProtocol",
+        "type": "string"
+      },
+      "SlicePublishedPort": {
+        "additionalProperties": false,
+        "description": "One declared guest port with the box port the reserve forwarded to it (the connector's row entry).",
+        "properties": {
+          "guest_port": {
+            "description": "The declared port inside the container",
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Guest Port",
+            "type": "integer"
+          },
+          "host_port": {
+            "description": "The box port DNAT'd to the guest port",
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Host Port",
+            "type": "integer"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/SlicePortProtocol",
+            "description": "The declared transport protocol"
+          }
+        },
+        "required": [
+          "guest_port",
+          "protocol",
+          "host_port"
+        ],
+        "title": "SlicePublishedPort",
+        "type": "object"
+      },
+      "StartAuthSandboxResponse": {
+        "description": "The session of a sandbox once it has started.",
+        "properties": {
+          "expires_at": {
+            "description": "When the session ends, as an RFC 3339 UTC time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at"
+        ],
+        "title": "StartAuthSandboxResponse",
+        "type": "object"
+      },
+      "SyncStatusResponse": {
+        "description": "Acknowledgement of a sync write that answers no record.",
+        "properties": {
+          "status": {
+            "description": "What the write did: 'ok', 'deleted' or 'retired'",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "SyncStatusResponse",
+        "type": "object"
+      },
+      "TransitionResponse": {
+        "description": "Response to a stop/start request: the workspace's (possibly unchanged) status.",
+        "properties": {
+          "host_db_id": {
+            "description": "The workspace the transition applies to",
+            "format": "uuid",
+            "title": "Host Db Id",
+            "type": "string"
+          },
+          "status": {
+            "description": "Wire lifecycle status after the request",
+            "title": "Status",
+            "type": "string"
+          },
+          "stop_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stop's kind, when the row is stopping or stopped",
+            "title": "Stop Kind"
+          }
+        },
+        "required": [
+          "host_db_id",
+          "status"
+        ],
+        "title": "TransitionResponse",
+        "type": "object"
+      },
+      "WorkspaceInfo": {
+        "description": "One workspace row in its full lifecycle form.\n\nPlacement fields (``vps_address`` and the two ports) stay set on a\njust-stopped workspace through the retention window (its halted local VM\nis kept for a restart in place) and are None once the retention finalize\nfrees the slot -- the VM then exists only as encrypted objects in the\ntier's storage bucket.",
+        "properties": {
+          "agent_id": {
+            "description": "Pre-provisioned mngr agent id",
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "attributes": {
+            "additionalProperties": true,
+            "description": "Lease attributes",
+            "title": "Attributes",
+            "type": "object"
+          },
+          "box_generation": {
+            "description": "Slice-fleet generation of the workspace's placement (selects per-generation client behavior)",
+            "title": "Box Generation",
+            "type": "integer"
+          },
+          "container_host_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pinned container sshd host key",
+            "title": "Container Host Public Key"
+          },
+          "container_ssh_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Container forwarded port (None once fully stopped; see class docstring)",
+            "title": "Container Ssh Port"
+          },
+          "disk_gb": {
+            "description": "The machine's data-disk size in GB (grow-only)",
+            "title": "Disk Gb",
+            "type": "integer"
+          },
+          "host_db_id": {
+            "description": "Durable workspace identity (the pool_hosts row id)",
+            "format": "uuid",
+            "title": "Host Db Id",
+            "type": "string"
+          },
+          "host_id": {
+            "description": "mngr host id (host-<32hex>)",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "host_name": {
+            "description": "User-chosen friendly name",
+            "title": "Host Name",
+            "type": "string"
+          },
+          "is_claim_running": {
+            "description": "Whether a web claim of this machine is still running: the workspace is being created, and nothing should be done to it until the claim has ended. Left out of the answer unless true",
+            "title": "Is Claim Running",
+            "type": "boolean"
+          },
+          "leased_at": {
+            "description": "ISO 8601 lease timestamp",
+            "title": "Leased At",
+            "type": "string"
+          },
+          "memory_units": {
+            "description": "The machine's current size in units (1 unit = 1GiB guest RAM; specs/slice-fleet)",
+            "title": "Memory Units",
+            "type": "integer"
+          },
+          "outer_host_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pinned VM-root sshd host key",
+            "title": "Outer Host Public Key"
+          },
+          "published_ports": {
+            "description": "The slice's published ports at its current placement (specs/published-ports); empty once the retention finalize frees the slot, like the two ports, and for a host baked without them",
+            "items": {
+              "$ref": "#/components/schemas/SlicePublishedPort"
+            },
+            "title": "Published Ports",
+            "type": "array"
+          },
+          "ssh_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "VM-root forwarded port (None once fully stopped; see class docstring)",
+            "title": "Ssh Port"
+          },
+          "ssh_user": {
+            "description": "SSH user on the VM",
+            "title": "Ssh User",
+            "type": "string"
+          },
+          "status": {
+            "description": "Lifecycle status: running/stopping/stopped/starting/crashed",
+            "title": "Status",
+            "type": "string"
+          },
+          "stop_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the current stop happened (owner / maintenance / idle / suspension); None while running or for a stop recorded before the column existed (read as owner)",
+            "title": "Stop Kind"
+          },
+          "stop_requested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the current/last stop was requested",
+            "title": "Stop Requested At"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the workspace reached stopped",
+            "title": "Stopped At"
+          },
+          "target_disk_gb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A pending disk grow's GB target, applied at the next start; None when nothing is pending.",
+            "title": "Target Disk Gb"
+          },
+          "target_memory_units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A pending resize's unit target, applied at the next start; None when nothing is pending.",
+            "title": "Target Memory Units"
+          },
+          "transition_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last stop/start failure, if any",
+            "title": "Transition Error"
+          },
+          "vps_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Box address (None once fully stopped; see class docstring)",
+            "title": "Vps Address"
+          }
+        },
+        "required": [
+          "host_db_id",
+          "status",
+          "vps_address",
+          "ssh_port",
+          "ssh_user",
+          "container_ssh_port",
+          "agent_id",
+          "host_id",
+          "host_name",
+          "attributes",
+          "leased_at",
+          "box_generation",
+          "memory_units",
+          "disk_gb"
+        ],
+        "title": "WorkspaceInfo",
+        "type": "object"
+      },
+      "WorkspaceMintRequest": {
+        "properties": {
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's current machine (`host-<hex>`). Compat addressing from clients that predate workspace ids; new clients send workspace_id instead.",
+            "title": "Host Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace's id (`agent-<hex>`, the sync-record key); preferred over host_id",
+            "title": "Workspace Id"
+          }
+        },
+        "title": "WorkspaceMintRequest",
+        "type": "object"
+      },
+      "WorkspaceRecordListResponse": {
+        "description": "The caller's workspace records, with what the same pull tells the client about sharing.",
+        "properties": {
+          "records": {
+            "description": "Every record of the caller, tombstones included",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceRecordResponse"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "shared_agent_ids": {
+            "description": "The workspace ids of the caller's active shares, in share-creation order",
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared Agent Ids",
+            "type": "array"
+          },
+          "shared_with_me_matches": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SharedWithMeMatch"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The match set of the shares naming the caller; null when it could not be computed",
+            "title": "Shared With Me Matches"
+          }
+        },
+        "required": [
+          "records",
+          "shared_agent_ids",
+          "shared_with_me_matches"
+        ],
+        "title": "WorkspaceRecordListResponse",
+        "type": "object"
+      },
+      "WorkspaceRecordModel": {
+        "description": "Wire form of one synced workspace record (also the PUT body).",
+        "properties": {
+          "agent_id": {
+            "description": "Logical workspace id",
+            "maxLength": 5120,
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "backup_bucket": {
+            "anyOf": [
+              {
+                "maxLength": 5120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where this workspace's backups live: the full R2 bucket name of a legacy bucket, or the <user>/<workspace> backup-store repository path once the workspace has migrated. Stored and consumed server-side (the retention reaper prefers it over deriving a location from the record's ids); omitted from wire responses until the pre-tolerant strict client fleet is out of the support window.",
+            "title": "Backup Bucket"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Workspace accent color (#rrggbb)",
+            "title": "Color"
+          },
+          "created_at": {
+            "default": "",
+            "description": "Server timestamp (response only)",
+            "title": "Created At",
+            "type": "string"
+          },
+          "destroyed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Server tombstone stamp (response only): set on the transition to 'destroyed', kept across destroyed-state updates, cleared on resurrection. Client-sent values are ignored -- the store derives it from state so the backup reapers age against the server's clock.",
+            "title": "Destroyed At"
+          },
+          "device_label": {
+            "default": "",
+            "description": "Human-readable device name",
+            "maxLength": 5120,
+            "title": "Device Label",
+            "type": "string"
+          },
+          "display_name": {
+            "description": "Workspace display name",
+            "maxLength": 5120,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "encrypted_secrets": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Base64 of the client-encrypted secrets blob (opaque to the server)",
+            "title": "Encrypted Secrets"
+          },
+          "host_id": {
+            "description": "Host the workspace is on",
+            "maxLength": 5120,
+            "minLength": 1,
+            "title": "Host Id",
+            "type": "string"
+          },
+          "hosting_device_id": {
+            "anyOf": [
+              {
+                "maxLength": 5120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Install that hosts a local workspace (None for cloud rows)",
+            "title": "Hosting Device Id"
+          },
+          "provider_kind": {
+            "description": "The mngr provider *instance* name the workspace is discovered under on its hosting device (e.g. 'docker', 'lima', or 'imbue_cloud_<account-slug>' for cloud rows); empty when not yet known (create-path seed records)",
+            "maxLength": 5120,
+            "title": "Provider Kind",
+            "type": "string"
+          },
+          "record_format": {
+            "default": 1,
+            "description": "Semantic format of the record (missing = 1, which every pre-format client implicitly pushes). A push whose value is below the stored row's is rejected with a structured 409 (code: record_format_too_new) so an old client can never half-rewrite newer semantics.",
+            "minimum": 1.0,
+            "title": "Record Format",
+            "type": "integer"
+          },
+          "restored_from_host_id": {
+            "anyOf": [
+              {
+                "maxLength": 5120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Lineage link for restored workspaces",
+            "title": "Restored From Host Id"
+          },
+          "revision": {
+            "description": "Per-row monotonic revision; PUT is CAS on this",
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkspaceRecordState",
+            "description": "Lifecycle state; 'destroyed' is a tombstone"
+          },
+          "updated_at": {
+            "default": "",
+            "description": "Server timestamp (response only)",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id",
+          "agent_id",
+          "display_name",
+          "provider_kind",
+          "state",
+          "revision"
+        ],
+        "title": "WorkspaceRecordModel",
+        "type": "object"
+      },
+      "WorkspaceRecordResponse": {
+        "description": "One synced workspace record as a response carries it: the stored record without its server-only fields.",
+        "properties": {
+          "agent_id": {
+            "description": "Logical workspace id",
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Workspace accent color (#rrggbb)",
+            "title": "Color"
+          },
+          "created_at": {
+            "description": "Server timestamp",
+            "title": "Created At",
+            "type": "string"
+          },
+          "destroyed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Server tombstone stamp, set while the record is 'destroyed'",
+            "title": "Destroyed At"
+          },
+          "device_label": {
+            "description": "Human-readable device name",
+            "title": "Device Label",
+            "type": "string"
+          },
+          "display_name": {
+            "description": "Workspace display name",
+            "title": "Display Name",
+            "type": "string"
+          },
+          "encrypted_secrets": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Base64 of the client-encrypted secrets blob (opaque to the server)",
+            "title": "Encrypted Secrets"
+          },
+          "host_id": {
+            "description": "Host the workspace is on",
+            "title": "Host Id",
+            "type": "string"
+          },
+          "hosting_device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Install that hosts a local workspace (null for cloud rows)",
+            "title": "Hosting Device Id"
+          },
+          "provider_kind": {
+            "description": "The mngr provider instance name the workspace is discovered under; empty when not yet known",
+            "title": "Provider Kind",
+            "type": "string"
+          },
+          "record_format": {
+            "default": 1,
+            "description": "Semantic format of the record; left out of the response when it is 1",
+            "title": "Record Format",
+            "type": "integer"
+          },
+          "restored_from_host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Lineage link for restored workspaces",
+            "title": "Restored From Host Id"
+          },
+          "revision": {
+            "description": "Per-row monotonic revision; PUT is CAS on this",
+            "title": "Revision",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WorkspaceRecordState",
+            "description": "Lifecycle state; 'destroyed' is a tombstone"
+          },
+          "updated_at": {
+            "description": "Server timestamp",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id",
+          "agent_id",
+          "display_name",
+          "color",
+          "provider_kind",
+          "hosting_device_id",
+          "device_label",
+          "state",
+          "restored_from_host_id",
+          "encrypted_secrets",
+          "revision",
+          "created_at",
+          "updated_at",
+          "destroyed_at"
+        ],
+        "title": "WorkspaceRecordResponse",
+        "type": "object"
+      },
+      "WorkspaceRecordState": {
+        "description": "Lifecycle state of a synced workspace record (lowercase wire/DB values).",
+        "enum": [
+          "active",
+          "destroyed"
+        ],
+        "title": "WorkspaceRecordState",
+        "type": "string"
+      }
+    }
+  },
+  "info": {
+    "title": "FastAPI",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/account": {
+      "get": {
+        "description": "Return the caller's plan, entitlement values, and live usage.\n\nLazily creates the entitlements row on first touch (like every other\nquota-relevant endpoint), so this is also the cheapest way for a client\nto materialize an account's plan. A page the connector serves has no\nbearer token, so the caller is resolved from either credential.",
+        "operationId": "get_account",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountInfoWithTunnelFields"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get Account",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/account/plan": {
+      "post": {
+        "description": "Switch the caller's plan, resetting their entitlements to the plan's defaults.\n\nRe-selecting the current plan is a no-op (so idempotent client retries\nnever wipe operator-granted bumps). Switching to 'ally' requires a\n*verified*, paid-listed email -- eligibility is domain ownership, so an\nunverified email may never satisfy it. The waitlist's guest plan is never\na target, and while the waitlist is on a guest cannot switch at all: only\na signup code or an operator lifts an account off it.",
+        "operationId": "set_account_plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetPlanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Set Account Plan",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/accounts/me/notification-preferences": {
+      "get": {
+        "description": "The caller's preferences, with the defaults applied when none were ever set.",
+        "operationId": "get_my_notification_preferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get My Notification Preferences",
+        "tags": [
+          "client-api"
+        ]
+      },
+      "put": {
+        "description": "Set the caller's preferences.",
+        "operationId": "set_my_notification_preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationPreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Set My Notification Preferences",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/auth-sandboxes": {
+      "post": {
+        "description": "Mint a sign-in sandbox for the signed-in user.\n\nAnswers ``{auth_sandbox_id, screen_url, control_url, expires_at,\nis_pooled}``, where ``is_pooled`` says whether the sandbox came warm from\nthe pool. The plan gate is the share gate; 15 claims per rolling five\nhours and 50 per rolling 30 days per account answer 429\n``auth_sandbox_limit``; a tier without an image, or a sandbox Modal could\nnot start, answers 503 ``auth_sandbox_unavailable``, both naming the\ndesktop app.",
+        "operationId": "create_auth_sandbox",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAuthSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateAuthSandboxResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Create Auth Sandbox",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/auth-sandboxes/{auth_sandbox_id}": {
+      "delete": {
+        "description": "Destroy one of the caller's sandboxes now; idempotent on one already destroyed.",
+        "operationId": "delete_auth_sandbox",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "auth_sandbox_id",
+            "required": true,
+            "schema": {
+              "title": "Auth Sandbox Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteAuthSandboxResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Delete Auth Sandbox",
+        "tags": [
+          "client-api"
+        ]
+      },
+      "get": {
+        "description": "One of the caller's sandboxes: ``ready`` while its row is live, then ``destroyed``; with its session's end.",
+        "operationId": "get_auth_sandbox",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "auth_sandbox_id",
+            "required": true,
+            "schema": {
+              "title": "Auth Sandbox Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSandboxStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get Auth Sandbox",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/auth-sandboxes/{auth_sandbox_id}/start": {
+      "post": {
+        "description": "Start the session of one of the caller's sandboxes, at the client's sign-in click; idempotent.\n\nThe first call moves the session's end to ten minutes on, never past the\nclaim's twenty; every call answers ``{expires_at}``, the session's end\n(RFC 3339, as the mint's), which the client counts down from.",
+        "operationId": "start_auth_sandbox",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "auth_sandbox_id",
+            "required": true,
+            "schema": {
+              "title": "Auth Sandbox Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartAuthSandboxResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Start Auth Sandbox",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/backups/repositories": {
+      "get": {
+        "operationId": "list_repositories_endpoint",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RepositoryInfo"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Repositories Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      },
+      "post": {
+        "description": "Create the caller's repository for a workspace (or re-key it) and answer its credentials.",
+        "operationId": "create_repository_endpoint",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRepositoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryCredentials"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Create Repository Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/backups/repositories/{workspace_id}": {
+      "delete": {
+        "description": "Delete a repository, bounded per call: 202 while objects remain (retry), 200 once gone.\n\nRefused while the workspace record is still ACTIVE: tombstone-first, so\na live workspace's backups can never be deleted.",
+        "operationId": "delete_repository_endpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryDeletedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryDeletingResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Delete Repository Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/backups/usage": {
+      "get": {
+        "description": "The account's usage as the store counts it, under the entitlement's quota.\n\nThe store learns a quota only from a create, a plan switch, an operator\nbump, or a signup, so an account that has done none of those since the\nstore's deploy holds a quota of zero there; the entitlements row is the\nsource of truth, so a read re-asserts it when the two differ (the create\ndoes the same) rather than answering a limit of zero.",
+        "operationId": "backup_usage_endpoint",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Backup Usage Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/hosts/claim": {
+      "post": {
+        "description": "Create a web-reachable workspace in one synchronous call.\n\nThe browser-driven create primitive: lease a pool host matching the\ncaller's channel pin (or the tier's deploy-time one) + shape (fast path\nonly -- no rebuild) and write the workspace's record in the same step,\nadopt the pre-baked workspace over SSH with the management certificate\n(host_name rewrite, display-name label, connector URL in the host env,\nand the workspace's initial data with the storage credentials the backup\nstore issued), start its services, bring sharing up, and only then\nauthorize the caller's key on the container and the machine.\n\nA machine that runs the doorway also gets its latchkey gateway: before\nthe adopt the claim makes the gateway's password, hands it to the doorway\nand keeps no copy, and the adopt names the gateway and the password in the\nhost env. Bringing sharing up opens the doorway's signed listener.\n\nThe record holds the key to the machine from the lease on, so the key\nopens nothing until that last step: no other client of the account can\nadopt the machine while the connector is still at work on it. The row is\nmarked as being claimed (``claim_started_at``) for as long as that takes.\n\nA failure after the lease releases it (slice teardown, with the record\nand the repository) before the error propagates, so a retry starts clean.\nRefused with 503 when the tier has no pinned web template configured.\nLike ``/hosts/lease``, requires a verified email: an unverified account\ngets the structured ``email_not_verified`` 403 and the refusal sends the\nverification email.",
+        "operationId": "claim_host",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimHostRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimHostResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Claim Host",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/hosts/{host_db_id}/release": {
+      "post": {
+        "description": "Release a leased host: destroy its slice VM, then drop the row.\n\nRuns the full cleanup chain (``release_pool_host_row``) inline and\n**synchronously**; a teardown failure surfaces as a 5xx so the client\nretries -- we never report success on a failed teardown.\n\nIdempotent at the HTTP layer: a release on a row that is already gone\n(deleted) or no longer leased returns 200 ``status: already_released``.\nOwnership is still enforced -- a row leased by another user returns 403.",
+        "operationId": "release_host",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_db_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Host Db Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseHostResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Release Host",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/keys/workspace-mint": {
+      "post": {
+        "description": "Mint (or rotate) the LiteLLM key for one of the caller's workspaces.\n\nCalled by the hosted web chrome and by the desktop's AI-keys page. The\nkey's alias and metadata carry the workspace id, fixed server-side, so keys\nare attributable without any editable input. Ownership is record existence --\nthe caller must have an ACTIVE sync record for the workspace. The alias is\ndeterministic and LiteLLM enforces unique aliases, so an existing key with\nthis alias is deleted and re-minted in place (\"get me working credentials\nnow\" semantics: previously issued credentials for this workspace stop\nworking).",
+        "operationId": "mint_workspace_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceMintRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateKeyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Mint Workspace Key",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/machines/{host_db_id}/resize": {
+      "post": {
+        "description": "Record a machine resize (owner route): validated, quota-checked, applied at the next start.\n\nUnits may go up or down within the allowed-size set; disk only grows.\nTargets equal to the current size clear that dimension's pending target\n(idempotent). The CLI tells the user nothing changes until a restart.",
+        "operationId": "resize_machine",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_db_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Host Db Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResizeMachineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResizeMachineResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Resize Machine",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/machines/{host_db_id}/size-options": {
+      "get": {
+        "description": "What the caller's machine may be resized to right now (owner route).\n\nA client draws its size picker from this answer: the unit sizes on offer,\nhow far the disk may grow, and the plan figures that explain both. The\nresize route stays the judge of a request, so an answer that has gone\nstale by the time its resize arrives costs a refusal and nothing else.",
+        "operationId": "get_machine_size_options",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_db_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Host Db Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineSizeOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get Machine Size Options",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares": {
+      "get": {
+        "description": "List all of the caller's share records (active and inactive).",
+        "operationId": "list_shares",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Shares",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/shared-with-me": {
+      "get": {
+        "description": "Every active share whose grants name the caller, with what they may open and where each stands.",
+        "operationId": "list_shared_with_me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedWithMeListing"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Shared With Me",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/shared-with-me/matches": {
+      "get": {
+        "description": "The match set alone, for a client that polls for change without fetching the listing.",
+        "operationId": "list_shared_with_me_matches",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedWithMeMatchesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Shared With Me Matches",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/shared-with-me/{host_id}/response": {
+      "delete": {
+        "description": "Remove the caller's response to a share (a declined one reads invited again, or accepted once visited); never a report.",
+        "operationId": "clear_share_response",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareResponseStanding"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Clear Share Response",
+        "tags": [
+          "client-api"
+        ]
+      },
+      "put": {
+        "description": "Record the caller's response to a share that names them: accepted, declined, or reported.\n\nA report also appends a durable strike against the owner and freezes the\nresponse: a later ``PUT`` on a reported share answers ``409 already_reported``.",
+        "operationId": "set_share_response",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareResponseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareResponseStanding"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Set Share Response",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/{host_id}": {
+      "delete": {
+        "description": "Disable sharing for one workspace: deactivate the share and delete its relay token.\n\nThe share row is kept (state ``inactive``) for audit and fast re-share;\nthe relay token is deleted, so the relay rejects the workspace's next\ntunnel Login/reconnect.",
+        "operationId": "delete_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareDisabledResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Delete Share",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/{host_id}/grants": {
+      "put": {
+        "description": "Record the workspace's grants document and answer everything the share panel reads from it.\n\nThe differences against the projection of current grants are appended as\nevents (specs/inviting-granted-visitors/spec.md, section 8.1); pushing the\nsame document twice appends nothing. The answer carries the share's status\ndocument, the granter-visible outcome of every open user or email grant,\nand the identity record of every granted account, so a save or a load of\nthe panel costs this one request. A push that adds a domain grant the\nrules forbid (a public email provider, or a domain other than the\ngranter's own) is refused whole with ``409 grants_refused`` naming each\nentry, before anything is recorded; a domain already open is never\nre-refused.\n\nThe push also records the share's targets and, when the publisher\npushes, the owner's verified email, for the recipient's listing\n(specs/shared-with-me/spec.md, section 4.3).",
+        "operationId": "push_share_grants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareGrantsPushRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareGrantsPushResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Push Share Grants",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/{host_id}/invitation-outcomes": {
+      "get": {
+        "description": "The granter-visible outcome of every open user grant and email grant of the share (section 6.5).",
+        "operationId": "list_invitation_outcomes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationOutcomesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Invitation Outcomes",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/{host_id}/invitations": {
+      "post": {
+        "description": "Invite the grantee of one user grant or one email grant, and tell the granter the outcome.\n\nRefused with ``403 email_not_verified`` when the granter's own address is\nunverified (checked first, since it is a precondition on the caller rather\nthan on the subject), ``409 grants_out_of_date`` when the share holds no\nopen grant for the subject (the panel pushes its document and retries\nonce), ``409 not_invitable`` when the grantee has already joined, and ``409\nno_workspace_link`` when the workspace's link or name has not reached Imbue\nCloud yet (which clears once its shell registers them).",
+        "operationId": "invite_grantee",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Invite Grantee",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/{host_id}/mobile-access-link": {
+      "post": {
+        "description": "Email the requester the link to their own published workspace, or to one app of it, and tell them how it went.\n\nThe address is read from the caller's account, never from the request, so\nthe only inbox this route can reach is the caller's own. Refused with\n``409 not_published`` while the workspace is unpublished, ``409\nno_workspace_link`` until its shell has registered an address and a name\n(or, for an app, when the request carries no link: only the desktop knows\nan app's address), and ``403 email_not_verified`` while the caller's own\naddress is unverified.",
+        "operationId": "email_mobile_access_link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileAccessLinkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MobileAccessLinkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Email Mobile Access Link",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/shares/{host_id}/status": {
+      "get": {
+        "description": "Report one share's state for the sharing UI: domain, tunnel liveness signal, cert expiry.",
+        "operationId": "get_share_status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareStatusDocument"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get Share Status",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/sync/bundle": {
+      "get": {
+        "description": "Fetch the caller's password-wrapped key bundle (404 when none is stored).",
+        "operationId": "get_key_bundle_endpoint",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountKeyBundleModel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get Key Bundle Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      },
+      "put": {
+        "description": "Store the caller's password-wrapped key bundle (replace, or create-only with ``if_absent``).",
+        "operationId": "put_key_bundle_endpoint",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "if_absent",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "If Absent",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountKeyBundleModel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Put Key Bundle Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/sync/documents/{kind}": {
+      "get": {
+        "description": "List every document of one kind for the caller, tombstones included (so devices can drop local copies).",
+        "operationId": "list_account_documents_endpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "title": "Kind",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDocumentListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Account Documents Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/sync/documents/{kind}/{doc_id}": {
+      "put": {
+        "description": "Insert (revision 1) or CAS-update one document; 409 with a structured code on refusal.\n\n``metadata`` replaces the stored object whole; ``encrypted_payload``\nabsent from the body keeps the stored blob while an explicit null clears\nit, and a tombstone always clears it; ``state`` may move in either\ndirection, the server stamping ``deleted_at`` on the way into ``deleted``\nand clearing it on the way out.",
+        "operationId": "put_account_document_endpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "doc_id",
+            "required": true,
+            "schema": {
+              "title": "Doc Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountDocumentModel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDocumentModel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Put Account Document Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/sync/records": {
+      "get": {
+        "description": "List all of the caller's workspace records (metadata + opaque secrets) and which of them are shared.\n\n``shared_agent_ids`` is additive next to ``records``: shipped clients read\nonly ``records``, and the desktop uses the marker to show sharing state\nwithout a second listing call. ``shared_with_me_matches`` is additive the\nsame way: the key, listing version, and the caller's own standing of every\nshare naming them, so the desktop's sync tick learns of a change to what is\nshared with it without a second request and without the connector\nbuilding the listing (specs/shared-with-me/spec.md, section 4.4).",
+        "operationId": "list_workspace_records_endpoint",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceRecordListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Workspace Records Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/sync/records/by-workspace/{workspace_id}": {
+      "put": {
+        "description": "Insert or CAS-update one workspace record, addressed by its workspace id.",
+        "operationId": "put_workspace_record_by_workspace_endpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceRecordModel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceRecordResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Put Workspace Record By Workspace Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/sync/records/by-workspace/{workspace_id}/retire": {
+      "post": {
+        "description": "Take one workspace record off the active list without giving up its backups (idempotent).\n\nRetires the record the way a lease release does: a record holding anything\nto recover is tombstoned (``status: retired``), keeping its secrets for\nbackup access through the retention window; an untouched stub is deleted\n(``status: deleted``). Refused (409 ``lease_active``) while the workspace\nholds a pool lease: destroying it is the way out.",
+        "operationId": "retire_workspace_record_by_workspace_endpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Retire Workspace Record By Workspace Endpoint",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/users/resolve": {
+      "get": {
+        "description": "The identity record of the account whose verified email equals ``email``, or 404.\n\nRate limited per caller: lookups whose result is not already one of the\ncaller's contacts count against a rolling-hour budget, and every such\nlookup is recorded (hit or miss) so enumeration attempts are visible.\nDeclared before ``/users/{user_id}`` so the literal path wins.",
+        "operationId": "resolve_user_by_email",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "email",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Email",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Resolve User By Email",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/users/{user_id}": {
+      "get": {
+        "description": "Any signed-in caller may read a user's identity record by id (ids are opaque and non-secret).",
+        "operationId": "get_user_record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get User Record",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/workspaces": {
+      "get": {
+        "description": "List every workspace the caller owns, in all lifecycle states.",
+        "operationId": "list_workspaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkspaceInfo"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "List Workspaces",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/workspaces/{host_db_id}": {
+      "get": {
+        "description": "One workspace's full lifecycle view (the poll target during stop/start).",
+        "operationId": "get_workspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_db_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Host Db Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get Workspace",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/workspaces/{host_db_id}/start": {
+      "post": {
+        "description": "Begin starting a stopped workspace.\n\nAsynchronous: CAS ``stopped -> starting`` (minting the fencing\n``transition_id`` the spawned supervisor owns), spawn the supervisor\n(which restarts in place when the VM is still on its origin box, or\nrestores from the artifact otherwise), and return immediately. A start\nre-occupies a running-workspace slot, so it checks\n``max_remote_workspaces`` under the same per-user lock the lease path\nuses.\n\nA row an operator holds (``stop_kind`` ``maintenance`` or ``suspension``)\nis refused first, from ``stopping`` onwards, with the structured 409\n``workspace_under_maintenance`` detail: only an operator start ends the\nhold, so there is nothing for the caller to retry. Otherwise only\n``stopped`` rows are startable: a still-``stopping`` row is mid-upload\nwith its own supervisor driving it, so a start is refused (409) -- the\ncaller waits for ``stopped`` and retries, keeping stop and start\nsupervisors from ever running concurrently.",
+        "operationId": "start_workspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_db_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Host Db Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TransitionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WorkspaceInfo"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Start Workspace",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/workspaces/{host_db_id}/stop": {
+      "post": {
+        "description": "Begin stopping a running workspace: halt its VM and upload it (slot freed after retention).\n\nAsynchronous: CAS ``leased -> stopping`` (minting the fencing\n``transition_id`` the spawned supervisor owns), spawn the transition\nsupervisor, and return immediately. Idempotent: a workspace already\nstopping/stopped reports its current status. Stop is always allowed for\na running workspace (it frees a running-quota slot; the stopped\nworkspace was already counted by max_total_workspaces at create time).",
+        "operationId": "stop_workspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_db_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Host Db Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TransitionResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WorkspaceInfo"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Stop Workspace",
+        "tags": [
+          "client-api"
+        ]
+      }
+    }
+  }
+}

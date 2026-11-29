@@ -21,12 +21,14 @@ from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.agent_creator import AgentCreator
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
+from imbue.minds.desktop_client.conftest import make_resolver_with_data
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRecord
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRequest
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptState
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptStore
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
+from imbue.minds.desktop_client.startup_reconcile import PendingCreateAttemptDiscoverySweep
 from imbue.minds.desktop_client.startup_reconcile import StartupHostReconciler
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.primitives import LaunchMode
@@ -163,6 +165,40 @@ def test_reconcile_destroys_labeled_half_built_host_past_grace(
     record = store.read_record(create_attempt_id)
     assert record is not None
     assert record.state is PendingCreateAttemptState.IN_FLIGHT
+
+
+# this tests: IF a labeled host lists no system-services agent, and the attempt's record names it as the machine
+# its create finished making THEN: the reconcile leaves it alone, however old the attempt is
+def test_reconcile_never_destroys_a_host_its_attempts_record_names_as_made(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    create_attempt_id = f"create-attempt-{uuid4().hex}"
+    host_id = f"host-{uuid4().hex}"
+    mngr_binary, calls_path = _write_fake_mngr(
+        tmp_path,
+        {
+            "lima": [
+                {
+                    "id": host_id,
+                    "name": "foo",
+                    "provider": "lima",
+                    "state": "RUNNING",
+                    "labels": {"create-attempt-id": create_attempt_id},
+                    "agents": [],
+                }
+            ],
+            "docker": [],
+        },
+    )
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+    store.write_record(_make_record(create_attempt_id, created_at=datetime.now(timezone.utc) - timedelta(hours=2)))
+    store.mark_done(create_attempt_id, agent_id=f"agent-{uuid4().hex}", host_id=host_id)
+    store.mark_failed(create_attempt_id, error="did not take its settings", error_kind=None, log_tail=())
+
+    _make_reconciler(tmp_path, root_concurrency_group, mngr_binary, store).reconcile_now()
+
+    assert not any(call.startswith("destroy") for call in _read_calls(calls_path))
+    assert store.read_record(create_attempt_id) is not None
 
 
 def test_reconcile_leaves_half_built_host_within_grace(
@@ -425,3 +461,28 @@ def test_reconcile_during_shutdown_returns_without_raising(tmp_path: Path) -> No
         reconciler.reconcile_now()
 
     assert _read_calls(calls_path) == []
+
+
+def test_the_discovery_sweep_keeps_the_record_of_a_create_that_is_still_waiting_for_its_workspace(
+    tmp_path: Path,
+) -> None:
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+    create_attempt_id = f"create-attempt-{uuid4().hex}"
+    agent_id = f"agent-{uuid4().hex}"
+    store.write_record(_make_record(create_attempt_id))
+    host_id = f"host-{uuid4().hex}"
+    store.mark_done(create_attempt_id, agent_id=agent_id, host_id=host_id)
+    discovered = {"id": agent_id, "labels": {"is_primary": "true"}, "host": {"id": host_id, "name": "foo"}}
+    resolver = make_resolver_with_data(agents_json=json.dumps({"agents": [discovered]}))
+    assert [str(known) for known in resolver.list_known_workspace_ids()] == [agent_id]
+    live_create_attempt_ids = {create_attempt_id}
+    sweep = PendingCreateAttemptDiscoverySweep(
+        store=store, backend_resolver=resolver, live_create_attempt_ids=lambda: live_create_attempt_ids
+    )
+
+    sweep()
+    assert store.read_record(create_attempt_id) is not None
+
+    live_create_attempt_ids.clear()
+    sweep()
+    assert store.read_record(create_attempt_id) is None

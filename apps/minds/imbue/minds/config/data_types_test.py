@@ -20,6 +20,7 @@ from imbue.minds.config.data_types import MANAGEMENT_OVERLAY_SUPERNET_CIDR
 from imbue.minds.config.data_types import ManagementPlaneConfig
 from imbue.minds.config.data_types import OriginsConfig
 from imbue.minds.config.data_types import PlanQuotasConfig
+from imbue.minds.config.data_types import WebWorkspacesConfig
 from imbue.minds.config.data_types import management_overlay_for_tier
 from imbue.minds.config.data_types import parse_agents_from_mngr_output
 from imbue.minds.config.loader import committed_deploy_config_tiers
@@ -208,6 +209,44 @@ def test_committed_deploy_tomls_waitlist_only_the_shared_tiers() -> None:
         "production": True,
         "staging": True,
     }
+
+
+def test_committed_deploy_tomls_pool_two_auth_sandboxes_on_every_tier_and_name_no_image() -> None:
+    settings_by_tier = {}
+    for tier in ("dev", "staging", "production"):
+        web_workspaces = load_deploy_config(tier).web_workspaces
+        assert web_workspaces is not None
+        settings_by_tier[tier] = (
+            web_workspaces.auth_sandbox_image_id,
+            int(web_workspaces.auth_sandbox_pool_size),
+            web_workspaces.auth_sandbox_pool_regions,
+            int(web_workspaces.auth_sandbox_sweep_minutes),
+        )
+    assert settings_by_tier == {"dev": (None, 2, (), 5), "staging": (None, 2, (), 5), "production": (None, 2, (), 5)}
+
+
+def test_web_workspaces_auth_sandbox_pool_defaults_to_no_pool_and_a_five_minute_sweep() -> None:
+    web_workspaces = WebWorkspacesConfig()
+    assert (web_workspaces.auth_sandbox_pool_size, web_workspaces.auth_sandbox_pool_regions) == (0, ())
+    assert web_workspaces.auth_sandbox_sweep_minutes == 5
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"auth_sandbox_pool_regions": ["us1", "US-2"]},
+        {"auth_sandbox_pool_regions": ["1us"]},
+        {"auth_sandbox_sweep_minutes": 60},
+    ],
+)
+def test_web_workspaces_rejects_a_bad_auth_sandbox_pool_setting(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError, match="auth_sandbox_"):
+        WebWorkspacesConfig.model_validate(overrides)
+
+
+def test_web_workspaces_rejects_a_zero_minute_sweep() -> None:
+    with pytest.raises(ValidationError):
+        WebWorkspacesConfig.model_validate({"auth_sandbox_sweep_minutes": 0})
 
 
 def test_origins_config_accepts_https_subdomains_of_the_cookie_domain() -> None:

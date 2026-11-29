@@ -1,17 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { failedResult, settle } from "../testing";
-import {
-  WINDOW_LOGIN_LAPSED_SENTENCE,
-  errorCodeFromBody,
-  errorFromSentenceResponse,
-  errorMessageFromBody,
-  reasonFromBody,
-} from "./errors";
+import type { PlatformAdapter } from "../platform/adapter";
+import { platformOverJson, settle, withMachineSize } from "../testing";
+import { WINDOW_LOGIN_LAPSED_SENTENCE } from "./errors";
 import type { RequestResult, ResponseBody } from "./errors";
 import {
   INVALID_HEX_SENTENCE,
   WorkspaceOptionsModel,
-  defaultFetchJson,
   formatPendingMachineSize,
   machineSizeChangeBody,
   machineSizeDraftError,
@@ -22,112 +16,6 @@ import type { WorkspaceMachineSizeData } from "./workspaceOptions";
 
 afterEach(() => {
   vi.unstubAllGlobals();
-});
-
-/** A response body whose stream fails on read, as a connection reset mid-body does. */
-function brokenBody(): ReadableStream<Uint8Array> {
-  return new ReadableStream({
-    start(controller) {
-      controller.error(new TypeError("network error"));
-    },
-  });
-}
-
-describe("defaultFetchJson", () => {
-  it("resolves with a status-0 error body on network failure instead of rejecting", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        throw new TypeError("Failed to fetch");
-      }),
-    );
-
-    const result = failedResult(await defaultFetchJson("/api/v1/anything"));
-
-    expect(result.status).toBe(0);
-    expect(errorMessageFromBody(result.body, "fallback")).toBe(
-      "Could not reach the app server.",
-    );
-  });
-
-  it("resolves status 0 when a success's body breaks off, so no caller takes it for data", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(brokenBody(), { status: 200 })),
-    );
-
-    const result = failedResult(await defaultFetchJson("/api/v1/anything"));
-
-    expect(result.status).toBe(0);
-    expect(errorMessageFromBody(result.body, "fallback")).toBe(
-      "Could not reach the app server.",
-    );
-  });
-
-  it("keeps a refusal's status when its body breaks off", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(brokenBody(), { status: 500 })),
-    );
-
-    const result = failedResult(await defaultFetchJson("/api/v1/anything"));
-
-    expect(result.status).toBe(500);
-    expect(result.body).toBeNull();
-  });
-
-  it("keeps a non-JSON body's text as the reason the settings surfaces show", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response("Bad Gateway", { status: 502 })),
-    );
-
-    const result = failedResult(await defaultFetchJson("/api/v1/anything"));
-
-    expect(result.status).toBe(502);
-    expect(errorMessageFromBody(result.body, "fallback")).toBe("Bad Gateway");
-  });
-
-  it("never shows a non-JSON body as a route's own sentence, keeping it for the details", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response("Internal Server Error: KeyError('host')", {
-            status: 500,
-          }),
-      ),
-    );
-
-    const result = failedResult(await defaultFetchJson("/api/v1/anything"));
-    const error = errorFromSentenceResponse("Couldn't connect Slack", result);
-
-    expect(error.message).toMatch(/^Couldn't connect Slack\. Try again\./);
-    expect(error.details).toBe(
-      "HTTP 500\nInternal Server Error: KeyError('host')",
-    );
-  });
-
-  it("reads a JSON refusal's reason and code, and neither from a non-JSON body", async () => {
-    const respond = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({ reason: "AGENT_GONE", code: "LEASE_ACTIVE" }),
-          { status: 409 },
-        ),
-    );
-    vi.stubGlobal("fetch", respond);
-    const refusal = failedResult(await defaultFetchJson("/api/v1/anything"));
-    respond.mockImplementation(
-      async () => new Response("Bad Gateway", { status: 502 }),
-    );
-    const proxyPage = failedResult(await defaultFetchJson("/api/v1/anything"));
-
-    expect(reasonFromBody(refusal.body)).toBe("AGENT_GONE");
-    expect(errorCodeFromBody(refusal.body)).toBe("LEASE_ACTIVE");
-    expect(reasonFromBody(proxyPage.body)).toBeNull();
-    expect(errorCodeFromBody(proxyPage.body)).toBeNull();
-  });
 });
 
 const OWNER = "owner@example.com";
@@ -215,7 +103,7 @@ describe("WorkspaceOptionsModel", () => {
       };
     });
     const model = new WorkspaceOptionsModel("agent-" + "b".repeat(32), {
-      fetchJson: stub.fetchJson,
+      platform: platformOverJson(stub.fetchJson),
       redraw: () => undefined,
       shareOverrides: {
         setTimer: () => 0,
@@ -233,6 +121,112 @@ describe("WorkspaceOptionsModel", () => {
     expect(model.share?.wholeService).toBe("system_interface");
   });
 
+  it("asks Imbue Cloud about the workspace's share as the account it is shared from, by its host", async () => {
+    const agentId = "agent-" + "b".repeat(32);
+    const hostId = "host-" + "b".repeat(32);
+    const stub = makeFetchStub((url) => {
+      if (url.includes("/ui/api/workspaces/"))
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            agent_id: agentId,
+            host_id: hostId,
+            name: "sunny",
+            workspace_name: "Sunny",
+            current_account: { user_id: "u1", email: OWNER, display_name: null },
+            account_email: OWNER,
+            accounts: [],
+            app_services: [],
+            service_labels: {},
+            whole_service: "system_interface",
+            public_email_domains: [],
+          },
+        };
+      if (url.endsWith("/invitation-outcomes"))
+        return { ok: true, status: 200, body: { host_id: hostId, outcomes: [] } };
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          enabled: true,
+          url: "https://m.relay.example/",
+          grants: { workspace: { emails: [], email_domains: [] }, services: {} },
+        },
+      };
+    });
+    const model = new WorkspaceOptionsModel(agentId, {
+      platform: platformOverJson(stub.fetchJson),
+      redraw: () => undefined,
+      shareOverrides: {
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+        monotonicNowMs: () => 0,
+      },
+    });
+
+    await model.load();
+    await settle();
+    await settle();
+
+    expect(stub.requests.map((request) => request.url)).toContain(
+      `/ui/api/passthrough/connector/u1/shares/${hostId}/invitation-outcomes`,
+    );
+  });
+
+  it("never asks Imbue Cloud about a share under the workspace's own id when its machine is not known", async () => {
+    const agentId = "agent-" + "b".repeat(32);
+    const stub = makeFetchStub((url) => {
+      if (url.includes("/ui/api/workspaces/"))
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            agent_id: agentId,
+            host_id: "",
+            name: "sunny",
+            current_account: { user_id: "u1", email: OWNER, display_name: null },
+            account_email: OWNER,
+            accounts: [],
+            app_services: [],
+            service_labels: {},
+            whole_service: "system_interface",
+            public_email_domains: [],
+          },
+        };
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          enabled: true,
+          url: "https://m.relay.example/",
+          grants: { workspace: { emails: [], email_domains: [] }, services: {} },
+        },
+      };
+    });
+    const model = new WorkspaceOptionsModel(agentId, {
+      platform: platformOverJson(stub.fetchJson),
+      redraw: () => undefined,
+      shareOverrides: {
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+        monotonicNowMs: () => 0,
+      },
+    });
+
+    await model.load();
+    await settle();
+    await settle();
+
+    // The share's document was read, so what it says is what the panel acts on.
+    expect(stub.requests.map((request) => request.url)).toContain(
+      `/api/v1/workspace-sharing/${agentId}`,
+    );
+    expect(
+      stub.requests.filter((request) => request.url.includes("/ui/api/passthrough/connector/")),
+    ).toEqual([]);
+  });
+
   it("tells a load the window's login lapsed on apart from one that failed", async () => {
     const answers = [
       { ok: false, status: 401, body: { error: "Not authenticated" } },
@@ -245,7 +239,7 @@ describe("WorkspaceOptionsModel", () => {
     ];
     const stub = makeFetchStub(() => answers.shift() as FetchResult);
     const model = new WorkspaceOptionsModel("agent-" + "d".repeat(32), {
-      fetchJson: stub.fetchJson,
+      platform: platformOverJson(stub.fetchJson),
       redraw: () => undefined,
     });
 
@@ -290,7 +284,7 @@ describe("WorkspaceOptionsModel", () => {
     ];
     const stub = makeFetchStub(() => answers.shift() as FetchResult);
     const model = new WorkspaceOptionsModel("agent-" + "c".repeat(32), {
-      fetchJson: stub.fetchJson,
+      platform: platformOverJson(stub.fetchJson),
       redraw: () => undefined,
     });
 
@@ -318,7 +312,7 @@ describe("WorkspaceOptionsModel", () => {
       body: { error: "invalid_hex" },
     }));
     const model = new WorkspaceOptionsModel("agent-" + "d".repeat(32), {
-      fetchJson: stub.fetchJson,
+      platform: platformOverJson(stub.fetchJson),
       redraw: () => undefined,
     });
     model.lastSavedColor = "#0b292b";
@@ -333,6 +327,25 @@ describe("WorkspaceOptionsModel", () => {
     expect(model.colorError).toBeNull();
   });
 
+  it("says in the refusal's own words that a workspace is too new to be recolored from this app", async () => {
+    const sentence =
+      "This workspace is on a newer version than this copy of Imbue Studio can work with. Update Imbue Studio, then try again.";
+    const stub = makeFetchStub(() => ({
+      ok: false,
+      status: 409,
+      body: { error: sentence, code: "NEWER_WORKSPACE", remedy: "UPDATE_APP" },
+    }));
+    const model = new WorkspaceOptionsModel("agent-" + "e".repeat(32), {
+      platform: platformOverJson(stub.fetchJson),
+      redraw: () => undefined,
+    });
+
+    await model.pickColor("#111111");
+
+    expect(model.colorRefusal).toBe(sentence);
+    expect(model.colorError).toBeNull();
+  });
+
   it("names a coded color refusal plainly and gives any other failure the fallback with its details", async () => {
     const answers: FetchResult[] = [
       { ok: false, status: 502, body: { error: "host_unreachable" } },
@@ -341,7 +354,7 @@ describe("WorkspaceOptionsModel", () => {
     ];
     const stub = makeFetchStub(() => answers.shift() as FetchResult);
     const model = new WorkspaceOptionsModel("agent-" + "e".repeat(32), {
-      fetchJson: stub.fetchJson,
+      platform: platformOverJson(stub.fetchJson),
       redraw: () => undefined,
     });
 
@@ -366,6 +379,25 @@ describe("WorkspaceOptionsModel", () => {
     expect(model.isColorErrorReportable).toBe(false);
   });
 
+  it("says a color pick was refused for a workspace a newer version manages, and offers no bug report", async () => {
+    const stub = makeFetchStub(() => ({
+      ok: false,
+      status: 409,
+      body: { error: "record_too_new" },
+    }));
+    const model = new WorkspaceOptionsModel("agent-" + "e".repeat(32), {
+      platform: platformOverJson(stub.fetchJson),
+      redraw: () => undefined,
+    });
+
+    await model.pickColor("#111111");
+
+    expect(model.colorRefusal).toBe(
+      "This workspace was set up by a newer version of Imbue Studio. *Update Imbue Studio to change its color.*",
+    );
+    expect(model.colorError).toBeNull();
+  });
+
   it("shows the route's own sentence for a refused account link, and the restart sentence for a lapsed login", async () => {
     const answers: FetchResult[] = [
       {
@@ -378,7 +410,7 @@ describe("WorkspaceOptionsModel", () => {
     ];
     const stub = makeFetchStub(() => answers.shift() as FetchResult);
     const model = new WorkspaceOptionsModel("agent-" + "f".repeat(32), {
-      fetchJson: stub.fetchJson,
+      platform: platformOverJson(stub.fetchJson),
       redraw: () => undefined,
     });
 
@@ -414,12 +446,12 @@ describe("WorkspaceOptionsModel", () => {
       const sentColors: string[] = [];
       const heldReplies: ((response: Reply) => void)[] = [];
       const model = new WorkspaceOptionsModel("agent-" + "f".repeat(32), {
-        fetchJson: (_url, init) => {
+        platform: platformOverJson((_url, init) => {
           sentColors.push(
             (JSON.parse(String(init?.body)) as { color: string }).color,
           );
           return new Promise((resolve) => heldReplies.push(resolve));
-        },
+        }),
         redraw: () => undefined,
       });
       model.lastSavedColor = "#0b292b";
@@ -503,7 +535,7 @@ describe("WorkspaceOptionsModel", () => {
 describe("Remove workspace refusals", () => {
   async function refusedDestroy(status: number, body: ResponseBody) {
     const model = new WorkspaceOptionsModel("agent-" + "e".repeat(32), {
-      fetchJson: makeFetchStub(() => ({ ok: false, status, body })).fetchJson,
+      platform: platformOverJson(makeFetchStub(() => ({ ok: false, status, body })).fetchJson),
       redraw: () => undefined,
     });
     expect(await model.destroy()).toBe(false);
@@ -672,7 +704,7 @@ describe("machine size pending change and resize body", () => {
 describe("WorkspaceOptionsModel machine size load", () => {
   it("stores an available size, and says why an unavailable one is missing", async () => {
     const availableModel = new WorkspaceOptionsModel("agent-1", {
-      fetchJson: async () => ({
+      platform: platformOverJson(async () => ({
         ok: true,
         status: 200,
         body: {
@@ -686,7 +718,7 @@ describe("WorkspaceOptionsModel machine size load", () => {
           target_disk_gb: null,
           is_restart_needed_to_apply: false,
         },
-      }),
+      })),
       redraw: () => undefined,
     });
     expect(availableModel.machineSizeState).toBe("loading");
@@ -696,11 +728,11 @@ describe("WorkspaceOptionsModel machine size load", () => {
     expect(availableModel.isResizeOfferLoading).toBe(false);
 
     const unavailableModel = new WorkspaceOptionsModel("agent-2", {
-      fetchJson: async () => ({
+      platform: platformOverJson(async () => ({
         ok: true,
         status: 200,
         body: { is_available: false },
-      }),
+      })),
       redraw: () => undefined,
     });
     await unavailableModel.loadMachineSize();
@@ -709,11 +741,11 @@ describe("WorkspaceOptionsModel machine size load", () => {
 
     // A read that fails outright is told apart from a machine that reports no size.
     const unreadModel = new WorkspaceOptionsModel("agent-3", {
-      fetchJson: async () => ({
+      platform: platformOverJson(async () => ({
         ok: false,
         status: 0,
         body: { error: "Could not reach the app server." },
-      }),
+      })),
       redraw: () => undefined,
     });
     await unreadModel.loadMachineSize();
@@ -723,11 +755,11 @@ describe("WorkspaceOptionsModel machine size load", () => {
     // So is a size the server answers it could not read (the connector did
     // not answer for an Imbue Cloud machine, which always has one).
     const unreadByServerModel = new WorkspaceOptionsModel("agent-4", {
-      fetchJson: async () => ({
+      platform: platformOverJson(async () => ({
         ok: true,
         status: 200,
         body: { is_available: false, is_read_failed: true },
-      }),
+      })),
       redraw: () => undefined,
     });
     await unreadByServerModel.loadMachineSize();
@@ -749,7 +781,19 @@ describe("WorkspaceOptionsModel machine size load", () => {
     is_resize_offer_pending: true,
   };
 
-  it("reads the size first, then the offer the server left pending", async () => {
+  /** A platform whose reads of the machine's size `machineSize` answers. */
+  function platformReadingSize(
+    machineSize: (
+      isResizeOfferIncluded: boolean,
+    ) => FetchResult | Promise<FetchResult>,
+  ): PlatformAdapter {
+    return withMachineSize(
+      platformOverJson(async () => ({ ok: true, status: 200, body: {} })),
+      machineSize,
+    );
+  }
+
+  it("reads the size first, then the offer the first read left pending", async () => {
     const offered: WorkspaceMachineSizeData = {
       ...sizeOnly,
       is_resize_offer_pending: false,
@@ -757,25 +801,25 @@ describe("WorkspaceOptionsModel machine size load", () => {
       is_disk_resizable: true,
       memory_choices_gb: [8, 16],
     };
-    const seen: Array<{ url: string; offerLoading: boolean }> = [];
+    const seen: Array<{ isOfferIncluded: boolean; offerLoading: boolean }> = [];
     const model = new WorkspaceOptionsModel("agent-1", {
-      fetchJson: async (url) => {
-        seen.push({ url, offerLoading: model.isResizeOfferLoading });
+      platform: platformReadingSize((isOfferIncluded) => {
+        seen.push({
+          isOfferIncluded,
+          offerLoading: model.isResizeOfferLoading,
+        });
         return {
           ok: true,
           status: 200,
-          body: url.includes("include_resize_offer=1") ? offered : sizeOnly,
+          body: isOfferIncluded ? offered : sizeOnly,
         };
-      },
+      }),
       redraw: () => undefined,
     });
 
     await model.loadMachineSize();
 
-    expect(seen.map((entry) => entry.url)).toEqual([
-      "/ui/api/workspaces/agent-1/machine-size",
-      "/ui/api/workspaces/agent-1/machine-size?include_resize_offer=1",
-    ]);
+    expect(seen.map((entry) => entry.isOfferIncluded)).toEqual([false, true]);
     // The size is held, and the controls read as loading, while the offer is read.
     expect(seen[1]?.offerLoading).toBe(true);
     expect(model.isResizeOfferLoading).toBe(false);
@@ -785,10 +829,11 @@ describe("WorkspaceOptionsModel machine size load", () => {
 
   it("keeps the size read-only when the offer cannot be read", async () => {
     const model = new WorkspaceOptionsModel("agent-1", {
-      fetchJson: async (url) =>
-        url.includes("include_resize_offer=1")
+      platform: platformReadingSize((isOfferIncluded) =>
+        isOfferIncluded
           ? { ok: false, status: 502, body: { error: "connector down" } }
           : { ok: true, status: 200, body: sizeOnly },
+      ),
       redraw: () => undefined,
     });
 
@@ -810,9 +855,9 @@ describe("WorkspaceOptionsModel machine size load", () => {
     let answerOffer: () => void = () => undefined;
     let isSizeReadFailing = false;
     const model = new WorkspaceOptionsModel("agent-1", {
-      fetchJson: (url) =>
+      platform: platformReadingSize((isOfferIncluded) =>
         new Promise((resolve) => {
-          if (url.includes("include_resize_offer=1")) {
+          if (isOfferIncluded) {
             answerOffer = () =>
               resolve({ ok: true, status: 200, body: offered });
           } else {
@@ -822,7 +867,7 @@ describe("WorkspaceOptionsModel machine size load", () => {
                 : { ok: true, status: 200, body: sizeOnly },
             );
           }
-        }),
+        })),
       redraw: () => undefined,
     });
 
@@ -850,13 +895,16 @@ describe("WorkspaceOptionsModel machine size load", () => {
 
 /** A model holding `size` (none while it is still to be read), whose requests
  * are recorded and answered by `respond`, and whose re-reads of a restarting
- * machine are collected in `scheduled` for the test to fire, rather than timed. */
+ * machine are collected in `scheduled` for the test to fire, rather than timed.
+ * `readSize`, when given, answers the reads of the machine's size in place of
+ * `respond`, and is told which of the two a read is. */
 function machineSizeModel(
   size: WorkspaceMachineSizeData | null,
   respond: (
     url: string,
     init?: RequestInit,
   ) => FetchResult | Promise<FetchResult>,
+  readSize?: (isResizeOfferIncluded: boolean) => FetchResult,
 ): {
   model: WorkspaceOptionsModel;
   requests: Array<{ url: string; body: unknown }>;
@@ -866,14 +914,16 @@ function machineSizeModel(
   const requests: Array<{ url: string; body: unknown }> = [];
   const scheduled: Array<() => void> = [];
   let cancelledRefreshCount = 0;
+  const backend = platformOverJson(async (url, init) => {
+    requests.push({
+      url,
+      body: init?.body === undefined ? null : JSON.parse(String(init.body)),
+    });
+    return respond(url, init);
+  });
   const model = new WorkspaceOptionsModel("agent-1", {
-    fetchJson: async (url, init) => {
-      requests.push({
-        url,
-        body: init?.body === undefined ? null : JSON.parse(String(init.body)),
-      });
-      return respond(url, init);
-    },
+    platform:
+      readSize === undefined ? backend : withMachineSize(backend, readSize),
     redraw: () => undefined,
     scheduleRefresh: (refresh) => {
       scheduled.push(refresh);
@@ -1441,13 +1491,17 @@ describe("an Imbue Cloud machine sized from the plan's choices", () => {
 
   it("arms the re-read of a restarting machine only once its offer read has answered", async () => {
     let scheduledWhenOfferRead: number | null = null;
-    const { model, scheduled } = machineSizeModel(null, (url) => {
-      if (url.includes("include_resize_offer=1")) {
-        scheduledWhenOfferRead = scheduled.length;
-        return { ok: true, status: 200, body: restartingCloud };
-      }
-      return { ok: true, status: 200, body: restartingSizeOnly };
-    });
+    const { model, scheduled } = machineSizeModel(
+      null,
+      () => ({ ok: true, status: 200, body: {} }),
+      (isOfferIncluded) => {
+        if (isOfferIncluded) {
+          scheduledWhenOfferRead = scheduled.length;
+          return { ok: true, status: 200, body: restartingCloud };
+        }
+        return { ok: true, status: 200, body: restartingSizeOnly };
+      },
+    );
 
     await model.loadMachineSize();
 
@@ -1460,14 +1514,17 @@ describe("an Imbue Cloud machine sized from the plan's choices", () => {
   });
 
   it("lets go of a restart the offer read reports over when it cannot show the size", async () => {
-    const { model, scheduled } = machineSizeModel(null, (url) =>
-      url.includes("include_resize_offer=1")
-        ? {
-            ok: true,
-            status: 200,
-            body: { is_available: false, is_restart_in_progress: false },
-          }
-        : { ok: true, status: 200, body: restartingSizeOnly },
+    const { model, scheduled } = machineSizeModel(
+      null,
+      () => ({ ok: true, status: 200, body: {} }),
+      (isOfferIncluded) =>
+        isOfferIncluded
+          ? {
+              ok: true,
+              status: 200,
+              body: { is_available: false, is_restart_in_progress: false },
+            }
+          : { ok: true, status: 200, body: restartingSizeOnly },
     );
 
     await model.loadMachineSize();

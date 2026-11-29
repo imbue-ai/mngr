@@ -12,7 +12,6 @@ from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.latchkey.permission_overview import PermissionOverviewError
 from imbue.minds.desktop_client.latchkey.permission_overview import disconnect_account
-from imbue.minds.desktop_client.latchkey.permission_overview import probe_service_sign_in_options
 from imbue.minds.desktop_client.latchkey.permission_overview import probe_services_info
 from imbue.minds.desktop_client.latchkey.permission_overview import probe_system_browser_login_support
 from imbue.minds.desktop_client.latchkey.permission_overview import revoke_service_account_for_workspace
@@ -197,9 +196,6 @@ def test_revoke_unresolvable_workspace_raises(tmp_path: Path) -> None:
         )
 
 
-# -- Connector accounts (services info --offline) --
-
-
 def test_disconnect_account_clears_the_named_account(tmp_path: Path) -> None:
     latchkey = FakeAccountsLatchkey(
         latchkey_directory=tmp_path,
@@ -316,24 +312,6 @@ def test_a_failed_probe_is_left_out_rather_than_reported_as_a_browser_sign_in(tm
     )
 
     assert probe_services_info(latchkey, ("aws",)) == {}
-
-
-def test_a_failed_probe_is_asked_again_rather_than_remembered(tmp_path: Path) -> None:
-    """The memo is for latchkey's answers, not for the fallback that stands in when it has none."""
-    latchkey = _FlakyProbeLatchkey(
-        latchkey_directory=tmp_path,
-        latchkey_binary="/nonexistent",
-        accounts_by_service={"aws": ["a@x"]},
-        credential_example_by_service={"aws": None},
-        failing_service_names={"aws"},
-    )
-
-    assert probe_service_sign_in_options(latchkey, ("aws",)) == {}
-    # The second build asks again and gets AWS's real answer: credentials, not a browser.
-    assert probe_service_sign_in_options(latchkey, ("aws",))["aws"].is_browser_auth_supported is False
-    # ...and that one is remembered, so a third build costs no subprocess.
-    assert probe_service_sign_in_options(latchkey, ("aws",))["aws"].is_browser_auth_supported is False
-    assert latchkey.probed_service_names == ["aws", "aws"]
 
 
 def test_the_system_browser_is_only_used_when_latchkey_answers_the_probe_with_the_capability(tmp_path: Path) -> None:

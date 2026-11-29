@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 from packaging.version import Version
+from pydantic import ConfigDict
+from pydantic import Field
 
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.model_update import to_update
 from imbue.mngr_latchkey.core import AGENT_SIDE_LATCHKEY_PORT
 from imbue.mngr_latchkey.core import GATEWAY_MAX_BODY_SIZE_BYTES
@@ -749,13 +752,33 @@ def test_the_bootstrap_checks_the_machines_generation_before_it_installs_anythin
 _INSTALLERS = ("apt-get", "dpkg", "dpkg-query", "systemctl", "curl", "bash", "node", "npm")
 
 
-def test_the_bootstrap_installs_nothing_on_a_machine_of_a_newer_generation(tmp_path: Path) -> None:
-    """It removes the upload and reports the newer machine, having run none of its installers."""
+class _BootstrapRun(FrozenModel):
+    """What running the bootstrap against a machine that holds a generation left behind."""
+
+    result: subprocess.CompletedProcess[str] = Field(description="How the script ended.")
+    installer_calls: tuple[str, ...] = Field(description="Each run of a program the script installs with, in order.")
+    is_upload_kept: bool = Field(description="Whether the uploaded package is still where it was uploaded.")
+    generation: str = Field(description="What the machine's generation file holds afterwards.")
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @property
+    def is_any_installer_run(self) -> bool:
+        return bool(self.installer_calls)
+
+
+def _run_bootstrap_on_a_machine_of(
+    tmp_path: Path,
+    generation_content: str,
+    # What dpkg says of the doorway's package, or empty for a machine dpkg never saw it on.
+    doorway_package_status: str = "",
+) -> _BootstrapRun:
+    """Run the bootstrap where every installer only records that it ran, on a machine whose generation file holds ``generation_content``."""
     layout = rooted_layout(tmp_path / "machine")
     context = remote_package_context(layout)
     artifact = build_remote_package(context)
     layout.generation_file.parent.mkdir(parents=True)
-    layout.generation_file.write_text("2\n")
+    layout.generation_file.write_text(generation_content)
     uploaded = layout.artifact_dir / artifact.filename
     uploaded.parent.mkdir(parents=True)
     uploaded.write_bytes(artifact.content)
@@ -766,6 +789,12 @@ def test_the_bootstrap_installs_nothing_on_a_machine_of_a_newer_generation(tmp_p
         installer = recording_bin / name
         installer.write_text(f"#!/bin/sh\nprintf '%s\\n' \"{name} $*\" >> '{calls}'\n")
         installer.chmod(0o755)
+    # A Node.js the script keeps, so it does not take the branch that downloads one to a fixed path under /tmp.
+    with (recording_bin / "node").open("a") as node:
+        node.write(f"printf 'v%s.0.0\\n' {MINIMUM_NODE_MAJOR_VERSION}\n")
+    if doorway_package_status:
+        with (recording_bin / "dpkg-query").open("a") as dpkg_query:
+            dpkg_query.write(f"printf '%s' '{doorway_package_status}'\n")
 
     result = subprocess.run(
         ["sh", "-c", render_bootstrap_script(context, artifact)],
@@ -774,12 +803,69 @@ def test_the_bootstrap_installs_nothing_on_a_machine_of_a_newer_generation(tmp_p
         text=True,
         timeout=_SHELL_TIMEOUT_SECONDS,
     )
+    return _BootstrapRun(
+        result=result,
+        installer_calls=tuple(calls.read_text().splitlines()) if calls.exists() else (),
+        is_upload_kept=uploaded.exists(),
+        generation=layout.generation_file.read_text(),
+    )
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [OUTCOME_MACHINE_NEWER_MARKER]
-    assert not calls.exists()
-    assert not uploaded.exists()
-    assert layout.generation_file.read_text() == "2\n"
+
+def test_the_bootstrap_installs_nothing_on_a_machine_of_a_newer_generation(tmp_path: Path) -> None:
+    """It removes the upload and reports the newer machine, having run none of its installers."""
+    run = _run_bootstrap_on_a_machine_of(tmp_path, "3\n")
+
+    assert run.result.returncode == 0, run.result.stderr
+    assert run.result.stdout.splitlines() == [OUTCOME_MACHINE_NEWER_MARKER]
+    assert not run.is_any_installer_run
+    assert not run.is_upload_kept
+    assert run.generation == "3\n"
+
+
+def test_the_bootstrap_installs_nothing_on_a_machine_that_runs_the_doorway(tmp_path: Path) -> None:
+    """This package must not go over the doorway's: the script fails, having run none of its installers."""
+    run = _run_bootstrap_on_a_machine_of(tmp_path, "2\n")
+
+    assert run.result.returncode == 1
+    assert run.result.stdout == ""
+    assert "this command is for generation 1" in run.result.stderr
+    assert not run.is_any_installer_run
+    assert not run.is_upload_kept
+    assert run.generation == "2\n"
+
+
+def test_the_bootstrap_purges_the_doorway_before_it_starts_supervisord_or_installs() -> None:
+    """A machine taken back from the doorway holds its package, which conflicts with this one and masks supervisord."""
+    bootstrap = _code_lines(render_bootstrap_script(remote_package_context(DEFAULT_REMOTE_PACKAGE_LAYOUT), _build()))
+
+    purge_index = bootstrap.index("dpkg --purge 'imbue-doorway'")
+    assert bootstrap.index("this command is for generation 1") < purge_index
+    assert purge_index < bootstrap.index("systemctl enable --now supervisor")
+    assert purge_index < bootstrap.index("dpkg -i")
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["install ok installed", "install ok half-configured", "install ok unpacked", "deinstall ok config-files"],
+)
+def test_the_bootstrap_purges_the_doorway_in_whatever_state_its_install_left_it(tmp_path: Path, status: str) -> None:
+    """A doorway whose install failed halfway conflicts with this package as an installed one does."""
+    run = _run_bootstrap_on_a_machine_of(tmp_path, f"{MACHINE_GENERATION}\n", doorway_package_status=status)
+
+    assert run.result.returncode == 0, run.result.stderr
+    purge_index = run.installer_calls.index("dpkg --purge imbue-doorway")
+    assert purge_index < next(index for index, call in enumerate(run.installer_calls) if call.startswith("dpkg -i "))
+
+
+@pytest.mark.parametrize("status", ["", "unknown ok not-installed"])
+def test_the_bootstrap_purges_nothing_on_a_machine_without_the_doorway(tmp_path: Path, status: str) -> None:
+    run = _run_bootstrap_on_a_machine_of(tmp_path, f"{MACHINE_GENERATION}\n", doorway_package_status=status)
+
+    assert run.result.returncode == 0, run.result.stderr
+    assert not any(call.startswith("dpkg --purge") for call in run.installer_calls)
+    assert any(call.startswith("dpkg -i ") for call in run.installer_calls)
+    # The machine's Node.js is one the script keeps, so nothing was downloaded to replace it.
+    assert not any(call.startswith(("curl ", "bash ")) for call in run.installer_calls)
 
 
 def test_postinst_records_the_generation_of_the_software_it_installed(tmp_path: Path) -> None:

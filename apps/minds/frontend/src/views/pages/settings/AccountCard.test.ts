@@ -9,7 +9,7 @@ import {
   clearAppContextForTests,
   registerAppContext,
 } from "../../../app-context";
-import type { UiAccountEntry } from "../../../channel/messages";
+import type { UiAccountEntry } from "../../../platform/feed/messages";
 import type { AccountReadFailure } from "../../../models/accountsDetail";
 import { AccountsDetailModel } from "../../../models/accountsDetail";
 import { createEmptyStores } from "../../../models/boot";
@@ -21,6 +21,7 @@ import {
   attrsOf,
   collectText,
   collectVnodes,
+  platformOverFetch,
   renderDeep,
   withMindsNative,
 } from "../../../testing";
@@ -35,7 +36,10 @@ function modelOnPlan(
   planName: string,
   fetchImpl?: typeof fetch,
 ): AccountsDetailModel {
-  const model = new AccountsDetailModel(fetchImpl, () => {});
+  const model = new AccountsDetailModel(
+    fetchImpl === undefined ? undefined : platformOverFetch(fetchImpl),
+    () => {},
+  );
   const state = model.planStateFor(ACCOUNT.user_id);
   state.isLoaded = true;
   state.planView = {

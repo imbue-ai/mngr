@@ -17,7 +17,6 @@ the pre-existing ``latchkey-self`` scope) into the requesting agent's per-host
 ``DELETE /permission-requests/<id>``.
 """
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -35,17 +34,16 @@ from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayCl
 from imbue.minds.desktop_client.latchkey.gateway_client import REQUEST_TYPE_ACCOUNTS
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
 from imbue.minds.desktop_client.latchkey.handlers.messaging import MngrMessageSender
+from imbue.minds.desktop_client.latchkey.handlers.resolution import answer_verdict
+from imbue.minds.desktop_client.latchkey.handlers.resolution import carry_grant_to_machine
+from imbue.minds.desktop_client.latchkey.handlers.resolution import deny_request
 from imbue.minds.desktop_client.latchkey.handlers.resolution import gateway_approval_failure_response
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_after_failed_push
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_request
-from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.request_handler import RequestDetailPayload
 from imbue.minds.desktop_client.request_handler import RequestEventHandler
 from imbue.minds.desktop_client.request_handler import UiAccountsPermissionDetail
 from imbue.minds.desktop_client.request_handler import UiUnsupportedDetail
 from imbue.minds.desktop_client.responses import make_json_error_response
-from imbue.minds.desktop_client.responses import make_response
 from imbue.mngr.primitives import AgentId
 from imbue.mngr_latchkey.core import Latchkey
 
@@ -92,8 +90,6 @@ class AccountsPermissionGrantHandler(RequestEventHandler):
         ),
     )
 
-    # -- RequestEventHandler interface ---------------------------------------
-
     def handles_request_type(self) -> str:
         return REQUEST_TYPE_ACCOUNTS
 
@@ -127,11 +123,11 @@ class AccountsPermissionGrantHandler(RequestEventHandler):
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
     ) -> Response:
         if not isinstance(permission_request.payload, AccountsRequestPayload):
             return make_json_error_response("Unsupported request type", status_code=500)
         request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
 
         # All-or-nothing grant: no override body, so the gateway applies the
         # precomputed fixed effect (the ``minds-accounts-read`` permission)
@@ -141,65 +137,38 @@ class AccountsPermissionGrantHandler(RequestEventHandler):
         except LatchkeyGatewayClientError as e:
             logger.warning("Could not approve accounts request {} via gateway: {}", request_event_id, e)
             return gateway_approval_failure_response(e)
-        # A remote workspace's machine enforces its own copy of the policy the
-        # gateway just spliced the grant into, so the edit is pushed to it
-        # before the grant is called done. The gateway has already consumed the
-        # pending record, so a machine that will not take it ends the request:
-        # the agent is told the approval did not reach it, never that it may do
-        # something it may not.
-        try:
-            self.push_permissions_to_machine(str(parsed_agent_id))
-        except MachineOperationError as e:
-            return resolve_after_failed_push(
-                self.mngr_message_sender, self.data_dir, request_event_id, parsed_agent_id, e
-            )
-
-        message = _format_granted_message()
-        resolve_request(
+        failure = carry_grant_to_machine(
+            self.push_permissions_to_machine,
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.GRANTED,
-            message=message,
+            permission_request,
+            is_kept_on_machine,
         )
-        return make_response(
-            content=json.dumps({"outcome": "GRANTED", "message": message}),
-            media_type="application/json",
+        if failure is not None:
+            return failure
+
+        return answer_verdict(
+            self.mngr_message_sender,
+            self.data_dir,
+            permission_request,
+            RequestStatus.GRANTED,
+            _format_granted_message(),
+            is_kept_on_machine,
         )
 
     def apply_deny_request(
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
     ) -> Response:
         if not isinstance(permission_request.payload, AccountsRequestPayload):
             return make_json_error_response("Unsupported request type", status_code=500)
-        request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
-        # DELETE tolerates 404 -- if the request is already gone we still want to
-        # write the response event and notify the agent.
-        try:
-            self.gateway_client.delete_permission_request(request_event_id)
-        except LatchkeyGatewayClientError as e:
-            logger.warning(
-                "Could not DELETE accounts request {} from gateway; will rely on next-restart cleanup: {}",
-                request_event_id,
-                e,
-            )
-
-        message = _format_denied_message()
-        resolve_request(
+        return deny_request(
+            self.gateway_client,
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.DENIED,
-            message=message,
+            permission_request,
+            _format_denied_message(),
+            is_kept_on_machine,
         )
-        return make_response(
-            content=json.dumps({"outcome": "DENIED", "message": message}),
-            media_type="application/json",
-        )
-
-    # -- Internals -----------------------------------------------------------

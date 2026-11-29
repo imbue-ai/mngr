@@ -33,6 +33,7 @@ from imbue.minds.desktop_client.forward_identity import ForwardIdentityPublisher
 from imbue.minds.desktop_client.identity_records import IdentityCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ActiveShareCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.notification_feed import NotificationFeed
 from imbue.minds.desktop_client.region_preference import GeoLocationCache
@@ -51,6 +52,7 @@ from imbue.minds.desktop_client.sharing_handler import ShareQuotaExceededError
 from imbue.minds.desktop_client.sharing_handler import SharingError
 from imbue.minds.desktop_client.sharing_handler import enable_web_access_for_workspace
 from imbue.minds.desktop_client.state import get_state
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.errors import MindsConfigError
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.minds.primitives import BackupProvider
@@ -246,13 +248,14 @@ class OnCreatedCallback(MutableModel):
     """Callable that records the workspace<->account association.
 
     ``__call__`` is the single hook that runs once the inner ``mngr create``
-    has returned the canonical ``AgentId`` -- before this refactor Imbue Studio
-    pre-generated an id and associated it with the account synchronously
-    in the route handler, but for imbue_cloud agents that pre-generated
-    id is fictional (the lease forces it back to the pool host's pre-baked
-    id), so the association ended up keyed under a phantom row. We now
-    do the ``associate_workspace`` call here, where ``agent_id`` is
-    guaranteed canonical.
+    has returned the canonical ``AgentId``. An id generated before the create
+    is fictional for imbue_cloud agents (the lease forces it back to the pool
+    host's pre-baked id), and an association made in the route handler would
+    be keyed under a phantom row. The agent creator runs the hook once the
+    workspace has confirmed its initial data, and also for a workspace that
+    was made and did not confirm it. It runs before the create's last step,
+    which asks the connector for a repository that it issues only to a
+    workspace whose record exists.
 
     Sharing is machine-level and user-initiated in the self-hosted relay
     design, so nothing tunnel-related happens at create time anymore.
@@ -383,6 +386,19 @@ class WebAccessEnabler(MutableModel):
         frozen=True,
         description="Marks the workspace shared for the forward once the share is up (captured in the request context)",
     )
+    machine_operator: MachineOperator | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Tells the doorway that serves the workspace that it has web access once the share is up (captured "
+            "in the request context)"
+        ),
+    )
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Calls the new workspace's own routes for its share state (captured in the request context)",
+    )
 
     def __call__(self, agent_id: AgentId, host_id: HostId) -> None:
         try:
@@ -396,6 +412,8 @@ class WebAccessEnabler(MutableModel):
                 client_env_config=self.client_env_config,
                 identity_cache=self.identity_cache,
                 forward_identity=self.forward_identity,
+                machine_operator=self.machine_operator,
+                workspace_routes=self.workspace_routes,
             )
         except ShareQuotaExceededError as exc:
             logger.warning("Could not enable web access for {}: {}", agent_id, exc)
@@ -440,11 +458,16 @@ class WebAccessEnabler(MutableModel):
 
 
 class CreateOnCreatedCallback(MutableModel):
-    """Post-create-attempt hook: account association, optional web access, then region persistence.
+    """A create's two hooks: the account association, and then optional web access and region persistence.
 
-    Composing these effects into one callable (rather than a nested closure
-    at each create call site) keeps the shared create orchestration in one place
-    and out of the route handlers.
+    ``write_record`` is the association, which the agent creator runs before the
+    create's last step and before it is DONE, and before it fails a create whose
+    workspace was made and did not confirm its settings. Calling the object runs the rest,
+    once the create is DONE: neither web access nor the remembered region is
+    part of the create, and neither holds the redirect back. Composing these
+    effects into one object (rather than a nested closure at each create call
+    site) keeps the shared create orchestration in one place and out of the
+    route handlers.
     """
 
     base_callback: OnCreatedCallback | None = Field(
@@ -467,11 +490,13 @@ class CreateOnCreatedCallback(MutableModel):
         description="Brings sharing up post-create when the form's web-access toggle was on.",
     )
 
-    def __call__(self, agent_id: AgentId, host_id: HostId) -> None:
+    def write_record(self, agent_id: AgentId, host_id: HostId) -> None:
         if self.base_callback is not None:
             self.base_callback(agent_id, host_id)
-        # Web access rides on the association above (the share flows resolve
-        # the owning account through it), so it runs after.
+
+    def __call__(self, agent_id: AgentId, host_id: HostId) -> None:
+        # Web access rides on the association ``write_record`` made (the share
+        # flows resolve the owning account through it), so it runs after.
         if self.web_access_enabler is not None:
             self.web_access_enabler(agent_id, host_id)
         persist_region_for_launch_mode(self.minds_config, self.launch_mode, self.region)
@@ -504,6 +529,8 @@ def _build_web_access_enabler(launch_mode: LaunchMode, is_web_access_enabled: bo
         active_share_cache=get_state().active_share_cache,
         identity_cache=get_state().identity_cache,
         forward_identity=get_state().forward_identity,
+        machine_operator=get_state().machine_operator,
+        workspace_routes=get_state().workspace_routes_client,
     )
 
 
@@ -522,7 +549,7 @@ def build_create_on_created_callback(
     # The connection instance the create addresses (None for every other compute).
     connection_instance_name: str | None = None,
 ) -> CreateOnCreatedCallback:
-    """Build the composed post-create-attempt callback (association + web access + region persistence)."""
+    """Build a create's hooks: the association (``write_record``), and web access + region persistence after it."""
     return CreateOnCreatedCallback(
         base_callback=build_on_created_callback(
             account_id,

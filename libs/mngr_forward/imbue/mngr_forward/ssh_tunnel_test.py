@@ -25,6 +25,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
+from typing import Self
 from typing import cast
 
 import paramiko
@@ -55,8 +56,8 @@ from imbue.mngr_forward.ssh_tunnel import SSHTunnelError
 from imbue.mngr_forward.ssh_tunnel import SSHTunnelManager
 from imbue.mngr_forward.ssh_tunnel import SSHTunnelPhase
 from imbue.mngr_forward.ssh_tunnel import _CHANNEL_OPEN_TIMEOUT_SECONDS
-from imbue.mngr_forward.ssh_tunnel import _ForwardedTunnelHandler
 from imbue.mngr_forward.ssh_tunnel import _REVERSE_TUNNEL_BACKOFF_CAP_SECONDS
+from imbue.mngr_forward.ssh_tunnel import _ReverseForwardDispatcher
 from imbue.mngr_forward.ssh_tunnel import _TransportFailureHandler
 from imbue.mngr_forward.ssh_tunnel import _create_short_path_tmpdir
 from imbue.mngr_forward.ssh_tunnel import _create_ssh_client
@@ -110,35 +111,56 @@ class FakeChannelFromSocket:
 class FakeSSHTransport:
     """Minimal stub for paramiko.Transport that reports an active state.
 
-    Captures any handler passed to ``request_port_forward`` so tests can
-    simulate an inbound forwarded connection by invoking the handler
-    directly. This mirrors paramiko's real behavior where the handler is
-    called (on paramiko's own dispatch thread) once per inbound channel.
+    Keeps one handler of forwarded channels, as paramiko does: each
+    ``request_port_forward`` replaces it, and ``cancel_port_forward`` drops it.
+    ``deliver_forwarded_channel`` hands that handler a channel, the way paramiko
+    does on its dispatch thread for each connection to a forwarded port.
     """
 
     _active: bool
     _port_forward_calls: list[tuple[str, int, object | None]]
     _cancel_port_forward_calls: list[tuple[str, int]]
     _assigned_remote_port: int
+    _tcp_handler: Callable[[paramiko.Channel, tuple[str, int], tuple[str, int]], None] | None
 
     @classmethod
-    def create(cls, active: bool = True, assigned_remote_port: int = 54321) -> "FakeSSHTransport":
+    def create(cls, active: bool = True, assigned_remote_port: int = 54321) -> Self:
         instance = cls.__new__(cls)
         object.__setattr__(instance, "_active", active)
         object.__setattr__(instance, "_port_forward_calls", [])
         object.__setattr__(instance, "_cancel_port_forward_calls", [])
         object.__setattr__(instance, "_assigned_remote_port", assigned_remote_port)
+        object.__setattr__(instance, "_tcp_handler", None)
         return instance
 
     def is_active(self) -> bool:
         return self._active
 
-    def request_port_forward(self, address: str, port: int, handler: object | None = None) -> int:
+    def request_port_forward(
+        self,
+        address: str,
+        port: int,
+        handler: Callable[[paramiko.Channel, tuple[str, int], tuple[str, int]], None] | None = None,
+    ) -> int:
         self._port_forward_calls.append((address, port, handler))
-        return self._assigned_remote_port
+        object.__setattr__(self, "_tcp_handler", handler)
+        return port if port != 0 else self._assigned_remote_port
 
     def cancel_port_forward(self, address: str, port: int) -> None:
+        object.__setattr__(self, "_tcp_handler", None)
         self._cancel_port_forward_calls.append((address, port))
+
+    def global_request(self, kind: str, data: tuple[str, int] | None = None, wait: bool = True) -> None:
+        """Record a cancel sent as the global request itself, which leaves the handler in place."""
+        if kind == "cancel-tcpip-forward" and data is not None:
+            self._cancel_port_forward_calls.append(data)
+
+    def deliver_forwarded_channel(self, channel: object, remote_port: int) -> bool:
+        """Hand a connection to ``remote_port`` to the transport's handler; False when it holds none, as paramiko then rejects the channel."""
+        if self._tcp_handler is None:
+            return False
+        self._tcp_handler(cast(paramiko.Channel, channel), ("10.0.0.1", 33333), ("127.0.0.1", remote_port))
+        return True
 
     def set_active(self, active: bool) -> None:
         """Flip the reported liveness, standing in for a peer that went away mid-session."""
@@ -1023,14 +1045,8 @@ def test_setup_reverse_tunnel_different_local_ports_produce_independent_tunnels(
     manager.cleanup()
 
 
-def test_setup_reverse_tunnel_registers_per_forward_handler(tmp_path: Path) -> None:
-    """``setup_reverse_tunnel`` must register a paramiko handler per forward.
-
-    Passing ``handler=None`` to ``request_port_forward`` would cause every
-    inbound channel on the transport to land in one shared queue, silently
-    cross-routing between concurrent forwards. We assert that a handler is
-    present on every call.
-    """
+def test_setup_reverse_tunnel_registers_one_handler_for_a_connections_forwards(tmp_path: Path) -> None:
+    """Every forward of a connection registers the same handler, since paramiko keeps only the last one registered."""
     ssh_info = _sample_ssh_info(tmp_path)
     fake_client = FakeSSHClient.create(active=True)
     manager = _make_manager_with_fake_connection(ssh_info, fake_client)
@@ -1039,21 +1055,206 @@ def test_setup_reverse_tunnel_registers_per_forward_handler(tmp_path: Path) -> N
     manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=9001, remote_port=1989)
 
     calls = fake_client._fake_transport._port_forward_calls
-    assert len(calls) == 2
-    for address, _requested_port, handler in calls:
-        assert address == "127.0.0.1"
-        assert handler is not None, "request_port_forward must be called with a handler"
-        assert callable(handler)
+    assert [address for address, _port, _handler in calls] == ["127.0.0.1", "127.0.0.1"]
+    assert calls[0][2] is not None
+    assert calls[0][2] is calls[1][2]
     manager.cleanup()
 
 
-# _ForwardedTunnelHandler
-#
-# These exercise the per-forward handler in isolation. The handler receives
-# channels from paramiko and relays them to a specific local port. Two
-# handlers built for different ``local_port`` values must stay independent;
-# this is what prevents the "two reverse tunnels on one transport
-# cross-route" class of bug.
+def _send_through_forward(transport: FakeSSHTransport, remote_port: int, payload: bytes) -> bytes | None:
+    """What a connection to ``remote_port`` of the remote host reads back after sending ``payload``; None when it is closed unanswered."""
+    app_sock, relay_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        if not transport.deliver_forwarded_channel(FakeChannelFromSocket.create(relay_sock), remote_port):
+            return None
+        app_sock.settimeout(3.0)
+        try:
+            app_sock.sendall(payload)
+            return app_sock.recv(4096) or None
+        except OSError:
+            return None
+    finally:
+        app_sock.close()
+
+
+@contextmanager
+def _echo_server(prefix: bytes) -> Generator[int, None, None]:
+    """A loopback server that answers each chunk with ``prefix`` before it, for as long as the block runs. Yields its port."""
+    listen, port, thread, stop = _start_echo_server(prefix)
+    try:
+        yield port
+    finally:
+        stop.set()
+        listen.close()
+        thread.join(timeout=3.0)
+
+
+@contextmanager
+def _two_reverse_tunnels_on_one_connection(
+    tmp_path: Path,
+    # The connection's transport, for a test that needs one of its own kind.
+    transport: FakeSSHTransport | None = None,
+) -> Generator[tuple[SSHTunnelManager, RemoteSSHInfo, FakeSSHTransport, int], None, None]:
+    """One connection with two reverse tunnels, each to an echo server of its own.
+
+    Remote port 1989 reaches the server that answers ``server-a:`` and 1990 the
+    one that answers ``server-b:``. Yields the manager, the connection, its
+    transport, and the local port of the second tunnel.
+    """
+    ssh_info = _sample_ssh_info(tmp_path)
+    fake_client = FakeSSHClient.create(active=True)
+    if transport is not None:
+        object.__setattr__(fake_client, "_fake_transport", transport)
+    manager = _make_manager_with_fake_connection(ssh_info, fake_client)
+    with _echo_server(b"server-a:") as port_a, _echo_server(b"server-b:") as port_b:
+        try:
+            manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=port_a, remote_port=1989)
+            manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=port_b, remote_port=1990)
+            yield manager, ssh_info, fake_client._fake_transport, port_b
+        finally:
+            manager.cleanup()
+
+
+def test_two_reverse_tunnels_on_one_connection_each_reach_their_own_local_port(tmp_path: Path) -> None:
+    """A second tunnel on a connection does not take the first one's connections.
+
+    ``mngr latchkey forward`` keeps two tunnels in one agent's container, one to
+    the gateway and one to the signed listener of the doorway. paramiko keeps
+    one handler for a connection, whichever forward was asked for last, so the
+    tunnels of a connection are told apart by the port a connection arrives on.
+    """
+    with _two_reverse_tunnels_on_one_connection(tmp_path) as (_manager, _ssh_info, transport, _port_b):
+        for _ in range(3):
+            assert _send_through_forward(transport, 1989, b"ping") == b"server-a:ping"
+            assert _send_through_forward(transport, 1990, b"ping") == b"server-b:ping"
+
+
+def test_removing_one_reverse_tunnel_leaves_the_connections_other_tunnel_relaying(tmp_path: Path) -> None:
+    """Removing a tunnel cancels its forward alone: the other tunnel of the connection still relays, and the removed port relays nothing."""
+    with _two_reverse_tunnels_on_one_connection(tmp_path) as (manager, ssh_info, transport, port_b):
+        assert manager.remove_reverse_tunnel(ssh_info, port_b)
+
+        assert transport._cancel_port_forward_calls == [("127.0.0.1", 1990)]
+        assert _send_through_forward(transport, 1989, b"ping") == b"server-a:ping"
+        assert _send_through_forward(transport, 1990, b"ping") is None
+
+
+class _WorkDuringCancelTransport(FakeSSHTransport):
+    """A transport whose next cancel runs some work before it returns, standing in for what another thread does while the cancel is on its way."""
+
+    _work_during_next_cancel: Callable[[], object] | None = None
+
+    def run_during_next_cancel(self, work: Callable[[], object]) -> None:
+        object.__setattr__(self, "_work_during_next_cancel", work)
+
+    def global_request(self, kind: str, data: tuple[str, int] | None = None, wait: bool = True) -> None:
+        super().global_request(kind, data, wait)
+        work = self._work_during_next_cancel
+        if work is not None:
+            object.__setattr__(self, "_work_during_next_cancel", None)
+            work()
+
+
+def test_a_tunnel_set_up_on_a_port_while_its_old_forward_is_cancelled_relays(tmp_path: Path) -> None:
+    """A tunnel set up on a remote port while the removal of that port's old tunnel is on its way keeps its route."""
+    transport = _WorkDuringCancelTransport.create()
+    with (
+        _two_reverse_tunnels_on_one_connection(tmp_path, transport) as (manager, ssh_info, _transport, port_b),
+        _echo_server(b"server-c:") as port_c,
+    ):
+        transport.run_during_next_cancel(
+            lambda: manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=port_c, remote_port=1990)
+        )
+
+        assert manager.remove_reverse_tunnel(ssh_info, port_b)
+
+        assert _send_through_forward(transport, 1990, b"ping") == b"server-c:ping"
+        assert _send_through_forward(transport, 1989, b"ping") == b"server-a:ping"
+
+
+def test_a_reverse_tunnel_on_a_port_sshd_assigns_relays_to_its_local_port(tmp_path: Path) -> None:
+    """A forward asked for with remote port 0 is routed by the port sshd answers, beside a forward on a fixed port."""
+    ssh_info = _sample_ssh_info(tmp_path)
+    fake_client = FakeSSHClient.create(active=True)
+    transport = fake_client._fake_transport
+    manager = _make_manager_with_fake_connection(ssh_info, fake_client)
+    with _echo_server(b"server-a:") as port_a, _echo_server(b"server-b:") as port_b:
+        try:
+            assigned_port = manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=port_a, remote_port=0)
+            manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=port_b, remote_port=1990)
+
+            assert assigned_port == transport._assigned_remote_port
+            assert _send_through_forward(transport, assigned_port, b"ping") == b"server-a:ping"
+            assert _send_through_forward(transport, 1990, b"ping") == b"server-b:ping"
+        finally:
+            manager.cleanup()
+
+
+class _RefusingForwardTransport(FakeSSHTransport):
+    """A transport on which the forward of one remote port fails, with the error a test names."""
+
+    _refused_port: int | None = None
+    _refusal: Exception | None = None
+
+    def refuse(self, port: int, refusal: Exception) -> None:
+        object.__setattr__(self, "_refused_port", port)
+        object.__setattr__(self, "_refusal", refusal)
+
+    def request_port_forward(
+        self,
+        address: str,
+        port: int,
+        handler: Callable[[paramiko.Channel, tuple[str, int], tuple[str, int]], None] | None = None,
+    ) -> int:
+        if self._refusal is not None and port == self._refused_port:
+            raise self._refusal
+        return super().request_port_forward(address, port, handler)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [paramiko.SSHException("TCP forwarding request denied"), EOFError()],
+    ids=["denied", "hung-up"],
+)
+def test_a_reverse_tunnel_that_could_not_be_set_up_leaves_its_port_unrouted(
+    tmp_path: Path, refusal: Exception
+) -> None:
+    """A fixed port is routed before sshd is asked to bind it, and a forward that then fails takes its route back."""
+    transport = _RefusingForwardTransport.create()
+    with (
+        _two_reverse_tunnels_on_one_connection(tmp_path, transport) as (manager, ssh_info, _transport, _port_b),
+        _echo_server(b"server-c:") as port_c,
+    ):
+        transport.refuse(1991, refusal)
+
+        with pytest.raises((SSHTunnelError, paramiko.SSHException)):
+            manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=port_c, remote_port=1991)
+
+        assert _send_through_forward(transport, 1991, b"ping") is None
+        assert _send_through_forward(transport, 1989, b"ping") == b"server-a:ping"
+
+
+def test_a_forward_set_up_again_on_a_new_connection_gets_a_dispatcher_of_its_own(tmp_path: Path) -> None:
+    """A connection that replaced another under the same host holds none of the old one's forwards, so its dispatcher starts empty."""
+    ssh_info = _sample_ssh_info(tmp_path)
+    first_client = FakeSSHClient.create(active=True)
+    manager = _make_manager_with_fake_connection(ssh_info, first_client)
+    manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=8420, remote_port=1989)
+    manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=8421, remote_port=1990)
+
+    second_client = FakeSSHClient.create(active=True)
+    conn_key = f"{ssh_info.host}:{ssh_info.port}"
+    with manager._lock:
+        manager._connections[conn_key] = second_client
+    manager.setup_reverse_tunnel(ssh_info=ssh_info, local_port=8420, remote_port=1989)
+
+    first_handler = first_client._fake_transport._port_forward_calls[0][2]
+    second_handler = second_client._fake_transport._port_forward_calls[0][2]
+    assert second_handler is not first_handler
+    channel = _ClosableChannel.create()
+    assert second_client._fake_transport.deliver_forwarded_channel(channel, 1990)
+    assert channel.is_closed()
+    manager.cleanup()
 
 
 def _start_echo_server(prefix: bytes) -> tuple[socket.socket, int, threading.Thread, threading.Event]:
@@ -1096,73 +1297,6 @@ def _start_echo_server(prefix: bytes) -> tuple[socket.socket, int, threading.Thr
     return listen, port, thread, stop
 
 
-def test_forwarded_tunnel_handler_relays_to_local_port() -> None:
-    """The handler connects its channel to ``127.0.0.1:local_port`` and relays data."""
-    listen, port, accept_thread, stop = _start_echo_server(b"server-a:")
-    try:
-        shutdown_event = threading.Event()
-        handler = _ForwardedTunnelHandler(local_port=port, shutdown_event=shutdown_event)
-
-        channel_app, channel_relay = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        fake_channel = FakeChannelFromSocket.create(channel_relay)
-
-        handler(cast(paramiko.Channel, fake_channel), ("10.0.0.1", 33333), ("127.0.0.1", port))
-
-        channel_app.settimeout(3.0)
-        channel_app.sendall(b"ping")
-        response = channel_app.recv(4096)
-        assert response == b"server-a:ping"
-
-        channel_app.close()
-    finally:
-        stop.set()
-        listen.close()
-        accept_thread.join(timeout=3.0)
-
-
-def test_forwarded_tunnel_handler_does_not_cross_route() -> None:
-    """Regression: two handlers built for different local ports relay independently.
-
-    This is the bug that caused the Latchkey issue: when paramiko's default
-    queue-based accept path was used, a single transport's inbound channels
-    were distributed to whichever accept-loop thread happened to wake first,
-    regardless of which forward they belonged to. With per-forward handlers,
-    each channel is routed strictly to the handler's configured ``local_port``.
-    """
-    listen_a, port_a, thread_a, stop_a = _start_echo_server(b"server-a:")
-    listen_b, port_b, thread_b, stop_b = _start_echo_server(b"server-b:")
-    try:
-        shutdown = threading.Event()
-        handler_a = _ForwardedTunnelHandler(local_port=port_a, shutdown_event=shutdown)
-        handler_b = _ForwardedTunnelHandler(local_port=port_b, shutdown_event=shutdown)
-
-        # Simulate 8 alternating inbound channels arriving from paramiko for
-        # the two forwards. Each channel must reach the server its handler
-        # was built for, regardless of arrival interleaving.
-        for idx in range(8):
-            is_a = idx % 2 == 0
-            handler = handler_a if is_a else handler_b
-            expected = b"server-a:" if is_a else b"server-b:"
-            srv_port = port_a if is_a else port_b
-
-            app_sock, relay_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-            fake_channel = FakeChannelFromSocket.create(relay_sock)
-            handler(cast(paramiko.Channel, fake_channel), ("10.0.0.1", 10000 + idx), ("127.0.0.1", srv_port))
-
-            app_sock.settimeout(3.0)
-            app_sock.sendall(b"hello")
-            data = app_sock.recv(4096)
-            assert data == expected + b"hello", f"iteration {idx}: got {data!r}, expected prefix {expected!r}"
-            app_sock.close()
-    finally:
-        stop_a.set()
-        stop_b.set()
-        listen_a.close()
-        listen_b.close()
-        thread_a.join(timeout=3.0)
-        thread_b.join(timeout=3.0)
-
-
 class _ClosableChannel:
     """Minimal stand-in for a paramiko Channel that records whether ``close()`` was called.
 
@@ -1186,27 +1320,46 @@ class _ClosableChannel:
         return self._closed.is_set()
 
 
-def test_forwarded_tunnel_handler_closes_channel_when_shutdown() -> None:
-    """When the shutdown event is already set, the handler closes the channel without connecting."""
+def test_reverse_forward_dispatcher_closes_channel_when_shutdown() -> None:
+    """When the shutdown event is already set, the dispatcher closes the channel without connecting."""
     shutdown = threading.Event()
     shutdown.set()
-    handler = _ForwardedTunnelHandler(local_port=1, shutdown_event=shutdown)
+    dispatcher = _ReverseForwardDispatcher(shutdown_event=shutdown)
+    dispatcher.set_route(1989, 1)
 
     channel = _ClosableChannel.create()
-    handler(cast(paramiko.Channel, channel), ("10.0.0.1", 33333), ("127.0.0.1", 1))
+    dispatcher(cast(paramiko.Channel, channel), ("10.0.0.1", 33333), ("127.0.0.1", 1989))
     assert channel.is_closed()
 
 
-def test_forwarded_tunnel_handler_closes_channel_on_connect_failure() -> None:
+def test_reverse_forward_dispatcher_closes_channel_on_connect_failure() -> None:
     """If connecting to the local port fails, the channel is closed instead of leaking."""
-    shutdown = threading.Event()
+    dispatcher = _ReverseForwardDispatcher(shutdown_event=threading.Event())
     # Port 1 on loopback: connecting as non-root will reliably fail with
     # ConnectionRefusedError on both macOS and Linux.
-    handler = _ForwardedTunnelHandler(local_port=1, shutdown_event=shutdown)
+    dispatcher.set_route(1989, 1)
 
     channel = _ClosableChannel.create()
-    handler(cast(paramiko.Channel, channel), ("10.0.0.1", 33333), ("127.0.0.1", 1))
+    dispatcher(cast(paramiko.Channel, channel), ("10.0.0.1", 33333), ("127.0.0.1", 1989))
     assert channel.is_closed()
+
+
+def test_reverse_forward_dispatcher_closes_a_channel_for_a_port_no_forward_holds() -> None:
+    dispatcher = _ReverseForwardDispatcher(shutdown_event=threading.Event())
+    dispatcher.set_route(1989, 1)
+
+    channel = _ClosableChannel.create()
+    dispatcher(cast(paramiko.Channel, channel), ("10.0.0.1", 33333), ("127.0.0.1", 1990))
+    assert channel.is_closed()
+
+
+def test_reverse_forward_dispatcher_keeps_the_route_a_port_already_has() -> None:
+    dispatcher = _ReverseForwardDispatcher(shutdown_event=threading.Event())
+
+    assert dispatcher.add_route_if_absent(1989, 8420)
+    assert not dispatcher.add_route_if_absent(1989, 9001)
+    dispatcher.forget_route(1989)
+    assert dispatcher.add_route_if_absent(1989, 9001)
 
 
 #
@@ -2469,7 +2622,7 @@ def test_setup_reverse_tunnel_reports_a_host_that_hangs_up_mid_request_as_a_host
 class _HungUpCancelTransport(FakeSSHTransport):
     """A transport still reporting active whose peer hung up under the cancel request."""
 
-    def cancel_port_forward(self, address: str, port: int) -> None:
+    def global_request(self, kind: str, data: tuple[str, int] | None = None, wait: bool = True) -> None:
         raise EOFError()
 
 

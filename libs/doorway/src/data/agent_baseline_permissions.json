@@ -1,0 +1,214 @@
+{
+  "rules": [
+    {
+      "minds-api-proxy-report": [
+        "minds-api-proxy-report-allow"
+      ]
+    },
+    {
+      "minds-api-proxy-per-agent-unauthorized": []
+    },
+    {
+      "latchkey-self": [
+        "latchkey-self-create-permission-request",
+        "latchkey-self-delete-permission-request",
+        "latchkey-self-read-self-permissions",
+        "latchkey-self-read-available-permissions",
+        "latchkey-self-read-devices",
+        "minds-api-proxy-per-agent",
+        "minds-api-schema-read",
+        "minds-app-version-read",
+        "minds-api-timezone-read"
+      ]
+    }
+  ],
+  "schemas": {
+    "minds-api-proxy-report": {
+      "properties": {
+        "domain": {
+          "const": "latchkey-self.invalid"
+        },
+        "method": {
+          "const": "POST"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/minds-api-proxy/api/v1/agents/[^/]+/report$"
+        }
+      },
+      "required": [
+        "domain",
+        "method",
+        "path"
+      ]
+    },
+    "minds-api-proxy-report-allow": {
+      "properties": {
+        "method": {
+          "const": "POST"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/minds-api-proxy/api/v1/agents/[^/]+/report$"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "minds-api-proxy-per-agent-unauthorized": {
+      "properties": {
+        "domain": {
+          "const": "latchkey-self.invalid"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/minds-api-proxy/api/v1/agents/[^/]+(/.*)?$",
+          "not": {
+            "anyOf": []
+          }
+        }
+      },
+      "required": [
+        "domain",
+        "path"
+      ]
+    },
+    "minds-api-proxy-per-agent": {
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/minds-api-proxy/api/v1/agents/[^/]+(/.*)?$"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "latchkey-self": {
+      "properties": {
+        "domain": {
+          "const": "latchkey-self.invalid"
+        }
+      },
+      "required": [
+        "domain"
+      ]
+    },
+    "latchkey-self-create-permission-request": {
+      "properties": {
+        "method": {
+          "const": "POST"
+        },
+        "path": {
+          "const": "/permission-requests"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "latchkey-self-delete-permission-request": {
+      "properties": {
+        "method": {
+          "const": "DELETE"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/permission-requests/[A-Za-z0-9._-]+$"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "latchkey-self-read-self-permissions": {
+      "properties": {
+        "method": {
+          "const": "GET"
+        },
+        "path": {
+          "const": "/permissions/self"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "latchkey-self-read-available-permissions": {
+      "properties": {
+        "method": {
+          "const": "GET"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/permissions/available/[a-z0-9][a-z0-9_-]*$"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "latchkey-self-read-devices": {
+      "properties": {
+        "method": {
+          "const": "GET"
+        },
+        "path": {
+          "const": "/devices"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "minds-api-schema-read": {
+      "properties": {
+        "method": {
+          "const": "GET"
+        },
+        "path": {
+          "const": "/minds-api-proxy/api/schema"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "minds-app-version-read": {
+      "properties": {
+        "method": {
+          "const": "GET"
+        },
+        "path": {
+          "const": "/minds-api-proxy/api/v1/app/version"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    },
+    "minds-api-timezone-read": {
+      "properties": {
+        "method": {
+          "const": "GET"
+        },
+        "path": {
+          "const": "/minds-api-proxy/api/v1/timezone"
+        }
+      },
+      "required": [
+        "method",
+        "path"
+      ]
+    }
+  }
+}

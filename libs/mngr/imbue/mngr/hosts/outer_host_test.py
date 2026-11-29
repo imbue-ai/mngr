@@ -53,6 +53,7 @@ from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.primitives import HostId
 from imbue.mngr.providers.ssh_utils import create_pyinfra_host
 from imbue.mngr.utils.command_logging import commands_kept_out_of_logs
+from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import capture_loguru
 
 
@@ -1254,7 +1255,7 @@ def test_exec_write_command_chains_every_step_of_an_atomic_write_with_quoted_pat
         "sh",
         "-c",
         "mkdir -p '/etc/app dir' && "
-        "cat > '/etc/app dir/.con'\"'\"'fig.tmp' && "
+        "(umask 077 && cat > '/etc/app dir/.con'\"'\"'fig.tmp') && "
         "chmod 0600 '/etc/app dir/.con'\"'\"'fig.tmp' && "
         "{ [ ! -d '/etc/app dir/con'\"'\"'fig' ] || "
         "{ echo '/etc/app dir/con'\"'\"'fig: Is a directory' >&2; rm -f '/etc/app dir/.con'\"'\"'fig.tmp'; exit 1; }; } && "
@@ -1299,6 +1300,24 @@ def test_exec_write_command_lands_binary_bytes_with_their_mode_and_name(tmp_path
     assert destination.read_bytes() == content
     assert stat.S_IMODE(destination.stat().st_mode) == 0o600
     assert [entry.name for entry in destination.parent.iterdir()] == [destination.name]
+
+
+def test_exec_write_command_keeps_a_file_that_names_a_mode_to_its_owner_while_its_bytes_arrive(tmp_path: Path) -> None:
+    """The staged file is created 0600, whatever the umask, and gets the named mode once its bytes are in."""
+    staged = tmp_path / ".token.json.tmp"
+    command = _build_exec_write_command(str(staged), 0o640, None)
+
+    with subprocess.Popen(["sh", "-c", f"umask 022 && {command}"], stdin=subprocess.PIPE) as process:
+        assert process.stdin is not None
+        wait_for(staged.exists, timeout=10.0, error_message="The staged file was never created")
+        mode_while_arriving = stat.S_IMODE(staged.stat().st_mode)
+        process.stdin.write(b"secret")
+        process.stdin.close()
+        assert process.wait(timeout=10.0) == 0
+
+    assert mode_while_arriving == 0o600
+    assert staged.read_bytes() == b"secret"
+    assert stat.S_IMODE(staged.stat().st_mode) == 0o640
 
 
 def test_paramiko_is_pinned_to_the_version_whose_private_transport_method_the_remote_write_uses() -> None:

@@ -28,9 +28,12 @@ from imbue.minds.desktop_client.folder_sync_store import FolderSyncStore
 from imbue.minds.desktop_client.testing import FAKE_WORKSPACE_HOME
 from imbue.minds.desktop_client.testing import OneMachineBackendResolver
 from imbue.minds.desktop_client.testing import release_held_fake_mngr_exec
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
 from imbue.minds.desktop_client.testing import wait_for_held_fake_mngr_exec
 from imbue.minds.desktop_client.testing import wait_until_synced
+from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.testing import write_fake_mngr_pair_script
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
 from imbue.minds.errors import FolderSyncError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
@@ -1165,3 +1168,34 @@ def test_changing_a_setting_replaces_the_process_without_moving_the_copy(
     argv = json.loads((tmp_path / "argv.json").read_text())
     assert argv[argv.index("--sync-direction") + 1] == "reverse"
     folder_sync_manager.stop_all()
+
+
+def test_a_sync_with_a_workspace_that_is_too_new_fails_with_that_reason_and_runs_nothing_in_it(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    requests, too_new_routes = too_new_workspace_routes_client()
+    manager = FolderSyncManager(
+        concurrency_group=root_concurrency_group,
+        # Nothing here could run: a script or a pairing that was started would fail for that reason instead.
+        mngr_binary=str(tmp_path / "no-such-mngr"),
+        mngr_host_dir=tmp_path / ".mngr",
+        home_dir=tmp_path,
+        device_id=_DEVICE_ID,
+        backend_resolver=StaticBackendResolver(url_by_agent_and_service={_AGENT_ID: {}}),
+        workspace_routes=too_new_routes,
+    )
+    local_folder = tmp_path / "notes"
+    local_folder.mkdir()
+
+    manager.start(
+        agent_id=_AGENT_ID,
+        raw_local_path=str(local_folder),
+        direction=FolderSyncDirection.BOTH,
+        conflict=FolderSyncConflict.NEWER,
+    )
+    failed = manager.wait_until_started(_AGENT_ID, str(local_folder), _START_TIMEOUT_SECONDS)
+
+    assert failed is not None
+    assert failed.state == FolderSyncState.FAILED
+    assert failed.message == NEWER_WORKSPACE_SENTENCE
+    assert workspace_route_requests(requests) == []

@@ -3,6 +3,11 @@
 // for the collapsed "See details" and for a bug report about it.
 
 import type { ErrorRemedy } from "../generated/ui";
+import { TextResponseBody, bodyFromText } from "../platform/result";
+import type { JsonObject, RequestOutcome, RequestResult, ResponseBody } from "../platform/result";
+
+export { TextResponseBody, bodyFromText };
+export type { JsonObject, RequestOutcome, RequestResult, ResponseBody };
 
 /** A failure as the user is told about it. */
 export interface UserFacingError {
@@ -32,20 +37,6 @@ export interface ErrorAction {
   tooltip?: string;
 }
 
-/** A JSON object, its fields unchecked until something reads them. */
-export type JsonObject = { readonly [key: string]: unknown };
-
-/** A failed request's body: its JSON object, a TextResponseBody for anything
- * else it sent, or null when it sent nothing. */
-export type ResponseBody = JsonObject | TextResponseBody | null;
-
-/** A request's status (0 when no response arrived) and, when it failed, its
- * body. */
-export interface RequestOutcome {
-  status: number;
-  body: ResponseBody;
-}
-
 /** How a refused or unanswered request is told: our sentence with the
  * response behind See details, whether it asks for a bug report, and whether
  * restarting Imbue Studio is the remedy. */
@@ -54,12 +45,6 @@ export interface RefusalNotice {
   isBugReportOffered: boolean;
   isRestartAppOffered: boolean;
 }
-
-/** What a request helper resolves with: the parsed answer when it succeeded,
- * else the failure's outcome. */
-export type RequestResult =
-  | { ok: true; status: number; body: unknown }
-  | ({ ok: false } & RequestOutcome);
 
 /** The sentence for a request to Imbue Studio on this computer that got no
  * answer. Never an internet claim: the request only goes to the app's own
@@ -71,50 +56,6 @@ export const NO_RESPONSE_SENTENCE =
  * Imbue Studio on this computer has lapsed; only a restart brings it back. */
 export const WINDOW_LOGIN_LAPSED_SENTENCE =
   "Imbue Studio needs to restart to reconnect this window.";
-
-/** A response body that was not a JSON object (a proxy's or the app-wide
- * 500's plain text), kept under `error` so a caller that shows `error` as the
- * reason still finds it. Unlike a JSON body's `error`, it is never a sentence a
- * route wrote for the user. */
-export class TextResponseBody {
-  readonly error: string;
-
-  constructor(text: string) {
-    this.error = text;
-  }
-}
-
-function isJsonObject(value: unknown): value is JsonObject {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/** A failed response's body as the error helpers read it; null when it sent
- * none (or the body could not be read). */
-export async function readResponseBody(
-  response: Response,
-): Promise<ResponseBody> {
-  return bodyFromText(await response.text().catch(() => ""));
-}
-
-/** A failed response's body from its text: a JSON object as itself, any other
- * text (JSON that is not an object included, which no route answers with) as a
- * TextResponseBody, and null for "". */
-export function bodyFromText(text: string): ResponseBody {
-  const parsed = jsonFromText(text);
-  if (parsed instanceof TextResponseBody || isJsonObject(parsed)) return parsed;
-  return text === "" ? null : new TextResponseBody(text);
-}
-
-/** A successful response's body from its text: its JSON, whatever its shape,
- * a TextResponseBody when it is not JSON, and null for "". */
-export function jsonFromText(text: string): unknown {
-  if (text === "") return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return new TextResponseBody(text);
-  }
-}
 
 /** The keys a response body carries its own sentences under, most telling first. */
 const BODY_SENTENCE_KEYS = ["error", "detail", "message"] as const;

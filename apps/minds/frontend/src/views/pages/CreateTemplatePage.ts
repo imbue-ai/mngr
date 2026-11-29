@@ -27,7 +27,8 @@ import type { LocalBackendPrerequisite } from "../../models/create";
 import type { ErrorAction } from "../../models/errors";
 import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { ownedWorkspaceEntries } from "../../models/sharedWithMe";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import { getPlatform } from "../../platform/current";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import { Button, ButtonSubmit } from "../components/Button";
 import { Card } from "../components/Card";
 import { ErrorNotice, restartAppActions } from "../components/ErrorDisplay";
@@ -356,7 +357,7 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
         onclick: isOpenable
           ? () => {
               if (action === "recover-start") {
-                const returnTo = `/goto/${entry.id}/`;
+                const returnTo = getPlatform().workspace.addresses.entryUrl(entry.id);
                 m.route.set(recoveryRoute(entry.id, returnTo, "start"));
               } else {
                 shell.enterWorkspace(entry.id);

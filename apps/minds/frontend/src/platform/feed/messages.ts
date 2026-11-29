@@ -1,0 +1,145 @@
+// Curated view over the generated wire types (src/generated/ui.ts).
+//
+// json-schema-to-typescript emits structurally-duplicated `Foo1` interfaces
+// where a model is referenced from several parents; this module re-exports
+// the canonical names once and defines the discriminated server-message
+// union the channel dispatches on and the frame it sends. The generated file
+// remains the source of truth for shapes; nothing here adds or changes fields.
+
+import type {
+  NotificationDestination,
+  UiAccountEntry,
+  UiAccountsMessage,
+  UiBootstrap,
+  UiBringAppToFrontMessage,
+  UiClientStateMessage,
+  UiDeviceResourcesMessage,
+  UiDiscoveryHealthMessage,
+  UiEnvironmentMessage,
+  UiHealthMessage,
+  UiHelloMessage,
+  UiNotificationEntry,
+  UiNotificationsMessage,
+  UiOpenHelpMessage,
+  UiProvidersMessage,
+  UiReloadMessage,
+  UiRequestsMessage,
+  UiRouteAccountResponse,
+  UiSnapshot,
+  UiSwitchAccountRequest,
+  UiSwitchAccountResponse,
+  UiWorkspaceEntry,
+  UiWorkspaceRefreshMessage,
+  UiWorkspaceStoppedMessage,
+  UiWorkspaceAutoUpdateOverride,
+  UiWorkspaceUpdate,
+  UiWorkspaceUpdateFacts,
+  UiWorkspaceUpdateFactsMessage,
+  UiWorkspaceUpdatesMessage,
+  UiWorkspacesMessage,
+  UpdateActivity,
+  UpdateAvailability,
+  UpdateUnknownReason,
+  UpdateVerdict,
+  WorkspaceAutoUpdateMode,
+} from "../../generated/ui";
+
+export type {
+  NotificationDestination,
+  UiAccountEntry,
+  UiAccountsMessage,
+  UiBootstrap,
+  UiBringAppToFrontMessage,
+  UiDeviceResourcesMessage,
+  UiDiscoveryHealthMessage,
+  UiEnvironmentMessage,
+  UiHealthMessage,
+  UiHelloMessage,
+  UiNotificationEntry,
+  UiNotificationsMessage,
+  UiOpenHelpMessage,
+  UiProvidersMessage,
+  UiReloadMessage,
+  UiRequestsMessage,
+  UiRouteAccountResponse,
+  UiSnapshot,
+  UiSwitchAccountRequest,
+  UiSwitchAccountResponse,
+  UiWorkspaceEntry,
+  UiWorkspaceRefreshMessage,
+  UiWorkspaceStoppedMessage,
+  UiWorkspaceAutoUpdateOverride,
+  UiWorkspaceUpdate,
+  UiWorkspaceUpdateFacts,
+  UiWorkspaceUpdateFactsMessage,
+  UiWorkspaceUpdatesMessage,
+  UiWorkspacesMessage,
+  UpdateActivity,
+  UpdateAvailability,
+  UpdateUnknownReason,
+  UpdateVerdict,
+  WorkspaceAutoUpdateMode,
+};
+
+// pydantic emits literal-defaulted `type` fields as optional in JSON Schema,
+// so the generated interfaces have `type?`. The wire always carries the
+// field; require it here so the union discriminates properly.
+type Framed<M, T extends string> = Omit<M, "type"> & { type: T };
+
+export type UiServerMessage =
+  | Framed<UiHelloMessage, "hello">
+  | Framed<UiWorkspacesMessage, "workspaces">
+  | Framed<UiAccountsMessage, "accounts">
+  | Framed<UiProvidersMessage, "providers">
+  | Framed<UiRequestsMessage, "requests">
+  | Framed<UiNotificationsMessage, "notifications">
+  | Framed<UiHealthMessage, "health">
+  | Framed<UiDiscoveryHealthMessage, "discovery_health">
+  | Framed<UiWorkspaceUpdateFactsMessage, "workspace_update_facts">
+  | Framed<UiEnvironmentMessage, "environment">
+  | Framed<UiDeviceResourcesMessage, "device_resources">
+  | Framed<UiWorkspaceStoppedMessage, "workspace_stopped">
+  | Framed<UiOpenHelpMessage, "open_help">
+  | Framed<UiWorkspaceRefreshMessage, "workspace_refresh">
+  | Framed<UiReloadMessage, "reload_ui">
+  | Framed<UiBringAppToFrontMessage, "bring_app_to_front">;
+
+// pydantic emits defaulted fields as optional, but the client always sends
+// every field of this frame; requiring them makes dropping one a compile error.
+export type UiClientMessage = Required<UiClientStateMessage>;
+
+/** Parse one channel frame; null for frames that are not a known server message. */
+export function parseServerMessage(raw: string): UiServerMessage | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof data !== "object" || data === null) return null;
+  const type = (data as { type?: unknown }).type;
+  if (typeof type !== "string") return null;
+  switch (type) {
+    case "hello":
+    case "workspaces":
+    case "accounts":
+    case "providers":
+    case "requests":
+    case "notifications":
+    case "health":
+    case "discovery_health":
+    case "workspace_update_facts":
+    case "environment":
+    case "device_resources":
+    case "workspace_stopped":
+    case "open_help":
+    case "workspace_refresh":
+    case "reload_ui":
+    case "bring_app_to_front":
+      return data as UiServerMessage;
+    default:
+      // Tolerant policy: unknown types are ignored, mirroring the embed
+      // contract's stance (forward compatibility for additive changes).
+      return null;
+  }
+}

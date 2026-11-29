@@ -1,0 +1,488 @@
+{
+  "package_version": "0.0.0+vectors",
+  "home": "/root",
+  "cases": [
+    {
+      "name": "read-state answers what a provisioned machine holds, without its store",
+      "document": "read-state",
+      "entries": {},
+      "document_text": "",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/machine_gateway_password": "machine-password-83617\n",
+        "latchkey/config.json": "{\"registeredServices\":{}}",
+        "latchkey/permissions.json": "{\"rules\":[]}",
+        "latchkey/proxyRules.json": "{}\n",
+        "latchkey/permissions-format-version": "1",
+        "latchkey/credentials.json.enc": "encrypted-store-bytes",
+        "latchkey/data-format-version": "3"
+      },
+      "files_after": {},
+      "absent_after": [],
+      "answers": {
+        "PACKAGE_VERSION": "0.0.0+vectors",
+        "HOME": "/root",
+        "OPERATIONS": "[\"snapshot\",\"catalog\",\"credentials.add\",\"credentials.clear\",\"credentials.check\",\"services.register\",\"services.remove\",\"policy.grant\",\"policy.toggle\",\"policy.revoke\",\"policy.route\",\"requests\",\"requests.resolve\",\"browser-state.export\",\"browser-state.import\",\"devices.announce\",\"devices\",\"machine.web-access\",\"machine.gateway-password\"]",
+        "ENCRYPTION_KEY": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=",
+        "LISTEN_PASSWORD": "machine-password-83617",
+        "HAS_CREDENTIAL_STORE": "1",
+        "HAS_CONTAINER_TUNNEL_KEY": "0",
+        "CONFIG_JSON": "{\"registeredServices\":{}}",
+        "PERMISSIONS_JSON": "{\"rules\":[]}",
+        "DESKTOP_EGRESS_RULES_JSON": "{}\n",
+        "PERMISSIONS_FORMAT_VERSION": "1",
+        "POLICY_FINGERPRINT": "0a5e7668c668b1d0ddbe1dcb66b01876db0ad65cc55b83661ecfca8b42f6cf6c"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_PACKAGE_VERSION=MC4wLjArdmVjdG9ycw==\nMNGR_LATCHKEY_HOME=L3Jvb3Q=\nMNGR_LATCHKEY_OPERATIONS=WyJzbmFwc2hvdCIsImNhdGFsb2ciLCJjcmVkZW50aWFscy5hZGQiLCJjcmVkZW50aWFscy5jbGVhciIsImNyZWRlbnRpYWxzLmNoZWNrIiwic2VydmljZXMucmVnaXN0ZXIiLCJzZXJ2aWNlcy5yZW1vdmUiLCJwb2xpY3kuZ3JhbnQiLCJwb2xpY3kudG9nZ2xlIiwicG9saWN5LnJldm9rZSIsInBvbGljeS5yb3V0ZSIsInJlcXVlc3RzIiwicmVxdWVzdHMucmVzb2x2ZSIsImJyb3dzZXItc3RhdGUuZXhwb3J0IiwiYnJvd3Nlci1zdGF0ZS5pbXBvcnQiLCJkZXZpY2VzLmFubm91bmNlIiwiZGV2aWNlcyIsIm1hY2hpbmUud2ViLWFjY2VzcyIsIm1hY2hpbmUuZ2F0ZXdheS1wYXNzd29yZCJd\nMNGR_LATCHKEY_ENCRYPTION_KEY=ZEdocGN5MXBjeTFoTFhSb2FYSjBlUzEwZDI4dFlubDBaUzFyWlhrdElTRT0=\nMNGR_LATCHKEY_LISTEN_PASSWORD=bWFjaGluZS1wYXNzd29yZC04MzYxNw==\nMNGR_LATCHKEY_HAS_CREDENTIAL_STORE=MQ==\nMNGR_LATCHKEY_HAS_CONTAINER_TUNNEL_KEY=MA==\nMNGR_LATCHKEY_CONFIG_JSON=eyJyZWdpc3RlcmVkU2VydmljZXMiOnt9fQ==\nMNGR_LATCHKEY_PERMISSIONS_JSON=eyJydWxlcyI6W119\nMNGR_LATCHKEY_DESKTOP_EGRESS_RULES_JSON=e30K\nMNGR_LATCHKEY_PERMISSIONS_FORMAT_VERSION=MQ==\nMNGR_LATCHKEY_POLICY_FINGERPRINT=MGE1ZTc2NjhjNjY4YjFkMGRkYmUxZGNiNjZiMDE4NzZkYjBhZDY1Y2M1NWI4MzY2MWVjZmNhOGI0MmY2Y2Y2Yw==\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "read-state answers the stamp and the fingerprint of a policy that is the machine's own, and not the policy",
+      "document": "read-state",
+      "entries": {},
+      "document_text": "",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/machine_gateway_password": "machine-password-83617\n",
+        "latchkey/config.json": "{\"registeredServices\":{}}",
+        "latchkey/permissions.json": "{\"rules\":[{\"latchkey-self\":[\"minds-api-proxy-forward-all\"]},{\"slack-api:work\":[\"slack-read-all\"]}]}",
+        "latchkey/proxyRules.json": "{\"slack\":[\"host-3f9c\",\"self\"]}",
+        "latchkey/permissions-format-version": "2\n",
+        "latchkey/credentials.json.enc": "encrypted-store-bytes",
+        "latchkey/data-format-version": "3"
+      },
+      "files_after": {},
+      "absent_after": [],
+      "answers": {
+        "PACKAGE_VERSION": "0.0.0+vectors",
+        "HOME": "/root",
+        "OPERATIONS": "[\"snapshot\",\"catalog\",\"credentials.add\",\"credentials.clear\",\"credentials.check\",\"services.register\",\"services.remove\",\"policy.grant\",\"policy.toggle\",\"policy.revoke\",\"policy.route\",\"requests\",\"requests.resolve\",\"browser-state.export\",\"browser-state.import\",\"devices.announce\",\"devices\",\"machine.web-access\",\"machine.gateway-password\"]",
+        "ENCRYPTION_KEY": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=",
+        "LISTEN_PASSWORD": "machine-password-83617",
+        "HAS_CREDENTIAL_STORE": "1",
+        "HAS_CONTAINER_TUNNEL_KEY": "0",
+        "CONFIG_JSON": "{\"registeredServices\":{}}",
+        "DESKTOP_EGRESS_RULES_JSON": "{\"slack\":[\"host-3f9c\",\"self\"]}",
+        "PERMISSIONS_FORMAT_VERSION": "2\n",
+        "POLICY_FINGERPRINT": "5707bf54852c64fe1143e23ba5c21ad7f759601e8a7c42a2b2018bafdd90f9ba"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_PACKAGE_VERSION=MC4wLjArdmVjdG9ycw==\nMNGR_LATCHKEY_HOME=L3Jvb3Q=\nMNGR_LATCHKEY_OPERATIONS=WyJzbmFwc2hvdCIsImNhdGFsb2ciLCJjcmVkZW50aWFscy5hZGQiLCJjcmVkZW50aWFscy5jbGVhciIsImNyZWRlbnRpYWxzLmNoZWNrIiwic2VydmljZXMucmVnaXN0ZXIiLCJzZXJ2aWNlcy5yZW1vdmUiLCJwb2xpY3kuZ3JhbnQiLCJwb2xpY3kudG9nZ2xlIiwicG9saWN5LnJldm9rZSIsInBvbGljeS5yb3V0ZSIsInJlcXVlc3RzIiwicmVxdWVzdHMucmVzb2x2ZSIsImJyb3dzZXItc3RhdGUuZXhwb3J0IiwiYnJvd3Nlci1zdGF0ZS5pbXBvcnQiLCJkZXZpY2VzLmFubm91bmNlIiwiZGV2aWNlcyIsIm1hY2hpbmUud2ViLWFjY2VzcyIsIm1hY2hpbmUuZ2F0ZXdheS1wYXNzd29yZCJd\nMNGR_LATCHKEY_ENCRYPTION_KEY=ZEdocGN5MXBjeTFoTFhSb2FYSjBlUzEwZDI4dFlubDBaUzFyWlhrdElTRT0=\nMNGR_LATCHKEY_LISTEN_PASSWORD=bWFjaGluZS1wYXNzd29yZC04MzYxNw==\nMNGR_LATCHKEY_HAS_CREDENTIAL_STORE=MQ==\nMNGR_LATCHKEY_HAS_CONTAINER_TUNNEL_KEY=MA==\nMNGR_LATCHKEY_CONFIG_JSON=eyJyZWdpc3RlcmVkU2VydmljZXMiOnt9fQ==\nMNGR_LATCHKEY_DESKTOP_EGRESS_RULES_JSON=eyJzbGFjayI6WyJob3N0LTNmOWMiLCJzZWxmIl19\nMNGR_LATCHKEY_PERMISSIONS_FORMAT_VERSION=Mgo=\nMNGR_LATCHKEY_POLICY_FINGERPRINT=NTcwN2JmNTQ4NTJjNjRmZTExNDNlMjNiYTVjMjFhZDdmNzU5NjAxZThhN2M0MmEyYjIwMThiYWZkZDkwZjliYQ==\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "read-state hands the store over, still encrypted, when asked",
+      "document": "read-state",
+      "entries": {
+        "include_credential_store": "1"
+      },
+      "document_text": "include_credential_store MQ==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/credentials.json.enc": "encrypted-store-bytes",
+        "latchkey/data-format-version": "3",
+        "latchkey/container_tunnel_key": "a keypair an older build minted"
+      },
+      "files_after": {},
+      "absent_after": [],
+      "answers": {
+        "PACKAGE_VERSION": "0.0.0+vectors",
+        "HOME": "/root",
+        "OPERATIONS": "[\"snapshot\",\"catalog\",\"credentials.add\",\"credentials.clear\",\"credentials.check\",\"services.register\",\"services.remove\",\"policy.grant\",\"policy.toggle\",\"policy.revoke\",\"policy.route\",\"requests\",\"requests.resolve\",\"browser-state.export\",\"browser-state.import\",\"devices.announce\",\"devices\",\"machine.web-access\",\"machine.gateway-password\"]",
+        "ENCRYPTION_KEY": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=",
+        "HAS_CREDENTIAL_STORE": "1",
+        "HAS_CONTAINER_TUNNEL_KEY": "1",
+        "POLICY_FINGERPRINT": "e92b9f9cce7b5351a7a7fcfba104a0184545cdcc2eed31778adc1a9bb8f630b6",
+        "CREDENTIALS": "encrypted-store-bytes",
+        "DATA_FORMAT_VERSION": "3"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_PACKAGE_VERSION=MC4wLjArdmVjdG9ycw==\nMNGR_LATCHKEY_HOME=L3Jvb3Q=\nMNGR_LATCHKEY_OPERATIONS=WyJzbmFwc2hvdCIsImNhdGFsb2ciLCJjcmVkZW50aWFscy5hZGQiLCJjcmVkZW50aWFscy5jbGVhciIsImNyZWRlbnRpYWxzLmNoZWNrIiwic2VydmljZXMucmVnaXN0ZXIiLCJzZXJ2aWNlcy5yZW1vdmUiLCJwb2xpY3kuZ3JhbnQiLCJwb2xpY3kudG9nZ2xlIiwicG9saWN5LnJldm9rZSIsInBvbGljeS5yb3V0ZSIsInJlcXVlc3RzIiwicmVxdWVzdHMucmVzb2x2ZSIsImJyb3dzZXItc3RhdGUuZXhwb3J0IiwiYnJvd3Nlci1zdGF0ZS5pbXBvcnQiLCJkZXZpY2VzLmFubm91bmNlIiwiZGV2aWNlcyIsIm1hY2hpbmUud2ViLWFjY2VzcyIsIm1hY2hpbmUuZ2F0ZXdheS1wYXNzd29yZCJd\nMNGR_LATCHKEY_ENCRYPTION_KEY=ZEdocGN5MXBjeTFoTFhSb2FYSjBlUzEwZDI4dFlubDBaUzFyWlhrdElTRT0=\nMNGR_LATCHKEY_HAS_CREDENTIAL_STORE=MQ==\nMNGR_LATCHKEY_HAS_CONTAINER_TUNNEL_KEY=MQ==\nMNGR_LATCHKEY_POLICY_FINGERPRINT=ZTkyYjlmOWNjZTdiNTM1MWE3YTdmY2ZiYTEwNGEwMTg0NTQ1Y2RjYzJlZWQzMTc3OGFkYzFhOWJiOGY2MzBiNg==\nMNGR_LATCHKEY_CREDENTIALS=ZW5jcnlwdGVkLXN0b3JlLWJ5dGVz\nMNGR_LATCHKEY_DATA_FORMAT_VERSION=Mw==\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "apply-state refuses a config, a rules file and a policy, and applies nothing of the document",
+      "document": "apply-state",
+      "entries": {
+        "encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=",
+        "config_json": "{\"registeredServices\":{\"claude-ai\":{\"baseApiUrl\":\"https://claude.ai\"}}}",
+        "desktop_egress_rules_json": "{\"slack\":[\"host-3f9c\",\"self\"]}",
+        "permissions_json": "{\"rules\":[{\"slack-api:work\":[\"slack-read-all\"]}]}",
+        "permissions_format_version": "1"
+      },
+      "document_text": "encryption_key ZEdocGN5MXBjeTFoTFhSb2FYSjBlUzEwZDI4dFlubDBaUzFyWlhrdElTRT0=\nconfig_json eyJyZWdpc3RlcmVkU2VydmljZXMiOnsiY2xhdWRlLWFpIjp7ImJhc2VBcGlVcmwiOiJodHRwczovL2NsYXVkZS5haSJ9fX0=\ndesktop_egress_rules_json eyJzbGFjayI6WyJob3N0LTNmOWMiLCJzZWxmIl19\npermissions_json eyJydWxlcyI6W3sic2xhY2stYXBpOndvcmsiOlsic2xhY2stcmVhZC1hbGwiXX1dfQ==\npermissions_format_version MQ==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "absent_after": [
+        "latchkey/config.json",
+        "latchkey/proxyRules.json",
+        "latchkey/permissions.json",
+        "latchkey/permissions-format-version"
+      ],
+      "answers": {},
+      "explanation": [
+        "Error: this machine's state is changed through its operations, and no longer by sending it whole; update Imbue Studio on the computer that sent this"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: this machine's state is changed through its operations, and no longer by sending it whole; update Imbue Studio on the computer that sent this\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "apply-state refuses a key other than the one the machine runs under",
+      "document": "apply-state",
+      "entries": {
+        "encryption_key": "YW5vdGhlci10aGlydHktdHdvLWJ5dGUta2V5LWhlcmUhIQ=="
+      },
+      "document_text": "encryption_key WVc1dmRHaGxjaTEwYUdseWRIa3RkSGR2TFdKNWRHVXRhMlY1TFdobGNtVWhJUT09",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "absent_after": [],
+      "answers": {},
+      "explanation": [
+        "Error: the machine keeps its credentials under a different key than this computer recorded (re-keyed from another computer?); the next provisioning pass adopts it"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: the machine keeps its credentials under a different key than this computer recorded (re-keyed from another computer?); the next provisioning pass adopts it\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "apply-state refuses a second listen password",
+      "document": "apply-state",
+      "entries": {
+        "listen_password": "another-password-55120"
+      },
+      "document_text": "listen_password YW5vdGhlci1wYXNzd29yZC01NTEyMA==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/machine_gateway_password": "machine-password-83617\n"
+      },
+      "files_after": {
+        "latchkey/machine_gateway_password": "machine-password-83617\n"
+      },
+      "absent_after": [],
+      "answers": {},
+      "explanation": [
+        "Error: the machine's gateway holds its callers to a different listen password than this computer recorded (changed from another computer?); the next provisioning pass adopts it"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: the machine's gateway holds its callers to a different listen password than this computer recorded (changed from another computer?); the next provisioning pass adopts it\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "apply-state refuses a credential and the clearing of one",
+      "document": "apply-state",
+      "entries": {
+        "clear_service": "slack",
+        "clear_account": "hynek@imbue-ai"
+      },
+      "document_text": "clear_service c2xhY2s=\nclear_account aHluZWtAaW1idWUtYWk=",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {},
+      "absent_after": [],
+      "answers": {},
+      "explanation": [
+        "Error: this machine's state is changed through its operations, and no longer by sending it whole; update Imbue Studio on the computer that sent this"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: this machine's state is changed through its operations, and no longer by sending it whole; update Imbue Studio on the computer that sent this\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "apply-state writes the address to bind in the form the gateway sourced",
+      "document": "apply-state",
+      "entries": {
+        "gateway_listen_host": "172.17.0.1"
+      },
+      "document_text": "gateway_listen_host MTcyLjE3LjAuMQ==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {
+        "latchkey/gateway.conf": "LK_GATEWAY_LISTEN_HOST='172.17.0.1'\n"
+      },
+      "absent_after": [],
+      "answers": {
+        "POLICY_FINGERPRINT": "e92b9f9cce7b5351a7a7fcfba104a0184545cdcc2eed31778adc1a9bb8f630b6"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_POLICY_FINGERPRINT=ZTkyYjlmOWNjZTdiNTM1MWE3YTdmY2ZiYTEwNGEwMTg0NTQ1Y2RjYzJlZWQzMTc3OGFkYzFhOWJiOGY2MzBiNg==\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "apply-state keeps the store of a machine that holds its key",
+      "document": "apply-state",
+      "entries": {
+        "abandon_credential_store": "1"
+      },
+      "document_text": "abandon_credential_store MQ==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/credentials.json.enc": "a store nobody holds the key of"
+      },
+      "files_after": {
+        "latchkey/credentials.json.enc": "a store nobody holds the key of"
+      },
+      "absent_after": [],
+      "answers": {},
+      "explanation": [
+        "Error: the machine holds the key its credential store is written under, so the store is not abandoned"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: the machine holds the key its credential store is written under, so the store is not abandoned\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "apply-state answers the removal of a store the same when it arrives a second time",
+      "document": "apply-state",
+      "entries": {
+        "abandon_credential_store": "1",
+        "encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE="
+      },
+      "document_text": "abandon_credential_store MQ==\nencryption_key ZEdocGN5MXBjeTFoTFhSb2FYSjBlUzEwZDI4dFlubDBaUzFyWlhrdElTRT0=",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=",
+        "latchkey/permissions.json": "{\"rules\":[]}",
+        "latchkey/proxyRules.json": "{}\n",
+        "latchkey/permissions-format-version": "1"
+      },
+      "files_after": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE="
+      },
+      "absent_after": [
+        "latchkey/credentials.json.enc"
+      ],
+      "answers": {
+        "POLICY_FINGERPRINT": "0a5e7668c668b1d0ddbe1dcb66b01876db0ad65cc55b83661ecfca8b42f6cf6c"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_POLICY_FINGERPRINT=MGE1ZTc2NjhjNjY4YjFkMGRkYmUxZGNiNjZiMDE4NzZkYjBhZDY1Y2M1NWI4MzY2MWVjZmNhOGI0MmY2Y2Y2Yw==\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "apply-state wires no reverse tunnel",
+      "document": "apply-state",
+      "entries": {
+        "permissions_json": "{\"rules\":[]}",
+        "tunnel_host_id": "host-3f9c",
+        "tunnel_ssh_user": "root",
+        "tunnel_ssh_port": "2222"
+      },
+      "document_text": "permissions_json eyJydWxlcyI6W119\ntunnel_host_id aG9zdC0zZjlj\ntunnel_ssh_user cm9vdA==\ntunnel_ssh_port MjIyMg==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {},
+      "absent_after": [
+        "latchkey/permissions.json"
+      ],
+      "answers": {},
+      "explanation": [
+        "Error: this machine's doorway wires no reverse tunnel into a container"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: this machine's doorway wires no reverse tunnel into a container\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "apply-state refuses a policy made from the policy the machine holds",
+      "document": "apply-state",
+      "entries": {
+        "expected_policy_fingerprint": "0a5e7668c668b1d0ddbe1dcb66b01876db0ad65cc55b83661ecfca8b42f6cf6c",
+        "permissions_json": "{\"rules\":[{\"slack-api:work\":[\"slack-read-all\"]}]}"
+      },
+      "document_text": "expected_policy_fingerprint MGE1ZTc2NjhjNjY4YjFkMGRkYmUxZGNiNjZiMDE4NzZkYjBhZDY1Y2M1NWI4MzY2MWVjZmNhOGI0MmY2Y2Y2Yw==\npermissions_json eyJydWxlcyI6W3sic2xhY2stYXBpOndvcmsiOlsic2xhY2stcmVhZC1hbGwiXX1dfQ==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/permissions.json": "{\"rules\":[]}",
+        "latchkey/proxyRules.json": "{}\n",
+        "latchkey/permissions-format-version": "1"
+      },
+      "files_after": {
+        "latchkey/permissions.json": "{\"rules\":[]}"
+      },
+      "absent_after": [],
+      "answers": {},
+      "explanation": [
+        "Error: this machine's state is changed through its operations, and no longer by sending it whole; update Imbue Studio on the computer that sent this"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: this machine's state is changed through its operations, and no longer by sending it whole; update Imbue Studio on the computer that sent this\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "apply-state adopts the password of a machine that has none, made from the policy the machine holds",
+      "document": "apply-state",
+      "entries": {
+        "expected_policy_fingerprint": "0a5e7668c668b1d0ddbe1dcb66b01876db0ad65cc55b83661ecfca8b42f6cf6c",
+        "listen_password": "a-listen-password-61027"
+      },
+      "document_text": "expected_policy_fingerprint MGE1ZTc2NjhjNjY4YjFkMGRkYmUxZGNiNjZiMDE4NzZkYjBhZDY1Y2M1NWI4MzY2MWVjZmNhOGI0MmY2Y2Y2Yw==\nlisten_password YS1saXN0ZW4tcGFzc3dvcmQtNjEwMjc=",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/permissions.json": "{\"rules\":[]}",
+        "latchkey/proxyRules.json": "{}\n",
+        "latchkey/permissions-format-version": "1"
+      },
+      "files_after": {
+        "latchkey/machine_gateway_password": "a-listen-password-61027"
+      },
+      "absent_after": [],
+      "answers": {
+        "POLICY_FINGERPRINT": "0a5e7668c668b1d0ddbe1dcb66b01876db0ad65cc55b83661ecfca8b42f6cf6c"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_POLICY_FINGERPRINT=MGE1ZTc2NjhjNjY4YjFkMGRkYmUxZGNiNjZiMDE4NzZkYjBhZDY1Y2M1NWI4MzY2MWVjZmNhOGI0MmY2Y2Y2Yw==\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "apply-state applies none of an update made from another policy than the machine holds",
+      "document": "apply-state",
+      "entries": {
+        "expected_policy_fingerprint": "9d919a1e6654398860a3de93a799247fc2c98089045fe0337a4a28281469966b",
+        "config_json": "{\"registeredServices\":{}}",
+        "permissions_json": "{\"rules\":[{\"slack-api:work\":[\"slack-read-all\"]}]}"
+      },
+      "document_text": "expected_policy_fingerprint OWQ5MTlhMWU2NjU0Mzk4ODYwYTNkZTkzYTc5OTI0N2ZjMmM5ODA4OTA0NWZlMDMzN2E0YTI4MjgxNDY5OTY2Yg==\nconfig_json eyJyZWdpc3RlcmVkU2VydmljZXMiOnt9fQ==\npermissions_json eyJydWxlcyI6W3sic2xhY2stYXBpOndvcmsiOlsic2xhY2stcmVhZC1hbGwiXX1dfQ==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/permissions.json": "{\"rules\":[]}",
+        "latchkey/proxyRules.json": "{}\n",
+        "latchkey/permissions-format-version": "1"
+      },
+      "files_after": {
+        "latchkey/permissions.json": "{\"rules\":[]}"
+      },
+      "absent_after": [
+        "latchkey/config.json"
+      ],
+      "answers": {},
+      "explanation": [],
+      "outcome": "POLICY_CHANGED",
+      "answer_text": "MNGR_LATCHKEY_OUTCOME=POLICY_CHANGED\n"
+    },
+    {
+      "name": "read-state looks no container up",
+      "document": "read-state",
+      "entries": {
+        "container_host_id": "host-3f9c"
+      },
+      "document_text": "container_host_id aG9zdC0zZjlj",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {},
+      "absent_after": [],
+      "answers": {},
+      "explanation": [
+        "Error: this machine's doorway does not look a container up: it wires no reverse tunnel"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: this machine's doorway does not look a container up: it wires no reverse tunnel\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "announce-device records a desktop",
+      "document": "announce-device",
+      "entries": {
+        "device_id": "host-3f9c",
+        "device_record_json": "{\"device_id\":\"host-3f9c\",\"hostname\":\"laptop.local\",\"port\":41988,\"gateway_password\":\"desktop-password\",\"permissions_override\":\"a.b.c\"}"
+      },
+      "document_text": "device_id aG9zdC0zZjlj\ndevice_record_json eyJkZXZpY2VfaWQiOiJob3N0LTNmOWMiLCJob3N0bmFtZSI6ImxhcHRvcC5sb2NhbCIsInBvcnQiOjQxOTg4LCJnYXRld2F5X3Bhc3N3b3JkIjoiZGVza3RvcC1wYXNzd29yZCIsInBlcm1pc3Npb25zX292ZXJyaWRlIjoiYS5iLmMifQ==",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {
+        "devices/host-3f9c.json": "{\"device_id\":\"host-3f9c\",\"hostname\":\"laptop.local\",\"port\":41988,\"gateway_password\":\"desktop-password\",\"permissions_override\":\"a.b.c\"}"
+      },
+      "absent_after": [],
+      "answers": {},
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "announce-device refuses an id that is not a file name",
+      "document": "announce-device",
+      "entries": {
+        "device_id": "../host",
+        "device_record_json": "{}"
+      },
+      "document_text": "device_id Li4vaG9zdA==\ndevice_record_json e30=",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {},
+      "absent_after": [
+        "devices/../host.json"
+      ],
+      "answers": {},
+      "explanation": [
+        "Error: refusing a device id with unexpected characters: ../host"
+      ],
+      "outcome": "FAILED",
+      "answer_text": "Error: refusing a device id with unexpected characters: ../host\nMNGR_LATCHKEY_OUTCOME=FAILED\n"
+    },
+    {
+      "name": "list-requests answers no request, whatever copies the machine still keeps",
+      "document": "list-requests",
+      "entries": {},
+      "document_text": "",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/filed_permission_requests/v1/request-a.json": "{\"request_id\":\"request-a\",\"devices\":\"*\",\"created_at\":\"2026-10-07T09:00:00.000Z\",\"body\":{\"type\":\"predefined\",\"service_name\":\"slack\"}}\n",
+        "latchkey/filed_permission_requests/v1/request-b.json": "{\"request_id\":\"request-b\",\"devices\":[\"host-3f9c\"],\"created_at\":\"2026-10-07T09:05:00.000Z\",\"body\":{\"type\":\"predefined\",\"service_name\":\"github\"}}\n"
+      },
+      "files_after": {
+        "latchkey/filed_permission_requests/v1/request-a.json": "{\"request_id\":\"request-a\",\"devices\":\"*\",\"created_at\":\"2026-10-07T09:00:00.000Z\",\"body\":{\"type\":\"predefined\",\"service_name\":\"slack\"}}\n",
+        "latchkey/filed_permission_requests/v1/request-b.json": "{\"request_id\":\"request-b\",\"devices\":[\"host-3f9c\"],\"created_at\":\"2026-10-07T09:05:00.000Z\",\"body\":{\"type\":\"predefined\",\"service_name\":\"github\"}}\n"
+      },
+      "absent_after": [],
+      "answers": {
+        "FILED_PERMISSION_REQUESTS": "[]"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_FILED_PERMISSION_REQUESTS=W10=\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "list-requests answers an empty array on a machine that keeps none",
+      "document": "list-requests",
+      "entries": {},
+      "document_text": "",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n"
+      },
+      "files_after": {},
+      "absent_after": [],
+      "answers": {
+        "FILED_PERMISSION_REQUESTS": "[]"
+      },
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_FILED_PERMISSION_REQUESTS=W10=\nMNGR_LATCHKEY_OUTCOME=DONE\n"
+    },
+    {
+      "name": "forget-request does nothing",
+      "document": "forget-request",
+      "entries": {
+        "request_id": "request-a"
+      },
+      "document_text": "request_id cmVxdWVzdC1h",
+      "files_before": {
+        "latchkey/machine_encryption_key": "dGhpcy1pcy1hLXRoaXJ0eS10d28tYnl0ZS1rZXktISE=\n",
+        "latchkey/filed_permission_requests/v1/request-a.json": "{\"request_id\":\"request-a\",\"devices\":\"*\"}\n"
+      },
+      "files_after": {
+        "latchkey/filed_permission_requests/v1/request-a.json": "{\"request_id\":\"request-a\",\"devices\":\"*\"}\n"
+      },
+      "absent_after": [],
+      "answers": {},
+      "explanation": [],
+      "outcome": "DONE",
+      "answer_text": "MNGR_LATCHKEY_OUTCOME=DONE\n"
+    }
+  ]
+}

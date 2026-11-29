@@ -29,6 +29,10 @@ from imbue.mngr.primitives import AgentId
 # The share target that grants the whole machine (the shell service).
 WHOLE_MACHINE_SERVICE: Final[str] = "system_interface"
 
+# The origin a workspace registers for the signed listener of the doorway that serves it. It carries nothing
+# but its owner's signed requests, so it is nothing to open or to share whatever kind is announced for it.
+MACHINE_ORIGIN_SERVICE: Final[str] = "machine"
+
 # How a workspace that announces no share kind has its services sorted: the
 # interfaces it is built out of are system apps, and its plumbing is internal.
 # CLEANUP: remove (with ``_legacy_share_kind``) once no supported workspace
@@ -72,14 +76,15 @@ def split_share_targets(servers: Sequence[str], share_kinds: Mapping[str, Servic
     announced nothing for (an older workspace) is sorted by a fixed list of
     names instead. An internal service, and a name reserved for a workspace
     coordinate, is no per-app target at all (it stays reachable through a
-    whole-machine share). Nothing is excluded for the shape of its name: a
+    whole-machine share). Neither is the machine origin, which the workspace
+    admits its owner to alone. Nothing is excluded for the shape of its name: a
     target's link is built from its origin label, so a name that could never be
     a hostname label still has one. The whole-machine entry is always offered.
     """
     app_services: list[str] = []
     system_services: list[str] = []
     for service in (str(server) for server in servers):
-        if service == WHOLE_MACHINE_SERVICE or service.startswith(("host-", "agent-")):
+        if service in (WHOLE_MACHINE_SERVICE, MACHINE_ORIGIN_SERVICE) or service.startswith(("host-", "agent-")):
             continue
         share_kind = share_kinds.get(service) or _legacy_share_kind(service)
         match share_kind:

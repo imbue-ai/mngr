@@ -1,0 +1,21 @@
+#!{{ nft_binary_path }} -f
+# Shipped by the imbue-doorway package.
+# The doorway's agent listener and its signed listener, which the machine
+# binds on its docker bridge address, answer only the workspace's container
+# and the machine's own processes: a packet for either port arriving on any
+# other interface (the public one, a user-defined docker network) drops here,
+# before the bound socket ever receives it. And the container reaches only
+# those two listeners: a new connection arriving from the bridge for any other
+# port on this host drops too. The signed listener's port is accepted whether
+# or not it is open: one that is closed is not bound.
+# Its own table, added-deleted-added so re-loading the file converges.
+add table inet {{ nft_table_name }}
+delete table inet {{ nft_table_name }}
+add table inet {{ nft_table_name }} {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname != "{{ docker_bridge_interface_name }}" iifname != "lo" tcp dport { {{ agent_port }}, {{ signed_port }} } counter drop
+        iifname "{{ docker_bridge_interface_name }}" tcp dport { {{ agent_port }}, {{ signed_port }} } accept
+        iifname "{{ docker_bridge_interface_name }}" ct state new counter drop
+    }
+}

@@ -1,7 +1,9 @@
 import json
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import SecretStr
@@ -10,8 +12,10 @@ from imbue.imbue_common.model_update import to_update
 from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import OUTER_HOST_HOSTNAME_IN_CONTAINER
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr_latchkey.additional_services import additional_service_registration_entries
+from imbue.mngr_latchkey.computer_policy import take_over_computer_policy
 from imbue.mngr_latchkey.core import CONFIG_FILENAME
 from imbue.mngr_latchkey.core import CREDENTIALS_STORE_FILENAME
 from imbue.mngr_latchkey.core import Latchkey
@@ -28,30 +32,51 @@ from imbue.mngr_latchkey.migrations.runner import CURRENT_PERMISSIONS_FORMAT_VER
 from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
 from imbue.mngr_latchkey.remote._machine import MACHINE_ENCRYPTION_KEY_FILENAME
 from imbue.mngr_latchkey.remote._machine import MACHINE_GATEWAY_PASSWORD_FILENAME
+from imbue.mngr_latchkey.remote._machine import OUTCOME_DONE_MARKER
 from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote._machine import REMOTE_COMMAND_NAME
 from imbue.mngr_latchkey.remote._machine import RemoteStateRequest
 from imbue.mngr_latchkey.remote._machine import _ANNOUNCE_DEVICE_SUBCOMMAND
 from imbue.mngr_latchkey.remote._machine import _remote_command
 from imbue.mngr_latchkey.remote._machine import announce_device
+from imbue.mngr_latchkey.remote._machine import machine_generation_write_command
 from imbue.mngr_latchkey.remote._machine import read_remote_state
 from imbue.mngr_latchkey.remote._machine_policy import project_policy_for_machine
 from imbue.mngr_latchkey.remote._mirror import machine_gateway_password_path
 from imbue.mngr_latchkey.remote._mirror import machine_store_dir
 from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
 from imbue.mngr_latchkey.remote._mirror import stored_machine_encryption_key
+from imbue.mngr_latchkey.remote.credentials import host_policy_path_to_show
+from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
+from imbue.mngr_latchkey.remote.credentials import read_host_policy_format_version
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
+from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
+from imbue.mngr_latchkey.remote.doorway_package import doorway_machine_marking_command
+from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
+from imbue.mngr_latchkey.remote.errors import DoorwayPackageError
+from imbue.mngr_latchkey.remote.errors import DoorwayPackageUnavailableError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.errors import MachineTransferError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 from imbue.mngr_latchkey.remote.errors import SentToMachine
+from imbue.mngr_latchkey.remote.errors import is_caused_by_newer_machine
 from imbue.mngr_latchkey.remote.mock_outer_host_test import DEFAULT_DOCKER_BRIDGE_ADDRESS
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_BOOTSTRAP_SCRIPT
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_PACKAGE_CONTENT
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_PACKAGE_FILENAME
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_PLUGIN_SKIPPED_MESSAGE_PREFIX
 from imbue.mngr_latchkey.remote.mock_outer_host_test import FakeVps
+from imbue.mngr_latchkey.remote.mock_outer_host_test import MachineLostAtTheMark
 from imbue.mngr_latchkey.remote.mock_outer_host_test import OUTER_HOST_EXTRA_HOST
+from imbue.mngr_latchkey.remote.mock_outer_host_test import ScriptedOuter
 from imbue.mngr_latchkey.remote.mock_outer_host_test import as_vps
+from imbue.mngr_latchkey.remote.mock_outer_host_test import documents_sent
 from imbue.mngr_latchkey.remote.mock_outer_host_test import fake_latchkey_binary
 from imbue.mngr_latchkey.remote.mock_outer_host_test import fake_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import machine_command_lines
+from imbue.mngr_latchkey.remote.mock_outer_host_test import read_state_answer_stdout
 from imbue.mngr_latchkey.remote.mock_outer_host_test import scripted_outer
+from imbue.mngr_latchkey.remote.mock_outer_host_test import write_doorway_package_directory
 from imbue.mngr_latchkey.remote.package import CONTAINER_TUNNEL_KEY_FILENAME
 from imbue.mngr_latchkey.remote.package import DEFAULT_REMOTE_PACKAGE_LAYOUT
 from imbue.mngr_latchkey.remote.package import GATEWAY_CONF_FILENAME
@@ -61,7 +86,11 @@ from imbue.mngr_latchkey.remote.package import REMOTE_EXTENSIONS_DIR_NAME
 from imbue.mngr_latchkey.remote.package import TUNNEL_PROGRAM_NAME
 from imbue.mngr_latchkey.remote.provisioning import _do_extra_hosts_resolve_outer_host
 from imbue.mngr_latchkey.remote.provisioning import _does_container_need_reverse_tunnel
+from imbue.mngr_latchkey.remote.provisioning import _refuse_machine_whose_doorway_rewrote_its_policy
+from imbue.mngr_latchkey.remote.provisioning import install_doorway_on_new_machine
+from imbue.mngr_latchkey.remote.provisioning import machine_policy_stamp_command
 from imbue.mngr_latchkey.remote.provisioning import provision_remote_gateway
+from imbue.mngr_latchkey.remote.provisioning import set_machine_generation
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import PERMISSIONS_FORMAT_VERSION_FILENAME
 from imbue.mngr_latchkey.store import dump_permissions_text
@@ -111,6 +140,7 @@ def _provision(outer: OuterHostInterface, latchkey_directory: Path, host_id: Hos
         desktop_gateway_password=_DESKTOP_PASSWORD,
         package_layout=as_vps(outer).layout,
         migration_context=MIGRATION_CONTEXT,
+        load_doorway_package=None,
     )
 
 
@@ -253,7 +283,7 @@ def test_a_pass_leaves_a_machine_of_a_newer_generation_alone(tmp_path: Path) -> 
     """One remote command finds out, before anything is uploaded; the pass changes nothing here or there."""
     outer = fake_vps(tmp_path)
     vps = as_vps(outer)
-    vps.hold_generation("2\n")
+    vps.hold_generation("3\n")
     latchkey_directory = _latchkey_directory(tmp_path)
     host_id = HostId.generate()
 
@@ -265,6 +295,26 @@ def test_a_pass_leaves_a_machine_of_a_newer_generation_alone(tmp_path: Path) -> 
     assert vps.written == []
     assert vps.installed_versions == []
     assert vps.supervisorctl_calls() == []
+    assert vps.recorded_generation() == "3\n"
+    assert stored_machine_encryption_key(plugin_data_dir(latchkey_directory), host_id) is None
+
+
+def test_a_pass_without_the_doorways_package_leaves_a_machine_that_runs_the_doorway_alone(tmp_path: Path) -> None:
+    """A machine marked for the doorway never gets the gateway's package: without the doorway's, nothing is sent it."""
+    outer = fake_vps(tmp_path)
+    vps = as_vps(outer)
+    vps.hold_generation("2\n")
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+
+    with pytest.raises(DoorwayPackageUnavailableError, match="--doorway-package-directory") as raised:
+        _provision(outer, latchkey_directory, host_id)
+
+    # What discovery leaves a newer machine alone for is this error too.
+    assert is_caused_by_newer_machine(raised.value)
+    assert len(vps.recorded_commands()) == 1
+    assert vps.written == []
+    assert vps.installed_versions == []
     assert vps.recorded_generation() == "2\n"
     assert stored_machine_encryption_key(plugin_data_dir(latchkey_directory), host_id) is None
 
@@ -289,6 +339,7 @@ def test_a_pass_ends_at_a_bootstrap_that_finds_the_machine_of_a_newer_generation
             desktop_gateway_password=_DESKTOP_PASSWORD,
             package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
             migration_context=MIGRATION_CONTEXT,
+            load_doorway_package=None,
         )
 
     # The probe and the bootstrap, and no machine command after them.
@@ -533,6 +584,7 @@ def test_a_rewired_container_restarts_the_tunnel(tmp_path: Path) -> None:
         desktop_gateway_password=_DESKTOP_PASSWORD,
         package_layout=vps.layout,
         migration_context=MIGRATION_CONTEXT,
+        load_doorway_package=None,
     )
 
     assert vps.tunnel_conf() == "LK_CONTAINER_SSH_USER='agent'\nLK_CONTAINER_SSH_PORT='2223'\n"
@@ -963,10 +1015,13 @@ def test_seeding_from_the_local_copy_carries_its_stamp(tmp_path: Path) -> None:
     assert as_vps(outer).machine_permissions_format_version() == CURRENT_PERMISSIONS_FORMAT_VERSION
 
 
-def test_provisioning_adopts_the_stamp_with_the_policy_and_leaves_a_newer_builds_policy_alone(tmp_path: Path) -> None:
-    """A gateway has to be wired whichever build wrote its policy; the policy is not this build's to touch."""
+def test_provisioning_leaves_a_newer_builds_policy_on_the_machine_and_the_copy_here_as_it_was(tmp_path: Path) -> None:
+    """A gateway has to be wired whichever build wrote its policy; the policy is not this build's to touch or to copy."""
     latchkey_directory = _latchkey_directory(tmp_path)
     host_id = HostId.generate()
+    data_dir = plugin_data_dir(latchkey_directory)
+    write_raw_host_permissions(data_dir, host_id, _GRANTED_HERE)
+    write_permissions_format_version(data_dir, host_id, PermissionsFormatVersion(CURRENT_PERMISSIONS_FORMAT_VERSION))
     outer = fake_vps(tmp_path, machine_permissions=_GRANTED_ELSEWHERE)
     newer_version = CURRENT_PERMISSIONS_FORMAT_VERSION + 1
     as_vps(outer).hold_permissions_format_version(newer_version)
@@ -974,14 +1029,35 @@ def test_provisioning_adopts_the_stamp_with_the_policy_and_leaves_a_newer_builds
     with capture_loguru() as log:
         _provision(outer, latchkey_directory, host_id)
 
-    assert "this build cannot migrate them" in log.getvalue()
+    assert f"format version {newer_version}, which this build cannot read" in log.getvalue()
     vps = as_vps(outer)
     assert vps.machine_permissions() == _GRANTED_ELSEWHERE
     assert vps.machine_permissions_format_version() == newer_version
     assert vps.supervisorctl_calls() == [f"restart {GATEWAY_PROGRAM_NAME}"]
+    assert permissions_path_for_host(data_dir, host_id).read_text() == _GRANTED_HERE
+    assert read_permissions_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION
+    assert read_host_policy_format_version(data_dir, host_id) == newer_version
+    assert host_policy_path_to_show(data_dir, host_id).read_text() == _GRANTED_ELSEWHERE
+
+
+def test_provisioning_forgets_the_newer_format_once_the_machine_holds_a_policy_this_build_reads(
+    tmp_path: Path,
+) -> None:
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
     data_dir = plugin_data_dir(latchkey_directory)
+    outer = fake_vps(tmp_path, machine_permissions=_GRANTED_ELSEWHERE)
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION + 1)
+    _provision(outer, latchkey_directory, host_id)
+    is_copied_while_newer = permissions_path_for_host(data_dir, host_id).exists()
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION)
+
+    _provision(outer, latchkey_directory, host_id)
+
+    assert not is_copied_while_newer
     assert permissions_path_for_host(data_dir, host_id).read_text() == _GRANTED_ELSEWHERE
-    assert read_permissions_format_version(data_dir, host_id) == newer_version
+    assert read_host_policy_format_version(data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION
+    assert host_policy_path_to_show(data_dir, host_id) == permissions_path_for_host(data_dir, host_id)
 
 
 # What a read answers about the container.
@@ -1087,3 +1163,759 @@ def test_the_machine_refuses_a_device_id_that_is_not_a_safe_file_name(tmp_path: 
     assert not result.success
     assert "refusing a device id" in result.stderr
     assert as_vps(outer).device_records() == {}
+
+
+# A machine that runs the doorway.
+
+
+def _doorway_package(tmp_path: Path) -> DoorwayMachinePackage:
+    return load_doorway_machine_package(write_doorway_package_directory(tmp_path / "doorway-package"))
+
+
+def _provision_with_doorway_package(
+    outer: OuterHostInterface,
+    tmp_path: Path,
+    latchkey_directory: Path,
+    host_id: HostId,
+    # What reads the package for the pass; a read of the one a build wrote under ``tmp_path`` when not given.
+    load_doorway_package: Callable[[], DoorwayMachinePackage] | None = None,
+) -> None:
+    """Run a pass as a process that was given the doorway's package runs it."""
+    provision_remote_gateway(
+        outer,
+        host_id=host_id,
+        container_ssh_user="root",
+        container_ssh_port=2222,
+        latchkey=_desktop_latchkey(latchkey_directory),
+        desktop_gateway_password=_DESKTOP_PASSWORD,
+        package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
+        migration_context=MIGRATION_CONTEXT,
+        load_doorway_package=(
+            load_doorway_package if load_doorway_package is not None else lambda: _doorway_package(tmp_path)
+        ),
+    )
+
+
+def test_a_pass_installs_the_doorways_package_on_a_machine_that_runs_the_doorway(tmp_path: Path) -> None:
+    """The doorway's package is uploaded and its own script run, and the gateway's package is never built or sent."""
+    outer, machine = scripted_outer(machine_generation=2)
+    latchkey_directory = _latchkey_directory(tmp_path)
+
+    _provision_with_doorway_package(outer, tmp_path, latchkey_directory, HostId.generate())
+
+    assert [(entry.path, entry.content, entry.is_atomic) for entry in machine.written] == [
+        (f"/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}", DOORWAY_TEST_PACKAGE_CONTENT, True)
+    ]
+    probe, bootstrap, read, apply = machine.recorded_commands()[:4]
+    assert "addr show docker0" in probe
+    assert bootstrap == f"_dw_deb=/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}\n" + DOORWAY_TEST_BOOTSTRAP_SCRIPT
+    assert machine_command_lines(read)[0] == f"{REMOTE_COMMAND_NAME} read-state"
+    assert machine_command_lines(apply)[0] == f"{REMOTE_COMMAND_NAME} apply-state"
+    # The upload comes before the script that installs it.
+    assert machine.events.index(f"write:/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}") < machine.events.index(
+        f"run:{bootstrap}"
+    )
+
+
+def test_a_pass_on_a_machine_that_runs_the_doorway_looks_at_no_container_and_wires_no_tunnel(tmp_path: Path) -> None:
+    """The container is looked at only to decide the reverse tunnel, which the doorway does not have."""
+    outer, machine = scripted_outer(machine_generation=2)
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+
+    _provision_with_doorway_package(outer, tmp_path, latchkey_directory, host_id)
+
+    (read_document,) = documents_sent(machine.recorded_commands(), "read-state")
+    assert "container_host_id" not in read_document
+    (apply_document,) = documents_sent(machine.recorded_commands(), "apply-state")
+    assert not any(entry.startswith("tunnel_") for entry in apply_document)
+    # Everything else a machine is handed is handed to this one too.
+    assert apply_document["gateway_listen_host"] == DEFAULT_DOCKER_BRIDGE_ADDRESS.encode()
+    assert apply_document["listen_password"] == _DESKTOP_PASSWORD.encode()
+    assert apply_document["restart_gateway"] == b"1"
+    assert {"encryption_key", "config_json", "permissions_json", "permissions_format_version"} <= set(apply_document)
+
+
+def test_a_pass_adopts_the_key_a_doorway_created_for_its_machine(tmp_path: Path) -> None:
+    """A doorway creates the key of a machine that held none, and this computer records it as any machine's."""
+    machine_key = "a2V5LWEtZG9vcndheS1jcmVhdGVkLWZvci1pdHNlbGYtNzQ="
+    read_answer = read_state_answer_stdout(Path("/root"), encryption_key=machine_key)
+    outer, machine = scripted_outer(
+        machine_generation=2,
+        result_by_substring={"legacy/read-state": CommandResult(stdout=read_answer, stderr="", success=True)},
+    )
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+
+    _provision_with_doorway_package(outer, tmp_path, latchkey_directory, host_id)
+
+    recorded = stored_machine_encryption_key(plugin_data_dir(latchkey_directory), host_id)
+    assert recorded is not None and recorded.get_secret_value() == machine_key
+    (apply_document,) = documents_sent(machine.recorded_commands(), "apply-state")
+    assert apply_document["encryption_key"] == machine_key.encode()
+    assert "abandon_credential_store" not in apply_document
+
+
+def test_a_pass_records_the_operations_a_doorway_names_and_still_hands_it_what_a_pass_hands_a_machine(
+    tmp_path: Path,
+) -> None:
+    """What a pass installs is the pass's own, whichever operations the machine's doorway serves."""
+    named_operations = (
+        "credentials.add",
+        "credentials.clear",
+        "services.register",
+        "services.remove",
+        "devices.announce",
+    )
+    outer, machine = scripted_outer(machine_generation=2, named_operations=named_operations)
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+
+    _provision_with_doorway_package(outer, tmp_path, latchkey_directory, host_id)
+
+    assert operations_named_by_machine(plugin_data_dir(latchkey_directory), host_id) == frozenset(named_operations)
+    (apply_document,) = documents_sent(machine.recorded_commands(), "apply-state")
+    assert {"encryption_key", "listen_password", "config_json", "gateway_listen_host"} <= set(apply_document)
+
+
+_OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY = (
+    "snapshot",
+    "credentials.add",
+    "policy.grant",
+    "policy.route",
+    "requests",
+    "requests.resolve",
+    "devices.announce",
+)
+
+
+def test_a_pass_hands_a_machine_that_keeps_its_own_policy_what_it_lacks_to_run_and_no_policy_or_config(
+    tmp_path: Path,
+) -> None:
+    """A machine that holds nothing yet is given a key and a password to run under, and the address to bind."""
+    outer, machine = scripted_outer(
+        machine_generation=2, named_operations=_OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY
+    )
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+    data_dir = plugin_data_dir(latchkey_directory)
+    local_policy_path = permissions_path_for_host(data_dir, host_id)
+    local_policy_path.parent.mkdir(parents=True)
+    local_policy_path.write_text(_GRANTED_HERE)
+
+    _provision_with_doorway_package(outer, tmp_path, latchkey_directory, host_id)
+
+    (apply_document,) = documents_sent(machine.recorded_commands(), "apply-state")
+    assert set(apply_document) == {"encryption_key", "listen_password", "gateway_listen_host", "restart_gateway"}
+    assert apply_document["listen_password"] == _DESKTOP_PASSWORD.encode()
+    recorded_key = stored_machine_encryption_key(data_dir, host_id)
+    assert recorded_key is not None and recorded_key.get_secret_value().encode() == apply_document["encryption_key"]
+    # The policy here is this computer's own: it seeds nothing on the machine, and nothing replaces it.
+    assert local_policy_path.read_text() == _GRANTED_HERE
+
+
+_KEY_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY = "a2V5LW9mLWEtbWFjaGluZS10aGF0LWtlZXBzLWl0cy1wb2xpY3k="
+
+
+def _doorway_machine_that_keeps_its_own_policy(
+    listen_password: str | None,
+) -> tuple[OuterHostInterface, ScriptedOuter]:
+    """A machine whose doorway keeps its policy, which runs under a key and says it listens under ``listen_password``.
+
+    Its read answers the stamp of that policy and not the policy, as a doorway's does.
+    """
+    read_answer = read_state_answer_stdout(
+        Path("/root"),
+        encryption_key=_KEY_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY,
+        operations=_OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY,
+        permissions_format_version=2,
+        listen_password=listen_password,
+    )
+    return scripted_outer(
+        machine_generation=2,
+        result_by_substring={"legacy/read-state": CommandResult(stdout=read_answer, stderr="", success=True)},
+    )
+
+
+def test_a_pass_sends_a_machine_that_keeps_its_own_policy_only_its_address_once_it_holds_its_secrets(
+    tmp_path: Path,
+) -> None:
+    outer, machine = _doorway_machine_that_keeps_its_own_policy(listen_password="a-password-the-machine-holds-7302")
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+
+    _provision_with_doorway_package(outer, tmp_path, latchkey_directory, host_id)
+
+    (apply_document,) = documents_sent(machine.recorded_commands(), "apply-state")
+    assert set(apply_document) == {"gateway_listen_host", "restart_gateway"}
+    assert apply_document["gateway_listen_host"] == DEFAULT_DOCKER_BRIDGE_ADDRESS.encode()
+    recorded_key = stored_machine_encryption_key(plugin_data_dir(latchkey_directory), host_id)
+    assert recorded_key is not None
+    assert recorded_key.get_secret_value() == _KEY_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY
+    assert not permissions_path_for_host(plugin_data_dir(latchkey_directory), host_id).exists()
+
+
+def test_a_pass_sends_a_machine_that_keeps_its_own_policy_the_password_it_lacks_and_not_the_key_it_holds(
+    tmp_path: Path,
+) -> None:
+    outer, machine = _doorway_machine_that_keeps_its_own_policy(listen_password=None)
+
+    _provision_with_doorway_package(outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate())
+
+    (apply_document,) = documents_sent(machine.recorded_commands(), "apply-state")
+    assert set(apply_document) == {"listen_password", "gateway_listen_host", "restart_gateway"}
+    assert apply_document["listen_password"] == _DESKTOP_PASSWORD.encode()
+
+
+def test_a_pass_leaves_a_policy_this_computer_took_over_alone_on_a_machine_that_names_no_operation(
+    tmp_path: Path,
+) -> None:
+    """A machine that stops naming the operation cannot have its policy copied over this computer's own."""
+    outer = fake_vps(tmp_path, {"slack": ["a@example.com"]}, machine_permissions=_GRANTED_ELSEWHERE)
+    as_vps(outer).hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION)
+    as_vps(outer).run_under(MACHINE_GATEWAY_PASSWORD_FILENAME, "a-password-the-machine-already-holds-5519")
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+    data_dir = plugin_data_dir(latchkey_directory)
+    record_operations_named_by_machine(
+        data_dir, host_id, frozenset(_OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY)
+    )
+    take_over_computer_policy(data_dir, host_id, _DEVICE_RECORD.device_id, None, ())
+    policy_path = permissions_path_for_host(data_dir, host_id)
+    policy_taken_over = policy_path.read_bytes()
+
+    _provision(outer, latchkey_directory, host_id)
+
+    assert operations_named_by_machine(data_dir, host_id) == frozenset()
+    assert policy_path.read_bytes() == policy_taken_over
+    assert as_vps(outer).machine_permissions() == _GRANTED_ELSEWHERE
+    (apply_document,) = documents_sent(as_vps(outer).recorded_commands(), "apply-state")
+    assert set(apply_document) == {"gateway_listen_host", "restart_gateway"}
+
+
+def test_a_pass_on_a_machine_that_names_no_operation_records_none_over_what_an_earlier_read_named(
+    tmp_path: Path,
+) -> None:
+    """A machine taken back to the package is found to be by the pass that installs it."""
+    outer = fake_vps(tmp_path)
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+    record_operations_named_by_machine(plugin_data_dir(latchkey_directory), host_id, frozenset({"credentials.add"}))
+
+    _provision(outer, latchkey_directory, host_id)
+
+    assert operations_named_by_machine(plugin_data_dir(latchkey_directory), host_id) == frozenset()
+
+
+def test_a_pass_ends_at_a_doorway_install_that_fails(tmp_path: Path) -> None:
+    failed = CommandResult(stdout="", stderr="E: Unable to locate package nodejs", success=False)
+    outer, machine = scripted_outer(machine_generation=2, result_by_substring={"_dw_deb=": failed})
+
+    with pytest.raises(RemoteGatewayError, match="Failed to install doorway package 0.1.0\\+test .* nodejs"):
+        _provision_with_doorway_package(outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate())
+
+    # The probe and the script, and no document after them.
+    assert len(machine.recorded_commands()) == 2
+
+
+def test_a_pass_ends_at_a_doorway_install_that_finds_the_machine_of_a_newer_generation(tmp_path: Path) -> None:
+    newer = CommandResult(stdout=f"{OUTCOME_MACHINE_NEWER_MARKER}\n", stderr="", success=True)
+    outer, machine = scripted_outer(machine_generation=2, result_by_substring={"_dw_deb=": newer})
+
+    with pytest.raises(MachineNewerError):
+        _provision_with_doorway_package(outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate())
+
+    assert len(machine.recorded_commands()) == 2
+
+
+def test_a_pass_refuses_a_machine_marked_as_a_generation_no_package_is_for(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=0)
+
+    with pytest.raises(RemoteGatewayError, match="generation 0"):
+        _provision_with_doorway_package(outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate())
+
+    assert machine.written == []
+
+
+# Moving a machine between generations.
+
+
+def _set_generation(
+    outer: OuterHostInterface,
+    tmp_path: Path,
+    latchkey_directory: Path,
+    host_id: HostId,
+    target_generation: int,
+    is_doorway_package_given: bool,
+) -> None:
+    set_machine_generation(
+        outer,
+        host_id=host_id,
+        target_generation=target_generation,
+        latchkey=_desktop_latchkey(latchkey_directory),
+        desktop_gateway_password=_DESKTOP_PASSWORD,
+        package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
+        migration_context=MIGRATION_CONTEXT,
+        doorway_package=_doorway_package(tmp_path) if is_doorway_package_given else None,
+    )
+
+
+_MAPPED_CONTAINER_EXTRA_HOSTS = (f"{OUTER_HOST_HOSTNAME_IN_CONTAINER}:host-gateway",)
+
+
+def test_moving_a_machine_to_the_doorway_marks_it_and_then_installs_what_it_is_marked_for(tmp_path: Path) -> None:
+    """The machine is asked about its container, marked, and provisioned, in that order."""
+    outer, machine = scripted_outer(machine_generation=1, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS)
+
+    _set_generation(
+        outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), 2, is_doorway_package_given=True
+    )
+
+    commands = machine.recorded_commands()
+    assert "addr show docker0" in commands[0]
+    assert machine_command_lines(commands[1])[0] == f"{REMOTE_COMMAND_NAME} read-state"
+    assert commands[2] == machine_generation_write_command(DEFAULT_REMOTE_PACKAGE_LAYOUT.generation_file, 2)
+    # The pass that follows finds the machine marked for the doorway, and installs that.
+    assert "addr show docker0" in commands[3]
+    assert commands[4].startswith("_dw_deb=")
+    assert machine.machine_generation == 2
+    assert [entry.path for entry in machine.written] == [f"/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}"]
+    # The first read asked about the container, to refuse a machine that needs the tunnel; the pass's did not.
+    first_read, pass_read = documents_sent(machine.recorded_commands(), "read-state")
+    assert "container_host_id" in first_read
+    assert "container_host_id" not in pass_read
+
+
+def test_moving_a_machine_back_marks_it_and_installs_the_gateways_package(tmp_path: Path) -> None:
+    """The support command: the machine is marked as generation 1 and the pass installs what that names."""
+    outer, machine = scripted_outer(machine_generation=2, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS)
+
+    _set_generation(
+        outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), 1, is_doorway_package_given=False
+    )
+
+    commands = machine.recorded_commands()
+    assert "addr show docker0" in commands[0]
+    # The machine's own files say whether its doorway rewrote its policy, so its doorway is asked nothing.
+    assert commands[1] == machine_policy_stamp_command()
+    assert commands[2] == machine_generation_write_command(DEFAULT_REMOTE_PACKAGE_LAYOUT.generation_file, 1)
+    assert "addr show docker0" in commands[3]
+    bootstrap = commands[4]
+    assert bootstrap.index("dpkg --purge 'imbue-doorway'") < bootstrap.index("dpkg -i")
+    assert machine.machine_generation == 1
+    assert [Path(entry.path).name.split("_")[0] for entry in machine.written] == ["mngr-latchkey"]
+
+
+def _move_fake_machine_back_to_the_gateways_package(outer: OuterHostInterface, latchkey_directory: Path) -> None:
+    set_machine_generation(
+        outer,
+        host_id=HostId.generate(),
+        target_generation=1,
+        latchkey=_desktop_latchkey(latchkey_directory),
+        desktop_gateway_password=_DESKTOP_PASSWORD,
+        package_layout=as_vps(outer).layout,
+        migration_context=MIGRATION_CONTEXT,
+        doorway_package=None,
+    )
+
+
+def test_a_machine_whose_doorway_rewrote_its_policy_is_not_moved_back(tmp_path: Path) -> None:
+    """The package's side would adopt a policy that lets every agent call what a computer answers."""
+    policy = json.dumps({"rules": [{"slack-api": ["any"]}]})
+    outer = fake_vps(tmp_path, machine_permissions=policy)
+    vps = as_vps(outer)
+    vps.hold_generation("2\n")
+    vps.hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION + 1)
+    uploads_before = len(vps.written)
+
+    with pytest.raises(RemoteGatewayError, match="has rewritten the policy"):
+        _move_fake_machine_back_to_the_gateways_package(outer, _latchkey_directory(tmp_path))
+
+    assert vps.recorded_generation() == "2\n"
+    assert len(vps.written) == uploads_before
+    assert vps.machine_permissions() == policy
+
+
+@pytest.mark.parametrize("policy", [None, json.dumps({"rules": [{"slack-api": ["any"]}]})])
+def test_a_machine_whose_policy_was_never_rewritten_may_be_moved_back_without_its_doorway_answering(
+    tmp_path: Path, policy: str | None
+) -> None:
+    """A doorway that was never installed, or does not start, has rewritten nothing, and nothing asks it."""
+    outer = fake_vps(tmp_path, machine_permissions=policy)
+    vps = as_vps(outer)
+    vps.hold_generation("2\n")
+    if policy is not None:
+        vps.hold_permissions_format_version(CURRENT_PERMISSIONS_FORMAT_VERSION)
+
+    _refuse_machine_whose_doorway_rewrote_its_policy(outer, HostId.generate())
+
+    assert vps.recorded_commands() == [machine_policy_stamp_command()]
+    assert vps.curl_calls() == []
+
+
+def test_moving_a_machine_to_the_generation_it_is_of_provisions_it_without_marking_it(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=2)
+
+    _set_generation(
+        outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), 2, is_doorway_package_given=True
+    )
+
+    assert not any("generation.tmp" in command for command in machine.recorded_commands())
+    assert [entry.path for entry in machine.written] == [f"/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}"]
+
+
+@pytest.mark.parametrize("is_tunnel_key_minted", [False, True])
+def test_a_machine_that_needs_the_reverse_tunnel_is_not_moved_to_the_doorway(
+    tmp_path: Path, is_tunnel_key_minted: bool
+) -> None:
+    """The doorway has no tunnel: a container without the mapping, or one an older client tunneled into, keeps its software."""
+    outer = fake_vps(tmp_path)
+    vps = as_vps(outer)
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+    _provision(outer, latchkey_directory, host_id)
+    if is_tunnel_key_minted:
+        vps.mint_tunnel_key()
+    else:
+        vps.predate_outer_host_mapping()
+    uploads_before = len(vps.written)
+
+    with pytest.raises(RemoteGatewayError, match="which the doorway does not have"):
+        set_machine_generation(
+            outer,
+            host_id=host_id,
+            target_generation=2,
+            latchkey=_desktop_latchkey(latchkey_directory),
+            desktop_gateway_password=_DESKTOP_PASSWORD,
+            package_layout=vps.layout,
+            migration_context=MIGRATION_CONTEXT,
+            doorway_package=_doorway_package(tmp_path),
+        )
+
+    # The fake machine acts an install out without its postinst, so it holds no generation file at all.
+    assert vps.recorded_generation() is None
+    assert len(vps.written) == uploads_before
+
+
+def test_a_doorway_package_that_can_no_longer_be_read_fails_the_pass_before_anything_is_uploaded(
+    tmp_path: Path,
+) -> None:
+    outer, machine = scripted_outer(machine_generation=2)
+    package = _doorway_package(tmp_path)
+    package.package_path.unlink()
+
+    with pytest.raises(RemoteGatewayError, match="Failed to read the doorway package"):
+        _provision_with_doorway_package(
+            outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), lambda: package
+        )
+
+    assert machine.written == []
+
+
+def test_a_doorway_package_that_cannot_be_read_fails_only_the_pass_of_a_machine_that_runs_the_doorway(
+    tmp_path: Path,
+) -> None:
+    """The package is read once a machine is found to run the doorway, so the pass of any other never looks at it."""
+    package_directory_that_is_not_there = tmp_path / "no-package-here"
+    gateway_outer, gateway_machine = scripted_outer(
+        machine_generation=1, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS
+    )
+    doorway_outer, doorway_machine = scripted_outer(machine_generation=2)
+    gateway_desktop_directory = tmp_path / "gateway-desktop"
+    doorway_desktop_directory = tmp_path / "doorway-desktop"
+    gateway_desktop_directory.mkdir()
+    doorway_desktop_directory.mkdir()
+
+    _provision_with_doorway_package(
+        gateway_outer,
+        tmp_path,
+        _latchkey_directory(gateway_desktop_directory),
+        HostId.generate(),
+        lambda: load_doorway_machine_package(package_directory_that_is_not_there),
+    )
+    with pytest.raises(DoorwayPackageError, match="manifest"):
+        _provision_with_doorway_package(
+            doorway_outer,
+            tmp_path,
+            _latchkey_directory(doorway_desktop_directory),
+            HostId.generate(),
+            lambda: load_doorway_machine_package(package_directory_that_is_not_there),
+        )
+
+    assert any(
+        machine_command_lines(command)[:1] == [f"{REMOTE_COMMAND_NAME} apply-state"]
+        for command in gateway_machine.recorded_commands()
+    )
+    # The probe that found the generation, and nothing after it.
+    assert len(doorway_machine.recorded_commands()) == 1
+    assert doorway_machine.written == []
+
+
+def test_a_plugin_the_doorways_install_skipped_is_recognised_by_the_doorways_own_prefix(tmp_path: Path) -> None:
+    """The doorway's package says how its install reports a skipped plugin; the gateway package's way is not it."""
+    outer, _machine = scripted_outer(
+        machine_generation=2,
+        result_by_substring={
+            "_dw_deb=": CommandResult(
+                stdout=f"{OUTCOME_DONE_MARKER}\n",
+                stderr=(
+                    f"{DOORWAY_TEST_PLUGIN_SKIPPED_MESSAGE_PREFIX}spotify: its download failed\n"
+                    f"{PLUGIN_SKIPPED_MESSAGE_PREFIX}garmin: a line in the gateway package's form\n"
+                ),
+                success=True,
+            )
+        },
+    )
+
+    with capture_loguru() as log:
+        _provision_with_doorway_package(outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate())
+
+    assert "VPS vps-test runs without latchkey plugin spotify: its download failed" in log.getvalue()
+    assert "runs without latchkey plugin garmin" not in log.getvalue()
+
+
+def test_a_machine_that_cannot_be_marked_fails_the_move_before_any_pass(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(
+        machine_generation=2,
+        result_by_substring={
+            "generation.tmp": CommandResult(stdout="", stderr="mv: Read-only file system\n", success=False)
+        },
+    )
+
+    with pytest.raises(
+        RemoteGatewayError, match="Failed to mark VPS vps-test as generation 1: mv: Read-only file system"
+    ):
+        _set_generation(
+            outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), 1, is_doorway_package_given=False
+        )
+
+    assert machine.machine_generation == 2
+    assert machine.written == []
+
+
+def test_a_machine_lost_while_it_is_marked_fails_the_move_before_any_pass(tmp_path: Path) -> None:
+    machine = MachineLostAtTheMark(machine_generation=2)
+
+    with pytest.raises(
+        RemoteGatewayError, match="Failed to mark VPS vps-test as generation 1: the session was closed"
+    ):
+        _set_generation(
+            cast(OuterHostInterface, machine),
+            tmp_path,
+            _latchkey_directory(tmp_path),
+            HostId.generate(),
+            1,
+            is_doorway_package_given=False,
+        )
+
+    assert machine.machine_generation == 2
+    assert machine.written == []
+
+
+def test_moving_a_machine_to_the_doorway_needs_the_doorways_package(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=1, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS)
+
+    with pytest.raises(RemoteGatewayError, match="needs the doorway's package"):
+        _set_generation(
+            outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), 2, is_doorway_package_given=False
+        )
+
+    assert machine.machine_generation == 1
+    assert len(machine.recorded_commands()) == 0
+
+
+@pytest.mark.parametrize("target_generation", [0, 3])
+def test_a_machine_is_not_moved_to_a_generation_this_build_does_not_drive(
+    tmp_path: Path, target_generation: int
+) -> None:
+    outer, machine = scripted_outer(machine_generation=1)
+
+    with pytest.raises(RemoteGatewayError, match="is not one this build drives"):
+        _set_generation(
+            outer,
+            tmp_path,
+            _latchkey_directory(tmp_path),
+            HostId.generate(),
+            target_generation,
+            is_doorway_package_given=True,
+        )
+
+    assert machine.recorded_commands() == []
+
+
+@pytest.mark.parametrize(
+    ("machine_generation", "expected_error", "expected_message"),
+    [
+        (0, RemoteGatewayError, "marked as generation 0, which this build does not know"),
+        (3, MachineNewerError, "newer"),
+    ],
+)
+@pytest.mark.parametrize("target_generation", [1, 2])
+def test_a_machine_of_a_generation_this_build_does_not_know_is_not_moved(
+    tmp_path: Path,
+    machine_generation: int,
+    expected_error: type[RemoteGatewayError],
+    expected_message: str,
+    target_generation: int,
+) -> None:
+    """Only the command that found the generation is sent: the machine is neither read, marked nor provisioned."""
+    outer, machine = scripted_outer(
+        machine_generation=machine_generation, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS
+    )
+
+    with pytest.raises(expected_error, match=expected_message):
+        _set_generation(
+            outer,
+            tmp_path,
+            _latchkey_directory(tmp_path),
+            HostId.generate(),
+            target_generation,
+            is_doorway_package_given=True,
+        )
+
+    assert machine.machine_generation == machine_generation
+    assert len(machine.recorded_commands()) == 1
+    assert machine.written == []
+
+
+def test_a_host_on_this_computer_has_no_machine_to_move(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(is_local=True)
+
+    with pytest.raises(RemoteGatewayError, match="runs on this computer"):
+        _set_generation(
+            outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), 2, is_doorway_package_given=True
+        )
+
+    assert machine.recorded_commands() == []
+
+
+def test_a_pass_that_cannot_say_how_to_reach_a_container_fails_on_a_machine_that_needs_the_tunnel(
+    tmp_path: Path,
+) -> None:
+    """Only the forward's own pass knows the container's sshd, so a pass run by hand cannot wire the tunnel."""
+    outer = fake_vps(tmp_path)
+    as_vps(outer).predate_outer_host_mapping()
+    latchkey_directory = _latchkey_directory(tmp_path)
+
+    with pytest.raises(RemoteGatewayError, match="only the pass of a running"):
+        provision_remote_gateway(
+            outer,
+            host_id=HostId.generate(),
+            container_ssh_user=None,
+            container_ssh_port=None,
+            latchkey=_desktop_latchkey(latchkey_directory),
+            desktop_gateway_password=_DESKTOP_PASSWORD,
+            package_layout=as_vps(outer).layout,
+            migration_context=MIGRATION_CONTEXT,
+            load_doorway_package=None,
+        )
+
+
+def _install_on_new_machine(outer: OuterHostInterface, tmp_path: Path, host_id: HostId) -> None:
+    install_doorway_on_new_machine(
+        outer, host_id, DEFAULT_REMOTE_PACKAGE_LAYOUT.artifact_dir, _doorway_package(tmp_path)
+    )
+
+
+def test_a_new_machine_is_marked_then_installed_then_sent_the_address_its_doorway_binds(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=1)
+
+    _install_on_new_machine(outer, tmp_path, HostId.generate())
+
+    probe, mark, bootstrap, apply = machine.recorded_commands()
+    assert "addr show docker0" in probe
+    assert mark == doorway_machine_marking_command()
+    assert machine.machine_generation == 2
+    assert bootstrap == f"_dw_deb=/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}\n" + DOORWAY_TEST_BOOTSTRAP_SCRIPT
+    assert machine_command_lines(apply)[0] == f"{REMOTE_COMMAND_NAME} apply-state"
+    assert [(entry.path, entry.content, entry.is_atomic) for entry in machine.written] == [
+        (f"/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}", DOORWAY_TEST_PACKAGE_CONTENT, True)
+    ]
+    assert machine.events.index(f"run:{mark}") < machine.events.index(f"write:/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}")
+    assert machine.events.index(f"write:/tmp/{DOORWAY_TEST_PACKAGE_FILENAME}") < machine.events.index(
+        f"run:{bootstrap}"
+    )
+
+
+def test_a_new_machine_is_sent_its_address_and_no_key_no_password_and_no_restart(tmp_path: Path) -> None:
+    """A doorway that holds no password serves no agents, and fails an update that asks it to restart into that."""
+    outer, machine = scripted_outer(machine_generation=1, docker_bridge_address="172.29.0.1")
+
+    _install_on_new_machine(outer, tmp_path, HostId.generate())
+
+    assert documents_sent(machine.recorded_commands()) == [{"gateway_listen_host": b"172.29.0.1"}]
+
+
+def test_a_new_machine_whose_software_is_of_a_newer_generation_keeps_its_mark(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=3)
+
+    with pytest.raises(MachineNewerError):
+        _install_on_new_machine(outer, tmp_path, HostId.generate())
+
+    assert machine.machine_generation == 3
+    assert len(machine.recorded_commands()) == 1
+    assert machine.written == []
+
+
+def test_a_new_machine_with_no_docker_bridge_is_neither_marked_nor_installed_on(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=1, docker_bridge_address="")
+
+    with pytest.raises(RemoteGatewayError, match="Refusing to bind the latchkey gateway"):
+        _install_on_new_machine(outer, tmp_path, HostId.generate())
+
+    assert machine.machine_generation == 1
+    assert machine.written == []
+
+
+def test_a_new_machine_that_cannot_be_marked_is_sent_no_package(tmp_path: Path) -> None:
+    refused = CommandResult(stdout="", stderr="mkdir: cannot create directory: Read-only file system", success=False)
+    outer, machine = scripted_outer(machine_generation=1, result_by_substring={"generation.tmp": refused})
+
+    with pytest.raises(RemoteGatewayError, match="Failed to mark VPS vps-test as generation 2: mkdir: cannot create"):
+        _install_on_new_machine(outer, tmp_path, HostId.generate())
+
+    assert machine.written == []
+    assert len(machine.recorded_commands()) == 2
+
+
+def test_a_new_machine_lost_at_the_mark_fails_as_a_machine_that_cannot_be_marked(tmp_path: Path) -> None:
+    machine = MachineLostAtTheMark(machine_generation=1)
+
+    with pytest.raises(
+        RemoteGatewayError, match="Failed to mark VPS vps-test as generation 2: the session was closed"
+    ):
+        _install_on_new_machine(cast(OuterHostInterface, machine), tmp_path, HostId.generate())
+
+    assert machine.written == []
+
+
+def test_a_new_machine_whose_install_fails_is_sent_no_address(tmp_path: Path) -> None:
+    failed = CommandResult(stdout="", stderr="E: Unable to locate package nodejs", success=False)
+    outer, machine = scripted_outer(machine_generation=1, result_by_substring={"_dw_deb=": failed})
+
+    with pytest.raises(RemoteGatewayError, match="Failed to install doorway package 0.1.0\\+test .* nodejs"):
+        _install_on_new_machine(outer, tmp_path, HostId.generate())
+
+    assert documents_sent(machine.recorded_commands()) == []
+
+
+def test_a_new_machine_that_does_not_take_its_address_fails_the_install(tmp_path: Path) -> None:
+    refused = CommandResult(stdout="", stderr="curl: (7) Couldn't connect to server", success=False)
+    outer, machine = scripted_outer(machine_generation=1, result_by_substring={"legacy/apply-state": refused})
+    host_id = HostId.generate()
+
+    with pytest.raises(MachineTransferError, match="Couldn't connect to server") as raised:
+        _install_on_new_machine(outer, tmp_path, host_id)
+
+    assert raised.value.host_id == host_id
+    assert raised.value.sent == frozenset({SentToMachine.GATEWAY_LISTEN_HOST})
+
+
+def test_a_machine_on_this_computer_gets_no_doorway_installed(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(is_local=True)
+
+    with pytest.raises(RemoteGatewayError, match="runs on this computer"):
+        _install_on_new_machine(outer, tmp_path, HostId.generate())
+
+    assert machine.recorded_commands() == []
+    assert machine.written == []

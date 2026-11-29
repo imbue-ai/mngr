@@ -500,6 +500,11 @@ describe("remoteTileEntries", () => {
     expect(remoteTileEntries(entries, [], () => false).map((e) => e.id)).toEqual(["agent-a"]);
   });
 
+  it("leaves a workspace another client is creating to its own card, which offers no removal", () => {
+    const entries = [remote("agent-a"), { ...remote("agent-being-made"), create_attempt_state: "creating" }];
+    expect(remoteTileEntries(entries, [], () => false).map((e) => e.id)).toEqual(["agent-a"]);
+  });
+
   it("hides the tile of a workspace being destroyed here, so its record cannot be removed mid-destroy", () => {
     const entries = [remote("agent-a"), remote("agent-destroying")];
     const isDestroying = (agentId: string) => agentId === "agent-destroying";

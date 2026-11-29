@@ -75,6 +75,14 @@ app started, and those say what a host was doing when the app last ran: a
 workspace that has stopped since still reads as running. A push therefore
 waits for the resolver change that brings the host's state as this session's
 discovery read it.
+
+None of the carrying applies to a host whose machine keeps a policy of its own
+(:func:`~imbue.mngr_latchkey.remote.credentials.is_host_policy_this_computers_own`).
+The file here is then this computer's own, which its gateway checks the
+machine's forwarded requests against, and the list of the host's agents in it
+comes from this computer's discovery alone: the reconcile's write is the whole
+change, nothing is read from the machine for it, and nothing is pushed. Such a
+host is reconciled without waiting for its file, which the reconcile creates.
 """
 
 import functools
@@ -119,6 +127,7 @@ from imbue.mngr_latchkey.agent_setup import set_registered_agents_for_host
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.discovery import is_transient_remote_wiring_error
 from imbue.mngr_latchkey.remote.credentials import has_machine_of_its_own
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import permissions_path_for_host
 
@@ -144,7 +153,7 @@ DEFAULT_TRANSIENT_FAILURE_RETRY_DELAYS_SECONDS: Final[tuple[float, ...]] = (10.0
 # The states in which a host's machine is not there to be opened, or runs nothing its policy would gate: a carry
 # for a host in one of them is held. A host that could not be observed (``UNKNOWN``, ``UNAUTHENTICATED``) is not
 # among them, since it may well be up, and the read that fails against it says what is wrong.
-_DOWN_HOST_STATES: Final[frozenset[HostState]] = frozenset(
+DOWN_HOST_STATES: Final[frozenset[HostState]] = frozenset(
     {
         HostState.BUILDING,
         HostState.STARTING,
@@ -484,7 +493,9 @@ class LatchkeyAutoRegister(MutableModel):
                 last = self._reconciliation_by_host.get(host_id)
                 if last is not None and not _is_reconcile_due(last, listing, snapshot.snapshot_count):
                     continue
-                if not permissions_path_for_host(self.latchkey.plugin_data_dir, host_id).is_file():
+                is_policy_this_computers_own = self._is_policy_this_computers_own(host_id)
+                is_file_there = permissions_path_for_host(self.latchkey.plugin_data_dir, host_id).is_file()
+                if not is_file_there and not is_policy_this_computers_own:
                     if host_id not in self._hosts_awaiting_file:
                         self._hosts_awaiting_file.add(host_id)
                         logger.debug(
@@ -493,7 +504,9 @@ class LatchkeyAutoRegister(MutableModel):
                     continue
                 self._hosts_awaiting_file.discard(host_id)
                 plan = self._reconcile_locked(host_id, listing, last, snapshot.snapshot_count)
-                if plan is not None:
+                # CLEANUP: drop the carries, and everything that holds, watches and retries them, in phase 14
+                # of specs/web-desktop-consolidation/spec.md, once every machine keeps a policy of its own.
+                if plan is not None and not is_policy_this_computers_own:
                     pushes.append(
                         (
                             host_id,
@@ -562,8 +575,20 @@ class LatchkeyAutoRegister(MutableModel):
         return (
             self._has_machine(host_id)
             and self.backend_resolver.is_host_reported_this_session(host_id)
-            and self.backend_resolver.get_host_state(host_id) not in _DOWN_HOST_STATES
+            and self.backend_resolver.get_host_state(host_id) not in DOWN_HOST_STATES
         )
+
+    def _is_policy_this_computers_own(self, host_id: HostId) -> bool:
+        """Whether the file here is this computer's own policy for ``host_id``, which is carried nowhere.
+
+        A record that cannot be read counts as a copy of the machine's: the
+        carry then fails against the same record and reports it.
+        """
+        try:
+            return is_host_policy_this_computers_own(self.latchkey.plugin_data_dir, host_id)
+        except LatchkeyStoreError as e:
+            logger.debug("Could not read what the machine of host {} named when it was last read: {}", host_id, e)
+            return False
 
     def _has_machine(self, host_id: HostId) -> bool:
         """Whether ``host_id`` has a machine a push could go to (see ``has_machine_of_its_own``).
@@ -826,11 +851,19 @@ class LatchkeyAutoRegister(MutableModel):
         """One attempt at the carry: read the machine's policy, pin the registered agents on it, and push the result
         when the pin changed it.
 
+        A machine that turns out to keep a policy of its own is sent nothing:
+        the reconcile behind this carry wrote the file here, which is this
+        computer's own. A carry scheduled before the machine was first read
+        learns that from its own read, which adopts none of the machine's
+        policy here.
+
         Raises:
             MachineOperationError: when the machine cannot be read or does not take the push.
         """
+        if self._is_policy_this_computers_own(host_id):
+            return
         is_file_changed = self._pin_on_the_machines_policy(host_id, pending)
-        if is_file_changed is None:
+        if is_file_changed is None or self._is_policy_this_computers_own(host_id):
             return
         if not is_file_changed:
             logger.debug("The machine of host {} already registers the pinned agents; nothing to push", host_id)

@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Generator
 from collections.abc import Mapping
@@ -51,12 +52,14 @@ from pydantic import computed_field
 from imbue.concurrency_group.concurrency_group import ConcurrencyExceptionGroup
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.errors import ProcessSetupError
+from imbue.concurrency_group.event_utils import ShutdownEvent
 from imbue.concurrency_group.local_process import RunningProcess
 from imbue.concurrency_group.subprocess_utils import FinishedProcess
 from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.imbue_common.pure import pure
 from imbue.mngr.utils.file_utils import atomic_write
 from imbue.mngr_latchkey._spawn import spawn_latchkey_ensure_browser
 from imbue.mngr_latchkey.additional_services import AdditionalServicesCatalogError
@@ -194,8 +197,10 @@ PERMISSIONS_CONFIG_FILENAME: Final[str] = "permissions.json"
 # registered service with the ``mcp`` login flow, which is how the sign-in to
 # such a custom service has its redirect URI pinned
 # (:data:`MINDS_OAUTH_REDIRECT_URI`); an older CLI refuses the preparation, and
-# with it the sign-in.
-LATCHKEY_MIN_VERSION: Final[str] = "3.26.0"
+# with it the sign-in. Nothing this package runs as a command needs 3.27.0: the
+# floor is there because the doorway (``libs/doorway``) loads that release as a
+# library, and one computer is not left running two releases of latchkey.
+LATCHKEY_MIN_VERSION: Final[str] = "3.27.0"
 
 # Fixed port at which every containerized/VM/VPS agent reaches the Latchkey
 # gateway. A desktop-gateway agent sees it on its own 127.0.0.1 (a per-agent
@@ -208,6 +213,13 @@ LATCHKEY_MIN_VERSION: Final[str] = "3.26.0"
 # constant URL. Matches the documented default of the upstream
 # ``latchkey gateway`` CLI (``1989``).
 AGENT_SIDE_LATCHKEY_PORT: Final[int] = 1989
+
+# Fixed port at which a desktop-gateway agent's container reaches the signed
+# listener of the gateway's doorway, on its own 127.0.0.1: a second per-agent
+# SSH reverse tunnel bridges it to the port the doorway's signed listener binds
+# on the desktop host. It is the port a machine's doorway binds its own signed
+# listener on, so a workspace names one port wherever its doorway runs.
+AGENT_SIDE_SIGNED_LISTENER_PORT: Final[int] = 1990
 
 # Sentinel path passed to ``latchkey gateway create-jwt --no-validate`` when
 # deriving the gateway's password. The path itself never exists and is
@@ -224,6 +236,9 @@ _GATEWAY_PASSWORD_SENTINEL_PATH: Final[str] = "/__minds_gateway_password__/senti
 # under ``<plugin_data_dir>/hosts/<host_id>/`` and the admin permissions
 # file at the data-dir root, but cannot reach anything else on disk.
 _ENV_EXTENSION_PERMISSIONS_ROOT: Final[str] = "LATCHKEY_EXTENSION_PERMISSIONS_ROOT"
+
+# The password every caller of the gateway presents, as the gateway reads it.
+_ENV_GATEWAY_LISTEN_PASSWORD: Final[str] = "LATCHKEY_GATEWAY_LISTEN_PASSWORD"
 
 # Subdirectory of ``LATCHKEY_DIRECTORY`` from which the upstream
 # ``latchkey gateway`` (>= 2.9.0) loads ``.mjs`` extension files.
@@ -271,6 +286,10 @@ class LatchkeyError(Exception):
     """Base exception for all latchkey wrapper failures."""
 
 
+class LatchkeyAuthListError(LatchkeyError):
+    """Raised when the stored accounts cannot be listed, which is not the same as there being none."""
+
+
 class LatchkeyBinaryNotFoundError(LatchkeyError, FileNotFoundError):
     """Raised when the ``latchkey`` binary is not available on PATH."""
 
@@ -308,12 +327,10 @@ _CREDENTIAL_STATUS_BY_LATCHKEY_VALUE: Final[dict[str, CredentialStatus]] = {
 }
 
 # Latchkey's ``authOptions`` field lists the auth flows a service supports.
-# The two we currently react to are ``browser`` (interactive sign-in) and
-# ``set`` (user-supplied credentials via ``latchkey auth set``). Any unknown
-# values are preserved verbatim so callers can do their own forward-compat
+# The one we currently react to is ``browser`` (interactive sign-in). Every
+# value is preserved verbatim so callers can do their own forward-compat
 # checks without losing information.
 LATCHKEY_AUTH_OPTION_BROWSER: Final[str] = "browser"
-LATCHKEY_AUTH_OPTION_SET: Final[str] = "set"
 
 # Values latchkey reports as an account's ``credentialType`` (upstream's stored
 # ``objectType``) for the two credential kinds whose access token expires and is
@@ -472,12 +489,12 @@ class LatchkeyServiceInfo(FrozenModel):
         return LATCHKEY_AUTH_OPTION_BROWSER in self.auth_options or not self.auth_options
 
 
-def _allocate_free_port(host: str) -> int:
+def allocate_free_port(host: str) -> int:
     """Pick a free TCP port on ``host`` by binding to port 0 and reading it back.
 
     There is an inherent TOCTOU race: the chosen port could be claimed by
     another process between the time this function returns and the time
-    ``latchkey gateway`` rebinds it. In practice the window is tiny and
+    the gateway it was chosen for binds it. In practice the window is tiny and
     the desktop client is the only interested party on 127.0.0.1.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -496,13 +513,11 @@ def _is_port_listening(host: str, port: int, timeout: float) -> bool:
     return True
 
 
-def _wait_for_port_listening(host: str, port: int, timeout: float) -> bool:
+def wait_for_port_listening(host: str, port: int, timeout: float) -> bool:
     """Poll until ``host:port`` accepts TCP connections, or ``timeout`` elapses.
 
-    Used by ``_spawn_gateway`` to make sure the freshly-spawned
-    ``latchkey gateway`` has bound its port before its
-    listen port is exposed via ``gateway_port`` / ``gateway_url``, so a
-    user's first request after spawn does not race the port bind.
+    Whatever starts a gateway waits here before it hands the port out, so the
+    first request after a start does not race the bind.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -834,7 +849,7 @@ def _build_gateway_env(
     env["LATCHKEY_GATEWAY_LISTEN_PORT"] = str(listen_port)
     env["LATCHKEY_DIRECTORY"] = str(latchkey_directory)
     env["LATCHKEY_PERMISSIONS_CONFIG"] = str(permissions_config_path)
-    env["LATCHKEY_GATEWAY_LISTEN_PASSWORD"] = listen_password
+    env[_ENV_GATEWAY_LISTEN_PASSWORD] = listen_password
     env[_ENV_EXTENSION_PERMISSIONS_ROOT] = str(extension_permissions_root)
     # A remote machine's gateway sends the requests it routes through this
     # computer with its own credentials already injected, and asks this gateway
@@ -848,10 +863,24 @@ def _build_gateway_env(
     return env
 
 
+@pure
+def secrets_in_gateway_environment(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The secrets a gateway is started with, which are kept out of whatever is reported of its output."""
+    return tuple(
+        env[name] for name in (_ENV_GATEWAY_LISTEN_PASSWORD, LATCHKEY_ENCRYPTION_KEY_ENV_VAR) if env.get(name)
+    )
+
+
 def bundled_gateway_extension_content(filename: str) -> str:
     """Read one explicitly selected bundled gateway extension file."""
     resource = resources.files("imbue.mngr_latchkey.extensions").joinpath(filename)
     return resource.read_text(encoding="utf-8")
+
+
+@pure
+def gateway_extensions_directory(latchkey_directory: Path) -> Path:
+    """Where the gateway extensions, and the data files they read, are written under a latchkey directory."""
+    return latchkey_directory / _GATEWAY_EXTENSIONS_SUBDIR
 
 
 def materialize_bundled_extensions(latchkey_directory: Path) -> Path:
@@ -870,7 +899,7 @@ def materialize_bundled_extensions(latchkey_directory: Path) -> Path:
     directory is created with ``mode=0o700`` because it shares the same
     trust boundary as the rest of ``LATCHKEY_DIRECTORY``.
     """
-    extensions_dir = latchkey_directory / _GATEWAY_EXTENSIONS_SUBDIR
+    extensions_dir = gateway_extensions_directory(latchkey_directory)
     extensions_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Never let the desktop load the VPS-only forwarder: it would proxy these
     # routes back to itself. Remove a stale copy left by a partial/older install.
@@ -1149,18 +1178,6 @@ def summarize_latchkey_failure(raw_output: str, fallback: str) -> str:
     return summary
 
 
-# How a strict sign-in (``latchkey auth browser --strict``) words a consent
-# screen left with some of the asked-for access unticked: latchkey's
-# ``ScopesNotGrantedError``, "<service> login did not grant all the permissions
-# it asked for. Not granted: ...".
-_SCOPES_NOT_GRANTED_MARKER: Final[str] = "did not grant all the permissions it asked for"
-
-
-def is_scopes_not_granted_failure(detail: str) -> bool:
-    """Whether a failed sign-in's detail says the user granted less access than the service asked for."""
-    return _SCOPES_NOT_GRANTED_MARKER in detail
-
-
 # How ``latchkey auth import-chrome`` words the two failures that mean there is
 # nothing on this computer to import: its ``ChromeNotFoundError`` and
 # ``ChromeProfileNotFoundError``.
@@ -1341,7 +1358,7 @@ def _log_gateway_output_line(line: str, is_stdout: bool) -> None:
     """Forward one line of ``latchkey gateway`` output to the supervisor's structured log.
 
     :class:`ConcurrencyGroup` always pipes a child's stdout/stderr through a
-    per-line callback; :meth:`_GatewayOutputTail.on_output` (that callback for
+    per-line callback; :meth:`GatewayOutputTail.on_output` (that callback for
     the gateway) hands each line here. The gateway is a
     subprocess whose output is unstructured text we cannot emit as native JSONL
     events ourselves, so instead of teeing it into a separate, unrotated file we
@@ -1356,8 +1373,8 @@ def _log_gateway_output_line(line: str, is_stdout: bool) -> None:
     logger.debug("[latchkey gateway] {}", line.rstrip("\n"))
 
 
-class _GatewayOutputTail(MutableModel):
-    """Rolling record of the last few output lines of one ``latchkey gateway`` spawn.
+class GatewayOutputTail(MutableModel):
+    """Rolling record of the last few output lines of one start of a gateway.
 
     The gateway's output otherwise only reaches the local JSONL log at DEBUG (see
     :func:`_log_gateway_output_line`), so a gateway that fails at startup leaves
@@ -1367,13 +1384,22 @@ class _GatewayOutputTail(MutableModel):
     :data:`_GATEWAY_OUTPUT_TAIL_MAX_LINES` lines however long the gateway runs.
     """
 
+    log_line: Callable[[str, bool], None] = Field(
+        default=_log_gateway_output_line,
+        frozen=True,
+        description=(
+            "Where each line goes as it arrives, with whether it came from stdout: the log of whatever "
+            "started the gateway. An embedder that starts the doorway in the gateway's place names its own."
+        ),
+    )
+
     # Appended from the process's output reader thread, read from the spawning thread.
     _lines: deque[str] = PrivateAttr(default_factory=lambda: deque(maxlen=_GATEWAY_OUTPUT_TAIL_MAX_LINES))
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     def on_output(self, line: str, is_stdout: bool) -> None:
         """``on_output`` callback for the gateway subprocess: route the line to the log and remember it."""
-        _log_gateway_output_line(line, is_stdout)
+        self.log_line(line, is_stdout)
         with self._lock:
             self._lines.append(line.rstrip("\n"))
 
@@ -1400,7 +1426,7 @@ class _GatewayOutputTail(MutableModel):
 
 def _terminate_and_diagnose_unbound_gateway(
     process: RunningProcess,
-    output_tail: _GatewayOutputTail,
+    output_tail: GatewayOutputTail,
     host: str,
     port: int,
     is_reused_port: bool,
@@ -1509,6 +1535,27 @@ class Latchkey(MutableModel):
             ":attr:`plugin_data_dir`). The per-directory encryption key is also rooted "
             "here -- see :func:`load_or_create_encryption_key` and "
             ":meth:`_load_encryption_key`. Required."
+        ),
+    )
+
+    external_gateway_port: int | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The port of a gateway over this directory that this object's creator runs, or has run for it, "
+            "in place of the ``latchkey gateway`` this class would spawn: the doorway, which an embedder "
+            "starts itself. When set, ``start_gateway`` answers this port and spawns nothing, and whoever "
+            "runs that gateway prepares the directory for it (:meth:`prepare_gateway_directory`)."
+        ),
+    )
+
+    shutdown_event: ShutdownEvent | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Ends the ``latchkey auth`` commands this object runs when it is set, which is how an embedder ends a "
+            "browser sign-in its user abandoned: a latchkey command waits on the user for as long as latchkey "
+            "does. None lets every command run to its own end."
         ),
     )
 
@@ -1640,11 +1687,16 @@ class Latchkey(MutableModel):
 
         Pair the returned port with :attr:`listen_host` to build the
         gateway URL (``http://<listen_host>:<port>``).
+
+        With :attr:`external_gateway_port` set, the gateway is somebody
+        else's to run: its port is answered and nothing is spawned.
         """
         # Fast path: already running and its subprocess is still alive.
         with self._lock:
             self._require_initialized_locked()
             running = self._running_gateway
+        if self.external_gateway_port is not None:
+            return self.external_gateway_port
         if running is not None and running.process.poll() is None:
             return running.port
         plugin_dir = self.plugin_data_dir
@@ -1728,9 +1780,75 @@ class Latchkey(MutableModel):
         of a tracked record, so a gateway that exited unexpectedly reads as
         not-running and the supervisor's gateway health check can respawn it.
         """
+        if self.external_gateway_port is not None:
+            # Whoever runs that gateway watches it.
+            return True
         with self._lock:
             running = self._running_gateway
         return running is not None and running.process.poll() is None
+
+    def prepare_gateway_directory(self) -> Path:
+        """Put in place what a gateway over this directory reads when it starts, and return the default permissions file.
+
+        Whatever starts the gateway calls this first: this class before it
+        spawns ``latchkey gateway``, and an embedder before it starts the
+        doorway. It writes the deny-all default permissions file when there is
+        none, the bundled extensions and their data files, and this plugin's
+        part of ``config.json``, and starts ``latchkey ensure-browser`` once.
+        """
+        plugin_dir = self.plugin_data_dir
+        # Fire off ``latchkey ensure-browser`` in parallel the first time a
+        # gateway is about to start in this session. It runs in the background
+        # and is not waited for.
+        self._ensure_browser_once(plugin_dir)
+
+        # Latchkey treats a missing permissions file as ``allow all``, so an
+        # empty-rules default file is always materialized before a gateway
+        # starts. This guarantees that any request that fails to attach a
+        # valid permissions-override JWT is denied for every service rather
+        # than implicitly granted. A pre-existing file is left alone in case
+        # the user inspected it.
+        default_perms = default_permissions_path(plugin_dir)
+        if not default_perms.is_file():
+            save_permissions(default_perms, LatchkeyPermissionsConfig())
+
+        # Drop the bundled gateway extensions into LATCHKEY_DIRECTORY so
+        # ``latchkey gateway`` picks them up at startup, and the doorway finds
+        # the two data files there. Always rewrites so a package upgrade
+        # overrides any stale on-disk copy.
+        materialize_bundled_extensions(self.latchkey_directory)
+
+        # Re-merge minds' state into ``config.json`` before the gateway reads it:
+        # the built-in services that would confuse agents stay hidden, and the
+        # additional (custom) services stay registered, so this gateway can
+        # inject their credentials.
+        _ensure_minds_latchkey_config(self.latchkey_directory)
+        return default_perms
+
+    def build_gateway_environment(self, listen_port: int) -> dict[str, str]:
+        """The environment a gateway over this directory is started with, listening on ``listen_port``.
+
+        What ``latchkey gateway`` reads its configuration from, and what the
+        doorway reads the same values from when it runs in that gateway's
+        place. Call :meth:`prepare_gateway_directory` first: the environment
+        names the default permissions file that writes.
+
+        Raises :class:`LatchkeyError` if the gateway's password cannot be derived.
+        """
+        try:
+            password = self.derive_gateway_password()
+        except LatchkeyJwtMintError as e:
+            raise LatchkeyError(f"Failed to derive gateway password: {e}") from e
+        return _build_gateway_env(
+            listen_host=self.listen_host,
+            listen_port=listen_port,
+            latchkey_directory=self.latchkey_directory,
+            permissions_config_path=default_permissions_path(self.plugin_data_dir),
+            listen_password=password,
+            extension_permissions_root=self.plugin_data_dir,
+            local_device=self.device,
+            encryption_key=self._load_encryption_key(),
+        )
 
     # Password / JWT derivation
 
@@ -2140,8 +2258,21 @@ class Latchkey(MutableModel):
         Any failure (process error, malformed output) degrades to an empty
         mapping rather than raising, mirroring :meth:`services_info`, so a
         transient latchkey problem renders as "no accounts" instead of crashing
-        the page. Callers for which that would be destructive read the store
-        themselves (see the per-account permissions migration).
+        the page. A caller for which that would be destructive calls
+        :meth:`read_auth_list`, or reads the store itself (see the per-account
+        permissions migration).
+        """
+        try:
+            return self.read_auth_list(is_offline=is_offline)
+        except LatchkeyAuthListError as e:
+            logger.warning("{}", e)
+            return {}
+
+    def read_auth_list(self, *, is_offline: bool = False) -> dict[str, tuple[ServiceAccountCredential, ...]]:
+        """:meth:`auth_list`, for a caller that must tell an empty store from one that could not be listed.
+
+        Raises:
+            LatchkeyAuthListError: when the list cannot be run or read.
         """
         env = _build_env_with_latchkey_directory(self.latchkey_directory, encryption_key=self._load_encryption_key())
         command = [self.latchkey_binary, "auth", "list"]
@@ -2159,19 +2290,15 @@ class Latchkey(MutableModel):
         except ConcurrencyExceptionGroup as group:
             if not group.only_exception_is_instance_of(ProcessSetupError):
                 raise
-            logger.warning("latchkey auth list failed to start: {}", group)
-            return {}
+            raise LatchkeyAuthListError(f"latchkey auth list failed to start: {group}") from group
         if result.returncode != 0:
-            logger.warning("latchkey auth list exited {}: {}", result.returncode, result.stderr.strip())
-            return {}
+            raise LatchkeyAuthListError(f"latchkey auth list exited {result.returncode}: {result.stderr.strip()}")
         try:
             payload = json.loads(result.stdout)
         except json.JSONDecodeError as e:
-            logger.warning("Could not parse 'latchkey auth list' output as JSON: {}", e)
-            return {}
+            raise LatchkeyAuthListError(f"Could not parse 'latchkey auth list' output as JSON: {e}") from e
         if not isinstance(payload, dict):
-            logger.warning("'latchkey auth list' returned non-object JSON")
-            return {}
+            raise LatchkeyAuthListError("'latchkey auth list' returned non-object JSON")
         return {
             str(service_name): _parse_account_map(account_map, str(service_name))
             for service_name, account_map in payload.items()
@@ -2584,7 +2711,12 @@ class Latchkey(MutableModel):
         env = _build_env_with_latchkey_directory(self.latchkey_directory, encryption_key=self._load_encryption_key())
         if is_ephemeral:
             env[LATCHKEY_EPHEMERAL_BROWSER_ENV_VAR] = "1"
-        cg = ConcurrencyGroup(name=f"latchkey-{log_label.replace(' ', '-')}")
+        group_name = f"latchkey-{log_label.replace(' ', '-')}"
+        cg = (
+            ConcurrencyGroup(name=group_name)
+            if self.shutdown_event is None
+            else ConcurrencyGroup(name=group_name, shutdown_event=ShutdownEvent.from_parent(self.shutdown_event))
+        )
         with cg:
             # Without an explicit timeout the child is unbounded, which is what
             # ``auth browser`` needs: it waits on a real human completing the
@@ -2693,56 +2825,13 @@ class Latchkey(MutableModel):
         if shutil.which(self.latchkey_binary) is None and not Path(self.latchkey_binary).is_file():
             raise LatchkeyBinaryNotFoundError(f"Latchkey binary not found: {self.latchkey_binary}")
 
-        # Fire off ``latchkey ensure-browser`` in parallel the first time we
-        # actually spawn the gateway in this minds session. It runs in the
-        # background alongside the gateway spawn below and we don't wait for
-        # it.
-        self._ensure_browser_once(plugin_dir)
-
-        # Latchkey treats a missing permissions file as ``allow all``, so
-        # we always materialize an empty-rules default file before
-        # spawning the gateway. This guarantees that any request that
-        # fails to attach a valid permissions-override JWT is denied for
-        # every service rather than implicitly granted. A pre-existing
-        # file is left alone in case the user inspected it.
-        default_perms = default_permissions_path(plugin_dir)
-        if not default_perms.is_file():
-            save_permissions(default_perms, LatchkeyPermissionsConfig())
-
-        # Derive the password before spawning so the gateway and the
-        # eventual agent-side env var agree on a value. ``derive_gateway_password``
-        # is cached, so subsequent calls are free.
-        try:
-            password = self.derive_gateway_password()
-        except LatchkeyJwtMintError as e:
-            raise LatchkeyError(f"Failed to derive gateway password: {e}") from e
-
-        # Drop the bundled gateway extensions into LATCHKEY_DIRECTORY so
-        # ``latchkey gateway`` picks them up at startup. Always rewrites
-        # so a package upgrade overrides any stale on-disk copy.
-        materialize_bundled_extensions(self.latchkey_directory)
-
-        # Re-merge minds' state into ``config.json`` before the gateway reads it:
-        # the built-in services that would confuse agents stay hidden, and the
-        # additional (custom) services stay registered, so this gateway can
-        # inject their credentials.
-        _ensure_minds_latchkey_config(self.latchkey_directory)
+        self.prepare_gateway_directory()
 
         # Reuse the previously-bound port when respawning a dead gateway; otherwise
         # allocate a fresh free port for the first spawn.
-        port = preferred_port if preferred_port is not None else _allocate_free_port(self.listen_host)
-        encryption_key = self._load_encryption_key()
-        env = _build_gateway_env(
-            listen_host=self.listen_host,
-            listen_port=port,
-            latchkey_directory=self.latchkey_directory,
-            permissions_config_path=default_perms,
-            listen_password=password,
-            extension_permissions_root=plugin_dir,
-            local_device=self.device,
-            encryption_key=encryption_key,
-        )
-        output_tail = _GatewayOutputTail()
+        port = preferred_port if preferred_port is not None else allocate_free_port(self.listen_host)
+        env = self.build_gateway_environment(port)
+        output_tail = GatewayOutputTail()
 
         with log_span(
             "Starting shared Latchkey gateway on {}:{}",
@@ -2772,14 +2861,14 @@ class Latchkey(MutableModel):
             # connections. If the gateway never comes up we terminate
             # it so the caller doesn't end up with a half-started
             # subprocess they don't know about.
-            if not _wait_for_port_listening(self.listen_host, port, timeout=_GATEWAY_BIND_TIMEOUT_SECONDS):
+            if not wait_for_port_listening(self.listen_host, port, timeout=_GATEWAY_BIND_TIMEOUT_SECONDS):
                 raise _terminate_and_diagnose_unbound_gateway(
                     process=process,
                     output_tail=output_tail,
                     host=self.listen_host,
                     port=port,
                     is_reused_port=preferred_port is not None,
-                    redacted_values=(password, encryption_key.get_secret_value()),
+                    redacted_values=secrets_in_gateway_environment(env),
                     events_log_path=forward_events_log_path(plugin_dir),
                 )
             logger.info(

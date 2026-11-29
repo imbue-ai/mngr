@@ -9,6 +9,7 @@ import ast
 import inspect
 import json as _json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx2
@@ -74,6 +75,7 @@ from imbue.mngr_imbue_cloud.errors import WorkspaceHasNoStopError
 from imbue.mngr_imbue_cloud.errors import WorkspaceStopKindRouteUnavailableError
 from imbue.mngr_imbue_cloud.errors import WorkspacesEndpointUnavailableError
 from imbue.mngr_imbue_cloud.errors import workspace_hold_message_in
+from imbue.mngr_imbue_cloud.wire_types import BackupRepositoryCredentials
 from imbue.mngr_imbue_cloud.wire_types import BackupStorageMode
 from imbue.mngr_imbue_cloud.wire_types import InvitationOutcome
 from imbue.mngr_imbue_cloud.wire_types import LiteLLMKeyInfo
@@ -1450,6 +1452,29 @@ def test_put_sync_record_uses_the_workspace_keyed_route(monkeypatch: pytest.Monk
     assert stored.revision == 1
 
 
+def test_put_sync_record_sends_only_the_fields_the_record_was_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The connector keeps its stored value for a field a request leaves out, and clears one sent as null."""
+    sent_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json=_sync_record_json())
+
+    client = _install_mock_httpx(monkeypatch, handler)
+    given = {
+        "host_id": "host-1",
+        "agent_id": "agent-1",
+        "display_name": "renamed",
+        "provider_kind": "lima",
+        "state": "active",
+        "color": None,
+        "revision": 2,
+    }
+    client.put_sync_record(SecretStr("tok"), SyncWorkspaceRecord.model_validate(given))
+
+    assert sent_bodies == [given]
+
+
 def test_put_sync_record_falls_back_to_the_host_route_on_an_older_connector(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2538,6 +2563,24 @@ def test_stop_workspace_404_with_specific_detail_is_not_the_old_connector_fallba
         client.stop_workspace(SecretStr("tok"), "00000000-0000-0000-0000-000000000042")
     assert not isinstance(excinfo.value, WorkspacesEndpointUnavailableError)
     assert "No such workspace" in str(excinfo.value)
+
+
+def test_resize_machine_raises_the_connectors_own_sentence_for_a_size_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = "target_memory_units must be a multiple of 8 between 8 and 128, got 12"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/machines/00000000-0000-0000-0000-000000000042/resize"
+        return httpx2.Response(400, json={"detail": refusal})
+
+    client = _install_mock_httpx(monkeypatch, handler)
+    with pytest.raises(ImbueCloudConnectorError) as excinfo:
+        client.resize_machine(
+            SecretStr("tok"), "00000000-0000-0000-0000-000000000042", target_memory_units=12, target_disk_gb=None
+        )
+
+    assert str(excinfo.value) == refusal
 
 
 def test_stop_workspace_returns_wire_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3694,6 +3737,46 @@ def test_create_backup_repository_bad_workspace_raises_generic_error() -> None:
 
     with pytest.raises(ImbueCloudBackupRepositoryError, match="agent-zzz"):
         _make_backup_client(handler).create_backup_repository(SecretStr("tok"), "agent-zzz")
+
+
+# this tests: IF the connector answers 200 with credentials that lack a member
+# THEN: the client raises its own backup repository error, and neither its text nor a chained cause holds the token
+@pytest.mark.parametrize(
+    "ask_for_credentials",
+    [ImbueCloudConnectorClient.create_backup_repository, ImbueCloudConnectorClient.roll_backup_repository_token],
+)
+def test_backup_repository_credentials_the_client_cannot_read_raise_without_the_token(
+    ask_for_credentials: Callable[[ImbueCloudConnectorClient, SecretStr, str], BackupRepositoryCredentials],
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = _backup_credentials_response()
+        del body["repository_url"]
+        return httpx2.Response(200, json=body)
+
+    with pytest.raises(ImbueCloudBackupRepositoryError, match="repository_url") as exc_info:
+        ask_for_credentials(_make_backup_client(handler), SecretStr("tok"), "agent-abc")
+
+    assert "tok-secret" not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
+
+
+@pytest.mark.parametrize(
+    "ask_for_credentials",
+    [ImbueCloudConnectorClient.create_backup_repository, ImbueCloudConnectorClient.roll_backup_repository_token],
+)
+def test_backup_repository_credentials_cut_short_raise_without_the_token(
+    ask_for_credentials: Callable[[ImbueCloudConnectorClient, SecretStr, str], BackupRepositoryCredentials],
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, content=b'{"rest_username": "agent-abc", "rest_password": "tok-secret')
+
+    with pytest.raises(ImbueCloudBackupRepositoryError, match="non-JSON") as exc_info:
+        ask_for_credentials(_make_backup_client(handler), SecretStr("tok"), "agent-abc")
+
+    assert "tok-secret" not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
 
 
 def test_list_backup_repositories_parses_entries() -> None:

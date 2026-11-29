@@ -13,6 +13,8 @@ import { spinnerClass } from "./Spinner";
 import { navEntryClass, splitPane } from "./SplitPane";
 import { statusBadgeClass } from "./StatusBadge";
 import { titlebarButtonClass } from "./TitlebarButton";
+import * as current from "../../platform/current";
+import { getPlatform } from "../../platform/current";
 import { attrsOf, collectVnodes, renderDeep, renderRoot } from "../../testing";
 
 interface ElementVnode {
@@ -328,6 +330,27 @@ describe("routeLinkAttrs", () => {
     expect(preventDefault).toHaveBeenCalledOnce();
     expect(routeSet).toHaveBeenCalledWith("/workspaces/destroyed");
     routeSet.mockRestore();
+  });
+
+  it("carries the path the platform's page is served under in the href, and hands the router the route without it", () => {
+    const platform = getPlatform();
+    const underBase = Object.create(platform, {
+      routePrefix: { value: "/web" },
+    }) as typeof platform;
+    const served = vi.spyOn(current, "getPlatform").mockReturnValue(underBase);
+    const routeSet = vi
+      .spyOn(m.route, "set")
+      .mockImplementation(() => undefined);
+
+    const attrs = routeLinkAttrs("/workspaces/destroyed");
+    (attrs.onclick as (event: { preventDefault(): void }) => void)({
+      preventDefault: () => undefined,
+    });
+
+    expect(attrs.href).toBe("/web/workspaces/destroyed");
+    expect(routeSet).toHaveBeenCalledWith("/workspaces/destroyed");
+    routeSet.mockRestore();
+    served.mockRestore();
   });
 });
 

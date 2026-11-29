@@ -4,7 +4,7 @@
 
 import m from "mithril";
 import { vi } from "vitest";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { AnyVnode } from "../../testing";
 import {
   accountEntry,

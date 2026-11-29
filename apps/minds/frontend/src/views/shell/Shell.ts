@@ -26,6 +26,7 @@ import { PopoutChrome } from "./PopoutChrome";
 import { surfaceNoticeBand } from "./workspace-notices";
 import { isUpdateOffered } from "../../models/updates";
 import { NoticeBand } from "./NoticeBand";
+import { platformNoticeFor } from "./notice-band";
 import { NotificationsPage } from "../pages/NotificationsPage";
 import type { OverlayShellAttrs } from "./OverlayShell";
 import { ANCHORED_CARD_CLASS, OverlayShell } from "./OverlayShell";
@@ -53,8 +54,10 @@ import { UpdateApplyModal } from "../components/UpdateApplyModal";
 import { WebLoginModal } from "../components/WebLoginModal";
 import { ErrorDialogLayer } from "../components/ErrorDialog";
 import { ClientPermissionPrompt } from "./ClientPermissionPrompt";
+import { SignInLayer } from "./SignInLayer";
 import { clientPermissionPrompt } from "../../models/clientPermissions";
 import { electronBridge } from "../../electron-bridge";
+import { getPlatform } from "../../platform/current";
 
 /** The request popup's overlay attrs: a centered card that resizes as the
  * request loads and its Adjust editor opens (`animatesBox`; the lifecycle
@@ -173,6 +176,8 @@ export function Shell(): m.Component<ShellAttrs> {
   /** Read the auto-update prompt's answer, again on each navigation: a read
    * that failed is retried there rather than on every redraw. */
   function loadAutoUpdatePrompt({ shell, routePath }: ShellAttrs): void {
+    // The offer turns on a setting of the app's own, which the user's computer keeps.
+    if (!getPlatform().capabilities.hasComputer) return;
     if (routePath === promptLoadedForRoutePath) return;
     promptLoadedForRoutePath = routePath;
     void shell.autoUpdatePrompt.load(shell.accountId);
@@ -183,7 +188,7 @@ export function Shell(): m.Component<ShellAttrs> {
   // never competes with it for the same keypress.
   return {
     oncreate(vnode) {
-      watchUpdateStatus(() => m.redraw());
+      if (getPlatform().capabilities.hasAppUpdates) watchUpdateStatus(() => m.redraw());
       loadAutoUpdatePrompt(vnode.attrs);
     },
     onupdate(vnode) {
@@ -205,8 +210,8 @@ export function Shell(): m.Component<ShellAttrs> {
         "visual-diff",
       );
       const isReconnecting =
-        (shell.channel?.isVisiblyReconnecting ?? false) && !isCaptureMode;
-      const updateReady = updateReadyVersion();
+        (shell.feed?.isVisiblyReconnecting ?? false) && !isCaptureMode;
+      const updateReady = getPlatform().capabilities.hasAppUpdates ? updateReadyVersion() : null;
 
       const routeSearch = shell.currentRouteSearch();
       // A pulled-out window: the same surface, one window edge to edge, under
@@ -370,7 +375,10 @@ export function Shell(): m.Component<ShellAttrs> {
         surfaceWorkspaceId === null
           ? null
           : shell.stores.workspaces.toAgentScopedId(surfaceWorkspaceId);
-      const band = surfaceNoticeBand(shell, surfaceWorkspaceId);
+      // What the platform itself has to say takes the strip only while the
+      // workspace on screen has nothing to say of its own.
+      const platformNotices = surfaceWorkspaceId === null ? [] : getPlatform().notices.current();
+      const band = surfaceNoticeBand(shell, surfaceWorkspaceId) ?? platformNoticeFor(platformNotices);
       // The card is a modal of its own, so it is raised only where it can sit
       // on top: the machine's own route. A floating route shares its z and is
       // emitted after it, so a card raised behind one would be dimmed and
@@ -391,6 +399,7 @@ export function Shell(): m.Component<ShellAttrs> {
       // window -- a launch can restore straight into a machine -- and waits out
       // any of the Shell's own modals rather than stacking on one.
       const isAutoUpdatePromptPlaceable =
+        getPlatform().capabilities.hasComputer &&
         popout === null &&
         (hubPagePath(routePath) === "/" || workspaceParam !== null) &&
         overlay === null &&
@@ -417,7 +426,10 @@ export function Shell(): m.Component<ShellAttrs> {
           ? m(Titlebar, { shell, routePath })
           : m(PopoutChrome, { shell, workspaceAnyId: popout.workspaceAnyId, windowId: popout.windowId }),
         popout === null ? m(WorkspaceSwitcherMenu, { shell }) : null,
-        popout === null ? m(AccountSwitcherMenu, { shell }) : null,
+        popout === null &&
+        (getPlatform().capabilities.hasMultipleAccounts || getPlatform().capabilities.hasAccountChoicePage)
+          ? m(AccountSwitcherMenu, { shell })
+          : null,
         // The open recovery card says what such a band says, and the band's
         // own button would only open it.
         band !== null &&
@@ -431,6 +443,8 @@ export function Shell(): m.Component<ShellAttrs> {
               onAction: (action) => {
                 if (action.kind === "restart-app") {
                   electronBridge.restartApp();
+                } else if (action.kind === "platform") {
+                  platformNotices[0]?.action?.run();
                 } else if (agentScoped !== null) {
                   shell.openRecoveryModal(agentScoped);
                 }
@@ -543,6 +557,14 @@ export function Shell(): m.Component<ShellAttrs> {
             clientPermissionPrompt.current === null
               ? null
               : (shell.stores.workspaces.accentEntry(clientPermissionPrompt.current.workspaceId)?.accent ?? null),
+        }),
+        // The browser a sign-in runs in, where the page is what shows it:
+        // over the request popup and the Settings it was asked for from.
+        m(SignInLayer, {
+          session: getPlatform().machine.credentials.signInSession(),
+          windowSize: { width: window.innerWidth, height: window.innerHeight },
+          nowMs: Date.now(),
+          gettingCurrent: getPlatform().workspace.routes.gettingCurrent,
         }),
         m(ErrorDialogLayer),
       ]);

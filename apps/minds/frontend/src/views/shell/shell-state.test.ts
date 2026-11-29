@@ -1,6 +1,10 @@
 import m from "mithril";
 import type { WorkspaceMessage } from "../../models/workspaceMessage";
+import type { UiSharedWorkspace } from "../../generated/ui";
+import { sharedWithMeApi } from "../../models/sharedWithMe";
 import type { SharedOpenPlan } from "../../models/sharedWithMe";
+import { entryWrite, HANDOFF, SharedWithMeServers } from "../../platform/connector/sharedWithMe.testing";
+import { clearPlatformForTests } from "../../platform/current";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyStores } from "../../models/boot";
 import { recoveryRoute } from "../../models/create";
@@ -10,25 +14,30 @@ import { WebLoginModel } from "../../models/webLogin";
 import type { ClientPermissionAnswer } from "../../electron-bridge";
 import { ClientPermissionPromptModel } from "../../models/clientPermissions";
 import { clientPermissionAsk } from "../../models/clientPermissions.testing";
-import type { UiChannelClient } from "../../channel/client";
+import type { PlatformAdapter, StateFeed } from "../../platform/adapter";
+import type { SignInSession } from "../../platform/machine/signInSession";
 import {
   SHARED_WORKSPACE_DOMAIN,
   accountEntry,
   accountsMessage,
   attrsOf,
   jsonResponse,
+  platformWithForwardOrigin,
   publishPendingRequests,
   renderRoot,
   secondAccountEntry,
   settle,
   sharedWorkspace,
   sharedWorkspaceEntry,
+  signInSessionOf,
+  withMachineCredentials,
+  withoutComputer,
   workspacesMessage,
 } from "../../testing";
 import type { AnyVnode } from "../../testing";
 import { Modal, isAnyModalOpen } from "../components/Modal";
 import type { WaitingRequestList } from "./shell-state";
-import { ShellState, workspaceAppUrl } from "./shell-state";
+import { ShellState } from "./shell-state";
 
 const AGENT = "agent-ab12";
 
@@ -115,9 +124,12 @@ afterEach(() => {
   // Module-level, and openHelpForAgentAsk reads it: a launch left staged would
   // turn the next test's push into a replace.
   takePendingHelpLaunch();
+  // A shell made without a platform takes the page's own, whose connector
+  // clients hold what they read of an account.
+  clearPlatformForTests();
 });
 
-function makeShell(): ShellState {
+function makeShell(platform?: PlatformAdapter): ShellState {
   // Accent painting writes to the document; these cases are about routing, so
   // the writes go to a stub rather than pulling a DOM into the suite.
   vi.stubGlobal("document", {
@@ -126,7 +138,7 @@ function makeShell(): ShellState {
     },
     getElementById: () => null,
   });
-  const shell = new ShellState(createEmptyStores());
+  const shell = new ShellState(createEmptyStores(), undefined, undefined, undefined, undefined, platform);
   vi.spyOn(m, "redraw").mockImplementation(() => undefined);
   return shell;
 }
@@ -2459,6 +2471,7 @@ describe("ShellState.returnToSettingsAfterRequest", () => {
     return {
       forgetWaitingRequest: () => undefined,
       hasWaitingRequests: () => count > 0,
+      reloadWaitingRequests: () => undefined,
     };
   }
 
@@ -2552,6 +2565,7 @@ describe("ShellState waiting-request list", () => {
     shell.registerWaitingRequestList({
       forgetWaitingRequest: (id) => forgotten.push(id),
       hasWaitingRequests: () => false,
+      reloadWaitingRequests: () => undefined,
     });
 
     shell.notifyRequestResolved({
@@ -2565,18 +2579,36 @@ describe("ShellState waiting-request list", () => {
     expect(forgotten).toEqual(["evt-a"]);
   });
 
+  it("has the pane behind the popup read its list again for an answer that was not recorded", () => {
+    const shell = makeShell();
+    let reloadCount = 0;
+    shell.registerWaitingRequestList({
+      forgetWaitingRequest: () => undefined,
+      hasWaitingRequests: () => false,
+      reloadWaitingRequests: () => {
+        reloadCount += 1;
+      },
+    });
+
+    shell.reloadWaitingRequests();
+
+    expect(reloadCount).toBe(1);
+  });
+
   it("keeps the live list when a torn-down pane unregisters its own", () => {
     const shell = makeShell();
     const forgotten: string[] = [];
     const live = {
       forgetWaitingRequest: (id: string) => forgotten.push(id),
       hasWaitingRequests: () => false,
+      reloadWaitingRequests: () => undefined,
     };
     shell.registerWaitingRequestList(live);
 
     shell.unregisterWaitingRequestList({
       forgetWaitingRequest: () => undefined,
       hasWaitingRequests: () => false,
+      reloadWaitingRequests: () => undefined,
     });
     shell.notifyRequestResolved({
       requestId: "evt-a",
@@ -3027,6 +3059,51 @@ describe("ShellState.handleEscape", () => {
 
     expect(shell.isAccountSwitcherOpen).toBe(false);
     expect(shell.isRecoveryModalOpenFor(AGENT)).toBe(true);
+  });
+
+  /** A platform whose sign-in runs in a browser the page shows, with `session` as what it has to show. */
+  function platformShowing(session: SignInSession): PlatformAdapter {
+    return withMachineCredentials(platformWithForwardOrigin("https://localhost:8421"), {
+      signInSession: () => session,
+    });
+  }
+
+  function signInSession(service: string | null, onCancel: () => void): SignInSession {
+    return signInSessionOf({
+      service,
+      phase: service === null ? "PREPARING" : "SIGNING_IN",
+      frameUrl: "https://ta-screen-1.w.modal.host/?owner_token=t&strip=off",
+      tabUrl: "https://ta-screen-1.w.modal.host/?owner_token=t&strip=off",
+      cancel: onCancel,
+    });
+  }
+
+  it("gives the key to the layer a service's sign-in is shown in, which ends the sign-in and leaves what is under it", () => {
+    let cancelCount = 0;
+    const webLoginModel = new WebLoginModel(
+      undefined,
+      () => {},
+      () => {},
+    );
+    webLoginModel.state = "waiting";
+    const platform = platformShowing(signInSession("Slack", () => (cancelCount += 1)));
+    shell = new ShellState(createEmptyStores(), webLoginModel, undefined, undefined, undefined, platform);
+
+    expect(shell.handleEscape()).toBe(true);
+
+    expect(cancelCount).toBe(1);
+    expect(webLoginModel.isOpen).toBe(true);
+  });
+
+  it("does not give the key to a sign-in browser made ready where nobody sees it", () => {
+    let cancelCount = 0;
+    const platform = platformShowing(signInSession(null, () => (cancelCount += 1)));
+    shell = new ShellState(createEmptyStores(), undefined, undefined, undefined, undefined, platform);
+    displaying(shell, AGENT);
+
+    expect(shell.handleEscape()).toBe(false);
+
+    expect(cancelCount).toBe(0);
   });
 
   it("gives the key to the workspace menu over the feed and the prompts beneath it, one surface a press", () => {
@@ -3694,12 +3771,12 @@ describe("ShellState's account", () => {
       }),
     );
     const clientStates: [string, string | null, string][] = [];
-    shell.channel = {
+    shell.feed = {
       clientId: "win-asking",
       setClientState: (route: string, workspaceAgentId: string | null, accountId: string) => {
         clientStates.push([route, workspaceAgentId, accountId]);
       },
-    } as unknown as UiChannelClient;
+    } as unknown as StateFeed;
     land(shell, `/account/${ALICE.user_id}/`);
     clientStates.length = 0;
     return { shell, clientStates };
@@ -3833,6 +3910,30 @@ describe("ShellState's account", () => {
     expect(shell.accountId).toBe(BOB.user_id);
     expect(replaceState).toHaveBeenCalledWith(null, "", `/account/${BOB.user_id}/create?git_url=x`);
     expect(clientStates).toEqual([[`/account/${ALICE.user_id}/create`, null, BOB.user_id]]);
+  });
+
+  it("rewrites the hub URL under the path the platform's page is served under", () => {
+    const platform = platformWithForwardOrigin("https://localhost:8421");
+    const shell = makeShell(Object.create(platform, { routePrefix: { value: "/web" } }) as PlatformAdapter);
+    shell.stores.accounts.applyAccountsMessage(accountsMessage([ALICE, BOB], ALICE.user_id));
+    const replaceState = vi.fn();
+    vi.stubGlobal("window", { history: { replaceState } });
+    // The router's own route names no base: the base is the browser's address alone.
+    land(shell, `/account/${ALICE.user_id}/create?git_url=x`);
+
+    shell.adoptAccount(BOB.user_id);
+
+    expect(replaceState).toHaveBeenCalledWith(null, "", `/web/account/${BOB.user_id}/create?git_url=x`);
+  });
+
+  it("keeps the account the page was opened for whatever a route names, where one account is all a window shows", () => {
+    const shell = makeShell(withoutComputer(platformWithForwardOrigin("https://localhost:8421")));
+    shell.accountId = ALICE.user_id;
+
+    land(shell, `/account/${BOB.user_id}/`);
+    expect(shell.accountId).toBe(ALICE.user_id);
+    land(shell, `/settings?account=${BOB.user_id}`);
+    expect(shell.accountId).toBe(ALICE.user_id);
   });
 
   it("keeps an adopted account across a redraw of the unchanged route, and the start flow's too", () => {
@@ -3972,6 +4073,8 @@ describe("opening a shared workspace", () => {
   /** A shell whose account's rows hold one accepted share, with the frame armed on `armedAnyId` (none when null). */
   function shellWithShare(armedAnyId: string | null): { shell: ShellState; reloadCount: () => number } {
     const { shell, reloadCount } = shellWithFrameOn(armedAnyId);
+    // A share is with a signed-in account: the device's own has no connector to ask.
+    shell.accountId = accountEntry().user_id;
     shell.stores.workspaces.applyWorkspacesMessage(
       workspacesMessage({ workspaces: [sharedWorkspaceEntry({ status: "accepted" })] }),
     );
@@ -3991,15 +4094,32 @@ describe("opening a shared workspace", () => {
     };
   }
 
-  /** A fetch answering the open route with the plan; counts the opens. */
-  function stubOpen(redeemUrl: string | null): ReturnType<typeof vi.fn> {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (!url.includes("/open")) throw new Error(`unexpected fetch ${url}`);
-      return jsonResponse(openPlan({ redeem_url: redeemUrl }));
+  /** The connector and the backend behind the shell's opens: the connector lists `shares` (the accepted share
+   * unless given), and the backend answers each open's hand-off with `redeemUrl`, once `onOpen` (told which open
+   * it is) has run. Any request about something else fails the test. */
+  function stubOpen(
+    redeemUrl: string | null,
+    onOpen: (openCount: number) => void = () => undefined,
+    shares: UiSharedWorkspace[] = [sharedWorkspace({ status: "accepted" })],
+  ): SharedWithMeServers {
+    const servers = new SharedWithMeServers({ accountId: accountEntry().user_id, shares, redeemUrl });
+    servers.intercept = (line) => {
+      if (line === HANDOFF) onOpen(servers.count(HANDOFF));
+      return null;
+    };
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const answered = servers.answer(url, init);
+      if (answered === null) throw new Error(`unexpected fetch ${url}`);
+      return answered;
     });
-    vi.stubGlobal("fetch", fetchMock);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    return fetchMock;
+    return servers;
+  }
+
+  /** The accepted share with no address registered for any of its targets. */
+  function shareWithNoLinks(): UiSharedWorkspace {
+    const share = sharedWorkspace({ status: "accepted" });
+    return { ...share, targets: share.targets.map((target) => ({ ...target, link: null })) };
   }
 
   it("reloads the frame when the share is the one the window already shows, instead of re-setting the route", async () => {
@@ -4019,40 +4139,37 @@ describe("opening a shared workspace", () => {
     const { shell } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
     shell.stores.workspaces.chooseSharedLink(SHARE_KEY, `https://notes-1.${SHARE_DOMAIN}/`, null);
-    const opened = stubOpen(null);
+    const servers = stubOpen(null);
     vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     await shell.reopenDisplayedSharedWorkspace();
 
-    expect(opened).toHaveBeenCalledTimes(1);
-    expect(String(opened.mock.calls[0][1]?.body)).toBe(JSON.stringify({ app: "notes" }));
+    expect(servers.handoffLinks).toEqual([`https://notes-1.${SHARE_DOMAIN}/`]);
   });
 
   it("reads a login-page landing within half a minute of the frame's load as that open's own, and signs in afresh after that", async () => {
     const { shell } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
-    const opened = stubOpen(null);
+    // The desktop takes 25 s to answer the first open (a slow partition sign-in would take as long).
+    const servers = stubOpen(null, (openCount) => {
+      if (openCount === 1) vi.setSystemTime(new Date("2026-11-04T09:00:25Z"));
+    });
     vi.spyOn(m.route, "set").mockImplementation(() => undefined);
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-11-04T09:00:00Z"));
-      // The desktop takes 25 s to answer the open (a slow partition sign-in would take as long).
-      opened.mockImplementationOnce(async () => {
-        vi.setSystemTime(new Date("2026-11-04T09:00:25Z"));
-        return jsonResponse(openPlan());
-      });
       await shell.openSharedWorkspace(SHARE_KEY, null);
-      expect(opened).toHaveBeenCalledTimes(1);
+      expect(servers.count(HANDOFF)).toBe(1);
 
       // The frame landed on the login page right after it started loading: this open's redeem did not carry it.
       vi.setSystemTime(new Date("2026-11-04T09:00:35Z"));
       await expect(shell.reopenDisplayedSharedWorkspace()).resolves.toBe("not_due");
-      expect(opened).toHaveBeenCalledTimes(1);
+      expect(servers.count(HANDOFF)).toBe(1);
 
       // A landing long after the frame loaded is a session that went away.
       vi.setSystemTime(new Date("2026-11-04T09:01:25Z"));
       await expect(shell.reopenDisplayedSharedWorkspace()).resolves.toBe("reopened");
-      expect(opened).toHaveBeenCalledTimes(2);
+      expect(servers.count(HANDOFF)).toBe(2);
     } finally {
       vi.useRealTimers();
     }
@@ -4061,51 +4178,40 @@ describe("opening a shared workspace", () => {
   it("stamps the share before the open's round trip, so a second landing during it does not open again", async () => {
     const { shell } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
-    const opened = stubOpen(null);
+    const servers = stubOpen(null);
     vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     await Promise.all([shell.reopenDisplayedSharedWorkspace(), shell.reopenDisplayedSharedWorkspace()]);
 
-    expect(opened).toHaveBeenCalledTimes(1);
+    expect(servers.count(HANDOFF)).toBe(1);
   });
 
   it("leaves the window where the user went during a reopen instead of pulling it back onto the share", async () => {
     const { shell, reloadCount } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
-    const fetchMock = vi.fn(async (url: string) => {
-      if (!url.includes("/open")) throw new Error(`unexpected fetch ${url}`);
-      // The user went Home while the desktop was answering.
+    // The user went Home while the desktop was answering.
+    const servers = stubOpen(null, () => {
       shell.displayedWorkspaceAnyId = null;
-      return jsonResponse(openPlan());
     });
-    vi.stubGlobal("fetch", fetchMock);
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     await shell.reopenDisplayedSharedWorkspace();
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(servers.count(HANDOFF)).toBe(1);
     expect(routeSet).not.toHaveBeenCalled();
     expect(reloadCount()).toBe(0);
   });
 
-  /** A fetch answering the open route with the plan and the verdict route with its row; counts the opens and
-   * records every verdict. */
+  /** `stubOpen`, with every verdict the shell had written onto the share's entry. */
   function stubOpenAndVerdict(redeemUrl: string | null): { openCount: () => number; verdicts: string[] } {
     const verdicts: string[] = [];
-    let openCount = 0;
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes("/verdict")) {
-        verdicts.push(String((JSON.parse(String(init?.body)) as { verdict: string }).verdict));
-        return jsonResponse({ share_key: SHARE_KEY, row: null });
-      }
-      if (url.includes("/retry")) return jsonResponse({ share_key: SHARE_KEY, row: null });
-      if (!url.includes("/open")) throw new Error(`unexpected fetch ${url}`);
-      openCount += 1;
-      return jsonResponse(openPlan({ redeem_url: redeemUrl }));
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    return { openCount: () => openCount, verdicts };
+    const servers = stubOpen(redeemUrl);
+    servers.intercept = (line, body) => {
+      const metadata = line === entryWrite(SHARE_KEY) ? (body?.["metadata"] as { last_verdict?: unknown }) : null;
+      if (typeof metadata?.last_verdict === "string") verdicts.push(metadata.last_verdict);
+      return null;
+    };
+    return { openCount: () => servers.count(HANDOFF), verdicts };
   }
 
   it("opens once more with a fresh code when the redeem refused the partition's other session, then gives up", async () => {
@@ -4122,6 +4228,7 @@ describe("opening a shared workspace", () => {
     expect(verdicts).toEqual([]);
 
     await shell.handleSharedFrameRedeemRefused("session_mismatch");
+    await settle();
     expect(openCount()).toBe(2);
     expect(shell.sharedFrameProgress).toMatchObject({ phase: "failed", verdict: "sign_in_failed" });
     expect(verdicts).toEqual(["sign_in_failed"]);
@@ -4131,25 +4238,17 @@ describe("opening a shared workspace", () => {
     const { shell } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
     const redeem = "https://accounts.example/accounts/session?code=c0de&next=x";
-    let openCount = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (!url.includes("/open")) throw new Error(`unexpected fetch ${url}`);
-        openCount += 1;
-        // The user went Home while the desktop was answering the retry.
-        if (openCount === 2) shell.displayedWorkspaceAnyId = null;
-        return jsonResponse(openPlan({ redeem_url: redeem }));
-      }),
-    );
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    // The user went Home while the desktop was answering the retry.
+    const servers = stubOpen(redeem, (openCount) => {
+      if (openCount === 2) shell.displayedWorkspaceAnyId = null;
+    });
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
     await shell.openSharedWorkspace(SHARE_KEY, null);
     expect(shell.sharedFrameProgress).toMatchObject({ shareKey: SHARE_KEY, phase: "connecting" });
 
     await shell.handleSharedFrameRedeemRefused("session_mismatch");
 
-    expect(openCount).toBe(2);
+    expect(servers.count(HANDOFF)).toBe(2);
     expect(routeSet).not.toHaveBeenCalled();
     expect(shell.sharedFrameProgress).toBeNull();
   });
@@ -4162,6 +4261,7 @@ describe("opening a shared workspace", () => {
     await shell.openSharedWorkspace(SHARE_KEY, null);
 
     await shell.handleSharedFrameRedeemRefused("refused");
+    await settle();
 
     expect(openCount()).toBe(1);
     expect(shell.sharedFrameProgress).toMatchObject({ phase: "failed", verdict: "sign_in_failed" });
@@ -4176,13 +4276,29 @@ describe("opening a shared workspace", () => {
     await shell.openSharedWorkspace(SHARE_KEY, null);
 
     await shell.handleSharedFrameLoginLanding(true);
+    await settle();
     expect(shell.sharedFrameProgress).toMatchObject({ phase: "failed", verdict: "sign_in_failed" });
 
     await shell.openSharedWorkspace(SHARE_KEY, null);
     await shell.handleSharedFrameLoginLanding(false);
+    await settle();
     expect(shell.sharedFrameProgress).toMatchObject({ phase: "failed", verdict: "sign_in_failed" });
     expect(openCount()).toBe(2);
-    expect(verdicts).toEqual(["sign_in_failed", "sign_in_failed"]);
+    // The entry already holds the verdict the second landing reports, so it is written once.
+    expect(verdicts).toEqual(["sign_in_failed"]);
+  });
+
+  it("leaves the frame uncovered for an open that has the share's visitor confirm in the frame", async () => {
+    const { shell } = shellWithShare(SHARE_KEY);
+    // The plan of a platform whose browser holds the account's session, which this window's platform is not.
+    vi.spyOn(sharedWithMeApi, "open").mockResolvedValue(openPlan({ is_confirmed_in_frame: true }));
+    vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+
+    await shell.openSharedWorkspace(SHARE_KEY, null);
+
+    // The page that asks for the confirmation is what the frame shows, so nothing is drawn over it.
+    expect(shell.sharedFrameProgress).toBeNull();
+    expect(shell.stores.workspaces.sharedFrameLink(SHARE_KEY)).not.toBeNull();
   });
 
   it("takes the overlay down when the workspace's page is up or its document admitted the account", async () => {
@@ -4207,14 +4323,8 @@ describe("opening a shared workspace", () => {
   it("logs a refused sign-in again instead of rejecting, since the bridge handler cannot catch it, and shows the refusal", async () => {
     const { shell } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
-    const fetched: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        fetched.push(url);
-        return jsonResponse({ error: "The desktop is away", code: "not_shared" }, 404);
-      }),
-    );
+    // The connector lists nothing under the key any more.
+    const servers = stubOpen(null, undefined, []);
     const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
@@ -4223,48 +4333,32 @@ describe("opening a shared workspace", () => {
     expect(warned.mock.calls.some(([line]) => String(line).includes("could not sign"))).toBe(true);
     // The desktop's refusal is the overlay's words; no sign-in ran, so no verdict is recorded.
     expect(shell.sharedFrameProgress).toMatchObject({ phase: "failed", verdict: null });
-    expect(shell.sharedFrameProgress?.refusalMessage).toBe("The desktop is away");
-    expect(fetched.some((url) => url.includes("/verdict"))).toBe(false);
+    expect(shell.sharedFrameProgress?.refusalMessage).toBe("Nothing with that key is shared with this account");
+    expect(servers.count(entryWrite(SHARE_KEY))).toBe(0);
   });
 
   it("shows the desktop's refusal of a Retry from the overlay in its words, recording no verdict", async () => {
     const { shell } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
-    const fetched: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        fetched.push(url);
-        if (url.includes("/retry")) return jsonResponse({ share_key: SHARE_KEY, row: null });
-        return jsonResponse({ error: "The workspace has not registered that address yet", code: "no_link" }, 409);
-      }),
-    );
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const servers = stubOpen(null, undefined, [shareWithNoLinks()]);
     vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     await shell.retryDisplayedSharedOpen();
 
     expect(shell.sharedFrameProgress).toMatchObject({ phase: "failed", verdict: null });
     expect(shell.sharedFrameProgress?.refusalMessage).toBe("The workspace has not registered that address yet");
-    expect(fetched.some((url) => url.includes("/verdict"))).toBe(false);
+    expect(servers.count(entryWrite(SHARE_KEY))).toBe(0);
   });
 
   it("records a verdict only from the frame's own document, not from a nested app frame under the domain", async () => {
     const { shell } = shellWithShare(SHARE_KEY);
-    const recorded: string[] = [];
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      recorded.push(`${url} ${String(init?.body)}`);
-      return jsonResponse({ share_key: SHARE_KEY, row: null });
-    });
-    vi.stubGlobal("fetch", fetchMock);
+    const { verdicts } = stubOpenAndVerdict(null);
 
     await shell.recordSharedFrameVerdict(`notes-1.${SHARE_DOMAIN}`, "refused");
     await shell.recordSharedFrameVerdict("agent-abc.localhost", "refused");
     await shell.recordSharedFrameVerdict(`SHELL-1.${SHARE_DOMAIN}`, "admitted");
 
-    expect(recorded).toEqual([
-      `/ui/api/shared-with-me/${SHARE_KEY}/verdict?account=${shell.accountId} {"verdict":"admitted"}`,
-    ]);
+    expect(verdicts).toEqual(["admitted"]);
   });
 
   it("has the frame go through the redeem URL, while the share link stays what the frame is on", async () => {
@@ -4301,13 +4395,7 @@ describe("opening a shared workspace", () => {
     const { shell, reloadCount } = shellWithShare(SHARE_KEY);
     shell.displayedWorkspaceAnyId = SHARE_KEY;
     const notesLink = `https://notes-1.${SHARE_DOMAIN}/`;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (!url.includes("/open")) throw new Error(`unexpected fetch ${url}`);
-        return jsonResponse(openPlan({ link: notesLink }));
-      }),
-    );
+    stubOpen(null);
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     await shell.openSharedWorkspace(SHARE_KEY, "notes");
@@ -4323,13 +4411,12 @@ describe("opening a shared workspace", () => {
 
   it("answers the desktop's refusal code and routes nowhere", async () => {
     const { shell } = shellWithShare(AGENT);
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "no address yet", code: "no_link" }, 409)));
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    stubOpen(null, undefined, [shareWithNoLinks()]);
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     await expect(shell.openSharedWorkspace(SHARE_KEY, "notes")).rejects.toMatchObject({
       code: "no_link",
-      message: "no address yet",
+      message: "The workspace has not registered that address yet",
       status: 409,
     });
 
@@ -4349,17 +4436,8 @@ describe("opening a shared workspace", () => {
 });
 
 describe("opening an own app from the home page", () => {
-  it("names the app's address under the workspace's own origin, and nothing without a label or a forward", () => {
-    expect(workspaceAppUrl("https://localhost:8421", "agent-aa11", "reading-list-k3j9x2ab")).toBe(
-      "https://reading-list-k3j9x2ab.agent-aa11.localhost:8421/",
-    );
-    expect(workspaceAppUrl("https://localhost:8421", "agent-aa11", "")).toBeNull();
-    expect(workspaceAppUrl("", "agent-aa11", "reading-list-k3j9x2ab")).toBeNull();
-  });
-
   it("enters the workspace as its card does, then hands it the app's address once its page listens", () => {
-    const shell = makeShell();
-    shell.mngrForwardOrigin = "https://localhost:8421";
+    const shell = makeShell(platformWithForwardOrigin("https://localhost:8421"));
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
     vi.spyOn(shell, "routeTo").mockImplementation((route) => m.route.set(route));
     const entry = { id: WORKSPACE_ID, name: "alpha", accent: "#aabbcc", supports_shutdown: true, liveness: "RUNNING" };
@@ -4381,8 +4459,7 @@ describe("opening an own app from the home page", () => {
   });
 
   it("goes nowhere and holds nothing for a workspace whose card is blocked", () => {
-    const shell = makeShell();
-    shell.mngrForwardOrigin = "https://localhost:8421";
+    const shell = makeShell(platformWithForwardOrigin("https://localhost:8421"));
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
     const routeTo = vi.spyOn(shell, "routeTo").mockImplementation(() => undefined);
     const sent: WorkspaceMessage[] = [];
@@ -4404,8 +4481,7 @@ describe("opening an own app from the home page", () => {
   });
 
   it("opens the workspace alone for an app with no address yet", () => {
-    const shell = makeShell();
-    shell.mngrForwardOrigin = "https://localhost:8421";
+    const shell = makeShell(platformWithForwardOrigin("https://localhost:8421"));
     vi.spyOn(m.route, "set").mockImplementation(() => undefined);
     vi.spyOn(shell, "routeTo").mockImplementation(() => undefined);
     const sent: WorkspaceMessage[] = [];

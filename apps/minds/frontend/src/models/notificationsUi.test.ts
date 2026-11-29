@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   UiNotificationEntry,
   UiNotificationsMessage,
-} from "../channel/messages";
-import { jsonResponse, notificationEntry } from "../testing";
+} from "../platform/feed/messages";
+import { jsonResponse, notificationEntry, platformOverFetch, withoutComputer } from "../testing";
 import { electronBridge, type ToastLink } from "../electron-bridge";
 import {
   DEFAULT_NOTIFICATION_PREFS,
@@ -93,10 +93,10 @@ function makeController(overrides: Partial<NotificationsUiHooks> = {}): Made {
     isFeedOverlayOpen: () => hooks.isOverlayOpen,
     relayShellEvent: (event) =>
       relayed.push(event as { type: string; count?: unknown }),
-    fetchImpl: async (url, init) => {
+    platform: platformOverFetch(async (url, init) => {
       if (init?.method === "POST") posted.push(String(url));
       return jsonResponse({ ok: true });
-    },
+    }),
     redraw: () => undefined,
     ...overrides,
   });
@@ -609,17 +609,40 @@ describe("NotificationsUiController feed actions", () => {
   });
 });
 
+describe("the feed of a platform with no computer", () => {
+  it("retires a flash and sends nothing: the feed is no computer's to clear, and its entries leave as their requests are answered", () => {
+    const posted: string[] = [];
+    const platform = withoutComputer(
+      platformOverFetch(async (url, init) => {
+        if (init?.method === "POST") posted.push(String(url));
+        return jsonResponse({ ok: true });
+      }),
+      { hasMachinePermissions: true },
+    );
+    const { controller } = seeded({ platform });
+    controller.handleNotificationsMessage(message([entry("n1"), entry("n2")]));
+
+    controller.clearEntry("n1");
+    const afterOne = [...controller.liveToastIds];
+    controller.clearAll();
+
+    expect(afterOne).toEqual(["n2"]);
+    expect(controller.liveToastIds).toEqual([]);
+    expect(posted).toEqual([]);
+  });
+});
+
 describe("notification prefs plumbing", () => {
   it("loads prefs from the settings overview and tolerates an absent field", async () => {
     const { controller } = makeController({
-      fetchImpl: async () =>
+      platform: platformOverFetch(async () =>
         jsonResponse({
           notification_prefs: {
             is_enabled: false,
             style: "os",
             version: "v1",
           },
-        }),
+        })),
     });
     await controller.loadPrefs();
     expect(currentNotificationPrefs()).toEqual({
@@ -629,19 +652,37 @@ describe("notification prefs plumbing", () => {
     });
 
     resetNotificationPrefsForTests();
-    const bare = makeController({ fetchImpl: async () => jsonResponse({}) });
+    const bare = makeController({ platform: platformOverFetch(async () => jsonResponse({})) });
     await bare.controller.loadPrefs();
     expect(currentNotificationPrefs()).toEqual(DEFAULT_NOTIFICATION_PREFS);
+  });
+
+  it("asks for no prefs where there is no computer to keep them, and leaves the defaults standing", async () => {
+    const urls: string[] = [];
+    const defaults = currentNotificationPrefs();
+    const { controller } = makeController({
+      platform: withoutComputer(
+        platformOverFetch(async (url) => {
+          urls.push(String(url));
+          return jsonResponse({ notification_prefs: { is_enabled: false, style: "os", version: "v1" } });
+        }),
+      ),
+    });
+
+    await controller.loadPrefs();
+
+    expect(urls).toEqual([]);
+    expect(currentNotificationPrefs()).toEqual(defaults);
   });
 
   it("loads the prefs of the window's account, whose record holds the master toggle", async () => {
     const urls: string[] = [];
     const { controller } = makeController({
       accountId: () => "user-7",
-      fetchImpl: async (url) => {
+      platform: platformOverFetch(async (url) => {
         urls.push(String(url));
         return jsonResponse({});
-      },
+      }),
     });
 
     await controller.loadPrefs();
@@ -652,10 +693,10 @@ describe("notification prefs plumbing", () => {
   it("discards a load response that a newer write outran", async () => {
     let resolveFetch: (response: Response) => void = () => undefined;
     const { controller } = makeController({
-      fetchImpl: () =>
+      platform: platformOverFetch(() =>
         new Promise<Response>((resolve) => {
           resolveFetch = resolve;
-        }),
+        })),
     });
     const load = controller.loadPrefs();
     // The user disables notifications while the boot load is on the wire; the
@@ -679,12 +720,12 @@ describe("notification prefs plumbing", () => {
     let fetchCount = 0;
     let resolveFetch: (response: Response) => void = () => undefined;
     const { controller } = makeController({
-      fetchImpl: () => {
+      platform: platformOverFetch(() => {
         fetchCount += 1;
         return new Promise<Response>((resolve) => {
           resolveFetch = resolve;
         });
-      },
+      }),
     });
     const first = controller.loadPrefs();
     const second = controller.loadPrefs();

@@ -18,7 +18,6 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from enum import auto
@@ -49,10 +48,9 @@ from imbue.minds.utils.mngr_caller import get_default_mngr_caller
 from imbue.mngr_imbue_cloud.errors import CLIENT_TOO_OLD_FALLBACK_MESSAGE
 from imbue.mngr_imbue_cloud.errors import GRANTS_REFUSED_CODE
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
-from imbue.mngr_imbue_cloud.errors import RATE_LIMITED_CODE
 from imbue.mngr_imbue_cloud.errors import SHARED_WITH_ME_UNAVAILABLE_CODE
-from imbue.mngr_imbue_cloud.errors import SHARE_NOT_FOUND_CODE
 from imbue.mngr_imbue_cloud.wire import WireModel
+from imbue.mngr_imbue_cloud.wire import describe_problems_without_values
 
 _DEFAULT_TIMEOUT_SECONDS = 60.0
 _LEASE_TIMEOUT_SECONDS = 300.0
@@ -99,9 +97,6 @@ _CLIENT_TOO_OLD_ERROR_CLASS_SIGNAL = "ImbueCloudClientTooOldError"
 # ``sync records delete`` and ``sync records retire``). Substring-matched
 # like the quota signal: the code rides inside the relayed connector body.
 _LEASE_ACTIVE_CODE_SIGNAL = "lease_active"
-
-# The plugin's code for a plan switch the connector refused with a stated reason.
-_PLAN_REFUSED_CODE: Final[str] = "plan_refused"
 
 # The structured code `mngr imbue_cloud users resolve|show` and `contacts add`
 # answer with when no account matches; a miss is an expected answer (the
@@ -172,12 +167,6 @@ class ImbueCloudEmailNotVerifiedCliError(ImbueCloudCliError):
     """
 
     email: str | None = None
-
-
-class ImbueCloudPlanRefusedCliError(ImbueCloudCliError):
-    """The connector refused a plan switch with a stated reason; ``reason`` is the connector's own words."""
-
-    reason: str = ""
 
 
 class ImbueCloudClientTooOldCliError(ImbueCloudCliError):
@@ -259,26 +248,20 @@ _SHARE_REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "grants_out_of_date",
         "not_invitable",
         "no_workspace_link",
-        "already_reported",
-        RATE_LIMITED_CODE,
-        SHARE_NOT_FOUND_CODE,
         SHARED_WITH_ME_UNAVAILABLE_CODE,
     }
 )
 
 
 class ImbueCloudShareRefusedCliError(ImbueCloudCliError):
-    """The connector refused a grants push, an invitation, a mobile access link, or a share response with a structured code.
+    """The connector refused a grants push, an invitation, a mobile access link, or a listing with a structured code.
 
     ``code`` is the reason: ``not_published`` (the workspace is unpublished),
     ``grants_out_of_date`` (the centralized grants table holds no open grant
     for the subject: push the document, then try once more), ``not_invitable``
     (the grantee has already joined), ``no_workspace_link`` (the workspace's
     shell has registered no address or name yet, so there is nothing to invite
-    to or email), ``already_reported`` (the account reported the share, and a
-    report is never withdrawn), ``rate_limited`` (the day's share-report
-    allowance is spent), ``share_not_found`` (the share names no identity of
-    the account, so the cached listing is stale), ``shared_with_me_unavailable``
+    to or email), ``shared_with_me_unavailable``
     (the connector does not serve the listing yet, so nothing is shared as far
     as this app can tell), or ``grants_refused`` (the push adds a domain grant
     the connector's rules forbid; ``refusals`` names each entry the way the
@@ -386,13 +369,6 @@ _MACHINES_LISTING_ADAPTER: Final = TypeAdapter(list[MachineSizeCliInfo])
 MACHINES_RESIZE_COMMAND_REPR: Final[str] = "machines resize"
 
 
-class LiteLLMKeyMaterial(WireModel):
-    """Result of `mngr imbue_cloud keys litellm create`."""
-
-    key: SecretStr
-    base_url: AnyUrl
-
-
 class ShareCliRelayEndpoint(WireModel):
     """One relay a shared workspace tunnels to (from `shares create` / `shares status`)."""
 
@@ -408,7 +384,7 @@ class ShareCliRelayLogin(WireModel):
 
 
 class ShareCliInfo(WireModel):
-    """Result of `mngr imbue_cloud shares create` / `shares status` / one row of `shares list`."""
+    """Result of `mngr imbue_cloud shares create` / `shares status`."""
 
     host_id: str
     # The workspace the share is keyed by; None on rows old clients created
@@ -483,13 +459,6 @@ class ShareGrantsPushCliResult(WireModel):
     identities: tuple[UserIdentityCliInfo, ...] | None = None
 
 
-class NotificationPreferencesCliInfo(WireModel):
-    """Result of `mngr imbue_cloud account notification-preferences show|set`."""
-
-    email_enabled: bool = True
-    in_app_enabled: bool = True
-
-
 class SharedWithMeOwnerCliInfo(WireModel):
     """The owner's identity record on one row of `mngr imbue_cloud shares shared-with-me` (email only when verified)."""
 
@@ -549,14 +518,6 @@ class SharedWithMeListingCliInfo(WireModel):
 
     matches: tuple[SharedWithMeMatchCliInfo, ...] = ()
     shares: tuple[SharedWithMeShareCliInfo, ...] = ()
-
-
-class ShareResponseCliResult(WireModel):
-    """What `mngr imbue_cloud shares respond|clear-response` prints."""
-
-    host_id: str
-    share_key: str
-    response: str | None = None
 
 
 class BrowserSessionCodeCliInfo(WireModel):
@@ -738,8 +699,6 @@ class ImbueCloudCli(MutableModel):
         *,
         cg_name: str,
         timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
-        # Runs once the command holds its mngr process (see MngrCaller.call).
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
         argv = ["imbue_cloud", *args]
         # Layer the connector URL onto the warm process's inherited env so the
@@ -769,7 +728,6 @@ class ImbueCloudCli(MutableModel):
                 timeout=float(timeout_seconds),
                 env_overrides=env_overrides,
                 cwd=Path.home(),
-                on_process_claimed=on_process_claimed,
             )
             span.add_args(returncode=result.returncode, is_timed_out=result.is_timed_out)
         logger.debug(
@@ -840,14 +798,6 @@ class ImbueCloudCli(MutableModel):
             verification_exc.stdout = result.stdout
             verification_exc.stderr = result.stderr
             raise verification_exc
-        error_body = _parse_stderr_error_body(result.stderr)
-        if error_body is not None and error_body.get("code") == _PLAN_REFUSED_CODE:
-            plan_refused_exc = ImbueCloudPlanRefusedCliError(f"{command_repr}: {error_body['error']}")
-            plan_refused_exc.reason = str(error_body["error"])
-            plan_refused_exc.exit_code = exit_code
-            plan_refused_exc.stdout = result.stdout
-            plan_refused_exc.stderr = result.stderr
-            raise plan_refused_exc
         auth_failure_body = _parse_auth_failure_body(result.stderr)
         if auth_failure_body is not None:
             auth_message = str(auth_failure_body["error"])
@@ -1039,7 +989,8 @@ class ImbueCloudCli(MutableModel):
         Returns the connector's recorded sizes. A quota refusal raises
         :class:`ImbueCloudQuotaExceededCliError`; any other refusal (a size
         outside the allowed set, a disk shrink, a machine mid-start) raises
-        :class:`ImbueCloudCliError` carrying the plugin's own words.
+        :class:`ImbueCloudCliError` carrying the connector's own words, which
+        the plugin prints as they are.
         """
         args = ["machines", "resize", machine_ref]
         if target_memory_units is not None:
@@ -1086,34 +1037,6 @@ class ImbueCloudCli(MutableModel):
         return False
 
     # LiteLLM keys
-
-    def create_litellm_key(
-        self,
-        *,
-        account: str,
-        alias: str | None = None,
-        max_budget: float | None = None,
-        budget_duration: str | None = None,
-        metadata: Mapping[str, str] | None = None,
-        # Rotate (delete + re-create) an existing key holding ``alias`` inside
-        # the single CLI invocation, instead of dead-ending on LiteLLM's
-        # unique-alias rejection. Requires ``alias``.
-        is_rotate_on_exists: bool = False,
-    ) -> LiteLLMKeyMaterial:
-        args: list[str] = ["keys", "litellm", "create", "--account", account]
-        if alias is not None:
-            args.extend(["--alias", alias])
-        if max_budget is not None:
-            args.extend(["--max-budget", str(max_budget)])
-        if budget_duration is not None:
-            args.extend(["--budget-duration", budget_duration])
-        if metadata is not None:
-            args.extend(["--metadata", _json.dumps(dict(metadata))])
-        if is_rotate_on_exists:
-            args.append("--rotate-on-exists")
-        result = self._run(args, cg_name="imbue-cloud-keys-create", timeout_seconds=_KEY_OP_TIMEOUT_SECONDS)
-        body = self._expect_success(result, "keys litellm create")
-        return LiteLLMKeyMaterial.model_validate(body)
 
     def list_litellm_keys(self, account: str) -> list[dict[str, Any]]:
         result = self._run(
@@ -1221,17 +1144,6 @@ class ImbueCloudCli(MutableModel):
         )
         self.known_share_domains.remember(host_id, share)
         return share
-
-    def list_shares(self, *, account: str) -> list[ShareCliInfo]:
-        """Every share record of the account (active and inactive)."""
-        result = self._run(
-            ["shares", "list", "--account", account],
-            cg_name="imbue-cloud-shares-list",
-        )
-        body = self._expect_success(result, "shares list")
-        if not isinstance(body, list):
-            raise ImbueCloudCliError("Malformed shares list output: expected a list of share objects")
-        return [ShareCliInfo.model_validate(entry) for entry in body if isinstance(entry, dict)]
 
     def _share_refusal_from(self, result: MngrCallResult, command_repr: str) -> ImbueCloudShareRefusedCliError | None:
         """The typed refusal a failed push or invitation carries, or None when the failure is something else."""
@@ -1351,34 +1263,6 @@ class ImbueCloudCli(MutableModel):
             raise ImbueCloudCliError("Malformed shares invitation-outcomes output: expected a list")
         return [InvitationOutcomeCliEntry.model_validate(entry) for entry in parsed if isinstance(entry, dict)]
 
-    def get_notification_preferences(self, *, account: str) -> NotificationPreferencesCliInfo:
-        result = self._run(
-            ["account", "notification-preferences", "show", "--account", account],
-            cg_name="imbue-cloud-account-notification-preferences-show",
-        )
-        return NotificationPreferencesCliInfo.model_validate(
-            self._expect_success(result, "account notification-preferences show")
-        )
-
-    def set_notification_preferences(
-        self, *, account: str, email_enabled: bool, in_app_enabled: bool
-    ) -> NotificationPreferencesCliInfo:
-        result = self._run(
-            [
-                "account",
-                "notification-preferences",
-                "set",
-                "--email" if email_enabled else "--no-email",
-                "--in-app" if in_app_enabled else "--no-in-app",
-                "--account",
-                account,
-            ],
-            cg_name="imbue-cloud-account-notification-preferences-set",
-        )
-        return NotificationPreferencesCliInfo.model_validate(
-            self._expect_success(result, "account notification-preferences set")
-        )
-
     # The recipient's side of sharing (specs/shared-with-me/spec.md)
 
     def list_shared_with_me(self, *, account: str) -> SharedWithMeListingCliInfo:
@@ -1393,41 +1277,11 @@ class ImbueCloudCli(MutableModel):
             raise refused
         return SharedWithMeListingCliInfo.model_validate(self._expect_success(result, "shares shared-with-me"))
 
-    def respond_to_share(self, *, account: str, host_id: str, response: str) -> ShareResponseCliResult:
-        """Record the account's response (accepted, declined, reported) to a share that names it.
-
-        Raises :class:`ImbueCloudShareRefusedCliError` with code ``already_reported``
-        on a share the account reported, ``rate_limited`` when the day's report
-        allowance is spent, or ``share_not_found`` when the share names no
-        identity of the account.
-        """
-        result = self._run(
-            ["shares", "respond", host_id, "--response", response, "--account", account],
-            cg_name="imbue-cloud-shares-respond",
-        )
-        refused = self._share_refusal_from(result, "shares respond")
-        if refused is not None:
-            raise refused
-        return ShareResponseCliResult.model_validate(self._expect_success(result, "shares respond"))
-
-    def clear_share_response(self, *, account: str, host_id: str) -> ShareResponseCliResult:
-        """Remove the account's response to a share (a declined share becomes an invitation again); never a report."""
-        result = self._run(
-            ["shares", "clear-response", host_id, "--account", account], cg_name="imbue-cloud-shares-clear-response"
-        )
-        refused = self._share_refusal_from(result, "shares clear-response")
-        if refused is not None:
-            raise refused
-        return ShareResponseCliResult.model_validate(self._expect_success(result, "shares clear-response"))
-
-    def mint_browser_session_code(
-        self, *, account: str, on_process_claimed: Callable[[], None] | None = None
-    ) -> BrowserSessionCodeCliInfo:
+    def mint_browser_session_code(self, *, account: str) -> BrowserSessionCodeCliInfo:
         """Mint the single-use code the embedded browser redeems for a session on the accounts origin."""
         result = self._run(
             ["auth", "browser-session-code", "--account", account],
             cg_name="imbue-cloud-auth-browser-session-code",
-            on_process_claimed=on_process_claimed,
         )
         return BrowserSessionCodeCliInfo.model_validate(self._expect_success(result, "auth browser-session-code"))
 
@@ -1547,7 +1401,14 @@ class ImbueCloudCli(MutableModel):
             timeout_seconds=_KEY_OP_TIMEOUT_SECONDS,
         )
         body = self._expect_success(result, "backup-repo create")
-        return BackupRepositoryCredentials.model_validate(body)
+        try:
+            return BackupRepositoryCredentials.model_validate(body)
+        except ValidationError as e:
+            # The answer holds the repository's token, and the validation error quotes what it was given, so
+            # neither its text nor the error itself is carried on.
+            raise ImbueCloudCliError(
+                f"backup-repo create answered no credentials this app can read: {describe_problems_without_values(e)}"
+            ) from None
 
     def list_backup_repositories(self, account: str) -> list[BackupRepositoryInfo]:
         """List the account's backup-store repositories with their usage."""
@@ -1599,18 +1460,6 @@ class ImbueCloudCli(MutableModel):
             raise ImbueCloudCliError(f"Malformed {command_repr} output: expected an identity record")
         return UserIdentityCliInfo.model_validate(parsed)
 
-    def resolve_user(self, *, account: str, email: str) -> UserIdentityCliInfo | None:
-        """The identity record whose verified email is ``email``, or None when no account matches.
-
-        Raises ``ImbueCloudCliError`` on every other failure, including the
-        connector's rate limit (the caller treats those as "store an invite").
-        """
-        result = self._run(
-            ["users", "resolve", email, "--account", account],
-            cg_name="imbue-cloud-users-resolve",
-        )
-        return self._identity_or_none_on_miss(result, "users resolve")
-
     def show_user(self, *, account: str, user_id: str) -> UserIdentityCliInfo | None:
         """The identity record of ``user_id``, or None when the connector knows no such user."""
         result = self._run(
@@ -1618,26 +1467,6 @@ class ImbueCloudCli(MutableModel):
             cg_name="imbue-cloud-users-show",
         )
         return self._identity_or_none_on_miss(result, "users show")
-
-    # Account (plan + entitlements + usage)
-
-    def get_account_info(self, account: str) -> dict[str, Any]:
-        """Return the account's plan, entitlement values, and live usage as a raw dict."""
-        result = self._run(
-            ["account", "show", "--account", account],
-            cg_name="imbue-cloud-account-show",
-            timeout_seconds=_KEY_OP_TIMEOUT_SECONDS,
-        )
-        return self._expect_success(result, "account show")
-
-    def set_account_plan(self, account: str, plan: str) -> dict[str, Any]:
-        """Switch the account's plan; returns ``{plan_name, entitlements}``."""
-        result = self._run(
-            ["account", "set-plan", plan, "--account", account],
-            cg_name="imbue-cloud-account-set-plan",
-            timeout_seconds=_KEY_OP_TIMEOUT_SECONDS,
-        )
-        return self._expect_success(result, "account set-plan")
 
     # Workspace sync (records + key bundle)
 

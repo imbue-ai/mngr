@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { UiWorkspaceEntry } from "../channel/messages";
+import type { UiWorkspaceEntry } from "../platform/feed/messages";
 import type { UiSharedWorkspace } from "../generated/ui";
 import {
+  responseTo,
+  SharedWithMeServers,
+} from "../platform/connector/sharedWithMe.testing";
+import { clearPlatformForTests } from "../platform/current";
+import {
+  forwardedResponse,
   SHARED_WORKSPACE_DOMAIN,
   sharedWorkspace,
   sharedWorkspaceEntry,
@@ -49,6 +55,8 @@ function entry(overrides: Partial<UiWorkspaceEntry> = {}): UiWorkspaceEntry {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  // The page's own platform holds what it read of an account for the next call.
+  clearPlatformForTests();
 });
 
 describe("shared row helpers", () => {
@@ -177,47 +185,96 @@ describe("shared row helpers", () => {
 });
 
 describe("sharedWithMeApi", () => {
-  it("sends the account on every call and parses the open plan", async () => {
-    const calls: { url: string; init: RequestInit | undefined }[] = [];
+  it("asks as the account it is given, and answers the open plan", async () => {
+    const share = sharedWorkspace();
+    const notesLink = `https://notes-1.${DOMAIN}/`;
+    const redeem = "https://accounts.example/accounts/session?code=c0de";
+    const servers = new SharedWithMeServers({
+      accountId: "u",
+      shares: [share],
+      redeemUrl: redeem,
+    });
+    const urls: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-      calls.push({ url, init });
-      return new Response(
-        JSON.stringify({
-          share_key: "k",
-          host_id: "h",
-          link: "https://x/",
-          redeem_url: null,
-          status: "accepted",
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      urls.push(url);
+      return servers.answer(url, init) ?? new Response("", { status: 404 });
     });
 
-    const plan = await sharedWithMeApi.open("u", "k", "notes");
+    const plan = await sharedWithMeApi.open("u", share.share_key, "notes");
 
-    expect(plan.link).toBe("https://x/");
-    expect(calls[0].url).toBe("/ui/api/shared-with-me/k/open?account=u");
-    expect(calls[0].init?.method).toBe("POST");
-    expect(calls[0].init?.body).toBe(JSON.stringify({ app: "notes" }));
+    expect(plan).toEqual({
+      share_key: share.share_key,
+      host_id: share.host_id,
+      link: notesLink,
+      redeem_url: redeem,
+      status: "accepted",
+    });
+    // The open accepted the invitation, and the frame is signed in on its way to the app's link.
+    expect(servers.changes()).toEqual([responseTo(share.host_id)]);
+    expect(servers.handoffLinks).toEqual([notesLink]);
+    expect(
+      urls.every(
+        (url) =>
+          url.startsWith("/ui/api/passthrough/connector/u/") ||
+          url.endsWith("?account=u"),
+      ),
+    ).toBe(true);
   });
 
-  it("raises a typed error carrying the desktop's code on a refusal", async () => {
+  it("raises a typed error carrying the connector's code when it refuses a response", async () => {
+    const share = sharedWorkspace();
+    const servers = new SharedWithMeServers({ accountId: "u", shares: [share] });
+    servers.intercept = (line) =>
+      line === responseTo(share.host_id)
+        ? forwardedResponse({ detail: { code: "already_reported", message: "Already reported" } }, 409)
+        : null;
     vi.stubGlobal(
       "fetch",
-      async () =>
-        new Response(
-          JSON.stringify({ error: "frozen", code: "already_reported" }),
-          { status: 409 },
-        ),
+      async (url: string, init?: RequestInit) => servers.answer(url, init) ?? new Response("", { status: 404 }),
     );
 
-    await expect(sharedWithMeApi.decline("u", "k")).rejects.toMatchObject({
+    const declined = sharedWithMeApi.decline("u", share.share_key);
+
+    await expect(declined).rejects.toBeInstanceOf(SharedWithMeError);
+    await expect(declined).rejects.toMatchObject({
+      message: "Already reported",
       code: "already_reported",
       status: 409,
     });
-    await expect(sharedWithMeApi.decline("u", "k")).rejects.toBeInstanceOf(
-      SharedWithMeError,
-    );
+    expect(servers.count(responseTo(share.host_id))).toBe(1);
+  });
+
+  it("raises a typed error in the listing's words when what is shared cannot be read, and in its own for no answer", async () => {
+    vi.stubGlobal("fetch", async () => new Response("Internal Server Error", { status: 500 }));
+    await expect(sharedWithMeApi.retry("u", "k")).rejects.toMatchObject({
+      name: "SharedWithMeError",
+      message:
+        "Could not fetch what is shared with you; the last listing is kept",
+      code: null,
+      status: 500,
+    });
+
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(sharedWithMeApi.retry("u", "k")).rejects.toMatchObject({
+      name: "SharedWithMeError",
+      message: "Imbue Studio didn't respond. Try again in a moment.",
+      code: null,
+      status: 0,
+    });
+  });
+
+  it("refuses a call under the device's own account, which has no connector to ask, as an account not signed in", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(sharedWithMeApi.refresh("local")).rejects.toMatchObject({
+      message: "The window's account is not signed in here",
+      code: "account_not_signed_in",
+      status: 409,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("names the refusals a code stands for, and otherwise shows the error's own message", () => {

@@ -2,11 +2,15 @@ import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests } from "../../app-context";
 import type { ShellState } from "../shell/shell-state";
+import type { UiSharedWorkspace } from "../../generated/ui";
+import { BACKEND_REFRESH, SharedWithMeServers } from "../../platform/connector/sharedWithMe.testing";
+import { clearPlatformForTests } from "../../platform/current";
 import {
   accountEntry,
   accountsMessage,
   jsonResponse,
   settle,
+  sharedWorkspace,
   updatesShell,
 } from "../../testing";
 import { SharedLinkPage, findSharedAccount } from "./SharedLinkPage";
@@ -55,13 +59,16 @@ describe("SharedLinkPage", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     clearAppContextForTests();
+    // The page's own platform holds what it read of an account for the next call.
+    clearPlatformForTests();
   });
 
-  /** The page initialized on a device with Alice and Bob signed in, `fetchImpl` answering each account's refresh. */
+  /** The page initialized on a device with Alice and Bob signed in. The connector lists `bobsShares` for Bob and
+   * nothing for Alice; with `isFailing` it answers neither. */
   function initPage(
     hostId: string,
-    fetchImpl: (url: string) => Promise<Response>,
-    { isAnyoneSignedIn = true }: { isAnyoneSignedIn?: boolean } = {},
+    bobsShares: UiSharedWorkspace[] = [],
+    { isAnyoneSignedIn = true, isFailing = false }: { isAnyoneSignedIn?: boolean; isFailing?: boolean } = {},
   ) {
     const alice = accountEntry({ user_id: "user-alice", email: "alice@example.com" });
     const bob = accountEntry({ user_id: "user-bob", email: "bob@example.com" });
@@ -75,33 +82,37 @@ describe("SharedLinkPage", () => {
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
     vi.spyOn(m.route, "param").mockImplementation(((key?: string) =>
       key === "hostId" ? hostId : undefined) as typeof m.route.param);
-    const fetchMock = vi.fn(fetchImpl);
+    const servers = [
+      new SharedWithMeServers({ accountId: alice.user_id, shares: [] }),
+      new SharedWithMeServers({ accountId: bob.user_id, shares: bobsShares }),
+    ];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const answered = isFailing ? null : servers.map((each) => each.answer(url, init)).find((each) => each !== null);
+      return answered ?? jsonResponse({ error: "offline" }, 502);
+    });
     vi.stubGlobal("fetch", fetchMock);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const vnode = m(SharedLinkPage, {}) as m.Vnode<Record<string, never>, { isSettled: boolean; isRemoved: boolean }>;
     vnode.state = { isSettled: false, isRemoved: false };
     SharedLinkPage.oninit?.call(vnode.state, vnode as m.VnodeDOM<Record<string, never>, { isSettled: boolean; isRemoved: boolean }>);
-    return { toast, routeToHub, routeSet, fetchMock, vnode };
+    return { toast, routeToHub, routeSet, fetchMock, vnode, servers };
   }
 
   it("lands on the share's account's home with the tile named", async () => {
-    const { routeSet, routeToHub, toast } = initPage(HOST_ID, async (url) =>
-      jsonResponse({
-        account_id: url.includes("user-bob") ? "user-bob" : "user-alice",
-        shares: url.includes("user-bob") ? [{ share_key: SHARE_KEY, host_id: HOST_ID }] : [],
-      }),
-    );
+    const { routeSet, routeToHub, toast, servers } = initPage(HOST_ID, [
+      sharedWorkspace({ share_key: SHARE_KEY, host_id: HOST_ID }),
+    ]);
     await settle();
 
     expect(routeSet).toHaveBeenCalledWith("/account/user-bob/", { shared: SHARE_KEY }, { replace: true });
+    // The backend of each account was told to read its listing again, so the tile is in the rows it sends.
+    expect(servers.map((each) => each.count(BACKEND_REFRESH))).toEqual([1, 1]);
     expect(routeToHub).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
   });
 
   it("says the workspace is not shared with any account here once the listings were checked", async () => {
-    const { routeSet, routeToHub, toast, vnode } = initPage(HOST_ID, async (url) =>
-      jsonResponse({ account_id: url.includes("user-bob") ? "user-bob" : "user-alice", shares: [] }),
-    );
+    const { routeSet, routeToHub, toast, vnode } = initPage(HOST_ID);
     await settle();
 
     expect(toast).toHaveBeenCalledWith("Not shared with you", expect.stringContaining("not shared"));
@@ -111,7 +122,7 @@ describe("SharedLinkPage", () => {
   });
 
   it("says the listings could not be checked when every refresh failed, rather than that nothing is shared", async () => {
-    const { routeToHub, toast } = initPage(HOST_ID, async () => jsonResponse({ error: "offline" }, 502));
+    const { routeToHub, toast } = initPage(HOST_ID, [], { isFailing: true });
     await settle();
 
     expect(toast).toHaveBeenCalledWith("Could not check your shares", expect.stringContaining("could not be refreshed"));
@@ -119,9 +130,7 @@ describe("SharedLinkPage", () => {
   });
 
   it("neither routes nor toasts when the page was left before the lookup settled", async () => {
-    const { routeSet, routeToHub, toast, vnode } = initPage(HOST_ID, async (url) =>
-      jsonResponse({ account_id: url.includes("user-bob") ? "user-bob" : "user-alice", shares: [] }),
-    );
+    const { routeSet, routeToHub, toast, vnode } = initPage(HOST_ID);
     SharedLinkPage.onremove?.call(vnode.state, vnode as m.VnodeDOM<Record<string, never>, typeof vnode.state>);
     await settle();
 
@@ -131,7 +140,7 @@ describe("SharedLinkPage", () => {
   });
 
   it("says the workspace is not shared with any account here when none is signed in, without asking", async () => {
-    const { routeToHub, fetchMock, toast } = initPage(HOST_ID, async () => jsonResponse({}), {
+    const { routeToHub, fetchMock, toast } = initPage(HOST_ID, [], {
       isAnyoneSignedIn: false,
     });
     await settle();
@@ -142,7 +151,7 @@ describe("SharedLinkPage", () => {
   });
 
   it("sends a malformed host id home without asking anything", async () => {
-    const { routeToHub, fetchMock, toast } = initPage("host-nope", async () => jsonResponse({}));
+    const { routeToHub, fetchMock, toast } = initPage("host-nope");
     await settle();
 
     expect(routeToHub).toHaveBeenCalledWith("/", { replace: true });

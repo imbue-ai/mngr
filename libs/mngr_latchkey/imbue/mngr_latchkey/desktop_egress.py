@@ -36,7 +36,6 @@ two kinds never match the same request and their order in a file is irrelevant.
 import json
 from collections.abc import Mapping
 from collections.abc import Sequence
-from enum import auto
 from typing import Final
 from typing import Self
 
@@ -44,7 +43,6 @@ from pydantic import Field
 from pydantic import JsonValue
 from pydantic import model_validator
 
-from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.primitives import InvalidPrimitiveValueError
 from imbue.imbue_common.pure import pure
@@ -132,31 +130,6 @@ class DesktopEgressRoute(FrozenModel):
 
 # The route of a service the rules file does not name: the machine sends its requests itself.
 SELF_ONLY_DESKTOP_EGRESS_ROUTE: Final[DesktopEgressRoute] = DesktopEgressRoute(hops=(SELF_HOP,))
-
-
-class DesktopEgressMode(UpperCaseStrEnum):
-    """What a plain on/off switch on one computer can say about a route."""
-
-    # The machine sends the service's requests itself.
-    OFF = auto()
-    # They go out through this computer, and nowhere else.
-    ON = auto()
-    # Any other route: one through another desktop, through several, or falling back to the machine.
-    CUSTOM = auto()
-
-
-@pure
-def desktop_egress_mode_for_route(
-    route: DesktopEgressRoute,
-    # The computer the switch is drawn on.
-    device_id: str,
-) -> DesktopEgressMode:
-    if route == SELF_ONLY_DESKTOP_EGRESS_ROUTE:
-        return DesktopEgressMode.OFF
-    elif route.hops == (device_id,):
-        return DesktopEgressMode.ON
-    else:
-        return DesktopEgressMode.CUSTOM
 
 
 @pure
@@ -350,14 +323,6 @@ class DesktopEgressRules(FrozenModel):
             "in the file: they follow from the grants (:func:`desktop_egress_route_from_grants`)."
         ),
     )
-
-
-@pure
-def desktop_egress_route_for_service(
-    route_by_service_name: Mapping[str, DesktopEgressRoute], service_name: str
-) -> DesktopEgressRoute:
-    """The route of ``service_name``: the one the rules give it, or the machine itself when they name none."""
-    return route_by_service_name.get(service_name, SELF_ONLY_DESKTOP_EGRESS_ROUTE)
 
 
 @pure

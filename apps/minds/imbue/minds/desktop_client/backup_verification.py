@@ -18,6 +18,15 @@ warning. A workspace with a working, hand-configured ``restic.env`` and no
 canonical env on the Imbue Studio side is *adopted*: the env is pulled into the canonical
 store during the check so status and management just start working.
 
+A workspace that sets up its own backups holds the credentials that are right,
+so a ``restic.env`` there that differs from the canonical copy is no problem of
+the workspace's: the canonical copy is the one behind, and
+``backup_credentials_mirror`` brings it up to date. The check reports
+``ENV_MISSING`` and ``ENV_MISMATCH`` only for a workspace on a template from
+before that, whose ``restic.env`` Imbue Studio wrote. A workspace that could not
+be asked which of the two it is, and whose ``restic.env`` differs from the
+canonical copy, gets no verdict (``UNKNOWN``).
+
 Offline workspaces report ``OFFLINE`` (no badge); workspaces with verification
 disabled report ``DISABLED``. The flag lives in each workspace's own
 ``backup.toml`` (cached per install while the workspace is stopped), and the
@@ -29,6 +38,7 @@ point here.
 
 import base64
 import os
+from collections.abc import Callable
 from datetime import datetime
 from enum import auto
 from typing import Final
@@ -204,6 +214,9 @@ def classify_check_payload(
     payload: dict[str, object],
     *,
     canonical_env: str | None,
+    # Whether the workspace sets up its own backups, and so holds the credentials that are right; None when
+    # the workspace could not be asked which.
+    is_workspace_env_its_own: bool | None,
 ) -> tuple[BackupServiceCheck, str | None]:
     """Classify the check script's payload; returns (check, env_to_adopt).
 
@@ -252,7 +265,18 @@ def classify_check_payload(
             env_to_adopt = adoptable
         else:
             problems.append(BackupServiceProblem.NOT_CONFIGURED)
+    elif is_workspace_env_its_own is None:
+        # Whose copy of the credentials is the right one is not known, so two copies that differ are neither
+        # a problem of the workspace's nor none: the check has no verdict.
+        if not is_env_present or env_sha != env_content_sha256(canonical_env):
+            return BackupServiceCheck(state=BackupServiceCheckState.UNKNOWN), None
+    elif is_workspace_env_its_own:
+        # This device's copy follows the workspace's, so a workspace with none has its backups turned off.
+        if not is_env_present:
+            problems.append(BackupServiceProblem.NOT_CONFIGURED)
     elif not is_env_present:
+        # CLEANUP: remove this branch and the next, with the two problems, once SECURITY_FLOOR_VERSION reaches
+        # the first template release in which a workspace sets up its own backups.
         problems.append(BackupServiceProblem.ENV_MISSING)
     elif env_sha != env_content_sha256(canonical_env):
         problems.append(BackupServiceProblem.ENV_MISMATCH)
@@ -295,6 +319,11 @@ def check_backup_service_for_workspace(
     *,
     resolver: BackendResolverInterface,
     facts_cache: WorkspaceFactsCache,
+    # Tells the workspace's record that the workspace uses the credentials this
+    # check adopted. The record's sync never reads that from the env files.
+    note_credentials_set: Callable[[], None],
+    # Whether the workspace sets up its own backups (see the module docstring); None when it could not be asked.
+    is_workspace_env_its_own: bool | None,
     parent_cg: ConcurrencyGroup | None = None,
 ) -> BackupServiceCheck:
     """Run the full backup-service check for one workspace (exec + classify + adopt).
@@ -353,11 +382,14 @@ def check_backup_service_for_workspace(
         return BackupServiceCheck(state=BackupServiceCheckState.DISABLED)
 
     canonical_env = read_canonical_env(paths, agent_id)
-    check, env_to_adopt = classify_check_payload(payload, canonical_env=canonical_env)
+    check, env_to_adopt = classify_check_payload(
+        payload, canonical_env=canonical_env, is_workspace_env_its_own=is_workspace_env_its_own
+    )
     if env_to_adopt is not None:
         # Adopt an externally-configured env into the canonical store so
         # status and management start working (also covers a second Imbue Studio
         # install managing the same workspace).
         logger.info("Adopting externally-configured restic.env for machine {}", agent_id)
         write_canonical_env(paths, agent_id, env_to_adopt)
+        note_credentials_set()
     return check

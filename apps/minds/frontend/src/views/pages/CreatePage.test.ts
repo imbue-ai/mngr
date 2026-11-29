@@ -2,7 +2,7 @@ import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import type { AppContext } from "../../app-context";
-import type { UiAccountEntry } from "../../channel/messages";
+import type { UiAccountEntry } from "../../platform/feed/messages";
 import type { AnyVnode } from "../../testing";
 import {
   allText,
@@ -22,7 +22,7 @@ import { webLogin } from "../../models/webLogin";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import { DialogCloseButton } from "../components/Modal";
 import type { CreatePageAttrs } from "./CreatePage";
-import { CreatePage, createFormModal } from "./CreatePage";
+import { CreatePage, USE_DOORWAY_LABEL, createFormModal } from "./CreatePage";
 import { ENABLE_SHARING_LABEL, SHARING_SENTENCE } from "./workspace/ShareTab";
 import { SLOW_START_WARNING } from "./create/ComputeNotices";
 import { PresetCards } from "./create/PresetCards";
@@ -174,6 +174,22 @@ describe("CreatePage", () => {
     expect(attrsOf(byId(withAccount, "launch_mode") as AnyVnode).value).toBe("CONNECTION:aws_acct");
   });
 
+  it("shows the doorway switch, off, only for a compute mode the env offers it for", async () => {
+    const offered = await loadedPage({}, createFormDefaults({ doorway_launch_modes: ["IMBUE_CLOUD"] }));
+    const row = byId(offered.page.view.call(offered.page, offered.vnode), "use-doorway-row");
+
+    expect(allText(row)).toContain(USE_DOORWAY_LABEL);
+    const control = byId(row, "use_doorway") as AnyVnode;
+    expect(attrsOf(control).role).toBe("switch");
+    expect(attrsOf(control)["aria-checked"]).toBe("false");
+    (attrsOf(control).onclick as () => void)();
+    const flipped = byId(offered.page.view.call(offered.page, offered.vnode), "use_doorway") as AnyVnode;
+    expect(attrsOf(flipped)["aria-checked"]).toBe("true");
+
+    const plain = await loadedPage();
+    expect(byId(plain.page.view.call(plain.page, plain.vnode), "use-doorway-row")).toBeUndefined();
+  });
+
   it("offers the share panel's own switch in the advanced view, on by default under an account", async () => {
     const { page, vnode } = await loadedPage();
 
@@ -214,8 +230,11 @@ function submit(
 }
 
 describe("CreatePage's refused create", () => {
-  async function refusedBy(answer: () => Promise<Response>): Promise<m.Vnode> {
-    const { page, vnode } = await loadedPage();
+  async function refusedBy(
+    answer: () => Promise<Response>,
+    defaults: CreateFormDefaults = createFormDefaults(),
+  ): Promise<m.Vnode> {
+    const { page, vnode } = await loadedPage({}, defaults);
     const simple = page.view.call(page, vnode);
     const cards = collectVnodes(simple).find((node) => node.tag === PresetCards) as AnyVnode;
     (attrsOf(cards).onSelect as (name: PresetName) => void)("local");
@@ -232,6 +251,29 @@ describe("CreatePage's refused create", () => {
 
     expect(allText(renderDeep(byId(view, "git_url-error")))).toBe("Repository URL is required.");
     expect(collectVnodes(view).some((node) => node.tag === ErrorNotice)).toBe(false);
+  });
+
+  it("draws a refusal of the doorway under its switch", async () => {
+    const defaults = createFormDefaults();
+    const sentence = "The doorway is not offered on this environment.";
+    const view = await refusedBy(
+      () => Promise.resolve(jsonResponse({ error: sentence, field: "use_doorway" }, 400)),
+      { ...defaults, doorway_launch_modes: [defaults.local_launch_mode] },
+    );
+
+    expect(allText(renderDeep(byId(view, "use_doorway-error")))).toBe(sentence);
+    expect(collectVnodes(view).some((node) => node.tag === ErrorNotice)).toBe(false);
+  });
+
+  it("keeps a refusal of the doorway at the top when its switch isn't on the form", async () => {
+    const sentence = "The doorway is not offered on this environment.";
+    const view = await refusedBy(() =>
+      Promise.resolve(jsonResponse({ error: sentence, field: "use_doorway" }, 400)),
+    );
+
+    expect(byId(view, "use_doorway-error")).toBeUndefined();
+    const notice = collectVnodes(view).find((node) => node.tag === ErrorNotice) as AnyVnode;
+    expect(attrsOf(notice).error).toEqual({ message: sentence, details: "" });
   });
 
   it("keeps a refusal at the top when the field it names isn't on the form", async () => {

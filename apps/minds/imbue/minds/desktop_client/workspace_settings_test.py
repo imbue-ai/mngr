@@ -19,12 +19,14 @@ from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
+from imbue.minds.desktop_client.conftest import rewrite_record_as_a_newer_app
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
 from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_connection
 from imbue.minds.desktop_client.workspace_color_writes import WorkspaceColorWrites
 from imbue.minds.desktop_client.workspace_settings import WorkspaceAssociationError
+from imbue.minds.desktop_client.workspace_settings import WorkspaceColorError
 from imbue.minds.desktop_client.workspace_settings import associate_workspace_account
 from imbue.minds.desktop_client.workspace_settings import disassociate_workspace_account
 from imbue.minds.desktop_client.workspace_settings import set_workspace_color
@@ -137,16 +139,22 @@ def test_disassociate_clears_the_grants_of_an_unpublished_workspace(tmp_path: Pa
     assert "data/.secrets/share.env" in clear_commands[0]
 
 
+def _fake_mngr_that_records_its_calls(tmp_path: Path) -> tuple[Path, Path]:
+    """A stand-in ``mngr`` that succeeds and appends its arguments to a file; returns (binary, calls file)."""
+    calls_path = tmp_path / "mngr-calls.txt"
+    fake_mngr = tmp_path / "bin" / "mngr"
+    fake_mngr.parent.mkdir()
+    fake_mngr.write_text(f'#!/bin/sh\necho "$@" >> {calls_path}\n')
+    fake_mngr.chmod(0o755)
+    return fake_mngr, calls_path
+
+
 def test_a_color_pick_replaced_while_waiting_for_its_turn_is_shown_but_never_written(
     tmp_path: Path, root_concurrency_group: ConcurrencyGroup
 ) -> None:
     agent_id = AgentId()
     resolver = make_resolver_with_data(make_agents_json(agent_id))
-    mngr_calls = tmp_path / "mngr-calls.txt"
-    fake_mngr = tmp_path / "bin" / "mngr"
-    fake_mngr.parent.mkdir()
-    fake_mngr.write_text(f'#!/bin/sh\necho "$@" >> {mngr_calls}\n')
-    fake_mngr.chmod(0o755)
+    fake_mngr, mngr_calls = _fake_mngr_that_records_its_calls(tmp_path)
     writes = WorkspaceColorWrites()
 
     with ConcurrencyGroup(name="test-superseded-color-pick") as concurrency_group:
@@ -161,6 +169,7 @@ def test_a_color_pick_replaced_while_waiting_for_its_turn_is_shown_but_never_wri
                     tmp_path / "mngr",
                     root_concurrency_group,
                     writes,
+                    None,
                 ),
                 name="test-color-pick",
             )
@@ -168,3 +177,67 @@ def test_a_color_pick_replaced_while_waiting_for_its_turn_is_shown_but_never_wri
             writes.register_pick(agent_id)
 
     assert not mngr_calls.exists()
+
+
+def test_a_color_pick_is_written_to_the_workspaces_record_as_well_as_its_label(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The record is the truth for a workspace's color, so every other client shows the pick."""
+    user_id = _USER_ID
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=user_id, email=_EMAIL)
+    session_store = make_session_store_for_test(tmp_path / "minds", cli=cli)
+    agent_id = AgentId()
+    resolver = make_resolver_with_data(make_agents_json(agent_id, host_name="my-ws"))
+    session_store.associate_workspace(user_id, str(agent_id), resolver)
+    assert cli.sync_records_by_email[_EMAIL][str(agent_id)]["color"] is None
+    fake_mngr, mngr_calls = _fake_mngr_that_records_its_calls(tmp_path)
+
+    normalized = set_workspace_color(
+        agent_id,
+        "#ABCDEF",
+        resolver,
+        str(fake_mngr),
+        tmp_path / "mngr",
+        root_concurrency_group,
+        WorkspaceColorWrites(),
+        session_store,
+    )
+
+    assert normalized == "#abcdef"
+    assert "color=#abcdef" in mngr_calls.read_text()
+    server_row = cli.sync_records_by_email[_EMAIL][str(agent_id)]
+    assert (server_row["color"], server_row["display_name"]) == ("#abcdef", "my-ws")
+
+
+def test_a_color_pick_is_refused_for_a_record_a_newer_app_wrote(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    user_id = _USER_ID
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=user_id, email=_EMAIL)
+    session_store = make_session_store_for_test(tmp_path / "minds", cli=cli)
+    record_store = session_store.record_store
+    assert record_store is not None
+    agent_id = AgentId()
+    resolver = make_resolver_with_data(make_agents_json(agent_id, host_name="my-ws"))
+    session_store.associate_workspace(user_id, str(agent_id), resolver)
+    rewrite_record_as_a_newer_app(cli, record_store, user_id, _EMAIL, agent_id)
+    fake_mngr, mngr_calls = _fake_mngr_that_records_its_calls(tmp_path)
+
+    with pytest.raises(WorkspaceColorError) as refusal:
+        set_workspace_color(
+            agent_id,
+            "#abcdef",
+            resolver,
+            str(fake_mngr),
+            tmp_path / "mngr",
+            root_concurrency_group,
+            WorkspaceColorWrites(),
+            session_store,
+        )
+
+    assert (refusal.value.code, refusal.value.status_code) == ("record_too_new", 409)
+    # Refused before anything was written or shown: the label and the record still agree.
+    assert not mngr_calls.exists()
+    assert resolver.get_workspace_color(agent_id) is None

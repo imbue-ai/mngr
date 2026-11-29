@@ -1,12 +1,29 @@
 // Inbox model: the pending-request queue + per-kind detail payloads + the
 // grant/deny flow behind the request-review popup.
 //
-// Ports the legacy Inbox.jinja shell semantics onto the /ui/api inbox routes:
+// A request for a third-party service (`predefined`, `custom-service`) has
+// its dialog built here in the front end, from the machine's snapshot and
+// catalog (`src/machine`), and approving it is a sequence of the owner's
+// operations (`requestApproval.ts`). A request for a computer's own feature
+// keeps the dialog the backend computes and the grant and deny routes it has.
+//
+// A client need not be able to approve everything it can read. One with no
+// browser to sign in with connects a service by its typed credentials where
+// the service takes any, and otherwise offers the denial alone. One with no
+// computer can deny a request for a computer's own feature, and never
+// approve it.
+//
+// A machine that keeps its requests records every verdict itself
+// (`requests.resolveKept`) and tells no agent. For such a machine a denial of
+// any kind is that one operation, the backend's grant route does the
+// computer's part of an approval and leaves the verdict to this page, and
+// this page sends the agent its notice. A verdict another client gave first
+// closes the dialog and says which it was.
+//
 // Approve busy states (progress -> granted/denied / needs-manual-credentials /
 // failed), fire-and-forget Deny, the file-sharing path validation (home
 // expansion + within-roots), and the predefined dialog's wildcard-permission
-// exclusivity. Grants/denies submit the SAME form fields to the legacy
-// /requests/<id>/grant|deny routes.
+// exclusivity live here.
 //
 // ONE request per open, and answering it closes: the page is opened on the
 // request the reader picked -- a "Waiting on you" row, an in-chat card -- so
@@ -15,31 +32,108 @@
 // answer a question nobody had asked yet. The list they picked from is where
 // closing takes them (see returnToSettingsAfterRequest).
 
-import type { ErrorRemedy, FolderSyncConflict, UiPermissionGrantGroup, UiWorkspaceDesktop } from "../generated/ui";
+import type { ErrorRemedy } from "../generated/ui";
+import { findScope } from "../machine/catalogReading";
+import {
+  baseApiUrlForDomain,
+  buildCustomServiceDialog,
+  customServiceConnect,
+  customServiceName,
+  existingCustomService,
+  isCustomServiceUnconnectable,
+  readCustomServicePayload,
+} from "../machine/customServiceDialog";
+import {
+  buildPredefinedDialog,
+  isPredefinedDialogUnanswerable,
+  readPredefinedPayload,
+} from "../machine/predefinedDialog";
+import type {
+  CustomServicePermissionDetail,
+  FolderSyncConflict,
+  ManualCredentialsPrompt,
+  PermissionAccountChoice,
+  PredefinedPermissionDetail,
+  RequestedProxy,
+  UnknownScopeDetail,
+} from "../machine/views";
+import {
+  APPROVE_REQUEST,
+  CANCEL_SIGN_IN,
+  DENIAL_NOT_RECORDED_TITLE,
+  DENIED_ELSEWHERE_ACCOUNT_CONNECTED_NOTICE,
+  DENY_REQUEST,
+  REGISTRATION_NOT_REMOVED_TITLE,
+  RESOLVE_REQUEST,
+  agentNotToldNotice,
+  alreadyResolvedNotice,
+  computerRequestDeniedMessage,
+  customServiceDeniedCannotSetUpMessage,
+  customServiceDeniedMessage,
+  customServiceDeniedNeedsBrowserSignInMessage,
+  deniedElsewhereGrantedHereNotice,
+  machineFailure,
+  predefinedDeniedCannotSetUpMessage,
+  predefinedDeniedMessage,
+  predefinedDeniedNeedsBrowserSignInMessage,
+  removeRegistrationAction,
+  requestAnsweredMessage,
+  resolutionNotice,
+  resolutionNoticeFrom,
+  withGrantOnThisComputer,
+} from "../machine/wording";
+import type { ClosedRequestNotice, FailedAction, MachineFailure } from "../machine/wording";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
+import type {
+  CredentialsCheckAnswer,
+  PermissionRequest,
+  RequestVerdictWord,
+} from "../platform/machine/operations";
+import { refusalCodeOf } from "../platform/machine/sender";
+import { isReadableAnswer } from "../platform/result";
+import type { RequestResult } from "../platform/result";
 import {
   BrowserImportModel,
   isBrowserImportOfferDue,
   markBrowserImportOffered,
 } from "./browserImport";
-import type { UserFacingError } from "./errors";
+import type { ErrorDialogQueue } from "./errorDialog";
+import { errorDialogs } from "./errorDialog";
+import type { RequestOutcome, UserFacingError } from "./errors";
 import {
-  errorFromResponse,
   errorFromSentenceResponse,
   fallbackErrorSentence,
   isRequestResolvedFromBody,
-  readResponseBody,
   remedyFromBody,
 } from "./errors";
-import { forgetWarmedRequestDetails, readWarmedRequestDetail, requestDetailUrl } from "./requestDetailPrefetch";
+import {
+  approveCustomServiceRequest,
+  approvePredefinedRequest,
+  newApprovalProgress,
+  verdictAlreadyGiven,
+} from "./requestApproval";
+import type { ApprovalContext, ApprovalOutcome, ApprovalProgress } from "./requestApproval";
+import { forgetWarmedRequestDetails, readWarmedRequestDetail } from "./requestDetailPrefetch";
+import { UnreadableRequestError, loadRequestMaterial } from "./requestMaterial";
+import type { RequestMaterial } from "./requestMaterial";
+import { tellAgent } from "./requestNotice";
+
+export type {
+  CustomServicePermissionDetail,
+  ManualCredentialsPrompt,
+  PermissionAccountChoice,
+  PredefinedPermissionDetail,
+  RequestedProxy,
+  UnknownScopeDetail,
+};
 
 export interface InboxCard {
   id: string;
-  kind_label: string;
   ws_name: string;
-  display_name: string;
   accent: string;
   /** The WORKSPACE the request belongs to, not the sibling agent that filed
-   * it (see UiInboxCard). Empty when it could not be resolved. */
+   * it. Empty when it could not be resolved. */
   workspace_agent_id: string;
   /** Why this computer cannot answer the request, when it cannot: the dialog
    * shows it in place of sending an Approve or a Deny the backend would
@@ -47,90 +141,11 @@ export interface InboxCard {
   refusal_notice: { message: string; detail: string; remedy: ErrorRemedy | null } | null;
 }
 
-export interface PermissionAccountChoice {
-  value: string;
-  label: string;
-  hint: string;
-  /** Picking this account has to establish credentials before the grant applies. */
-  is_credential_setup_needed: boolean;
-  /** Picking this account also requires the user to name it. */
-  is_account_name_needed: boolean;
-  /** Latchkey holds the account (usable or stale). False for "Add account" and
-   * for an account the agent asked for that is not connected here: picking
-   * either adds an account rather than re-signing one in. */
-  is_stored: boolean;
-}
-
 export interface WorkspaceVerbChoice {
   permission: string;
   display_name: string;
   description: string;
   is_targeted: boolean;
-}
-
-/** One value of a service's credential command that the user must fill in. */
-export interface ManualCredentialParameter {
-  name: string;
-  label: string;
-}
-
-/** The credential form shown while an account that needs credentials is selected.
- * An empty `parameters` means Imbue Studio cannot work out what to ask for: the dialog
- * shows `message` as an error and offers no Approve. */
-export interface ManualCredentialsPrompt {
-  parameters: ManualCredentialParameter[];
-  message: string;
-  /** The agent's note on where to find the credentials; its words, not Imbue Studio's. */
-  instructions?: string | null;
-}
-
-export interface PredefinedPermissionDetail {
-  kind: "predefined";
-  request_id: string;
-  agent_id: string;
-  ws_name: string;
-  rationale: string;
-  scope: string;
-  display_name: string;
-  /** Catalog service whose brand mark leads the dialog; "" when it has none. */
-  service_name: string;
-  /** True for a service a latchkey plugin adds; the dialog warns about it. */
-  is_experimental: boolean;
-  /** Every offered permission, grouped: full access first, the wildcard last. */
-  permission_groups: UiPermissionGrantGroup[];
-  /** What any grant carries without being a row (the protocol handshake);
-   * "" when the scope has none. Shown behind an information icon. */
-  implicit_note: string;
-  checked_permissions: string[];
-  account_choices: PermissionAccountChoice[];
-  selected_account_value: string;
-  new_account_value: string;
-  wildcard_permission: string;
-  /** Whether the service can sign in through a browser. True makes the sign-in
-   * the default way of connecting, with `manual_credentials` (when carried) as
-   * the alternative the user can switch to. */
-  is_browser_auth_supported: boolean;
-  /** Whether a sign-in opens the user's own browser rather than latchkey's:
-   * the first sign-in and a stale account's re-sign-in do when latchkey
-   * reports the capability; adding an account never does. */
-  is_system_browser_login_supported: boolean;
-  /** The credential form for an account that needs credentials: the only way
-   * in for a service with no browser sign-in, the alternative to it for one
-   * that has it. Null when no form can be offered. */
-  manual_credentials: ManualCredentialsPrompt | null;
-  /** Set when the agent asked for the service to also be proxied through the
-   * approving computer, the workspace can have a route, and this computer is
-   * not on the service's route yet. */
-  proxy: RequestedProxy | null;
-}
-
-/** What approving a request with its proxy on does to the service's desktop
- * egress route. */
-export interface RequestedProxy {
-  /** The route the service will then have: this computer, then its route now. */
-  resulting_route: string[];
-  /** The desktops that route can name. */
-  desktops: UiWorkspaceDesktop[];
 }
 
 export interface FileSharingPermissionDetail {
@@ -204,42 +219,6 @@ export interface RemoteExecutionPermissionDetail {
   is_workspace_shared: boolean;
 }
 
-export interface CustomServicePermissionDetail {
-  kind: "custom_service";
-  request_id: string;
-  agent_id: string;
-  ws_name: string;
-  domain: string;
-  /** Whether this computer already has the service. Approving then connects
-   * the workspace to it as it is, and `login_url` is the existing sign-in. */
-  is_already_registered: boolean;
-  /** Why the domain deserves a second look, or null for an ordinary public
-   * name. Advisory: the dialog adds a line, and nothing is blocked. */
-  domain_warning: "unreachable" | "local_name" | "ip_address" | "lookalike" | null;
-  /** The origin the connection covers, scheme included: what the dialog shows,
-   * since the scheme decides whether credentials travel encrypted. */
-  base_api_url: string;
-  login_url: string | null;
-  /** Whether the sign-in opens the user's own browser rather than latchkey's. */
-  is_system_browser_login_supported: boolean;
-  /** Whether the sign-in captures the cookie or token the service's own website
-   * ends up holding, so the connection may ride an API the service does not document. */
-  is_capture_login: boolean;
-  /** The header line a pasted token is sent as, `{token}` standing for the value;
-   * null when a browser sign-in applies and no token is pasted. */
-  credential_header: string | null;
-  rationale: string;
-  /** Set when the agent asked for the service to also be proxied through the
-   * approving computer, and that can be offered. */
-  proxy: RequestedProxy | null;
-}
-
-export interface UnknownScopeDetail {
-  kind: "unknown_scope";
-  request_id: string;
-  scope: string;
-}
-
 export interface UnsupportedDetail {
   kind: "unsupported";
   message: string;
@@ -248,6 +227,38 @@ export interface UnsupportedDetail {
 export interface UnavailableDetail {
   kind: "unavailable";
   message: string;
+}
+
+/** A request for a third-party service whose machine could not be read, so
+ * its dialog cannot be built: the reason, with the reading to try again. */
+export interface MachineUnreadableDetail {
+  kind: "machine_unreadable";
+  error: UserFacingError;
+  remedy: ErrorRemedy | null;
+  /** Whether the notice offers a bug report: not when the fix is the user's own. */
+  isReportable: boolean;
+}
+
+/** A request whose read nobody answered, or whose machine could not be
+ * asked for it. Nothing is known of it, so it can be read again and cannot
+ * be denied. */
+export interface RequestUnreadDetail {
+  kind: "request_unread";
+  error: UserFacingError;
+}
+
+/** A request for a feature of a computer that is not the one the dialog is
+ * drawn on: this client can deny it, and only a computer it is for can
+ * approve it. */
+export interface OtherComputerDetail {
+  kind: "other_computer";
+  rationale: string;
+  /** The computers the request names; none for one addressed to every
+   * computer, or to none in particular. */
+  device_ids: string[];
+  /** Whether the dialog is drawn on a client with no computer, to which no
+   * such request is ever addressed. */
+  is_client_without_computer: boolean;
 }
 
 export type InboxDetail =
@@ -259,28 +270,23 @@ export type InboxDetail =
   | RemoteExecutionPermissionDetail
   | UnknownScopeDetail
   | UnsupportedDetail
-  | UnavailableDetail;
+  | UnavailableDetail
+  | MachineUnreadableDetail
+  | RequestUnreadDetail
+  | OtherComputerDetail;
 
 export interface GrantResponse {
-  outcome:
-    "GRANTED" | "DENIED" | "NEEDS_MANUAL_CREDENTIALS" | "FAILED" | string;
+  outcome: "GRANTED" | "DENIED" | "FAILED" | string;
   message?: string;
-  /** A FAILED approval's technical account, or why typed credentials were
-   * rejected, behind See details. */
+  /** A FAILED approval's technical account, behind See details. */
   detail?: string;
   /** The button a FAILED approval's message asks for. */
   remedy?: ErrorRemedy;
-  manual_credentials?: ManualCredentialsPrompt;
 }
 
 /** What failed, for the fallback sentence of an Approve refused with no
  * sentence of its own. */
 const APPROVE_WHAT_FAILED = "Imbue Studio couldn't answer this request";
-
-/** An Approve that never reached Imbue Studio on this computer: the app's own
- * local server did not answer, so no internet claim. */
-const APPROVE_NO_RESPONSE_SENTENCE =
-  "Imbue Studio didn't respond just now. Approve again in a moment.";
 
 /** Expand a leading `~` / `~/` to the home dir (port of the legacy dialog JS;
  * `~user` stays unchanged so the roots check rejects it, matching the server). */
@@ -337,11 +343,15 @@ export function submittedPermissions(
   return [...checked];
 }
 
-interface FetchLike {
-  (url: string, init?: RequestInit): Promise<Response>;
-}
-
 export type RequestVerdict = "granted" | "denied";
+
+const VERDICT_BY_WORD: Readonly<Record<RequestVerdictWord, RequestVerdict>> = {
+  GRANTED: "granted",
+  DENIED: "denied",
+};
+
+/** A request that is still pending, as its material carries it. */
+type PendingMaterial = Exclude<RequestMaterial, { kind: "UNAVAILABLE" }>;
 
 export interface ResolvedRequest {
   requestId: string;
@@ -358,8 +368,12 @@ export interface ResolvedRequest {
 const LIST_RETRY_MS = 3000;
 
 export interface InboxModelOptions {
-  /** Injected in tests; defaults to window.fetch. */
-  fetcher?: FetchLike;
+  /** Where the page's requests are sent; the running app's platform unless a test hands its own. */
+  platform?: PlatformAdapter;
+  /** The workspace a pending request belongs to, as the app's own state knows
+   * it, so a request can be read before the pending list has answered. Null
+   * for a request it does not know. */
+  workspaceIdOf?: (requestId: string) => string | null;
   /** Injected in tests; defaults to Date.now. */
   nowMs?: () => number;
   /** Called when the request under review turns out to be gone -- resolved in
@@ -373,15 +387,47 @@ export interface InboxModelOptions {
   onClose?: () => void;
   /** Called the moment a request gets a verdict, before the page closes. */
   onResolved?: (resolved: ResolvedRequest) => void;
+  /** Called when a denial announced through `onResolved` turned out not to be
+   * recorded, so the request is still pending and the list it was dropped
+   * from should be read again. */
+  onDenialNotRecorded?: (requestId: string) => void;
+  /** Called when an approval changed what the workspace's Permissions show
+   * and this page gave the request no verdict: this computer's grant was
+   * written and the machine did not record the approval, or an account was
+   * connected for a request another client had denied. The pending set does
+   * not change for it, so the pane the page was opened over has nothing else
+   * to read again for. */
+  onPermissionsChangedWithoutVerdict?: () => void;
+  /** Where what is said once a request's dialog has closed is raised. */
+  errorDialogs?: Pick<ErrorDialogQueue, "show">;
   /** Injected in tests; defaults to m.redraw (loaded lazily to keep the model DOM-free). */
   redraw?: () => void;
 }
 
+/** A pending request as the popup's eyebrow and its verdict's bookkeeping read it. */
+function cardOf(request: PermissionRequest): InboxCard {
+  return {
+    id: request.request_id,
+    ws_name: request.workspace_name,
+    accent: request.workspace_accent,
+    workspace_agent_id: request.workspace_id,
+    refusal_notice:
+      request.refusal_notice === null
+        ? null
+        : {
+            message: request.refusal_notice.message,
+            detail: request.refusal_notice.detail,
+            // A remedy this build does not know offers no button.
+            remedy: remedyFromBody({ remedy: request.refusal_notice.remedy }),
+          },
+  };
+}
+
 /** Whether the "Add account" sentinel is the only choice the dialog offers
- * (the server always appends that one, so the raw choice list is never empty
- * and its length says nothing). Not the same as no choice being `is_stored`:
- * an account the agent asked for that is not connected here is offered as a
- * choice of its own without being stored. */
+ * (`buildAccountChoices` always appends that one, so the raw choice list is
+ * never empty and its length says nothing). Not the same as no choice being
+ * `is_stored`: an account the agent asked for that is not connected here is
+ * offered as a choice of its own without being stored. */
 export function isOnlyNewAccountOffered(detail: PredefinedPermissionDetail): boolean {
   return detail.account_choices.every((choice) => choice.value === detail.new_account_value);
 }
@@ -429,6 +475,23 @@ export class InboxModel {
   isManualCredentialEntryChosen = false;
   /** Ids whose deny POST is in flight, so a re-selection never lands back on one. */
   denyingIds = new Set<string>();
+  /** Whether the check of the selected request's stored accounts is still
+   * running. The dialog is drawn before it answers, with each account offered
+   * as it is. */
+  isAccountCheckRunning = false;
+  /** Whether a browser sign-in is running, which the page offers to cancel.
+   * It runs for the approval that started it, whichever request the page
+   * has been pointed at since. */
+  isSignInRunning = false;
+  /** The workspace the running sign-in is for, which is the one to cancel it on. */
+  private signInWorkspaceId: string | null = null;
+
+  /** What the selected request's dialog was drawn from. */
+  private material: RequestMaterial | null = null;
+  /** What the check of the selected request's accounts said, once it answered. */
+  private accountCheck: CredentialsCheckAnswer | null = null;
+  /** What the steps of the selected request's approval came to so far. */
+  private approvalProgress: ApprovalProgress | null = null;
 
   // Per-detail editable state (lives here so views stay stateless).
   checkedPermissions = new Set<string>();
@@ -467,6 +530,8 @@ export class InboxModel {
   private listRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly options: InboxModelOptions;
+  private readonly platform: PlatformAdapter;
+  private readonly errorDialogs: Pick<ErrorDialogQueue, "show">;
   /** The pending set this model has already reflected, or null for "none yet".
    * Null rather than "" so an empty pending set is still a change worth
    * reacting to (it is exactly the set that closes the popup). */
@@ -474,14 +539,9 @@ export class InboxModel {
 
   constructor(options: InboxModelOptions = {}) {
     this.options = options;
-    this.browserImport = new BrowserImportModel(this.fetcher(), () => this.redraw());
-  }
-
-  private fetcher(): FetchLike {
-    return (
-      this.options.fetcher ??
-      ((url, init) => fetch(url, { credentials: "same-origin", ...init }))
-    );
+    this.platform = options.platform ?? getPlatform();
+    this.errorDialogs = options.errorDialogs ?? errorDialogs;
+    this.browserImport = new BrowserImportModel(this.platform, () => this.redraw());
   }
 
   private redraw(): void {
@@ -492,9 +552,23 @@ export class InboxModel {
     return (this.options.nowMs ?? Date.now)();
   }
 
-  /** Stop the retry timer. Called when the page closes and when it is torn
-   * down, so a timer never outlives the page that wanted the list. */
+  /** How a failed operation reads in the client this page is drawn in. */
+  private failureOf(action: FailedAction, outcome: RequestOutcome): MachineFailure {
+    return machineFailure(action, outcome, this.platform.workspace.routes.gettingCurrent);
+  }
+
+  /** Whether the page is gone. A read that was under way when it went still
+   * answers, and must not have a browser made ready for a dialog nobody sees. */
+  private isDisposed = false;
+
+  /** Stop the retry timer, and give up the browser made ready for a sign-in
+   * nobody asked for. Called when the page closes and when it is torn down,
+   * so neither outlives the page that wanted it. */
   dispose(): void {
+    this.isDisposed = true;
+    // A session that names no service is one no sign-in was asked of.
+    const session = this.platform.machine.credentials.signInSession();
+    if (session !== null && session.service === null) session.cancel();
     if (this.listRetryTimer === null) return;
     clearTimeout(this.listRetryTimer);
     this.listRetryTimer = null;
@@ -552,16 +626,12 @@ export class InboxModel {
     if (this.isListLoading) return;
     this.isListLoading = true;
     try {
-      const response = await this.fetcher()("/ui/api/inbox");
-      if (!response.ok) {
+      const result = await this.platform.machine.requests.list();
+      if (!result.ok) {
         this.markListLoadFailed();
         return;
       }
-      const body = (await response.json()) as { cards: InboxCard[] };
-      this.cards = body.cards;
-    } catch {
-      this.markListLoadFailed();
-      return;
+      this.cards = result.body.requests.map(cardOf);
     } finally {
       this.isListLoading = false;
     }
@@ -612,27 +682,28 @@ export class InboxModel {
     this.manualAccountName = "";
     this.isManualCredentialEntryChosen = false;
     this.isProgressShown = false;
+    this.isAccountCheckRunning = false;
+    this.material = null;
+    this.accountCheck = null;
+    this.approvalProgress = null;
     this.redraw();
     // Warmed on the way in (pointing at a "Waiting on you" row starts the
-    // fetch), so the common open spends a wait that has already happened.
+    // read), so the common open spends a wait that has already happened.
     const warmed = readWarmedRequestDetail(id);
     if (warmed !== null) {
-      const detail = await warmed;
+      const material = await warmed;
       // A warm that failed says nothing about why; fall through and let the
-      // real fetch below report for itself.
-      if (detail !== null) {
-        this.isDetailLoading = false;
-        this.detail = detail;
-        this.seedEditableStateFromDetail(detail);
-        this.redraw();
+      // real read below report for itself.
+      if (material !== null) {
+        if (this.selectedId === id) this.showMaterial(material);
         return;
       }
     }
     await this.fetchDetail(id);
   }
 
-  /** Fetch the selected request's detail again, for a dialog whose answer
-   * depends on something the user may have just changed elsewhere. */
+  /** Read the selected request again, for a dialog whose answer depends on
+   * something the user may have just changed elsewhere. */
   async reloadDetail(): Promise<void> {
     const id = this.selectedId;
     if (id === null) return;
@@ -641,19 +712,137 @@ export class InboxModel {
     await this.fetchDetail(id);
   }
 
-  /** Fetch one request's detail and show it, or the unavailable placeholder
-   * when the backend refuses. */
+  /** The workspace a request belongs to: what the app's own state says, else
+   * what the pending list says, which is waited for when it has not answered. */
+  private async workspaceIdFor(id: string): Promise<string | null> {
+    const known = this.options.workspaceIdOf?.(id) ?? this.workspaceAgentIdOf(id);
+    if (known !== null) return known;
+    if (!this.isListLoaded) await this.loadList();
+    return this.workspaceAgentIdOf(id);
+  }
+
+  /** Read one request and show it, or the unavailable placeholder when it
+   * cannot be answered any more, or that it could not be read when nobody
+   * answered or its machine could not be asked. */
   private async fetchDetail(id: string): Promise<void> {
-    const response = await this.fetcher()(requestDetailUrl(id));
-    this.isDetailLoading = false;
-    if (!response.ok) {
-      this.detail = { kind: "unavailable", message: "" };
-      this.redraw();
+    const workspaceId = await this.workspaceIdFor(id);
+    let material: RequestMaterial;
+    try {
+      // A request no workspace is known for is one that is not pending: a stale
+      // link, which says so instead of asking for anything.
+      material =
+        workspaceId === null
+          ? { kind: "UNAVAILABLE", message: "It may have expired, or it was opened from an old link." }
+          : await loadRequestMaterial(this.platform, workspaceId, id);
+    } catch (error) {
+      if (!(error instanceof UnreadableRequestError)) throw error;
+      if (this.selectedId === id) this.showRequestUnread(error.failure);
       return;
     }
-    const body = (await response.json()) as { detail: InboxDetail };
-    this.detail = body.detail;
-    this.seedEditableStateFromDetail(body.detail);
+    if (this.selectedId !== id) return;
+    this.showMaterial(material);
+  }
+
+  private showRequestUnread(failure: MachineFailure): void {
+    this.isDetailLoading = false;
+    this.material = null;
+    this.accountCheck = null;
+    this.approvalProgress = null;
+    const detail: InboxDetail = {
+      kind: "request_unread",
+      error: failure.error,
+    };
+    this.detail = detail;
+    this.seedEditableStateFromDetail(detail);
+    this.redraw();
+  }
+
+  private showMaterial(material: RequestMaterial): void {
+    this.isDetailLoading = false;
+    this.material = material;
+    this.accountCheck = null;
+    const detail = this.detailFrom(material);
+    this.detail = detail;
+    this.seedEditableStateFromDetail(detail);
+    if (material.kind === "THIRD_PARTY") {
+      this.approvalProgress = newApprovalProgress(material.state);
+      this.prepareSignInIfPending(material.request);
+      if (detail.kind === "predefined") void this.checkAccounts(material.request, detail);
+    }
+    this.redraw();
+  }
+
+  /** Say that a sign-in is likely to follow, for a dialog whose Approve runs
+   * one: a platform whose browser takes time to make ready starts on it while
+   * the request is read. */
+  private prepareSignInIfPending(request: PermissionRequest): void {
+    if (this.isDisposed) return;
+    if (this.isBrowserSignInPending()) this.platform.machine.credentials.prepareSignIn(request.workspace_id);
+  }
+
+  private detailFrom(material: RequestMaterial): InboxDetail {
+    switch (material.kind) {
+      case "UNAVAILABLE":
+        return { kind: "unavailable", message: material.message };
+      case "MACHINE_UNREADABLE":
+        return {
+          kind: "machine_unreadable",
+          error: material.failure.error,
+          remedy: material.failure.remedy,
+          isReportable: material.failure.isReportable,
+        };
+      case "COMPUTER":
+        if (material.otherDeviceIds !== null)
+          return {
+            kind: "other_computer",
+            rationale: material.request.rationale,
+            device_ids: [...material.otherDeviceIds],
+            is_client_without_computer: material.isClientWithoutComputer,
+          };
+        // The backend computes the dialog of each kind that concerns a
+        // computer; a request with none is one no handler owns.
+        return material.detail === null
+          ? { kind: "unsupported", message: "Unsupported request type" }
+          : (material.detail as unknown as InboxDetail);
+      case "THIRD_PARTY": {
+        const { request, state, thisComputer } = material;
+        const hasBrowserSignIn = this.platform.capabilities.hasServiceSignIn;
+        return request.kind === "predefined"
+          ? buildPredefinedDialog(
+              request,
+              state.snapshot,
+              state.catalog,
+              thisComputer,
+              this.accountCheck,
+              hasBrowserSignIn,
+            )
+          : buildCustomServiceDialog(request, state.snapshot, state.catalog, thisComputer, hasBrowserSignIn);
+      }
+    }
+  }
+
+  /** Ask the machine, over the network, whether the stored accounts of the
+   * request's service still work, while the dialog is already up. When it
+   * answers, an account that does not work gains its hint, and Approve signs
+   * it in again first. An approval sent before then is carried out as for an
+   * account nothing is known of: the grant is written. */
+  private async checkAccounts(request: PermissionRequest, detail: PredefinedPermissionDetail): Promise<void> {
+    if (!detail.account_choices.some((choice) => choice.is_stored)) return;
+    this.isAccountCheckRunning = true;
+    const checked = await this.platform.machine.credentials.check(request.workspace_id, {
+      service: detail.service_name,
+    });
+    const material = this.material;
+    if (material === null || material.kind !== "THIRD_PARTY" || material.request !== request) return;
+    this.isAccountCheckRunning = false;
+    // A check that did not answer leaves each account as the snapshot showed it.
+    if (checked.ok) {
+      this.accountCheck = checked.body;
+      // The dialog is drawn again from the same request: what the user has
+      // ticked and picked since is theirs, and stays.
+      this.detail = this.detailFrom(material);
+      this.prepareSignInIfPending(request);
+    }
     this.redraw();
   }
 
@@ -749,11 +938,14 @@ export class InboxModel {
     const detail = this.detail;
     if (detail === null) return null;
     if (detail.kind === "custom_service") {
+      // A service this client cannot connect at all says why where the form
+      // would be, with nothing to fill in.
+      if (detail.unconnectable_reason !== null) return { parameters: [], message: detail.unconnectable_reason };
       // A custom service has no account picker to gate on, and its form cannot
       // be part of the first render: the service does not exist until Approve
-      // registers it, so it has no credential command to build inputs from
-      // until then. The server asks on the first Approve, and the answer
-      // arrives as feedback.
+      // registers it, so it has no credential fields to build inputs from
+      // until then. The first Approve registers it and comes back asking for
+      // the form (`approveCustomServiceRequest`), which arrives as feedback.
       return this.manualCredentialsFeedback?.prompt ?? null;
     }
     if (detail.kind !== "predefined" || !this.hasManualCredentialsFormForSelection()) return null;
@@ -816,8 +1008,9 @@ export class InboxModel {
     // is on: the dialog points at the switch instead of offering Approve.
     if (detail.kind === "remote_execution") return detail.is_setting_enabled;
     // A custom service has nothing to choose: one fixed permission on a scope
-    // pinned to one domain. The credential form, when the server has asked for
-    // one, is already covered by the incompleteness check above.
+    // pinned to one domain. The credential form, once an Approve has come back
+    // asking for one, is already covered by the incompleteness check above,
+    // as is a service this client cannot connect at all.
     if (detail.kind === "custom_service") return true;
     return false;
   }
@@ -864,23 +1057,12 @@ export class InboxModel {
     );
   }
 
+  /** The choices of a dialog for a computer's own feature, as its grant route takes them. */
   private buildGrantForm(): FormData {
     const form = new FormData();
     const detail = this.detail;
     if (detail === null) return form;
-    if (detail.kind === "predefined") {
-      for (const permission of submittedPermissions(
-        this.checkedPermissions,
-        detail.wildcard_permission,
-      )) {
-        form.append("permissions", permission);
-      }
-      form.append("account", this.selectedAccount);
-      if (detail.proxy !== null) {
-        form.append("proxy", this.isProxyOn ? "true" : "false");
-      }
-      this.appendManualCredentialFields(form);
-    } else if (detail.kind === "workspace") {
+    if (detail.kind === "workspace") {
       for (const permission of this.checkedPermissions)
         form.append("permissions", permission);
       form.append("target_scope", this.targetScope);
@@ -892,31 +1074,18 @@ export class InboxModel {
       );
       form.append("sync", this.isSharePathSynced ? "true" : "false");
       form.append("sync_conflict", this.sharePathSyncConflict);
-    } else if (detail.kind === "custom_service") {
-      // The domain is fixed at request time, so a custom-service approval
-      // carries only the proxy choice, when the dialog drew the switch, and
-      // the credentials the server asked for (a service with no browser
-      // sign-in); the first Approve sends none.
-      if (detail.proxy !== null) {
-        form.append("proxy", this.isProxyOn ? "true" : "false");
-      }
-      this.appendManualCredentialFields(form);
     } else {
       // Accounts and remote-execution grants carry no parameters (all-or-nothing approve).
     }
     return form;
   }
 
-  /** Carry the open credential form's values back so the server can run the command. */
-  private appendManualCredentialFields(form: FormData): void {
+  /** What the open credential form carries, or null when no form is up, or
+   * the one that is up has nothing to fill in. */
+  private typedCredentials(): ApprovalContext["typed"] {
     const prompt = this.manualCredentialsPrompt();
-    if (prompt === null || prompt.parameters.length === 0) return;
-    const values: Record<string, string> = {};
-    for (const parameter of prompt.parameters) {
-      values[parameter.name] = this.manualCredentialValues[parameter.name] ?? "";
-    }
-    form.append("manual_credentials", JSON.stringify(values));
-    form.append("account_name", this.manualAccountName);
+    if (prompt === null || prompt.parameters.length === 0) return null;
+    return { valueByParameterName: { ...this.manualCredentialValues }, accountName: this.manualAccountName };
   }
 
   /** Whether Approve will run a browser sign-in before it grants anything.
@@ -932,8 +1101,9 @@ export class InboxModel {
    * has chosen to type credentials into that form instead of signing in --
    * the form being up is what says so.
    *
-   * A custom service signs in through a browser exactly when the request
-   * carries a login URL. */
+   * A custom service signs in through a browser exactly when its dialog
+   * carries a login URL, which it does for a request that names one on a
+   * client with a browser to sign in with. */
   isBrowserSignInPending(): boolean {
     const detail = this.detail;
     if (detail === null) return false;
@@ -965,7 +1135,7 @@ export class InboxModel {
       this.isBrowserImportOfferOpen = true;
       this.browserImportOfferRequestId = this.selectedId;
       // Shown is what counts, whatever the answer: it is offered once.
-      void markBrowserImportOffered(this.fetcher());
+      void markBrowserImportOffered(this.platform);
       this.redraw();
       return;
     }
@@ -992,7 +1162,7 @@ export class InboxModel {
   private async shouldOfferBrowserImport(): Promise<boolean> {
     if (this.isBrowserImportOfferSettled || !this.isLatchkeyBrowserSignInPending()) return false;
     this.isBrowserImportOfferSettled = true;
-    return isBrowserImportOfferDue(this.fetcher());
+    return isBrowserImportOfferDue(this.platform);
   }
 
   /** "Import from Chrome": run the import, then on to the sign-in the Approve
@@ -1041,83 +1211,259 @@ export class InboxModel {
   private async submitApproval(): Promise<void> {
     const resolvedId = this.selectedId;
     if (resolvedId === null || !this.isApproveAllowed()) return;
-    const body = this.buildGrantForm();
-    const isSendingCredentials = body.has("manual_credentials");
+    const material = this.material;
+    const isSendingCredentials = this.typedCredentials() !== null;
     this.isApproveBusy = true;
     this.isProgressShown = true;
     this.approvalError = null;
     this.approvalRemedy = null;
     // Drop the previous attempt's feedback; the form itself stays visible
     // (it belongs to the detail) with everything the user typed.
+    const typed = this.typedCredentials();
     this.manualCredentialsFeedback = null;
     this.redraw();
     try {
-      const response = await this.fetcher()(`/requests/${encodeURIComponent(resolvedId)}/grant`, {
-        method: "POST",
-        body,
-      });
-      if (!response.ok) {
-        const body = await readResponseBody(response);
-        const isResolved = isRequestResolvedFromBody(body);
-        if (isResolved) this.markRequestGone(resolvedId);
-        if (this.selectedId !== resolvedId) return;
-        this.showApprovalFailure(
-          errorFromSentenceResponse(
-            APPROVE_WHAT_FAILED,
-            { status: response.status, body },
-            { isRetryable: !isResolved },
-          ),
-          remedyFromBody(body),
-          // 409: someone else answered it first.
-          response.status !== 409,
-        );
-        return;
-      }
-      const data = (await response.json()) as GrantResponse;
-      if (data.outcome === "GRANTED" || data.outcome === "DENIED") {
-        this.announceResolved(
-          resolvedId,
-          data.outcome === "GRANTED" ? "granted" : "denied",
-        );
-        this.close();
-        return;
-      }
-      if (this.selectedId !== resolvedId) return;
-      this.isProgressShown = false;
-      if (data.outcome === "NEEDS_MANUAL_CREDENTIALS") {
-        // Keep whatever the user already typed: a rejected credential is
-        // usually one field away from being right.
-        this.manualCredentialsFeedback = {
-          prompt: data.manual_credentials ?? { parameters: [], message: data.message ?? "" },
-          isRejection: isSendingCredentials,
-          details: data.detail ?? "",
-        };
-        this.isFailureScrollPending = this.isManualCredentialsFailureShown();
+      if (material !== null && material.kind === "THIRD_PARTY") {
+        this.showApprovalOutcome(resolvedId, await this.approveThirdParty(material, typed), isSendingCredentials);
       } else {
-        // FAILED (and anything unrecognized): request stays pending; show
-        // the reason, scrolled into view, and let the user retry.
-        this.showApprovalFailure(
-          {
-            message: data.message || fallbackErrorSentence(APPROVE_WHAT_FAILED),
-            details: data.detail ?? "",
-          },
-          data.remedy ?? null,
-        );
+        await this.submitComputerApproval(resolvedId);
       }
     } catch {
-      if (this.selectedId !== resolvedId) return;
-      this.showApprovalFailure(
-        errorFromResponse(
-          APPROVE_WHAT_FAILED,
-          { status: 0, body: null },
-          { plainReason: APPROVE_NO_RESPONSE_SENTENCE },
-        ),
-        null,
-      );
+      // Whatever is told of a verdict (the list, the page that closes) may
+      // throw, and that too reads as an approval that got no answer.
+      this.showNoResponse(resolvedId);
     } finally {
+      // An approval that stopped may have connected an account or registered a service first, which a
+      // read from before it does not show.
+      forgetWarmedRequestDetails();
       this.isApproveBusy = false;
+      this.isSignInRunning = false;
+      this.signInWorkspaceId = null;
       this.redraw();
     }
+  }
+
+  private showNoResponse(resolvedId: string): void {
+    if (this.selectedId !== resolvedId) return;
+    const failure = this.failureOf(APPROVE_REQUEST, { status: 0, body: null });
+    this.showApprovalFailure(failure.error, null);
+  }
+
+  /** Approve a request for a third-party service: the sequence of operations
+   * its kind takes, from the step the last attempt stopped at. */
+  private approveThirdParty(
+    material: Extract<RequestMaterial, { kind: "THIRD_PARTY" }>,
+    typed: ApprovalContext["typed"],
+  ): Promise<ApprovalOutcome> {
+    const detail = this.detail;
+    this.approvalProgress ??= newApprovalProgress(material.state);
+    const context: ApprovalContext = {
+      platform: this.platform,
+      workspaceId: material.request.workspace_id,
+      request: material.request,
+      isKeptOnMachine: material.isKeptOnMachine,
+      thisComputer: material.thisComputer,
+      progress: this.approvalProgress,
+      isProxyOn: this.isProxyOn,
+      typed,
+      onSignInRunning: (isRunning) => {
+        this.isSignInRunning = isRunning;
+        this.signInWorkspaceId = isRunning ? material.request.workspace_id : null;
+        this.redraw();
+      },
+    };
+    if (detail !== null && detail.kind === "predefined")
+      return approvePredefinedRequest(
+        context,
+        detail,
+        this.selectedAccount,
+        submittedPermissions(this.checkedPermissions, detail.wildcard_permission),
+      );
+    if (detail !== null && detail.kind === "custom_service") return approveCustomServiceRequest(context, detail);
+    throw new Error("The dialog on screen is not one this request can be approved from.");
+  }
+
+  private showApprovalOutcome(resolvedId: string, outcome: ApprovalOutcome, isSendingCredentials: boolean): void {
+    if (outcome.kind === "GRANTED" || outcome.kind === "DENIED") {
+      this.finishWithVerdict(resolvedId, outcome.kind, outcome.telling);
+      return;
+    }
+    if (outcome.kind === "ALREADY_RESOLVED") {
+      const isAccountLeftConnected = outcome.verdict === "DENIED" && outcome.isAccountConnected;
+      if (isAccountLeftConnected) this.options.onPermissionsChangedWithoutVerdict?.();
+      this.finishAlreadyResolved(
+        resolvedId,
+        outcome.verdict,
+        isAccountLeftConnected ? DENIED_ELSEWHERE_ACCOUNT_CONNECTED_NOTICE : alreadyResolvedNotice(outcome.verdict),
+      );
+      return;
+    }
+    if (outcome.kind === "FAILED" && outcome.isRequestGone) this.markRequestGone(resolvedId);
+    if (this.selectedId !== resolvedId) return;
+    this.isProgressShown = false;
+    if (outcome.kind === "CANCELLED") {
+      // A Cancel that had failed said so; the sign-in has ended all the same.
+      this.approvalError = null;
+      this.approvalRemedy = null;
+      return;
+    }
+    if (outcome.kind === "NEEDS_CREDENTIALS") {
+      // Keep whatever the user already typed: a rejected credential is
+      // usually one field away from being right.
+      this.manualCredentialsFeedback = {
+        prompt: outcome.prompt,
+        isRejection: outcome.isRejection && isSendingCredentials,
+        details: outcome.details,
+      };
+      this.isFailureScrollPending = this.isManualCredentialsFailureShown();
+      return;
+    }
+    // The request stays pending: show the reason, scrolled into view, and let
+    // the user approve again, which starts from the step that failed.
+    this.showApprovalFailure(outcome.failure.error, outcome.failure.remedy, outcome.failure.isReportable);
+  }
+
+  /** A request got its verdict from this page: tell whoever listens and
+   * close. `telling` resolves to whether the agent was told, which the page
+   * does not wait for: a notice that did not reach its chat is said over
+   * whatever is on screen by then. */
+  private finishWithVerdict(requestId: string, verdict: RequestVerdictWord, telling: Promise<boolean>): void {
+    const workspaceAgentId = this.workspaceAgentIdOf(requestId);
+    this.announceResolved(requestId, VERDICT_BY_WORD[verdict]);
+    this.close();
+    void telling.then((isAgentTold) => {
+      if (!isAgentTold) this.raiseNotice(agentNotToldNotice(verdict), workspaceAgentId);
+    });
+  }
+
+  /** Another client gave the request its verdict first: what listens is
+   * told that verdict, the dialog closes, and the page says `notice`. */
+  private finishAlreadyResolved(
+    requestId: string,
+    verdict: RequestVerdictWord,
+    notice: ClosedRequestNotice = alreadyResolvedNotice(verdict),
+  ): void {
+    const workspaceAgentId = this.workspaceAgentIdOf(requestId);
+    this.announceResolved(requestId, VERDICT_BY_WORD[verdict]);
+    this.close();
+    this.raiseNotice(notice, workspaceAgentId);
+  }
+
+  private raiseNotice(notice: ClosedRequestNotice, workspaceAgentId: string | null): void {
+    this.errorDialogs.show({
+      title: notice.title,
+      error: { message: notice.message, details: "" },
+      isBugReportOffered: false,
+      workspaceAgentId,
+    });
+  }
+
+  /** Record on the machine that keeps it the verdict the backend's grant
+   * route came to for a request for a computer's own feature, and tell the
+   * agent what that route worded for it. */
+  private async recordComputerVerdict(
+    material: Extract<RequestMaterial, { kind: "COMPUTER" }>,
+    verdict: RequestVerdictWord,
+    message: string,
+  ): Promise<void> {
+    const { request } = material;
+    const resolvedId = request.request_id;
+    const resolved = await this.platform.machine.requests.resolveKept(request.workspace_id, {
+      request_id: resolvedId,
+      verdict,
+    });
+    if (!resolved.ok) {
+      const given = verdictAlreadyGiven(resolved);
+      // This computer's grant was written before the machine was asked, and is no part of the verdict it keeps.
+      if (verdict === "GRANTED" && given !== "GRANTED") this.options.onPermissionsChangedWithoutVerdict?.();
+      if (given !== null) {
+        const isGrantedHereAlone = verdict === "GRANTED" && given === "DENIED";
+        this.finishAlreadyResolved(
+          resolvedId,
+          given,
+          isGrantedHereAlone ? deniedElsewhereGrantedHereNotice(request.kind) : alreadyResolvedNotice(given),
+        );
+        return;
+      }
+      const code = refusalCodeOf(resolved);
+      if (code === "UNKNOWN_REQUEST" || code === "REQUEST_RESOLVED") this.markRequestGone(resolvedId);
+      if (this.selectedId !== resolvedId) return;
+      const failure = this.failureOf(RESOLVE_REQUEST, resolved);
+      this.showApprovalFailure(
+        verdict === "GRANTED" ? withGrantOnThisComputer(failure.error, request.kind) : failure.error,
+        failure.remedy,
+        failure.isReportable,
+      );
+      return;
+    }
+    const resolution = VERDICT_BY_WORD[verdict];
+    const notice = resolutionNoticeFrom(message || requestAnsweredMessage(resolution), resolution, resolvedId);
+    this.finishWithVerdict(resolvedId, verdict, tellAgent(this.platform, request, notice, resolution));
+  }
+
+  /** Approve a request for a computer's own feature, through the grant route it has. */
+  private async submitComputerApproval(resolvedId: string): Promise<void> {
+    const material = this.material;
+    const body = this.buildGrantForm();
+    const result = await this.platform.machine.requests.grant(resolvedId, body);
+    // An approval answered with something that is not JSON is told as one
+    // that got no answer.
+    if (result.status === 0 || (result.ok && !isReadableAnswer(result.body))) {
+      this.showNoResponse(resolvedId);
+      return;
+    }
+    if (!result.ok) {
+      const isResolved = isRequestResolvedFromBody(result.body);
+      if (isResolved) this.markRequestGone(resolvedId);
+      if (this.selectedId !== resolvedId) return;
+      this.showApprovalFailure(
+        errorFromSentenceResponse(
+          APPROVE_WHAT_FAILED,
+          { status: result.status, body: result.body },
+          { isRetryable: !isResolved },
+        ),
+        remedyFromBody(result.body),
+        // 409: someone else answered it first.
+        result.status !== 409,
+      );
+      return;
+    }
+    const data = result.body as GrantResponse;
+    if (data.outcome === "GRANTED" || data.outcome === "DENIED") {
+      if (material !== null && material.kind === "COMPUTER" && material.isKeptOnMachine) {
+        await this.recordComputerVerdict(material, data.outcome, data.message ?? "");
+        return;
+      }
+      // CLEANUP: delete this ending, with the verdict the backend's /requests/<id>/grant route records and
+      // tells the agent itself, in phase 14 of specs/web-desktop-consolidation/spec.md, once every machine keeps
+      // and answers its own requests.
+      this.finishWithVerdict(resolvedId, data.outcome, Promise.resolve(true));
+      return;
+    }
+    if (this.selectedId !== resolvedId) return;
+    this.isProgressShown = false;
+    // FAILED (and anything unrecognized): request stays pending; show
+    // the reason, scrolled into view, and let the user retry.
+    this.showApprovalFailure(
+      {
+        message: data.message || fallbackErrorSentence(APPROVE_WHAT_FAILED),
+        details: data.detail ?? "",
+      },
+      data.remedy ?? null,
+    );
+  }
+
+  /** End the browser sign-in an approval is waiting on. The approval then
+   * ends as cancelled, and the request waits for another Approve. */
+  async cancelSignIn(): Promise<void> {
+    const workspaceId = this.signInWorkspaceId;
+    if (!this.isSignInRunning || workspaceId === null) return;
+    const cancelled = await this.platform.machine.credentials.cancelSignIn(workspaceId);
+    // The sign-in still runs, and Approve stays busy for as long as it does.
+    if (cancelled.ok || this.signInWorkspaceId !== workspaceId || !this.isSignInRunning) return;
+    const failure = this.failureOf(CANCEL_SIGN_IN, cancelled);
+    this.showApprovalFailure(failure.error, failure.remedy, failure.isReportable);
+    this.redraw();
   }
 
   private showApprovalFailure(error: UserFacingError, remedy: ErrorRemedy | null, isReportable = true): void {
@@ -1155,14 +1501,153 @@ export class InboxModel {
     if (resolvedId === null) return;
     if (this.showRefusalOfSelectedRequest()) return;
     this.denyingIds.add(resolvedId);
+    const material = this.material;
+    const workspaceAgentId = this.workspaceAgentIdOf(resolvedId);
     this.announceResolved(resolvedId, "denied");
-    // Fire-and-forget (keepalive) so the user never waits on the mngr
-    // message round trip and the next-item swap starts immediately.
-    void this.fetcher()(`/requests/${encodeURIComponent(resolvedId)}/deny`, {
-      method: "POST",
-      keepalive: true,
-    }).catch(() => undefined);
+    // Fire-and-forget (keepalive) so the user never waits on the round trip
+    // that tells the agent.
+    if (material !== null && material.kind !== "UNAVAILABLE" && material.isKeptOnMachine) {
+      void this.denyOnMachine(material, workspaceAgentId);
+    } else if (material !== null && (material.kind === "THIRD_PARTY" || material.kind === "MACHINE_UNREADABLE")) {
+      void this.denyThirdParty(material, workspaceAgentId);
+    } else {
+      // CLEANUP: delete this fallback with the backend's /requests/<id>/deny route, in phase 14 of
+      // specs/web-desktop-consolidation/spec.md, once every machine keeps and answers its own requests.
+      void this.platform.machine.requests.deny(resolvedId);
+    }
     this.close();
+  }
+
+  // CLEANUP: delete `denyThirdParty`, and the branch of `deny` that calls it, with the backend's
+  // requests/<id>/resolve route, in phase 14 of specs/web-desktop-consolidation/spec.md, once every machine keeps
+  // and answers its own requests.
+  /** Deny a request for a third-party service: its verdict alone, with the
+   * notice that tells the agent. */
+  private async denyThirdParty(
+    material: Extract<RequestMaterial, { kind: "THIRD_PARTY" | "MACHINE_UNREADABLE" }>,
+    workspaceAgentId: string | null,
+  ): Promise<void> {
+    const { request } = material;
+    // Sent first, and kept alive: the verdict has to outlive the page.
+    const resolving = this.platform.machine.requests.resolve(request.workspace_id, request.request_id, {
+      verdict: "DENIED",
+      notice: resolutionNotice(this.denialMessage(material), "denied", request.request_id),
+    });
+    await this.removeAbandonedRegistration(request, workspaceAgentId);
+    const resolved = await resolving;
+    if (!resolved.ok) this.showDenialNotRecorded(request.request_id, resolved, workspaceAgentId);
+  }
+
+  /** A denial was announced when its dialog closed, and its verdict was then
+   * refused or went unanswered. A request that is gone, or has a verdict
+   * already, leaves nothing to say. Any other is still pending: the page
+   * says so over whatever is on screen, and the list it was dropped from is
+   * read again. The agent is told nothing. */
+  private showDenialNotRecorded(
+    requestId: string,
+    refused: Extract<RequestResult, { ok: false }>,
+    workspaceAgentId: string | null,
+  ): void {
+    const code = refusalCodeOf(refused);
+    if (code === "UNKNOWN_REQUEST" || code === "REQUEST_RESOLVED") return;
+    this.denyingIds.delete(requestId);
+    const failure = this.failureOf(DENY_REQUEST, refused);
+    this.errorDialogs.show({
+      title: DENIAL_NOT_RECORDED_TITLE,
+      error: failure.error,
+      isBugReportOffered: failure.isReportable,
+      workspaceAgentId,
+    });
+    this.options.onDenialNotRecorded?.(requestId);
+  }
+
+  /** Deny a request the workspace's machine keeps, whatever its kind: the
+   * machine records the verdict, and the agent is then told from here. The
+   * page has closed by the time either answers, so what is left to say is
+   * raised over whatever is on screen. */
+  private async denyOnMachine(material: PendingMaterial, workspaceAgentId: string | null): Promise<void> {
+    const { request } = material;
+    const message =
+      material.kind === "COMPUTER"
+        ? computerRequestDeniedMessage(request.kind, request.payload)
+        : this.denialMessage(material);
+    // Sent first, and kept alive: the verdict has to outlive the page.
+    const resolving: Promise<RequestResult> = this.platform.machine.requests.resolveKept(request.workspace_id, {
+      request_id: request.request_id,
+      verdict: "DENIED",
+    });
+    if (material.kind !== "COMPUTER") await this.removeAbandonedRegistration(request, workspaceAgentId);
+    const resolved = await resolving;
+    if (!resolved.ok) {
+      // Approved somewhere else first: the denial announced here is taken back.
+      if (verdictAlreadyGiven(resolved) === "GRANTED") {
+        this.announceResolved(request.request_id, "granted");
+        this.raiseNotice(alreadyResolvedNotice("GRANTED"), workspaceAgentId);
+        return;
+      }
+      this.showDenialNotRecorded(request.request_id, resolved, workspaceAgentId);
+      return;
+    }
+    const notice = resolutionNotice(message, "denied", request.request_id);
+    if (!(await tellAgent(this.platform, request, notice, "denied")))
+      this.raiseNotice(agentNotToldNotice("DENIED"), workspaceAgentId);
+  }
+
+  /** Take back a registration this dialog's approval made and connected
+   * nothing to, with the denial of the request that asked for it. The page
+   * has closed by then, so a removal that failed is said over whatever is
+   * on screen. */
+  private async removeAbandonedRegistration(request: PermissionRequest, workspaceAgentId: string | null): Promise<void> {
+    const progress = this.approvalProgress;
+    if (request.kind !== "custom-service" || progress === null || !progress.didRegisterService || progress.account !== null)
+      return;
+    const payload = readCustomServicePayload(request);
+    const serviceName = customServiceName(payload.domain, payload.scheme);
+    const removed = await this.platform.machine.services.remove(request.workspace_id, { service: serviceName });
+    if (removed.ok) return;
+    const failure = this.failureOf(removeRegistrationAction(payload.domain), removed);
+    this.errorDialogs.show({
+      title: REGISTRATION_NOT_REMOVED_TITLE,
+      error: failure.error,
+      isBugReportOffered: failure.isReportable,
+      workspaceAgentId,
+    });
+  }
+
+  /** What the agent is told of a denial. A dialog that offered nothing but
+   * Deny says why, so the agent does not ask again for what no one here can
+   * set up. */
+  private denialMessage(material: Extract<RequestMaterial, { kind: "THIRD_PARTY" | "MACHINE_UNREADABLE" }>): string {
+    const { request } = material;
+    const detail = this.detail;
+    if (request.kind === "custom-service") {
+      const payload = readCustomServicePayload(request);
+      const baseApiUrl = baseApiUrlForDomain(payload.domain, payload.scheme);
+      // The catalog an approval read last may show the service another way
+      // than the one the dialog was drawn from.
+      const catalog = (this.approvalProgress?.state ?? (material.kind === "THIRD_PARTY" ? material.state : null))?.catalog;
+      if (catalog === undefined) return customServiceDeniedMessage(baseApiUrl);
+      const connect = customServiceConnect(
+        existingCustomService(catalog, payload),
+        payload,
+        this.platform.capabilities.hasServiceSignIn,
+      );
+      if (connect === "NEEDS_BROWSER_SIGN_IN") return customServiceDeniedNeedsBrowserSignInMessage(baseApiUrl);
+      return isCustomServiceUnconnectable(catalog, payload)
+        ? customServiceDeniedCannotSetUpMessage(baseApiUrl)
+        : customServiceDeniedMessage(baseApiUrl);
+    }
+    const scope = readPredefinedPayload(request).scope;
+    const found = material.kind === "THIRD_PARTY" ? findScope(material.state.catalog, scope) : null;
+    // Even a request for a scope the catalog lacks can be denied, by its scope's own name.
+    const displayName = found?.info.displayName ?? scope;
+    if (detail === null || detail.kind !== "predefined" || !isPredefinedDialogUnanswerable(detail))
+      return predefinedDeniedMessage(displayName);
+    // A service that signs in through a browser can be set up, by a client
+    // that has one: the agent is told so, and not that no one can.
+    return found?.service.sign_in.is_browser_supported === true
+      ? predefinedDeniedNeedsBrowserSignInMessage(displayName)
+      : predefinedDeniedCannotSetUpMessage(displayName);
   }
 
   /** Record `requestIds` as the pending set already on screen, so the first
@@ -1211,5 +1696,15 @@ export class InboxModel {
       return;
     }
     await this.loadList();
+    // A page can open on a request before anything has said it is pending,
+    // where the pending requests are read and not sent. It then reads as
+    // gone, and is read again once it is named as waiting.
+    if (
+      selected !== null &&
+      this.selectedId === selected &&
+      this.detail?.kind === "unavailable" &&
+      requestIds.includes(selected)
+    )
+      await this.reloadDetail();
   }
 }

@@ -38,6 +38,7 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.ids import InvalidRandomIdError
 from imbue.minds.desktop_client.backend_resolver import resolve_workspace_display_name
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
+from imbue.minds.desktop_client.responses import json_response
 from imbue.minds.desktop_client.responses import make_json_error_response
 from imbue.minds.desktop_client.settings.resolve import ResolvedClientPermission
 from imbue.minds.desktop_client.settings.resolve import SettingsResolutionContext
@@ -47,7 +48,6 @@ from imbue.minds.desktop_client.settings.schema import ClientPermissionName
 from imbue.minds.desktop_client.settings.schema import ClientPermissionSource
 from imbue.minds.desktop_client.settings.storage import load_settings_context
 from imbue.minds.desktop_client.state import get_state
-from imbue.minds.desktop_client.ui_api_permissions import json_response
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
 from imbue.minds.desktop_client.ui_models import UiClientPermissionDecision
 from imbue.minds.desktop_client.ui_models import UiClientPermissionRow

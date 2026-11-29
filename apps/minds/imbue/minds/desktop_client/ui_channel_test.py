@@ -258,7 +258,7 @@ _SNAPSHOT_FRAME_TYPES = [
     "requests",
     "discovery_health",
     "notifications",
-    "workspace_updates",
+    "workspace_update_facts",
     "environment",
     "device_resources",
 ]

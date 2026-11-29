@@ -4,34 +4,21 @@
 //
 // Entries key on `id` (the workspace's agent_id -- its stable, singular
 // identity), and carry `host_id` (the logical machine currently running it:
-// VM / container / remote host). Content URLs (`/goto/<workspace-id>/`, the
-// `agent-<hex>.localhost` origin family) are keyed by the workspace id too,
-// so they survive the workspace changing machines; host_id remains only for
+// VM / container / remote host). The addresses a workspace is reached at,
+// which the platform builds, are keyed by the workspace id too, so they
+// survive the workspace changing machines; host_id remains only for
 // legacy-coordinate resolution.
 
-import type { UiWorkspaceEntry, UiWorkspacesMessage } from "../channel/messages";
+import type { UiWorkspaceEntry, UiWorkspacesMessage } from "../platform/feed/messages";
 import type { RemoteTileState } from "../generated/ui";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
 import {
   isSharedEntry,
   isSharedRouteId,
   primaryLink,
   shareKeyOfRouteId,
 } from "./sharedWithMe";
-
-// The canonical content origin is agent-keyed (the workspace id); host-keyed
-// origins are the legacy shape a stale frame may still sit on before the
-// plugin's redirect heals it, so both families are expected senders.
-const WORKSPACE_ORIGIN_FAMILY =
-  /^(?:[a-z0-9_-]+\.)*(?:host|agent)-[a-f0-9]+\.(?:localhost|127\.0\.0\.1)$/i;
-
-/** Whether `origin` is one of the workspace content origins the forward serves. */
-export function isWorkspaceOrigin(origin: string): boolean {
-  try {
-    return WORKSPACE_ORIGIN_FAMILY.test(new URL(origin).hostname);
-  } catch {
-    return false;
-  }
-}
 
 export interface AccentCacheEntry {
   accent: string | null;
@@ -57,6 +44,8 @@ export class WorkspacesStore {
   private pendingSharedLoadUrlByShareKey = new Map<string, string>();
   /** Every id (and host id) a shared row has ever been listed under: a share stays one after its row is gone. */
   private sharedAnyIds = new Set<string>();
+
+  constructor(private readonly platform: PlatformAdapter = getPlatform()) {}
 
   applyWorkspacesMessage(message: UiWorkspacesMessage): void {
     this.workspaces = message.workspaces;
@@ -159,13 +148,8 @@ export class WorkspacesStore {
   }
 
   workspaceFrameUrl(anyId: string, soloWindowId: string | null = null, isSoloReopened = false): string {
-    // Content URLs are keyed by the workspace id (the /goto/ bridge and the
-    // origin family both route it); a host id from persisted state resolves
-    // through the alias map. A popout asks the workspace shell for one window
-    // edge to edge: the shell's `?solo=` boot parameter rides through the
-    // bridge's own `next`, which the /goto/ handler forwards as a same-origin
-    // path, with `reopened=1` beside it for a popout the app reopened (a
-    // restore), whose shell then trusts the stored layout at once.
+    // Content URLs are keyed by the workspace id; a host id from persisted
+    // state resolves through the alias map.
     // A shared row's frame goes to the share URL (specs/shared-with-me, S11),
     // through the open's redeem page when the open signs the partition in on
     // the way: there is no local forward for someone else's workspace, and the
@@ -177,12 +161,7 @@ export class WorkspacesStore {
     // the list) has nothing to load: never the local forward of someone
     // else's workspace id.
     if (this.isSharedRow(anyId)) return "about:blank";
-    const workspaceScoped = this.toAgentScopedId(anyId);
-    const gotoPath = "/goto/" + workspaceScoped + "/";
-    if (soloWindowId === null) return "/forward-bridge?next=" + encodeURIComponent(gotoPath);
-    const soloPath = "/?solo=" + encodeURIComponent(soloWindowId) + (isSoloReopened ? "&reopened=1" : "");
-    const bridgeNext = gotoPath + "?next=" + encodeURIComponent(soloPath);
-    return "/forward-bridge?next=" + encodeURIComponent(bridgeNext);
+    return this.platform.workspace.addresses.frameUrl(this.toAgentScopedId(anyId), soloWindowId, isSoloReopened);
   }
 
   isDestroying(anyId: string): boolean {

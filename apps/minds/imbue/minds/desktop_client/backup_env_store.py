@@ -1,21 +1,28 @@
-"""Canonical per-workspace restic env files, owned by the Imbue Studio app.
+"""Per-workspace restic env files, kept by the Imbue Studio app on this computer.
 
-Imbue Studio is the source of truth for how to reach each workspace's restic
-repository. For every workspace with backups configured, Imbue Studio keeps the
-definitive ``restic.env`` (repository URL + backend credentials + the
-workspace's random ``RESTIC_PASSWORD``) here, 0600, under the minds env's
-data dir. The copy inside the workspace at ``data/.secrets/restic.env``
-is just an injected mirror of this file; config changes are made here and
-re-injected whole.
+For every workspace with backups configured, Imbue Studio keeps the whole
+``restic.env`` (repository URL + backend credentials + the workspace's random
+``RESTIC_PASSWORD``) here, 0600, under the minds env's data dir, as the
+workspace's canonical env. Restic runs on this computer with it: to list the
+snapshots behind the home page's badge, and to restore, export and trim.
 
-These files are never auto-deleted -- not even on workspace destroy -- so a
-stopped or destroyed workspace's backups stay reachable for status checks
-and restores.
+A workspace that sets up its own backups makes that file itself
+(``data/.secrets/restic.env`` there), and the copy here is a cache of it, which
+``backup_credentials_mirror`` writes from what the workspace answers. For a
+workspace on a template from before that, Imbue Studio makes the env, and the
+copy inside the workspace is written from this one.
+
+These files outlast a workspace's destroy, so a stopped or destroyed
+workspace's backups stay reachable for status checks and restores. They go
+when the workspace's backup is reaped: its retention has ended, or its
+repository at the backup store is gone.
 """
 
 import hashlib
+import os
 import re
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 from typing import Final
@@ -27,13 +34,11 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.errors import BackupProvisioningError
+from imbue.minds.workspace_programs.backup_support import ENV_ARCHIVE_TIMESTAMP_FORMAT
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.utils.file_utils import atomic_write
 
 _BACKUP_ENV_DIRNAME = "backup_envs"
-# Timestamp format for archived canonical envs (and the workspace-side
-# `restic.env.<date>` rotation) -- filesystem-safe, sortable, UTC.
-ENV_ARCHIVE_TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 # An archive id is exactly one such timestamp, so a client-supplied id can
 # only ever name a file inside the env directory.
 _ENV_ARCHIVE_ID_RE: Final[re.Pattern[str]] = re.compile(r"^\d{8}T\d{6}Z$")
@@ -62,25 +67,25 @@ def has_canonical_env(paths: InstallationPaths, agent_id: AgentId) -> bool:
     return canonical_env_path(paths, agent_id).is_file()
 
 
-def has_archived_env(paths: InstallationPaths, agent_id: AgentId) -> bool:
-    """Return whether a canonical restic.env for ``agent_id`` was ever archived aside (see :func:`archive_canonical_env`)."""
-    return bool(list_archived_envs(paths, agent_id))
+def _read_exact_text(path: Path) -> str:
+    """The file's text exactly as it was written, line endings included.
+
+    A copy's digest is compared with the one the workspace takes of its own file, so the text must not be
+    changed on the way in. Bytes that are no UTF-8 are replaced, as the workspace's reader replaces them.
+    """
+    return path.read_bytes().decode("utf-8", errors="replace")
 
 
-def read_canonical_env(paths: InstallationPaths, agent_id: AgentId) -> str | None:
-    """Return the canonical restic.env contents for ``agent_id``, or None if absent."""
-    path = canonical_env_path(paths, agent_id)
+def _read_env_file(path: Path, description: str) -> str | None:
     if not path.is_file():
         return None
     try:
-        return path.read_text()
+        return _read_exact_text(path)
     except OSError as e:
-        raise BackupProvisioningError(f"Could not read canonical restic.env at {path}: {e}") from e
+        raise BackupProvisioningError(f"Could not read {description} restic.env at {path}: {e}") from e
 
 
-def write_canonical_env(paths: InstallationPaths, agent_id: AgentId, content: str) -> None:
-    """Write (overwriting) the canonical restic.env for ``agent_id``, mode 0600."""
-    path = canonical_env_path(paths, agent_id)
+def _write_env_file(path: Path, content: str, description: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # atomic_write goes through a uniquely named 0600 temp file in the
@@ -91,7 +96,28 @@ def write_canonical_env(paths: InstallationPaths, agent_id: AgentId, content: st
         atomic_write(path, content)
         path.chmod(0o600)
     except OSError as e:
-        raise BackupProvisioningError(f"Could not write canonical restic.env at {path}: {e}") from e
+        raise BackupProvisioningError(f"Could not write {description} restic.env at {path}: {e}") from e
+
+
+def _archive_env_file(path: Path, agent_id: AgentId, now: datetime, description: str) -> Path | None:
+    if not path.is_file():
+        return None
+    archive_path = path.with_name(f"{agent_id}.env.{now.strftime(ENV_ARCHIVE_TIMESTAMP_FORMAT)}")
+    try:
+        path.rename(archive_path)
+    except OSError as e:
+        raise BackupProvisioningError(f"Could not archive {description} restic.env at {path}: {e}") from e
+    return archive_path
+
+
+def read_canonical_env(paths: InstallationPaths, agent_id: AgentId) -> str | None:
+    """Return the canonical restic.env contents for ``agent_id``, or None if absent."""
+    return _read_env_file(canonical_env_path(paths, agent_id), "canonical")
+
+
+def write_canonical_env(paths: InstallationPaths, agent_id: AgentId, content: str) -> None:
+    """Write (overwriting) the canonical restic.env for ``agent_id``, mode 0600."""
+    _write_env_file(canonical_env_path(paths, agent_id), content, "canonical")
 
 
 def env_content_sha256(content: str) -> str:
@@ -106,15 +132,66 @@ def archive_canonical_env(paths: InstallationPaths, agent_id: AgentId, *, now: d
     old repository stays reachable through the archived copy. Returns the
     archive path, or None when no canonical env exists.
     """
-    path = canonical_env_path(paths, agent_id)
-    if not path.is_file():
-        return None
-    archive_path = path.with_name(f"{path.name}.{now.strftime(ENV_ARCHIVE_TIMESTAMP_FORMAT)}")
+    return _archive_env_file(canonical_env_path(paths, agent_id), agent_id, now, "canonical")
+
+
+def _time_after_earlier_archives(paths: InstallationPaths, agent_id: AgentId) -> datetime:
+    """Now, or one second past the workspace's newest archive.
+
+    An archive is named by the second it was made in, so one made within a
+    second of the newest would otherwise take its name.
+    """
+    earlier_archives = list_archived_envs(paths, agent_id)
+    now = datetime.now(timezone.utc)
+    if earlier_archives:
+        now = max(now, earlier_archives[0].archived_at + timedelta(seconds=1))
+    return now
+
+
+def archive_canonical_env_after_earlier_archives(paths: InstallationPaths, agent_id: AgentId) -> Path | None:
+    """Archive the canonical restic.env now, under a name later than every archive the workspace has."""
+    return archive_canonical_env(paths, agent_id, now=_time_after_earlier_archives(paths, agent_id))
+
+
+def write_archived_env(paths: InstallationPaths, agent_id: AgentId, content: str) -> Path:
+    """Keep ``content`` as an archived env of the workspace, under a name later than every archive it has.
+
+    For credentials that are not the canonical env's to move aside: a copy of
+    the env about to be replaced by another repository's.
+    """
+    now = _time_after_earlier_archives(paths, agent_id)
+    canonical_path = canonical_env_path(paths, agent_id)
+    archive_path = canonical_path.with_name(f"{canonical_path.name}.{now.strftime(ENV_ARCHIVE_TIMESTAMP_FORMAT)}")
     try:
-        path.rename(archive_path)
+        archive_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(archive_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, content.encode("utf-8"))
+        finally:
+            os.close(fd)
     except OSError as e:
-        raise BackupProvisioningError(f"Could not archive canonical restic.env at {path}: {e}") from e
+        raise BackupProvisioningError(f"Could not write archived restic.env at {archive_path}: {e}") from e
     return archive_path
+
+
+def replace_canonical_env(paths: InstallationPaths, agent_id: AgentId, content: str) -> bool:
+    """Make ``content`` the canonical env, keeping the one it replaces when that opens another repository.
+
+    The env in use may hold the only copy of its repository's password here, so it is kept as an archive
+    (unless an archive already holds it) before the new one is written whole over it. One for the same
+    repository is replaced outright: the new one holds the same password. Returns whether there was a
+    canonical env that was kept aside.
+    """
+    held = read_canonical_env(paths, agent_id)
+    if held == content:
+        return False
+    is_kept_aside = False
+    if held is not None and repository_of_env(held) != repository_of_env(content):
+        if read_archived_envs_by_repository(paths, agent_id).get(repository_of_env(held)) != held:
+            write_archived_env(paths, agent_id, held)
+            is_kept_aside = True
+    write_canonical_env(paths, agent_id, content)
+    return is_kept_aside
 
 
 def list_archived_envs(paths: InstallationPaths, agent_id: AgentId) -> list[ArchivedBackupEnv]:
@@ -156,7 +233,7 @@ def read_archived_env(paths: InstallationPaths, agent_id: AgentId, archive_id: s
     if not archive_path.is_file():
         return None
     try:
-        return archive_path.read_text()
+        return _read_exact_text(archive_path)
     except OSError as e:
         raise BackupProvisioningError(f"Could not read archived restic.env at {archive_path}: {e}") from e
 
@@ -173,7 +250,7 @@ def list_previous_destination_envs(paths: InstallationPaths, agent_id: AgentId) 
     previous: list[ArchivedBackupEnv] = []
     for archive in list_archived_envs(paths, agent_id):
         try:
-            archived_repository = _repository_key(parse_restic_env(archive.path.read_text()))
+            archived_repository = _repository_key(parse_restic_env(_read_exact_text(archive.path)))
         except OSError as e:
             logger.warning("Skipping unreadable archived restic.env {} for {}: {}", archive.path.name, agent_id, e)
             continue
@@ -188,6 +265,25 @@ def _repository_key(env: dict[str, str]) -> str:
     return env.get("RESTIC_REPOSITORY", "").strip().rstrip("/")
 
 
+@pure
+def repository_of_env(env_content: str) -> str:
+    """The address of the repository an env's credentials open, normalized for equality; ``""`` when it names none."""
+    return _repository_key(parse_restic_env(env_content))
+
+
+def read_archived_envs_by_repository(paths: InstallationPaths, agent_id: AgentId) -> dict[str, str]:
+    """The workspace's archived envs by the repository each opens, keeping the newest one of a repository."""
+    by_repository: dict[str, str] = {}
+    for archive in list_archived_envs(paths, agent_id):
+        try:
+            content = _read_exact_text(archive.path)
+        except OSError as e:
+            logger.warning("Skipping unreadable archived restic.env {} for {}: {}", archive.path.name, agent_id, e)
+            continue
+        by_repository.setdefault(repository_of_env(content), content)
+    return by_repository
+
+
 def archived_password_for_repository(paths: InstallationPaths, agent_id: AgentId, repository: str) -> str | None:
     """The ``RESTIC_PASSWORD`` the newest archived env naming ``repository`` holds, or None.
 
@@ -200,7 +296,7 @@ def archived_password_for_repository(paths: InstallationPaths, agent_id: AgentId
     wanted = _repository_key({"RESTIC_REPOSITORY": repository})
     for archive in list_archived_envs(paths, agent_id):
         try:
-            env = parse_restic_env(archive.path.read_text())
+            env = parse_restic_env(_read_exact_text(archive.path))
         except OSError as e:
             logger.warning("Skipping unreadable archived restic.env {} for {}: {}", archive.path.name, agent_id, e)
             continue

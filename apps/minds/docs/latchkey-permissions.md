@@ -79,9 +79,9 @@ second gateway URL or a different agent skill.
      its text column, reveals the full **editor view**, which exposes a
      switch per [Detent](https://github.com/imbue-ai/detent)
      permission schema available for that scope, grouped by the area it
-     acts on. The available schemas are read from the bundled
-     `services.json` catalog (shipped with mngr_latchkey) and cached in
-     process for the lifetime of the desktop client. The selection lives in
+     acts on. The available schemas are the scope's permissions in the
+     machine's catalog (`GET catalog`), which the page keeps for as long as
+     the snapshot names the same version of it. The selection lives in
      the dialog rather than in the markup, so the two views are the same
      set seen two ways and the simple view's Approve submits whatever the
      editor was left holding. A **"Back to agent's picks"** link above the
@@ -105,92 +105,71 @@ second gateway URL or a different agent skill.
      no prior grants for the scope, the simple view shows a prompt to use
      "Adjust" and the user must actively pick something there before
      approving.
-6. **User approves.** The desktop client:
-   1. Runs `latchkey services info <service>` to read `credentialStatus`,
-      `authOptions`, and `setCredentialsExample` (the same call that
-      rendered the dialog's account picker and its credential form: shown
-      up front for a service with no browser sign-in, offered as an
-      alternative to the sign-in for one that has it).
-   2. If credentials are not `valid` and the service advertises a
-      `browser` auth option (or latchkey reports no `authOptions` at all,
-      treated as the legacy fallback), runs `latchkey auth browser <service>`
-      synchronously (transparently running the one-off `latchkey auth
-      browser-prepare <service>` step first when latchkey asks for it) --
-      unless the Approve carries credentials the user typed into the
-      dialog instead, which takes the manual path of step 6.3 (see
-      [Manual credential entry](#manual-credential-entry): a browser
-      service offers the form as an alternative to the sign-in).
-      Two kinds of service get a preparation of Imbue Studio's own on the way:
-      a `google-*` service is signed in against the OAuth client Imbue Studio
-      provides (and only that one: it is never self-set-up through
-      `browser-prepare`, so a sign-in that fails against it is reported as-is
-      rather than followed by a second browser flow), and an MCP server's
-      OAuth sign-in (every builtin `*-mcp` service, and a custom service
-      registered with the `mcp` login flow), which registers its OAuth client
-      at sign-in, first has its redirect URI pinned to the callback page
-      Imbue Studio hosts (`latchkey auth prepare <service> '{"redirectUri":
-      ...}'`, latchkey >= 3.24 for a custom service) so the consent screen
-      names that page rather than latchkey's loopback callback.
-      The pin only applies to a sign-in that draws on the service-level
-      preparation; re-signing in to a stored account reuses that account's
-      own client and redirect URI.
-      When the same `services info` probe reports the `systemBrowserLogin`
-      capability (latchkey >= 3.23; Google, Ramp, Fastmail and MCP servers'
-      OAuth sign-ins), the sign-in runs as `latchkey auth browser <service>
-      --system`: it opens in the user's own default browser, where they are
-      already signed in, instead of the browser latchkey controls. That
-      covers the first sign-in to the service (from the dialog and from
-      Connect on the Add connection pane) and the re-sign-in of a stale
-      account. Adding a further account to a service that already has one
-      ("Add account" in the dialog, Connect on a connected service) keeps
-      latchkey's ephemeral browser, so the user lands on a fresh sign-in
-      screen and can pick a new account: the system browser cannot be
-      ephemeral (it would sign in as whoever is already logged in there),
-      and latchkey refuses the two together. Latchkey cannot tell when the
-      system browser is closed, so a sign-in abandoned there only fails once
-      latchkey times it out (15 minutes); the request stays pending
-      meanwhile. The Chrome cookie import described below fills the browser
-      latchkey controls, so it is not offered before a sign-in that opens the
-      user's own; the detail payload says which
-      (`is_system_browser_login_supported`, with each account choice's
-      `is_stored` telling a stored account's re-sign-in from adding one the
-      agent asked for that is not connected here).
-      Cancellation or failure of any of these steps produces a `FAILED` outcome:
-      the grant is **not** applied and the request stays pending (no
-      response event is written), so the dialog surfaces the reason and the
-      user can click Approve again to retry. A failed approval is never
-      recorded as a denial.
-   3. If credentials are not `valid` and the service does not advertise a
-      `browser` auth option (e.g. AWS or Coolify, where `authOptions =
-      ["set"]`) -- or the Approve carries credentials typed into the
-      dialog's form -- Imbue Studio stores those values itself with the
-      service's `latchkey auth set` command, re-reads the credential status
-      and continues the grant. Credentials that do not check out leave the
-      request **pending** and re-show the form with the reason (see
-      [Manual credential entry](#manual-credential-entry) below). Imbue Studio
-      never asks the user to open a terminal.
-   4. Atomically rewrites the agent's `latchkey_permissions.json` so the gateway
-      enforces the chosen schemas on the next request.
-   5. On success, appends a `GRANTED` response event to
-      `~/.minds/events/requests/events.jsonl`. (A `FAILED` approval writes
-      no response event and leaves the request pending; see step 6.2.)
-   6. On a `GRANTED` outcome, sends the request's chat a plain-English notice
-      describing the decision (with the request's id embedded, so the chat
-      harness can pair the notice with the right card); the agent wakes up
-      and decides whether to retry. The notice goes through the workspace's
-      chat app, so a chat that has moved to a new agent still hears it; an
-      `mngr message` run inside the workspace is the backoff for one whose
-      template has no chat-messaging script (inside, every harness's send
-      path works; codex's does not from the laptop). Delivery is retried
-      with backoff for as long as the app runs, so a nudge for a stopped
-      workspace lands when that workspace next comes up; the in-chat card
-      does not depend on it (see step 8). A `FAILED` or manual-credentials
-      outcome leaves the request pending and notifies only the user (in the
-      dialog), not the agent.
-7. **User denies.** The desktop client appends a `DENIED` response event
-   and sends the request's chat a plain-English denial notice, by the same
-   route as the grant nudge in step 6.6 and with the same id embedding and
-   retrying. `latchkey_permissions.json` is not touched.
+6. **User approves.** Approving a request for a third-party service is a
+   sequence of [owner operations](#the-owners-operations) the front end sends
+   for the asking workspace's machine. Each step does no harm when it is sent
+   twice, so a step that fails leaves the request **pending** with the reason
+   in the dialog, and approving again starts over from the step that failed.
+   A failed approval is never recorded as a denial.
+   1. For a `custom-service` request, `services/register` registers the
+      service (see
+      [Creating a connection an agent asks for](#creating-a-connection-an-agent-asks-for)).
+   2. When the selected account has no credential that works, the account is
+      connected: by `credentials.signIn`, which runs latchkey's browser
+      sign-in on this computer (see
+      [Signing in](#signing-in)), or by `credentials/add` with the values the
+      user typed into the dialog's form (see
+      [Manual credential entry](#manual-credential-entry)). Whether an account
+      works is what `credentials/check` answers: the dialog is drawn at once
+      from the snapshot and the catalog, and the check runs beside it. An
+      approval sent before the check answered writes the grant.
+
+   Steps 3 to 5 are those of a machine that does not keep its own requests;
+   what a machine that keeps them does in their place follows them.
+
+   3. `policy/grant` sets what the account may do within the scope. The
+      machine's policy then holds the rule, the schema that gates it on the
+      account and, for a scope the permission library does not define, the
+      scope's own definition; a scope's handshake permissions are added to
+      what was chosen.
+   4. `policy.route` puts this computer first on the service's route, when
+      the agent asked for a proxy and the user left it on (see
+      [An agent asking for a proxy](#an-agent-asking-for-a-proxy)).
+   5. `requests.resolve` records the verdict with the notice the front end
+      worded for the agent. The backend drops the request from this
+      computer's queue, appends a `GRANTED` response event to
+      `~/.minds/events/requests/events.jsonl`, has the machine withdraw the
+      request from the user's other computers, and sends the request's chat
+      the notice (it ends with the request's id and the verdict, so the chat
+      harness can pair it with the right card); the agent wakes up and decides
+      whether to retry. The notice goes through the workspace's chat app, so a
+      chat that has moved to a new agent still hears it; an `mngr message` run
+      inside the workspace is the backoff for one whose template has no
+      chat-messaging script. Delivery is retried with backoff for as long as
+      the app runs, so a notice for a stopped workspace lands when that
+      workspace next comes up; the in-chat card does not depend on it (see
+      step 8).
+
+   For a request its machine keeps (see
+   [A machine that keeps its own policy and requests](#a-machine-that-keeps-its-own-policy-and-requests))
+   the front end sends no `policy/grant` and no `policy.route`. When the
+   proxy is left on, this computer first agrees to send the service's
+   requests out (its own `device-grants/route-agreement`). Then one
+   `requests/resolve` on the machine's doorway carries the verdict with the
+   `grant` to write, which names this computer as `proxy_device_id` when the
+   proxy is left on. The machine sets the route and writes the grant, then
+   records the verdict and drops the request, and the front end sends the
+   notice to the request's chat through the workspace's chat app, once.
+
+   A request for a computer's own feature (`file-sharing`,
+   `remote-execution`, `workspace`, `accounts`) is granted by
+   `POST /requests/<id>/grant`, whose handler writes the grant, records the
+   verdict and sends the notice itself.
+7. **User denies.** For a third-party request the front end sends
+   `requests.resolve` alone, with the verdict `DENIED` and its notice; for a
+   request for a computer's own feature, `POST /requests/<id>/deny`. Either
+   appends a `DENIED` response event and sends the request's chat the notice
+   by the same route as a grant's. `latchkey_permissions.json` is not touched.
 8. **The asking workspace hears the verdict at once.** Either resolution
    also sends the workspace a one-entry `minds:permission-resolutions`
    embed contract message (see `docs/embed-contract.md`), so its in-chat
@@ -204,6 +183,346 @@ second gateway URL or a different agent skill.
    a frame it pushes that workspace's recent verdicts, read from the
    response event log via `/ui/api/inbox/resolutions`. Once the
    transcript's own classified resolution lands, it takes over.
+
+## The owner's operations
+
+Everything a page reads or changes about a machine's connections is one of the
+owner's operations, defined in
+`specs/web-desktop-consolidation/phase_8_owner_operations.md` and, as they
+travel, in `libs/doorway/src/operations/types.ts`. A machine that runs a
+doorway carries them out itself, under `/doorway/v1/`, reached through the
+machine pass-through. For a machine that runs none, and for this computer when
+its doorway setting is off, the backend answers the same request at
+`/ui/api/workspaces/<workspace id>/machine/<operation path>` with the same
+shape, codes and statuses, by the path the desktop has: this computer's own
+store and the host's policy file for a workspace on this computer, and this
+computer's copy of the machine with a push for a remote one (see
+[Per-machine credentials](#per-machine-credentials)). The front end's machine
+client chooses between the two from the operations the machine's status names.
+
+| Operation | What it does |
+|---|---|
+| `GET snapshot` | What the machine holds, without any credential: its stored accounts, its grants for third-party services, the permissions for a computer's own features and for the Studio API, each service's route, and whether its policy is in the format this build writes |
+| `GET catalog` | What the machine's latchkey supports: each service's scopes and permissions, how an account of it is connected, and the registration of a service the machine registered itself |
+| `POST credentials/add` | Stores typed values as one account of one service, and checks that it works |
+| `POST credentials/clear` | Signs one account out, removes its grants, and removes a registered service with its last account |
+| `POST credentials/check` | Asks latchkey, over the network, whether each stored account of one service still works |
+| `POST services/register`, `services/remove` | Registers a service the catalog does not ship, and removes one no account is stored for |
+| `POST policy/grant`, `policy/toggle`, `policy/revoke` | Sets what one account may do within one scope, turns one permission on or off, and removes every grant of one account of one service. Revoking, and turning a permission off, find the rules by their structure, so a grant whose service the catalog no longer lists can still be removed |
+
+A doorway of a machine that keeps its own requests serves more:
+`POST policy/route` (where one service's requests leave from), which the
+backend answers too, for a machine whose doorway does not name it (the table
+of the backend's own routes below); `GET requests` and
+`POST requests/resolve`, which have no twin in the backend (see
+[A machine that keeps its own policy and requests](#a-machine-that-keeps-its-own-policy-and-requests)); and on a machine
+`POST devices/announce`, which `mngr latchkey forward` calls, and
+`GET devices`. A machine's own doorway also serves
+`POST browser-state/export` and `POST browser-state/import`, which hand the
+browser a sign-in from the web left on the machine out to the next one and
+take it back (see `libs/doorway/README.md`); they have no twin in the
+backend, the doorway of this computer serves neither, and no desktop sends
+them. A doorway with a signed listener also serves
+`POST machine/web-access`, which the backend's publish, unpublish and sync
+send and no page does (see
+[The signed listener and web access](#the-signed-listener-and-web-access)).
+
+The backend holds no logic about what a page shows: it answers the snapshot
+and the catalog (`latchkey/machine_state.py`), and the front end builds the
+Permissions tab and both third-party dialogs from them. An operation that
+changes state answers `{"snapshot": ...}` as the machine stands afterwards. One
+that is refused answers `{"code", "error", "detail"}` with a status of 400 or
+above; a page acts on `code`. A machine that cannot be reached, and one a
+newer app set up, are answered as the machine pass-through answers them.
+
+A policy that is not in the format this build writes is answered as `OLD` or
+`NEWER` in the snapshot, and a write to it is refused (`POLICY_FORMAT_OLD`,
+`POLICY_FORMAT_NEWER`). A read for a page never brings a policy up to date:
+that is a provisioning pass's work, and the grant of a request for a
+computer's own feature does it too.
+
+These routes are the backend's own, under the same prefix:
+
+| Route | What it does |
+|---|---|
+| `POST credentials/sign-in`, `credentials/sign-in/cancel` | Runs a browser sign-in to its end, and ends the one that runs (see [Signing in](#signing-in)) |
+| `POST policy/route` | Sets where one service's requests leave from, for a machine whose doorway does not name `policy.route` (see [Proxy through my desktop](#proxy-through-my-desktop)) |
+| `GET device-grants` | This computer's own grants for the workspace, or null where the grants are its machine's |
+| `POST device-grants/share-path`, `stop-sharing-path`, `set-own-permission` | Shares a path of this computer, stops sharing one, and turns one permission for a computer's own feature or for the Studio API on or off |
+| `POST device-grants/route-agreement` | Writes or removes the grants that let this computer send one service's requests out |
+| `GET requests/<request id>` | One pending request, and the content of its dialog for a request for a computer's own feature |
+| `POST requests/<request id>/resolve` | The verdict on a request for a third-party service, with the notice for the agent |
+
+`GET /ui/api/requests` answers the pending requests of every workspace. The
+routes under `policy/route` and `device-grants/` change what this computer
+lets a machine do. For a machine that holds those grants in its own policy
+they edit this computer's copy of that policy and push it on the condition of
+the fingerprint. The writes then answer `{"snapshot", "own_permissions":
+null}`: the snapshot for a machine with no doorway and a null one for a
+machine whose doorway answers its own, which the page then reads from it.
+
+### A machine that keeps its own policy and requests
+
+A machine whose doorway names `policy.route` holds grants for third-party
+services and nothing else, sets its own routes, and keeps its own permission
+requests. What a workspace may use of a computer is then that computer's to
+keep.
+
+**The computer's own grants.** For such a machine,
+`hosts/<host id>/latchkey_permissions.json` on this computer is this
+computer's own policy: what its gateway checks a request the machine forwards
+against. It holds the agent baseline, the workspace's agents as this
+computer's discovery lists them, the permission that lets the machine say its
+requests changed, and the grants made on this computer: shared paths,
+commands, the Studio API, and the agreements to send a service's requests out.
+It is never read from the machine and never pushed to it, so a grant made on
+one computer does not apply on another.
+
+- `GET device-grants` answers `{"own_permissions": [..]}` from that file, in
+  the snapshot's `own_permissions` shape. For any other workspace it answers
+  `{"own_permissions": null}`.
+- `share-path`, `stop-sharing-path` and `set-own-permission` write the file
+  alone and answer `{"snapshot": null, "own_permissions": [..]}`.
+- `route-agreement` takes `{"service", "is_agreed"}` and writes or removes one
+  grant for each scope of the service, with the same answer. The page then
+  sets the machine's route with the doorway's `policy/route`. An agreement
+  lets nothing through while the machine's route does not name this computer.
+  For a machine that holds its grants itself the route is refused
+  (`BAD_REQUEST`), and so is the backend's `policy/route` for a machine that
+  sets its own.
+
+The first time this computer meets such a machine it makes the file its own
+(`MachineOperator.take_over_own_policy`). The machine's snapshot answers what
+its policy held for the user's computers before those grants moved, as
+`grants_before_split`. This computer takes from it, and from the copy it had,
+the grants that name its own device id and the ones for the Studio API, drops
+everything else the copy held, and records in the host's directory that it
+did, so it happens once.
+
+**Requests the machine keeps.** The backend reads each such machine's
+`requests` operation when the machine appears in discovery, every ten
+minutes, and whenever this computer's doorway reports a change on its
+`requests/follow` stream (`latchkey/machine_requests.py`). The stream keeps
+nothing for a follower that is not there, so the backend reads every such
+machine once each time the stream opens. It also reads a
+machine again once the page has resolved a request on it, which is what a
+computer that runs the gateway instead of a doorway, and so has no stream,
+relies on between the other two reads. A remote machine that discovery
+reports as down is not read, and is read once it is up again. The doorway of
+this computer keeps the requests of local workspaces the same way, where it
+names `requests`.
+
+`GET /ui/api/requests` and the `requests` and `notifications` frames hold the
+gateway's own queue and the requests those machines keep that this computer
+may answer: one for a third-party service, and one for a computer's own
+feature that is addressed to every computer or to this one. A record the
+gateway holds for a host whose machine keeps its requests is left out, so no
+request is listed twice. Each request says whether its machine keeps it
+(`is_kept_on_machine`), which is how the page knows where to send its verdict
+without asking a machine it may not reach just then.
+`/ui/api/inbox/resolutions` answers the machine's verdicts of the last day
+with this computer's own.
+
+The page resolves such a request on the machine's doorway
+(`requests/resolve`) and then sends the agent the notice, so the backend's
+`requests/<request id>/resolve` refuses one (`BAD_REQUEST`). An approval of a
+request for a third-party service carries its grant in that one call, in place
+of a `policy/grant` and a `policy.route` of its own (see
+[End-to-end flow](#end-to-end-flow), step 6). For a request
+for a computer's own feature the page first calls `/requests/<id>/grant`. The
+backend files the request with this computer's own gateway under the
+machine's id, approves it there, which writes this computer's file, and
+answers `{"outcome", "message"}` where `message` is the whole notice for the
+agent, tag included. It records no verdict and sends nothing. When the
+machine then refuses the page's verdict because another client denied the
+request first, the grant stays in this computer's file: the page closes the
+dialog and says that the request was already denied elsewhere and that the
+permission is on for this computer all the same. For a kind the workspace's
+Permissions has a switch for (`file-sharing`, `remote-execution`,
+`workspace`) it adds that the permission can be turned off there; for
+`accounts`, which has none, it does not.
+`/requests/<id>/deny` only answers the notice. The cross-computer sync below
+leaves such a machine alone.
+
+`GET /ui/api/this-computer` answers what a page joins with a snapshot to read
+the grants for this computer: its device id, its hostname, the home directory,
+whether agents may be allowed to run commands here, and whether this build can
+keep a folder in sync.
+
+### The signed listener and web access
+
+A doorway has a third listener beside the one agents reach and its owner
+side: the signed listener, which serves the owner's operations to the web
+client. A request to it crosses the workspace's own container, so it is
+signed with the key the workspace's record holds and encrypted to the
+doorway, and the doorway signs its answer. The design is
+`specs/web-desktop-consolidation/phase_9_signed_path.md`; this section is
+what the desktop does for it.
+
+**Opening and closing.** The listener is open for a workspace only while the
+workspace has web access, which is while it is published. The desktop tells
+the doorway through one operation on its owner side,
+`POST machine/web-access` (`MachineOperator.set_web_access` in
+`latchkey/machine_operations.py`):
+
+| When | What is sent |
+|---|---|
+| A publish, once the share materials are written, also for a workspace that was published already and for a share moved to a new address | Open |
+| An unpublish, before the connector is asked for anything | Close |
+| Every sync pass, for each workspace the connector lists as shared | Open, once for each host while the app runs, and again after a failure |
+| A sync pass that finds a workspace listed as shared no more, for a host a pass asserted | Close, when this app's last word to the doorway was an open |
+
+A doorway that could not be told fails neither a publish nor an unpublish:
+the failure is logged, and the sync pass is what opens the listener of a
+workspace no publish of this build reached. A host that discovery reports as
+down is left for a pass that finds it up, and a workspace that stops being
+listed as shared is forgotten, so it is asserted afresh when it is shared
+again. So is one whose doorway this app has told anything else since it took
+the assertion: an unpublish that closed its listener, or a publish that could
+not open it.
+
+A pass reads the connector's listing before it asserts anything, so a pass
+under way during an unpublish can open the listener the unpublish has just
+closed. The pass that finds the workspace listed no more closes it again, and
+closes the listener of a workspace whose share was retired from elsewhere in
+the same way. It sends nothing for a host whose listener an unpublish from
+this app closed, and a close that fails is logged and not sent again: an open
+listener serves nobody but the workspace's owner.
+
+**Which doorway.** A workspace with a machine of its own is served by that
+machine's doorway. The body is `{"is_open", "host_id"}`, and it is sent only
+to a machine that was last read to name `machine.web-access` (this computer
+keeps the operations each machine named, see
+[Per-machine credentials](#per-machine-credentials)): a machine that runs no
+doorway, or one from before the operation, costs no remote command and is
+tried again once it names it. Every other workspace (local Docker, Lima,
+Modal) is served by the doorway this app runs. The request then goes to its
+owner socket with `X-Doorway-Host: <host id>` and the body
+`{"is_open", "owner_public_keys"}`, the keys only when opening.
+
+**Who may sign.** On a machine the doorway reads root's `authorized_keys`.
+On this computer the app tells it: the one key sent is the public half of
+the host's own client key, the one its record carries for reaching the
+workspace (`docker_ssh_key`, `root_ssh_key` or `modal_ssh_key`). A host that
+is still reached with a key its whole provider shares has no key of its
+owner's alone, so it gets no web access to this computer's doorway: the app
+says so once in its log and sends nothing. Only an Ed25519 key is sent.
+
+**The answer key.** A machine's doorway signs its answers with the machine's
+SSH host key. This computer's doorway signs with a key it makes at its first
+start and keeps in the state directory (`doorway/answer_key`), and says the
+public half in its status. The desktop writes the key into the record of
+each workspace, where the web client reads it (see the workspace records in
+[design.md](design.md#workspace-records)).
+
+**Reaching this computer's listener.** The backend chooses a second loopback
+port when it starts the doorway and tells `mngr latchkey forward`
+(`--signed-listener-port`), which keeps a second reverse tunnel beside the
+gateway's in each container this computer serves, from port 1990 of the
+container's loopback. A workspace registers that port as its `machine`
+origin, which the desktop offers neither to open nor to share. The listener
+works only while the app is running, because the doorway is the app's.
+
+### Signing in
+
+On the desktop a browser sign-in runs on the computer the user sits at, so the
+backend runs it, as a program it starts and can end (the web client's runs in
+a sandbox: see [Signing in from the web](#signing-in-from-the-web)). `credentials/sign-in` takes
+`{"service", "account", "is_new_account"}` and answers
+`{"snapshot", "account"}` when the sign-in has ended; `account` names the
+account to sign in again, or is null for one the browser names, and
+`is_new_account` opens an empty browser for another account of a service that
+has one. A sign-in the page cancelled answers 409 `SIGN_IN_CANCELLED`, and one
+that failed 422 `SIGN_IN_FAILED` with latchkey's reason in `detail`. One that
+finished without it being known which account it stored (the user signed in to
+an account the service already had) answers 422 `SIGN_IN_ACCOUNT_UNKNOWN`.
+
+- For a workspace on this computer the sign-in runs against this computer's
+  own latchkey directory.
+- For a remote machine with no doorway it runs against this computer's copy
+  of the machine's store, and the account is then pushed to the machine.
+- For a remote machine whose doorway names `credentials.add` it runs in a
+  directory made for this one sign-in, which shares this computer's browser
+  session, key and plugins and names the machine's registered services, each
+  written from the registration the machine's catalog answers (its origin, its
+  header, and its sign-in with the flow's own parameters). The
+  one account is exported from it under a key made for the delivery and
+  handed to the doorway's `credentials/add`, and the directory is removed.
+  The machine's own key is not read for it.
+
+Which browser opens, and what is prepared for it, is decided here from the
+directory the sign-in runs against (`latchkey/sign_in.py`, and
+`Latchkey.auth_browser` in `libs/mngr_latchkey`):
+
+- A service whose `latchkey services info` reports the `systemBrowserLogin`
+  capability is signed in to with `--system`, in the user's own browser, where
+  they are usually logged in already. Any other service, and one whose
+  capability could not be read, opens the browser latchkey controls.
+- Another account of a service that already has one (`is_new_account`) always
+  opens the browser latchkey controls, with an empty session, so the sign-in
+  does not land on the account that is logged in already.
+- A Google service (`google-gmail`, `google-calendar` and the like) with no
+  OAuth client registered yet, and every new account of one, is signed in to
+  with the OAuth client the app provides.
+- An MCP server's sign-in first has its redirect URI pinned to the page the
+  app hosts, unless it signs a stored account in again, whose own client
+  latchkey reuses.
+
+### Signing in from the web
+
+A browser tab has no browser latchkey could drive, so the web client signs a
+workspace in to a service in a **sandbox**: a short-lived machine that Imbue
+runs on Modal, built from the workspace template, which runs latchkey's
+browser sign-in on a streamed desktop
+(`specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md`). Both
+callers of a sign-in, a request's Approve and the Permissions tab's Add
+connection, wait on it as they do on the desktop.
+
+- **Who runs the browser.** The connector claims a sandbox for the account
+  and hands the tab its two addresses. The tab makes the three secrets of the
+  sign-in itself: the key the account travels under, and a token each for the
+  sandbox's service and its streamed desktop. The connector is given the
+  digests of the two tokens and never a token, the key or a credential. Modal
+  and Imbue can read what is in a sandbox for as long as it lives, so the
+  layer says who runs the browser: "This browser is run by Imbue on Modal. It
+  is closed when you finish signing in." Starting the sign-in is the owner's
+  consent, and none is stored.
+- **The layer.** The shell draws the streamed browser in a frame, in a layer
+  over the request's dialog and the Settings. Its header names the service
+  and holds a countdown of the ten minutes a sign-in has ("N:NN left to finish
+  signing in"), Cancel, and a link that opens the same browser in a tab of its
+  own for a frame that stays blank. The frame keeps the browser's shape, 1288
+  by 806, scaled to fit the window. Cancel and Escape end the sign-in and
+  destroy the sandbox; a click outside the layer does nothing. A login that
+  failed is tried again in the same sandbox, and a sign-in whose time ran out
+  starts over in another.
+- **Delivering the account.** The tab asks the sandbox how the sign-in stands
+  once a second, reads the one account it stored, and hands it to the
+  workspace's machine with the doorway's `credentials/add`, as the desktop's
+  backend does. A delivery that did not reach the machine is sent again from
+  the layer, with no second login.
+- **Remembering the browser.** A machine keeps a browser between sign-ins
+  only when its owner chose that, with the layer's "Remember this browser on
+  this workspace". The choice is kept on the machine, beside the browser. A
+  remembered browser is handed to the sandbox when the sign-in starts
+  (`browser-state/export`), so a second service is a consent click, and taken
+  back when it ends (`browser-state/import`). A browser too large for a
+  machine to take back is left out, and the layer says it was not remembered:
+  the account is stored all the same. A sign-in of another account of a
+  service that has one starts from an empty browser and carries none back.
+- **A workspace on the user's own computer** is signed in to the same way.
+  That computer's browser is never handed to a sandbox, so its sign-in always
+  starts from an empty browser, and the layer offers no remembering.
+- **When a sandbox is claimed.** A request's dialog that will run a sign-in
+  has a sandbox made ready as it opens, loaded where it cannot be seen and
+  holding nothing of the owner's, and gives it up if the dialog closes with
+  no sign-in asked for. Add connection claims one when Connect is pressed.
+
+An account that has claimed as many sandboxes as it may for now, and a tier
+with no sandbox to lend, are told that the service can be connected from
+Imbue Studio on a computer. The offer to import Chrome's cookies, and a
+sign-in in the user's own browser, need the user's computer and are not
+offered on the web.
 
 ## Skipping the login: importing Chrome sign-ins
 
@@ -228,7 +547,7 @@ Imbue Studio offers it **once**, at the moment it is worth the most: the
 first Approve that is about to open latchkey's browser for a sign-in (nothing
 signed in to the service yet, the account picker on "Add account", or a
 custom service with a login URL). A sign-in that opens the user's own browser
-instead (see `--system` above) is skipped over: the import fills only the
+instead (see [Signing in](#signing-in)) is skipped over: the import fills only the
 browser latchkey controls, and the user is already logged in to their own.
 Before submitting the approval, the dialog asks
 "Import your Chrome cookies?", says the import is optional, and gives two
@@ -312,10 +631,11 @@ The dialog is the simplest of the kinds, and deliberately so:
   nothing to narrow.
 * When the request carries a browser sign-in, the dialog names the URL the
   browser will open, and Approve reads "Sign in & approve". Which browser
-  opens is decided the way it is for a predefined service (see step 6.2
-  above): a service whose `services info` reports the `systemBrowserLogin`
-  capability (an MCP server's OAuth sign-in) signs in through the user's own
-  browser, any other through the browser latchkey controls.
+  opens is decided the way it is for a predefined service (see
+  [Signing in](#signing-in)): a service whose `services info` reports the
+  `systemBrowserLogin` capability (an MCP server's OAuth sign-in) signs in
+  through the user's own browser, any other through the browser latchkey
+  controls.
 * When it does not, credentials still have to be established -- "no sign-in
   flow" does not mean "no credentials", since Latchkey refuses a request to a
   registered service with nothing stored, so a domain with genuinely no
@@ -332,20 +652,18 @@ The dialog is the simplest of the kinds, and deliberately so:
   predefined request gets (see [An agent asking for a
   proxy](#an-agent-asking-for-a-proxy)).
 
-Approving registers the service on the workspace's machine -- in the
-`config.json` of that machine's latchkey store, which is this computer's own
-for a local workspace and the mirror of the remote machine's for a remote one
--- unless that machine already has it, connects an account on the machine, and
-then writes the grant -- the account-scoped rule plus the scope's own
-definition, since a custom scope is not a Detent builtin -- into the agent's
-per-host permissions file through `POST /permissions/rules`, the same write a
-predefined grant makes, and drops the gateway's pending record. The gateway's
-`permission-requests` extension decides nothing about a custom service beyond
-the shape of the request. A failure at any step leaves the request
-**pending** with no response event, exactly as a failed predefined approval
-does, so the user can fix the problem and click Approve again and the agent is
-never told it was denied. Denying registers nothing and leaves no trace of the
-proposed service.
+Approving is a sequence of the owner's operations (see [The owner's
+operations](#the-owners-operations)), sent by the page: `services/register`
+registers the service on the workspace's machine unless that machine already
+has it, `credentials/sign-in` or `credentials/add` connects an account there,
+`policy/grant` writes the grant -- the account-scoped rule plus the scope's
+own definition, since a custom scope is not a Detent builtin -- and
+`requests/<request id>/resolve` records the verdict and drops the gateway's
+pending record. The gateway's `permission-requests` extension decides nothing
+about a custom service beyond the shape of the request. A failure at any step
+leaves the request **pending** with no response event, so the user can fix the
+problem and click Approve again and the agent is never told it was denied.
+Denying registers nothing and leaves no trace of the proposed service.
 
 A second workspace on the same machine asking for an origin some earlier one
 connected is the common case, not an error: its own gateway has no service for
@@ -400,18 +718,20 @@ authorization server elsewhere (Trello's is Atlassian's; Supabase's is at
 `api.supabase.com`). They need checking all the same: the token endpoint
 receives the authorization code together with its PKCE verifier, so an agent
 naming the real sign-in page with a token endpoint of its own would be handed
-the user's tokens, and the dialog shows only the login page. So the desktop
-checks them at approval time against what the server publishes
+the user's tokens, and the dialog shows only the login page. So `services/register`
+checks them against what the server publishes
 (`imbue.mngr_latchkey.mcp_metadata`): it reads the MCP endpoint's
 protected-resource metadata (RFC 9728, at `/.well-known/oauth-protected-resource`,
 path-aware form first) for its authorization servers, then each server's
 metadata (RFC 8414 or OpenID Connect discovery) for its endpoints, and the
 request passes only if some published server has exactly the three it names.
 Trust is anchored at the origin the user approves. A server that publishes
-nothing gets the capture flows' domain rule instead. A request the metadata
-contradicts, or that the domain rule refuses, is **denied** at Approve with a
-message naming the published endpoints, since nothing the user can do makes
-it right; the agent asks again with the corrected sign-in. The gateway checks
+nothing gets the capture flows' domain rule instead. A registration the metadata
+contradicts, or that the domain rule refuses, is refused with `LOGIN_MISMATCH`
+and the endpoints the server publishes, and nothing is registered. Nothing the
+user can do makes it right, so the approval itself denies the request, with a
+notice that names the endpoints the server publishes, and the agent asks again
+with the corrected sign-in. The gateway checks
 only the shape of these three at request time, since it cannot make that walk
 before the user has even seen the request.
 
@@ -444,8 +764,9 @@ hard refusals: a reserved name nothing answers to (`.invalid`, `.test`,
 `.example`, `example.com` and its siblings, `.onion`), a name the workspace
 machine's own network resolves (`localhost`, a single label, `.local`,
 `.internal`, `.lan`, `.corp`, `.home`, `.home.arpa`), any IP address, and a
-punycode label that could look like another site. The classification lives in
-`custom_services.domain_warning` and is advisory: nothing is blocked, and the
+punycode label that could look like another site. The classification is the
+front end's (`domainWarning` in `src/machine/customServiceDialog.ts`) and is
+advisory: nothing is blocked, and the
 line is worded as "make sure you know what this is", since a private network
 calls its services what it likes.
 
@@ -483,11 +804,12 @@ restart.
 
 A custom service belongs to the machine it was created on, the way its
 credentials do. A remote workspace's machine keeps its own `config.json`, and
-the service reaches it in the same change that carries the credential and the
-grant: the machine's config is read, and the script that merges the credential
-into the machine's store first installs that config again with the one
-service registered, ahead of the credential, because a gateway with no entry
-for a service cannot route a request to it. Reading the machine first, rather
+the service reaches it when `services/register` runs, in a change that carries
+nothing else, no credential and no policy: the machine's config is read, and
+installed again with the one service registered. The push of the service's
+credential installs the registration again, ahead of the credential, because
+a gateway with no entry for a service cannot route a request to it. Reading
+the machine first, rather
 than pushing this computer's idea of its config, is what keeps the services
 another of the user's computers created on the machine; the bundled
 registrations and the hidden built-in services reach it at provisioning, which
@@ -518,16 +840,18 @@ registered.
 A service latchkey cannot sign in to through a browser advertises an
 example of the command that stores its credentials, with each value the
 user has to supply written as an angle-bracketed placeholder -- e.g.
-`latchkey auth set-nocurl aws <access-key-id> <secret-access-key>`. Imbue Studio
-parses that example (`imbue.mngr_latchkey.credential_commands`) and turns
-it into **one labeled input per placeholder**, which the detail payload
-carries (`manual_credentials`) so the dialog renders the form at the top
-immediately -- no first Approve needed to discover that credentials are
-required. Approve then substitutes the typed values, runs the command
-itself with `--account <selected account>` (a global latchkey option, so
-it precedes the subcommand) and Imbue Studio's own `LATCHKEY_DIRECTORY`, re-reads
-`latchkey services info`, and continues the grant. One click, no terminal,
-and the credentials land in the store the desktop client actually reads.
+`latchkey auth set-nocurl aws <access-key-id> <secret-access-key>`. The
+catalog names those placeholders for each service
+(`sign_in.credential_fields`, read out of the example by
+`imbue.mngr_latchkey.credential_commands`), and the front end turns them into
+**one labeled input per placeholder**, so the dialog shows the form at once.
+Approve sends the typed values with `credentials/add`. The machine's side
+(its doorway, or the backend for a machine with none) substitutes them into
+the command, runs it with `--account <selected account>` (a global latchkey
+option, so it precedes the subcommand) against the machine's own store, asks
+latchkey over the network whether the account works, and answers the
+snapshot. One click, no terminal, and the credentials land in the store the
+workspace's agents read.
 
 Details worth knowing:
 
@@ -544,8 +868,8 @@ Details worth knowing:
 * A service that *can* sign in through a browser gets the same form, as an
   alternative, when latchkey reports `set` beside `browser` for it and it
   advertises a usable `setCredentialsExample` (GitHub's is a bearer token,
-  GitLab's a `PRIVATE-TOKEN` header); the detail payload then carries the
-  form for it too, next to `is_browser_auth_supported`. A service whose
+  GitLab's a `PRIVATE-TOKEN` header); the catalog then names the fields
+  for it too, next to `is_browser_supported`. A service whose
   `services info` probe does not answer is assumed to sign in through a
   browser and is offered no form, since nothing says it takes set
   credentials. The sign-in stays the default: the dialog keeps the form out
@@ -561,8 +885,8 @@ Details worth knowing:
   catalog, "the access key id and secret access key" were a service to ask
   for several -- and never says "credentials", which would read as a
   username and password the dialog does not ask for. An Approve that carries typed
-  values takes the manual path whatever the service could have done, so the
-  desktop never opens a browser the user chose not to. Each request starts
+  values sends `credentials/add` whatever the service could have done, so
+  no browser opens that the user chose not to. Each request starts
   on the sign-in again. A browser service whose example yields no inputs
   (Slack's names an example token rather than a `<placeholder>`) is simply
   offered no alternative, rather than an error it has no need of.
@@ -581,16 +905,16 @@ Details worth knowing:
   "Add account" leaves the dropdown in place, so the choice can be taken
   back; nothing is signed in until Approve. A service with no accounts yet resolves to latchkey's
   unnamed default account; "Add account" on a service that already has
-  one also asks for an **account name** (`is_account_name_needed`), since
-  a manual connection cannot discover it the way a browser sign-in does;
-  the flag is set however the service connects, and the dialog reads it
-  only while its credential form is up.
+  one also asks for an **account name**, since a manual connection cannot
+  discover it the way a browser sign-in does. The name is the caller's:
+  `credentials/add` stores the account under the name it is sent.
 
 * Two different things can go wrong, and they read differently:
 
   * The value is **malformed** -- the service's own shape check rejects it
     (`latchkey auth set-nocurl` exits non-zero, e.g. "doesn't look like an
-    AWS access key ID"). The form says Imbue Studio couldn't store those
+    AWS access key ID"), and `credentials/add` answers `CREDENTIALS_REFUSED`
+    with latchkey's reason in `detail`. The form says Imbue Studio couldn't store those
     credentials and to check them and approve again, and the explanation
     sits behind See details, minus the usage lines latchkey appends: those
     either restate a terminal command Imbue Studio never shows or, for AWS,
@@ -602,9 +926,9 @@ Details worth knowing:
   * The value is **well-formed but wrong** -- mistyped within the accepted
     shape, or revoked, rotated or expired. `auth set` only validates the
     shape, so these store fine and only fail when latchkey actually calls
-    the service. Imbue Studio therefore re-reads the *online* `services info`
-    after storing and refuses to grant unless the account's credentials
-    come back usable. Note that a service Imbue Studio cannot reach reads the same
+    the service. `credentials/add` therefore re-reads the *online*
+    `services info` after storing and answers `CREDENTIALS_UNUSABLE` unless
+    the account's credentials come back usable, and the approval stops there. Note that a service Imbue Studio cannot reach reads the same
     way (latchkey reports any failed check as `invalid`), so the message
     names that possibility too, and says to correct them if needed and
     approve again. The credentials stay stored either way, so a later
@@ -622,15 +946,6 @@ Details worth knowing:
 * If the example has no `<placeholder>` at all (or is not a latchkey
   invocation), there is nothing to ask for: the dialog shows that as an
   error and offers **no Approve button**, leaving Deny as the only action.
-  When no stored account on the asking machine is usable either, the user is
-  never asked: as the request arrives, the desktop client denies it and tells
-  the agent why, so the agent can tell the user. The accounts that count are
-  the asking machine's, so this is judged only when this computer holds them:
-  for a remote machine with a store of its own here, or for a workspace on a
-  provider that runs on this computer (docker, lima). Otherwise -- the machine
-  not placed by discovery yet, or a remote machine this computer has not
-  provisioned, whose requests would be read against this computer's own
-  accounts -- the dialog above is what the user gets.
 
 ## Desktops
 
@@ -695,6 +1010,10 @@ or remote. The
 mechanism is described under "Desktops" in `libs/mngr_latchkey/README.md`.
 
 ### Permission requests on several computers
+
+This is how requests travel for a machine that does not keep its own; for one
+that does, see
+[A machine that keeps its own policy and requests](#a-machine-that-keeps-its-own-policy-and-requests).
 
 A remote workspace's agent sends its permission requests with
 `X-Latchkey-Device: *`, so the request pops up in Imbue Studio on every
@@ -841,7 +1160,12 @@ of a workspace may call under its own id) are all covered by the same rule.
 
 The same stream also *unregisters* agents: the allowlist is pinned to the
 agents discovery lists on the host, in one write
-(`imbue.mngr_latchkey.agent_setup.set_registered_agents_for_host`), and the
+(`imbue.mngr_latchkey.agent_setup.set_registered_agents_for_host`). For a
+machine that keeps its own policy (see
+[A machine that keeps its own policy and requests](#a-machine-that-keeps-its-own-policy-and-requests))
+that write is the whole change: the list is this computer's own, nothing is
+read from the machine for it, and it is carried nowhere. What follows is how
+the list travels for a machine that does not. The
 pin is carried to the workspace's machine like a registration: the machine's
 policy is read back and adopted first, the list is pinned again on that
 fresh copy, and the result is pushed (see "Per-machine credentials" below
@@ -966,8 +1290,7 @@ The URL names the program (`?program=bash`, percent-encoded; given exactly
 once, in the grant grammar) and the body the rest of the argv (`{"args":
 ["-lc", "..."], "cwd"?, "timeout_seconds"?}`); the program is resolved on the
 user's login-shell PATH when bare and expanded when `~`-rooted. The answer is
-an `application/x-ndjson` stream in
-the owner-exec `/run` shape: `stdout` and `stderr` lines as they arrive, a
+an `application/x-ndjson` stream of one JSON object per line: `stdout` and `stderr` lines as they arrive, a
 `keepalive` while the command is silent, and one final `exit` line. Nothing
 is capped but time; a dropped connection, the timeout, or the desktop shutting
 down kills the command and everything it spawned. Every command leaves a
@@ -985,7 +1308,7 @@ Imbue Studio exposes a cross-workspace management API (`/api/v1/workspaces/...`)
 that lets an agent in one workspace act on *other* workspaces -- listing,
 reading detail/version/size/backup catalog and the cloud connections a
 workspace can be created on, creating, destroying, starting/stopping,
-exporting and managing backups, establishing SSH access, updating settings,
+exporting backups and updating the backup service, establishing SSH access, updating settings,
 saving a workspace's keyboard-shortcut changes to its account, and recovering
 (health check / restart, and a machine resize, which ends in a restart). It is
 reached through the same `minds-api-proxy` extension and gated by a single
@@ -996,6 +1319,13 @@ reached through the same `minds-api-proxy` extension and gated by a single
 pre-granted, so an agent's first cross-workspace call gets a 403 until the
 user approves; the scope and verb schemas are not part of the agent baseline
 at all -- they arrive, fully self-described, with the grant (see below).
+
+`minds-workspaces-backups-manage` covers the update of a workspace's backup service and the
+cancel of a waiting update or restore, and nothing else. Its path still matches the routes that turn backups on or off,
+choose where they go and toggle backup verification, so that a
+request for one of those reaches the API and is answered `409` with the reason: those
+are done in Imbue Studio's window, by the user, and no grant makes them available to an
+agent.
 
 This surface has its own permission-request type, distinct from the
 `predefined` (service-catalog) and `file-sharing` types: an agent POSTs
@@ -1197,10 +1527,11 @@ Two consequences the UI makes visible:
   is not connected for a remote workspace: its Permissions tab offers it under
   Add connection, and connecting it there runs the sign-in for that machine.
   The browser still opens here (there is nothing to open on a VPS). A first
-  sign-in to the service runs the way the permission dialog's does (step 6.2
-  above: the user's own browser when the service supports it, otherwise the
-  browser latchkey controls), so it is usually a consent click rather than a
-  full login; a further account to a service the machine already has one for
+  sign-in to the service runs the way the permission dialog's does (see
+  [Signing in](#signing-in): the user's own browser when the service supports
+  it, otherwise the browser latchkey controls), so it is usually a consent
+  click rather than a full login; a further account to a service the machine
+  already has one for
   starts from latchkey's ephemeral browser, so a different account can be
   picked.
 * **Sign out reaches as far as the credential is shared.** Disconnecting an
@@ -1218,15 +1549,15 @@ to speak of, so it is answered from this computer's store until it has one.
 Grants follow the same ownership, and travel the same way. A machine's
 `~/.latchkey/permissions.json` is the policy it enforces, and every permission
 edit made here is pushed to the machine as a full snapshot of the host's
-canonical file. The permission dialog's Approve carries the credential and the
-snapshot as **one change** (applied credential-first on the machine, failed
-together), so neither half of a grant can land without the other -- and when
-the approval also [puts this computer on the service's
-route](#an-agent-asking-for-a-proxy), the desktop egress rules travel in that
-same change; a toggle, a
+canonical file. The permission dialog's Approve is a sequence of operations
+(see [End-to-end flow](#end-to-end-flow), step 6), and the credential, the
+grant and [the service's route](#an-agent-asking-for-a-proxy) each travel on
+their own: the credential alone, the grant as a plain snapshot, and the route
+as a snapshot with the desktop egress rules. A step that fails leaves the
+earlier ones in force and the request pending. A toggle, a
 revoke, a sign-out cleanup, and the grants that go through the gateway's own
 approve endpoint (cross-workspace access, file sharing, accounts, remote
-execution) each push a plain snapshot. A machine that will not take one fails
+execution) each push a plain snapshot too. A machine that will not take one fails
 the action that asked for it -- because it is not a grant until the gateway the
 agent talks to can act on it: the toggle stays where it was with the reason
 beside it, and the dialog's Approve of a service permission reports FAILED and
@@ -1298,6 +1629,22 @@ instead of being left open. Provisioning seeds it too, before any of this: the
 pass that stands the gateway up writes the host's policy (or the deny-all
 default) alongside it rather than waiting for someone to open the tab.
 
+**A machine whose doorway names an operation is changed through it.** The
+doorway's answer to a read names the operations it serves, and this computer
+keeps them beside the fingerprint. The front end then sends such a machine's
+credentials, registrations and third-party grants to its doorway, and the
+functions that would push one of them refuse to (the error names the
+operation), so a mistake in that choice fails where it is made. To a machine
+whose doorway names those operations and not `policy.route`, three writes
+still go by this computer's own path, each on the condition of the
+fingerprint: a grant for a computer's own feature or for the Studio API, a
+service's route, and the list of a workspace's agents. This computer keeps its
+copy of such a machine's policy for them, because its own gateway checks what
+the machine forwards against the copy. No doorway this build installs is such
+a one: each names `policy.route`, its machine keeps a policy of its own, and
+every push of a policy or of the rules to it is refused the same way (see
+[A machine that keeps its own policy and requests](#a-machine-that-keeps-its-own-policy-and-requests)).
+
 ### A machine set up by a newer Imbue Studio
 
 A user can run Imbue Studio on two computers at different versions, and the
@@ -1360,30 +1707,31 @@ opens the review popup on that request.
 
 Three properties are worth knowing:
 
-* **A flip posts one permission, and the server answers with the whole
-  view -- once the machine has taken it.** Every write blocks on the
-  workspace's own machine, so the pane locks while one is in flight: the
-  control that was clicked shows a spinner and every other action grays
-  out (two writes at once would fight over the view each of them answers
-  with). The client sends only the permission it flipped and its new
-  state; the desktop client reads the host's permissions file, recomputes
-  the affected rule's *complete* permission set, and writes that through
-  the gateway's `permissions` extension -- never a diff. Recomputing
-  server-side is what keeps a buggy or hostile client from clobbering the
-  baseline permissions that share the `latchkey-self` rule with the
-  toggleable ones. The response is the refreshed view, adopted verbatim,
-  so the pane shows what was stored rather than what it hoped for; a
-  refused write leaves the screen exactly as it was, with the reason
-  beside the row. Turning a connector rule's last permission off deletes
-  the rule rather than leaving an empty one behind.
+* **A flip is one operation, answered with the snapshot it left -- once the
+  machine has taken it.** The pane is drawn from the machine's snapshot and
+  catalog (see [The owner's operations](#the-owners-operations)), and adopts
+  the snapshot each write answers, so it shows what was stored rather than
+  what it hoped for. Every write blocks on the workspace's own machine, so
+  the pane locks while one is in flight: the control that was clicked shows a
+  spinner and every other action grays out. The client sends only the
+  permission it flipped and its new state (`policy/toggle`, or
+  `device-grants/set-own-permission` for a permission of a computer's own
+  feature); the machine's side reads the policy, recomputes the affected
+  rule's *complete* permission set, and writes that -- never a diff.
+  Recomputing there is what keeps a buggy or hostile client from clobbering
+  the baseline permissions that share the `latchkey-self` rule with the
+  toggleable ones, and what keeps two clients that turn two permissions from
+  undoing each other. A refused write leaves the screen exactly as it was,
+  with the reason beside the row. Turning a connector rule's last permission
+  off deletes the rule rather than leaving an empty one behind.
 
 * **Add connection connects a service two ways**, because latchkey does:
   the browser sign-in for the services that have one, and -- for AWS,
   Coolify and the like -- a form with one input per value the service's
   own `setCredentialsExample` asks for, stored by running that command
-  (see [Manual credential entry](#manual-credential-entry)). Which of the
-  two travels with each offered service, so the pane never offers a
-  sign-in that cannot happen. Either way the new account arrives with
+  (see [Manual credential entry](#manual-credential-entry)). The catalog
+  says which of the two each service takes (`sign_in`), so the pane never
+  offers a sign-in that cannot happen. Either way the new account arrives with
   nothing granted.
 
 * **Revoke all and Sign out are different, but both are this workspace's.**
@@ -1424,6 +1772,12 @@ The pane loads independently of the workspace's other Settings pages. A
 latchkey gateway that cannot be reached shows as "permissions can't be loaded"
 rather than an empty, misleading "nothing granted", and does not take Sharing
 or the workspace's other settings down with it.
+
+For a workspace on this computer, the pane also says when this computer's
+gateway is not running: its doorway answers the pane (the owner side), and
+its status says the agent listener is not serving and why. The notice sits
+above the pane, which still reads and changes the permissions, gives one
+sentence for the reason, and offers to restart Imbue Studio.
 
 ### Experimental connectors
 
@@ -1553,20 +1907,22 @@ not, the row is not drawn at all.
 Every catalog service can be given a route, so the setting does not depend on
 the service.
 
-The route shown is the one in this computer's copy of the machine's rules file
-(`hosts/<host_id>/proxyRules.json`), which is keyed by latchkey service name
-and brought up to date from the machine whenever the tab is opened. A service
+The route shown is the one the machine's snapshot answers (`routes`). For a
+machine with no doorway that is this computer's copy of the machine's rules
+file (`hosts/<host_id>/proxyRules.json`), which is keyed by latchkey service
+name and brought up to date from the machine whenever the tab is opened. A service
 the file does not name is at `[self]`, and `[self]` is never written to the
 file. A missing copy, or one that cannot be parsed, reads as every service
 being at `[self]`.
 
-The computers the Add menu offers come from the same copy
-(`list_workspace_desktops`): this computer, then every other device id that a
-route of any service names. The machine is not asked which computers it knows.
+The computers the Add menu offers come from the same routes: this computer,
+then every other device id that a route of any service names. The machine is
+not asked which computers it knows.
 
-A change posts `{ "service_name", "route" }` to
-`permissions/desktop-egress-route`, and the server does the following
-(`apply_desktop_egress_route` in `latchkey/permission_toggles.py`):
+A change posts `{ "service", "route" }` to `policy/route`, and the backend
+does the following (`apply_desktop_egress_route` in
+`latchkey/permission_toggles.py`). A route that is not one (a place named
+twice, `self` anywhere but last) is refused with `INVALID_ROUTE`:
 
 1. It puts the service's new route in place of its old one among the routes
    in this computer's copy of the rules file, and brings the device-gated
@@ -1586,8 +1942,8 @@ A change posts `{ "service_name", "route" }` to
    rules this computer last saw it hold (`MachineOperator.carry_policy_edit`;
    see [Per-machine credentials](#per-machine-credentials)). A machine that
    holds anything else installs nothing: it is read, and steps 1 to 3 run
-   again on what was read. The response is the refreshed view, as for every
-   other write in this tab.
+   again on what was read. The answer is the snapshot, or null for a machine
+   whose doorway answers its own.
 
 The change is refused before any of this when this computer's copy of the
 rules file is there but cannot be read or parsed, because the other services'
@@ -1668,9 +2024,7 @@ turn the switch off, and the line then says the requests will keep leaving
 from where they do now. The switch takes effect only with Approve: denying the
 request, or closing the dialog, leaves the route as it is.
 
-The route the dialog shows is worked out from this computer's copy of the
-machine's rules file. Opening the dialog does not read the machine, so another
-computer may have changed the route since.
+The route the dialog shows is worked out from the machine's snapshot.
 
 The dialog draws no switch when there is nothing for the user to decide:
 
@@ -1678,59 +2032,18 @@ The dialog draws no switch when there is nothing for the user to decide:
 * The setting is not offered for the workspace: it has no machine of its own,
   or Imbue Studio does not know this computer's device id (the two conditions
   listed under [Proxy through my desktop](#proxy-through-my-desktop)).
-* The host's permissions file cannot be read, so this computer cannot tell
-  what the service's route is.
 
-Approve carries the switch (`proxy`, as `true` or `false`) with the grant. A
-value that is neither, one sent for a request that asked for no proxy, or the
-switch sent on for a workspace the setting is not offered for, is refused
-before anything is granted. An approval that carries no switch for a
-request that asked for a proxy is treated as the switch left on when this
-computer's copy has this computer on the service's route: the dialog drew
-none for that reason, and the copy can be ahead of the machine (a push the
-machine refused leaves it so), so the approval goes by what the machine holds.
-When the copy does not have this computer on the route, or cannot be read, the
-user was never offered the switch, so the grant goes ahead and the route is
-left alone.
-
-Such an approval costs two round trips to the machine, one read and one write:
-
-1. The machine is read (`MachineOperator.refresh`), so this computer is added
-   to the routes the machine holds rather than to this computer's last copy of
-   them. The read comes before the sign-in and before anything is edited here,
-   because it adopts the machine's credentials and policy over this computer's
-   copies, and would discard a sign-in or a grant that had not been pushed yet.
-2. The account is signed in when it needs to be, and the grant is written to
-   this computer's copy of the permissions file.
-3. This computer is put first on the service's route
-   (`put_this_computer_first_on_desktop_egress_route` in
-   `latchkey/permission_toggles.py`) by the same code the Permissions tab
-   runs: its grants are written for every scope of the service, and the route
-   is written to this computer's copy of the rules file. The places the route
-   already named stay on it, after this computer.
-4. The account's credential, the permissions file and the rules file are
-   pushed to the machine in one round trip
-   (`MachineOperator.connect_service_with_permissions_and_desktop_egress_rules`).
-
-When the machine turns out to hold a route that already names this computer,
-the route is left as it is, and the grant is carried without the rules file, as
-it is for a request that asked for no proxy.
-
-A `custom-service` approval follows the same steps, with the service
-registered between the read and the sign-in: the read also adopts the custom
-services the machine has registered over the ones in this computer's copy of
-its store, so a service registered before it would be discarded. For a service
-that takes typed credentials, both Approve clicks start from the read, and the
-second registers the service again. The registration then travels to the
-machine in the one push that carries the credential, the permissions file and
-the rules file. The notice names the service by its origin ("Requests to
-https://api.example.com/ now leave from ...").
-
-A machine that cannot be read, or a route that cannot be set, fails the
-approval and leaves the request pending with the reason, like a grant the
-machine would not take. The grant and the route travel as one change, so a
-failed approval never leaves the grant in force without the route. Approving
-again starts over from the read.
+With the switch left on, the approval of a request its machine does not keep
+sends `policy.route` after `policy/grant`, with this computer first and the
+places the route already named after it. A route that cannot be set stops the
+approval there and leaves the request pending with the reason: the grant is in
+force, the route is as it was, and approving again sends the route again. For
+a request its machine keeps, this computer agrees to send the service's
+requests out and the machine sets the route with the grant, in the one
+`requests/resolve` that records the verdict (see
+[End-to-end flow](#end-to-end-flow), step 6); an agreement that cannot be
+written stops the approval before the machine is sent the verdict. With the
+switch off, or with none drawn, the route is left alone.
 
 The notice the agent receives says what became of its ask:
 
@@ -1757,14 +2070,17 @@ agent cannot ask for that.
 
 ### Keeping a copy in the workspace
 
-The three routes behind this half live under
-`/api/workspaces/<agent_id>/folder-syncs`, not under `permissions/`: `toggle`
-turns syncing on or off, `discard-copy` removes a copy the machine set aside,
-and a `GET` on the collection itself answers the pane's poll. They are served
-by the same module as the permissions routes, because one card draws both and
-they answer with the same refreshed payload -- but a sync is not a permission,
-none of the three touch latchkey, and a URL saying otherwise would be wrong
-about who owns them.
+The routes behind this half live under
+`/api/workspaces/<agent_id>/folder-syncs`: `toggle` turns syncing on or off,
+`retry` brings a failed sync up again, `discard-copy` removes a copy the
+machine set aside, and a `GET` on the collection itself answers how each
+folder's sync stands. Every one of them answers the same rows. A sync is not a
+permission and none of them touch the machine's policy: the sync is this
+computer's own subprocess, so the page joins these rows with the shared paths
+it reads from the machine's snapshot. A `shared_path` query parameter on the
+read, given once for each shared path the page shows, adds a row for a path
+that has never been synced, saying whether it could be
+(`sync_unavailable_reason`).
 
 
 Each shared path is one card, drawn as bands: the path, then one band per
@@ -1829,8 +2145,8 @@ on the row as *Failed* with the reason. The pane re-reads once a second while
 any sync is alive, which is how every later transition shows up too; with
 nothing live on screen it does not poll at all. Once a second because that is
 how often `mngr pair` reports a transfer's progress, and the endpoint it polls
-(`folder-syncs`) answers from the desktop process alone -- the full
-permissions read, which crosses to the machine over SSH, is not on that path.
+(`folder-syncs`) answers from the desktop process alone -- the read of the
+machine's snapshot, which crosses to the machine over SSH, is not on that path.
 
 **Add file** / **Add folder**, at the foot of the list, open the native picker
 and share what it returns, read-only to begin with -- the row's dropdown widens

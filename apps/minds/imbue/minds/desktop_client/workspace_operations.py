@@ -104,6 +104,8 @@ class OperationFailureReason(UpperCaseStrEnum):
     STORAGE_QUOTA_EXCEEDED = auto()
     # Turning backups off failed.
     DISABLE_FAILED = auto()
+    # The workspace's backup lease is held: another backup operation is running in it.
+    BACKUP_OPERATION_RUNNING = auto()
 
 
 OperationOrProgramFailureReason = OperationFailureReason | BackupProgramFailureReason

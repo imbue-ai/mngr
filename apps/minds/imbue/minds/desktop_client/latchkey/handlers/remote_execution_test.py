@@ -23,6 +23,7 @@ from imbue.minds.desktop_client.forward_identity import ForwardHeadersFile
 from imbue.minds.desktop_client.forward_identity import ForwardIdentityPublisher
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClient
 from imbue.minds.desktop_client.latchkey.gateway_client import REQUEST_TYPE_REMOTE_EXECUTION
+from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
 from imbue.minds.desktop_client.latchkey.handlers.messaging import MngrMessageSender
 from imbue.minds.desktop_client.latchkey.handlers.messaging import format_resolution_notice
 from imbue.minds.desktop_client.latchkey.handlers.remote_execution import REMOTE_EXECUTION_DISABLED_CODE
@@ -30,7 +31,9 @@ from imbue.minds.desktop_client.latchkey.handlers.remote_execution import Remote
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.latchkey.response_events import load_response_events
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import FixedHostBackendResolver
+from imbue.minds.desktop_client.latchkey.testing import build_latchkey_access
 from imbue.minds.desktop_client.latchkey.testing import leave_permissions_on_this_computer
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.request_handler import UiRemoteExecutionPermissionDetail
@@ -38,6 +41,10 @@ from imbue.minds.desktop_client.testing import StaticPendingRequests
 from imbue.minds.desktop_client.testing import create_remote_execution_permission_request
 from imbue.minds.desktop_client.testing import exec_json_envelope
 from imbue.minds.desktop_client.testing import make_minds_config_allowing_agent_command_execution
+from imbue.minds.desktop_client.testing import request_detail_route
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
@@ -92,6 +99,7 @@ def _build_authenticated_client(
     backend_resolver: BackendResolverInterface | None = None,
     forward_identity: ForwardIdentityPublisher | None = None,
     mngr_caller: MngrCaller | None = None,
+    workspace_routes_client: WorkspaceRoutesClient | None = None,
 ) -> FlaskClient:
     auth_store = FileAuthStore(data_directory=tmp_path / "auth")
     if backend_resolver is None:
@@ -106,6 +114,11 @@ def _build_authenticated_client(
         minds_config=minds_config,
         forward_identity=forward_identity,
         mngr_caller=mngr_caller,
+        workspace_routes_client=workspace_routes_client,
+        latchkey_access=build_latchkey_access(
+            tmp_path / "latchkey-access",
+            FakeAccountsLatchkey(latchkey_directory=tmp_path / "access-latchkey", latchkey_binary="/nonexistent"),
+        ),
     )
     client = app.test_client()
     client.set_cookie(SESSION_COOKIE_NAME, create_session_cookie(signing_key=auth_store.get_signing_key()))
@@ -236,7 +249,7 @@ def test_detail_payload_reports_the_switch_and_names_this_computer(tmp_path: Pat
     )
     client = _build_authenticated_client(tmp_path, handler, StaticPendingRequests(pending=(event,)), minds_config)
 
-    response = client.get(f"/ui/api/inbox/{event.request_id}/detail")
+    response = client.get(request_detail_route(event))
 
     assert response.status_code == 200
     payload = UiRemoteExecutionPermissionDetail.model_validate(response.get_json()["detail"])
@@ -262,8 +275,10 @@ def _publisher_holding_as_shared(tmp_path: Path, agent_id: AgentId) -> ForwardId
     return forward_identity
 
 
-def _detail_for(client: FlaskClient, request_id: str) -> UiRemoteExecutionPermissionDetail:
-    response = client.get(f"/ui/api/inbox/{request_id}/detail")
+def _detail_for(
+    client: FlaskClient, permission_request: StreamedPermissionRequest
+) -> UiRemoteExecutionPermissionDetail:
+    response = client.get(request_detail_route(permission_request))
     assert response.status_code == 200
     return UiRemoteExecutionPermissionDetail.model_validate(response.get_json()["detail"])
 
@@ -295,7 +310,7 @@ def test_detail_warns_about_a_published_workspace_only_when_its_grants_admit_som
         mngr_caller=caller,
     )
 
-    payload = _detail_for(client, event.request_id)
+    payload = _detail_for(client, event)
 
     assert payload.is_workspace_shared is is_shared
     # The grants were read from the workspace itself, without starting it.
@@ -316,7 +331,32 @@ def test_detail_treats_a_published_workspace_whose_grants_cannot_be_read_as_not_
         mngr_caller=RecordingMngrCaller(result=MngrCallResult(returncode=1, stderr="agent offline")),
     )
 
-    assert _detail_for(client, event.request_id).is_workspace_shared is False
+    assert _detail_for(client, event).is_workspace_shared is False
+
+
+def test_detail_warns_about_a_published_workspace_too_new_for_this_build_to_read_the_grants_of(
+    tmp_path: Path,
+) -> None:
+    agent_id = AgentId()
+    handler, _sender = _make_handler(tmp_path, lambda _req: httpx2.Response(200))
+    event = create_remote_execution_permission_request(agent_id=str(agent_id), rationale="install a tool")
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout=exec_json_envelope(_EMPTY_GRANTS_TOML)))
+    requests, too_new_routes = too_new_workspace_routes_client()
+    client = _build_authenticated_client(
+        tmp_path,
+        handler,
+        StaticPendingRequests(pending=(event,)),
+        minds_config=MindsConfig(data_dir=tmp_path / "c"),
+        forward_identity=_publisher_holding_as_shared(tmp_path, agent_id),
+        mngr_caller=caller,
+        workspace_routes_client=too_new_routes,
+    )
+
+    # Who it admits is not known, which is not the same as nobody.
+    assert _detail_for(client, event).is_workspace_shared is True
+    # Nothing was read inside it, by route or by command.
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []
 
 
 def test_detail_never_asks_an_unpublished_workspace_for_its_grants(tmp_path: Path) -> None:
@@ -337,7 +377,7 @@ def test_detail_never_asks_an_unpublished_workspace_for_its_grants(tmp_path: Pat
         mngr_caller=caller,
     )
 
-    assert _detail_for(client, event.request_id).is_workspace_shared is False
+    assert _detail_for(client, event).is_workspace_shared is False
     assert caller.calls == []
 
 
@@ -426,10 +466,10 @@ def test_detail_payload_for_a_program_request_names_it_and_where_it_resolves(tmp
     )
 
     script_detail = UiRemoteExecutionPermissionDetail.model_validate(
-        client.get(f"/ui/api/inbox/{script_request.request_id}/detail").get_json()["detail"]
+        client.get(request_detail_route(script_request)).get_json()["detail"]
     )
     shell_detail = UiRemoteExecutionPermissionDetail.model_validate(
-        client.get(f"/ui/api/inbox/{shell_request.request_id}/detail").get_json()["detail"]
+        client.get(request_detail_route(shell_request)).get_json()["detail"]
     )
 
     assert script_detail.program == "~/.studio/custom-scripts/deploy-36303.sh"
@@ -449,7 +489,7 @@ def test_an_any_command_request_carries_no_program(tmp_path: Path) -> None:
     )
 
     detail = UiRemoteExecutionPermissionDetail.model_validate(
-        client.get(f"/ui/api/inbox/{event.request_id}/detail").get_json()["detail"]
+        client.get(request_detail_route(event)).get_json()["detail"]
     )
 
     assert (detail.program, detail.resolved_program_path, detail.is_program_interpreter) == (None, None, False)

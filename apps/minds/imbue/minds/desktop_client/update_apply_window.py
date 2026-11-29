@@ -40,8 +40,14 @@ from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHe
 from imbue.minds.desktop_client.update_status import IN_FLIGHT_ACTIVITIES
 from imbue.minds.desktop_client.update_status import UpdateActivity
 from imbue.minds.desktop_client.update_status import UpdateRunStatus
+from imbue.minds.desktop_client.update_status import parse_update_run_record
 from imbue.minds.desktop_client.update_status import parse_update_run_status
 from imbue.minds.desktop_client.workspace_program_command import extract_marker_json
+from imbue.minds.desktop_client.workspace_routes import READ_UPDATE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRouteReach
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateState
+from imbue.minds.desktop_client.workspace_routes import call_workspace_route
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
 from imbue.minds.errors import MindError
 from imbue.minds.utils.mngr_caller import MngrCaller
@@ -98,6 +104,17 @@ WATCHDOG_INSTALLED_SENTINEL: Final[str] = "MNGR_UPDATE_WATCHDOG_INSTALLED"
 # 10s reading before it falls back to the marker files. One cut off prints nothing, so no chat reads busy.
 _BACKGROUND_TASKS_TIMEOUT_SECONDS: Final[int] = 10
 
+# What a workspace that works out its own run's state says of a run it still holds: under way, or stalled.
+_WORKSPACE_DECIDED_ACTIVITIES: Final[frozenset[UpdateActivity]] = frozenset(
+    {
+        UpdateActivity.RUNNING,
+        UpdateActivity.WAITING,
+        UpdateActivity.APPLYING,
+        UpdateActivity.FINISHING,
+        UpdateActivity.STALLED,
+    }
+)
+
 # The bare `echo` keeps the end sentinel on its own line when the record has no trailing newline.
 _RUN_RECORD_READ_SCRIPT: Final[str] = (
     f"echo {RUN_BEGIN_SENTINEL}; cat {shlex.quote(RUN_STATUS_PATH)} 2>/dev/null; echo; echo {RUN_END_SENTINEL}"
@@ -142,11 +159,24 @@ class UpdateRunProbe(FrozenModel):
         default=False,
         description="Whether the workspace's cron runs the update watchdog, which restarts a stopped lead",
     )
+    activity: UpdateActivity | None = Field(
+        default=None,
+        description="What the workspace itself says the row's run is doing, for a workspace that answered its "
+        "update read: RUNNING, WAITING, APPLYING or FINISHING, or STALLED, which it also is when the workspace "
+        "holds no run of the row's under way. None for a workspace probed by command, whose listing the "
+        "liveness, the waiting and the watchdog fields describe",
+    )
+    is_chat_gone: bool = Field(
+        default=False,
+        description="Whether the workspace itself says the run's chat was deleted; False for a workspace probed "
+        "by command, where a GONE liveness says so",
+    )
 
     @property
     def is_apply_in_progress(self) -> bool:
-        """Whether the record says an apply is landing, whichever run's record it is."""
-        return self.run_status is not None and self.run_status.is_apply_in_progress
+        """Whether an apply is landing: the record says so, whichever run's record it is, or the workspace does."""
+        is_record_applying = self.run_status is not None and self.run_status.is_apply_in_progress
+        return is_record_applying or self.activity is UpdateActivity.APPLYING
 
     @property
     def apply_updated_at(self) -> datetime | None:
@@ -159,6 +189,8 @@ class UpdateRunProbe(FrozenModel):
         lead does where the watchdog will restart it."""
         if not self.is_probe_answered or self.is_apply_in_progress:
             return True
+        if self.activity is not None:
+            return self.activity is not UpdateActivity.STALLED
         match self.agent_liveness:
             case UpdateAgentLiveness.GONE:
                 return False
@@ -418,6 +450,37 @@ def parse_update_run_probe(stdout: str, chat_agent_name: str, chat_agent_id: str
     )
 
 
+def update_run_probe_from_state(
+    state: WorkspaceUpdateState, chat_agent_name: str, chat_agent_id: str = ""
+) -> UpdateRunProbe:
+    """What a workspace's own answer about its updates says of the run under ``chat_agent_name``.
+
+    The workspace works out what its run is doing, so no listing is read here. One that holds no run of that
+    chat's under way says the run is gone with no verdict of its own, which is STALLED. With no chat name to look
+    for nothing in the answer can be attributed to the run, so only the record is read.
+
+    ``chat_agent_id`` is the run's chat's id as the row knows it ('' for none): renaming a chat renames its
+    agent, so the row's name can go stale under a live run, and its chat id does not.
+    """
+    record = state.run_record
+    run_status = parse_update_run_record(record) if record is not None else None
+    if not chat_agent_name:
+        return UpdateRunProbe(is_probe_answered=True, run_status=run_status)
+    shown = state.run
+    is_rows_run = shown is not None and (
+        shown.chat_agent_name == chat_agent_name or (bool(chat_agent_id) and shown.chat_id == chat_agent_id)
+    )
+    run = shown if is_rows_run else None
+    is_run_under_way = run is not None and state.activity in _WORKSPACE_DECIDED_ACTIVITIES
+    return UpdateRunProbe(
+        is_probe_answered=True,
+        run_status=run_status,
+        activity=state.activity if is_run_under_way else UpdateActivity.STALLED,
+        chat_agent_id=run.chat_id if run is not None else "",
+        is_chat_gone=run is not None and run.is_chat_gone,
+    )
+
+
 class UpdateApplyWindowManager(MutableModel):
     """Owns the apply window: when it is open, who it silences, and how it ends."""
 
@@ -426,6 +489,11 @@ class UpdateApplyWindowManager(MutableModel):
     tracker: SystemInterfaceHealthTracker = Field(frozen=True, description="Whose probe grace the window arms.")
     store: WorkspaceUpdateStateStore = Field(frozen=True, description="Where the applying/stalled activity lands.")
     mngr_caller: MngrCaller = Field(frozen=True, description="Runs the run-status + agent probe.")
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Reads a workspace's update state from its own routes; None probes by mngr exec alone.",
+    )
     backend_resolver: BackendResolverInterface = Field(frozen=True, description="Places the probed machine's host.")
     concurrency_group: ConcurrencyGroup = Field(frozen=True, description="Parent group for the expiry pass.")
     dispatch_recovery: Callable[[AgentId], None] = Field(
@@ -620,11 +688,46 @@ class UpdateApplyWindowManager(MutableModel):
 
     def probe_run(self, agent_id: AgentId) -> UpdateRunProbe:
         """Ask the workspace whether an update is still happening in it."""
-        return self._probe(agent_id, build_update_run_probe_args)
+        call = call_workspace_route(self.workspace_routes, agent_id, READ_UPDATE, None, _RUN_PROBE_TIMEOUT_SECONDS)
+        match call.reach:
+            case WorkspaceRouteReach.NOT_SERVED:
+                # CLEANUP: drop this command (and ``build_update_run_probe_args``, where the kernel fix no
+                # longer needs it) once OLDEST_IN_PLACE_UPDATABLE_VERSION reaches the first template release
+                # that serves the workspace routes: until then an update running in an older workspace is
+                # probed this way.
+                return self._probe(agent_id, build_update_run_probe_args)
+            case WorkspaceRouteReach.NOT_REACHED | WorkspaceRouteReach.FAILED | WorkspaceRouteReach.NEWER_WORKSPACE:
+                logger.debug("The update read of {} did not answer: {}", agent_id, call.failure_detail)
+                return UpdateRunProbe(is_probe_answered=False)
+            case WorkspaceRouteReach.SERVED:
+                if call.answer is None:
+                    return UpdateRunProbe(is_probe_answered=False)
+                state = self.store.get(agent_id)
+                return update_run_probe_from_state(call.answer, state.chat_agent_name, state.chat_agent_id)
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def probe_run_record(self, agent_id: AgentId) -> UpdateRunProbe:
         """Read only the workspace's run record; nothing else is asked, so the agent liveness reads UNKNOWN."""
-        return self._probe(agent_id, build_update_run_record_args)
+        call = call_workspace_route(self.workspace_routes, agent_id, READ_UPDATE, None, _RUN_PROBE_TIMEOUT_SECONDS)
+        match call.reach:
+            case WorkspaceRouteReach.NOT_SERVED:
+                # CLEANUP: drop this command (and ``build_update_run_record_args``) once
+                # OLDEST_IN_PLACE_UPDATABLE_VERSION reaches the first template release that serves the
+                # workspace routes.
+                return self._probe(agent_id, build_update_run_record_args)
+            case WorkspaceRouteReach.NOT_REACHED | WorkspaceRouteReach.FAILED | WorkspaceRouteReach.NEWER_WORKSPACE:
+                logger.debug("The run record read of {} did not answer: {}", agent_id, call.failure_detail)
+                return UpdateRunProbe(is_probe_answered=False)
+            case WorkspaceRouteReach.SERVED:
+                if call.answer is None:
+                    return UpdateRunProbe(is_probe_answered=False)
+                record = call.answer.run_record
+                return UpdateRunProbe(
+                    is_probe_answered=True, run_status=parse_update_run_record(record) if record is not None else None
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def _probe(self, agent_id: AgentId, build_args: Callable[[str], list[str]]) -> UpdateRunProbe:
         state = self.store.get(agent_id)

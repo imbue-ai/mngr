@@ -1,8 +1,6 @@
 """Host-permissions recovery shared by the grant handlers.
 
-Lives alongside the handlers (like :mod:`.messaging`) so the two that
-need it -- :mod:`.predefined` and :mod:`.file_sharing` -- import a
-sibling rather than each other. Runs at grant time, the moment the
+Runs at grant time, the moment the
 canonical per-host ``latchkey_permissions.json`` must exist for the
 approval to take effect: a host whose canonical file was never
 materialized would otherwise take the grant into a file the agent's

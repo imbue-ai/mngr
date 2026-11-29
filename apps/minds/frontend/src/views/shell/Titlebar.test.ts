@@ -33,7 +33,7 @@ import {
   withAttr,
   workspacesMessage,
 } from "../../testing";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 
 const WORKSPACE_ID = "agent-ab12";
 const WORKSPACE_PATH = `/workspace/${WORKSPACE_ID}`;

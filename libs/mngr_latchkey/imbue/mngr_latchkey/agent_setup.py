@@ -56,6 +56,7 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import OUTER_HOST_HOSTNAME_IN_CONTAINER
 from imbue.mngr_latchkey.baseline_permissions import ADDITIONAL_SERVICE_SCHEMAS
 from imbue.mngr_latchkey.baseline_permissions import AGENT_BASELINE_PERMISSIONS
+from imbue.mngr_latchkey.baseline_permissions import COMPUTER_BASELINE_PERMISSIONS
 from imbue.mngr_latchkey.baseline_permissions import MINDS_API_PROXY_PER_AGENT_PATH_PREFIX
 from imbue.mngr_latchkey.baseline_permissions import SCOPE_LATCHKEY_SELF
 from imbue.mngr_latchkey.baseline_permissions import SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED
@@ -63,8 +64,10 @@ from imbue.mngr_latchkey.core import AGENT_SIDE_LATCHKEY_PORT
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.migrations.runner import CURRENT_PERMISSIONS_FORMAT_VERSION
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import LatchkeyStoreError
+from imbue.mngr_latchkey.store import host_policy_lock
 from imbue.mngr_latchkey.store import link_opaque_permissions_to_host
 from imbue.mngr_latchkey.store import load_permissions
 from imbue.mngr_latchkey.store import new_opaque_permissions_path
@@ -164,10 +167,28 @@ def _extract_agent_id_from_anyof_entry(entry: JsonValue) -> str:
     return pattern.removeprefix(_ALLOWED_AGENT_PATTERN_PREFIX).removesuffix(_ALLOWED_AGENT_PATTERN_SUFFIX)
 
 
-def reconcile_baseline_permissions(config: LatchkeyPermissionsConfig) -> LatchkeyPermissionsConfig:
-    """Bring ``config``'s ``latchkey-self`` grants and additional-service schemas up to the current baseline.
+def _baseline_for_host(plugin_data_dir: Path, host_id: HostId) -> LatchkeyPermissionsConfig:
+    """The baseline the policy this computer keeps for ``host_id`` carries.
 
-    The agent baseline is only written when a host's permissions file is first
+    The agent baseline, and for a host whose machine keeps a policy of its own
+    also the route that machine calls on this computer.
+
+    Raises:
+        LatchkeyStoreError: when it cannot be told which of the two the host is.
+    """
+    if is_host_policy_this_computers_own(plugin_data_dir, host_id):
+        return COMPUTER_BASELINE_PERMISSIONS
+    return AGENT_BASELINE_PERMISSIONS
+
+
+def reconcile_baseline_permissions(
+    config: LatchkeyPermissionsConfig,
+    # The baseline a policy of ``config``'s kind starts from (see :func:`_baseline_for_host`).
+    baseline: LatchkeyPermissionsConfig,
+) -> LatchkeyPermissionsConfig:
+    """Bring ``config``'s ``latchkey-self`` grants and additional-service schemas up to ``baseline``.
+
+    A baseline is only written when a host's permissions file is first
     created, so a file written by an older build keeps whatever set of
     gateway-self grants that build shipped. Reconciling in place is how a *new*
     baseline permission reaches hosts that already exist, without a per-addition
@@ -187,7 +208,7 @@ def reconcile_baseline_permissions(config: LatchkeyPermissionsConfig) -> Latchke
     older build inlined.
     """
     baseline_permissions = tuple(
-        permission for rule in AGENT_BASELINE_PERMISSIONS.rules for permission in rule.get(SCOPE_LATCHKEY_SELF, [])
+        permission for rule in baseline.rules for permission in rule.get(SCOPE_LATCHKEY_SELF, [])
     )
     granted = {permission for rule in config.rules for permission in rule.get(SCOPE_LATCHKEY_SELF, [])}
     missing = [permission for permission in baseline_permissions if permission not in granted]
@@ -208,7 +229,7 @@ def reconcile_baseline_permissions(config: LatchkeyPermissionsConfig) -> Latchke
     )
     rebuilt_schemas: dict[str, JsonValue] = dict(config.schemas)
     for permission in missing:
-        rebuilt_schemas[permission] = AGENT_BASELINE_PERMISSIONS.schemas[permission]
+        rebuilt_schemas[permission] = baseline.schemas[permission]
     return config.model_copy_update(
         to_update(config.field_ref().rules, rebuilt_rules),
         to_update(config.field_ref().schemas, _with_additional_service_schemas(rebuilt_schemas)),
@@ -251,22 +272,31 @@ def register_agent_for_host(
     gateway enforces its own ``permissions.json``, and the baseline this brings
     up to date (``latchkey-self`` grants, additional-service schemas) is checked
     *there*, so a caller that has a way to reach the machine pushes the file
-    over when this returns ``True``.
+    over when this returns ``True``. The exception is a host whose machine
+    keeps a policy of its own
+    (:func:`~imbue.mngr_latchkey.remote.credentials.is_host_policy_this_computers_own`):
+    the file here is this computer's own, the write is the whole change, and
+    nothing is pushed.
+
+    The file is held from the read to the write
+    (:func:`~imbue.mngr_latchkey.store.host_policy_lock`), so no other change
+    of it on this computer is lost to this one, or this one to it.
     """
-    policy = _load_host_policy_for_editing(plugin_data_dir, host_id)
-    if str(agent_id) in policy.registered.agent_ids:
-        # Agent already allowed, but a baseline that moved still has to be
-        # persisted: this is the common path for a host that already exists.
-        if policy.is_baseline_changed:
-            _save_host_policy(plugin_data_dir, host_id, policy, policy.registered.entries)
-        return policy.is_baseline_changed
-    _save_host_policy(
-        plugin_data_dir,
-        host_id,
-        policy,
-        (*policy.registered.entries, _build_allowed_agent_anyof_entry(str(agent_id))),
-    )
-    return True
+    with host_policy_lock(plugin_data_dir, host_id):
+        policy = _load_host_policy_for_editing(plugin_data_dir, host_id)
+        if str(agent_id) in policy.registered.agent_ids:
+            # Agent already allowed, but a baseline that moved still has to be
+            # persisted: this is the common path for a host that already exists.
+            if policy.is_baseline_changed:
+                _save_host_policy(plugin_data_dir, host_id, policy, policy.registered.entries)
+            return policy.is_baseline_changed
+        _save_host_policy(
+            plugin_data_dir,
+            host_id,
+            policy,
+            (*policy.registered.entries, _build_allowed_agent_anyof_entry(str(agent_id))),
+        )
+        return True
 
 
 def set_registered_agents_for_host(
@@ -297,37 +327,42 @@ def set_registered_agents_for_host(
     :func:`register_agent_for_host`: a caller that has a way to reach the host's
     machine pushes the file over when this returns ``True``.
 
+    The file is held from the read to the write, as in
+    :func:`register_agent_for_host`.
+
     Raises:
-        LatchkeyStoreError: when the file cannot be read, or does not carry the
-            registered-agent list in the shape this plugin writes.
+        LatchkeyStoreError: when the file cannot be read, does not carry the
+            registered-agent list in the shape this plugin writes, or is
+            still being changed by something else when the wait runs out.
         OSError: when the file cannot be written back.
     """
-    policy = _load_host_policy_for_editing(plugin_data_dir, host_id)
-    target_ids = {str(agent_id) for agent_id in agent_ids}
-    kept_entries = tuple(
-        entry
-        for entry, registered_id in zip(policy.registered.entries, policy.registered.agent_ids, strict=True)
-        if registered_id in target_ids
-    )
-    added_ids = sorted(target_ids.difference(policy.registered.agent_ids))
-    is_list_changed = len(kept_entries) != len(policy.registered.entries) or bool(added_ids)
-    if not is_list_changed and not policy.is_baseline_changed and not policy.is_host_file_fresh:
-        return False
-    _save_host_policy(
-        plugin_data_dir,
-        host_id,
-        policy,
-        (*kept_entries, *(_build_allowed_agent_anyof_entry(agent_id) for agent_id in added_ids)),
-    )
-    if is_list_changed:
-        logger.debug(
-            "Registered {} and unregistered {} agent(s) for host {}; {} registered now",
-            len(added_ids),
-            len(policy.registered.entries) - len(kept_entries),
-            host_id,
-            len(kept_entries) + len(added_ids),
+    with host_policy_lock(plugin_data_dir, host_id):
+        policy = _load_host_policy_for_editing(plugin_data_dir, host_id)
+        target_ids = {str(agent_id) for agent_id in agent_ids}
+        kept_entries = tuple(
+            entry
+            for entry, registered_id in zip(policy.registered.entries, policy.registered.agent_ids, strict=True)
+            if registered_id in target_ids
         )
-    return True
+        added_ids = sorted(target_ids.difference(policy.registered.agent_ids))
+        is_list_changed = len(kept_entries) != len(policy.registered.entries) or bool(added_ids)
+        if not is_list_changed and not policy.is_baseline_changed and not policy.is_host_file_fresh:
+            return False
+        _save_host_policy(
+            plugin_data_dir,
+            host_id,
+            policy,
+            (*kept_entries, *(_build_allowed_agent_anyof_entry(agent_id) for agent_id in added_ids)),
+        )
+        if is_list_changed:
+            logger.debug(
+                "Registered {} and unregistered {} agent(s) for host {}; {} registered now",
+                len(added_ids),
+                len(policy.registered.entries) - len(kept_entries),
+                host_id,
+                len(kept_entries) + len(added_ids),
+            )
+        return True
 
 
 def list_registered_agent_ids_for_host(plugin_data_dir: Path, host_id: HostId) -> frozenset[AgentId]:
@@ -471,13 +506,14 @@ def _load_host_policy_for_editing(plugin_data_dir: Path, host_id: HostId) -> _Ed
     """
     path = permissions_path_for_host(plugin_data_dir, host_id)
     existing_config = load_permissions(path) if path.is_file() else None
+    baseline = _baseline_for_host(plugin_data_dir, host_id)
     if existing_config is None or not existing_config.rules:
         is_host_file_fresh = True
-        config = AGENT_BASELINE_PERMISSIONS
+        config = baseline
     else:
         is_host_file_fresh = False
         config = existing_config
-    reconciled = reconcile_baseline_permissions(config)
+    reconciled = reconcile_baseline_permissions(config, baseline)
     return _EditableHostPolicy(
         path=path,
         config=reconciled,

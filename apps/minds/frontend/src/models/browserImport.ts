@@ -5,9 +5,11 @@
 // runs it again later -- so the call and its busy/outcome state live here.
 
 import { electronBridge } from "../electron-bridge";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { isReadableAnswer } from "../platform/result";
 import type { UserFacingError } from "./errors";
-import { errorFromResponse, fallbackErrorSentence, readResponseBody } from "./errors";
-import type { FetchLike } from "./requestDetailPrefetch";
+import { errorFromResponse, fallbackErrorSentence } from "./errors";
 
 /** `GET /ui/api/settings/browser-import`. */
 export interface BrowserImportStatus {
@@ -80,41 +82,24 @@ function failedBeforeImport(error: UserFacingError): BrowserImportResult {
 /** What a successful run says: the backend reports only that it succeeded. */
 export const BROWSER_IMPORT_SUCCESS_MESSAGE = "Imported your Chrome cookies.";
 
-export const BROWSER_IMPORT_URL = "/ui/api/settings/browser-import";
-export const BROWSER_IMPORT_OFFERED_URL =
-  "/ui/api/settings/browser-import/offered";
-
 /** Whether the dialog still owes the user its one-time offer. Any failure to
  * find out reads as "no": the offer is a convenience, and an Approve must
  * never wait on it or be lost to it. */
 export async function isBrowserImportOfferDue(
-  fetchImpl: FetchLike,
+  platform: PlatformAdapter,
 ): Promise<boolean> {
-  try {
-    const response = await fetchImpl(BROWSER_IMPORT_URL, {
-      credentials: "same-origin",
-    });
-    if (!response.ok) return false;
-    const status = (await response.json()) as BrowserImportStatus;
-    return status.is_available && !status.is_offered;
-  } catch {
-    return false;
-  }
+  const result = await askComputer(platform, "hasComputer", (computer) => computer.browserImport.status());
+  if (!result.ok || !isReadableAnswer(result.body)) return false;
+  const status = result.body as BrowserImportStatus;
+  return status.is_available && !status.is_offered;
 }
 
 /** Record that the offer has been shown, whatever the answer was. Best effort:
  * the worst a lost write does is make the offer once more. */
 export async function markBrowserImportOffered(
-  fetchImpl: FetchLike,
+  platform: PlatformAdapter,
 ): Promise<void> {
-  try {
-    await fetchImpl(BROWSER_IMPORT_OFFERED_URL, {
-      method: "POST",
-      credentials: "same-origin",
-    });
-  } catch {
-    // Nothing to do: see above.
-  }
+  await askComputer(platform, "hasComputer", (computer) => computer.browserImport.markOffered());
 }
 
 /** One run of the import at a time, with what it came back with. */
@@ -133,7 +118,7 @@ export class BrowserImportModel {
   isFullDiskAccessSettingsOpened = false;
 
   constructor(
-    private readonly fetchImpl: FetchLike,
+    private readonly platform: PlatformAdapter,
     private readonly redraw: () => void,
   ) {}
 
@@ -149,34 +134,30 @@ export class BrowserImportModel {
     this.isFullDiskAccessSettingsOpened = false;
     this.redraw();
     let outcome: BrowserImportResult;
-    try {
-      const response = await this.fetchImpl(BROWSER_IMPORT_URL, {
-        method: "POST",
-        credentials: "same-origin",
-      });
-      if (response.ok) {
-        outcome = (await response.json()) as BrowserImportResult;
-        this.error = outcome.is_success
-          ? null
-          : {
-              message:
-                outcome.message ||
-                fallbackErrorSentence(
-                  IMPORT_WHAT_FAILED,
-                  { isRetryable: isBrowserImportRetryUseful(outcome) },
-                ),
-              details: outcome.detail,
-            };
-      } else {
-        // Refused before the import ran: the fallback sentence, with what the
-        // refusal said behind See details. Every surface offers the import again.
-        const body = await readResponseBody(response);
-        this.error = errorFromResponse(IMPORT_WHAT_FAILED, { status: response.status, body });
-        outcome = failedBeforeImport(this.error);
-      }
-    } catch {
+    const result = await askComputer(this.platform, "hasComputer", (computer) => computer.browserImport.run());
+    if (!result.ok) {
+      // Refused before the import ran, or never answered: the fallback
+      // sentence, with what the refusal said behind See details. Every surface
+      // offers the import again.
+      this.error = errorFromResponse(IMPORT_WHAT_FAILED, { status: result.status, body: result.body });
+      outcome = failedBeforeImport(this.error);
+    } else if (!isReadableAnswer(result.body)) {
+      // An answer with no outcome in it is told as no answer at all.
       this.error = errorFromResponse(IMPORT_WHAT_FAILED, { status: 0, body: null });
       outcome = failedBeforeImport(this.error);
+    } else {
+      outcome = result.body as BrowserImportResult;
+      this.error = outcome.is_success
+        ? null
+        : {
+            message:
+              outcome.message ||
+              fallbackErrorSentence(
+                IMPORT_WHAT_FAILED,
+                { isRetryable: isBrowserImportRetryUseful(outcome) },
+              ),
+            details: outcome.detail,
+          };
     }
     this.outcome = outcome;
     this.isBusy = false;

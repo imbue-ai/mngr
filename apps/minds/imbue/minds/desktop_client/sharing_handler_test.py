@@ -2,6 +2,7 @@ import base64
 import json
 from pathlib import Path
 from typing import Any
+from typing import Final
 
 import httpx2
 import pytest
@@ -29,6 +30,12 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCl
 from imbue.minds.desktop_client.imbue_cloud_cli import InvitationOutcomeCliEntry
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import UserIdentityCliInfo
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
+from imbue.minds.desktop_client.mock_machine_operator_test import RecordingMachineOperator
+from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
+from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
+from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatusCache
 from imbue.minds.desktop_client.share_materials_injection import read_share_state_from_agent
 from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
 from imbue.minds.desktop_client.share_materials_injection import render_share_identities_json
@@ -36,6 +43,7 @@ from imbue.minds.desktop_client.share_targets import SharePushTarget
 from imbue.minds.desktop_client.share_targets import SharePushTargets
 from imbue.minds.desktop_client.sharing_handler import GrantsRefusedError
 from imbue.minds.desktop_client.sharing_handler import PublicationUnknownReason
+from imbue.minds.desktop_client.sharing_handler import ShareMaterialsWriteError
 from imbue.minds.desktop_client.sharing_handler import ShareQuotaExceededError
 from imbue.minds.desktop_client.sharing_handler import SharingError
 from imbue.minds.desktop_client.sharing_handler import SharingFailureReason
@@ -45,21 +53,34 @@ from imbue.minds.desktop_client.sharing_handler import _resolve_grant_identities
 from imbue.minds.desktop_client.sharing_handler import _save_grants_with_cli
 from imbue.minds.desktop_client.sharing_handler import connector_failure_error
 from imbue.minds.desktop_client.sharing_handler import describe_connector_failure
+from imbue.minds.desktop_client.sharing_handler import get_local_sharing
+from imbue.minds.desktop_client.sharing_handler import get_share_gateway_status_cached
 from imbue.minds.desktop_client.sharing_handler import get_sharing
 from imbue.minds.desktop_client.sharing_handler import migrate_stale_share
 from imbue.minds.desktop_client.sharing_handler import pick_lowest_latency_relay_region
 from imbue.minds.desktop_client.sharing_handler import probe_share_readiness
 from imbue.minds.desktop_client.sharing_handler import resolve_account_email_for_workspace
 from imbue.minds.desktop_client.sharing_handler import resolve_agent_for_host
+from imbue.minds.desktop_client.sharing_handler import sharing_owner_absence_of
+from imbue.minds.desktop_client.sharing_handler import sharing_owner_failure_reason
 from imbue.minds.desktop_client.sharing_handler import split_relay_endpoint
 from imbue.minds.desktop_client.sharing_handler import unpublish_workspace
+from imbue.minds.desktop_client.testing import ForwardHandler
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
 from imbue.minds.desktop_client.testing import read_injected_share_env_text
+from imbue.minds.desktop_client.testing import routing_workspace_forward
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import bind_workspace_routes
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.minds.utils.testing import ScriptedMngrCaller
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
+from imbue.mngr_forward.proxy_pages import PROXY_REASON_HEADER
 
 _DOMAIN = "host-" + "a" * 32 + "." + "b" * 32 + ".us1.shares.example"
 
@@ -293,7 +314,7 @@ def test_get_sharing_reports_the_grants_of_an_unpublished_workspace(tmp_path: Pa
     caller = RecordingMngrCaller(result=make_share_probe_result(grants_toml_text=grants_toml))
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["url"] is None
@@ -315,7 +336,7 @@ def test_get_sharing_reports_an_empty_document_for_a_workspace_that_has_never_be
     caller = RecordingMngrCaller(result=make_share_probe_result())
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["grants"] == {"workspace": {"users": [], "emails": [], "email_domains": []}, "services": {}}
@@ -326,7 +347,7 @@ def test_get_sharing_reports_unknown_grants_when_an_unpublished_workspace_cannot
     caller = RecordingMngrCaller(result=MngrCallResult(returncode=1, stderr="agent offline"))
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["grants"] is None
@@ -337,7 +358,7 @@ def test_get_sharing_does_not_draw_a_share_it_could_not_read_as_off(tmp_path: Pa
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
     cli.is_share_lookup_failing = True
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["publication_unknown_reason"] == PublicationUnknownReason.UNREADABLE
@@ -349,7 +370,7 @@ def test_get_sharing_says_the_owner_is_signed_out_rather_than_that_the_workspace
     cli.auth_signout(account="owner@example.com")
     store.invalidate_identity_cache()
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["publication_unknown_reason"] == PublicationUnknownReason.OWNER_SIGNED_OUT
 
@@ -358,7 +379,7 @@ def test_get_sharing_reads_an_unshared_workspace_as_known(tmp_path: Path) -> Non
     caller = RecordingMngrCaller(result=make_share_probe_result())
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["publication_unknown_reason"] is None
@@ -379,7 +400,7 @@ def test_get_sharing_of_a_published_workspace_pushes_once_and_carries_what_the_p
     cli.identities_to_return = [UserIdentityCliInfo(user_id="user-2", email="carol@example.com", display_name="Carol")]
     cache = IdentityCache(path=tmp_path / "identity_cache.json")
 
-    document = get_sharing(host_id, resolver, cli, store, cache, None, None)
+    document = get_sharing(host_id, resolver, cli, store, cache, None, None, None)
 
     assert document["enabled"] is True
     assert document["grants_synced"] is True
@@ -402,7 +423,7 @@ def test_get_sharing_reads_the_status_when_the_push_fails(tmp_path: Path) -> Non
     cli.add_share("owner@example.com", host_id)
     cli.is_grants_push_failing = True
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     # The switch stays on (the status read says so); the document is marked as
     # not synced, so the panel sends it again, and reads the outcomes itself.
@@ -418,7 +439,7 @@ def test_get_sharing_reports_a_share_the_connector_no_longer_holds_as_unpublishe
     caller = RecordingMngrCaller(result=make_share_probe_result(is_share_env_present=True))
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["grants_synced"] is None
@@ -460,6 +481,64 @@ def test_resolve_account_email_names_a_signed_out_owner(tmp_path: Path) -> None:
     store.invalidate_identity_cache()
 
     assert _account_refusal_reason(store, agent_id) == SharingFailureReason.OWNER_SIGNED_OUT
+
+
+def test_sharing_owner_absence_is_none_with_an_account_and_names_a_signed_out_owner_as_unknown(
+    tmp_path: Path,
+) -> None:
+    caller = RecordingMngrCaller(result=make_share_probe_result())
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    agent_id = resolve_agent_for_host(resolver, host_id, store)
+    assert sharing_owner_absence_of(sharing_owner_failure_reason(store, agent_id)) is None
+
+    cli.auth_signout(account="owner@example.com")
+    store.invalidate_identity_cache()
+
+    assert (
+        sharing_owner_absence_of(sharing_owner_failure_reason(store, agent_id))
+        is PublicationUnknownReason.OWNER_SIGNED_OUT
+    )
+
+
+def test_sharing_owner_absence_is_none_for_a_workspace_no_account_ever_shared(tmp_path: Path) -> None:
+    # Nobody here could have shared it, so it reads as unshared and not as unknown.
+    caller = RecordingMngrCaller(result=make_share_probe_result())
+    _, _, (_, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    never_shared = AgentId("agent-" + "9" * 32)
+
+    assert sharing_owner_absence_of(sharing_owner_failure_reason(store, never_shared)) is None
+
+
+def test_sharing_owner_failure_reason_names_why_no_account_can_share_the_workspace(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    store = make_session_store_for_test(tmp_path, cli=cli)
+    unlinked = AgentId.generate()
+
+    assert sharing_owner_failure_reason(None, unlinked) is SharingFailureReason.UNAVAILABLE
+    assert sharing_owner_failure_reason(store, unlinked) is SharingFailureReason.NOT_SIGNED_IN
+    # Told apart from nobody signed in, which the publication reading takes as the same thing.
+    assert sharing_owner_absence_of(SharingFailureReason.NOT_SIGNED_IN) is None
+
+    cli.add_account(user_id="user-linker-1", email="linker@example.com")
+    store.invalidate_identity_cache()
+    assert sharing_owner_failure_reason(store, unlinked) is SharingFailureReason.NOT_LINKED
+    assert sharing_owner_absence_of(SharingFailureReason.NOT_SIGNED_IN) is None
+
+    cli.is_auth_list_failing = True
+    store.invalidate_identity_cache()
+    assert sharing_owner_failure_reason(store, unlinked) is SharingFailureReason.ACCOUNTS_UNREADABLE
+
+
+def test_sharing_owner_failure_reason_is_none_with_an_account_and_names_a_signed_out_owner(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(result=make_share_probe_result())
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    agent_id = resolve_agent_for_host(resolver, host_id, store)
+    assert sharing_owner_failure_reason(store, agent_id) is None
+
+    cli.auth_signout(account="owner@example.com")
+    store.invalidate_identity_cache()
+
+    assert sharing_owner_failure_reason(store, agent_id) is SharingFailureReason.OWNER_SIGNED_OUT
 
 
 def _quota_refusal(limit: float | None, current: float | None) -> ImbueCloudQuotaExceededCliError:
@@ -525,7 +604,7 @@ def test_unpublish_workspace_drops_the_forward_identity_entry_and_requests_a_syn
     assert str(agent_id) in json.loads(headers_file.path.read_text())
     assert sync_requests == ["kick"]
 
-    unpublish_workspace(host_id, resolver, cli, store, forward_identity)
+    unpublish_workspace(host_id, resolver, cli, store, forward_identity, None)
 
     assert list(json.loads(headers_file.path.read_text())) == ["*"]
     # A sync is requested only once the connector agrees the share is gone, so
@@ -592,6 +671,7 @@ def _publish_for_test(
     *,
     is_cloud_row: bool,
     grants: SharingGrantsDocument | None = None,
+    machine_operator: MachineOperator | None = None,
 ) -> dict[str, Any]:
     """Publish ``host_id`` as its owner, with no service labels known yet."""
     return _publish_workspace_with_cli(
@@ -606,6 +686,7 @@ def _publish_for_test(
         identity_cache=None,
         forward_identity=None,
         owner_account=None,
+        machine_operator=machine_operator,
         grants=grants,
         push_targets=None,
     )
@@ -621,7 +702,9 @@ def _stale_share(host_id: str) -> ShareCliInfo:
     )
 
 
-def _migrate_for_test(host_id: str, agent_id: AgentId, cli: ImbueCloudCli) -> dict[str, Any]:
+def _migrate_for_test(
+    host_id: str, agent_id: AgentId, cli: ImbueCloudCli, machine_operator: MachineOperator | None = None
+) -> dict[str, Any]:
     caller = cli.mngr_caller
     assert isinstance(caller, RecordingMngrCaller)
     return migrate_stale_share(
@@ -637,6 +720,7 @@ def _migrate_for_test(host_id: str, agent_id: AgentId, cli: ImbueCloudCli) -> di
         None,
         None,
         None,
+        machine_operator,
         None,
     )
 
@@ -1263,6 +1347,7 @@ def test_publish_pushes_the_document_as_its_last_step() -> None:
         identity_cache=None,
         forward_identity=None,
         owner_account=None,
+        machine_operator=None,
         grants=None,
         push_targets=None,
     )
@@ -1335,6 +1420,7 @@ def test_pushes_carry_the_targets_and_workspace_name_a_recipients_listing_needs(
         identity_cache=None,
         forward_identity=None,
         owner_account=None,
+        machine_operator=None,
         grants=None,
         push_targets=push_targets,
     )
@@ -1399,3 +1485,500 @@ def test_save_grants_raises_the_connectors_refusal_as_the_desktops_own(tmp_path:
     assert [(entry.scope, entry.kind, entry.value) for entry in refused.value.refusals] == [
         ("notes", "email_domain", "acme.example")
     ]
+
+
+# The workspace's own routes
+
+_SHARING_ROUTE = ("GET", "/api/workspace/sharing")
+_GRANTS_ROUTE = ("PUT", "/api/workspace/sharing/grants")
+_ROUTED_HOST_ID = "host-" + "d" * 32
+_ROUTED_AGENT_ID = AgentId("agent-" + "c" * 32)
+
+
+def _grants_stored_answer() -> httpx2.Response:
+    return httpx2.Response(200, json={"grants": {"workspace": {"users": [], "emails": [], "email_domains": []}}})
+
+
+def _routed_cli() -> tuple[SucceedingCreateShareCli, RecordingMngrCaller]:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    caller = cli.mngr_caller
+    assert isinstance(caller, RecordingMngrCaller)
+    caller.result = MngrCallResult(returncode=0)
+    return cli, caller
+
+
+_GRANTEE_ONLY_THE_ROUTE_NAMES = "named-by-the-route@example.com"
+
+
+def _workspace_serving_the_sharing_routes() -> tuple[list[httpx2.Request], WorkspaceRoutesClient]:
+    """A workspace that serves both sharing routes, and what it was sent.
+
+    Its sharing route names a grantee that no command's answer does, so a document says which of the two was read.
+    """
+    grants = {
+        "workspace": {"users": [], "emails": [_GRANTEE_ONLY_THE_ROUTE_NAMES], "email_domains": []},
+        "services": {},
+    }
+    requests, handler = routing_workspace_forward(
+        {
+            _SHARING_ROUTE: httpx2.Response(200, json={"is_shared": False, "grants": grants, "grants_error": ""}),
+            _GRANTS_ROUTE: _grants_stored_answer(),
+        }
+    )
+    return requests, make_fake_workspace_routes_client(handler)
+
+
+def test_a_save_runs_the_probe_and_the_write_commands_and_calls_no_route_of_the_workspace() -> None:
+    cli, caller = _routed_cli()
+    caller.result = make_share_probe_result(is_gateway_present=True, is_share_env_present=False)
+    grants = SharingGrantsDocument(workspace=SharingGrantList(emails=("friend@example.com",)))
+    requests, routes = _workspace_serving_the_sharing_routes()
+
+    _save_grants_with_cli(
+        _ROUTED_HOST_ID,
+        str(_ROUTED_AGENT_ID),
+        grants,
+        cli,
+        "owner@example.com",
+        service_labels={},
+        identity_cache=None,
+        push_targets=None,
+        routes=bind_workspace_routes(routes, _ROUTED_AGENT_ID),
+    )
+
+    assert workspace_route_requests(requests) == []
+    exec_commands = [call[2] for call in caller.calls if call and call[0] == "exec"]
+    assert len(exec_commands) == 2
+    assert "MNGR_SHARE_GATEWAY=" in exec_commands[0]
+    assert "share_grants.toml" in exec_commands[1]
+
+
+def _probe_naming_a_friend() -> RecordingMngrCaller:
+    """A workspace's command that answers the grants of one friend."""
+    grants_toml = render_grants_toml({"users": [], "emails": ["friend@example.com"], "email_domains": []}, {})
+    return RecordingMngrCaller(result=make_share_probe_result(grants_toml_text=grants_toml))
+
+
+def test_get_sharing_reads_the_grants_by_the_command_and_calls_no_route_of_the_workspace(tmp_path: Path) -> None:
+    caller = _probe_naming_a_friend()
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    requests, routes = _workspace_serving_the_sharing_routes()
+
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, routes)
+
+    assert document["grants"]["workspace"]["emails"] == ["friend@example.com"]
+    assert workspace_route_requests(requests) == []
+    assert len([call for call in caller.calls if call and call[0] == "exec"]) == 1
+
+
+def test_get_local_sharing_reads_the_grants_by_the_command_and_calls_no_route_of_the_workspace(
+    tmp_path: Path,
+) -> None:
+    caller = _probe_naming_a_friend()
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    requests, routes = _workspace_serving_the_sharing_routes()
+
+    document = get_local_sharing(host_id, resolver, cli, store, None, routes)
+
+    assert document["grants"]["workspace"]["emails"] == ["friend@example.com"]
+    assert workspace_route_requests(requests) == []
+    assert len([call for call in caller.calls if call and call[0] == "exec"]) == 1
+
+
+_UNSHARED_WITH_NO_GRANTS: Final[httpx2.Response] = httpx2.Response(
+    200, json={"is_shared": False, "grants": None, "grants_error": ""}
+)
+
+
+def _publish_routed_workspace(cli: ImbueCloudCli, handler: ForwardHandler) -> dict[str, Any]:
+    """Publish the routed workspace, whose shell ``handler`` stands in for, with whatever grants it holds."""
+    return _publish_workspace_with_cli(
+        _ROUTED_HOST_ID,
+        _ROUTED_AGENT_ID,
+        str(_ROUTED_AGENT_ID),
+        cli,
+        "owner@example.com",
+        _client_env_config(),
+        is_cloud_row=True,
+        service_labels={},
+        identity_cache=None,
+        forward_identity=None,
+        owner_account=None,
+        machine_operator=None,
+        grants=None,
+        push_targets=None,
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+
+
+def test_a_publish_writes_the_grants_through_the_route_and_share_env_alone_through_the_command() -> None:
+    cli, caller = _routed_cli()
+    requests, handler = routing_workspace_forward(
+        {_SHARING_ROUTE: _UNSHARED_WITH_NO_GRANTS, _GRANTS_ROUTE: _grants_stored_answer()}
+    )
+
+    document = _publish_routed_workspace(cli, handler)
+
+    assert document["enabled"] is True
+    assert workspace_route_requests(requests) == [_SHARING_ROUTE, _GRANTS_ROUTE]
+    (write_command,) = [call[2] for call in caller.calls if call and call[0] == "exec"]
+    assert "share.env" in write_command
+    assert "share_grants.toml" not in write_command
+    assert "share_identities.json" not in write_command
+
+
+@pytest.mark.parametrize(
+    "sharing_answer",
+    [
+        # A stopped workspace: the forward answers for itself, and nothing starts the workspace.
+        httpx2.Response(502, headers={PROXY_REASON_HEADER: "UNREACHABLE"}),
+        httpx2.ConnectError("refused"),
+        httpx2.Response(500, json={"detail": "The sharing state could not be read", "code": "READ_FAILED"}),
+        httpx2.Response(403, json={"detail": "Only the owner may read this", "code": "NOT_THE_OWNER"}),
+    ],
+    ids=["forward-unreachable", "no-answer", "route-failed", "route-refused"],
+)
+def test_a_publish_whose_read_of_the_share_state_does_not_land_is_refused_as_unreachable_and_creates_no_share(
+    sharing_answer: httpx2.Response | Exception,
+) -> None:
+    cli, caller = _routed_cli()
+    requests, handler = routing_workspace_forward({_SHARING_ROUTE: sharing_answer})
+
+    with pytest.raises(SharingError) as raised:
+        _publish_routed_workspace(cli, handler)
+
+    assert raised.value.reason is SharingFailureReason.WORKSPACE_UNREACHABLE
+    assert workspace_route_requests(requests) == [_SHARING_ROUTE]
+    assert cli.create_share_calls == []
+    # The command is for a workspace on a template from before the route, which this one is not.
+    assert caller.calls == []
+
+
+def test_a_publish_of_a_workspace_that_cannot_read_its_grants_file_says_so_and_creates_no_share() -> None:
+    cli, caller = _routed_cli()
+    unreadable = httpx2.Response(200, json={"is_shared": True, "grants": None, "grants_error": "UNREADABLE"})
+    requests, handler = routing_workspace_forward({_SHARING_ROUTE: unreadable})
+
+    with pytest.raises(SharingError) as raised:
+        _publish_routed_workspace(cli, handler)
+
+    assert raised.value.reason is SharingFailureReason.GRANTS_UNREADABLE
+    assert workspace_route_requests(requests) == [_SHARING_ROUTE]
+    assert cli.create_share_calls == []
+    assert caller.calls == []
+
+
+@pytest.mark.parametrize(
+    ("grants_answer", "said"),
+    [
+        (
+            httpx2.Response(
+                500, json={"detail": "The grants could not be written: disk full", "code": "WRITE_FAILED"}
+            ),
+            "disk full",
+        ),
+        (
+            httpx2.Response(422, json={"detail": "No such scope.", "code": "INVALID_GRANTS"}),
+            "refused the grants document: No such scope.",
+        ),
+        (httpx2.Response(502, headers={PROXY_REASON_HEADER: "UNREACHABLE"}), "the forward answered UNREACHABLE"),
+    ],
+    ids=["route-failed", "route-refused", "forward-unreachable"],
+)
+def test_a_publish_whose_grants_route_does_not_store_the_grants_fails_and_share_env_is_not_written(
+    grants_answer: httpx2.Response, said: str
+) -> None:
+    cli, caller = _routed_cli()
+    requests, handler = routing_workspace_forward(
+        {_SHARING_ROUTE: _UNSHARED_WITH_NO_GRANTS, _GRANTS_ROUTE: grants_answer}
+    )
+
+    with pytest.raises(ShareMaterialsWriteError) as raised:
+        _publish_routed_workspace(cli, handler)
+
+    assert raised.value.reason is SharingFailureReason.WRITE_FAILED
+    assert said in str(raised.value)
+    assert workspace_route_requests(requests) == [_SHARING_ROUTE, _GRANTS_ROUTE]
+    # share.env is what brings the share's stack up, and it must not land without the grants.
+    assert [call for call in caller.calls if call and call[0] == "exec"] == []
+
+
+def _assert_refused_as_too_new(raised: pytest.ExceptionInfo[SharingError]) -> None:
+    assert raised.value.reason is SharingFailureReason.NEWER_WORKSPACE
+    assert str(raised.value) == NEWER_WORKSPACE_SENTENCE
+
+
+def test_get_sharing_refuses_a_workspace_that_is_too_new_and_reads_nothing_from_it(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(result=make_share_probe_result())
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    requests, routes = too_new_workspace_routes_client()
+
+    with pytest.raises(SharingError) as raised:
+        get_sharing(host_id, resolver, cli, store, None, None, None, None, routes)
+
+    _assert_refused_as_too_new(raised)
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []
+    assert cli.pushed_grants_documents == []
+
+
+def test_get_local_sharing_refuses_a_workspace_that_is_too_new_and_reads_nothing_from_it(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(result=make_share_probe_result())
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    requests, routes = too_new_workspace_routes_client()
+
+    with pytest.raises(SharingError) as raised:
+        get_local_sharing(host_id, resolver, cli, store, None, routes)
+
+    _assert_refused_as_too_new(raised)
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []
+
+
+def test_publish_workspace_refuses_a_workspace_that_is_too_new_before_creating_a_share() -> None:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    caller = cli.mngr_caller
+    assert isinstance(caller, RecordingMngrCaller)
+    caller.result = make_share_probe_result()
+    agent_id = AgentId.generate()
+    requests, routes = too_new_workspace_routes_client()
+
+    with pytest.raises(SharingError) as raised:
+        _publish_workspace_with_cli(
+            str(HostId.generate()),
+            agent_id,
+            str(agent_id),
+            cli,
+            "owner@example.com",
+            _client_env_config(),
+            is_cloud_row=False,
+            service_labels={},
+            identity_cache=None,
+            forward_identity=None,
+            owner_account=None,
+            machine_operator=None,
+            grants=None,
+            push_targets=None,
+            workspace_routes=routes,
+        )
+
+    _assert_refused_as_too_new(raised)
+    assert cli.create_share_calls == []
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []
+
+
+def test_save_grants_refuses_a_workspace_that_is_too_new_and_writes_nothing() -> None:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    caller = cli.mngr_caller
+    assert isinstance(caller, RecordingMngrCaller)
+    caller.result = make_share_probe_result()
+    agent_id = AgentId.generate()
+    requests, routes = too_new_workspace_routes_client()
+
+    with pytest.raises(SharingError) as raised:
+        _save_grants_with_cli(
+            str(HostId.generate()),
+            str(agent_id),
+            SharingGrantsDocument(workspace=SharingGrantList(emails=("friend@example.com",))),
+            cli,
+            "owner@example.com",
+            service_labels={},
+            identity_cache=None,
+            push_targets=None,
+            routes=bind_workspace_routes(routes, agent_id),
+        )
+
+    _assert_refused_as_too_new(raised)
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []
+    assert cli.pushed_grants_documents == []
+
+
+def test_unpublish_workspace_refuses_a_workspace_that_is_too_new_and_leaves_its_share_on_both_sides(
+    tmp_path: Path,
+) -> None:
+    caller = RecordingMngrCaller()
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    cli.shares_by_account["owner@example.com"] = {host_id: "active"}
+    requests, routes = too_new_workspace_routes_client()
+
+    with pytest.raises(SharingError) as raised:
+        unpublish_workspace(host_id, resolver, cli, store, None, None, routes)
+
+    _assert_refused_as_too_new(raised)
+    assert caller.calls == []
+    assert cli.deleted_share_host_ids == []
+    assert workspace_route_requests(requests) == []
+
+
+def test_the_gateway_status_of_a_workspace_that_is_too_new_is_not_read(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller()
+    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
+    requests, routes = too_new_workspace_routes_client()
+
+    status = get_share_gateway_status_cached(host_id, resolver, cli, store, ShareGatewayStatusCache(), routes)
+
+    assert status is None
+    assert caller.calls == []
+    assert workspace_route_requests(requests) == []
+
+
+# Web access at the workspace's doorway (specs/web-desktop-consolidation/phase_9_signed_path.md, 4.5)
+
+_WEB_ACCESS_AGENT_ID = AgentId("agent-" + "c" * 32)
+_WEB_ACCESS_HOST_ID = "host-" + "d" * 32
+
+
+def _recording_operator(tmp_path: Path) -> RecordingMachineOperator:
+    return build_recording_machine_operator(
+        FakeAccountsLatchkey(latchkey_directory=tmp_path, latchkey_binary="/nonexistent")
+    )
+
+
+def _cli_of_a_workspace_that_can_be_published(is_share_env_present: bool) -> SucceedingCreateShareCli:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    caller = cli.mngr_caller
+    assert isinstance(caller, RecordingMngrCaller)
+    caller.result = make_share_probe_result(is_gateway_present=True, is_share_env_present=is_share_env_present)
+    return cli
+
+
+def test_a_first_publish_opens_the_signed_listener_once_the_share_materials_are_written(tmp_path: Path) -> None:
+    cli = _cli_of_a_workspace_that_can_be_published(is_share_env_present=False)
+    operator = _recording_operator(tmp_path)
+    materials_written_by_then: list[str] = []
+    pushes_made_by_then: list[int] = []
+
+    def note_what_had_happened() -> None:
+        materials_written_by_then.append(read_injected_share_env_text(cli))
+        pushes_made_by_then.append(len(cli.pushed_grants_documents))
+
+    operator.on_web_access = note_what_had_happened
+
+    document = _publish_for_test(
+        _WEB_ACCESS_HOST_ID, _WEB_ACCESS_AGENT_ID, cli, is_cloud_row=False, machine_operator=operator
+    )
+
+    assert document["enabled"] is True
+    assert operator.web_access_calls == [(str(_WEB_ACCESS_AGENT_ID), True)]
+    (share_env_text,) = materials_written_by_then
+    assert "SHARE_WORKSPACE_DOMAIN=" in share_env_text
+    # The grants push is the publish's last step, after the listener is open.
+    assert pushes_made_by_then == [0]
+    assert len(cli.pushed_grants_documents) == 1
+
+
+def test_publishing_a_workspace_that_is_already_published_opens_the_signed_listener_too(tmp_path: Path) -> None:
+    """A workspace published before the listener existed is opened by the first publish that finds it so."""
+    cli = _cli_of_a_workspace_that_can_be_published(is_share_env_present=True)
+    cli.add_share("owner@example.com", _WEB_ACCESS_HOST_ID)
+    operator = _recording_operator(tmp_path)
+
+    document = _publish_for_test(
+        _WEB_ACCESS_HOST_ID, _WEB_ACCESS_AGENT_ID, cli, is_cloud_row=False, machine_operator=operator
+    )
+
+    assert document["enabled"] is True
+    assert cli.create_share_calls == []
+    assert operator.web_access_calls == [(str(_WEB_ACCESS_AGENT_ID), True)]
+
+
+def test_a_publish_whose_signed_listener_cannot_be_opened_is_still_a_publish(tmp_path: Path) -> None:
+    cli = _cli_of_a_workspace_that_can_be_published(is_share_env_present=False)
+    operator = _recording_operator(tmp_path)
+    operator.web_access_refusal = "the machine could not be reached"
+
+    document = _publish_for_test(
+        _WEB_ACCESS_HOST_ID, _WEB_ACCESS_AGENT_ID, cli, is_cloud_row=True, machine_operator=operator
+    )
+
+    assert document["enabled"] is True
+    assert document["grants_synced"] is True
+    assert operator.web_access_calls == [(str(_WEB_ACCESS_AGENT_ID), True)]
+    assert "SHARE_WORKSPACE_DOMAIN=" in read_injected_share_env_text(cli)
+
+
+def test_a_publish_that_is_refused_opens_no_signed_listener(tmp_path: Path) -> None:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    caller = cli.mngr_caller
+    assert isinstance(caller, RecordingMngrCaller)
+    caller.result = make_share_probe_result(is_gateway_present=False, is_share_env_present=False)
+    operator = _recording_operator(tmp_path)
+
+    with pytest.raises(SharingError):
+        _publish_for_test(
+            _WEB_ACCESS_HOST_ID, _WEB_ACCESS_AGENT_ID, cli, is_cloud_row=False, machine_operator=operator
+        )
+
+    assert operator.web_access_calls == []
+
+
+def test_moving_a_share_to_a_new_address_asserts_the_signed_listener_open(tmp_path: Path) -> None:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL, created_workspace_domain_to_return=_MOVED_DOMAIN)
+    caller = cli.mngr_caller
+    assert isinstance(caller, RecordingMngrCaller)
+    caller.result = make_share_probe_result(is_gateway_present=True, is_share_env_present=True)
+    operator = _recording_operator(tmp_path)
+
+    document = _migrate_for_test(_WEB_ACCESS_HOST_ID, _WEB_ACCESS_AGENT_ID, cli, operator)
+
+    assert document["workspace_domain"] == _MOVED_DOMAIN
+    assert operator.web_access_calls == [(str(_WEB_ACCESS_AGENT_ID), True)]
+
+
+def _published_workspace_to_unpublish(
+    tmp_path: Path,
+) -> tuple[FakeImbueCloudCli, MultiAccountSessionStore, StaticBackendResolver, str, str]:
+    """A session store that knows one published workspace, with the CLI, a resolver, its host id and its agent id."""
+    agent_id = AgentId.generate()
+    host_id = str(HostId.generate())
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id="user-rec-1", email="rec@example.com")
+    store = make_session_store_for_test(tmp_path / "sessions", cli=cli)
+    store.associate_created_workspace(
+        user_id="user-rec-1",
+        agent_id=str(agent_id),
+        host_id=host_id,
+        display_name="shared-machine",
+        color=None,
+        is_cloud_row=False,
+    )
+    cli.add_share("rec@example.com", host_id)
+    return cli, store, StaticBackendResolver(url_by_agent_and_service={}), host_id, str(agent_id)
+
+
+def test_unpublish_closes_the_signed_listener_before_it_asks_the_connector_for_anything(tmp_path: Path) -> None:
+    cli, store, resolver, host_id, agent_id = _published_workspace_to_unpublish(tmp_path)
+    operator = _recording_operator(tmp_path / "latchkey")
+    shares_held_by_then: list[dict[str, str]] = []
+    operator.on_web_access = lambda: shares_held_by_then.append(dict(cli.shares_by_account["rec@example.com"]))
+
+    unpublish_workspace(host_id, resolver, cli, store, None, operator)
+
+    assert operator.web_access_calls == [(agent_id, False)]
+    assert shares_held_by_then == [{host_id: "active"}]
+    assert cli.deleted_share_host_ids == [host_id]
+
+
+def test_an_unpublish_the_connector_fails_still_leaves_the_signed_listener_closed(tmp_path: Path) -> None:
+    cli, store, resolver, host_id, agent_id = _published_workspace_to_unpublish(tmp_path)
+    cli.is_share_lookup_failing = True
+    operator = _recording_operator(tmp_path / "latchkey")
+
+    with pytest.raises(SharingError):
+        unpublish_workspace(host_id, resolver, cli, store, None, operator)
+
+    assert operator.web_access_calls == [(agent_id, False)]
+    assert cli.deleted_share_host_ids == []
+
+
+def test_an_unpublish_whose_signed_listener_cannot_be_closed_is_still_an_unpublish(tmp_path: Path) -> None:
+    cli, store, resolver, host_id, agent_id = _published_workspace_to_unpublish(tmp_path)
+    operator = _recording_operator(tmp_path / "latchkey")
+    operator.web_access_refusal = "the machine could not be reached"
+
+    unpublish_workspace(host_id, resolver, cli, store, None, operator)
+
+    assert operator.web_access_calls == [(agent_id, False)]
+    assert cli.deleted_share_host_ids == [host_id]

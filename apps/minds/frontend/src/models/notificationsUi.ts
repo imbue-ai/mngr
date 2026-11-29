@@ -17,8 +17,13 @@ import type {
   NotificationDestination,
   UiNotificationEntry,
   UiNotificationsMessage,
-} from "../channel/messages";
+} from "../platform/feed/messages";
 import { electronBridge, type ToastLink } from "../electron-bridge";
+import { computerFor } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { jsonOf } from "../platform/answers";
+import { getPlatform } from "../platform/current";
+import type { RequestResult } from "../platform/result";
 import type { NotificationsStore } from "./notifications";
 import { CLIENT_PERMISSIONS_SECTION } from "./workspacePermissions";
 import type { WorkspaceMessage } from "./workspaceMessage";
@@ -287,31 +292,6 @@ export class NotificationGestures {
   }
 }
 
-export interface FetchLike {
-  (url: string, init?: RequestInit): Promise<Response>;
-}
-
-/** The one builder of the If-Match-guarded notification-style write, shared
- * by every writer so the endpoint and its version contract cannot drift
- * apart. The master toggle is account-keyed and goes through the
- * account-settings PUT instead. Response handling stays with the caller --
- * each surface rebases and surfaces failures its own way. */
-export function postNotificationStyleWrite(
-  fetchImpl: FetchLike,
-  ifMatchVersion: string,
-  style: NotificationStyle,
-): Promise<Response> {
-  return fetchImpl("/ui/api/settings/notifications", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: {
-      "Content-Type": "application/json",
-      "If-Match": ifMatchVersion,
-    },
-    body: JSON.stringify({ style }),
-  });
-}
-
 /** A toast that is not a feed entry: a one-off message from the shell. It
  * flashes and retires; nothing records it. A click opens its link, when it
  * has one. */
@@ -342,8 +322,8 @@ export interface NotificationsUiHooks {
   isPopoutWindow?: () => boolean;
   /** Injected in tests; defaults to electronBridge.sendShellEvent. */
   relayShellEvent?: (event: { type: string } & Record<string, unknown>) => void;
-  /** Injected in tests; defaults to the global fetch. */
-  fetchImpl?: FetchLike;
+  /** Injected in tests; defaults to the running app's. */
+  platform?: PlatformAdapter;
   /** The window's account, whose record holds the master toggle the prefs
    * load resolves; absent reads the device's. */
   accountId?: () => string;
@@ -376,8 +356,8 @@ export class NotificationsUiController {
     (this.hooks.redraw ?? m.redraw)();
   }
 
-  private fetchImpl(): FetchLike {
-    return this.hooks.fetchImpl ?? ((url, init) => fetch(url, init));
+  private platform(): PlatformAdapter {
+    return this.hooks.platform ?? getPlatform();
   }
 
   private relayShellEvent(
@@ -562,36 +542,44 @@ export class NotificationsUiController {
     }
   }
 
-  /** The row's clear button: the entry leaves the feed (and its flash). */
+  /** The row's clear button: the entry leaves the feed (and its flash). The
+   * feed is the user's computer's to keep and to clear: where there is none
+   * the flash goes, and the entry stays for as long as its request waits. */
   clearEntry(entryId: string): void {
     this.dismissToast(entryId);
-    this.postFeedAction(`/ui/api/notifications/${entryId}/clear`);
+    const computer = computerFor(this.platform(), "hasComputer");
+    if (computer === null) return;
+    this.watchFeedAction(
+      `clear of ${entryId}`,
+      computer.notificationFeed.clear(entryId),
+    );
   }
 
   /** The feed's clear-all: everything goes, receipts included. */
   clearAll(): void {
     this.clearLiveToasts();
-    this.postFeedAction("/ui/api/notifications/clear-all");
+    const computer = computerFor(this.platform(), "hasComputer");
+    if (computer === null) return;
+    this.watchFeedAction(
+      "clear of everything",
+      computer.notificationFeed.clearAll(),
+    );
   }
 
-  private postFeedAction(path: string): void {
+  private watchFeedAction(action: string, sent: Promise<RequestResult>): void {
     // Best-effort: the feed frame that follows is the confirmation, and a
     // failed write leaves the entry where it was for the next click. Logged
     // either way -- an entry that comes straight back looks identical to one
     // the backend refused (no session, no feed configured).
-    void this.fetchImpl()(path, {
-      method: "POST",
-      credentials: "same-origin",
-    }).then(
-      (response) => {
-        if (!response.ok)
-          console.warn(
-            `The notification feed action ${path} answered ${response.status}`,
-          );
-      },
-      (error) =>
-        console.warn("The notification feed action %s failed", path, error),
-    );
+    void sent.then((result) => {
+      if (result.ok) return;
+      if (result.status === 0)
+        console.warn("The notification feed's %s got no response", action);
+      else
+        console.warn(
+          `The notification feed's ${action} answered ${result.status}`,
+        );
+    });
   }
 
   /** Guard so the focus-gain refresh cannot pile a second fetch onto the
@@ -611,19 +599,18 @@ export class NotificationsUiController {
   }
 
   private async loadPrefsOnce(): Promise<void> {
+    // The preferences are the app's own, kept on the user's computer: where
+    // there is none, the defaults are all there is.
+    const computer = computerFor(this.platform(), "hasComputer");
+    if (computer === null) return;
     const generationAtStart = appliedPrefsGeneration;
     try {
       // The window's account's record: the master toggle is account-keyed,
       // so the gate must read the same one.
       const accountId = this.hooks.accountId?.() ?? "local";
-      const response = await this.fetchImpl()(
-        `/ui/api/settings?account=${encodeURIComponent(accountId)}`,
-        {
-          credentials: "same-origin",
-        },
-      );
-      if (!response.ok) return;
-      const data = (await response.json()) as {
+      const result = await computer.appSettings.get(accountId);
+      if (!result.ok) return;
+      const data = jsonOf(result.body) as {
         notification_prefs?: NotificationPrefs;
       };
       // A write that landed while this load was on the wire is newer than
@@ -633,7 +620,7 @@ export class NotificationsUiController {
       applyNotificationPrefs(data.notification_prefs);
       this.redraw();
     } catch {
-      // Network failure: defaults stand until a later load (the settings
+      // An unreadable answer: defaults stand until a later load (the settings
       // modal's own) pushes real prefs through applyNotificationPrefs.
     }
   }

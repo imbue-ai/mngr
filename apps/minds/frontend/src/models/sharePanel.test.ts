@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installProfiling } from "../profiling";
+import { installProfiling } from "../platform/desktop/profiling";
+import { clearAppContextForTests } from "../app-context";
 import {
   fakeProfilingEnvironment,
   postedProfileEvents,
@@ -8,6 +9,7 @@ import {
   sharePanelOptions,
   UNVERIFIED_REFUSAL,
 } from "../testing";
+import { WINDOW_LOGIN_LAPSED_SENTENCE } from "./errors";
 import type { RequestResult, ResponseBody } from "./errors";
 import { createAppQueryClient } from "./queryClient";
 import type {
@@ -16,7 +18,20 @@ import type {
   SharingGrantsDocument,
   VisitingAgentEntry,
 } from "./workspaceOptions";
-import { RESOLVE_USER_URL } from "./workspaceOptions";
+import {
+  connectorRefusal,
+  forwardedResponse,
+  isResolveUserRequest,
+  platformOverFetch,
+  UNVERIFIED_REFUSAL_STATUS,
+} from "../testing";
+import { NEWER_WORKSPACE_SENTENCE } from "../platform/workspace/routes";
+import {
+  grantList,
+  grantsDocument,
+  grantsPushed,
+  sharingStatus,
+} from "../platform/workspace/sharing.testing";
 import { shareFailureFrom } from "./shareFailures";
 import { SharePanelModel } from "./sharePanel";
 import type { Grant, SharePanelModelOptions } from "./sharePanel";
@@ -76,19 +91,6 @@ function makeSharePanel(
     ),
   );
   return { model, requests };
-}
-
-function grantList(
-  overrides: Partial<SharingGrantList> = {},
-): SharingGrantList {
-  return { users: [], emails: [], email_domains: [], ...overrides };
-}
-
-function grantsDocument(
-  workspace: Partial<SharingGrantList> = {},
-  services: Record<string, SharingGrantList> = {},
-): SharingGrantsDocument {
-  return { workspace: grantList(workspace), services };
 }
 
 function sharingResponse(
@@ -236,6 +238,25 @@ describe("SharePanelModel load", () => {
       "/api/v1/workspace-sharing/agent-" + "b".repeat(32),
     );
     expect(model.loadStatus).toBe("ready");
+  });
+
+  it("draws an app with the icon a read of its sharing names, and keeps the options' icons where a read names none", async () => {
+    const named = makeSharePanel(
+      () => okResult(sharingResponse({ service_icons: { web: "<svg id='read'/>" } })),
+      { serviceIcons: { web: "<svg id='options'/>", docs: "<svg id='docs'/>" } },
+    ).model;
+    expect(named.targetIcon("web")).toBe("<svg id='options'/>");
+    await named.load();
+    expect(named.targetIcon("web")).toBe("<svg id='read'/>");
+    // The read named every icon the workspace has.
+    expect(named.targetIcon("docs")).toBeNull();
+
+    const unnamed = makeSharePanel(() => okResult(sharingResponse()), {
+      serviceIcons: { web: "<svg id='options'/>" },
+    }).model;
+    await unnamed.load();
+    expect(unnamed.targetIcon("web")).toBe("<svg id='options'/>");
+    expect(unnamed.targetIcon("docs")).toBeNull();
   });
 
   it("reads the grants of an unpublished workspace", async () => {
@@ -1267,25 +1288,76 @@ describe("SharePanelModel publishing", () => {
     });
   });
 
-  it("does not let a grants readback undo a publish still in flight", async () => {
-    const publishWrite = deferred();
+  it("throws the switch only once a save already on its way has answered", async () => {
+    const grantsWrite = deferred();
+    const { model, requests } = makeSharePanel((url, init) => {
+      if (init?.method === "PUT" && url.endsWith("/grants"))
+        return grantsWrite.promise;
+      if (init?.method === "PUT") return okResult(sharingResponse());
+      return okResult(
+        sharingResponse({
+          enabled: false,
+          url: null,
+          grants: grantsDocument({ emails: ["friend@example.com"] }),
+        }),
+      );
+    });
+    const switchWrites = (): RecordedRequest[] =>
+      requests.filter(
+        (request) => request.method === "PUT" && !request.url.endsWith("/grants"),
+      );
+    await model.load();
+
+    model.removeGrant(WHOLE, model.grantsFor(WHOLE)[0].key);
+    await settle();
+    const publishing = model.publish();
+    await settle();
+    // The backend gives the workspace its address from the grants it reads
+    // then, which a save still on its way has not reached.
+    expect(switchWrites()).toEqual([]);
+    expect(model.isPublished).toBe(true);
+    expect(model.publishWrite).toEqual({ state: "publishing" });
+
+    grantsWrite.resolve(
+      okResult(sharingResponse({ enabled: false, url: null })),
+    );
+    await publishing;
+
+    expect(switchWrites()).toHaveLength(1);
+    expect(requests.indexOf(switchWrites()[0])).toBeGreaterThan(
+      requests.indexOf(grantsWrites(requests)[0]),
+    );
+    expect(model.isPublished).toBe(true);
+    expect(model.publishWrite).toEqual({ state: "idle" });
+  });
+
+  it("does not let the readback of a save sent before the switch was thrown move the switch back", async () => {
+    const grantsWrite = deferred();
+    const unpublishWrite = deferred();
     const { model } = makeSharePanel((url, init) => {
       if (init?.method === "PUT" && url.endsWith("/grants"))
-        return okResult(sharingResponse({ enabled: false, url: null }));
-      if (init?.method === "PUT") return publishWrite.promise;
-      return okResult(sharingResponse({ enabled: false, url: null }));
+        return grantsWrite.promise;
+      if (init?.method === "DELETE") return unpublishWrite.promise;
+      return okResult(sharingResponse());
     });
     await model.load();
 
-    const publishing = model.publish();
     model.addGrant(WHOLE, "email", "friend@example.com");
     await settle();
+    const unpublishing = model.unpublish();
+    await settle();
+    expect(model.isPublished).toBe(false);
 
-    expect(model.isPublished).toBe(true);
+    // The save was sent while the workspace still had its address, and says so.
+    grantsWrite.resolve(okResult(sharingResponse()));
+    await settle();
+    expect(model.isPublished).toBe(false);
 
-    publishWrite.resolve(okResult(sharingResponse()));
-    await publishing;
-    expect(model.isPublished).toBe(true);
+    unpublishWrite.resolve(
+      okResult(sharingResponse({ enabled: false, url: null })),
+    );
+    await unpublishing;
+    expect(model.isPublished).toBe(false);
   });
 });
 
@@ -1725,7 +1797,7 @@ describe("SharePanelModel validation before the row", () => {
 describe("SharePanelModel identity upgrade", () => {
   it("upgrades a resolved address in place and saves it as an account grant", async () => {
     const { model, requests } = makeSharePanel((url, init) => {
-      if (url === RESOLVE_USER_URL)
+      if (isResolveUserRequest(url))
         return okResult({
           user_id: "user-2",
           email: "friend@example.com",
@@ -1780,7 +1852,7 @@ describe("SharePanelModel identity upgrade", () => {
 
   it("leaves the row an invited address when no account answers", async () => {
     const { model } = makeSharePanel((url, init) => {
-      if (url === RESOLVE_USER_URL)
+      if (isResolveUserRequest(url))
         return { ok: false, status: 404, body: { error: "not found" } };
       if (init?.method === "PUT")
         return okResult(
@@ -1815,7 +1887,7 @@ describe("SharePanelModel identity upgrade", () => {
     model.addGrant(WHOLE, "email_domain", "example.org");
     await settle();
 
-    expect(requests.some((request) => request.url === RESOLVE_USER_URL)).toBe(
+    expect(requests.some((request) => isResolveUserRequest(request.url))).toBe(
       false,
     );
   });
@@ -1835,6 +1907,10 @@ describe("SharePanelModel stale answers", () => {
       if (init?.method === "PUT") return okResult(sharingResponse());
       if (url.endsWith("/invitation-outcomes"))
         return okResult({ outcomes: [] });
+      if (isResolveUserRequest(url))
+        return { ok: false, status: 404, body: null };
+      if (url.endsWith("/invitations"))
+        return okResult({ outcome: "invited", invited_at: null });
       if (isFirstLoad) {
         isFirstLoad = false;
         return okResult(sharingResponse({ enabled: false, url: null }));
@@ -1890,6 +1966,153 @@ describe("SharePanelModel stale answers", () => {
     expect(grantValues(model)).toEqual(["friend@example.com"]);
     expect(model.isPublished).toBe(true);
     expect(model.machineUrl).toBe("https://m.relay.example/");
+  });
+
+  it("holds a save made while the switch is still answering, and sends it once the switch has", async () => {
+    const heldPublishes: Deferred[] = [];
+    const { model, requests } = makeSharePanel((url, init) => {
+      if (init?.method === "PUT" && url.endsWith("/grants"))
+        return okResult(
+          sharingResponse({
+            grants: grantsDocument({ emails: ["friend@example.com"] }),
+          }),
+        );
+      if (init?.method === "PUT") {
+        const held = deferred();
+        heldPublishes.push(held);
+        return held.promise;
+      }
+      return okResult(sharingResponse({ enabled: false, url: null }));
+    });
+    const grantsSaves = (): RecordedRequest[] =>
+      requests.filter(
+        (request) => request.method === "PUT" && request.url.endsWith("/grants"),
+      );
+    await model.load();
+
+    const publishing = model.publish();
+    model.addGrant(WHOLE, "email", "friend@example.com");
+    model.addGrant(WHOLE, "email", "other@example.com");
+    await settle();
+    // The backend gives the workspace its address from the grants it read
+    // first: a save landing in between would be overwritten or never synced.
+    expect(grantsSaves()).toEqual([]);
+
+    heldPublishes[0].resolve(
+      okResult(sharingResponse({ grants: grantsDocument() })),
+    );
+    await publishing;
+    await settle();
+
+    expect(grantsSaves()).toHaveLength(1);
+    expect(grantsSaves()[0].body).toMatchObject({
+      grants: {
+        workspace: { emails: ["friend@example.com", "other@example.com"] },
+      },
+    });
+    const publishIndex = requests.findIndex(
+      (request) => request.method === "PUT" && !request.url.endsWith("/grants"),
+    );
+    expect(requests.indexOf(grantsSaves()[0])).toBeGreaterThan(publishIndex);
+  });
+
+  it("holds an edit made during a save when the switch is thrown before that save answers", async () => {
+    const heldSaves: Deferred[] = [];
+    const unpublishWrite = deferred();
+    const { model, requests } = makeSharePanel((url, init) => {
+      if (init?.method === "PUT" && url.endsWith("/grants")) {
+        const held = deferred();
+        heldSaves.push(held);
+        return held.promise;
+      }
+      if (init?.method === "DELETE") return unpublishWrite.promise;
+      return okResult(sharingResponse());
+    });
+    const stored = grantsDocument({ emails: ["friend@example.com"] });
+    await model.load();
+
+    model.addGrant(WHOLE, "email", "friend@example.com");
+    await settle();
+    // Made while the first save is on its way, so it rides the one after it.
+    model.addGrant(WHOLE, "email", "other@example.com");
+    void model.unpublish();
+    heldSaves[0].resolve(okResult(sharingResponse({ grants: stored })));
+    await settle();
+    expect(grantsWrites(requests)).toHaveLength(1);
+
+    unpublishWrite.resolve(
+      okResult(sharingResponse({ enabled: false, url: null, grants: stored })),
+    );
+    await settle();
+
+    expect(grantsWrites(requests)).toHaveLength(2);
+    expect(writtenDocument(grantsWrites(requests)[1]).workspace.emails).toEqual(
+      ["friend@example.com", "other@example.com"],
+    );
+  });
+
+  it("sends a save that was waiting for the switch once the switch has answered, when the panel is closed first", async () => {
+    const publishWrite = deferred();
+    const { model, requests } = makeSharePanel((url, init) => {
+      if (init?.method === "PUT" && url.endsWith("/grants"))
+        return okResult(sharingResponse());
+      if (init?.method === "PUT") return publishWrite.promise;
+      return okResult(sharingResponse({ enabled: false, url: null }));
+    });
+    await model.load();
+
+    void model.publish();
+    model.addGrant(WHOLE, "email", "friend@example.com");
+    await settle();
+    model.dispose();
+    await settle();
+    // Sent now, it could land between the backend's read of the grants and
+    // its write of them.
+    expect(grantsWrites(requests)).toEqual([]);
+
+    publishWrite.resolve(okResult(sharingResponse()));
+    await settle();
+
+    expect(grantsWrites(requests)).toHaveLength(1);
+    expect(JSON.stringify(grantsWrites(requests)[0].body)).toContain(
+      "friend@example.com",
+    );
+  });
+
+  it("sends a save that was waiting for the switch once the switch has answered, when the panel is closed during another save", async () => {
+    const heldSaves: Deferred[] = [];
+    const unpublishWrite = deferred();
+    const { model, requests } = makeSharePanel((url, init) => {
+      if (init?.method === "PUT" && url.endsWith("/grants")) {
+        const held = deferred();
+        heldSaves.push(held);
+        return held.promise;
+      }
+      if (init?.method === "DELETE") return unpublishWrite.promise;
+      return okResult(sharingResponse());
+    });
+    await model.load();
+
+    model.addGrant(WHOLE, "email", "friend@example.com");
+    await settle();
+    void model.unpublish();
+    // Taken back while the switch is in the air: the save of it waits.
+    model.removeGrant(WHOLE, model.grantsFor(WHOLE)[0].key);
+    await settle();
+    model.dispose();
+    heldSaves[0].resolve(okResult(sharingResponse()));
+    await settle();
+    expect(grantsWrites(requests)).toHaveLength(1);
+
+    unpublishWrite.resolve(
+      okResult(sharingResponse({ enabled: false, url: null })),
+    );
+    await settle();
+
+    const saves = grantsWrites(requests);
+    expect(saves).toHaveLength(2);
+    expect(JSON.stringify(saves[0].body)).toContain("friend@example.com");
+    expect(JSON.stringify(saves[1].body)).not.toContain("friend@example.com");
   });
 
   it("leaves the switch off when an unpublish answers before an earlier publish", async () => {
@@ -2008,7 +2231,7 @@ describe("SharePanelModel failed operations", () => {
   it("shows a removed person again when they are re-added before the removal lands", async () => {
     const writes: Deferred[] = [];
     const { model } = makeSharePanel((url, init) => {
-      if (url === RESOLVE_USER_URL)
+      if (isResolveUserRequest(url))
         return { ok: false, status: 404, body: { error: "not found" } };
       if (init?.method === "PUT") {
         const write = deferred();
@@ -2483,9 +2706,13 @@ describe("SharePanelModel invitations", () => {
     expect(inviteRequests(requests).map((request) => request.method)).toEqual([
       "POST",
     ]);
+    // The invitation carries the target's own link, which the mail sends.
     expect(inviteRequests(requests)[0].body).toEqual({
       email: "friend@example.com",
       app: null,
+      link: "https://shell-r4nd.m.relay.example/",
+      workspace_name: null,
+      app_display_name: null,
     });
     expect(model.inviteStateFor(friend.key)).toEqual({ state: "idle" });
     expect(model.outcomeFor(WHOLE, friend)).toEqual({
@@ -2503,8 +2730,20 @@ describe("SharePanelModel invitations", () => {
         .slice(1)
         .map((request) => request.body),
     ).toEqual([
-      { email: "dev@example.com", app: "web" },
-      { user_id: "user-2", app: null },
+      {
+        email: "dev@example.com",
+        app: "web",
+        link: "https://web-r4nd.m.relay.example/",
+        workspace_name: null,
+        app_display_name: null,
+      },
+      {
+        user_id: "user-2",
+        app: null,
+        link: "https://shell-r4nd.m.relay.example/",
+        workspace_name: null,
+        app_display_name: null,
+      },
     ]);
   });
 
@@ -2558,11 +2797,11 @@ describe("SharePanelModel invitations", () => {
     expect(model.outcomeFor(WHOLE, friend)?.kind).toBe("could_not_invite");
   });
 
-  it("reports the desktop's refusal by its code, and words any other failure as its own", async () => {
+  it("reports Imbue Cloud's refusal by its code, and words any other failure as its own", async () => {
     let answer: FetchResult = {
       ok: false,
       status: 409,
-      body: { error: "not_invitable", message: "already joined" },
+      body: connectorRefusal("not_invitable", "already joined"),
     };
     const { model } = invitablePanel(() => answer);
     await model.load();
@@ -2578,7 +2817,7 @@ describe("SharePanelModel invitations", () => {
     answer = {
       ok: false,
       status: 409,
-      body: { error: "no_workspace_link", message: "no link yet" },
+      body: connectorRefusal("no_workspace_link", "no link yet"),
     };
     await model.invite(WHOLE, friend.key);
     expect(refusalMessageOf(model.inviteStateFor(friend.key))).toBe(
@@ -2588,7 +2827,7 @@ describe("SharePanelModel invitations", () => {
     answer = {
       ok: false,
       status: 502,
-      body: { error: "Could not invite: the connector is unreachable" },
+      body: { detail: "the connector is unreachable" },
     };
     await model.invite(WHOLE, friend.key);
     expect(refusalMessageOf(model.inviteStateFor(friend.key))).toBe(
@@ -2703,7 +2942,13 @@ describe("SharePanelModel invitations", () => {
     await settle();
 
     expect(invitePayloads).toEqual([
-      { email: "newcomer@example.com", app: null },
+      {
+        email: "newcomer@example.com",
+        app: null,
+        link: "https://shell-r4nd.m.relay.example/",
+        workspace_name: null,
+        app_display_name: null,
+      },
     ]);
     expect(
       model.invitationStatusIndicator(
@@ -2892,7 +3137,7 @@ describe("SharePanelModel invitations", () => {
 
   it("says nothing about a person whose row is still being saved", async () => {
     const { model } = makeSharePanel((url, init) =>
-      url === RESOLVE_USER_URL || init?.method === "PUT"
+      isResolveUserRequest(url) || init?.method === "PUT"
         ? new Promise<FetchResult>(() => undefined)
         : okResult(sharingResponse({ grants_synced: true })),
     );
@@ -3143,6 +3388,7 @@ describe("SharePanelModel mobile access link", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    clearAppContextForTests();
   });
 
   /** A published, live panel whose whole-workspace link is ready, so the
@@ -3166,7 +3412,7 @@ describe("SharePanelModel mobile access link", () => {
     return requests.filter((request) => request.url.endsWith(MOBILE_SUFFIX));
   }
 
-  it("posts to the route with no body, since the address is not the panel's to choose", async () => {
+  it("names the link and no address, since where it goes is not the panel's to choose", async () => {
     const { model, requests } = linkablePanel();
     await model.load();
 
@@ -3176,13 +3422,44 @@ describe("SharePanelModel mobile access link", () => {
       {
         url: expect.stringContaining(MOBILE_SUFFIX),
         method: "POST",
-        body: null,
+        body: {
+          link: "https://shell-r4nd.m.relay.example/",
+          workspace_name: null,
+          app_name: null,
+        },
       },
     ]);
     expect(model.mobileLinkState).toEqual({
       state: "sent",
       recipientEmail: "owner@example.com",
     });
+  });
+
+  it("asks Imbue Cloud for no link and no invitation for a workspace whose machine is not known", async () => {
+    const { model, requests } = makeSharePanel(
+      () =>
+        okResult(
+          sharingResponse({
+            grants_synced: true,
+            invitation_outcomes: [],
+            grants: grantsDocument({ emails: ["friend@example.com"] }),
+          }),
+        ),
+      { agentId: "agent-" + "b".repeat(32), hostId: "" },
+    );
+    const notFound = "Imbue Studio can't find this workspace right now. Try again in a moment.";
+    await model.load();
+    await settle();
+    const friend = model.grantsFor(WHOLE)[0];
+
+    await model.sendMobileAccessLink();
+    await model.invite(WHOLE, friend.key);
+
+    expect(
+      requests.filter((request) => request.url.includes("/shares/")),
+    ).toEqual([]);
+    expect(refusalMessageOf(model.mobileLinkState)).toBe(notFound);
+    expect(refusalMessageOf(model.inviteStateFor(friend.key))).toBe(notFound);
   });
 
   it("falls back to the signed-in address when the answer does not name one", async () => {
@@ -3216,7 +3493,7 @@ describe("SharePanelModel mobile access link", () => {
       const { model } = linkablePanel(() => ({
         ok: false,
         status: 409,
-        body: { error, message: "not ready" },
+        body: connectorRefusal(error, "not ready"),
       }));
       await model.load();
 
@@ -3229,7 +3506,7 @@ describe("SharePanelModel mobile access link", () => {
   it("reads an unverified-email refusal as an ordinary failed send, the refusal behind See details", async () => {
     const { model, requests } = linkablePanel(() => ({
       ok: false,
-      status: 409,
+      status: UNVERIFIED_REFUSAL_STATUS,
       body: UNVERIFIED_REFUSAL,
     }));
     await model.load();
@@ -3289,7 +3566,11 @@ describe("SharePanelModel mobile access link", () => {
       {
         url: expect.stringContaining(MOBILE_SUFFIX),
         method: "POST",
-        body: { app: "web" },
+        body: {
+          link: "https://web-r4nd.m.relay.example/",
+          workspace_name: null,
+          app_name: "web",
+        },
       },
     ]);
     expect(model.mobileLinkState).toEqual({
@@ -3952,5 +4233,165 @@ describe("SharePanelModel visiting agents", () => {
       message: "Couldn't revoke this agent's access. Try again. If this persists, report a bug.",
       details: expect.stringContaining("Could not run agent-access"),
     });
+  });
+});
+
+describe("a sharing failure on a workspace this app is too old for", () => {
+  it("says the workspace needs a newer Imbue Studio, whatever was asked of it, and offers the app's update and no retry", () => {
+    for (const operation of ["load", "save", "publish", "agents_load"] as const) {
+      const failure = shareFailureFrom(
+        operation,
+        {
+          status: 409,
+          body: {
+            error: NEWER_WORKSPACE_SENTENCE,
+            code: "NEWER_WORKSPACE",
+            remedy: "UPDATE_APP",
+            reason: "NEWER_WORKSPACE",
+          },
+        },
+        { isWorkspaceStopped: false },
+      );
+
+      expect(failure.error.message).toBe(NEWER_WORKSPACE_SENTENCE);
+      expect(failure.remedies).toEqual(["UPDATE_APP"]);
+      expect(failure.isBugReportOffered).toBe(false);
+    }
+  });
+});
+
+describe("a sharing failure of a window whose login with the app has lapsed", () => {
+  const OPERATIONS = ["load", "save", "invite", "publish"] as const;
+
+  it("says so whatever was asked, and offers the restart that reconnects the window and no retry", () => {
+    for (const operation of OPERATIONS) {
+      const failure = shareFailureFrom(
+        operation,
+        {
+          status: 401,
+          body: { error: "Not authenticated" },
+          answeredBy: "backend",
+        },
+        { isWorkspaceStopped: false },
+      );
+
+      expect(failure.error.message).toBe(WINDOW_LOGIN_LAPSED_SENTENCE);
+      expect(failure.remedies).toEqual(["RESTART_APP"]);
+      expect(failure.isBugReportOffered).toBe(false);
+    }
+  });
+
+  it("leaves a 401 of the connector's, which is the account's session, to its own sentence", () => {
+    for (const operation of OPERATIONS) {
+      const failure = shareFailureFrom(
+        operation,
+        {
+          status: 401,
+          body: { detail: "Invalid token" },
+          answeredBy: "upstream",
+        },
+        { isWorkspaceStopped: false },
+      );
+
+      expect(failure.error.message).not.toBe(WINDOW_LOGIN_LAPSED_SENTENCE);
+      expect(failure.remedies).not.toContain("RESTART_APP");
+    }
+  });
+});
+
+describe("SharePanelModel on a workspace that serves the sharing routes", () => {
+  const HOST = "host-" + "a".repeat(32);
+  const WORKSPACE = "agent-" + "b".repeat(32);
+  const SHELL = `/ui/api/passthrough/workspace/${WORKSPACE}/system_interface`;
+  const CONNECTOR = "/ui/api/passthrough/connector/user-owner";
+
+  it("tells the operations who shares the workspace, what it is called and where its shell is entered", async () => {
+    const sent: { line: string; body: unknown }[] = [];
+    const model = new SharePanelModel(
+      sharePanelOptions({
+        agentId: WORKSPACE,
+        ownerAccountId: "user-owner",
+        workspaceName: "Alpha",
+        platform: platformOverFetch(async (path, init) => {
+          const line = `${init?.method ?? "GET"} ${path}`;
+          sent.push({
+            line,
+            body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+          });
+          if (line === `GET ${SHELL}/api/workspace/status`)
+            return sharingStatus();
+          if (line === `GET ${SHELL}/api/workspace/sharing`)
+            return forwardedResponse({
+              is_shared: true,
+              grants: grantsDocument({ emails: ["friend@example.com"] }),
+              grants_error: "",
+              shareable_apps: [
+                { name: "notes", label: "notes-r4nd", display_name: "Notes", is_system: true },
+                { name: "web", label: "web-r4nd", display_name: "Web", is_system: false },
+                { name: "system_interface", label: "shell-r4nd", display_name: "", is_system: true },
+              ],
+            });
+          if (line === `PUT ${CONNECTOR}/shares/${HOST}/grants`)
+            return grantsPushed();
+          return forwardedResponse({ detail: "not found" }, 404);
+        }),
+      }),
+    );
+
+    await model.load();
+    await settle();
+
+    expect(model.loadStatus).toBe("ready");
+    expect(model.isPublished).toBe(true);
+    expect(grantValues(model)).toEqual(["friend@example.com"]);
+    expect(model.targetUrl("web")).toBe("https://web-r4nd.m.relay.example/");
+    // The targets are the workspace's own list: an app the options named and
+    // the workspace no longer has is gone, and the shell is no app of its own.
+    expect(model.appTargets).toEqual(["web"]);
+    expect(model.systemTargets).toEqual(["notes"]);
+    expect(model.targetDisplayName("notes")).toBe("Notes");
+    const push = sent.find(
+      (request) => request.line === `PUT ${CONNECTOR}/shares/${HOST}/grants`,
+    );
+    expect(push?.body).toMatchObject({
+      workspace_name: "Alpha",
+      targets: {
+        system_interface: { label: "shell-r4nd", display_name: "Alpha" },
+        web: { label: "web-r4nd", display_name: "Web" },
+        notes: { label: "notes-r4nd", display_name: "Notes" },
+      },
+    });
+    // The backend's own handler is not asked for a workspace that serves the route.
+    expect(
+      sent.some((request) => request.line.includes("/api/v1/workspace-sharing/")),
+    ).toBe(false);
+  });
+
+  it("keeps the targets the options named for a workspace whose sharing answer lists no apps", async () => {
+    const model = new SharePanelModel(
+      sharePanelOptions({
+        agentId: WORKSPACE,
+        ownerAccountId: "user-owner",
+        platform: platformOverFetch(async (path, init) => {
+          const line = `${init?.method ?? "GET"} ${path}`;
+          if (line === `GET ${SHELL}/api/workspace/status`)
+            return sharingStatus();
+          if (line === `GET ${SHELL}/api/workspace/sharing`)
+            return forwardedResponse({
+              is_shared: false,
+              grants: grantsDocument({}, { web: grantList({ emails: ["dev@example.com"] }) }),
+              grants_error: "",
+            });
+          return forwardedResponse({ detail: "not found" }, 404);
+        }),
+      }),
+    );
+
+    await model.load();
+    await settle();
+
+    expect(model.loadStatus).toBe("ready");
+    expect(model.appTargets).toEqual(["web", "docs"]);
+    expect(grantValues(model, "web")).toEqual(["dev@example.com"]);
   });
 });

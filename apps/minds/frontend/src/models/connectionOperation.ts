@@ -2,10 +2,11 @@
  * Watcher for a cloud-connection registration or credential update: the add
  * and update routes answer 202 with the connection's instance name as the
  * operation id, and the prepare's output streams through the operation's log
- * while the status route says how it ended. Mirrors the creating page's
- * watcher, over the injectable lifecycle deps the backups model uses so tests
- * can fake the poll and the event source.
+ * while the operation's status says how it ended. Mirrors the creating
+ * page's watcher, over the lifecycle deps the backups model uses so tests can
+ * fake the poll and the event source.
  */
+import { askComputer, computerFor } from "../platform/adapter";
 import type { CloudAccountOption } from "./create";
 import type { EventSourceLike, LifecycleDeps } from "./backups";
 import type { OperationProgress } from "./progress";
@@ -32,10 +33,6 @@ export interface ConnectionOperationHooks {
   onProgress(progress: OperationProgress): void;
 }
 
-export function connectionOperationStatusUrl(operationId: string): string {
-  return `/api/v1/desktop/cloud-accounts/operations/${encodeURIComponent(operationId)}`;
-}
-
 export class ConnectionOperationWatcher {
   private readonly deps: LifecycleDeps;
   private readonly operationId: string;
@@ -50,7 +47,10 @@ export class ConnectionOperationWatcher {
   }
 
   start(): void {
-    this.source = this.deps.openEventSource(`${connectionOperationStatusUrl(this.operationId)}/logs`);
+    // A platform with no cloud accounts of the user's own began no operation to follow.
+    const computer = computerFor(this.deps.platform, "hasLocalProviders");
+    if (computer === null) return;
+    this.source = computer.cloudAccounts.operationLogs(this.operationId);
     this.source.onmessage = (event) => {
       let frame: { log?: string; done?: boolean };
       try {
@@ -101,10 +101,11 @@ export class ConnectionOperationWatcher {
 
   private async pollOnce(): Promise<void> {
     if (this.isStopped) return;
-    const data = (await this.deps.getJson(connectionOperationStatusUrl(this.operationId))) as
-      | ConnectionOperationStatus
-      | null;
-    this.applyStatus(data);
+    const result = await askComputer(this.deps.platform, "hasLocalProviders", (computer) =>
+      computer.cloudAccounts.operation(this.operationId),
+    );
+    // A read that failed says nothing about the operation: the next poll asks again.
+    this.applyStatus(result.ok ? (result.body as ConnectionOperationStatus | null) : null);
     this.deps.redraw();
   }
 

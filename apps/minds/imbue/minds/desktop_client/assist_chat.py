@@ -38,6 +38,8 @@ class AssistChatOutcome(UpperCaseStrEnum):
     """The launch could not reach the workspace, even after starting it (or with no way to start it)."""
     SPAWN_FAILED = auto()
     """The workspace had the skill, but the chat's create did not land."""
+    NEWER_WORKSPACE = auto()
+    """The workspace is too new for this build to run anything inside it; the name is ``NEWER_WORKSPACE_CODE``."""
 
 
 class AssistChatLaunch(FrozenModel):
@@ -50,13 +52,20 @@ class AssistChatLaunch(FrozenModel):
 def launch_assist_chat_starting_its_workspace(
     launch_chat: Callable[[], SkillChatLaunch],
     start_workspace: Callable[[], MindHostActionOutcome] | None,
+    is_workspace_too_new: Callable[[], bool],
 ) -> AssistChatLaunch:
     """Launch the assist chat, starting the workspace and launching again when the first launch could not reach it.
 
     The same order as an update's dispatch: the launch's own reach is the evidence that the
     workspace is down, and a start against a running workspace would cost as much as the launch.
     ``start_workspace`` is None where this app cannot start workspaces at all.
+
+    ``is_workspace_too_new`` is asked before each launch, since a stopped workspace can only say so
+    once it has started. A workspace known to be too new is not started, and one found to be so once
+    it has started has no chat launched in it.
     """
+    if is_workspace_too_new():
+        return AssistChatLaunch(outcome=AssistChatOutcome.NEWER_WORKSPACE, failure_detail="")
     launch = launch_chat()
     if launch.outcome is SkillChatLaunchOutcome.UNREACHABLE and start_workspace is not None:
         start = start_workspace()
@@ -65,6 +74,8 @@ def launch_assist_chat_starting_its_workspace(
                 outcome=AssistChatOutcome.START_FAILED,
                 failure_detail=(start.failure_reason or "")[:FAILURE_DETAIL_MAX_CHARS],
             )
+        if is_workspace_too_new():
+            return AssistChatLaunch(outcome=AssistChatOutcome.NEWER_WORKSPACE, failure_detail="")
         launch = launch_chat()
     match launch.outcome:
         case SkillChatLaunchOutcome.STARTED:

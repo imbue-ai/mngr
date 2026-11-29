@@ -612,8 +612,8 @@ describe("CreateFormModel", () => {
     const model = new CreateFormModel();
     model.applyDefaults(buildDefaults());
     model.hostName = "taken-name";
-    const url = model.hostNameAvailabilityUrl();
-    model.applyAvailabilityVerdict(url, false);
+    const key = model.hostNameAvailabilityKey();
+    model.applyAvailabilityVerdict(key, false);
     expect(model.validateHostNameFormatForSubmit()).toBe(false);
     // Editing the name makes the verdict stale: submit falls through to the
     // server's own conflict check.
@@ -633,6 +633,48 @@ describe("CreateFormModel", () => {
     expect(body.runtime).toBeUndefined();
     model.launchValue = "DOCKER";
     expect(model.submitBody().runtime).toBe("RUNSC");
+  });
+
+  it("says whether the doorway is switched on, for a compute mode the env offers it for", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults({ ...buildDefaults(), doorway_launch_modes: ["IMBUE_CLOUD", "VULTR"] });
+    model.launchValue = "IMBUE_CLOUD";
+    expect(model.isDoorwayOffered()).toBe(true);
+    // Off is said too: a create that leaves it out follows the env's default.
+    expect(model.submitBody().use_doorway).toBe(false);
+
+    model.useDoorway = true;
+    expect(model.submitBody().use_doorway).toBe(true);
+
+    // The switch is left on, and a mode with no machine of its own does not send it.
+    model.launchValue = "DOCKER";
+    expect(model.isDoorwayOffered()).toBe(false);
+    expect(model.submitBody().use_doorway).toBeUndefined();
+  });
+
+  it("starts the doorway's switch where the env's default is", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults({
+      ...buildDefaults(),
+      doorway_launch_modes: ["IMBUE_CLOUD"],
+      is_doorway_on_by_default: true,
+    });
+    model.launchValue = "IMBUE_CLOUD";
+    expect(model.useDoorway).toBe(true);
+    expect(model.submitBody().use_doorway).toBe(true);
+
+    model.useDoorway = false;
+    expect(model.submitBody().use_doorway).toBe(false);
+  });
+
+  it("offers the doorway for no compute mode where the env names none", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults(buildDefaults());
+    model.launchValue = "IMBUE_CLOUD";
+    model.useDoorway = true;
+
+    expect(model.isDoorwayOffered()).toBe(false);
+    expect(model.submitBody().use_doorway).toBeUndefined();
   });
 
   it("turns sharing and Imbue backups on by default under an account, and off without one", () => {

@@ -6,7 +6,7 @@
 // the native file picker, focus, multi-window -- everything else the legacy
 // `window.minds` bridge carried is now owned by the SPA itself.
 
-import type { UiNotificationEntry } from "./channel/messages";
+import type { UiNotificationEntry } from "./platform/feed/messages";
 
 export interface FilePickerOptions {
   title?: string;

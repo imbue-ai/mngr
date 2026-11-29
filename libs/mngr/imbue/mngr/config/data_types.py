@@ -211,7 +211,7 @@ class AgentTypeConfig(FrozenModel):
     )
     upload_file: tuple[str, ...] = Field(
         default=(),
-        description="LOCAL:REMOTE file upload specs",
+        description="LOCAL:REMOTE or LOCAL:REMOTE:MODE file upload specs",
     )
     create_directory: tuple[str, ...] = Field(
         default=(),

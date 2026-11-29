@@ -1,0 +1,27 @@
+#!/bin/sh
+# Runs after the package's files are gone. What the package created outside
+# its own file list goes with it: the latchkey its postinst installed beside
+# the doorway, and the hold it put on supervisord, which the package that
+# takes this one's place runs its gateway under. The latchkey directory (the
+# machine's credentials, the key they are kept under, and its policy) is the
+# user's and is kept, and so are the records of the connected desktops. The
+# generation file is kept too, on removal and on purge alike: the package
+# installed next writes its own over it.
+set -eu
+
+case "${1:-}" in
+  remove|purge)
+    rm -rf '{{ install_dir }}'
+    systemctl unmask supervisor >/dev/null 2>&1 || true
+    systemctl disable '{{ firewall_unit_name }}' >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    for _dw_sshd_unit in ssh sshd; do
+      systemctl is-active --quiet "$_dw_sshd_unit" && systemctl reload "$_dw_sshd_unit" >/dev/null 2>&1 || true
+    done
+    ;;
+  *) ;;
+esac
+if [ "${1:-}" = purge ]; then
+  {{ nft_binary_path }} delete table inet '{{ nft_table_name }}' >/dev/null 2>&1 || true
+  rm -rf '{{ owner_socket_dir }}'
+fi

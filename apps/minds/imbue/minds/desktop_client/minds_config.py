@@ -584,6 +584,17 @@ class MindsConfig(MutableModel):
             "report_unexpected_errors", True, expected_version, compute_version, enabled
         )
 
+    def get_use_local_doorway(self) -> bool | None:
+        """Return whether this computer's gateway is the doorway rather than ``latchkey gateway``, or None when unset.
+
+        An install that says nothing follows its env's default. Read once, when
+        the backend starts. Nothing on disk differs between the two, so the
+        setting can be turned on and off freely.
+        """
+        with self._lock:
+            value = self._read_raw().get("use_local_doorway")
+        return value if isinstance(value, bool) else None
+
     def get_allow_agent_command_execution(self) -> bool:
         """Return whether an approved workspace's agents may run commands on this device. Default: False.
 

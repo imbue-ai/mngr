@@ -458,6 +458,17 @@ def test_an_unusable_stored_workspace_setting_reads_as_following_the_app(tmp_pat
     assert config.get_workspace_auto_update_override("agent-c") is None
 
 
+def test_use_local_doorway_is_unset_until_the_file_holds_it(tmp_path: Path) -> None:
+    config = MindsConfig(data_dir=tmp_path)
+    assert config.get_use_local_doorway() is None
+
+    (tmp_path / "config.toml").write_text("use_local_doorway = true\n")
+    assert config.get_use_local_doorway() is True
+
+    (tmp_path / "config.toml").write_text("use_local_doorway = false\n")
+    assert config.get_use_local_doorway() is False
+
+
 @pytest.mark.witnesses(
     "remote-execution.switch-off-by-default", partial="does not cover that the switch belongs to one device"
 )

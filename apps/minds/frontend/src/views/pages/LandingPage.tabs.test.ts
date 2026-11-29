@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests } from "../../app-context";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import { getPlatform } from "../../platform/current";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import {
   allText,
   attrsOf,
@@ -110,7 +111,7 @@ describe("the home tabs", () => {
 });
 
 describe("a live workspace card", () => {
-  it("carries its id, one run control, Open in new window, and a menu with the host fact and the owner actions", () => {
+  it("carries its id, one run control, Open in new tab, and a menu with the host fact and the owner actions", () => {
     const { view } = initPage([
       { ...workspacesMessage().workspaces[0], provider_label: "Local" },
     ]);
@@ -123,15 +124,51 @@ describe("a live workspace card", () => {
     const runControl = required(withAttr(card, "data-run-control")[0]);
     expect(attrsOf(runControl)["data-run-control"]).toBe("pause");
     expect(withAttr(card, "data-card-action").map((v) => attrsOf(v)["data-card-action"])).toEqual(["new-window"]);
+    // Outside the desktop app the control is a link the browser opens in a tab of its own, at the workspace's
+    // tab address, and a click on it is not a click on the card under it.
+    const newTab = required(withAttr(card, "data-card-action")[0]);
+    expect(newTab.tag).toBe("a");
+    expect(attrsOf(newTab)).toMatchObject({
+      href: getPlatform().workspace.addresses.tabUrl("agent-aa11"),
+      target: "_blank",
+      rel: "noopener",
+      "aria-label": "Open in new tab",
+    });
+    const stopPropagation = vi.fn();
+    (attrsOf(newTab).onclick as (event: unknown) => void)({ stopPropagation });
+    expect(stopPropagation).toHaveBeenCalledOnce();
     const menu = required(collectVnodes(card).find((v) => v.tag === CardMenu));
     expect(attrsOf(menu).facts).toEqual([{ label: "Host:", value: "Local" }]);
+    // The menu names the same action as the link does.
     expect((attrsOf(menu).items as CardMenuItem[]).map((item) => item.label)).toEqual([
-      "Open in new window",
+      "Open in new tab",
       "Stop workspace",
       "Workspace settings",
     ]);
     // Running and healthy: no badge speaks.
     expect(badgesOf(card)).toEqual([]);
+  });
+
+  it("in the desktop app, opens a window of the workspace from a button and a menu entry both named Open in new window", () => {
+    const { view } = initPage();
+    const opened: string[] = [];
+    vi.stubGlobal("window", {
+      mindsNative: { openWorkspaceInNewWindow: (agentId: string) => opened.push(agentId) },
+    });
+
+    const card = required(withAttr(view(), "data-row-kind")[0]);
+    const newWindow = required(withAttr(card, "data-card-action")[0]);
+    expect(newWindow.tag).toBe("button");
+    expect(attrsOf(newWindow)["aria-label"]).toBe("Open in new window");
+    expect(attrsOf(newWindow).href).toBeUndefined();
+    const stopPropagation = vi.fn();
+    (attrsOf(newWindow).onclick as (event: unknown) => void)({ stopPropagation });
+    // The click is the button's alone: the card under it does not also open the workspace in this window.
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    expect(opened).toEqual(["agent-aa11"]);
+
+    menuItem(card, "Open in new window").onSelect();
+    expect(opened).toEqual(["agent-aa11", "agent-aa11"]);
   });
 
   it("opens Settings on the card's workspace from its menu, without entering the workspace", () => {
@@ -233,6 +270,25 @@ describe("a live workspace card", () => {
     expect(attrsOf(card)["data-agent-id"]).toBe("agent-aa11");
     const badge = required(collectVnodes(card).find((v) => v.tag === HomeBadge));
     expect([allText(badge), attrsOf(badge).tone, attrsOf(badge).isSpinning]).toEqual([label, tone, isSpinning]);
+  });
+  it("draws a workspace another client is creating as one card that cannot be opened, with no way to remove it", () => {
+    const base = workspacesMessage().workspaces[0];
+    const { view } = initPage([
+      { ...base, id: "agent-being-made", name: "newbie", create_attempt_state: "creating", is_remote: true },
+      { ...base, id: "agent-own-create", name: "mine", create_attempt_state: "creating" },
+    ]);
+
+    const cards = withAttr(view(), "data-row-kind");
+    expect(cards.map((card) => attrsOf(card)["data-row-kind"])).toEqual(["create-attempt", "create-attempt"]);
+    const [elsewhere, own] = cards;
+    expect(badgesOf(elsewhere)).toEqual([["Creating…", "neutral"]]);
+    // A card that opens is a button; one that offers nothing is not.
+    expect(attrsOf(elsewhere).role).toBeUndefined();
+    expect(attrsOf(elsewhere).onclick).toBeUndefined();
+    expect(attrsOf(own).role).toBe("button");
+    expect(
+      withAttr(elsewhere, "aria-label").some((v) => attrsOf(v)["aria-label"] === "Remove from this list"),
+    ).toBe(false);
   });
 });
 

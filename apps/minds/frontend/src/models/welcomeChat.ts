@@ -2,17 +2,18 @@
 // first-run arrival (specs/onboarding-tweaks, 2.4): the workspace then owes its owner the provider page and opens
 // its main chat on its own first conversation. The seed's body is the desktop client's, so the page sends none.
 
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
+import { TextResponseBody } from "./errors";
+import type { ResponseBody } from "./errors";
 import type { WelcomeChatLanding } from "./welcomeChatArrival";
 
 /**
  * What a refusal's body says, as a suffix for the error: the route's message and, on a
  * 502, the seeding script's own verdict under `detail`. Empty when the body carries neither.
  */
-async function refusalReason(response: Response): Promise<string> {
-  const body = (await response.json().catch(() => ({}))) as {
-    error?: unknown;
-    detail?: unknown;
-  };
+function refusalReason(body: ResponseBody): string {
+  if (body === null || body instanceof TextResponseBody) return "";
   const parts = [body.error, body.detail].filter(
     (part): part is string => typeof part === "string" && part !== "",
   );
@@ -26,21 +27,17 @@ async function refusalReason(response: Response): Promise<string> {
  */
 export async function postWelcomeChat(
   createAttemptId: string,
-  fetcher: (url: string, init?: RequestInit) => Promise<Response> = (
-    url,
-    init,
-  ) => fetch(url, init),
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<string> {
-  const url = `/ui/api/create/attempts/${encodeURIComponent(createAttemptId)}/welcome-chat`;
-  const response = await fetcher(url, { method: "POST", credentials: "same-origin" });
-  if (!response.ok) {
+  const result = await platform.workspace.welcomeChat.seed(createAttemptId);
+  if (!result.ok) {
     throw new Error(
-      `POST ${url} failed (${response.status})${await refusalReason(response)}`,
+      `Asking for the workspace's first chat failed (${result.status})${refusalReason(result.body)}`,
     );
   }
-  const payload = (await response.json()) as { chat_id?: unknown };
-  if (typeof payload.chat_id !== "string")
-    throw new Error(`POST ${url} answered without a chat id`);
+  const payload = result.body as { chat_id?: unknown } | null;
+  if (typeof payload?.chat_id !== "string")
+    throw new Error("Asking for the workspace's first chat answered without a chat id");
   return payload.chat_id;
 }
 
@@ -50,12 +47,6 @@ export async function postWelcomeChatLanding(
   landing: WelcomeChatLanding,
   waitedMs: number,
 ): Promise<void> {
-  const url = `/ui/api/create/attempts/${encodeURIComponent(createAttemptId)}/welcome-chat/landing`;
-  const response = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ landing, waited_ms: waitedMs }),
-  });
-  if (!response.ok) throw new Error(`POST ${url} failed (${response.status})`);
+  const result = await getPlatform().workspace.welcomeChat.recordLanding(createAttemptId, landing, waitedMs);
+  if (!result.ok) throw new Error(`Recording the landing in the workspace failed (${result.status})`);
 }

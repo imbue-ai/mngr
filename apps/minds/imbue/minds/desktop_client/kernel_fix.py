@@ -54,6 +54,9 @@ from imbue.minds.desktop_client.update_apply_window import active_chat_agent_nam
 from imbue.minds.desktop_client.update_apply_window import build_update_run_probe_args
 from imbue.minds.desktop_client.update_status import KernelFixActivity
 from imbue.minds.desktop_client.workspace_lifecycle import MindHostActionOutcome
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.mngr.primitives import AgentId
@@ -81,6 +84,8 @@ class KernelFixDispatchOutcome(UpperCaseStrEnum):
     """A chat is running or busy; the press may say to go ahead anyway."""
     CHATS_UNREADABLE = auto()
     """The chats could not be listed, so a running one cannot be ruled out; the press may say to go ahead anyway."""
+    NEWER_WORKSPACE = auto()
+    """The workspace is too new for this build to run anything inside it; the name is ``NEWER_WORKSPACE_CODE``."""
 
 
 KERNEL_FIX_REFUSAL_MESSAGE_BY_OUTCOME: Final[dict[KernelFixDispatchOutcome, str]] = {
@@ -93,6 +98,7 @@ KERNEL_FIX_REFUSAL_MESSAGE_BY_OUTCOME: Final[dict[KernelFixDispatchOutcome, str]
     KernelFixDispatchOutcome.CHATS_UNREADABLE: (
         "Couldn't tell whether a chat is working in this workspace; restarting now could interrupt one."
     ),
+    KernelFixDispatchOutcome.NEWER_WORKSPACE: NEWER_WORKSPACE_SENTENCE,
 }
 
 # The refusals a repeated press with "go ahead anyway" gets past.
@@ -119,6 +125,11 @@ class KernelFixRunner(MutableModel):
         frozen=True, description="Where the restart's progress is published."
     )
     mngr_caller: MngrCaller = Field(frozen=True, description="Runs the machine script and the chat listing.")
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Asked whether a workspace is too new for the restart's scripts; None restarts every workspace",
+    )
     backend_resolver: BackendResolverInterface = Field(frozen=True, description="Places each workspace's host.")
     concurrency_group: ConcurrencyGroup = Field(frozen=True, description="Parent group for the restart worker.")
     kernel_access_for: Callable[[AgentId], KernelMachineAccess | None] = Field(
@@ -156,6 +167,9 @@ class KernelFixRunner(MutableModel):
             return KernelFixDispatch(outcome=KernelFixDispatchOutcome.ALREADY_RUNNING)
         if state.is_run_in_flight:
             return KernelFixDispatch(outcome=KernelFixDispatchOutcome.UPDATE_IN_FLIGHT)
+        # The restart installs a package and lists chats inside the workspace, which a plain stop or start does not.
+        if is_workspace_too_new(self.workspace_routes, agent_id):
+            return KernelFixDispatch(outcome=KernelFixDispatchOutcome.NEWER_WORKSPACE)
         if not is_forced:
             running_chats = self._running_chats(agent_id)
             if running_chats is None:

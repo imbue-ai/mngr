@@ -8,9 +8,10 @@
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
-import type { UiNotificationEntry } from "../../channel/messages";
+import type { UiNotificationEntry } from "../../platform/feed/messages";
 import type { NotificationOutcome } from "../../generated/ui";
 import type { NotificationsUiController } from "../../models/notificationsUi";
+import { getPlatform } from "../../platform/current";
 import { Icon16 } from "../components/Icon";
 import {
   KIND_ICON_NAME,
@@ -122,10 +123,14 @@ function clearButton(
   );
 }
 
+/** `isClearable` is whether the feed is one this client can clear an entry
+ * of: the feed the user's computer keeps. Where there is none, an entry is a
+ * pending request, which leaves when it is answered. */
 function feedRow(
   entry: UiNotificationEntry,
   nowMs: number,
   controller: NotificationsUiController | null,
+  isClearable: boolean,
 ): m.Children {
   const isPending = !entry.is_resolved;
   // Pending -> the "when" reads at full primary weight with a leading red
@@ -146,7 +151,7 @@ function feedRow(
           })
         : null,
       timeAgo(entry.created_at, nowMs),
-      clearButton(entry, controller),
+      isClearable ? clearButton(entry, controller) : null,
     ],
   );
   const kindMark = m(
@@ -201,6 +206,7 @@ function NotificationsPageComponent(): m.Component {
       const controller = shell.notificationsUi ?? null;
       const entries = stores.notifications.entries;
       const shown = filterEntries(entries, filter);
+      const isClearable = getPlatform().capabilities.hasComputer;
       // One timestamp per render pass keeps every row's "when" on one clock.
       const nowMs = Date.now();
       return m(
@@ -223,7 +229,7 @@ function NotificationsPageComponent(): m.Component {
                 { class: "flex items-center gap-1.5 type-label text-primary" },
                 [m(Icon16, { name: "bell", size: "sm" }), "Notifications"],
               ),
-              entries.length > 0
+              entries.length > 0 && isClearable
                 ? m(
                     "button",
                     {
@@ -293,7 +299,7 @@ function NotificationsPageComponent(): m.Component {
                   class:
                     "flex min-h-0 flex-col divide-y divide-subtle overflow-y-auto",
                 },
-                shown.map((entry) => feedRow(entry, nowMs, controller)),
+                shown.map((entry) => feedRow(entry, nowMs, controller, isClearable)),
               ),
         ],
       );

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build --config vite.web.config.ts",
     "preview": "vite preview",
     "check": "tsc --noEmit && eslint src/",
     "format": "prettier --write 'src/**/*.{ts,css,html}' '*.{ts,html}'",
@@ -15,9 +16,15 @@
   },
   "dependencies": {
     "@fontsource/besley": "^5.3.0",
+    "@hpke/common": "1.13.0",
+    "@hpke/core": "1.10.1",
+    "@hpke/dhkem-x25519": "1.8.1",
+    "@noble/ed25519": "^2.3.0",
     "@tanstack/query-core": "^5.103.2",
     "dompurify": "^3.4.17",
+    "hash-wasm": "^4.13.0",
     "mithril": "^2.2.7",
+    "openapi-fetch": "^0.17.0",
     "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
@@ -26,9 +33,11 @@
     "@types/mithril": "^2.2.7",
     "@types/node": "^25.4.0",
     "eslint": "^10.0.3",
+    "fake-indexeddb": "^6.2.8",
     "fast-check": "^4.10.2",
     "jsdom": "^30.0.1",
     "json-schema-to-typescript": "^15.0.4",
+    "openapi-typescript": "^7.13.0",
     "prettier": "^3.8.1",
     "prettier-plugin-tailwindcss": "^0.7.2",
     "tailwindcss": "^4.1.0",

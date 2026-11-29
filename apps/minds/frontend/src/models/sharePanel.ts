@@ -20,18 +20,41 @@ import {
   QueryObserver,
   matchMutation,
 } from "@tanstack/query-core";
-import { span } from "../profiling";
+import type { PlatformAdapter } from "../platform/adapter";
+import type { ConnectorClient } from "../platform/connector/client";
+import { connectorFailureOf } from "../platform/connector/failure";
+import { inviteAfterSendingGrants } from "../platform/connector/shareInvitations";
+import { getPlatform } from "../platform/current";
+import type { WorkspaceClient } from "../platform/workspace/client";
+import { sharingOutcomeOfConnector } from "../platform/workspace/sharingFailures";
+import {
+  RESERVED_TARGET_PREFIXES,
+  noOwnerFailure,
+  unknownWorkspaceFailure,
+} from "../platform/workspace/sharingOperations";
+import type {
+  SharingOwnerAbsence,
+  SharingOwnerFailure,
+  SharingSubject,
+} from "../platform/workspace/sharingOperations";
+import {
+  WORKSPACE_GRANT_SCOPE,
+  emailDomainRefusalMessage,
+  emailRefusalMessage,
+  normalizeGrantAddress,
+  normalizeGrantDomain,
+} from "../platform/workspace/shareGrantRules";
+import type { GrantRefusal } from "../platform/workspace/shareGrantRules";
 import m from "mithril";
 import { getAppQueryClient } from "./queryClient";
 import type {
-  FetchJson,
   IdentityRecord,
   InvitationOutcomeEntry,
-  InvitationOutcomesResponse,
   InvitationResultResponse,
   MachineSharingResponse,
   MobileAccessLinkResponse,
   ShareLoadStatus,
+  ShareableApp,
   SharingGrantList,
   SharingGrantsDocument,
   SharingReadinessResponse,
@@ -39,7 +62,6 @@ import type {
   VisitingAgentInviteResponse,
   VisitingAgentsResponse,
 } from "./workspaceOptions";
-import { RESOLVE_USER_URL, defaultFetchJson } from "./workspaceOptions";
 import type { RequestOutcome, RequestResult, ResponseBody } from "./errors";
 import { TextResponseBody, reasonFromBody, responseDetails } from "./errors";
 import type { ShareFailure, SharingOperation } from "./shareFailures";
@@ -48,15 +70,6 @@ import {
   unknownPublicationFailure,
   unreadableGrantListFailure,
 } from "./shareFailures";
-
-// Mirrors share_grant_validation.py, which the grants route runs over the same
-// entries.
-const DOMAIN_LABEL = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}]|-)*(?<!-)`;
-const DOMAIN_PATTERN = new RegExp(
-  `^${DOMAIN_LABEL}(?:\\.${DOMAIN_LABEL})*\\.\\p{L}{2,}$`,
-  "u",
-);
-const EMAIL_LOCAL_PART_PATTERN = /^[^@\s]+$/;
 
 const READINESS_FAST_INTERVAL_MS = 2000;
 const READINESS_SLOW_INTERVAL_MS = 5000;
@@ -106,9 +119,21 @@ function isPublicationAttempt(value: unknown): value is PublicationAttempt {
 // A document that did not reach Imbue Cloud is sent again by the next load.
 const GRANTS_SYNC_RETRY_MS = 15_000;
 
+/** The entries the panel's own check holds a typed one against: it has
+ * already looked for a second copy among its rows. */
+const NO_ENTRIES: ReadonlySet<string> = new Set();
+
+/** `names`, with the ones `kept` already lists first and in its order. */
+function inKeptOrder(kept: readonly string[], names: readonly string[]): string[] {
+  return [
+    ...kept.filter((name) => names.includes(name)),
+    ...names.filter((name) => !kept.includes(name)),
+  ];
+}
+
 /** What the panel says for each refusal an invite can come back with. The
  * allowance and the cooldown are named only at the moment of refusal (spec
- * P5, O5); every other code is the desktop's or the connector's own. */
+ * P5, O5); every other code is the connector's own. */
 const INVITE_REFUSAL_MESSAGES: Record<string, string> = {
   over_allowance:
     "Access granted, but you've reached your invitation email limit for now.",
@@ -291,23 +316,25 @@ export type InvitationStatusIndicator =
       readonly lastAt: string | null;
     };
 
-/** One entry the grants route refused, as the 400 body names it. */
-interface GrantRefusal {
-  scope: string;
-  kind: string;
-  value: string;
-  message: string;
-}
-
-/** The scope a refusal names for the workspace-level lists (share_grant_validation.py). */
-const WORKSPACE_GRANT_SCOPE = "workspace";
-
 export interface SharePanelModelOptions {
+  /** What Imbue Cloud knows the workspace's share by; "" for a workspace
+   * whose machine is not known, which Imbue Cloud is then never asked about. */
   hostId: string;
   /** The workspace id keying the sharing API; hostId is the legacy fallback. */
   agentId?: string;
   /** The granter's own address, which may never be granted. */
   granterEmail: string;
+  /** The account the workspace is shared from, as which Imbue Cloud is asked
+   * about its share; null or absent when no signed-in account shares it. */
+  ownerAccountId?: string | null;
+  /** With no such account, why that leaves the workspace's sharing unknown;
+   * null or absent when it leaves it plainly unshared. */
+  ownerAbsence?: SharingOwnerAbsence | null;
+  /** With no such account, why there is none; null or absent when the
+   * platform does not say. */
+  ownerFailure?: SharingOwnerFailure | null;
+  /** The name its owner gave the workspace, which an invitation names it by. */
+  workspaceName?: string | null;
   wholeService: string;
   appServices: string[];
   /** The workspace's liveness (RUNNING, STOPPED...) as the workspaces list
@@ -330,7 +357,7 @@ export interface SharePanelModelOptions {
    * refuses it; absent from a payload that predates the rule, which refuses
    * nothing. */
   grantableEmailDomain?: string;
-  fetchJson?: FetchJson;
+  platform?: PlatformAdapter;
   redraw?: () => void;
   /** Injected timer hooks so tests drive the readiness poll deterministically. */
   setTimer?: (callback: () => void, delayMs: number) => number;
@@ -392,9 +419,22 @@ export class SharePanelModel {
   grantsSynced: boolean | null = null;
 
   private readonly options: SharePanelModelOptions;
+  private readonly platform: PlatformAdapter;
+  private readonly workspace: WorkspaceClient;
+  /** What the workspace client knows the workspace by: its id, or its host's
+   * legacy one. */
+  private readonly coordinate: string;
   // Seeded from the options snapshot, then merged from every response, since
   // the snapshot can predate the workspace's registrations.
   private serviceLabels: Record<string, string>;
+  // Seeded from the options snapshot, and replaced by a read of the sharing
+  // that answers icons.
+  private serviceIcons: Record<string, string>;
+  // The targets beside the whole workspace, and what each is called: seeded
+  // from the options, and the workspace's own once a document lists its apps.
+  private appServices: string[];
+  private systemServices: string[];
+  private serviceDisplayNames: Record<string, string>;
   private readonly publicEmailDomains: Set<string>;
   private readonly addRowByTarget = new Map<string, GrantAddRow>();
   private readonly removalsByTarget = new Map<string, PendingRemoval[]>();
@@ -406,6 +446,15 @@ export class SharePanelModel {
   private isGrantsListKnown = false;
   private isGrantsWriteInFlight = false;
   private isGrantsWriteDirty = false;
+  // A save waiting for the switch to answer. The backend gives a workspace
+  // its address from the grants it read first, and a save that lands in
+  // between is overwritten in the workspace or never reaches Imbue Cloud.
+  private isGrantsWriteHeld = false;
+  // When the saves being sent have all answered.
+  private grantsWrites: Promise<void> = Promise.resolve();
+  // The directions of the throws of the switch that are waiting for a save
+  // already on its way to answer, oldest first.
+  private readonly queuedPublications: boolean[] = [];
   // Status requests are numbered as sent, so an older one that answers later
   // cannot overwrite a newer document.
   private statusRequestCount = 0;
@@ -475,14 +524,20 @@ export class SharePanelModel {
   constructor(options: SharePanelModelOptions) {
     this.options = options;
     this.serviceLabels = { ...options.serviceLabels };
+    this.serviceIcons = { ...options.serviceIcons };
+    this.appServices = [...options.appServices];
+    this.systemServices = [...(options.systemServices ?? [])];
+    this.serviceDisplayNames = { ...options.serviceDisplayNames };
     this.publicEmailDomains = new Set(
       options.publicEmailDomains.map(normalizeGrantDomain),
     );
     this.currentTarget = options.wholeService;
     this.queryClient = options.queryClient ?? getAppQueryClient();
-    const coordinate = options.agentId ?? options.hostId;
-    this.queryKey = sharingQueryKey(coordinate);
-    this.publicationMutationKey = publicationMutationKey(coordinate);
+    this.platform = options.platform ?? getPlatform();
+    this.workspace = this.platform.workspace;
+    this.coordinate = options.agentId ?? options.hostId;
+    this.queryKey = sharingQueryKey(this.coordinate);
+    this.publicationMutationKey = publicationMutationKey(this.coordinate);
     this.statusQuery = new QueryObserver<MachineSharingResponse, Error>(
       this.queryClient,
       {
@@ -518,7 +573,41 @@ export class SharePanelModel {
       .subscribe((event) => this.onMutationEvent(event));
   }
 
-  // Visiting agents: outside coding agents invited into the target.
+  /** What the sharing operations are told of the workspace. */
+  private get subject(): SharingSubject {
+    return {
+      workspaceId: this.coordinate,
+      hostId: this.options.hostId,
+      ownerAccountId: this.options.ownerAccountId ?? null,
+      ownerAbsence: this.options.ownerAbsence ?? null,
+      ownerFailure: this.options.ownerFailure ?? null,
+      granterEmail: this.options.granterEmail,
+      workspaceName: this.options.workspaceName ?? null,
+      shellLabel: this.serviceLabels[this.options.wholeService] ?? "",
+      publicEmailDomains: this.options.publicEmailDomains,
+    };
+  }
+
+  /** The connector as the account the workspace is shared from, or null
+   * when no signed-in account shares it. */
+  private get ownerConnector(): ConnectorClient | null {
+    const accountId = this.options.ownerAccountId ?? null;
+    return accountId === null ? null : this.platform.connector(accountId);
+  }
+
+  /** Whether the workspace's machine, which Imbue Cloud knows its share by,
+   * is not known: Imbue Cloud is then asked nothing about the share. */
+  private get isMachineUnknown(): boolean {
+    return this.options.hostId === "";
+  }
+
+  /** What an invitation or a link is answered when Imbue Cloud cannot be
+   * asked about the workspace's share. */
+  private unaskedShareFailure(): RequestResult & { ok: false } {
+    return this.isMachineUnknown
+      ? unknownWorkspaceFailure(this.subject)
+      : noOwnerFailure(this.subject);
+  }
 
   get visitingAgentList(): readonly VisitingAgentEntry[] {
     return this.visitingAgents;
@@ -559,7 +648,7 @@ export class SharePanelModel {
     this.visitingAgentsLoad = "loading";
     this.visitingAgentsFailure = null;
     this.redraw();
-    const result = await this.fetchJson(`${this.shareApiBase()}/agents`);
+    const result = await this.workspace.visitingAgents.list(this.coordinate);
     if (this.isDisposed) return;
     if (result.ok) {
       this.visitingAgents = (result.body as VisitingAgentsResponse).agents;
@@ -577,20 +666,17 @@ export class SharePanelModel {
 
   /**
    * Mint a one-time code for an agent to join with the scope `target` names.
-   * The route publishes the workspace first when it is not published; the
-   * answer carries the code and the instruction block to hand the agent.
+   * The answer carries the code and the instruction block to hand the agent.
+   * A platform that can give a workspace web access gives it first where the
+   * workspace has none.
    */
   async inviteVisitingAgent(target: string): Promise<void> {
     if (this.visitingAgentInvite.state === "minting") return;
     this.visitingAgentInvite = { state: "minting" };
     this.redraw();
-    const result = await this.fetchJson(
-      `${this.shareApiBase()}/agents/invites`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope: this.visitingAgentScopeFor(target) }),
-      },
+    const result = await this.workspace.visitingAgents.invite(
+      this.coordinate,
+      this.visitingAgentScopeFor(target),
     );
     if (this.isDisposed) return;
     if (result.ok) {
@@ -626,9 +712,9 @@ export class SharePanelModel {
     this.revokingVisitingAgentIds.add(agentId);
     this.visitingAgentRevokeProblem = null;
     this.redraw();
-    const result = await this.fetchJson(
-      `${this.shareApiBase()}/agents/${encodeURIComponent(agentId)}`,
-      { method: "DELETE" },
+    const result = await this.workspace.visitingAgents.revoke(
+      this.coordinate,
+      agentId,
     );
     if (this.isDisposed) return;
     this.revokingVisitingAgentIds.delete(agentId);
@@ -655,6 +741,9 @@ export class SharePanelModel {
   }
 
   get publishWrite(): PublishWrite {
+    const queued = this.queuedPublications.at(-1);
+    if (queued !== undefined)
+      return { state: queued ? "publishing" : "unpublishing" };
     const latest = this.latestPublicationMutation();
     if (latest === undefined) return { state: "idle" };
     const { status, variables, error } = latest.state;
@@ -775,13 +864,13 @@ export class SharePanelModel {
   }
 
   get appTargets(): string[] {
-    return this.options.appServices.filter(
+    return this.appServices.filter(
       (target) => target !== this.options.wholeService,
     );
   }
 
   get systemTargets(): string[] {
-    return (this.options.systemServices ?? []).filter(
+    return this.systemServices.filter(
       (target) => target !== this.options.wholeService,
     );
   }
@@ -800,14 +889,14 @@ export class SharePanelModel {
   }
 
   targetIcon(target: string): string | null {
-    return this.options.serviceIcons?.[target] ?? null;
+    return this.serviceIcons[target] ?? null;
   }
 
   /** What to call a target: the name the workspace gives it, else its own. A
    * target's name is an identifier, free of hostname rules, and need not be a
    * thing anyone would want to read. */
   targetDisplayName(target: string): string {
-    return this.options.serviceDisplayNames?.[target] || target;
+    return this.serviceDisplayNames[target] || target;
   }
 
   /** Whether a target's own name has to be shown beside what it is called,
@@ -936,8 +1025,11 @@ export class SharePanelModel {
   }
 
   /** The direction of the newest toggle while it has not answered; null once
-   * it has, or when none was ever thrown. */
+   * it has, or when none was ever thrown. A throw that is waiting for a save
+   * to answer is a toggle that has not answered. */
   private get pendingPublication(): boolean | null {
+    const queued = this.queuedPublications.at(-1);
+    if (queued !== undefined) return queued;
     const latest = this.latestPublicationMutation();
     if (latest === undefined || latest.state.status !== "pending") return null;
     return latest.state.variables === true;
@@ -987,7 +1079,7 @@ export class SharePanelModel {
 
   /** Give the workspace an address on the internet. Admits nobody by itself. */
   async publish(): Promise<void> {
-    await span("share_panel.publish", async () => {
+    await this.platform.span("share_panel.publish", async () => {
       this.beginProvisioningWait();
       await this.throwSwitch(true);
     });
@@ -995,7 +1087,7 @@ export class SharePanelModel {
 
   /** Take the workspace's address away, keeping every grant it was admitting on. */
   async unpublish(): Promise<void> {
-    await span("share_panel.unpublish", () => this.throwSwitch(false));
+    await this.platform.span("share_panel.unpublish", () => this.throwSwitch(false));
   }
 
   /** Turn sharing off and on again: what brings up a link that never came
@@ -1025,8 +1117,22 @@ export class SharePanelModel {
   /** The toggle runs in the shared ledger, where every panel on this workspace
    * reads it (onMutationEvent); it resolves once the write has answered. */
   private async throwSwitch(isPublishing: boolean): Promise<void> {
+    // A save already on its way lands first: the backend gives or takes the
+    // address from the grants it reads then, and answers with them.
+    const isQueued = this.isGrantsWriteInFlight;
+    if (isQueued) {
+      this.queuedPublications.push(isPublishing);
+      this.redraw();
+      await this.grantsWrites.catch(() => undefined);
+    }
+    const answer = this.publicationWrite.mutate(isPublishing);
+    // Dropped only once the toggle is in the ledger as pending, so nothing
+    // in between reads the switch as answered.
+    if (isQueued) this.queuedPublications.shift();
+    // A panel closed while it waited stops watching the toggle it throws.
+    if (this.isDisposed) this.publicationWrite.reset();
     // A failure is reported through publishWrite, not thrown at the caller.
-    await this.publicationWrite.mutate(isPublishing).catch(() => undefined);
+    await answer.catch(() => undefined);
   }
 
   grantsFor(target: string): readonly Grant[] {
@@ -1107,7 +1213,7 @@ export class SharePanelModel {
    * (isCheckingPublication) until the fresh read answers.
    */
   async load(): Promise<void> {
-    await span("share_panel.load", async () => {
+    await this.platform.span("share_panel.load", async () => {
       this.loadProblem = null;
       // A refusal is said once, at the moment it happened (spec O5).
       for (const [key, state] of this.inviteStateByKey)
@@ -1168,7 +1274,7 @@ export class SharePanelModel {
   /** Draw from what this computer and the workspace can say of the share
    * without Imbue Cloud. A failure says nothing: the fresh read reports its own. */
   private async readLocalDocument(sequence: StatusSequence): Promise<void> {
-    const result = await this.fetchJson(`${this.shareApiBase()}/local`);
+    const result = await this.workspace.sharing.local(this.subject);
     if (this.isDisposed || !result.ok) return;
     // A workspace that could not be read has nothing to draw from: the pane
     // keeps its placeholders rather than trading them for blanks.
@@ -1236,7 +1342,7 @@ export class SharePanelModel {
    * entry never becomes a row.
    */
   addGrant(target: string, kind: GrantAddKind, rawValue: string): void {
-    span(
+    this.platform.span(
       "share_panel.add_grant",
       () => {
         if (!this.canAdd) return;
@@ -1315,7 +1421,7 @@ export class SharePanelModel {
    * outcome (spec P3).
    */
   async invite(target: string, key: GrantKey): Promise<void> {
-    await span(
+    await this.platform.span(
       "share_panel.invite",
       async () => {
         const grant = this.mutableGrants(target).find(
@@ -1323,23 +1429,33 @@ export class SharePanelModel {
         );
         if (grant === undefined || !this.canInvite(target, grant)) return;
         const grantee = grant.grantee;
-        const subject =
-          grantee.kind === "user"
+        const isWhole = target === this.options.wholeService;
+        const invitation = {
+          ...(grantee.kind === "user"
             ? { user_id: grantee.userId }
-            : { email: grantee.value };
+            : { email: grantee.value }),
+          app: isWhole ? null : target,
+          link: this.targetUrl(target),
+          workspace_name: this.options.workspaceName ?? null,
+          app_display_name: isWhole
+            ? null
+            : (this.serviceDisplayNames[target] ?? null),
+        };
         this.inviteStateByKey.set(key, { state: "inviting" });
         this.redraw();
-        const result = await this.fetchJson(
-          `${this.shareApiBase()}/invitations`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ...subject,
-              app: target === this.options.wholeService ? null : target,
-            }),
-          },
-        );
+        const connector = this.ownerConnector;
+        const result =
+          connector === null || this.isMachineUnknown
+            ? this.unaskedShareFailure()
+            : await inviteAfterSendingGrants(
+                () =>
+                  connector.shareInvitations.invite(
+                    this.options.hostId,
+                    invitation,
+                  ),
+                // A read tells Imbue Cloud the grants as the workspace holds them.
+                () => this.workspace.sharing.get(this.subject),
+              );
         if (this.isDisposed) return;
         this.inviteStateByKey.set(
           key,
@@ -1384,13 +1500,17 @@ export class SharePanelModel {
             : plainShareFailure(sentence),
       };
     }
-    const code = refusalCodeOf(result.body);
+    const code = inviteRefusalCodeOf(result);
     return {
       state: "refused",
       failure:
         code !== null
           ? plainShareFailure(INVITE_REFUSAL_MESSAGES[code], result)
-          : shareFailureFrom("invite", result, this.failureContext()),
+          : shareFailureFrom(
+              "invite",
+              sharingOutcomeOfConnector("Could not invite", result),
+              this.failureContext(),
+            ),
     };
   }
 
@@ -1433,15 +1553,18 @@ export class SharePanelModel {
     const isWhole = target === this.options.wholeService;
     this.mobileLinkByTarget.set(target, { state: "sending" });
     this.redraw();
-    const result = await this.fetchJson(
-      `${this.shareApiBase()}/mobile-access-link`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        // The whole workspace is what the route sends with no body.
-        ...(isWhole ? {} : { body: JSON.stringify({ app: target }) }),
-      },
-    );
+    const connector = this.ownerConnector;
+    const result =
+      connector === null || this.isMachineUnknown
+        ? this.unaskedShareFailure()
+        : await connector.shareInvitations.sendMobileAccessLink(
+            this.options.hostId,
+            {
+              link: this.targetUrl(target),
+              workspace_name: this.options.workspaceName ?? null,
+              app_name: isWhole ? null : this.targetDisplayName(target),
+            },
+          );
     if (this.isDisposed) return;
     this.mobileLinkByTarget.set(
       target,
@@ -1476,17 +1599,18 @@ export class SharePanelModel {
   /** Read what the granter may learn about every row. Nothing is readable
    * while unpublished: no invitation can be made until publishing again. */
   private async refreshOutcomes(): Promise<void> {
-    await span("share_panel.refresh_outcomes", async () => {
+    await this.platform.span("share_panel.refresh_outcomes", async () => {
       if (!this.isPublished) return;
+      const connector = this.ownerConnector;
+      if (connector === null || this.isMachineUnknown) return;
       const sequence = ++this.outcomesRequestCount;
-      const result = await this.fetchJson(
-        `${this.shareApiBase()}/invitation-outcomes`,
+      const result = await connector.shareInvitations.outcomes(
+        this.options.hostId,
       );
       if (this.isDisposed || sequence <= this.adoptedOutcomesSequence) return;
       if (!result.ok) return;
       this.adoptedOutcomesSequence = sequence;
-      const entries =
-        (result.body as InvitationOutcomesResponse).outcomes ?? [];
+      const entries = result.body.outcomes ?? [];
       this.outcomeByKey = outcomesByKey(entries);
       this.isOutcomesKnown = true;
       this.redraw();
@@ -1516,6 +1640,17 @@ export class SharePanelModel {
     this.unsubscribeStatusQuery();
     this.unsubscribeMutations();
     this.publicationWrite.reset();
+    // A save that is waiting for the switch still waits, or it could land
+    // between the backend's read of the grants and its write of them. Nothing
+    // else tells a closed panel that the switch answered, so it watches the
+    // ledger for that alone, and no longer than the save waits.
+    this.releaseHeldGrantsWrite();
+    if (this.isGrantsWriteHeld) {
+      const unsubscribe = this.queryClient.getMutationCache().subscribe(() => {
+        this.releaseHeldGrantsWrite();
+        if (!this.isGrantsWriteHeld) unsubscribe();
+      });
+    }
     if (this.grantsSyncRetryTimerId !== null) {
       this.cancel(this.grantsSyncRetryTimerId);
       this.grantsSyncRetryTimerId = null;
@@ -1567,7 +1702,12 @@ export class SharePanelModel {
    * responses carry the labels, so a late label lands through it too.
    */
   private syncReadinessPolling(): void {
-    if (!this.isAwaitingLink && !this.isAwaitingLabel(this.currentTarget)) {
+    // An address is followed as it comes up only by a platform that can
+    // bring one up.
+    if (
+      !this.platform.capabilities.hasPublishing ||
+      (!this.isAwaitingLink && !this.isAwaitingLabel(this.currentTarget))
+    ) {
       this.stopReadinessPolling();
       return;
     }
@@ -1598,7 +1738,7 @@ export class SharePanelModel {
     target: string,
     generation: number,
   ): Promise<void> {
-    await span(
+    await this.platform.span(
       "share_panel.probe_readiness",
       async () => {
         if (this.isDisposed || generation !== this.pollGeneration) return;
@@ -1612,7 +1752,7 @@ export class SharePanelModel {
           this.redraw();
           return;
         }
-        const result = await this.fetchJson(`${this.shareApiBase()}/readiness`);
+        const result = await this.workspace.sharing.readiness(this.coordinate);
         if (this.isDisposed || generation !== this.pollGeneration) return;
         const body = result.ok
           ? (result.body as SharingReadinessResponse | null)
@@ -1681,24 +1821,26 @@ export class SharePanelModel {
   ): string | null {
     if (this.isAlreadyGranted(target, kind, normalized))
       return `${normalized} is already granted here.`;
-    if (kind === "email") {
-      if (!isEmailAddress(normalized))
-        return `${normalized} is not an email address.`;
-      if (normalized === normalizeGrantAddress(this.options.granterEmail))
-        return `${normalized} is your own address.`;
-      return null;
-    }
-    if (!isEmailDomain(normalized)) return `${normalized} is not a domain.`;
-    if (this.publicEmailDomains.has(normalized))
-      return `${normalized} cannot be granted permissions because it is a public email provider.`;
-    // An options payload from before the rule carries no domain and refuses nothing.
-    if (this.options.grantableEmailDomain === undefined) return null;
-    const ownDomain = normalizeGrantDomain(this.options.grantableEmailDomain);
-    if (ownDomain === "")
-      return `${normalized} cannot be granted: domain grants need an account at a non-public email domain, and yours is at a public provider.`;
-    if (normalized !== ownDomain)
-      return `${normalized} is not your domain; you can only share with everyone at ${ownDomain}.`;
-    return null;
+    if (kind === "email")
+      return emailRefusalMessage(
+        normalized,
+        this.options.granterEmail,
+        NO_ENTRIES,
+        NO_ENTRIES,
+      );
+    // A panel told no domain of the granter's own holds a domain to the other
+    // rules alone.
+    const ownDomain =
+      this.options.grantableEmailDomain === undefined
+        ? normalized
+        : normalizeGrantDomain(this.options.grantableEmailDomain);
+    return emailDomainRefusalMessage(
+      normalized,
+      ownDomain,
+      this.publicEmailDomains,
+      NO_ENTRIES,
+      NO_ENTRIES,
+    );
   }
 
   /** An address already listed here counts however it was granted: the account
@@ -1721,14 +1863,12 @@ export class SharePanelModel {
     key: GrantKey,
     email: string,
   ): Promise<void> {
-    const result = await this.fetchJson(RESOLVE_USER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
-    });
+    const connector = this.ownerConnector;
+    if (connector === null) return;
+    const result = await connector.users.resolve(email);
     if (this.isDisposed) return;
-    const record = result.ok
-      ? (result.body as Partial<IdentityRecord> | null)
+    const record: Partial<IdentityRecord> | null = result.ok
+      ? result.body
       : null;
     if (!record || typeof record.user_id !== "string" || !record.user_id)
       return;
@@ -1798,11 +1938,22 @@ export class SharePanelModel {
   }
 
   private enqueueGrantsWrite(): void {
+    if (this.isPublishWriteInFlight) {
+      this.isGrantsWriteHeld = true;
+      return;
+    }
     if (this.isGrantsWriteInFlight) {
       this.isGrantsWriteDirty = true;
       return;
     }
-    void this.runGrantsWrites();
+    this.grantsWrites = this.runGrantsWrites();
+  }
+
+  /** Send the save that waited for the switch, once the switch has answered. */
+  private releaseHeldGrantsWrite(): void {
+    if (!this.isGrantsWriteHeld || this.isPublishWriteInFlight) return;
+    this.isGrantsWriteHeld = false;
+    this.enqueueGrantsWrite();
   }
 
   /** One write at a time, each built from the state as it then stands, so the
@@ -1811,8 +1962,15 @@ export class SharePanelModel {
     this.isGrantsWriteInFlight = true;
     try {
       await this.writeGrantsOnce();
-      while (this.isGrantsWriteDirty && !this.isDisposed) {
+      // A closed panel still sends what it owes, and holds nothing more for
+      // a switch: the only save it watches the switch for is one that was
+      // waiting when it closed.
+      while (this.isGrantsWriteDirty) {
         this.isGrantsWriteDirty = false;
+        if (this.isPublishWriteInFlight && !this.isDisposed) {
+          this.isGrantsWriteHeld = true;
+          break;
+        }
         await this.writeGrantsOnce();
       }
     } finally {
@@ -1821,16 +1979,15 @@ export class SharePanelModel {
   }
 
   private async writeGrantsOnce(): Promise<void> {
-    await span("share_panel.write_grants", async () => {
+    await this.platform.span("share_panel.write_grants", async () => {
       const document = this.buildGrantsDocument();
       const carriedRows = this.carriedRowSignatures();
       const carriedRemovals = this.carriedRemovals();
       const sequence = this.nextStatusSequence();
-      const result = await this.fetchJson(`${this.shareApiBase()}/grants`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ grants: document }),
-      });
+      const result = await this.workspace.sharing.putGrants(
+        this.subject,
+        document,
+      );
       if (this.isDisposed) return;
       if (result.ok) {
         // Read back before settling: the merge keeps every row still saving, and
@@ -1991,7 +2148,9 @@ export class SharePanelModel {
     // A write sent before the switch was thrown answers with the publication
     // as it was then, which must not move the switch back under the publish.
     if (!this.isPublishWriteInFlight) this.adoptPublication(data);
+    this.adoptShareableApps(data.shareable_apps);
     this.mergeServiceLabels(data.service_labels);
+    if (data.service_icons) this.serviceIcons = { ...data.service_icons };
     for (const [userId, record] of Object.entries(data.identities ?? {}))
       this.identities[userId] = record;
     if (data.grants) {
@@ -2056,11 +2215,12 @@ export class SharePanelModel {
       }
       this.syncReadinessPolling();
     }
+    this.releaseHeldGrantsWrite();
     this.redraw();
   }
 
   private async readStatusDocument(): Promise<MachineSharingResponse> {
-    const result = await this.fetchJson(this.shareApiBase());
+    const result = await this.workspace.sharing.get(this.subject);
     if (!result.ok) throw new SharingRequestError(result);
     return result.body as MachineSharingResponse;
   }
@@ -2068,11 +2228,31 @@ export class SharePanelModel {
   private async writePublication(
     isPublishing: boolean,
   ): Promise<MachineSharingResponse> {
-    const result = await this.fetchJson(this.shareApiBase(), {
-      method: isPublishing ? "PUT" : "DELETE",
-    });
+    const result = await (isPublishing
+      ? this.workspace.sharing.publish(this.coordinate)
+      : this.workspace.sharing.unpublish(this.coordinate));
     if (!result.ok) throw new SharingRequestError(result);
     return result.body as MachineSharingResponse;
+  }
+
+  /** Take the workspace's own list of the apps that can be shared, where a
+   * document carries one. A target the panel already lists keeps its place,
+   * so the nav does not reorder under the reader when the list arrives. */
+  private adoptShareableApps(apps: ShareableApp[] | undefined): void {
+    if (!Array.isArray(apps)) return;
+    const targets = apps.filter(
+      (app) =>
+        app.name !== this.options.wholeService &&
+        !RESERVED_TARGET_PREFIXES.some((prefix) => app.name.startsWith(prefix)),
+    );
+    const namesOf = (isSystem: boolean): string[] =>
+      targets.filter((app) => app.is_system === isSystem).map((app) => app.name);
+    this.appServices = inKeptOrder(this.appServices, namesOf(false));
+    this.systemServices = inKeptOrder(this.systemServices, namesOf(true));
+    for (const app of targets)
+      if (app.display_name) this.serviceDisplayNames[app.name] = app.display_name;
+    if (!this.knownTargets.includes(this.currentTarget))
+      this.currentTarget = this.options.wholeService;
   }
 
   private mergeServiceLabels(labels: Record<string, string> | undefined): void {
@@ -2152,24 +2332,6 @@ export class SharePanelModel {
   private redraw(): void {
     (this.options.redraw ?? m.redraw)();
   }
-
-  private fetchJson(url: string, init?: RequestInit): ReturnType<FetchJson> {
-    return (this.options.fetchJson ?? defaultFetchJson)(url, init);
-  }
-
-  private shareApiBase(): string {
-    return `/api/v1/workspace-sharing/${encodeURIComponent(this.options.agentId ?? this.options.hostId)}`;
-  }
-}
-
-function normalizeGrantAddress(value: string): string {
-  return value.trim().toLowerCase();
-}
-
-/** `@acme.com` is the same grant as `acme.com`. */
-function normalizeGrantDomain(value: string): string {
-  const normalized = normalizeGrantAddress(value);
-  return normalized.startsWith("@") ? normalized.slice(1) : normalized;
 }
 
 function normalizeGrantValue(kind: GrantKind, value: string): string {
@@ -2182,20 +2344,6 @@ function normalizedValueOf(grantee: Grantee): string | null {
   return grantee.value === null
     ? null
     : normalizeGrantValue(grantee.kind, grantee.value);
-}
-
-function isEmailDomain(value: string): boolean {
-  return DOMAIN_PATTERN.test(normalizeGrantDomain(value));
-}
-
-function isEmailAddress(value: string): boolean {
-  const normalized = normalizeGrantAddress(value);
-  const separatorIdx = normalized.indexOf("@");
-  if (separatorIdx < 0) return false;
-  return (
-    EMAIL_LOCAL_PART_PATTERN.test(normalized.slice(0, separatorIdx)) &&
-    isEmailDomain(normalized.slice(separatorIdx + 1))
-  );
 }
 
 function isDomainGrant(grant: Grant): boolean {
@@ -2383,16 +2531,20 @@ function adoptMobileLinkAnswer(
       ),
     };
   }
-  // Any 409 but the unverified-email refusal means the same thing to a reader:
-  // there is no address to send yet.
-  if (result.status === 409 && errorCodeOf(result.body) !== "email_not_verified")
+  // Every 409 of Imbue Cloud's means the same thing to a reader: there is no
+  // address to send yet.
+  if (result.answeredBy === "upstream" && result.status === 409)
     return {
       state: "refused",
       failure: plainShareFailure(mobileLinkNoAccessPointMessage(isWhole), result),
     };
   return {
     state: "refused",
-    failure: shareFailureFrom("mobile_link", result, context),
+    failure: shareFailureFrom(
+      "mobile_link",
+      sharingOutcomeOfConnector("Could not email the link", result),
+      context,
+    ),
   };
 }
 
@@ -2412,16 +2564,11 @@ function plainShareFailure(
   };
 }
 
-/** The ``error`` code of a refusal body, whatever route answered it, or null. */
-function errorCodeOf(body: ResponseBody): string | null {
-  if (body === null || body instanceof TextResponseBody) return null;
-  const code = body["error"];
-  return typeof code === "string" && code !== "" ? code : null;
-}
-
-/** The refusal code of an invite the desktop answered with 409, or null. */
-function refusalCodeOf(body: ResponseBody): string | null {
-  const code = errorCodeOf(body);
+/** The code of an invitation Imbue Cloud refused for a reason the panel has a
+ * sentence for, or null. */
+function inviteRefusalCodeOf(outcome: RequestOutcome): string | null {
+  if (outcome.answeredBy !== "upstream") return null;
+  const code = connectorFailureOf(outcome).code;
   return code !== null && code in INVITE_REFUSAL_MESSAGES ? code : null;
 }
 

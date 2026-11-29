@@ -28,6 +28,8 @@ from typing import Literal
 from typing import Self
 
 from pydantic import Field
+from pydantic import StrictBool
+from pydantic import StrictInt
 from pydantic import TypeAdapter
 from pydantic import model_validator
 
@@ -44,6 +46,7 @@ from imbue.minds.desktop_client.folder_sync_settings import FolderSyncActivity
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncDirection
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncState
+from imbue.minds.desktop_client.minds_config import AutoUpdatePromptDecision
 from imbue.minds.desktop_client.minds_config import DEFAULT_UPDATE_WINDOW
 from imbue.minds.desktop_client.minds_config import WorkspaceAutoUpdateMode
 from imbue.minds.desktop_client.settings.schema import ClientPermissionDecision
@@ -56,13 +59,13 @@ from imbue.minds.desktop_client.update_status import KernelFixActivity
 from imbue.minds.desktop_client.update_status import KernelSecurityStatus
 from imbue.minds.desktop_client.update_status import UpdateActivity
 from imbue.minds.desktop_client.update_status import UpdateAvailability
+from imbue.minds.desktop_client.update_status import UpdateDispatchFailure
 from imbue.minds.desktop_client.update_status import UpdateStartedBy
 from imbue.minds.desktop_client.update_status import UpdateUnknownReason
 from imbue.minds.desktop_client.update_status import UpdateVerdict
 from imbue.minds.desktop_client.workspace_operations import OperationOrProgramFailureReason
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateState
 from imbue.minds.errors import ProfileEventFlowError
-from imbue.mngr_latchkey.desktop_egress import DesktopEgressMode
-from imbue.mngr_latchkey.file_sharing import FileSharingAccess
 
 # Bumped on ANY breaking change to the models in this module. The server
 # inlines it into the page bootstrap and sends it again in every connection's
@@ -71,7 +74,7 @@ from imbue.mngr_latchkey.file_sharing import FileSharingAccess
 # while a window stayed open across a reconnect -- it cannot catch assets
 # built for another version being served with a matching bootstrap, since
 # both values come from the same live server.
-UI_SCHEMA_VERSION: int = 30
+UI_SCHEMA_VERSION: int = 31
 
 
 class UiSharedWorkspaceOwner(FrozenModel):
@@ -725,11 +728,13 @@ class UiWorkspaceUpdate(FrozenModel):
     is_schedule_auto_armed: bool = Field(
         default=False, description="Whether auto-update armed the schedule, rather than the user; False when none"
     )
-    schedule_window_start_minute_utc: int | None = Field(
-        default=None, description="Minutes past UTC midnight the armed schedule's window opens at; None when none"
+    schedule_window_opens_at: float | None = Field(
+        default=None,
+        description="When the window the armed schedule may start in opens, seconds since the epoch: the one open "
+        "now, else the next; None when nothing is armed",
     )
-    schedule_window_length_minutes: int | None = Field(
-        default=None, description="How long the armed schedule's window stays open, in minutes; None when none"
+    schedule_window_closes_at: float | None = Field(
+        default=None, description="When that window closes, seconds since the epoch; None when nothing is armed"
     )
     last_skip_reason: str = Field(default="", description="Why the last update window closed without a start")
     needs_sign_in: bool = Field(
@@ -776,10 +781,10 @@ class UiWorkspaceUpdate(FrozenModel):
     is_chat_gone: bool = Field(
         default=False, description="Whether a listing found the run's chat deleted, so there is no chat left to open"
     )
-    last_dispatch_target_ref: str = Field(
-        default="",
-        description="The release the update chat last created there aimed at, which auto-update does not arm "
-        "again; '' when no record says",
+    will_self_arm: bool = Field(
+        default=False,
+        description="Whether the update is about to be armed without anyone asking, so no surface offers it. The "
+        "front end sets it on the row it composes; the backend's own composed state leaves it False",
     )
     is_backup_configured: bool = Field(
         default=False,
@@ -796,6 +801,11 @@ class UiWorkspaceUpdate(FrozenModel):
     )
     auto_update_override: UiWorkspaceAutoUpdateOverride | None = Field(
         default=None, description="The workspace's own auto-update setting; None while it follows the app's"
+    )
+    release_channel: str | None = Field(
+        default=None,
+        description="The release channel the workspace follows, as its own update settings name it; None for a "
+        "workspace that holds no update settings, which follows no channel",
     )
     kernel: UiWorkspaceKernel = Field(
         default_factory=UiWorkspaceKernel,
@@ -837,8 +847,96 @@ class UiWorkspaceUpdate(FrozenModel):
         return self.kernel.activity is not KernelFixActivity.IDLE
 
 
+class UiUpdateRowState(FrozenModel):
+    """What the backend's sweep hands over of one workspace's updates, for the front end to compose the row from."""
+
+    state: WorkspaceUpdateState = Field(
+        description="The workspace's updates in the shape a workspace's own update read answers, worked out from "
+        "what the sweep keeps"
+    )
+    availability: UpdateAvailability = Field(
+        description="The workspace's version against this build's, as the sweep classified it"
+    )
+    unknown_reason: UpdateUnknownReason | None = Field(
+        description="On UNKNOWN, which side had no version; None otherwise"
+    )
+    supported_version: str = Field(description="The newest version this build takes a workspace to")
+    is_current: bool = Field(description="Whether the last sweep read the workspace's updates")
+    dispatch_failure: UpdateDispatchFailure | None = Field(
+        description="Why the last update asked for through the backend never went out; None once one has, or "
+        "it was dismissed"
+    )
+
+
+class UiWorkspaceUpdateFacts(FrozenModel):
+    """What the backend knows of one workspace's updates, which the front end composes the workspace's row from."""
+
+    row_state: UiUpdateRowState | None = Field(
+        description="The row's state as the backend's sweep keeps it, for a workspace on a template from before "
+        "workspaces held their own update settings; None for every other workspace, whose update state the front "
+        "end reads through the workspace's own routes"
+    )
+    is_applying: bool = Field(
+        default=False,
+        description="Whether the backend sees an update applying in a workspace whose row state it does not hand "
+        "over: the workspace's services are down then, so the front end cannot ask it",
+    )
+    kernel: UiWorkspaceKernel = Field(
+        default_factory=UiWorkspaceKernel,
+        description="The machine's kernel against the app's kernel security floor, and the restart that applies it",
+    )
+    is_backup_configured: bool = Field(
+        default=False,
+        description="Whether this computer holds backup credentials for the workspace (keys the "
+        "go-ahead-without-backups confirmation)",
+    )
+    is_auto_update_enabled: bool = Field(
+        default=False,
+        description="Whether the backend arms the update of a workspace whose row state is handed over, under the "
+        "workspace's own setting or the app's",
+    )
+    update_window: str = Field(
+        default="",
+        description="The local window the scheduled updates of a workspace whose row state is handed over start "
+        "in, e.g. '2:00 AM-5:00 AM': its own when it has a custom window, else the app's",
+    )
+    auto_update_override: UiWorkspaceAutoUpdateOverride | None = Field(
+        default=None,
+        description="The auto-update setting this computer keeps for a workspace whose row state is handed over; "
+        "None while it follows the app's",
+    )
+    held_settings_fingerprint: str = Field(
+        default="",
+        description="A value that moves when what the workspace should hold of its owning account's settings "
+        "moves, whoever changed them, so that the front end writes them into the workspace again; '' when unknown",
+    )
+
+
+class UiWorkspaceUpdateFactsMessage(FrozenModel):
+    """What the backend knows of every workspace's updates, keyed by agent id (always the full map)."""
+
+    type: Literal["workspace_update_facts"] = "workspace_update_facts"
+    facts: dict[str, UiWorkspaceUpdateFacts] = Field(
+        description="agent_id -> update facts; a workspace absent from the map has nothing to say"
+    )
+    update_window: str = Field(
+        description="Human-readable local window scheduled updates run in, e.g. '2:00 AM-5:00 AM'"
+    )
+    update_window_start_hour: int = Field(
+        default=DEFAULT_UPDATE_WINDOW[0], description="Local hour the app-wide window opens at"
+    )
+    update_window_end_hour: int = Field(
+        default=DEFAULT_UPDATE_WINDOW[1], description="Local hour the app-wide window closes at"
+    )
+    is_auto_update_enabled: bool = Field(default=False, description="The app-wide auto-update switch")
+
+
 class UiWorkspaceUpdatesMessage(FrozenModel):
-    """Every workspace's update situation, keyed by agent id (always the full map)."""
+    """Every workspace's update row, keyed by agent id (always the full map).
+
+    The front end composes it from ``UiWorkspaceUpdateFactsMessage`` and from what each workspace's own routes
+    answer, and hands it to its store. No server sends it.
+    """
 
     type: Literal["workspace_updates"] = "workspace_updates"
     updates: dict[str, UiWorkspaceUpdate] = Field(
@@ -987,7 +1085,7 @@ UiServerMessage = Annotated[
     | UiNotificationsMessage
     | UiHealthMessage
     | UiDiscoveryHealthMessage
-    | UiWorkspaceUpdatesMessage
+    | UiWorkspaceUpdateFactsMessage
     | UiEnvironmentMessage
     | UiWorkspaceStoppedMessage
     | UiOpenHelpMessage
@@ -1014,7 +1112,7 @@ class UiSnapshot(FrozenModel):
     notifications: UiNotificationsMessage = Field(description="Current notification feed")
     health: tuple[UiHealthMessage, ...] = Field(description="Per-workspace health states (only tracked workspaces)")
     discovery_health: UiDiscoveryHealthMessage = Field(description="Current discovery pipeline health")
-    workspace_updates: UiWorkspaceUpdatesMessage = Field(description="Current per-workspace update state")
+    workspace_updates: UiWorkspaceUpdateFactsMessage = Field(description="Current per-workspace update facts")
     environment: UiEnvironmentMessage = Field(description="Current device-level connectivity condition")
     device_resources: UiDeviceResourcesMessage = Field(
         description="Current resource readings and warnings for this computer"
@@ -1126,129 +1224,6 @@ class UiProfileEventsBatch(FrozenModel):
     events: tuple[UiProfileEvent, ...] = Field(description="The events, in recording order")
 
 
-# Per-workspace permissions payloads (GET/POST /ui/api/workspaces/<agent_id>/permissions)
-#
-# Field-for-field mirrors of the ``WorkspacePermissionsView`` tree that
-# ``latchkey/permission_toggles.py`` builds. They are mirrors rather than the
-# engine models themselves so this module keeps its pydantic-only dependency
-# set; ``ui_api_permissions`` converts by revalidating the engine model's dump,
-# so a field added, renamed, or dropped upstream fails loudly instead of
-# silently vanishing from the wire: ``extra=forbid`` rejects the first two,
-# and no mirror field carries a default, so a dropped one fails as missing.
-
-
-class UiPermissionToggle(FrozenModel):
-    """One toggleable catalog permission and its current state on the workspace's host."""
-
-    permission: str = Field(description="Detent permission schema name; the value posted back on a flip")
-    label: str = Field(description="Row label derived from the permission name")
-    description: str = Field(description="Plain-English summary; empty string when the catalog has none")
-    is_granted: bool = Field(description="Whether the host's rule currently grants this permission")
-
-
-class UiPermissionToggleGroup(FrozenModel):
-    """A titled group of catalog toggles (``Full access``, ``Messages``, ...)."""
-
-    heading: str = Field(description="Group heading, rendered as a section eyebrow")
-    toggles: tuple[UiPermissionToggle, ...] = Field(description="Toggle rows in catalog order")
-
-
-class UiPermissionScopePanel(FrozenModel):
-    """The grouped toggles of one detent scope a service exposes."""
-
-    scope: str = Field(description="Detent scope schema name; the rule-key half posted on a connector flip")
-    heading: str = Field(description="Scope display name, shown as a divider when a service has several scopes")
-    groups: tuple[UiPermissionToggleGroup, ...] = Field(description="Toggle groups, full access first, extras last")
-    implicit_note: str = Field(
-        description=(
-            "What every grant under the scope carries without a toggle (the protocol handshake), shown behind "
-            "an information icon; empty when the scope has no implicit permission"
-        )
-    )
-
-
-class UiCredentialParameter(FrozenModel):
-    """One value a service's credential command asks for, as an input in the pane."""
-
-    name: str = Field(description="Placeholder name; the key the value is submitted under")
-    label: str = Field(description="Label of the input the user types the value into")
-
-
-class UiServiceSignIn(FrozenModel):
-    """How the next account of a service is connected from Add connection.
-
-    ``is_browser_supported`` picks the action: latchkey's browser sign-in, or
-    the credential form built from ``credential_parameters``. No parameters and
-    no browser flow means the service cannot be connected from here at all.
-    """
-
-    is_browser_supported: bool = Field(description="Whether connecting runs a browser sign-in")
-    credential_parameters: tuple[UiCredentialParameter, ...] = Field(
-        description="Inputs the credential form renders; empty for a browser sign-in and for an unusable command"
-    )
-    is_account_name_required: bool = Field(
-        description="Whether the credential form also has to ask for a name for the new account"
-    )
-
-
-class UiDesktopEgressSetting(FrozenModel):
-    """Where one service's requests from this workspace leave from."""
-
-    is_supported: bool = Field(description="Whether the setting is offered for this workspace and service")
-    mode: DesktopEgressMode = Field(
-        description="What the switch shows: OFF for the machine itself, ON for this computer alone, CUSTOM for any other route"
-    )
-    route: tuple[str, ...] = Field(
-        description=(
-            "The route's hops in the order the machine tries them: a desktop's device id, or 'self' for the "
-            "machine itself"
-        )
-    )
-
-
-class UiWorkspaceDesktop(FrozenModel):
-    """One of the user's desktops a desktop egress route can name."""
-
-    device_id: str = Field(description="The desktop's device id; the hop that names it in a route")
-    is_this_computer: bool = Field(description="Whether it is the computer this app runs on")
-
-
-class UiPermissionConnection(FrozenModel):
-    """One connection entry: a (service, account) pair with its toggle panels."""
-
-    service_name: str = Field(description="Raw catalog service name; the revoke-all key")
-    display_name: str = Field(description="Human-readable service label")
-    account: str = Field(description="Latchkey account key ('' for the unnamed default); posted on a flip")
-    account_label: str = Field(description="User-facing account label")
-    is_connected: bool = Field(description="False for an account with grants but no stored credentials")
-    show_account_label: bool = Field(description="Whether the nav entry needs the account label to disambiguate")
-    granted_count: int = Field(
-        description=(
-            "Chosen permissions currently granted across the service's scopes; the scopes' implicit "
-            "permissions are not counted"
-        )
-    )
-    scopes: tuple[UiPermissionScopePanel, ...] = Field(description="One toggle panel per scope the service exposes")
-    sign_in: UiServiceSignIn = Field(description="How connecting this service establishes its credentials")
-    desktop_egress: UiDesktopEgressSetting = Field(
-        description="The service's desktop egress setting; identical across its accounts"
-    )
-    is_experimental: bool = Field(
-        description="True for a service a latchkey plugin adds: it rides an undocumented API, used at one's own risk"
-    )
-
-
-class UiAvailableConnection(FrozenModel):
-    """A catalog service with no signed-in account yet, offered by Add connection."""
-
-    service_name: str = Field(description="Raw catalog service name")
-    display_name: str = Field(description="Human-readable service label")
-    sign_in: UiServiceSignIn = Field(description="How connecting this service establishes its credentials")
-    is_experimental: bool = Field(
-        description="True for a service a latchkey plugin adds; Add connection lists those apart, under a warning"
-    )
-
-
 class UiPathSync(FrozenModel):
     """What Imbue Studio knows about syncing one shared path.
 
@@ -1277,7 +1252,11 @@ class UiFolderSyncRow(FrozenModel):
     sync: UiPathSync | None = Field(default=None, description="Its sync, or null when it has never been synced")
     overlap_warning: str = Field(
         default="",
-        description="The row's ``sync_overlap_warning``, so the poll keeps it current as other workspaces change",
+        description="What to say about another workspace syncing this folder or one around it; empty when none does",
+    )
+    sync_unavailable_reason: str = Field(
+        default="",
+        description="Why a sync of this folder cannot be turned on now; empty when it can",
     )
 
 
@@ -1291,52 +1270,18 @@ class UiFolderSyncs(FrozenModel):
     1.2-second round trip to the VPS.
     """
 
-    rows: tuple[UiFolderSyncRow, ...] = Field(default=(), description="One entry per shared path that has a sync")
-
-
-class UiSharedPath(FrozenModel):
-    """One row of Local files: a path on this computer an agent may reach.
-
-    One row per path, not per granted permission name. A path held at both
-    access modes is still one thing the user shared, and ``access`` says which
-    of them the row is showing.
-    """
-
-    path: str = Field(description="Absolute path on this computer; the row's identity")
-    path_label: str = Field(description="The same path with the home directory written as ``~``")
-    access: FileSharingAccess = Field(description="READ (read-only) or WRITE (read and write)")
-    sync: UiPathSync | None = Field(default=None, description="The live sync on this path, when there is one")
-    sync_overlap_warning: str = Field(
-        default="",
-        description="Why syncing this folder overlaps another workspace's sync; empty when it does not",
+    rows: tuple[UiFolderSyncRow, ...] = Field(
+        default=(), description="One entry per shared path that has a sync, and per shared path the read named"
     )
-    sync_unavailable_reason: str = Field(
-        default="",
-        description="Why this path cannot be synced at all; empty when it can. Greys out the option",
+    is_sync_supported: bool = Field(
+        default=False, description="Whether this build can keep a shared folder in sync at all"
     )
-
-
-class UiSharedPathRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/shared-path.
-
-    Adds a path, or changes the access on one already shared; the two are the
-    same write, since granting an access mode is all either does.
-    """
-
-    path: str = Field(description="Absolute path to share; ``~`` and ``~/...`` are expanded")
-    access: FileSharingAccess = Field(description="The access mode the agent should end up holding")
 
 
 class UiFolderSyncDiscardCopyRequest(FrozenModel):
     """Body of POST /ui/api/workspaces/<agent_id>/folder-syncs/discard-copy."""
 
     path: str = Field(description="The shared path whose set-aside copy should be deleted")
-
-
-class UiSharedPathRemoveRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/shared-path-remove."""
-
-    path: str = Field(description="The path to stop sharing, at every access mode")
 
 
 class UiFolderSyncRetryRequest(FrozenModel):
@@ -1359,26 +1304,6 @@ class UiFolderSyncToggleRequest(FrozenModel):
     )
 
 
-class UiSelfPermissionToggle(FrozenModel):
-    """One ``latchkey-self`` toggle row (a shared path, or a cross-workspace verb)."""
-
-    permission: str = Field(description="Full detent permission name; the value posted back on a flip")
-    label: str = Field(description="Primary row label (the shared path, or the verb display name)")
-    detail: str = Field(description="Secondary label (access level for paths, target for verbs); may be empty")
-    description: str = Field(description="Plain-English summary shown under the label; may be empty")
-    is_granted: bool = Field(description="Whether the ``latchkey-self`` rule currently carries the name")
-    can_enable: bool = Field(description="False once the permission's schema is gone; the agent must re-request")
-
-
-class UiWaitingPermissionRequest(FrozenModel):
-    """One "Waiting on you" row: a pending permission request from this workspace's agents."""
-
-    id: str = Field(description="Request event id; opens the review flow")
-    title: str = Field(description="Headline matching the review dialog's (service or category name)")
-    reason: str = Field(description="The agent's stated rationale; may be empty")
-    service_name: str = Field(description="Catalog service whose brand mark leads the row; '' for non-service kinds")
-
-
 class ErrorRemedy(UpperCaseStrEnum):
     """A button the SPA offers beside an error, for a failure whose fix is one the app itself can run.
 
@@ -1399,133 +1324,6 @@ class UiFailureNotice(FrozenModel):
     message: str = Field(description="The sentence on the visible line")
     detail: str = Field(description="The technical text behind See details; may be empty")
     remedy: ErrorRemedy | None = Field(description="The button that fixes it, when the app can run the fix")
-
-
-class UiWorkspacePermissions(FrozenModel):
-    """Everything the workspace Permissions pane renders, in one response.
-
-    ``permissions_unavailable`` separates "could not load" from "nothing
-    granted": when it is true every toggle collection is empty because the
-    latchkey gateway (or the workspace's host) could not be reached, and the
-    pane must show its notice instead of an empty state. ``waiting_requests``
-    is served either way -- it comes from the local inbox, not the gateway.
-    """
-
-    host_id: str = Field(description="Host whose permissions file the toggles edit; '' when unavailable")
-    connections: tuple[UiPermissionConnection, ...] = Field(description="Connected / granted (service, account) pairs")
-    available_connections: tuple[UiAvailableConnection, ...] = Field(
-        description="Catalog services with no account yet"
-    )
-    shared_paths: tuple[UiSharedPath, ...] = Field(default=(), description="Local files rows, one per shared path")
-    workspace_toggles: tuple[UiSelfPermissionToggle, ...] = Field(description="Other workspaces (verb) rows")
-    remote_execution_toggles: tuple[UiSelfPermissionToggle, ...] = Field(
-        default=(),
-        description=(
-            "This computer rows: one per desktop whose commands the workspace's agents may run; revoke-only, "
-            "granting goes through the request dialog"
-        ),
-    )
-    is_remote_execution_enabled: bool = Field(
-        default=False,
-        description=(
-            "Whether this device's master switch (Settings > This computer) is on; off, every This computer "
-            "row is inert and the pane says so"
-        ),
-    )
-    desktops: tuple[UiWorkspaceDesktop, ...] = Field(
-        default=(),
-        description="The desktops a desktop egress route can name, this computer first; empty when unsupported",
-    )
-    waiting_requests: tuple[UiWaitingPermissionRequest, ...] = Field(
-        description="Pending permission requests from this workspace, oldest first"
-    )
-    permissions_unavailable: bool = Field(description="True when the permissions could not be loaded at all")
-    unavailable_notice: UiFailureNotice | None = Field(
-        default=None, description="Why the permissions could not be loaded; set exactly when they could not"
-    )
-    can_share_files: bool = Field(
-        default=True, description="False on a desktop with no device id, which cannot share its files at all"
-    )
-    is_sync_supported: bool = Field(
-        default=False, description="False when this build cannot keep a shared path in sync at all"
-    )
-    is_credential_store_shared: bool = Field(
-        description=(
-            "True when this machine's credentials are this computer's, shared by every local machine, "
-            "so a sign-out here reaches all of them; false when the machine holds its own"
-        )
-    )
-
-
-class UiConnectorToggleRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/connector-toggle."""
-
-    scope: str = Field(description="Detent scope schema the permission belongs to")
-    account: str = Field(description="Latchkey account key ('' for the unnamed default)")
-    permission: str = Field(description="The single permission being flipped")
-    enabled: bool = Field(description="The permission's new state")
-
-
-class UiSelfToggleRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/self-toggle."""
-
-    permission: str = Field(description="A ``minds-file-server-*`` or ``minds-workspaces-*`` permission name")
-    enabled: bool = Field(description="The permission's new state")
-
-
-class UiDesktopEgressRouteRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/desktop-egress-route."""
-
-    service_name: str = Field(description="Catalog service whose route is being set")
-    route: tuple[str, ...] = Field(
-        description="The route's new hops, in order: desktops' device ids, and 'self' (only ever last)"
-    )
-
-
-class UiConnectorRevokeAllRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/connector-revoke-all."""
-
-    service_name: str = Field(description="Catalog service whose grants are dropped for this workspace")
-    account: str = Field(description="Latchkey account key ('' for the unnamed default)")
-
-
-class UiConnectorDisconnectRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/connector-disconnect.
-
-    Names the connection being disconnected, not the store it is cleared from:
-    that follows from the ``<agent_id>`` in the path, which decides both which
-    machine's credentials are cleared and which workspace's refreshed view
-    comes back. Deliberately NOT :class:`UiConnectorRevokeAllRequest` despite
-    the identical fields -- that one drops this machine's grants and leaves the
-    account connected, and the generated TypeScript name is what the call site
-    reads.
-    """
-
-    service_name: str = Field(description="Catalog service the account is disconnected from")
-    account: str = Field(description="Latchkey account key ('' for the unnamed default)")
-
-
-class UiConnectBrowserRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/connect-browser."""
-
-    service_name: str = Field(description="Catalog service to sign in to, for this workspace's machine")
-
-
-class UiConnectCredentialsRequest(FrozenModel):
-    """Body of POST /ui/api/workspaces/<agent_id>/permissions/connect-credentials.
-
-    Carries what the user typed into the credential form of a service latchkey
-    cannot sign in to through a browser, so it must never be logged.
-    """
-
-    service_name: str = Field(description="Catalog service the credentials belong to")
-    value_by_parameter_name: dict[str, str] = Field(
-        description="Value typed for each parameter of the service's credential command, keyed by its name"
-    )
-    account_name: str = Field(
-        default="",
-        description="Name for the account the credentials create; ignored for a service's first account",
-    )
 
 
 # Client permissions: the Permissions pane's section, and the gate's read
@@ -1576,29 +1374,6 @@ class UiClientPermissionDecision(FrozenModel):
     workspace_name: str = Field(
         description="The workspace's display name (its id when unknown), so the gate can name it without a second lookup"
     )
-
-
-# Grant-dialog permission rows (nested in the inbox detail payload)
-#
-# The same classification the Permissions pane's toggles use, so one service
-# reads the same way in the pane and in the dialog that grants it.
-
-
-class UiPermissionGrantRow(FrozenModel):
-    """One permission the grant dialog offers, with its display strings precomputed."""
-
-    permission: str = Field(description="Detent permission schema name; the value the grant form submits")
-    label: str = Field(description="Row label; the dialog never shows the schema name, not even for the wildcard")
-    description: str = Field(description="Plain-English summary from the catalog; empty when it has none")
-    is_wildcard: bool = Field(description="Whether this is the catch-all, exclusive with every specific permission")
-
-
-class UiPermissionGrantGroup(FrozenModel):
-    """A titled group of grant-dialog rows (``Full access``, ``Messages``, ...)."""
-
-    heading: str = Field(description="Group heading, rendered as a section eyebrow")
-    is_extras: bool = Field(description="Whether this is the trailing wildcard group, rendered behind a divider")
-    rows: tuple[UiPermissionGrantRow, ...] = Field(description="Rows in catalog order")
 
 
 class BackupOperationStatusResponse(FrozenModel):
@@ -1661,6 +1436,61 @@ class BackupOperationStatusResponse(FrozenModel):
     )
 
 
+class UiBackupExportsInFlight(FrozenModel):
+    """The answer of GET /ui/api/backups/exports-in-flight."""
+
+    workspace_ids: tuple[str, ...] = Field(
+        description=(
+            "The agent id of each workspace whose backup this computer is downloading right now: "
+            "a window that frees room for another backup leaves these alone"
+        )
+    )
+
+
+class UiBackupVerificationWritten(FrozenModel):
+    """Body of POST /ui/api/workspaces/<agent_id>/backup-verification/written."""
+
+    is_enabled: StrictBool = Field(
+        description="The verification flag the workspace answered it now holds, after the window wrote it there"
+    )
+
+
+class UiAccountSettings(FrozenModel):
+    """The account-keyed settings record, as the GET answers and the PUT echoes it."""
+
+    settings_format: int = Field(description="The record's shape version")
+    update_window_start_hour: int = Field(description="Local hour scheduled machine updates may start running at")
+    update_window_end_hour: int = Field(description="Local hour scheduled machine updates stop running at")
+    auto_update_workspaces: bool = Field(
+        description="Whether Imbue Studio arms the update of every behind workspace without its own setting"
+    )
+    auto_update_prompt_decision: AutoUpdatePromptDecision | None = Field(
+        description="How the one-time auto-update offer was answered; None while it never was"
+    )
+    notifications_enabled: bool = Field(description="Master notifications toggle")
+
+
+class UiAccountSettingsWrite(FrozenModel):
+    """Body of the account-settings PUT: any subset of the record's fields, each applied as given.
+
+    The window hours come as a pair or not at all -- half a window is not a
+    preference anyone holds. ``auto_update_prompt_decision`` can only be set
+    (never cleared), so an absent field and a null field read the same.
+    """
+
+    update_window_start_hour: StrictInt | None = Field(
+        default=None, ge=0, le=23, description="Local hour the window opens"
+    )
+    update_window_end_hour: StrictInt | None = Field(
+        default=None, ge=0, le=23, description="Local hour the window closes"
+    )
+    auto_update_workspaces: StrictBool | None = Field(default=None, description="New auto-update toggle value")
+    auto_update_prompt_decision: AutoUpdatePromptDecision | None = Field(
+        default=None, description="How the one-time offer was answered"
+    )
+    notifications_enabled: StrictBool | None = Field(default=None, description="New master notifications toggle value")
+
+
 class UiWireSchema(FrozenModel):
     """Container whose JSON Schema is the single generated artifact for the frontend.
 
@@ -1676,7 +1506,10 @@ class UiWireSchema(FrozenModel):
     notifications: UiNotificationsMessage = Field(description="notifications frame")
     health: UiHealthMessage = Field(description="health frame")
     discovery_health: UiDiscoveryHealthMessage = Field(description="discovery_health frame")
-    workspace_updates: UiWorkspaceUpdatesMessage = Field(description="workspace_updates frame")
+    workspace_update_facts: UiWorkspaceUpdateFactsMessage = Field(description="workspace_update_facts frame")
+    workspace_updates: UiWorkspaceUpdatesMessage = Field(
+        description="the update rows the front end composes for its store"
+    )
     environment: UiEnvironmentMessage = Field(description="environment frame")
     device_resources: UiDeviceResourcesMessage = Field(description="device_resources frame")
     device_resource_settings: DeviceResourceSettings = Field(description="device-resources/settings request body")
@@ -1688,22 +1521,17 @@ class UiWireSchema(FrozenModel):
     client_state: UiClientStateMessage = Field(description="client_state frame (client to server)")
     bootstrap: UiBootstrap = Field(description="bootstrap document")
     profile_events: UiProfileEventsBatch = Field(description="profile/events request body")
-    workspace_permissions: UiWorkspacePermissions = Field(description="workspace permissions payload")
-    connector_toggle: UiConnectorToggleRequest = Field(description="connector-toggle request body")
-    self_toggle: UiSelfToggleRequest = Field(description="self-toggle request body")
-    desktop_egress_route: UiDesktopEgressRouteRequest = Field(description="desktop-egress-route request body")
-    connector_revoke_all: UiConnectorRevokeAllRequest = Field(description="connector-revoke-all request body")
-    connector_disconnect: UiConnectorDisconnectRequest = Field(description="connector-disconnect request body")
-    connect_credentials: UiConnectCredentialsRequest = Field(description="connect-credentials request body")
     folder_sync_toggle: UiFolderSyncToggleRequest = Field(description="folder-syncs/toggle request body")
     folder_sync_retry: UiFolderSyncRetryRequest = Field(description="folder-syncs/retry request body")
-    shared_path: UiSharedPathRequest = Field(description="shared-path request body")
-    shared_path_remove: UiSharedPathRemoveRequest = Field(description="shared-path-remove request body")
     folder_sync_discard_copy: UiFolderSyncDiscardCopyRequest = Field(
         description="folder-syncs/discard-copy request body"
     )
     backup_operation: BackupOperationStatusResponse = Field(
         description="/api/v1 operations/backup/<id> response, polled while a backup operation runs"
+    )
+    backup_exports_in_flight: UiBackupExportsInFlight = Field(description="backups/exports-in-flight answer")
+    backup_verification_written: UiBackupVerificationWritten = Field(
+        description="backup-verification/written request body"
     )
     folder_syncs: UiFolderSyncs = Field(description="folder-syncs poll payload")
     client_permissions: UiClientPermissions = Field(description="client-permissions payload")
@@ -1711,8 +1539,9 @@ class UiWireSchema(FrozenModel):
         description="client-permissions/<name> PUT request body"
     )
     client_permission_decision: UiClientPermissionDecision = Field(description="client-permissions/decision answer")
-    permission_grant_group: UiPermissionGrantGroup = Field(description="one grant-dialog permission group")
     switch_account: UiSwitchAccountRequest = Field(description="windows/switch-account request body")
     switch_account_response: UiSwitchAccountResponse = Field(description="windows/switch-account response")
     route_account_response: UiRouteAccountResponse = Field(description="windows/route-account response")
+    account_settings: UiAccountSettings = Field(description="settings/<account_id> answer")
+    account_settings_write: UiAccountSettingsWrite = Field(description="settings/<account_id> PUT request body")
     error_remedy: ErrorRemedy = Field(description="the remedy an error response names beside its sentence")

@@ -275,3 +275,34 @@ AGENT_BASELINE_PERMISSIONS: Final[LatchkeyPermissionsConfig] = LatchkeyPermissio
         **ADDITIONAL_SERVICE_SCHEMAS,
     },
 )
+
+# A machine that keeps its own permission requests tells each connected
+# computer when they change, on that computer's own gateway and with the
+# credentials the computer announced, which name the policy the computer keeps
+# for the machine's host. So only that policy allows the route: no agent's
+# policy on a machine does.
+PERMISSION_REQUESTS_CHANGED_ROUTE: Final[str] = "/permission-requests/changed"
+PERM_PERMISSION_REQUESTS_CHANGED: Final[str] = "latchkey-self-permission-requests-changed"
+
+# What a computer's own policy for a host starts from when the host's machine
+# keeps a policy of its own (see
+# :func:`imbue.mngr_latchkey.remote.credentials.is_host_policy_this_computers_own`):
+# the agent baseline, and the one route such a machine calls on the computer.
+COMPUTER_BASELINE_PERMISSIONS: Final[LatchkeyPermissionsConfig] = LatchkeyPermissionsConfig(
+    rules=tuple(
+        {**rule, SCOPE_LATCHKEY_SELF: [*rule[SCOPE_LATCHKEY_SELF], PERM_PERMISSION_REQUESTS_CHANGED]}
+        if SCOPE_LATCHKEY_SELF in rule
+        else rule
+        for rule in AGENT_BASELINE_PERMISSIONS.rules
+    ),
+    schemas={
+        **AGENT_BASELINE_PERMISSIONS.schemas,
+        PERM_PERMISSION_REQUESTS_CHANGED: {
+            "properties": {
+                "method": {"const": "POST"},
+                "path": {"const": PERMISSION_REQUESTS_CHANGED_ROUTE},
+            },
+            "required": ["method", "path"],
+        },
+    },
+)

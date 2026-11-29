@@ -196,6 +196,26 @@ describe("BackupGroup", () => {
     ]);
   });
 
+  it("says that the window's login has lapsed when that refused a verification change, and offers no retry of it", async () => {
+    stubBackupRoutes({
+      check: { check_state: "OK", is_verification_enabled: true },
+      verificationStatus: 401,
+    });
+    const root = await mountGroup();
+
+    buttonLabelled(root, "Disable").click();
+    await settle();
+    m.redraw.sync();
+    const notice = root.querySelector<HTMLElement>(
+      "#backup-verification-error",
+    )!;
+
+    expect(notice.textContent).toContain(
+      "Imbue Studio needs to restart to reconnect this window.",
+    );
+    expect(buttonLabels(notice)).not.toContain("Try again");
+  });
+
   it("gives an unreadable backup listing one notice and one retry, which reads the missing check again too", async () => {
     const requests = stubBackupRoutes({
       check: null,

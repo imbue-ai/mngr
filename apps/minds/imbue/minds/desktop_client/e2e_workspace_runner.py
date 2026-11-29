@@ -1760,15 +1760,15 @@ _CHAT_MODEL_CHOICE_AXES: Final[tuple[str, ...]] = ("model", "effort")
 _CHAT_API_POLL_INTERVAL_MS: Final[int] = 1000
 _CHAT_API_ANSWER_EXCERPT_LENGTH: Final[int] = 300
 # One same-origin request from a page to ``origin + path``; a null origin means the base path the page's meta tag
-# names. A request that gets no answer reads as status 0.
+# names. ``headers`` go beside the content type a body is sent with. A request that gets no answer reads as status 0.
 _PAGE_FETCH_SCRIPT: Final[str] = """
-async ({origin, path, method, body}) => {
+async ({origin, path, method, body, headers}) => {
     const meta = document.querySelector('meta[name="system-interface-base-path"]');
     const base = origin ?? ((meta && meta.getAttribute('content')) || '').replace(/\\/+$/, '');
     try {
         const response = await fetch(base + path, {
             method,
-            headers: body === null ? {} : {'Content-Type': 'application/json'},
+            headers: {...(body === null ? {} : {'Content-Type': 'application/json'}), ...headers},
             body: body === null ? undefined : JSON.stringify(body),
         });
         return {status: response.status, body: await response.text()};
@@ -1790,20 +1790,28 @@ class PageFetchAnswer(FrozenModel):
 
 
 def fetch_from_page(
-    target: Page | Frame, origin: str | None, method: HTTPMethod, path: str, body: Mapping[str, object] | None
+    target: Page | Frame,
+    origin: str | None,
+    method: HTTPMethod,
+    path: str,
+    body: Mapping[str, object] | None,
+    headers: Mapping[str, str],
 ) -> PageFetchAnswer:
     """Request ``path`` from a page the app already has open, so that page's session authenticates it.
 
     ``origin`` prefixes the path; None takes the base path the page declares.
     """
     return PageFetchAnswer.model_validate(
-        target.evaluate(_PAGE_FETCH_SCRIPT, {"origin": origin, "path": path, "method": method.value, "body": body})
+        target.evaluate(
+            _PAGE_FETCH_SCRIPT,
+            {"origin": origin, "path": path, "method": method.value, "body": body, "headers": dict(headers)},
+        )
     )
 
 
 def request_chat_api(chat: Frame, method: HTTPMethod, path: str, body: Mapping[str, object] | None) -> PageFetchAnswer:
     """Call one of the chat app's routes from the chat's own page, under the base path it declares."""
-    return fetch_from_page(chat, None, method, path, body)
+    return fetch_from_page(chat, None, method, path, body, {})
 
 
 def _chat_id_of_chat_page(chat: Frame) -> str:

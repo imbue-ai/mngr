@@ -4,7 +4,7 @@
 // are drawn, so the menu is mounted and driven through the real DOM.
 import m from "mithril";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import { createEmptyStores } from "../../models/boot";
 import { errorDialogs } from "../../models/errorDialog";
 import { SharedWithMeError } from "../../models/sharedWithMe";

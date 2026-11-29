@@ -7,7 +7,6 @@ from typing import cast
 
 import pytest
 from pydantic import Field
-from pydantic import SecretStr
 from pydantic import SkipValidation
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
@@ -22,6 +21,7 @@ from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperat
 from imbue.minds.desktop_client.latchkey.machine_operations import describe_machine_failure
 from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import FixedHostBackendResolver
+from imbue.minds.desktop_client.latchkey.testing import machine_access_over_one_remote_workspace
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.mngr.api.providers import reset_provider_instances
@@ -35,7 +35,6 @@ from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
-from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
 
 
 class _StubProvider(MutableModel):
@@ -77,33 +76,7 @@ class _RemoteOuter(MutableModel):
 
 def _access(tmp_path: Path, provider: _StubProvider) -> tuple[MachineAccess, HostId, str]:
     """A ``MachineAccess`` over one remote workspace, pinned to ``provider``."""
-    latchkey_directory = tmp_path / "latchkey"
-    latchkey_directory.mkdir()
-    latchkey = FakeAccountsLatchkey(latchkey_directory=latchkey_directory, latchkey_binary="/nonexistent")
-    agent_id = AgentId()
-    host_id = HostId.generate()
-    store_machine_encryption_key(latchkey.plugin_data_dir, host_id, SecretStr("machine-key-4471"))
-
-    class _PinnedAccess(MachineAccess):
-        """Access whose provider lookup is the stub, so only the listing behaviour is under test."""
-
-        def _provider_name_for(self, workspace_agent_id: str) -> str:
-            del workspace_agent_id
-            return "imbue_cloud"
-
-        def _provider_for(self, provider_name: str) -> ProviderInstanceInterface:
-            del provider_name
-            return cast(ProviderInstanceInterface, provider)
-
-    access = _PinnedAccess(
-        latchkey=latchkey,
-        device_id=device_id_for_test("machine-access"),
-        concurrency_group=ConcurrencyGroup(name="machine-access-test"),
-        backend_resolver=FixedHostBackendResolver(
-            url_by_agent_and_service={}, fixed_host_id=host_id, known_agent_ids=(agent_id,)
-        ),
-    )
-    return access, host_id, str(agent_id)
+    return machine_access_over_one_remote_workspace(tmp_path, cast(ProviderInstanceInterface, provider))
 
 
 def test_a_workspace_leased_after_the_listing_was_taken_is_still_reachable(tmp_path: Path) -> None:
@@ -318,16 +291,6 @@ _MACHINE_OPERATIONS: Final[tuple[tuple[str, Callable[[MachineOperator, str], Non
     (
         "disconnect_account",
         lambda operator, agent_id: operator.disconnect_account(agent_id, "slack", "a@example.com", False),
-    ),
-    (
-        "connect_service_with_permissions",
-        lambda operator, agent_id: operator.connect_service_with_permissions(agent_id, "slack", "a@example.com"),
-    ),
-    (
-        "connect_service_with_permissions_and_desktop_egress_rules",
-        lambda operator, agent_id: operator.connect_service_with_permissions_and_desktop_egress_rules(
-            agent_id, "slack", "a@example.com"
-        ),
     ),
     ("push_permissions", lambda operator, agent_id: operator.push_permissions(agent_id)),
     (

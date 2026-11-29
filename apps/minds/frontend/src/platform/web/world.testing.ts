@@ -1,0 +1,339 @@
+// The web adapter assembled for its own tests: one account at a fake
+// connector, one workspace shell behind a fake share gateway, and as many
+// browsers as a test opens on them, each with its own tab and device storage.
+// A test that reaches a workspace's machine puts a stand-in machine origin
+// behind the gateway (`createWorkspaceWithMachine`).
+
+import { AccountsStore } from "../../models/accounts";
+import type { AppStores } from "../../models/boot";
+import { DeviceResourcesStore } from "../../models/deviceResources";
+import { HealthStore } from "../../models/health";
+import { NotificationsStore } from "../../models/notifications";
+import { ProvidersStore } from "../../models/providers";
+import { RequestsStore } from "../../models/requests";
+import { UpdatesStore } from "../../models/updates";
+import { WorkspacesStore } from "../../models/workspaces";
+import type { FeedHandlers, PlatformAdapter } from "../adapter";
+import type {
+  UiHealthMessage,
+  UiNotificationsMessage,
+  UiWorkspaceStoppedMessage,
+} from "../feed/messages";
+import { operationEnd } from "../lifecycle/operation";
+import { decryptRecordSecrets } from "./account/recordSecrets";
+import type { KeyValueStore } from "./account/rememberedKeys";
+import { base64ToBytes } from "./account/secretbox";
+import { createWebAdapter } from "./adapter";
+import { FakeClock, FakeConnector, until } from "./fakeConnector.testing";
+import type { GeneratedSshKey } from "./lifecycle/context";
+import {
+  begun,
+  memoryTabStorage,
+  PRIVATE_KEY_PEM,
+  PUBLIC_KEY_LINE,
+} from "./lifecycle/fakes.testing";
+import { FakeMachine, testWorkspaceKey } from "./machine/fakeMachine.testing";
+import { FakeGateway } from "./workspace/fakeGateway.testing";
+import { FakeShell } from "./workspace/fakeShell.testing";
+
+export const MASTER_PASSWORD = "correct horse battery staple";
+
+function memoryKeyValueStore(): KeyValueStore {
+  const values = new Map<string, unknown>();
+  return {
+    get: (key) => Promise.resolve(values.get(key)),
+    put: (key, value) => {
+      values.set(key, value);
+      return Promise.resolve();
+    },
+    delete: (key) => {
+      values.delete(key);
+      return Promise.resolve();
+    },
+    clear: () => {
+      values.clear();
+      return Promise.resolve();
+    },
+    listKeys: () => Promise.resolve([...values.keys()]),
+  };
+}
+
+function memoryStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      values.set(key, value);
+    },
+    removeItem: (key) => {
+      values.delete(key);
+    },
+  };
+}
+
+/** One browser at the connector's page. */
+export interface Browser {
+  readonly platform: PlatformAdapter;
+  readonly stores: AppStores;
+  /** The health frames the feed delivered, as "workspace: status". */
+  readonly healthFrames: string[];
+  /** The workspaces the feed said stopped. */
+  readonly stopped: string[];
+  /** The notifications frames the feed delivered, oldest first. */
+  readonly notificationFrames: UiNotificationsMessage[];
+  /** Where the tab keeps the account's data key while it is unlocked. */
+  readonly tabKeys: Pick<Storage, "getItem" | "setItem" | "removeItem">;
+  /** The release channel the browser's cookie names for a new workspace. */
+  channel: string;
+  /** How many times the page was loaded again. */
+  reloadCount: number;
+  /** How many times the page was asked to draw itself again. */
+  redrawCount: number;
+  isVisible: boolean;
+  /** Tell the page it became visible or hidden. */
+  setVisible(isVisible: boolean): void;
+  /** Start the feed, as the app does once the account is open. */
+  startFeed(): void;
+  /** Open the account as the gate does: set the master password where the
+   * account has none, unlock with it otherwise. */
+  openAccount(): Promise<void>;
+}
+
+/** The feed of `browser`, with the one poll a test waits on. */
+export function feedOf(browser: Browser): { poll(): Promise<void> } {
+  return browser.platform.feed as unknown as { poll(): Promise<void> };
+}
+
+/** Have the feed of `browser` read everything once more, and wait until the
+ * stores hold what it read. */
+export async function polled(browser: Browser): Promise<void> {
+  await feedOf(browser).poll();
+}
+
+/** How many of `lines` are `line`. */
+export function count(lines: readonly string[], line: string): number {
+  return lines.filter((each) => each === line).length;
+}
+
+export class WebWorld {
+  readonly clock = new FakeClock();
+  readonly connector = new FakeConnector(this.clock);
+  readonly gateway = new FakeGateway();
+  readonly shell = new FakeShell();
+  /** The images the browsers hold a local address for, by that address. */
+  readonly objectUrls = new Map<string, Blob>();
+  private objectUrlCount = 0;
+  /** The key a browser generates for a workspace it creates. No machine
+   * checks the one a world begins with, which is no key at all. */
+  workspaceKey: GeneratedSshKey = {
+    publicKeyLine: PUBLIC_KEY_LINE,
+    privateKeyPem: PRIVATE_KEY_PEM,
+  };
+  /** The stand-in machines behind the gateway's machine origin. */
+  private readonly machines: FakeMachine[] = [];
+
+  constructor() {
+    this.gateway.shellAnswer = this.shell.answer;
+    // A browser that has been to the workspace before: the sign-in handoff
+    // is the reach's own to test.
+    this.gateway.session = "OWNER";
+  }
+
+  openBrowser(): Browser {
+    const visibilityListeners = new Set<() => void>();
+    const browser: Browser = {
+      // Set below: the adapter's own callbacks name the browser.
+      platform: null as unknown as PlatformAdapter,
+      stores: null as unknown as AppStores,
+      healthFrames: [],
+      stopped: [],
+      notificationFrames: [],
+      tabKeys: memoryStorage(),
+      channel: "stable",
+      reloadCount: 0,
+      redrawCount: 0,
+      isVisible: true,
+      setVisible(isVisible) {
+        browser.isVisible = isVisible;
+        for (const listener of [...visibilityListeners]) listener();
+      },
+      startFeed() {
+        const handlers: FeedHandlers = {
+          stores: browser.stores,
+          expectedSchemaVersion: null,
+          onHealthChanged: (message: UiHealthMessage) =>
+            browser.healthFrames.push(`${message.agent_id}: ${message.status}`),
+          onWorkspaceStopped: (message: UiWorkspaceStoppedMessage) =>
+            browser.stopped.push(message.agent_id),
+          onNotificationsChanged: (message: UiNotificationsMessage) =>
+            browser.notificationFrames.push(message),
+        };
+        browser.platform.feed.start(handlers);
+      },
+      async openAccount() {
+        const access = browser.platform.account.access;
+        const read = await access.read();
+        if (read.kind === "OPEN") return;
+        if (read.kind !== "LOCKED")
+          throw new Error(`the account is ${read.kind}`);
+        const opening = read.hasMasterPassword
+          ? await access.unlock(MASTER_PASSWORD, false)
+          : await access.setMasterPassword(MASTER_PASSWORD, false);
+        if (!opening.isOpened) throw new Error(opening.error);
+      },
+    };
+    const remembered = memoryKeyValueStore();
+    const platform = createWebAdapter({
+      fetch: this.connector.fetcher,
+      fetchWorkspace: this.gateway.fetchWorkspace,
+      openHiddenFrame: this.gateway.openHiddenFrame,
+      fetchAddress: this.connector.sandboxHost.fetch,
+      schedule: this.clock.schedule,
+      now: this.clock.now,
+      deployId: this.connector.deployId,
+      routePrefix: "/web",
+      currentAddress: () => "/web/",
+      dataKey: {
+        session: browser.tabKeys,
+        openRemembered: () => Promise.resolve(remembered),
+      },
+      tabStorage: memoryTabStorage(),
+      generateSshKey: () => Promise.resolve(this.workspaceKey),
+      timezone: () => "Europe/Berlin",
+      createObjectUrl: (image) => {
+        this.objectUrlCount += 1;
+        const address = `blob:web-world/${this.objectUrlCount}`;
+        this.objectUrls.set(address, image);
+        return address;
+      },
+      revokeObjectUrl: (address) => {
+        this.objectUrls.delete(address);
+      },
+      channel: () => browser.channel,
+      writeChannel: (channel) => {
+        browser.channel = channel;
+      },
+      isVisible: () => browser.isVisible,
+      onVisibilityChange: (listener) => {
+        visibilityListeners.add(listener);
+        return () => visibilityListeners.delete(listener);
+      },
+      reloadPage: () => {
+        browser.reloadCount += 1;
+      },
+      redraw: () => {
+        browser.redrawCount += 1;
+      },
+    });
+    const workspaces = new WorkspacesStore(platform);
+    Object.assign(browser, {
+      platform,
+      stores: {
+        workspaces,
+        health: new HealthStore(),
+        requests: new RequestsStore(platform),
+        notifications: new NotificationsStore(),
+        accounts: new AccountsStore(),
+        providers: new ProvidersStore(),
+        updates: new UpdatesStore(
+          (agentId) => workspaces.entryByAnyId(agentId)?.liveness ?? "",
+          platform,
+        ),
+        deviceResources: new DeviceResourcesStore(),
+      } satisfies AppStores,
+    });
+    return browser;
+  }
+
+  /** The decrypted contents of the encrypted part of a workspace's record,
+   * opened with the account's data key as `browser` holds it. */
+  async recordSecrets(
+    browser: Browser,
+    workspaceId: string,
+  ): Promise<Record<string, unknown>> {
+    const stored = this.connector.records.get(workspaceId);
+    const encrypted = stored?.["encrypted_secrets"];
+    if (typeof encrypted !== "string")
+      throw new Error(`the record of ${workspaceId} has no encrypted part`);
+    const held = browser.tabKeys.getItem("minds-web-dek");
+    if (held === null) throw new Error("the browser is locked");
+    return decryptRecordSecrets(
+      base64ToBytes((JSON.parse(held) as { dek: string }).dek),
+      encrypted,
+    );
+  }
+
+  /** Put a stand-in machine behind the gateway's machine origin: the claim
+   * of the next create answers its host key, and the workspace is created
+   * with a key the machine lets sign. Its audience is the next machine's. */
+  async addMachine(): Promise<FakeMachine> {
+    const key = await testWorkspaceKey();
+    this.workspaceKey = {
+      publicKeyLine: key.publicKeyLine,
+      privateKeyPem: key.privateKeyPem,
+    };
+    const machine = await FakeMachine.create("", this.clock.now);
+    machine.authorize(key.publicKeyLine);
+    this.connector.machineHostKeyLine = machine.answerKeyLine;
+    this.machines.push(machine);
+    // One gateway stands in for every workspace's, so a request finds its
+    // machine by the audience it names.
+    this.gateway.serveMachine((request) => {
+      const audience = new Headers(request.init.headers).get("X-Exec-Audience");
+      const named = this.machines.find(
+        (held) => `vm:${held.hostId}` === audience,
+      );
+      return (named ?? machine).answer(request);
+    });
+    return machine;
+  }
+
+  /** Create a workspace from `browser` whose machine is a stand-in behind
+   * the gateway's machine origin. */
+  async createWorkspaceWithMachine(
+    browser: Browser,
+    name = "Alpha",
+  ): Promise<{ workspaceId: string; machine: FakeMachine }> {
+    const machine = await this.addMachine();
+    const end = await operationEnd(
+      begun(
+        await browser.platform.lifecycle.creation.create({ host_name: name }),
+      ),
+    );
+    if (!end.ok || end.body.outcome !== "done")
+      throw new Error(`the create did not finish: ${JSON.stringify(end)}`);
+    const made = this.connector.machines[this.connector.machines.length - 1];
+    machine.hostId = made.host_id;
+    return { workspaceId: made.agent_id, machine };
+  }
+
+  /** Wait until every sign-in sandbox has answered what it was asked and the
+   * tab has acted on the answers. A sandbox answers off the clock, so a test
+   * moves the clock on only once this has passed. */
+  async sandboxesSettled(): Promise<void> {
+    await until(() =>
+      this.connector.sandboxHost.sandboxes.every((sandbox) => sandbox.isIdle),
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 3));
+  }
+
+  /** Move the clock on a second at a time, for as long as `ending` has not
+   * settled: a sign-in is followed by asking its sandbox once a second. */
+  async followed<T>(ending: Promise<T>): Promise<T> {
+    let isEnded = false;
+    const mark = (): void => {
+      isEnded = true;
+    };
+    void ending.then(mark, mark);
+    for (let turn = 0; turn < 50 && !isEnded; turn += 1) {
+      await this.sandboxesSettled();
+      if (!isEnded) await this.clock.advance(1000);
+    }
+    return ending;
+  }
+
+  /** Wait until the shell has received `line`. */
+  async untilShellHeard(line: string): Promise<void> {
+    await until(() => this.shell.lines.includes(line));
+  }
+}

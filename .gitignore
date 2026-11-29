@@ -352,6 +352,10 @@ apps/minds/package-lock.json
 # Schema via `pnpm generate`). Regenerated at build time; never checked in.
 /apps/minds/frontend/src/generated/
 
+# The web build of the minds frontend (`pnpm run build:web`), which the
+# connector's image takes and serves. Built by the deploy step; never checked in.
+/apps/minds/frontend/dist-web/
+
 # macOS Finder metadata
 **/.DS_Store
 **/.env.swp

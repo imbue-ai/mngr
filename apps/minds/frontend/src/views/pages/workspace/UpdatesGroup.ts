@@ -3,11 +3,12 @@
 // models/updateSurfaces.ts; this draws it and runs the presses.
 
 import m from "mithril";
+import { getPlatform } from "../../../platform/current";
 import { getAppContext } from "../../../app-context";
 import type {
   UiWorkspaceUpdate,
   WorkspaceAutoUpdateMode,
-} from "../../../channel/messages";
+} from "../../../platform/feed/messages";
 import {
   KERNEL_FIX_DETAILS,
   KERNEL_FIX_RESTART_LINE,
@@ -32,6 +33,7 @@ import {
   devBuildTargetRef,
   displayVersion,
   formatClockMinute,
+  isWorkspaceTooNew,
   recordedDispatchFailure,
   skipConfirmationLine,
   skippedVersionText,
@@ -60,6 +62,8 @@ import { AskAgentModel } from "../../../models/assistChat";
 import { recoveryRoute } from "../../../models/create";
 import { rememberSettingsPlace } from "../settings/settings-route";
 import { renderUpdateWindowPicker } from "../../components/UpdateWindowPicker";
+import { renderReleaseChannelSelect } from "../../components/ReleaseChannelSelect";
+import type { ReleaseChannelName } from "../../../platform/workspace/releaseChannel";
 import { settingsFailureLine } from "../../components/SettingsFailureLine";
 
 export interface UpdatesGroupAttrs {
@@ -84,6 +88,11 @@ interface UpdatesGroupState {
   /** Why the last automatic-updates write failed, said beside the choices
    * rather than the update, and the write its Try again sends again. */
   autoUpdateError: { error: UpdateDispatchError; retry: () => void } | null;
+  /** A change of release channel is out. */
+  isChannelWriting: boolean;
+  /** Why the last change of release channel failed. The select is back on
+   * the channel the workspace follows, and choosing again sends it again. */
+  channelError: UpdateDispatchError | null;
   isSecurityDetailsOpen: boolean;
   isSpecificVersionOpen: boolean;
   specificVersion: string;
@@ -105,6 +114,8 @@ function freshState(): UpdatesGroupState {
     error: null,
     isAutoUpdateWriting: false,
     autoUpdateError: null,
+    isChannelWriting: false,
+    channelError: null,
     isSecurityDetailsOpen: false,
     isSpecificVersionOpen: false,
     specificVersion: "",
@@ -327,6 +338,7 @@ const PRESS_FAILURE: Record<Press, string> = {
 };
 const SIGN_IN_FAILURE = "Couldn't open a chat in this workspace to sign in";
 const AUTO_UPDATE_FAILURE = "Couldn't save this workspace's automatic updates";
+const RELEASE_CHANNEL_FAILURE = "Couldn't change this workspace's release channel";
 const KERNEL_FIX_FAILURE = "Couldn't restart this machine onto the fixed kernel";
 
 /** "Turn on auto-updates": green rather than the inverse primary, since yes is the good outcome. */
@@ -417,6 +429,8 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
         updates.isQuietWhileStopped(agentId),
         autoUpdate.isEnabled,
         autoUpdate.window,
+        updates.isSelfArming(agentId),
+        updates.gettingCurrent,
       );
       shown = { agentId, situation: status.situation };
       const chatAgentId = updateChatAgentIdFor(update, isUpdating);
@@ -663,11 +677,18 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
             ],
           ),
         ],
-        kernelCardView(agentId, update, local),
-        m("div", { class: "mt-8" }, [
-          m(SectionHeader, "Automatic updates"),
-          automaticUpdatesSection(agentId, autoUpdate, local, askAgent),
-        ]),
+        // Nothing is offered on a workspace this build is too old for: its
+        // settings were never read, and every choice would be refused.
+        ...(isWorkspaceTooNew(update)
+          ? []
+          : [
+              kernelCardView(agentId, update, local),
+              m("div", { class: "mt-8" }, [
+                m(SectionHeader, "Automatic updates"),
+                automaticUpdatesSection(agentId, autoUpdate, local, askAgent),
+              ]),
+              releaseChannelSection(agentId, local, askAgent),
+            ]),
       ]);
     },
   };
@@ -1097,17 +1118,20 @@ function automaticUpdatesSection(
   };
   const customStart = override?.window_start_hour ?? studioHours.start;
   const customEnd = override?.window_end_hour ?? studioHours.end;
-  const change = m(
-    "button",
-    {
-      type: "button",
-      id: "ws-auto-update-change",
-      class:
-        "text-primary underline underline-offset-2 hover:opacity-80 cursor-pointer",
-      onclick: () => rememberSettingsPlace({ tab: "studio", section: "updates" }),
-    },
-    "Change",
-  );
+  // Studio's settings are a page of the app's own, kept on the user's computer.
+  const change = getPlatform().capabilities.hasComputer
+    ? m(
+        "button",
+        {
+          type: "button",
+          id: "ws-auto-update-change",
+          class:
+            "text-primary underline underline-offset-2 hover:opacity-80 cursor-pointer",
+          onclick: () => rememberSettingsPlace({ tab: "studio", section: "updates" }),
+        },
+        "Change",
+      )
+    : null;
   const studioTag = m(
     "span",
     {
@@ -1218,4 +1242,60 @@ function automaticUpdatesSection(
         )
       : null,
   ];
+}
+
+/** The release channel the workspace follows, and the select that moves it.
+ * Nothing for a workspace that holds no update settings: it follows no
+ * channel. */
+function releaseChannelSection(
+  agentId: string,
+  local: UpdatesGroupState,
+  askAgent: AskAgentModel,
+): m.Children {
+  const { stores, shell } = getAppContext();
+  const updates = stores.updates;
+  const channel = updates.releaseChannelFor(agentId);
+  if (channel === null) return null;
+  const write = (next: ReleaseChannelName): void => {
+    local.isChannelWriting = true;
+    local.channelError = null;
+    void updates.setReleaseChannel(agentId, next).then((result) => {
+      local.isChannelWriting = false;
+      if (!result.isOk)
+        local.channelError = updateActionError(result, RELEASE_CHANNEL_FAILURE);
+      m.redraw();
+    });
+  };
+  return m("div", { id: "ws-release-channel-section", class: "mt-8" }, [
+    m(SectionHeader, "Release channel"),
+    m("div", { class: "flex items-center gap-3" }, [
+      renderReleaseChannelSelect({
+        id: "ws-release-channel",
+        label: "Release channel",
+        value: channel,
+        isDisabled: local.isChannelWriting,
+        onChange: write,
+      }),
+      local.isChannelWriting ? m(Spinner, { size: "sm" }) : null,
+    ]),
+    m(
+      "p",
+      { id: "ws-release-channel-note", class: "mt-2 type-helper text-tertiary" },
+      "This workspace updates to the newest release on its channel. On a channel whose newest release is older " +
+        "than this workspace's version, it stays as it is until that channel catches up.",
+    ),
+    local.channelError !== null
+      ? m(
+          "div",
+          { class: "mt-2" },
+          updateDispatchErrorNotice({
+            id: "ws-release-channel-error",
+            agentId,
+            error: local.channelError,
+            askAgent,
+            onCreateWorkspace: () => shell.routeToHub("/create"),
+          }),
+        )
+      : null,
+  ]);
 }

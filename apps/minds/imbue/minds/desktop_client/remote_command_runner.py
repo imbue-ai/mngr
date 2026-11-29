@@ -5,10 +5,9 @@ apart from the route so it can be exercised with a real subprocess: the route
 only authenticates, checks the device and the master switch, and hands the
 validated request here.
 
-The stream is the owner-exec ``/run`` shape (``libs/imbue_common/.../owner_exec_client.py``)
-minus its signature trailer: one JSON object per line, ``stdout`` and
-``stderr`` lines as the command prints them, a ``keepalive`` while the command
-is silent, and one final ``exit``. Output is never capped; only time is
+The stream is one JSON object per line: ``stdout`` and ``stderr`` lines as
+the command prints them, a ``keepalive`` while the command is silent, and one
+final ``exit``. Output is never capped; only time is
 bounded. The process is the desktop's concurrency group's, spawned as the
 leader of its own process group, so the timeout, a dropped connection, or the
 desktop shutting down kills everything it spawned.
@@ -64,12 +63,11 @@ COMMAND_FINISHED_EVENT_TYPE: Final[EventType] = EventType("command_finished")
 # The events file, relative to the installation's data directory.
 REMOTE_EXECUTION_EVENTS_RELATIVE_PATH: Final[Path] = Path("events") / "remote_execution" / "events.jsonl"
 
-# The owner-exec /run default, so a command that gets no timeout of its own
-# has the same ceiling an agent would meet on a VM.
+# The ceiling of a command that names no timeout of its own.
 DEFAULT_TIMEOUT_SECONDS: Final[float] = 600.0
 # A silent command's connection carries one of these per interval so the two
 # node proxies and the reverse SSH tunnel between the agent and this desktop
-# see traffic; readers of the owner-exec shape skip event types they do not know.
+# see traffic; a reader of the stream skips event types it does not know.
 KEEPALIVE_INTERVAL_SECONDS: Final[float] = 30.0
 # How long the process group is given to leave after SIGTERM before SIGKILL.
 _TERMINATE_GRACE_SECONDS: Final[float] = 5.0

@@ -3,8 +3,8 @@
 JSON twins of the data that used to be server-rendered into the Settings,
 Accounts, and AI-keys pages, plus the settings writes the SPA performs
 directly. Mutating flows the legacy POST routes already implement (permission
-revokes, connector add/disconnect, plan switch, trim, logout, key mint,
-master-password change) are reused by the SPA as-is and stay in ``app.py``.
+revokes, connector add/disconnect, trim, logout, master-password change) are
+reused by the SPA as-is and stay in ``app.py``.
 
 The account-keyed settings (the update window, the auto-update toggle and its
 one-time offer's answer, the master notifications toggle) are edited through
@@ -28,8 +28,6 @@ last write to a field is simply the newest choice.
 import hashlib
 import json
 import sys
-from enum import auto
-from typing import Any
 from typing import Callable
 from typing import Final
 from typing import TypeVar
@@ -42,25 +40,17 @@ from loguru import logger
 from pydantic import Field
 from pydantic import ValidationError
 
-from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
-from imbue.minds.desktop_client.account_plan_view import build_account_plan_view
-from imbue.minds.desktop_client.account_plan_view import with_backup_storage_usage
+from imbue.minds.desktop_client.account_settings_store import SETTINGS_UNREADABLE_SENTENCE
 from imbue.minds.desktop_client.ai_keys import resolve_workspace_account
 from imbue.minds.desktop_client.backup_trim import BackupTrimStatus
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
 from imbue.minds.desktop_client.dek_store import is_master_password_set_for_account
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudClientTooOldCliError
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudEmailNotVerifiedCliError
-from imbue.minds.desktop_client.imbue_cloud_cli import is_session_rejected_cli_error
-from imbue.minds.desktop_client.latchkey.handlers.predefined import LatchkeyPermissionGrantHandler
+from imbue.minds.desktop_client.latchkey.latchkey_access import LatchkeyAccess
 from imbue.minds.desktop_client.minds_config import AutoUpdatePromptDecision
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.minds_config import NotificationStyle
 from imbue.minds.desktop_client.notification import NotificationRequest
-from imbue.minds.desktop_client.session_store import AccountSession
 from imbue.minds.desktop_client.settings.resolve import SettingsResolutionContext
 from imbue.minds.desktop_client.settings.resolve import resolve_allow_agent_command_execution
 from imbue.minds.desktop_client.settings.resolve import resolve_auto_update_prompt_decision
@@ -74,8 +64,11 @@ from imbue.minds.desktop_client.settings.storage import load_settings_context
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_account_scope import is_valid_account_id
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
+from imbue.minds.desktop_client.ui_models import UiAccountSettings
+from imbue.minds.desktop_client.ui_models import UiAccountSettingsWrite
 from imbue.minds.desktop_client.update_status import EMPTY_UPDATE_WINDOW_MESSAGE
 from imbue.minds.errors import MindsConfigError
+from imbue.minds.errors import SettingValueError
 from imbue.minds.errors import SettingsRecordTooNewError
 from imbue.minds.utils.sentry.core import latchkey_forward_sentry_consent_path
 from imbue.minds.utils.sentry.core import write_latchkey_forward_sentry_consent
@@ -224,104 +217,6 @@ class UiSignInBrowserWrite(FrozenModel):
     browser_id: str | None = Field(description="An installed browser's id, or None for the default browser")
 
 
-class UiAccountSettings(FrozenModel):
-    """The account-keyed settings record, as the GET answers and the PUT echoes it."""
-
-    settings_format: int = Field(description="The record's shape version")
-    update_window_start_hour: int = Field(description="Local hour scheduled machine updates may start running at")
-    update_window_end_hour: int = Field(description="Local hour scheduled machine updates stop running at")
-    auto_update_workspaces: bool = Field(
-        description="Whether Imbue Studio arms the update of every behind workspace without its own setting"
-    )
-    auto_update_prompt_decision: AutoUpdatePromptDecision | None = Field(
-        description="How the one-time auto-update offer was answered; None while it never was"
-    )
-    notifications_enabled: bool = Field(description="Master notifications toggle")
-
-
-class UiAccountSettingsWrite(FrozenModel):
-    """Body of the account-settings PUT: any subset of the record's fields, each applied as given.
-
-    The window hours come as a pair or not at all -- half a window is not a
-    preference anyone holds. ``auto_update_prompt_decision`` can only be set
-    (never cleared), so an absent field and a null field read the same.
-    """
-
-    update_window_start_hour: int | None = Field(default=None, ge=0, le=23, description="Local hour the window opens")
-    update_window_end_hour: int | None = Field(default=None, ge=0, le=23, description="Local hour the window closes")
-    auto_update_workspaces: bool | None = Field(default=None, description="New auto-update toggle value")
-    auto_update_prompt_decision: AutoUpdatePromptDecision | None = Field(
-        default=None, description="How the one-time offer was answered"
-    )
-    notifications_enabled: bool | None = Field(default=None, description="New master notifications toggle value")
-
-
-class UiNotificationChannels(FrozenModel):
-    """An account's notification preferences on Imbue Cloud, as the accounts page shows them."""
-
-    email_enabled: bool = Field(description="Whether notification email (invitations included) may be sent")
-    in_app_enabled: bool = Field(description="Whether in-app notifications may be delivered")
-
-
-class AccountReadFailureKind(UpperCaseStrEnum):
-    """Why an account's plan or notification settings could not be read from Imbue Cloud."""
-
-    # The account is not in this computer's account list, or the list could not be read.
-    NOT_SIGNED_IN = auto()
-    # This copy of Imbue Studio has no Imbue Cloud set up.
-    NOT_CONFIGURED = auto()
-    # Imbue Cloud no longer accepts the account's sign-in.
-    SESSION_REJECTED = auto()
-    EMAIL_NOT_VERIFIED = auto()
-    CLIENT_TOO_OLD = auto()
-    FAILED = auto()
-
-
-class UiAccountReadFailure(FrozenModel):
-    """Why an account read came back empty, for the card to word and to keep behind See details."""
-
-    kind: AccountReadFailureKind = Field(description="The kind of failure")
-    detail: str = Field(description="The underlying error text; '' when there is none")
-
-
-class UiAccountNotificationPreferencesResponse(FrozenModel):
-    """Answer to the account notification-preferences read or write."""
-
-    preferences: UiNotificationChannels | None = Field(description="The preferences; None when they could not be read")
-    failure: UiAccountReadFailure | None = Field(
-        default=None, description="Why the preferences could not be read or written; None on success"
-    )
-
-
-class UiAccountNotificationPreferencesWrite(FrozenModel):
-    """Body of the account notification-preferences write: the one switch the app exposes."""
-
-    email_enabled: bool = Field(description="Whether notification email may be sent to the account's address")
-
-
-class UiPlanUsageRow(FrozenModel):
-    """One usage row in an account's plan section."""
-
-    label: str = Field(description="Quota label")
-    used: str = Field(description="Formatted current usage")
-    limit: str = Field(description="Formatted limit")
-    note: str = Field(description="Explanatory note, possibly empty")
-
-
-class UiAccountPlanView(FrozenModel):
-    """One account's plan + usage, from the connector."""
-
-    plan_name: str = Field(description="Raw plan name")
-    plan_display_name: str = Field(description="Display form of the plan name")
-    available_plans: tuple[str, ...] = Field(description="Plans the selector offers")
-    usage_rows: tuple[UiPlanUsageRow, ...] = Field(description="Usage table rows")
-    is_over_storage_quota: bool = Field(description="Gates the free-up-backup-space action")
-    is_at_bucket_quota: bool = Field(description="Gates the review-destroyed-backups link")
-    is_sharing_workspaces: bool = Field(
-        default=False, description="Gates the review-shared-workspaces link (the account holds an active share)"
-    )
-
-
 class UiTrimStatus(FrozenModel):
     """Backup-trim progress for one account."""
 
@@ -330,13 +225,9 @@ class UiTrimStatus(FrozenModel):
     error_detail: str = Field(description="What went wrong, for See details, when the trim could not finish")
 
 
-class UiAccountPlanResponse(FrozenModel):
-    """Plan section payload; plan_view is None when the plan could not be read, and failure says why."""
+class UiAccountPlanContext(FrozenModel):
+    """What this computer adds to an account's plan section, which the page builds from the connector's answers."""
 
-    plan_view: UiAccountPlanView | None = Field(description="Plan + usage, or None when unavailable")
-    failure: UiAccountReadFailure | None = Field(
-        default=None, description="Why the plan could not be read; None when plan_view is set"
-    )
     trim_status: UiTrimStatus | None = Field(description="Trim progress when a trim ran or is running")
     privacy_policy_url: str = Field(
         description="The tier's privacy-policy page (for the plan selector's Learn-more link); '' when unknown"
@@ -348,6 +239,7 @@ class UiAiKeysContext(FrozenModel):
 
     workspace_id: str = Field(description="The workspace coordinate the mint page was opened with")
     workspace_display_name: str = Field(description="Display name of the workspace")
+    account_id: str = Field(description="The billed account's user id, which the key is created under; '' when none")
     account_email: str = Field(description="The billed account's email")
     error_message: str = Field(description="Non-empty when minting is impossible; explains why")
 
@@ -421,13 +313,6 @@ def _current_notification_prefs(context: SettingsResolutionContext) -> UiNotific
         style=style,
         version=compute_notification_style_version(style),
     )
-
-
-def _find_permission_grant_handler() -> LatchkeyPermissionGrantHandler | None:
-    for handler in get_state().request_event_handlers:
-        if isinstance(handler, LatchkeyPermissionGrantHandler):
-            return handler
-    return None
 
 
 def _is_any_account_master_password_set() -> bool:
@@ -628,7 +513,7 @@ def _handle_test_notification() -> Response:
     return _json_response(UiTestNotificationResult(is_electron=dispatcher.is_electron))
 
 
-def _has_completed_a_browser_sign_in(handler: LatchkeyPermissionGrantHandler) -> bool:
+def _has_completed_a_browser_sign_in(access: LatchkeyAccess) -> bool:
     """Whether this computer's latchkey holds a browser session from a completed sign-in.
 
     Latchkey writes the browser state only at the end of a completed,
@@ -636,7 +521,7 @@ def _has_completed_a_browser_sign_in(handler: LatchkeyPermissionGrantHandler) ->
     store reaches the desktop's copy through a symlink, so the one file says
     whether the user has already logged in through the browser here.
     """
-    return (handler.latchkey.latchkey_directory / BROWSER_STATE_FILENAME).is_file()
+    return (access.latchkey.latchkey_directory / BROWSER_STATE_FILENAME).is_file()
 
 
 def _browser_import_status() -> UiBrowserImportStatus:
@@ -650,15 +535,15 @@ def _browser_import_status() -> UiBrowserImportStatus:
     even if the state file later goes away.
     """
     minds_config = get_state().minds_config
-    handler = _find_permission_grant_handler()
+    access = get_state().latchkey_access
     if minds_config is None:
         is_offered = True
     else:
         is_offered = minds_config.get_is_browser_import_offered()
-        if not is_offered and handler is not None and _has_completed_a_browser_sign_in(handler):
+        if not is_offered and access is not None and _has_completed_a_browser_sign_in(access):
             minds_config.set_is_browser_import_offered(True)
             is_offered = True
-    return UiBrowserImportStatus(is_offered=is_offered, is_available=handler is not None)
+    return UiBrowserImportStatus(is_offered=is_offered, is_available=access is not None)
 
 
 def _handle_browser_import_status() -> Response:
@@ -705,13 +590,13 @@ def _handle_browser_import_run() -> Response:
     """
     if not is_ui_request_authenticated():
         return _unauthenticated_response()
-    handler = _find_permission_grant_handler()
-    if handler is None:
+    access = get_state().latchkey_access
+    if access is None:
         return _error_response("Browser cookies are not configured on this desktop", 503)
     minds_config = get_state().minds_config
     if minds_config is not None:
         minds_config.set_is_browser_import_offered(True)
-    outcome = handler.latchkey.import_chrome_browser_state()
+    outcome = access.latchkey.import_chrome_browser_state()
     is_chrome_missing = not outcome.is_success and is_chrome_profile_missing_failure(outcome.detail)
     if outcome.is_success:
         message = ""
@@ -784,6 +669,13 @@ def _handle_account_settings(account_id: str) -> Response:
             "SETTINGS_TOO_NEW",
             status_code=409,
             detail=f"The stored settings record is format {settings_store.get_stored_settings_format(account_id)}.",
+        )
+    except SettingValueError as e:
+        logger.warning("Refused a settings change onto a record that would not read: {}", e)
+        return _refusal_response(
+            SETTINGS_UNREADABLE_SENTENCE,
+            "SETTINGS_UNREADABLE",
+            status_code=409,
         )
     except OSError as e:
         logger.warning("Could not save the account's settings: {}", e)
@@ -867,124 +759,20 @@ def _privacy_policy_url() -> str:
     return client_env_config.accounts_origin_url() + "/privacy-policy"
 
 
-def _with_live_backup_usage(cli: ImbueCloudCli, account: AccountSession, info: dict[str, Any]) -> dict[str, Any]:
-    """Overlay the backup store's exact usage onto the account summary; the summary alone when the probe fails."""
-    try:
-        usage = cli.get_backup_usage(str(account.email))
-    except ImbueCloudCliError as exc:
-        logger.debug("Could not read backup storage usage for {}: {}", account.email, exc)
-        return info
-    return with_backup_storage_usage(info, used_bytes=usage.used_bytes, quota_bytes=usage.quota_bytes)
+def _handle_account_plan_context(user_id: str) -> Response:
+    """GET /ui/api/accounts/<user_id>/plan-context: what this computer adds to an account's plan section.
 
-
-def _handle_account_plan(user_id: str) -> Response:
-    """GET /ui/api/accounts/<user_id>/plan: one account's plan + usage (slow: connector round trip).
-
-    A failed read answers ``plan_view: null`` with the failure's kind rather
-    than an error status, so the card words the failure in place.
+    The page reads the plan and its usage from the connector itself; how a
+    backup trim for the account stands, and where the tier's privacy policy
+    is, are this app's to say.
     """
     if not is_ui_request_authenticated():
         return _unauthenticated_response()
-    account = _signed_in_account_for(user_id)
-    cli = get_state().imbue_cloud_cli
-    plan_view: UiAccountPlanView | None = None
-    failure = _missing_account_or_cli_failure(account, cli)
-    if account is not None and cli is not None:
-        try:
-            info = cli.get_account_info(str(account.email))
-        except ImbueCloudCliError as exc:
-            logger.debug("Could not fetch account info for {}: {}", account.email, exc)
-            failure = _account_read_failure_for(exc)
-        else:
-            plan_view = UiAccountPlanView.model_validate(
-                build_account_plan_view(_with_live_backup_usage(cli, account, info))
-            )
     trim_status = get_state().backup_trim_manager.get_status(user_id)
     return _json_response(
-        UiAccountPlanResponse(
-            plan_view=plan_view,
-            failure=failure,
+        UiAccountPlanContext(
             trim_status=_trim_status_payload(trim_status),
             privacy_policy_url=_privacy_policy_url(),
-        )
-    )
-
-
-def _signed_in_account_for(user_id: str) -> AccountSession | None:
-    session_store = get_state().session_store
-    accounts = session_store.list_accounts() if session_store is not None else []
-    return next((account for account in accounts if str(account.user_id) == user_id), None)
-
-
-def _missing_account_or_cli_failure(
-    account: AccountSession | None, cli: ImbueCloudCli | None
-) -> UiAccountReadFailure | None:
-    """The failure for a read that cannot be made at all, or None when it can."""
-    if cli is None:
-        return UiAccountReadFailure(kind=AccountReadFailureKind.NOT_CONFIGURED, detail="No Imbue Cloud is configured.")
-    if account is None:
-        return UiAccountReadFailure(
-            kind=AccountReadFailureKind.NOT_SIGNED_IN,
-            detail="The account is not in this computer's account list, or the list could not be read.",
-        )
-    return None
-
-
-def _account_read_failure_for(exc: ImbueCloudCliError) -> UiAccountReadFailure:
-    """Classify a failed Imbue Cloud read by what the user can do about it."""
-    if isinstance(exc, ImbueCloudClientTooOldCliError):
-        kind = AccountReadFailureKind.CLIENT_TOO_OLD
-    elif isinstance(exc, ImbueCloudEmailNotVerifiedCliError):
-        kind = AccountReadFailureKind.EMAIL_NOT_VERIFIED
-    elif is_session_rejected_cli_error(exc):
-        kind = AccountReadFailureKind.SESSION_REJECTED
-    else:
-        kind = AccountReadFailureKind.FAILED
-    return UiAccountReadFailure(kind=kind, detail=str(exc))
-
-
-def _handle_account_notification_preferences(user_id: str) -> Response:
-    """GET/POST /ui/api/accounts/<user_id>/notification-preferences: the account's channels on Imbue Cloud.
-
-    Only the email switch is written: in-app stays as it is (the channel is
-    modelled but not delivered yet). A failed read or write answers
-    ``preferences: null`` with the failure's kind rather than an error status,
-    so the card words the failure in place.
-    """
-    if not is_ui_request_authenticated():
-        return _unauthenticated_response()
-    account = _signed_in_account_for(user_id)
-    cli = get_state().imbue_cloud_cli
-    if account is None or cli is None:
-        return _json_response(
-            UiAccountNotificationPreferencesResponse(
-                preferences=None, failure=_missing_account_or_cli_failure(account, cli)
-            )
-        )
-    try:
-        if request.method == "POST":
-            body = request.get_json(silent=True, force=True)
-            if not isinstance(body, dict):
-                return _error_response("Invalid JSON body", 400)
-            try:
-                write = UiAccountNotificationPreferencesWrite.model_validate(body)
-            except ValidationError as e:
-                logger.debug("Rejected a malformed notification-preferences write body: {}", e)
-                return _error_response("Invalid JSON body", 400)
-            current = cli.get_notification_preferences(account=str(account.email))
-            info = cli.set_notification_preferences(
-                account=str(account.email), email_enabled=write.email_enabled, in_app_enabled=current.in_app_enabled
-            )
-        else:
-            info = cli.get_notification_preferences(account=str(account.email))
-    except ImbueCloudCliError as exc:
-        logger.debug("Could not reach the notification preferences for {}: {}", account.email, exc)
-        return _json_response(
-            UiAccountNotificationPreferencesResponse(preferences=None, failure=_account_read_failure_for(exc))
-        )
-    return _json_response(
-        UiAccountNotificationPreferencesResponse(
-            preferences=UiNotificationChannels(email_enabled=info.email_enabled, in_app_enabled=info.in_app_enabled)
         )
     )
 
@@ -1003,6 +791,7 @@ def _handle_ai_keys_context() -> Response:
             UiAiKeysContext(
                 workspace_id="",
                 workspace_display_name="",
+                account_id="",
                 account_email="",
                 error_message=(
                     "This page needs to be opened from a workspace: use the Sign in with Imbue "
@@ -1018,6 +807,7 @@ def _handle_ai_keys_context() -> Response:
             UiAiKeysContext(
                 workspace_id=workspace_coordinate,
                 workspace_display_name="",
+                account_id="",
                 account_email="",
                 error_message=(
                     "This workspace has no associated Imbue account. Associate an account on the "
@@ -1029,6 +819,7 @@ def _handle_ai_keys_context() -> Response:
         UiAiKeysContext(
             workspace_id=resolved.workspace_id,
             workspace_display_name=resolved.workspace_display_name,
+            account_id=resolved.user_id,
             account_email=resolved.account_email,
             error_message="",
         )
@@ -1059,10 +850,5 @@ def register_settings_routes(blueprint: Blueprint) -> None:
     blueprint.add_url_rule(
         "/api/settings/browser-import/offered", view_func=_handle_browser_import_offered, methods=["POST"]
     )
-    blueprint.add_url_rule("/api/accounts/<user_id>/plan", view_func=_handle_account_plan)
-    blueprint.add_url_rule(
-        "/api/accounts/<user_id>/notification-preferences",
-        view_func=_handle_account_notification_preferences,
-        methods=["GET", "POST"],
-    )
+    blueprint.add_url_rule("/api/accounts/<user_id>/plan-context", view_func=_handle_account_plan_context)
     blueprint.add_url_rule("/api/ai-keys", view_func=_handle_ai_keys_context)

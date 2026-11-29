@@ -34,11 +34,14 @@ from imbue.minds.desktop_client.latchkey.handlers.messaging import format_resolu
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.latchkey.response_events import load_response_events
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import FixedHostBackendResolver
+from imbue.minds.desktop_client.latchkey.testing import build_latchkey_access
 from imbue.minds.desktop_client.latchkey.testing import leave_permissions_on_this_computer
 from imbue.minds.desktop_client.request_handler import UiFileSharingPermissionDetail
 from imbue.minds.desktop_client.testing import StaticPendingRequests
 from imbue.minds.desktop_client.testing import create_file_sharing_permission_request
+from imbue.minds.desktop_client.testing import request_detail_route
 from imbue.minds.desktop_client.testing import write_fake_mngr_pair_script
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
@@ -132,6 +135,10 @@ def _build_authenticated_client(
         request_event_handlers=(handler,),
         folder_sync_manager=folder_sync_manager,
         device_id=_DEVICE_ID,
+        latchkey_access=build_latchkey_access(
+            tmp_path / "latchkey-access",
+            FakeAccountsLatchkey(latchkey_directory=tmp_path / "access-latchkey", latchkey_binary="/nonexistent"),
+        ),
     )
     client = app.test_client()
     cookie_value = create_session_cookie(signing_key=auth_store.get_signing_key())
@@ -896,7 +903,7 @@ def test_detail_carries_the_sync_ask_and_whether_the_path_can_be_synced(
         sync=FileSharingSyncRequest(conflict=FolderSyncConflict.THIS_COMPUTER),
     )
 
-    detail = client.get(f"/ui/api/inbox/{event.request_id}/detail").get_json()["detail"]
+    detail = client.get(request_detail_route(event)).get_json()["detail"]
 
     assert detail["kind"] == "file_sharing"
     assert detail["is_sync_supported"] is True
@@ -914,7 +921,7 @@ def test_detail_says_why_a_requested_file_cannot_be_synced(
         tmp_path, root_concurrency_group, lambda _req: httpx2.Response(200), shared_file, access="READ"
     )
 
-    detail = client.get(f"/ui/api/inbox/{event.request_id}/detail").get_json()["detail"]
+    detail = client.get(request_detail_route(event)).get_json()["detail"]
 
     assert detail["is_sync_requested"] is False
     assert detail["sync_conflict"] == "NEWER"
@@ -965,7 +972,7 @@ def test_a_sync_asked_for_by_a_chat_is_keyed_by_its_workspace(
         folder_sync_manager=manager,
     )
 
-    detail = client.get(f"/ui/api/inbox/{event.request_id}/detail").get_json()["detail"]
+    detail = client.get(request_detail_route(event)).get_json()["detail"]
     response = client.post(f"/requests/{event.request_id}/grant", data={"file_path": str(folder), "sync": "true"})
 
     assert detail["sync_unavailable_reason"] == ""

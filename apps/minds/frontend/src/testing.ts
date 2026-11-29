@@ -11,10 +11,21 @@ import type {
   UiWorkspaceEntry,
   UiWorkspaceUpdate,
   UiWorkspacesMessage,
-} from "./channel/messages";
+} from "./platform/feed/messages";
 import type { UiDeviceResourcesMessage, UiSharedWorkspace } from "./generated/ui";
 import { createEmptyStores } from "./models/boot";
 import type { RequestResult } from "./models/errors";
+import type { PlatformAdapter } from "./platform/adapter";
+import type { Capabilities } from "./platform/capabilities";
+import type { AccountInfo, BackupUsage } from "./platform/connector/plan";
+import { createDesktopAdapter } from "./platform/desktop/adapter";
+import { desktopTransportOverFetch, desktopTransportOverJson, noRawFetch } from "./platform/desktop/transport";
+import type { MachineCredentials } from "./platform/machine/credentials";
+import type { SignInSession } from "./platform/machine/signInSession";
+import { TextResponseBody, UPSTREAM_MARK_HEADER } from "./platform/result";
+import { WORKSPACE_STATUS_PATH } from "./platform/workspace/routes";
+import type { Fetcher, JsonRequester, RequestOutcome } from "./platform/result";
+import type { EventSourceLike } from "./platform/streams";
 import type {
   BrowserImportModel,
   BrowserImportResult,
@@ -31,10 +42,11 @@ import type {
   ProfileEvent,
   ProfilingInstallOptions,
   ResourceTimingEntry,
-} from "./profiling";
+} from "./platform/desktop/profiling";
 import type { SharePanelModelOptions } from "./models/sharePanel";
 import type { SharedWorkspaceRow } from "./models/sharedWorkspaces";
-import type { WorkspaceOptionsData } from "./models/workspaceOptions";
+import type { BackupReading } from "./platform/workspace/readings";
+import type { WorkspaceSettingsOptions } from "./platform/workspace/settingsOptions";
 import { triggerIdFor } from "./views/components/Collapsible";
 import { BTN_VARIANTS } from "./views/components/constants";
 import { ICONS_16 } from "./views/components/icons";
@@ -513,30 +525,43 @@ export function chromeMissingOutcome(): BrowserImportResult {
 /** The suffix of the share panel's local read, which answers without Imbue Cloud. */
 export const SHARING_LOCAL_READ_SUFFIX = "/local";
 
+/** The account `sharePanelOptions` shares its workspace from, as which the
+ * panel asks the connector. */
+export const SHARE_PANEL_OWNER_ACCOUNT_ID = "owner-user-id";
+
+/** What a test hands `sharePanelOptions`: the panel's options, and the stub
+ * that answers the panel's requests. */
+export type SharePanelOptionOverrides = Partial<SharePanelModelOptions> & { fetchJson?: JsonRequester };
+
 /**
  * SharePanelModel options for a workspace granted by owner@example.com, with
  * inert redraw/timer hooks and a query client of its own, so no case reads
- * what another cached; tests pass the `fetchJson` stub they want answered.
+ * what another cached; tests pass the `fetchJson` stub they want answered,
+ * and the panel is handed the desktop's adapter over it.
  * The panel's local read goes unanswered (a 404 the panel ignores) unless
  * `isLocalReadServed`, so a test of the fresh read's document is not handed
  * that document twice.
  */
 export function sharePanelOptions(
-  overrides: Partial<SharePanelModelOptions> = {},
+  { fetchJson, ...overrides }: SharePanelOptionOverrides = {},
   { isLocalReadServed = false }: { isLocalReadServed?: boolean } = {},
 ): SharePanelModelOptions {
-  const fetchJson = overrides.fetchJson;
-  if (fetchJson !== undefined && !isLocalReadServed)
+  if (fetchJson !== undefined)
     overrides = {
+      platform: platformOverJson(
+        isLocalReadServed
+          ? fetchJson
+          : (url, init) =>
+              url.endsWith(SHARING_LOCAL_READ_SUFFIX)
+                ? Promise.resolve({ ok: false, status: 404, body: null })
+                : fetchJson(url, init),
+      ),
       ...overrides,
-      fetchJson: (url, init) =>
-        url.endsWith(SHARING_LOCAL_READ_SUFFIX)
-          ? Promise.resolve({ ok: false, status: 404, body: null })
-          : fetchJson(url, init),
     };
   return {
     hostId: "host-" + "a".repeat(32),
     granterEmail: "owner@example.com",
+    ownerAccountId: SHARE_PANEL_OWNER_ACCOUNT_ID,
     wholeService: "system_interface",
     appServices: ["web", "docs"],
     serviceLabels: { web: "web-r4nd", system_interface: "shell-r4nd" },
@@ -558,6 +583,83 @@ export function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
+/** An answer a pass-through forwarded from the server behind it, which it
+ * marks: the connector's for a connector call, a workspace service's for a
+ * call to one. */
+export function forwardedResponse(payload: unknown, status = 200): Response {
+  const response = jsonResponse(payload, status);
+  response.headers.set(UPSTREAM_MARK_HEADER, "1");
+  return response;
+}
+
+/** A forwarded answer whose body is `text` as it stands, which is no JSON. */
+export function forwardedTextResponse(text: string, status = 200): Response {
+  const response = new Response(text, { status });
+  response.headers.set(UPSTREAM_MARK_HEADER, "1");
+  return response;
+}
+
+/** Where the desktop sends a connector call made as `accountId`: the
+ * connector's own `path`, under that account's pass-through. */
+export function connectorPassthroughUrl(accountId: string, path: string): string {
+  return `/ui/api/passthrough/connector/${accountId}${path}`;
+}
+
+/** The connector's answer about an account on the explorer plan that has
+ * used nothing of it. */
+export function accountInfo(overrides: Partial<AccountInfo> = {}): AccountInfo {
+  return {
+    user_id: "user-1",
+    email: "alice@example.com",
+    display_name: null,
+    profile_picture_url: null,
+    plan_name: "explorer",
+    available_plans: ["explorer"],
+    entitlements: {} as AccountInfo["entitlements"],
+    usage: {} as AccountInfo["usage"],
+    ...overrides,
+  } as AccountInfo;
+}
+
+/** The requests the desktop's read of `accountId`'s plan sends, in the
+ * order it sends them: the backend's own part, then the connector's account
+ * answer and the backup store's count through the account's pass-through. */
+export function planReadUrls(accountId: string): string[] {
+  return [
+    `/ui/api/accounts/${accountId}/plan-context`,
+    connectorPassthroughUrl(accountId, "/account"),
+    connectorPassthroughUrl(accountId, "/backups/usage"),
+  ];
+}
+
+export interface PlanReadAnswers {
+  /** What the backend adds to the section: no cleanup and no privacy policy
+   * when left out. */
+  readonly context?: { trim_status: unknown; privacy_policy_url?: string };
+  /** The connector's account answer. Left out or null, the connector fails
+   * the read. */
+  readonly account?: AccountInfo | null;
+  /** The backup store's count. Left out, the store cannot be asked. */
+  readonly usage?: BackupUsage;
+}
+
+const CONNECTOR_DOWN = { detail: "Imbue Cloud is not answering" };
+
+/** The answer to one of the requests of a desktop's read of an account's
+ * plan (`planReadUrls`), or null for any other request. */
+export function planReadResponse(url: string, answers: PlanReadAnswers = {}): Response | null {
+  if (/^\/ui\/api\/accounts\/[^/]+\/plan-context$/.test(url))
+    return jsonResponse(answers.context ?? { trim_status: null, privacy_policy_url: "" });
+  if (!url.startsWith("/ui/api/passthrough/connector/")) return null;
+  if (url.endsWith("/account"))
+    return answers.account === undefined || answers.account === null
+      ? forwardedResponse(CONNECTOR_DOWN, 502)
+      : forwardedResponse(answers.account);
+  if (url.endsWith("/backups/usage"))
+    return answers.usage === undefined ? forwardedResponse(CONNECTOR_DOWN, 502) : forwardedResponse(answers.usage);
+  return null;
+}
+
 /** Publish a workspace list holding only `agentId`, at `liveness`, to the registered app context. */
 export function publishWorkspaceLiveness(
   agentId: string,
@@ -568,34 +670,37 @@ export function publishWorkspaceLiveness(
   );
 }
 
-/** A workspace read as a minor release behind and idle, with backups to fall back on. */
+/** A workspace read as a minor release behind and idle, with backups to fall back on, whose update is armed with
+ * nobody asking where auto-update is on. */
 export const OUT_OF_DATE_UPDATE: UiWorkspaceUpdate = {
   availability: "OUT_OF_DATE",
   current_version: "minds-v0.3.9",
   supported_version: "minds-v0.4.1",
   is_workspace_readable: true,
+  will_self_arm: true,
   activity: "IDLE",
   is_backup_configured: true,
 };
 
 /** An armed schedule's window fields for a window that opens at `startHour`
- * in the test machine's local time, as the workspace's file carries it (UTC):
- * the UTC start of the window open now, else the next to open, as the app writes it. */
+ * in the test machine's local time, as the workspace answers it: the window
+ * open now, else the next to open. */
 export function scheduleWindowAtLocalHour(
   startHour: number,
   lengthHours: number,
-): Pick<UiWorkspaceUpdate, "schedule_window_start_minute_utc" | "schedule_window_length_minutes"> {
+): Pick<UiWorkspaceUpdate, "schedule_window_opens_at" | "schedule_window_closes_at"> {
   const now = new Date();
   const opening = new Date(now);
   opening.setHours(startHour, 0, 0, 0);
   if (now.getTime() >= opening.getTime() + lengthHours * 60 * 60 * 1000) opening.setDate(opening.getDate() + 1);
+  const opensAt = opening.getTime() / 1000;
   return {
-    schedule_window_start_minute_utc: opening.getUTCHours() * 60 + opening.getUTCMinutes(),
-    schedule_window_length_minutes: lengthHours * 60,
+    schedule_window_opens_at: opensAt,
+    schedule_window_closes_at: opensAt + lengthHours * 60 * 60,
   };
 }
 
-/** Leave `shell`'s updates store holding `updates`, as a `workspace_updates` frame would. */
+/** Leave `shell`'s updates store holding `updates`, as the rows the platform composes would. */
 export function publishUpdates(
   shell: ShellState,
   updates: Record<string, UiWorkspaceUpdate>,
@@ -610,7 +715,7 @@ export function publishUpdates(
 }
 
 /** A shell registered as the app's context, its updates store holding `updates`
- * as a `workspace_updates` frame would leave it. */
+ * as the rows the platform composes would leave it. */
 export function updatesShell(
   updates: Record<string, UiWorkspaceUpdate>,
   isAutoUpdateEnabled: boolean,
@@ -658,7 +763,7 @@ export function placeMeasuredElement(id: string, rect: StubRect): void {
 
 /** One workspace's options payload (`GET /ui/api/workspaces/<id>/options`): "alpha", linked to no account, with
  * no apps registered and no SSH command. */
-export function workspaceOptionsData(overrides: Partial<WorkspaceOptionsData> = {}): WorkspaceOptionsData {
+export function workspaceOptionsData(overrides: Partial<WorkspaceSettingsOptions> = {}): WorkspaceSettingsOptions {
   return {
     agent_id: "agent-aa11",
     host_id: "host-bb22",
@@ -698,12 +803,29 @@ export function recordingFetch(
   return { fetchImpl, requests };
 }
 
-/** What the local app answers an invite or mobile-link request from an unverified account. */
+/** What the connector answers an invite or mobile-link request from an unverified account. */
 export const UNVERIFIED_REFUSAL = {
-  error: "email_not_verified",
-  message: "m",
-  email: "owner@example.com",
+  detail: { code: "email_not_verified", message: "m", email: "owner@example.com" },
 };
+
+/** The status the connector refuses an account with an unverified email with. */
+export const UNVERIFIED_REFUSAL_STATUS = 403;
+
+/** A connector refusal of the request for a state the share is in, by its code. */
+export function connectorRefusal(code: string, message = "refused"): { detail: { code: string; message: string } } {
+  return { detail: { code, message } };
+}
+
+/** That refusal as the connector's pass-through forwards it, its message the
+ * code itself. `fields` are whatever else the refusal's detail carries. */
+export function connectorRefusalResponse(
+  code: string,
+  fields: Record<string, unknown> = {},
+  status = 409,
+): Response {
+  const refusal = connectorRefusal(code, code);
+  return forwardedResponse({ detail: { ...refusal.detail, ...fields } }, status);
+}
 
 /** Run `run` with `globalThis.fetch` swapped for a stub that mimics the
  * browser's receiver check: it throws "Illegal invocation" unless invoked as
@@ -1159,4 +1281,328 @@ export function deviceResourcesWireView(
     alerts: [],
     ...overrides,
   };
+}
+
+/** The desktop's adapter over a fake that answers results. Every request a
+ * method sends through the transport's `request` or `json` reaches the fake
+ * with the path and init the running app would send, and so does a connector
+ * call (`rawOverJson`). A request to a workspace's own service never reaches
+ * it: a model that sends one is handed `platformOverFetch`. */
+export function platformOverJson(json: JsonRequester): PlatformAdapter {
+  return createDesktopAdapter({ ...desktopTransportOverJson(json), raw: rawOverJson(json) });
+}
+
+const WORKSPACE_PASSTHROUGH_PREFIX = "/ui/api/passthrough/workspace/";
+const MACHINE_PASSTHROUGH_PREFIX = "/ui/api/passthrough/machine/";
+const MACHINE_STATUS_PATH = "/doorway/v1/status";
+const CONNECTOR_PASSTHROUGH_PREFIX = "/ui/api/passthrough/connector/";
+
+/** Whether `url` is the desktop asking a workspace which operations it serves. */
+export function isWorkspaceStatusRequest(url: string): boolean {
+  return url.startsWith(WORKSPACE_PASSTHROUGH_PREFIX) && url.split("?")[0].endsWith(WORKSPACE_STATUS_PATH);
+}
+
+/** What the pass-through forwards from the shell of a workspace that serves
+ * the workspace routes: a status naming `operations`, and whatever else
+ * `extra` says. */
+export function workspaceStatusResponse(
+  operations: readonly string[],
+  extra: Record<string, unknown> = {},
+): Response {
+  return forwardedResponse({ schema: 1, template_ref: "minds-v1.2.3", operations, ...extra });
+}
+
+/** What the pass-through forwards from the shell of a workspace on a template
+ * from before the workspace routes: every operation with an older path then
+ * goes to the backend's handler. */
+export function olderTemplateStatusResponse(): Response {
+  return forwardedResponse({ detail: "Not Found" }, 404);
+}
+
+/** Whether `url` is the desktop asking the doorway of a workspace's machine what it serves. */
+export function isMachineStatusRequest(url: string): boolean {
+  return url.startsWith(MACHINE_PASSTHROUGH_PREFIX) && url.split("?")[0].endsWith(MACHINE_STATUS_PATH);
+}
+
+/** The backend's own answer for a workspace whose machine runs no doorway:
+ * every operation of the machine client then goes to the backend's handler. */
+export function noDoorwayResponse(): Response {
+  return jsonResponse({ error: "This workspace's machine runs no doorway", code: "NO_DOORWAY" }, 409);
+}
+
+/** What the pass-through forwards from a doorway that serves `operations`,
+ * and whatever else `extra` says. */
+export function doorwayStatusResponse(operations: readonly string[], extra: Record<string, unknown> = {}): Response {
+  return forwardedResponse({
+    doorway_version: "0.2.0",
+    latchkey_version: "3.27.0",
+    generation: 2,
+    role: "machine",
+    operations,
+    catalog_version: null,
+    agent_listener: { state: "SERVING", reason: null },
+    signed_listener: { state: "CLOSED" },
+    credential_store: "READABLE",
+    plugins: [],
+    ...extra,
+  });
+}
+
+/** A raw fetch whose every workspace is on a template from before the
+ * workspace routes and whose every machine runs no doorway, so each operation
+ * the front end composes goes to the backend's own handler, which the fake
+ * answers. Any other request has no answer, as on a transport with no raw
+ * fetch. */
+function olderTemplateStatusFetch(path: string): Promise<Response> {
+  if (isWorkspaceStatusRequest(path)) return Promise.resolve(olderTemplateStatusResponse());
+  if (isMachineStatusRequest(path)) return Promise.resolve(noDoorwayResponse());
+  return noRawFetch();
+}
+
+/** The raw fetch of an adapter whose fake answers results.
+ *
+ * Every workspace of such an adapter is on a template from before the
+ * workspace routes: its shell answers the status route a 404, which the fake
+ * never sees, so each operation with an older path reaches the backend's
+ * handler and the fake with it. Its machine runs no doorway, so each
+ * operation of the machine client reaches the backend's handler too. A connector call reaches the fake too, with
+ * the pass-through's path, and the fake's result goes back as the answer the
+ * pass-through forwarded (or as the backend's own, for a result that says
+ * so). Nothing else travels over a raw fetch here. */
+function rawOverJson(json: JsonRequester): Fetcher {
+  return async (path, init) => {
+    if (!path.startsWith(CONNECTOR_PASSTHROUGH_PREFIX)) return olderTemplateStatusFetch(path);
+    const result = await json(path, init);
+    if (result.status === 0) throw new Error("the fake answered that no response came");
+    const body = !result.ok && result.body instanceof TextResponseBody ? result.body.error : result.body;
+    const isBackendsOwn = !result.ok && result.answeredBy === "backend";
+    return isBackendsOwn ? jsonResponse(body, result.status) : forwardedResponse(body, result.status);
+  };
+}
+
+/** The desktop's adapter of a page served with `forwardOrigin` as the local
+ * forward's origin, over a backend that answers nothing. */
+export function platformWithForwardOrigin(forwardOrigin: string): PlatformAdapter {
+  return createDesktopAdapter(
+    desktopTransportOverJson(() => Promise.resolve({ ok: false, status: 0, body: null })),
+    () => forwardOrigin,
+  );
+}
+
+/** The desktop's adapter over a fake `fetch`. */
+export function platformOverFetch(fetcher: Fetcher): PlatformAdapter {
+  return createDesktopAdapter(desktopTransportOverFetch(fetcher));
+}
+
+/** `platform` with some of its capabilities replaced and everything else as
+ * it was: for a test of what one capability hides on a platform that has the
+ * rest. */
+export function withCapabilities(platform: PlatformAdapter, capabilities: Partial<Capabilities>): PlatformAdapter {
+  return Object.create(platform, {
+    capabilities: {
+      value: Object.create(platform.capabilities, Object.getOwnPropertyDescriptors(capabilities)) as Capabilities,
+    },
+  }) as PlatformAdapter;
+}
+
+/** `platform` with what was last read of each workspace's backups replaced
+ * by `readings`, and everything else as it was: for a page drawn from a
+ * reading that no workspace was asked for. */
+export function withBackupReadings(
+  platform: PlatformAdapter,
+  readings: Readonly<Record<string, BackupReading>>,
+): PlatformAdapter {
+  const real = platform.workspace.readings;
+  const workspace: PlatformAdapter["workspace"] = Object.create(platform.workspace, {
+    readings: {
+      value: {
+        refreshAll: () => real.refreshAll(),
+        refresh: (workspaceId) => real.refresh(workspaceId),
+        watch: (workspaceId) => real.watch(workspaceId),
+        subscribe: (listener) => real.subscribe(listener),
+        backupsOf: (workspaceId) => readings[workspaceId] ?? null,
+      } satisfies PlatformAdapter["workspace"]["readings"],
+    },
+  });
+  return Object.create(platform, { workspace: { value: workspace } }) as PlatformAdapter;
+}
+
+/** `platform` with its read of a machine's size replaced by `machineSize`,
+ * which is told whether the read asks for the resize offer too, and
+ * everything else as it was: for what a model does with its two reads of a
+ * size, whichever platform answers them. */
+export function withMachineSize(
+  platform: PlatformAdapter,
+  machineSize: (isResizeOfferIncluded: boolean) => RequestResult | Promise<RequestResult>,
+): PlatformAdapter {
+  const workspaces: PlatformAdapter["lifecycle"]["workspaces"] = Object.create(platform.lifecycle.workspaces, {
+    machineSize: {
+      value: async (_workspaceId: string, isResizeOfferIncluded: boolean) => machineSize(isResizeOfferIncluded),
+    },
+  });
+  const lifecycle: PlatformAdapter["lifecycle"] = Object.create(platform.lifecycle, {
+    workspaces: { value: workspaces },
+  });
+  return Object.create(platform, { lifecycle: { value: lifecycle } }) as PlatformAdapter;
+}
+
+/** `platform` with some of what its machine's credentials do replaced and
+ * everything else as it was: for what a page does with a sign-in, whichever
+ * platform runs one. */
+export function withMachineCredentials(
+  platform: PlatformAdapter,
+  credentials: Partial<MachineCredentials>,
+): PlatformAdapter {
+  const machine: PlatformAdapter["machine"] = {
+    ...platform.machine,
+    credentials: { ...platform.machine.credentials, ...credentials },
+  };
+  return Object.create(platform, { machine: { value: machine } }) as PlatformAdapter;
+}
+
+/** A browser sign-in as a platform that shows one hands it out: a browser
+ * made ready before anyone asked for a sign-in, with `overrides` in place of
+ * what that says. */
+export function signInSessionOf(overrides: Partial<SignInSession> = {}): SignInSession {
+  return {
+    service: null,
+    phase: "PREPARING",
+    frameUrl: null,
+    tabUrl: null,
+    expiresAt: null,
+    remember: null,
+    notice: null,
+    failure: null,
+    retry: () => undefined,
+    cancel: () => undefined,
+    ...overrides,
+  };
+}
+
+/** An adapter with no computer client and none of the capabilities a platform
+ * may lack, over the other clients of `platform` (one the helpers above
+ * built, so its fake still sees every request that is sent). No app runs on
+ * it: it is what shows that a page asks for a capability before it offers
+ * what the capability hides. `capabilities` gives some back, for a test of
+ * one on its own. The shell's facilities stay as `platform` reports them. */
+export function withoutComputer(platform: PlatformAdapter, capabilities: Partial<Capabilities> = {}): PlatformAdapter {
+  const shell = platform.capabilities;
+  return {
+    capabilities: {
+      hasComputer: false,
+      hasDeviceAccount: false,
+      hasMultipleAccounts: false,
+      hasAccountChoicePage: false,
+      hasLocalProviders: false,
+      hasBackupBrowsing: false,
+      hasMachinePermissions: false,
+      hasServiceSignIn: false,
+      hasAppUpdates: false,
+      hasOperationLogs: false,
+      hasBackupDestinationChoice: false,
+      hasPublishing: false,
+      hasTemplateChoice: false,
+      hasCreateChannelChoice: false,
+      get canQuitApp() {
+        return shell.canQuitApp;
+      },
+      get canRelaunchApp() {
+        return shell.canRelaunchApp;
+      },
+      get canPopOut() {
+        return shell.canPopOut;
+      },
+      get canConfigureShortcuts() {
+        return shell.canConfigureShortcuts;
+      },
+      get canOpenFullDiskAccessSettings() {
+        return shell.canOpenFullDiskAccessSettings;
+      },
+      get opensExternalLinks() {
+        return shell.opensExternalLinks;
+      },
+      ...capabilities,
+    },
+    // Read when asked for, as the adapter beneath makes its feed on first use.
+    get feed() {
+      return platform.feed;
+    },
+    connector: (accountId) => platform.connector(accountId),
+    workspace: platform.workspace,
+    machine: platform.machine,
+    lifecycle: platform.lifecycle,
+    account: platform.account,
+    computer: null,
+    get notices() {
+      return platform.notices;
+    },
+    routePrefix: platform.routePrefix,
+    readBootstrap: () => null,
+    startTracing: () => undefined,
+    span: (_name, fn) => fn(),
+  };
+}
+
+/** The requests a lifecycle fake answers, which the lifecycle models' fakes
+ * record against. */
+export interface LifecycleRequestsFake {
+  getJson(url: string): Promise<unknown | null>;
+  postJson(url: string, body: unknown): Promise<RequestOutcome>;
+  deleteResource(url: string): Promise<number>;
+  openEventSource(url: string): EventSourceLike;
+}
+
+/** The desktop's adapter over a lifecycle fake: each request a model sends
+ * reaches the fake's `getJson`, `postJson`, `deleteResource` or
+ * `openEventSource` with the URL the running app would ask for. A fake that
+ * answers null (or status 0) is a request that failed. Its workspaces are on
+ * a template from before the workspace routes unless `rawFetcher` answers
+ * their routes (`workspaceRoutesFetch`). */
+export function platformOverLifecycleDeps(fake: LifecycleRequestsFake, rawFetcher?: Fetcher): PlatformAdapter {
+  const request: JsonRequester = async (path, init) => {
+    const method = init?.method ?? "GET";
+    if (method === "GET") {
+      const body = await fake.getJson(path);
+      return body === null ? { ok: false, status: 500, body: null } : { ok: true, status: 200, body };
+    }
+    if (method === "DELETE") {
+      const status = await fake.deleteResource(path);
+      return status >= 200 && status < 300 ? { ok: true, status, body: null } : { ok: false, status, body: null };
+    }
+    const sent = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    const outcome = await fake.postJson(path, sent);
+    return outcome.status >= 200 && outcome.status < 300
+      ? { ok: true, status: outcome.status, body: outcome.body }
+      : { ok: false, ...outcome };
+  };
+  return createDesktopAdapter({
+    request,
+    json: request,
+    raw: rawFetcher ?? olderTemplateStatusFetch,
+    openEventSource: (path) => fake.openEventSource(path),
+  });
+}
+
+/** A raw fetch that answers every workspace's routes from `answer`, and
+ * whose workspaces serve `operations`: for a model over a lifecycle fake
+ * whose workspace is on a current template. `answer` is given the route's
+ * method, its own path (`/api/workspace/...`) and the JSON it was sent. */
+export function workspaceRoutesFetch(
+  operations: readonly string[],
+  answer: (method: string, path: string, body: unknown) => Response | Promise<Response>,
+): Fetcher {
+  return async (path, init) => {
+    if (!path.includes("/api/workspace/")) return noRawFetch();
+    const routePath = path.slice(path.indexOf("/api/workspace/"));
+    if (routePath === WORKSPACE_STATUS_PATH)
+      return forwardedResponse({ schema: 1, template_ref: "minds-v9.9.9", operations, compatibility: 1 });
+    const sent = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    return answer(init?.method ?? "GET", routePath, sent);
+  };
+}
+
+/** Whether `url` is where the share panel asks the connector which account an
+ * email address belongs to. */
+export function isResolveUserRequest(url: string): boolean {
+  return url.startsWith(CONNECTOR_PASSTHROUGH_PREFIX) && url.split("?")[0].endsWith("/users/resolve");
 }

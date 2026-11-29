@@ -3,6 +3,7 @@ from collections.abc import Mapping
 import pytest
 from pydantic import JsonValue
 
+from imbue.mngr_latchkey.mcp_metadata import MAX_AUTHORIZATION_SERVERS_READ
 from imbue.mngr_latchkey.mcp_metadata import McpLoginVerdictKind
 from imbue.mngr_latchkey.mcp_metadata import PublishedAuthorizationServer
 from imbue.mngr_latchkey.mcp_metadata import authorization_server_metadata_urls
@@ -122,6 +123,17 @@ def test_a_server_without_a_registration_endpoint_can_never_match() -> None:
     assert "registration endpoint none published" in describe_published_authorization_servers(verdict.published)
 
 
+def test_a_published_endpoint_that_is_not_a_url_matches_nothing() -> None:
+    documents = dict(_PUBLISHED)
+    documents["https://auth.atlassian.com/.well-known/oauth-authorization-server"] = {
+        "authorization_endpoint": _AUTHORIZE,
+        "token_endpoint": "https://[auth.atlassian.com/oauth/token",
+        "registration_endpoint": _REGISTER,
+    }
+    verdict = verify_mcp_login(_MCP_ENDPOINT, _AUTHORIZE, _TOKEN, _REGISTER, _Fetcher(documents))
+    assert verdict.kind == McpLoginVerdictKind.MISMATCH
+
+
 def test_the_root_resource_metadata_and_openid_metadata_are_fallbacks() -> None:
     documents: Mapping[str, JsonValue] = {
         "https://mcp.trello.com/.well-known/oauth-protected-resource": {"authorization_servers": [_ISSUER]},
@@ -162,6 +174,12 @@ def test_the_first_matching_authorization_server_of_several_verifies() -> None:
         {"https://mcp.trello.com/.well-known/oauth-protected-resource/mcp": {"authorization_servers": "nope"}},
         # An authorization server with nothing readable behind it.
         {"https://mcp.trello.com/.well-known/oauth-protected-resource/mcp": {"authorization_servers": [_ISSUER]}},
+        # An authorization server whose name is not a URL.
+        {
+            "https://mcp.trello.com/.well-known/oauth-protected-resource/mcp": {
+                "authorization_servers": ["https://[auth.atlassian.com"]
+            }
+        },
         # Readable, but without its endpoints.
         {
             "https://mcp.trello.com/.well-known/oauth-protected-resource/mcp": {"authorization_servers": [_ISSUER]},
@@ -176,3 +194,27 @@ def test_nothing_to_check_against_is_unpublished_not_a_refusal(documents: Mappin
     verdict = verify_mcp_login(_MCP_ENDPOINT, _AUTHORIZE, _TOKEN, _REGISTER, _Fetcher(documents))
     assert verdict.kind == McpLoginVerdictKind.UNPUBLISHED
     assert verdict.published == ()
+
+
+def test_a_long_list_of_authorization_servers_is_read_for_its_first_few_only() -> None:
+    issuers = [f"https://auth-{index}.example.com" for index in range(MAX_AUTHORIZATION_SERVERS_READ + 3)]
+    documents: dict[str, JsonValue] = {
+        "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": {
+            "resource": "https://mcp.example.com/mcp",
+            # An entry that names no server takes up none of the places.
+            "authorization_servers": ["", *issuers],
+        },
+    }
+    for issuer in issuers:
+        documents[f"{issuer}/.well-known/oauth-authorization-server"] = {
+            "issuer": issuer,
+            "authorization_endpoint": f"{issuer}/authorize",
+            "token_endpoint": f"{issuer}/token",
+        }
+    fetcher = _Fetcher(documents)
+
+    published = published_authorization_servers("https://mcp.example.com/mcp", fetcher)
+
+    assert published is not None
+    assert [server.issuer for server in published] == issuers[:MAX_AUTHORIZATION_SERVERS_READ]
+    assert not any(issuers[MAX_AUTHORIZATION_SERVERS_READ] in url for url in fetcher.requested)

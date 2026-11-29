@@ -57,19 +57,17 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudAuthSession
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudLeaseActiveCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudShareRefusedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import InvitationCliResult
 from imbue.minds.desktop_client.imbue_cloud_cli import InvitationOutcomeCliEntry
-from imbue.minds.desktop_client.imbue_cloud_cli import LiteLLMKeyMaterial
 from imbue.minds.desktop_client.imbue_cloud_cli import MachineSizeCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import MobileAccessLinkCliResult
-from imbue.minds.desktop_client.imbue_cloud_cli import NotificationPreferencesCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import R2BucketInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareCliRelayEndpoint
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareGrantsPushCliResult
-from imbue.minds.desktop_client.imbue_cloud_cli import ShareResponseCliResult
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeListingCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeMatchCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeOwnerCliInfo
@@ -77,6 +75,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeShareCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeTargetCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import SyncRecordsPullResult
 from imbue.minds.desktop_client.imbue_cloud_cli import UserIdentityCliInfo
+from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
 from imbue.minds.desktop_client.latchkey.permission_overview import clear_service_sign_in_options_cache
 from imbue.minds.desktop_client.latchkey_auto_register import LatchkeyAutoRegister
 from imbue.minds.desktop_client.minds_config import MindsConfig
@@ -84,6 +83,7 @@ from imbue.minds.desktop_client.mock_local_prerequisites_test import FakeHostPro
 from imbue.minds.desktop_client.notification import NotificationDispatcher
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.share_targets import WHOLE_MACHINE_SERVICE
+from imbue.minds.desktop_client.shared_with_me_store import SHARED_WITH_ME_DOCUMENT_KIND
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeDocumentStore
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeStore
 from imbue.minds.desktop_client.supertokens_routes import _web_login_flows
@@ -91,8 +91,12 @@ from imbue.minds.desktop_client.supertokens_routes import _web_login_flows_lock
 from imbue.minds.desktop_client.sync_scheduler import WorkspaceSyncScheduler
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_STORE_URL
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_USER_SEGMENT
+from imbue.minds.desktop_client.testing import FakeLeasingWorkspace
 from imbue.minds.desktop_client.testing import device_id_for_test
+from imbue.minds.desktop_client.testing import install_fake_leasing_workspace
+from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
+from imbue.minds.desktop_client.workspace_record_store import encode_encrypted_secrets
 from imbue.minds.primitives import ServiceName
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
@@ -106,6 +110,7 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr_imbue_cloud.errors import GRANTS_REFUSED_CODE
 from imbue.mngr_imbue_cloud.errors import SHARED_WITH_ME_UNAVAILABLE_CODE
+from imbue.mngr_imbue_cloud.wire_types import SUPPORTED_RECORD_FORMAT
 
 DEFAULT_SERVICE_NAME: ServiceName = ServiceName("web")
 
@@ -116,6 +121,22 @@ FAKE_CONNECTOR_URL: AnyUrl = AnyUrl("https://test--rsc-api.modal.run")
 TEST_RELAY_ENDPOINTS: tuple[ShareCliRelayEndpoint, ...] = (
     ShareCliRelayEndpoint(relay_id="relay-" + "1" * 16, endpoint="relay-us1.shares.example:7000"),
 )
+
+
+# What the connector stores for the fields a first push of a record leaves out.
+_ABSENT_SYNC_RECORD_FIELDS: Final[Mapping[str, object]] = {
+    "color": None,
+    "hosting_device_id": None,
+    "device_label": "",
+    "restored_from_host_id": None,
+    "backup_bucket": None,
+    "encrypted_secrets": None,
+}
+
+
+def _sync_record_as_answered(stored: Mapping[str, object]) -> dict[str, object]:
+    """A stored record as the connector answers it: no answer carries where the backups live."""
+    return {name: value for name, value in stored.items() if name != "backup_bucket"}
 
 
 class FakeImbueCloudCli(ImbueCloudCli):
@@ -134,7 +155,7 @@ class FakeImbueCloudCli(ImbueCloudCli):
     ``mngr`` process.
     """
 
-    # ``set_plan_error_to_raise`` holds an exception instance, which pydantic
+    # The ``*_error_to_raise`` fields hold exception instances, which pydantic
     # cannot schema-generate; allow arbitrary types for this test double.
     model_config = ConfigDict(frozen=False, extra="forbid", arbitrary_types_allowed=True)
 
@@ -174,26 +195,12 @@ class FakeImbueCloudCli(ImbueCloudCli):
             "plays the connector's structured quota refusal); honored by every create_share override"
         ),
     )
-    share_details_by_host_id: dict[str, ShareCliInfo] = Field(
-        default_factory=dict,
-        description=(
-            "Per host id, the full share row list_shares answers with (workspace id, stamps); a share "
-            "without an entry here is answered in the canned get_share_status shape"
-        ),
-    )
     relays_to_return: dict[str, tuple[str, ...]] = Field(
         default_factory=dict,
         description=(
             "Relay map list_share_relays returns. Empty (the default) makes the "
             "latency-based region picker a no-op, so tests never probe the network."
         ),
-    )
-
-    set_plan_calls: list[tuple[str, str]] = Field(
-        default_factory=list, description="(account email, plan) for every set_account_plan call, in order"
-    )
-    set_plan_error_to_raise: ImbueCloudCliError | None = Field(
-        default=None, description="When set, set_account_plan raises this instead of switching"
     )
 
     def auth_list(self) -> list[ImbueCloudAuthAccount]:
@@ -223,12 +230,6 @@ class FakeImbueCloudCli(ImbueCloudCli):
 
     def remove_account_by_email(self, email: str) -> None:
         self.accounts_to_return = [a for a in self.accounts_to_return if a.email != email]
-
-    def set_account_plan(self, account: str, plan: str) -> dict[str, Any]:
-        self.set_plan_calls.append((account, plan))
-        if self.set_plan_error_to_raise is not None:
-            raise self.set_plan_error_to_raise
-        return {"plan_name": plan}
 
     def auth_login(
         self,
@@ -317,20 +318,6 @@ class FakeImbueCloudCli(ImbueCloudCli):
         self.deleted_share_host_ids.append(host_id)
         self.shares_by_account.get(account, {}).pop(host_id, None)
 
-    def list_shares(self, *, account: str) -> list[ShareCliInfo]:
-        if self.is_share_lookup_failing:
-            raise ImbueCloudCliError("fake transient share listing failure")
-        rows: list[ShareCliInfo] = []
-        for host_id, state in self.shares_by_account.get(account, {}).items():
-            detailed = self.share_details_by_host_id.get(host_id)
-            if detailed is not None:
-                rows.append(detailed.model_copy_update(to_update(detailed.field_ref().state, state)))
-            else:
-                status = self.get_share_status(account=account, host_id=host_id)
-                assert status is not None
-                rows.append(status)
-        return rows
-
     def list_share_relays(self, *, account: str) -> dict[str, tuple[str, ...]]:
         return {region: tuple(endpoints) for region, endpoints in self.relays_to_return.items()}
 
@@ -364,12 +351,6 @@ class FakeImbueCloudCli(ImbueCloudCli):
         description=(
             "The granted accounts' records push_share_grants answers; None plays a connector that does not say"
         ),
-    )
-    notification_preferences_by_email: dict[str, NotificationPreferencesCliInfo] = Field(
-        default_factory=dict, description="account email -> preferences (the fake server state; absent means defaults)"
-    )
-    is_notification_preferences_failing: bool = Field(
-        default=False, description="When True, the notification preference calls raise ImbueCloudCliError"
     )
 
     def push_share_grants(
@@ -469,20 +450,6 @@ class FakeImbueCloudCli(ImbueCloudCli):
             raise self.invitation_outcomes_error_to_raise
         return list(self.invitation_outcomes_to_return)
 
-    def get_notification_preferences(self, *, account: str) -> NotificationPreferencesCliInfo:
-        if self.is_notification_preferences_failing:
-            raise ImbueCloudCliError("fake notification preferences failure")
-        return self.notification_preferences_by_email.get(account, NotificationPreferencesCliInfo())
-
-    def set_notification_preferences(
-        self, *, account: str, email_enabled: bool, in_app_enabled: bool
-    ) -> NotificationPreferencesCliInfo:
-        if self.is_notification_preferences_failing:
-            raise ImbueCloudCliError("fake notification preferences failure")
-        info = NotificationPreferencesCliInfo(email_enabled=email_enabled, in_app_enabled=in_app_enabled)
-        self.notification_preferences_by_email[account] = info
-        return info
-
     # The recipient's side of sharing (specs/shared-with-me/spec.md)
 
     shared_with_me_by_email: dict[str, SharedWithMeListingCliInfo] = Field(
@@ -497,22 +464,11 @@ class FakeImbueCloudCli(ImbueCloudCli):
         default=False,
         description="When True, list_shared_with_me refuses with shared_with_me_unavailable (an old connector)",
     )
-    share_responses: list[tuple[str, str, str | None]] = Field(
-        default_factory=list,
-        description="(account email, host id, response) for every respond_to_share / clear_share_response call",
-    )
-    share_response_error_to_raise: ImbueCloudCliError | None = Field(
-        default=None, description="When set, respond_to_share and clear_share_response raise it"
-    )
     browser_session_codes_minted: list[str] = Field(
         default_factory=list, description="Every account a browser session code was minted for, in order"
     )
     is_browser_session_code_failing: bool = Field(
         default=False, description="When True, mint_browser_session_code raises ImbueCloudCliError"
-    )
-    shared_with_me_call_order: list[str] = Field(
-        default_factory=list,
-        description="'mint' and 'respond' in the order the recipient-side calls began, for the open route's ordering",
     )
 
     def list_shared_with_me(self, *, account: str) -> SharedWithMeListingCliInfo:
@@ -525,44 +481,7 @@ class FakeImbueCloudCli(ImbueCloudCli):
             raise refused
         return self.shared_with_me_by_email.get(account, SharedWithMeListingCliInfo(matches=(), shares=()))
 
-    def _record_share_response(self, account: str, host_id: str, response: str | None) -> ShareResponseCliResult:
-        self.shared_with_me_call_order.append("respond")
-        if self.share_response_error_to_raise is not None:
-            raise self.share_response_error_to_raise
-        self.share_responses.append((account, host_id, response))
-        listing = self.shared_with_me_by_email.get(account)
-        share_key = host_id
-        if listing is not None:
-            updated_shares = []
-            for share in listing.shares:
-                if share.host_id != host_id:
-                    updated_shares.append(share)
-                    continue
-                share_key = share.share_key
-                if response == "reported":
-                    continue
-                status = response if response is not None else "invited"
-                updated_shares.append(share.model_copy_update(to_update(share.field_ref().status, status)))
-            self.shared_with_me_by_email[account] = SharedWithMeListingCliInfo(
-                matches=matches_of_shares(
-                    updated_shares, version=max((m.version for m in listing.matches), default=1)
-                ),
-                shares=tuple(updated_shares),
-            )
-        return ShareResponseCliResult(host_id=host_id, share_key=share_key, response=response)
-
-    def respond_to_share(self, *, account: str, host_id: str, response: str) -> ShareResponseCliResult:
-        return self._record_share_response(account, host_id, response)
-
-    def clear_share_response(self, *, account: str, host_id: str) -> ShareResponseCliResult:
-        return self._record_share_response(account, host_id, None)
-
-    def mint_browser_session_code(
-        self, *, account: str, on_process_claimed: Callable[[], None] | None = None
-    ) -> BrowserSessionCodeCliInfo:
-        self.shared_with_me_call_order.append("mint")
-        if on_process_claimed is not None:
-            on_process_claimed()
+    def mint_browser_session_code(self, *, account: str) -> BrowserSessionCodeCliInfo:
         if self.is_browser_session_code_failing:
             raise ImbueCloudCliError("fake browser session code failure")
         self.browser_session_codes_minted.append(account)
@@ -720,23 +639,6 @@ class FakeImbueCloudCli(ImbueCloudCli):
         self.machines = [stamped if entry.host_id == machine_ref else entry for entry in self.machines]
         return stamped
 
-    account_info_by_email: dict[str, dict[str, Any]] = Field(
-        default_factory=dict, description="The raw `account show` document get_account_info answers per account email"
-    )
-
-    account_show_failure: MngrCallResult | None = Field(
-        default=None,
-        description="When set, `account show` fails with this result, classified the way the real CLI classifies it",
-    )
-
-    def get_account_info(self, account: str) -> dict[str, Any]:
-        if self.account_show_failure is not None:
-            return self._expect_success(self.account_show_failure, "account show")
-        info = self.account_info_by_email.get(account)
-        if info is None:
-            raise ImbueCloudCliError(f"account show: connector unreachable for {account} (fake)")
-        return info
-
     # In-memory workspace-sync backend (mirrors the connector's semantics)
 
     sync_records_by_email: dict[str, dict[str, dict[str, object]]] = Field(
@@ -763,7 +665,9 @@ class FakeImbueCloudCli(ImbueCloudCli):
         self._check_sync_online("sync records pull")
         listing = self.shared_with_me_by_email.get(account)
         return SyncRecordsPullResult(
-            records=tuple(dict(record) for record in self.sync_records_by_email.get(account, {}).values()),
+            records=tuple(
+                _sync_record_as_answered(record) for record in self.sync_records_by_email.get(account, {}).values()
+            ),
             shared_agent_ids=tuple(sorted(self.shared_agent_ids_by_email.get(account, set()))),
             shared_with_me_matches=listing.matches if listing is not None else None,
         )
@@ -771,18 +675,19 @@ class FakeImbueCloudCli(ImbueCloudCli):
     def sync_record_push(self, account: str, record: Mapping[str, object]) -> dict[str, object]:
         self._check_sync_online("sync records push")
         # Mirrors the workspace-keyed connector: one row per workspace id,
-        # host_id is a mutable attribute, CAS on the row's revision.
+        # host_id is a mutable attribute, CAS on the row's revision, and a
+        # field the request leaves out keeps its stored value.
         by_workspace = self.sync_records_by_email.setdefault(account, {})
         workspace_id = str(record["agent_id"])
         existing = by_workspace.get(workspace_id)
         pushed_revision = int(str(record["revision"]))
         if existing is not None and pushed_revision != int(str(existing["revision"])) + 1:
             conflict = ImbueCloudSyncConflictCliError("sync records push: revision conflict")
-            conflict.stored_record = dict(existing)
+            conflict.stored_record = _sync_record_as_answered(existing)
             raise conflict
-        stored = dict(record)
+        stored = {**(existing if existing is not None else _ABSENT_SYNC_RECORD_FIELDS), **record}
         by_workspace[workspace_id] = stored
-        return dict(stored)
+        return _sync_record_as_answered(stored)
 
     def sync_record_delete(self, account: str, record_id: str) -> None:
         self._check_sync_online("sync records delete")
@@ -928,6 +833,27 @@ class FakeImbueCloudCli(ImbueCloudCli):
         self.sync_bundle_by_email.pop(account, None)
 
 
+class UnreachableBackupStoreCli(FakeImbueCloudCli):
+    """A connector that cannot reach the backup store: every ask for a repository is recorded and refused."""
+
+    def create_backup_repository(self, *, account: str, workspace_id: str) -> BackupRepositoryCredentials:
+        self.created_backup_repositories.append(workspace_id)
+        raise ImbueCloudCliError("backup-repo create: the backup store did not answer")
+
+
+class QuotaThenSuccessCli(FakeImbueCloudCli):
+    """Refuses a repository for want of room until ``quota_failures`` creates have been attempted."""
+
+    quota_failures: int = Field(default=1)
+    attempt_count: int = Field(default=0)
+
+    def create_backup_repository(self, *, account: str, workspace_id: str) -> BackupRepositoryCredentials:
+        self.attempt_count += 1
+        if self.attempt_count <= self.quota_failures:
+            raise ImbueCloudQuotaExceededCliError("backup-repo create: quota exceeded")
+        return super().create_backup_repository(account=account, workspace_id=workspace_id)
+
+
 class SucceedingCreateShareCli(FakeImbueCloudCli):
     """A ``create_share`` returning real relay coordinates, so the full client-side bring-up runs.
 
@@ -979,42 +905,6 @@ class SucceedingCreateShareCli(FakeImbueCloudCli):
         )
 
 
-class RecordingImbueCloudCli(FakeImbueCloudCli):
-    """``FakeImbueCloudCli`` that records ``create_litellm_key`` calls.
-
-    Returns a stub :class:`LiteLLMKeyMaterial` instead of spawning the real
-    ``mngr imbue_cloud keys litellm create`` subprocess so tests can run
-    fully offline.
-    """
-
-    create_calls: list[dict[str, object]] = Field(default_factory=list)
-
-    def create_litellm_key(
-        self,
-        *,
-        account: str,
-        alias: str | None = None,
-        max_budget: float | None = None,
-        budget_duration: str | None = None,
-        metadata: Mapping[str, str] | None = None,
-        is_rotate_on_exists: bool = False,
-    ) -> LiteLLMKeyMaterial:
-        self.create_calls.append(
-            {
-                "account": account,
-                "alias": alias,
-                "max_budget": max_budget,
-                "budget_duration": budget_duration,
-                "metadata": dict(metadata) if metadata is not None else None,
-                "is_rotate_on_exists": is_rotate_on_exists,
-            }
-        )
-        return LiteLLMKeyMaterial(
-            key=SecretStr("sk-fake-litellm-key"),
-            base_url=AnyUrl("https://litellm.example.com"),
-        )
-
-
 def make_share_probe_result(
     is_gateway_present: bool = True,
     is_share_env_present: bool = False,
@@ -1048,6 +938,27 @@ def make_fake_imbue_cloud_cli() -> FakeImbueCloudCli:
     return FakeImbueCloudCli(
         connector_url=FAKE_CONNECTOR_URL,
     )
+
+
+def seed_shared_with_me_entry(
+    cli: FakeImbueCloudCli,
+    email: str,
+    doc_id: str,
+    metadata: Mapping[str, Any],
+    document_format: int = 1,
+) -> None:
+    """Place an ACTIVE ``shared_with_me`` document on the fake server, as the app's page writes one there."""
+    by_doc_id = cli.sync_documents_by_email.setdefault(email, {}).setdefault(SHARED_WITH_ME_DOCUMENT_KIND, {})
+    existing = by_doc_id.get(doc_id)
+    by_doc_id[doc_id] = {
+        "kind": SHARED_WITH_ME_DOCUMENT_KIND,
+        "doc_id": doc_id,
+        "metadata": dict(metadata),
+        "encrypted_payload": None,
+        "state": "active",
+        "revision": 1 if existing is None else int(str(existing["revision"])) + 1,
+        "document_format": document_format,
+    }
 
 
 def make_shared_with_me_store_for_test(data_dir: Path, cli: ImbueCloudCli | None) -> SharedWithMeStore:
@@ -1135,6 +1046,22 @@ def make_shared_share(
     )
 
 
+_SHARED_TEST_RECIPIENT_USER_ID: Final[str] = "55555555-5555-5555-5555-555555555555"
+_SHARED_TEST_RECIPIENT_EMAIL: Final[str] = "viewer@example.com"
+
+
+def make_store_listing_the_shared_test_workspace(data_dir: Path, cli: FakeImbueCloudCli) -> SharedWithMeStore:
+    """A store on which ``SHARED_TEST_WORKSPACE_ID`` is listed as shared with an account here, not owned."""
+    seed_shared_with_me_listing(
+        cli, _SHARED_TEST_RECIPIENT_EMAIL, make_shared_share(SHARED_TEST_HOST_ID, SHARED_TEST_WORKSPACE_ID)
+    )
+    store = make_shared_with_me_store_for_test(data_dir, cli)
+    assert (
+        store.refresh(_SHARED_TEST_RECIPIENT_USER_ID, _SHARED_TEST_RECIPIENT_EMAIL, datetime.now(timezone.utc)) is True
+    )
+    return store
+
+
 def make_session_store_for_test(
     data_dir: Path,
     cli: ImbueCloudCli | None = None,
@@ -1196,6 +1123,68 @@ def push_remote_workspace_record(
     ]
     resolver = make_resolver_with_data(agents_json=json.dumps({"agents": agents}))
     session_store.associate_workspace(user_id, str(agent_id), resolver)
+
+
+TEST_CLOUD_PROVIDER_NAME: Final[str] = "imbue_cloud_alice"
+
+
+def plant_cloud_workspace_record(
+    cli: FakeImbueCloudCli, email: str, agent_id: AgentId, *, revision: int = 2, **fields: object
+) -> dict[str, object]:
+    """Have the fake connector hold a record another client wrote, with ``fields`` over a cloud row's defaults."""
+    wire = ReplicaRecord(
+        host_id="host-1", agent_id=str(agent_id), display_name="record name", provider_kind=TEST_CLOUD_PROVIDER_NAME
+    ).to_wire(revision)
+    wire.update({"device_label": "another-desktop", **fields})
+    cli.sync_records_by_email.setdefault(email, {})[str(agent_id)] = wire
+    return wire
+
+
+def make_resolver_with_labelled_cloud_workspace(
+    agent_id: AgentId, display_name: str, color: str | None = None, host_id: HostId | None = None
+) -> MngrCliBackendResolver:
+    """A discovery view of one cloud workspace whose labels say ``display_name`` and ``color``."""
+    labels = {"is_primary": "true", "workspace_display_name": display_name}
+    if color is not None:
+        labels["color"] = color
+    host = {"name": "my-ws"} if host_id is None else {"id": str(host_id), "name": "my-ws"}
+    agent = {"id": str(agent_id), "labels": labels, "host": host, "provider": TEST_CLOUD_PROVIDER_NAME}
+    return make_resolver_with_data(agents_json=json.dumps({"agents": [agent]}))
+
+
+def rewrite_record_as_a_newer_app(
+    cli: FakeImbueCloudCli, record_store: WorkspaceRecordStore, user_id: str, email: str, agent_id: AgentId
+) -> None:
+    """Have the connector hold ``agent_id``'s record as a newer app wrote it, and this device read it."""
+    server_row = cli.sync_records_by_email[email][str(agent_id)]
+    cli.sync_records_by_email[email][str(agent_id)] = {
+        **server_row,
+        "revision": int(str(server_row["revision"])) + 1,
+        "record_format": SUPPORTED_RECORD_FORMAT + 1,
+    }
+    record_store.pull(user_id, email)
+
+
+def rewrite_record_secrets_as_another_client(
+    cli: FakeImbueCloudCli, email: str, agent_id: AgentId, dek: bytes, secrets: Mapping[str, object]
+) -> None:
+    """Have the connector hold ``secrets`` as the encrypted part of ``agent_id``'s record, written by another client."""
+    server_row = cli.sync_records_by_email[email][str(agent_id)]
+    cli.sync_records_by_email[email][str(agent_id)] = {
+        **server_row,
+        "revision": int(str(server_row["revision"])) + 1,
+        "encrypted_secrets": encode_encrypted_secrets(dek, json.dumps(secrets).encode("utf-8")),
+    }
+
+
+def write_replica_as_an_earlier_build(paths: InstallationPaths, user_id: str, row: ReplicaRecord) -> None:
+    """Leave ``row`` as the account's replica, as a build from before a row named its changes wrote it."""
+    records_dir = paths.data_dir / "workspace_records"
+    records_dir.mkdir(parents=True, exist_ok=True)
+    row_of_that_build = row.model_dump(
+        mode="json", exclude={"dirty_fields", "pending_secrets_actions", "access_material_parity_hash"}
+    )
+    (records_dir / f"{user_id}.json").write_text(json.dumps({"records": [row_of_that_build]}))
 
 
 def associate_hosted_workspace(
@@ -1402,6 +1391,15 @@ def agent_id() -> AgentId:
 
 
 @pytest.fixture
+def doorways_to_stop() -> Iterator[list[LocalDoorway]]:
+    """Doorways a test built: each one a test appends is stopped when the test ends, started or not."""
+    doorways: list[LocalDoorway] = []
+    yield doorways
+    for doorway in doorways:
+        doorway.stop()
+
+
+@pytest.fixture
 def root_concurrency_group() -> Iterator[ConcurrencyGroup]:
     """Root ``ConcurrencyGroup`` for tests that construct something requiring one.
 
@@ -1437,6 +1435,12 @@ def build_latchkey_auto_register(
     yield build
     for auto_register in built:
         auto_register.stop()
+
+
+@pytest.fixture
+def leasing_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeLeasingWorkspace:
+    """A fake workspace with a backup lease of its own, which a stub ``mngr exec`` on ``PATH`` reaches."""
+    return install_fake_leasing_workspace(tmp_path, monkeypatch)
 
 
 @pytest.fixture

@@ -70,7 +70,7 @@ from imbue.minds.desktop_client.ui_models import UiRequestsMessage
 from imbue.minds.desktop_client.ui_models import UiSnapshot
 from imbue.minds.desktop_client.ui_models import UiWorkspaceRefreshMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspaceStoppedMessage
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspacesMessage
 from imbue.minds.errors import MindError
 from imbue.mngr.errors import MngrError
@@ -93,7 +93,7 @@ _UiDiffedMessage = (
     | UiRequestsMessage
     | UiNotificationsMessage
     | UiDiscoveryHealthMessage
-    | UiWorkspaceUpdatesMessage
+    | UiWorkspaceUpdateFactsMessage
     | UiEnvironmentMessage
 )
 
@@ -114,7 +114,7 @@ class _DerivedInstallState(FrozenModel):
     requests: UiRequestsMessage | None = Field(description="Every pending request")
     notifications: UiNotificationsMessage | None = Field(description="The whole feed")
     discovery_health: UiDiscoveryHealthMessage | None = Field(description="Discovery pipeline health")
-    workspace_updates: UiWorkspaceUpdatesMessage | None = Field(description="Every workspace's update state")
+    workspace_updates: UiWorkspaceUpdateFactsMessage | None = Field(description="Every workspace's update state")
     environment: UiEnvironmentMessage | None = Field(description="This device's condition")
 
 
@@ -147,7 +147,7 @@ class UiStatePublisher(MutableModel):
     derive_health_states: Callable[[], tuple[UiHealthMessage, ...]] = Field(
         frozen=True, description="Per-workspace health snapshot for connect-time state"
     )
-    derive_workspace_updates: Callable[[], UiWorkspaceUpdatesMessage] = Field(
+    derive_workspace_updates: Callable[[], UiWorkspaceUpdateFactsMessage] = Field(
         frozen=True, description="Current per-workspace update state"
     )
     derive_account_update_settings: Callable[[str], tuple[tuple[int, int], bool]] = Field(

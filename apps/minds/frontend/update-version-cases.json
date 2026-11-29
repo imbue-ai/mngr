@@ -1,0 +1,534 @@
+{
+  "about": [
+    "The cases both implementations of a workspace's update detection and of the minds-v* version rules are",
+    "tested against: the desktop's backend (imbue/minds/desktop_client/workspace_update_state.py,",
+    "derive_update_detection, and minds_version.py) and the front end (src/platform/workspace/updateRow.ts,",
+    "deriveUpdateDetection, and updateRecords.ts, parseMindsVersion and isMindsVersionBefore).",
+    "'detections': the ref of a workspace's version against the ref of a ceiling, and the availability the",
+    "workspace reads with on each release channel. A null ref is one nobody could read. 'unknown_reason' is",
+    "which side had no version when the availability is UNKNOWN, and null otherwise. The ceiling is the",
+    "client's own build's, so a missing one is NO_APP_VERSION.",
+    "'ascending': lists of tags in which every tag sorts before every tag after it, and none sorts before",
+    "itself or before a tag ahead of it.",
+    "'same_version': groups of refs that read as one version, none of which sorts before another.",
+    "'not_versions': refs that are no minds-v* version.",
+    "The detections are written for the two floors named here: a release that raises one rewrites the",
+    "cases around it."
+  ],
+  "oldest_in_place_updatable_version": "minds-v0.3.10",
+  "security_floor_version": "minds-v0.9.0",
+  "detections": [
+    {
+      "about": "Below the ceiling.",
+      "workspace_ref": "minds-v0.3.12",
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "At the ceiling.",
+      "workspace_ref": "minds-v0.4.1",
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "UP_TO_DATE",
+        "BETA": "UP_TO_DATE",
+        "ALPHA": "UP_TO_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "Above the ceiling: there is nothing to run in the workspace.",
+      "workspace_ref": "minds-v0.5.0",
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "APP_BEHIND",
+        "BETA": "APP_BEHIND",
+        "ALPHA": "APP_BEHIND"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "A newer minor release is out of date on every channel.",
+      "workspace_ref": "minds-v0.9.3",
+      "ceiling_ref": "minds-v0.10.0",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.7.9",
+      "ceiling_ref": "minds-v0.8.4",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.9.5",
+      "ceiling_ref": "minds-v1.0.0",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.8.3",
+      "ceiling_ref": "minds-v0.9.0-rc.1",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "Behind by a patch or a prerelease alone: a patch, except on the channel that is offered every release.",
+      "workspace_ref": "minds-v0.8.3",
+      "ceiling_ref": "minds-v0.8.4",
+      "availability": {
+        "STABLE": "PATCH_AVAILABLE",
+        "BETA": "PATCH_AVAILABLE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.8.0",
+      "ceiling_ref": "minds-v0.8.4",
+      "availability": {
+        "STABLE": "PATCH_AVAILABLE",
+        "BETA": "PATCH_AVAILABLE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.10.0-rc.1",
+      "ceiling_ref": "minds-v0.10.0",
+      "availability": {
+        "STABLE": "PATCH_AVAILABLE",
+        "BETA": "PATCH_AVAILABLE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "A ref is read past the whitespace around it.",
+      "workspace_ref": " minds-v0.8.3\n",
+      "ceiling_ref": "minds-v0.8.4 ",
+      "availability": {
+        "STABLE": "PATCH_AVAILABLE",
+        "BETA": "PATCH_AVAILABLE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.8.4",
+      "ceiling_ref": "minds-v0.8.3",
+      "availability": {
+        "STABLE": "APP_BEHIND",
+        "BETA": "APP_BEHIND",
+        "ALPHA": "APP_BEHIND"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.10.0",
+      "ceiling_ref": "minds-v0.10.0",
+      "availability": {
+        "STABLE": "UP_TO_DATE",
+        "BETA": "UP_TO_DATE",
+        "ALPHA": "UP_TO_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.10.1",
+      "ceiling_ref": "minds-v0.10.0",
+      "availability": {
+        "STABLE": "APP_BEHIND",
+        "BETA": "APP_BEHIND",
+        "ALPHA": "APP_BEHIND"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "Below the security floor, with a ceiling that is not: a security update whatever the gap and the channel.",
+      "workspace_ref": "minds-v0.9.0-rc.1",
+      "ceiling_ref": "minds-v0.9.0",
+      "availability": {
+        "STABLE": "SECURITY_UPDATE",
+        "BETA": "SECURITY_UPDATE",
+        "ALPHA": "SECURITY_UPDATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.9.0-rc.3",
+      "ceiling_ref": "minds-v0.9.2",
+      "availability": {
+        "STABLE": "SECURITY_UPDATE",
+        "BETA": "SECURITY_UPDATE",
+        "ALPHA": "SECURITY_UPDATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.8.7",
+      "ceiling_ref": "minds-v0.9.0",
+      "availability": {
+        "STABLE": "SECURITY_UPDATE",
+        "BETA": "SECURITY_UPDATE",
+        "ALPHA": "SECURITY_UPDATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.8.3",
+      "ceiling_ref": "minds-v0.10.1",
+      "availability": {
+        "STABLE": "SECURITY_UPDATE",
+        "BETA": "SECURITY_UPDATE",
+        "ALPHA": "SECURITY_UPDATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "At the security floor: the minor-release rule decides.",
+      "workspace_ref": "minds-v0.9.0",
+      "ceiling_ref": "minds-v0.9.2",
+      "availability": {
+        "STABLE": "PATCH_AVAILABLE",
+        "BETA": "PATCH_AVAILABLE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.9.0",
+      "ceiling_ref": "minds-v0.10.0",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.9.0",
+      "ceiling_ref": "minds-v0.9.0",
+      "availability": {
+        "STABLE": "UP_TO_DATE",
+        "BETA": "UP_TO_DATE",
+        "ALPHA": "UP_TO_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "A ceiling below the security floor cannot deliver the fix, so the minor-release rule decides.",
+      "workspace_ref": "minds-v0.8.3",
+      "ceiling_ref": "minds-v0.8.7",
+      "availability": {
+        "STABLE": "PATCH_AVAILABLE",
+        "BETA": "PATCH_AVAILABLE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.7.9",
+      "ceiling_ref": "minds-v0.8.7",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.8.7",
+      "ceiling_ref": "minds-v0.9.0-rc.2",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "Below the in-place cutoff: recreation comes first, and needs only the workspace's side.",
+      "workspace_ref": "minds-v0.3.9",
+      "ceiling_ref": "minds-v0.9.0",
+      "availability": {
+        "STABLE": "NEEDS_RECREATION",
+        "BETA": "NEEDS_RECREATION",
+        "ALPHA": "NEEDS_RECREATION"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.3.9",
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "NEEDS_RECREATION",
+        "BETA": "NEEDS_RECREATION",
+        "ALPHA": "NEEDS_RECREATION"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.3.9",
+      "ceiling_ref": "main",
+      "availability": {
+        "STABLE": "NEEDS_RECREATION",
+        "BETA": "NEEDS_RECREATION",
+        "ALPHA": "NEEDS_RECREATION"
+      },
+      "unknown_reason": null
+    },
+    {
+      "workspace_ref": "minds-v0.2.0",
+      "ceiling_ref": null,
+      "availability": {
+        "STABLE": "NEEDS_RECREATION",
+        "BETA": "NEEDS_RECREATION",
+        "ALPHA": "NEEDS_RECREATION"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "A prerelease of the cutoff release is below it.",
+      "workspace_ref": "minds-v0.3.10-rc.1",
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "NEEDS_RECREATION",
+        "BETA": "NEEDS_RECREATION",
+        "ALPHA": "NEEDS_RECREATION"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "The cutoff release itself is updated in place.",
+      "workspace_ref": "minds-v0.3.10",
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "OUT_OF_DATE",
+        "BETA": "OUT_OF_DATE",
+        "ALPHA": "OUT_OF_DATE"
+      },
+      "unknown_reason": null
+    },
+    {
+      "about": "A ceiling that names no version: a development build badges nothing.",
+      "workspace_ref": "minds-v0.8.7",
+      "ceiling_ref": "gabriel/some-branch",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_APP_VERSION"
+    },
+    {
+      "workspace_ref": "minds-v0.3.10",
+      "ceiling_ref": "main",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_APP_VERSION"
+    },
+    {
+      "workspace_ref": "minds-v0.9.1",
+      "ceiling_ref": null,
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_APP_VERSION"
+    },
+    {
+      "workspace_ref": "minds-v0.9.1",
+      "ceiling_ref": "minds-v0.10",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_APP_VERSION"
+    },
+    {
+      "about": "A workspace with no version anybody could read is never said to be behind.",
+      "workspace_ref": null,
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_MACHINE_VERSION"
+    },
+    {
+      "workspace_ref": "my-own-template",
+      "ceiling_ref": "minds-v0.4.1",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_MACHINE_VERSION"
+    },
+    {
+      "workspace_ref": "",
+      "ceiling_ref": "minds-v0.9.1",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_MACHINE_VERSION"
+    },
+    {
+      "about": "A tag that is not written as a release is no version, however close it comes.",
+      "workspace_ref": "minds-v0.8",
+      "ceiling_ref": "minds-v0.9.1",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_MACHINE_VERSION"
+    },
+    {
+      "workspace_ref": "v0.8.3",
+      "ceiling_ref": "minds-v0.9.1",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_MACHINE_VERSION"
+    },
+    {
+      "workspace_ref": "minds-v0.8.3-",
+      "ceiling_ref": "minds-v0.9.1",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_MACHINE_VERSION"
+    },
+    {
+      "workspace_ref": "minds-v0.8.3+build",
+      "ceiling_ref": "minds-v0.9.1",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_MACHINE_VERSION"
+    },
+    {
+      "about": "Neither side readable: the missing ceiling is named, since it explains every workspace at once.",
+      "workspace_ref": null,
+      "ceiling_ref": "main",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_APP_VERSION"
+    },
+    {
+      "workspace_ref": "",
+      "ceiling_ref": "",
+      "availability": {
+        "STABLE": "UNKNOWN",
+        "BETA": "UNKNOWN",
+        "ALPHA": "UNKNOWN"
+      },
+      "unknown_reason": "NO_APP_VERSION"
+    }
+  ],
+  "ascending": [
+    [
+      "minds-v0.3.9",
+      "minds-v0.3.10",
+      "minds-v0.4.0-1",
+      "minds-v0.4.0-2",
+      "minds-v0.4.0-10",
+      "minds-v0.4.0-RC",
+      "minds-v0.4.0-alpha",
+      "minds-v0.4.0-alpha.1",
+      "minds-v0.4.0-alpha.beta",
+      "minds-v0.4.0-beta",
+      "minds-v0.4.0-rc",
+      "minds-v0.4.0-rc.1",
+      "minds-v0.4.0-rc.2",
+      "minds-v0.4.0-rc.10",
+      "minds-v0.4.0-rc..1",
+      "minds-v0.4.0-rc-1",
+      "minds-v0.4.0-rc1",
+      "minds-v0.4.0-rc10",
+      "minds-v0.4.0-rc2",
+      "minds-v0.4.0",
+      "minds-v0.4.1",
+      "minds-v0.10.0",
+      "minds-v1.0.0-rc.1",
+      "minds-v1.0.0",
+      "minds-v10.0.0"
+    ]
+  ],
+  "same_version": [
+    [
+      "minds-v0.4.1",
+      " minds-v0.4.1\n",
+      "\tminds-v0.4.1 ",
+      "minds-v00.04.01"
+    ],
+    [
+      "minds-v0.4.0-rc.1",
+      "minds-v0.4.0-rc.01"
+    ],
+    [
+      "minds-v0.4.0-a+b",
+      "minds-v0.4.0-a+b\r\n"
+    ]
+  ],
+  "not_versions": [
+    null,
+    "",
+    "   ",
+    "main",
+    "gabriel/some-branch",
+    "my-own-template",
+    "v1.2.3",
+    "1.2.3",
+    "minds-1.2.3",
+    "Minds-v1.2.3",
+    "refs/tags/minds-v1.2.3",
+    "minds-v1.2",
+    "minds-v1.2.3.4",
+    "minds-v1.2.x",
+    "minds-v-1.2.3",
+    "minds-v1.2.3-",
+    "minds-v1.2.3+b",
+    "minds-v1.2.3 rc",
+    "minds-v1.2.3\nminds-v1.2.4"
+  ]
+}

@@ -1,0 +1,98 @@
+// How the web's front end reaches the connector: from a page the connector
+// itself serves, so every request is to the page's own origin and carries the
+// browser session's cookies.
+//
+// The readers of a failed connector call (`connector/failure.ts`) were
+// written for the desktop, where a request travels through a pass-through of
+// the local backend that marks every answer it forwards. Here nothing stands
+// between the page and the connector, so every answer that arrives is the
+// connector's own and is given the same mark: a failure then reads as it
+// does on the desktop, and a request nothing answered still reads as nobody's.
+
+import { UPSTREAM_MARK_HEADER } from "../result";
+import type { Fetcher } from "../result";
+import { builtDeployId } from "./deploy";
+
+/** The header by which a client names itself to the connector, which records
+ * it in its access log: a browser does not let a page set `User-Agent`. */
+export const CLIENT_HEADER = "X-Imbue-Client";
+
+const SESSION_REFRESH_PATH = "/accounts/auth/session/refresh";
+const HTTP_UNAUTHORIZED = 401;
+
+export interface WebConnectorFetcherOptions {
+  /** How the page reaches its own origin. The running app's is the global
+   * `fetch`, read when a request is sent so that a test's replacement is used. */
+  readonly fetch?: Fetcher;
+  /** The deploy this page was built for, which the client header names. */
+  readonly deployId?: string;
+  /** Called each time the connector stands by a 401 after it was asked to
+   * renew the session: the account is signed out of this browser. */
+  readonly onSessionGone?: () => void;
+}
+
+function globalFetcher(): Fetcher {
+  return (path, init) => fetch(path, init);
+}
+
+/** `response` as the connector's own answer. A response cannot be given a
+ * header once it has arrived, so it is handed on as a new one over the same
+ * body. */
+function asConnectorsAnswer(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set(UPSTREAM_MARK_HEADER, "1");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/** A fetcher for the connector that served the page. A request the connector
+ * answers 401 has the session renewed once and is then sent once more; a
+ * connector that refuses to renew it leaves the 401 as the answer. */
+export function createWebConnectorFetcher(
+  options: WebConnectorFetcherOptions = {},
+): Fetcher {
+  const send = options.fetch ?? globalFetcher();
+  const clientName = `web/${options.deployId ?? builtDeployId()}`;
+  // Every request that meets a lapsed session waits on one renewal: the
+  // connector reads a second use of the same refresh token as a stolen one.
+  let renewal: Promise<Response> | null = null;
+
+  function sendAsClient(path: string, init?: RequestInit): Promise<Response> {
+    const headers = new Headers(init?.headers);
+    headers.set(CLIENT_HEADER, clientName);
+    return send(path, { credentials: "same-origin", ...init, headers });
+  }
+
+  function renewSession(): Promise<Response> {
+    renewal ??= sendAsClient(SESSION_REFRESH_PATH, { method: "POST" }).finally(
+      () => {
+        renewal = null;
+      },
+    );
+    return renewal;
+  }
+
+  return async (path, init) => {
+    const first = await sendAsClient(path, init);
+    if (first.status !== HTTP_UNAUTHORIZED) return asConnectorsAnswer(first);
+    const renewed = await renewSession();
+    if (renewed.ok) return asConnectorsAnswer(await sendAsClient(path, init));
+    if (renewed.status === HTTP_UNAUTHORIZED) {
+      options.onSessionGone?.();
+      return asConnectorsAnswer(first);
+    }
+    // A renewal that failed some other way gave no verdict on the session, so
+    // its failure is the answer and the 401 is not: a caller that reads a 401
+    // as a sign-out must not be handed one the connector did not stand by.
+    return asConnectorsAnswer(
+      new Response(await renewed.clone().text(), {
+        status: renewed.status,
+        statusText: renewed.statusText,
+        headers: renewed.headers,
+      }),
+    );
+  };
+}

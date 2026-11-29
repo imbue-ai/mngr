@@ -34,6 +34,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
+from imbue.minds.desktop_client.workspace_record_store import is_record_too_new
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.mngr_imbue_cloud.config import get_active_profile_dir
 from imbue.mngr_imbue_cloud.config import get_sessions_dir
@@ -373,8 +374,9 @@ class MultiAccountSessionStore(MutableModel):
     ) -> None:
         """Create-path association: seed the record now, queued for push.
 
-        Runs right after ``mngr create`` returns the canonical ids -- before
-        discovery has seen the workspace -- so the record starts with the form
+        Runs once the new workspace has confirmed its initial data, or has
+        failed to in the time the create allows, as one of the create's last
+        steps, so the record starts with the form
         metadata plus whatever this device already holds: the provider is the
         instance the create addressed (``provider_kind``; a cloud row without
         one is the account's Imbue Cloud instance), and its per-host material
@@ -391,7 +393,6 @@ class MultiAccountSessionStore(MutableModel):
         account = self._require_account(user_id)
         if provider_kind is None:
             provider_kind = imbue_cloud_provider_name_for_user(str(account.user_id)) if is_cloud_row else ""
-        built_secrets = self.record_store.build_encrypted_secrets(user_id, agent_id, host_id, provider_kind, None)
         seed = ReplicaRecord(
             host_id=host_id,
             agent_id=agent_id,
@@ -400,11 +401,73 @@ class MultiAccountSessionStore(MutableModel):
             provider_kind=provider_kind,
             hosting_device_id=None if is_cloud_row else self.record_store.device_id,
             device_label=self.record_store.device_label,
-            encrypted_secrets=built_secrets.encrypted if built_secrets is not None else None,
-            secrets_content_hash=built_secrets.content_hash if built_secrets is not None else None,
         )
-        self.record_store.upsert_local_record(user_id, account.email, seed)
+        self.record_store.seed_created_record(user_id, account.email, seed)
         logger.info("Associated created machine {} with user {}", agent_id, user_id[:8])
+
+    def _email_of_signed_in_owner(self, agent_id: str) -> str | None:
+        """The email of the signed-in account whose record names ``agent_id``, or None when there is none here."""
+        account = self.get_account_for_workspace(agent_id)
+        return str(account.email) if account is not None else None
+
+    def set_backup_credentials_in_record(self, agent_id: str) -> None:
+        """Tell a workspace's record that its backups were set up, or moved, with the credentials this device holds.
+
+        Does nothing for a workspace under no account. For one whose account
+        is signed out here, the change is owed to the record until it signs in.
+        """
+        if self.record_store is not None:
+            self.record_store.set_backup_credentials(agent_id, self._email_of_signed_in_owner(agent_id))
+
+    def set_doorway_answer_key_in_record(self, agent_id: str) -> None:
+        """Tell a workspace's record the key its doorway signs answers with, as this device knows it now.
+
+        Does nothing for a workspace under no account. See ``WorkspaceRecordStore.set_doorway_answer_key``.
+        """
+        if self.record_store is not None:
+            self.record_store.set_doorway_answer_key(agent_id, self._email_of_signed_in_owner(agent_id))
+
+    def archive_backup_credentials_in_record(self, agent_id: str) -> None:
+        """Tell a workspace's record that its backups were turned off here; as :meth:`set_backup_credentials_in_record`."""
+        if self.record_store is not None:
+            self.record_store.archive_backup_credentials(agent_id, self._email_of_signed_in_owner(agent_id))
+
+    def backup_credentials_digest_in_record(self, agent_id: str) -> str | None:
+        """The digest of the backup credentials a workspace's record says it uses; None when there is none to compare.
+
+        See ``WorkspaceRecordStore.backup_credentials_digest_in_record``.
+        """
+        if self.record_store is None:
+            return None
+        return self.record_store.backup_credentials_digest_in_record(agent_id)
+
+    def is_backup_credentials_change_refused_by_record(self, agent_id: str) -> bool:
+        """Whether a workspace's record takes no change of its backup credentials from this app.
+
+        See ``WorkspaceRecordStore.is_backup_credentials_change_refused``.
+        """
+        return self.record_store is not None and self.record_store.is_backup_credentials_change_refused(agent_id)
+
+    def set_display_name_in_record(self, agent_id: str, display_name: str) -> None:
+        """Write a rename made here to a workspace's record, which is the truth for its name.
+
+        Does nothing for a workspace under no account. Raises
+        ``WorkspaceRecordTooNewError`` for a record a newer app wrote.
+        """
+        if self.record_store is not None:
+            self.record_store.set_display_name(agent_id, self._email_of_signed_in_owner(agent_id), display_name)
+
+    def set_color_in_record(self, agent_id: str, color: str) -> None:
+        """Write a recolour made here to a workspace's record; as :meth:`set_display_name_in_record`."""
+        if self.record_store is not None:
+            self.record_store.set_color(agent_id, self._email_of_signed_in_owner(agent_id), color)
+
+    def is_record_written_by_a_newer_app(self, agent_id: str) -> bool:
+        """Whether ``agent_id`` has an active record this app may not write."""
+        if self.record_store is None:
+            return False
+        found = self.record_store.find_active_record(agent_id)
+        return found is not None and is_record_too_new(found[1])
 
     def disassociate_workspace(self, user_id: str, agent_id: str) -> None:
         """Remove ``agent_id``'s record (the workspace becomes private; requires connectivity)."""

@@ -2309,17 +2309,9 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
             # chosen workspace name. Try this provider's configured host_dir
             # first, then the other known layouts, so mixed pool generations
             # both lease correctly whichever layout this client is configured for.
-            with log_span("Rewriting the host name in the data.json of leased host {}", host_id):
-                leased_host_dir = _rewrite_container_host_name(
-                    vps_address=lease_result.vps_address,
-                    container_ssh_port=lease_result.container_ssh_port,
-                    private_key_path=final_private_key,
-                    known_hosts_path=known_hosts_path,
-                    new_host_name=str(name),
-                    data_json_paths=tuple(
-                        f"{candidate}/data.json" for candidate in (str(self.host_dir), *self._fallback_host_dirs())
-                    ),
-                )
+            leased_host_dir = self._rename_leased_host_record(
+                host_id, lease_result, final_private_key, known_hosts_path, name
+            )
             # Record before building the host: the rewrite just proved which
             # layout this pool host carries, and no discovery pass has run for
             # it yet, so this is the only thing standing between a mismatched
@@ -2336,6 +2328,27 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
             time.monotonic() - leased_at,
         )
         return host
+
+    def _rename_leased_host_record(
+        self,
+        host_id: HostId,
+        lease_result: LeaseResult,
+        private_key_path: Path,
+        known_hosts_path: Path,
+        name: HostName,
+    ) -> str:
+        """Rewrite the host name in the leased container's host record; returns the host_dir the record lives in."""
+        with log_span("Rewriting the host name in the data.json of leased host {}", host_id):
+            return _rewrite_container_host_name(
+                vps_address=lease_result.vps_address,
+                container_ssh_port=lease_result.container_ssh_port,
+                private_key_path=private_key_path,
+                known_hosts_path=known_hosts_path,
+                new_host_name=str(name),
+                data_json_paths=tuple(
+                    f"{candidate}/data.json" for candidate in (str(self.host_dir), *self._fallback_host_dirs())
+                ),
+            )
 
     def _create_host_slow_path(
         self,

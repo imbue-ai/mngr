@@ -3,6 +3,9 @@
 // says the same thing for a live attempt and for one read back from its record.
 
 import type { CreateAttemptFailure, CreateAttemptQuotaRefusal, CreateAttemptRequestSummary } from "./create";
+import type { Capabilities } from "../platform/capabilities";
+import { newerWorkspaceSentence } from "../platform/workspace/routes";
+import type { GettingCurrent } from "../platform/workspace/routes";
 import { fallbackErrorSentence } from "./errors";
 
 const INTERRUPTED_LEAD = "The app closed while this workspace was being created.";
@@ -19,15 +22,30 @@ export interface FailureCopy {
   message: string;
   /** Retry can help, possibly once the person deals with the cause outside Imbue Studio. */
   isRetryOffered: boolean;
-  /** Imbue Cloud refused the create, so running the workspace on this computer is a way forward. */
+  /** Imbue Cloud refused the create, and the workspace can be run on this computer instead. */
   isRunHereOffered: boolean;
   /** The account can't use Imbue Cloud at all, so running here turns its Imbue Cloud backups and sharing off. */
   isImbueCloudUnusable: boolean;
-  /** This version is too old for Imbue Cloud, so updating Imbue Studio is a way forward. */
+  /** This version is too old for Imbue Cloud, or for the template of the workspace the create made, and the app
+   * has an updater: updating Imbue Studio is a way forward. */
   isUpdateOffered: boolean;
+  /** The create made its workspace before it failed, so removing the workspace is a way forward. */
+  isDiscardOffered: boolean;
 }
 
-const RUN_HERE_TAIL = "or *run this workspace on this computer instead*.";
+/** What of a platform a failed create's sentence and ways forward depend on. */
+export interface FailurePlatform extends Pick<Capabilities, "hasComputer" | "hasLocalProviders" | "hasAppUpdates"> {
+  /** How the platform's client gets current, which the sentence of a client that is behind names. An app with
+   * no updater to open (`hasAppUpdates`) is still brought current by updating it. */
+  readonly gettingCurrent: GettingCurrent;
+}
+
+/** What the button that tries a failed create again reads. With the attempt's
+ * record on the user's computer it reopens the create form; with no record
+ * the same create is tried again. */
+export function retryLabel(capabilities: Pick<Capabilities, "hasComputer">): string {
+  return capabilities.hasComputer ? "Retry" : "Try again";
+}
 
 /** A full commit id, which the Branch field also takes. */
 const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -61,9 +79,10 @@ export function failureCopy(
   workspaceName: string,
   failure: CreateAttemptFailure,
   request: CreateAttemptRequestSummary | null,
+  platform: FailurePlatform,
   retryUnavailableReason = "",
 ): FailureCopy {
-  const copy = causeCopy(workspaceName, failure, request);
+  const copy = causeCopy(workspaceName, failure, request, platform);
   if (!copy.isRetryOffered || retryUnavailableReason === "") return copy;
   const name = workspaceName || "the workspace";
   const lead = failure.errorKind === "OUTCOME_UNKNOWN" ? outcomeUnknownLead(name) : `Couldn't create ${name}.`;
@@ -75,20 +94,40 @@ function outcomeUnknownLead(name: string): string {
   return `Something went wrong while creating ${name}, and Imbue Studio couldn't tell whether the workspace was made.`;
 }
 
+function notTakenLead(workspaceName: string): string {
+  return `${workspaceName || "The workspace"} was created, but it didn't take the settings it was created with.`;
+}
+
+/** The ways forward of a create that failed once its workspace was made. The
+ * workspace has its record and is listed like any other, so another create
+ * under its name would collide with it: no Retry. It is kept or removed. */
+const KEPT_OR_REMOVED: Partial<Omit<FailureCopy, "message">> = {
+  isRetryOffered: false,
+  isDiscardOffered: true,
+};
+
 function causeCopy(
   workspaceName: string,
   failure: CreateAttemptFailure,
   request: CreateAttemptRequestSummary | null,
+  platform: FailurePlatform,
 ): FailureCopy {
   const name = workspaceName || "the workspace";
   const couldNot = `Couldn't create ${name}.`;
   const branch = request?.branch ?? "";
+  // Imbue Cloud's refusals are met wherever a workspace is created, so their
+  // sentences name this platform's button and its other ways forward. The
+  // other causes are those of a create the user's computer runs.
+  const retry = retryLabel(platform);
+  const isRunHere = platform.hasComputer && platform.hasLocalProviders;
+  const orRunHere = isRunHere ? ", or *run this workspace on this computer instead*." : ".";
   const copyOf = (message: string, ways: Partial<Omit<FailureCopy, "message">> = {}): FailureCopy => ({
     message,
     isRetryOffered: true,
     isRunHereOffered: false,
     isImbueCloudUnusable: false,
     isUpdateOffered: false,
+    isDiscardOffered: false,
     ...ways,
   });
   // A missing branch or tag is told apart (GIT_REF_NOT_FOUND) whenever the
@@ -136,48 +175,100 @@ function causeCopy(
       }
       break;
     case "NAME_TAKEN":
-      return copyOf(
-        `${couldNot} There's already a workspace called ${name}. *Select Retry and pick a different name.*`,
-      );
+      // With no record of the attempt to reopen the form from, the create is tried again as it was, so the name
+      // is one an earlier try may have taken itself.
+      return platform.hasComputer
+        ? copyOf(`${couldNot} There's already a workspace called ${name}. *Select Retry and pick a different name.*`)
+        : copyOf(
+            `${couldNot} There's already a workspace ${workspaceName ? `called ${workspaceName}` : "with that name"}: ` +
+              "an earlier try may have made it. *Check your workspaces list.*",
+            { isRetryOffered: false },
+          );
     case "EMAIL_NOT_VERIFIED":
       return copyOf(
         `${couldNot} Verify your email before creating a workspace on Imbue Cloud: *click the link in the ` +
-          "verification email Imbue Cloud sent you (check your spam folder too), then select Retry*, " +
-          RUN_HERE_TAIL,
-        { isRunHereOffered: true, isImbueCloudUnusable: true },
+          `verification email Imbue Cloud sent you (check your spam folder too), then select ${retry}*${orRunHere}`,
+        { isRunHereOffered: isRunHere, isImbueCloudUnusable: true },
       );
     case "ACCOUNT_SUSPENDED":
       return copyOf(
-        `${couldNot} This account is suspended. *If you believe this is a mistake, contact support@imbue.com*, ` +
-          RUN_HERE_TAIL,
-        { isRetryOffered: false, isRunHereOffered: true, isImbueCloudUnusable: true },
+        `${couldNot} This account is suspended. *If you believe this is a mistake, contact support@imbue.com*` +
+          orRunHere,
+        { isRetryOffered: false, isRunHereOffered: isRunHere, isImbueCloudUnusable: true },
       );
     case "CLIENT_TOO_OLD":
       return copyOf(
         `${couldNot} This version of Imbue Studio is too old to create workspaces on Imbue Cloud. ` +
-          `*Update Imbue Studio*, ${RUN_HERE_TAIL}`,
-        { isRetryOffered: false, isRunHereOffered: true, isImbueCloudUnusable: true, isUpdateOffered: true },
+          `*${platform.gettingCurrent === "UPDATE_APP" ? "Update Imbue Studio" : "Reload this page to get the current version"}*` +
+          orRunHere,
+        {
+          isRetryOffered: false,
+          isRunHereOffered: isRunHere,
+          isImbueCloudUnusable: true,
+          isUpdateOffered: platform.hasAppUpdates,
+        },
       );
     case "NO_CLOUD_CAPACITY":
       return copyOf(
-        `${couldNot} Imbue Cloud has no room for a new workspace right now. Try again later, ${RUN_HERE_TAIL}`,
-        { isRunHereOffered: true },
+        `${couldNot} Imbue Cloud has no room for a new workspace right now. Try again later${orRunHere}`,
+        { isRunHereOffered: isRunHere },
       );
     case "WAITLISTED":
       return copyOf(
         `${couldNot} Your account is still on the waitlist, so it can't run workspaces on Imbue Cloud yet. ` +
-          `*Open the invite link in your invitation email and accept the invite, then select Retry*, ${RUN_HERE_TAIL}`,
-        { isRunHereOffered: true, isImbueCloudUnusable: true },
+          `*Open the invite link in your invitation email and accept the invite, then select ${retry}*${orRunHere}`,
+        { isRunHereOffered: isRunHere, isImbueCloudUnusable: true },
       );
     case "QUOTA_EXCEEDED":
       return copyOf(
         `${couldNot} ${planLimitPhrase(failure.quotaRefusal)} *Remove a workspace you no longer need, then select ` +
-          `Retry*, ${RUN_HERE_TAIL}`,
-        { isRunHereOffered: true },
+          `${retry}*${orRunHere}`,
+        { isRunHereOffered: isRunHere },
       );
     case "OUTCOME_UNKNOWN":
       return copyOf(
         `${outcomeUnknownLead(name)} *Check your workspaces list before trying again.* If this persists, report a bug.`,
+      );
+    case "SETTINGS_NOT_CONFIRMED":
+      // The workspace's own reason, where it gave one, is the raw error
+      // behind See details.
+      return copyOf(
+        `${notTakenLead(workspaceName)} ` +
+          "*Select Dismiss to keep it*: Imbue Studio writes its settings when you open it, and its Backups page " +
+          "turns its backups on. *Select Discard to remove it.*",
+        KEPT_OR_REMOVED,
+      );
+    case "WORKSPACE_TOO_NEW": {
+      const created =
+        `${workspaceName || "The workspace"} was created. ` +
+        newerWorkspaceSentence(platform.gettingCurrent);
+      // With no record of the attempt there is nothing to dismiss or discard: the workspace is on the home page
+      // like any other, and waiting for it again would end the same way.
+      return platform.hasComputer
+        ? copyOf(`${created} *Select Dismiss to keep the workspace, or Discard to remove it.*`, {
+            ...KEPT_OR_REMOVED,
+            isUpdateOffered: platform.hasAppUpdates,
+          })
+        : copyOf(`${created} It is listed on the home page in the meantime.`, {
+            isRetryOffered: false,
+            isUpdateOffered: platform.hasAppUpdates,
+          });
+    }
+    case "WORKSPACE_NOT_ANSWERING":
+      // The workspace is on the home page like any other, and may only be
+      // slow to start.
+      return copyOf(
+        `${workspaceName || "The workspace"} was created, but it hasn't answered yet. It may still be starting: ` +
+          `*select ${retry} to wait for it*. It is listed on the home page in the meantime.`,
+      );
+    case "INITIAL_DATA_NOT_APPLIED":
+      // The workspace's own reason, where it gave one, is the raw error
+      // behind See details. Every workspace is given its settings when it is
+      // opened, and its Backup page turns its backups on.
+      return copyOf(
+        `${notTakenLead(workspaceName)} It is listed on the home page: *open it there to give it your ` +
+          "settings, and turn its backups on from its Backup page in Settings*.",
+        { isRetryOffered: false },
       );
     case "TARGET_UNRESOLVED":
       return copyOf(

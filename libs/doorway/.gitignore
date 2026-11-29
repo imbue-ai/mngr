@@ -1,0 +1,5 @@
+node_modules/
+# The built JavaScript (pnpm build)
+dist/
+# The machine's package and what travels with it (pnpm package)
+dist-package/

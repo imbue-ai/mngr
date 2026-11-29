@@ -30,12 +30,12 @@ from imbue.minds.desktop_client.account_settings_store import AccountSettingsSto
 from imbue.minds.desktop_client.agent_creator import AgentCreator
 from imbue.minds.desktop_client.auth import AuthStoreInterface
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureStore
 from imbue.minds.desktop_client.backup_store_migration import BackupStoreMigrationManager
 from imbue.minds.desktop_client.backup_trim import BackupTrimManager
 from imbue.minds.desktop_client.connection_operations import ConnectionOperationRegistry
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
 from imbue.minds.desktop_client.connections.provider_settings import ProviderSettingsMaterializer
+from imbue.minds.desktop_client.connector_http import ConnectorHttpRoute
 from imbue.minds.desktop_client.device_resource_monitor import DeviceResourceMonitor
 from imbue.minds.desktop_client.discovery_health import DiscoveryHealthWatchdog
 from imbue.minds.desktop_client.environment_signals import ConnectivityDetector
@@ -45,10 +45,14 @@ from imbue.minds.desktop_client.forward_identity import ForwardIdentityPublisher
 from imbue.minds.desktop_client.identity_records import IdentityCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ActiveShareCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
+from imbue.minds.desktop_client.latchkey.latchkey_access import LatchkeyAccess
+from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_request_sync import MachineRequestSync
+from imbue.minds.desktop_client.latchkey.machine_requests import MachineRequestsReader
 from imbue.minds.desktop_client.latchkey.pending_requests import PendingRequestsInterface
 from imbue.minds.desktop_client.latchkey.permission_requests_consumer import PermissionRequestsConsumer
+from imbue.minds.desktop_client.latchkey.sign_in import SignIns
 from imbue.minds.desktop_client.local_prerequisites import HostProbeInterface
 from imbue.minds.desktop_client.machine_stop_kinds import MachineStopKindTracker
 from imbue.minds.desktop_client.minds_config import MindsConfig
@@ -73,7 +77,6 @@ from imbue.minds.desktop_client.ui_publisher import UiStatePublisher
 from imbue.minds.desktop_client.update_service import WorkspaceUpdateService
 from imbue.minds.desktop_client.wallpaper_cache import WallpaperCache
 from imbue.minds.desktop_client.wallpaper_cache import WallpaperRefresher
-from imbue.minds.desktop_client.welcome_chat import ChatAppForwardRoute
 from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
 from imbue.minds.desktop_client.workspace_color_writes import WorkspaceColorWrites
 from imbue.minds.desktop_client.workspace_diagnostics import WorkspaceCollectionQueue
@@ -82,6 +85,8 @@ from imbue.minds.desktop_client.workspace_install_settings_store import Workspac
 from imbue.minds.desktop_client.workspace_operations import InMemoryWorkspaceOperationRegistry
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRegistryInterface
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_service_route import WorkspaceServiceForwardRoute
 from imbue.minds.primitives import OutputFormat
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.mngr.primitives import HostName
@@ -125,12 +130,28 @@ class DesktopClientState(MutableModel):
         frozen=True,
         description="Seeds each new workspace's welcome chat once, with or without the creation page",
     )
-    chat_app_route: ChatAppForwardRoute | None = Field(
+    workspace_routes_client: WorkspaceRoutesClient | None = Field(
         default=None,
         frozen=True,
         description=(
-            "Reaches a workspace's chat app through mngr forward, for the settings that live only there; "
-            "None without a forward to reach it through"
+            "Calls a workspace's own routes (its sharing grants, profile, backups and updates) through mngr "
+            "forward; None without a forward, where every such operation runs its mngr exec command"
+        ),
+    )
+    workspace_service_route: WorkspaceServiceForwardRoute | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Reaches a workspace's services through mngr forward, for the workspace pass-through; "
+            "None without a forward to reach them through"
+        ),
+    )
+    connector_route: ConnectorHttpRoute | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Reaches the connector over HTTP with a signed-in account's session token, for the connector "
+            "pass-through; None on an app with no Imbue Cloud configured"
         ),
     )
     imbue_cloud_cli: ImbueCloudCli | None = Field(
@@ -257,7 +278,10 @@ class DesktopClientState(MutableModel):
     workspace_profile_writer: WorkspaceProfileWriter | None = Field(
         default=None,
         frozen=True,
-        description="Materializes the profile snapshot into workspaces; None in a build with no mngr caller",
+        description=(
+            "Materializes the profile snapshot into workspaces from before the workspace routes; None in a build "
+            "with no mngr caller"
+        ),
     )
     provider_materializer: ProviderSettingsMaterializer | None = Field(
         default=None,
@@ -341,6 +365,28 @@ class DesktopClientState(MutableModel):
         frozen=True,
         description="Handle on the mngr latchkey forward child started at launch and stopped by the shutdown teardown",
     )
+    local_doorway: LocalDoorway | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The doorway of this computer, which the backend runs in place of the forward's latchkey gateway "
+            "where the use_local_doorway setting, or the env's default for an install that does not hold it, "
+            "says so. None otherwise."
+        ),
+    )
+    latchkey_access: LatchkeyAccess | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "This computer's latchkey, its gateway's client and what a verdict on a request is sent with: what "
+            "the routes about a machine's connections work through. None in minimal setups, which have no latchkey."
+        ),
+    )
+    sign_ins: SignIns = Field(
+        default_factory=SignIns,
+        frozen=True,
+        description="The browser sign-ins this app is running, so that the page can end the one it started",
+    )
     machine_operator: MachineOperator | None = Field(
         default=None,
         frozen=True,
@@ -370,6 +416,13 @@ class DesktopClientState(MutableModel):
             "setups, which can reach no machine at all."
         ),
     )
+    machine_requests_reader: MachineRequestsReader | None = Field(
+        default=None,
+        description=(
+            "Reads the permission requests each machine keeps itself into what the windows are told (wired "
+            "post-construction); None in minimal setups, which can reach no machine at all."
+        ),
+    )
     shutdown_event: threading.Event = Field(
         default_factory=threading.Event, description="Cross-thread flag SSE handlers poll to exit on shutdown"
     )
@@ -381,11 +434,6 @@ class DesktopClientState(MutableModel):
     workspace_operation_registry: WorkspaceOperationRegistryInterface = Field(
         default_factory=InMemoryWorkspaceOperationRegistry,
         description="In-memory registry tracking in-process workspace operations (restart) + their logs",
-    )
-    backup_setup_failures: BackupSetupFailureStore = Field(
-        default_factory=BackupSetupFailureStore,
-        frozen=True,
-        description="The last failed backup setup per newly created workspace, for its Backups page",
     )
     backup_trim_manager: BackupTrimManager = Field(
         default_factory=BackupTrimManager,
@@ -457,6 +505,29 @@ class DesktopClientState(MutableModel):
         frozen=True,
         description="The synthetic trace process of each page's profiling session; only written to under --profile",
     )
+
+    def has_doorway_machine_package(self) -> bool:
+        """Whether this app's forward holds the doorway's package, which is what installs the doorway on a machine.
+
+        A machine marked for the doorway by an app without it gets no gateway at all: the forward leaves such a
+        machine alone.
+        """
+        supervisor = self.latchkey_forward_supervisor
+        return supervisor is not None and supervisor.doorway_package_directory is not None
+
+    def is_doorway_offered_here(self) -> bool:
+        """Whether a create in this app may ask for the doorway: the env offers it, and the app can install it."""
+        config = self.client_env_config
+        return config is not None and config.is_doorway_offered and self.has_doorway_machine_package()
+
+    def is_doorway_on_by_default_here(self) -> bool:
+        """Whether a create that does not say runs its machine on the doorway, where the machine is its own.
+
+        A default is followed only where the doorway can be asked for at all, so an app that has no package
+        to install creates on the gateway's package and never fails a create for it.
+        """
+        config = self.client_env_config
+        return config is not None and config.is_doorway_on_by_default and self.is_doorway_offered_here()
 
     def invalidate_sharing_caches(self, host_id: str) -> None:
         """Drop the readiness poll's cached share lookup and gateway verdict for one machine."""

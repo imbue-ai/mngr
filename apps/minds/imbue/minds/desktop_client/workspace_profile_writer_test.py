@@ -4,11 +4,19 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 
+import httpx2
+import pytest
+
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.settings.keybindings import CHORD_MODIFIER_ORDER
 from imbue.minds.desktop_client.settings.keybindings import CHORD_NAMED_KEYS
+from imbue.minds.desktop_client.testing import WORKSPACE_STATUS_NOT_FOUND
 from imbue.minds.desktop_client.testing import decode_written_profile_snapshot
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
+from imbue.minds.desktop_client.testing import routing_workspace_forward
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.testing import workspace_status_response
 from imbue.minds.desktop_client.workspace_profile_writer import SNAPSHOT_FORMAT
 from imbue.minds.desktop_client.workspace_profile_writer import USER_TIMEZONE_PATH
 from imbue.minds.desktop_client.workspace_profile_writer import WORKSPACE_PROFILE_SNAPSHOT_PATH
@@ -16,6 +24,10 @@ from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfile
 from imbue.minds.desktop_client.workspace_profile_writer import _timezone_once_clause
 from imbue.minds.desktop_client.workspace_profile_writer import build_profile_snapshot_document
 from imbue.minds.desktop_client.workspace_profile_writer import profile_snapshot_content_hash
+from imbue.minds.desktop_client.workspace_routes import SUPPORTED_WORKSPACE_COMPATIBILITY
+from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_PATH
+from imbue.minds.desktop_client.workspace_routes import WorkspaceOperation
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.mngr.primitives import AgentId
@@ -29,9 +41,11 @@ def _writer(
     caller: RecordingMngrCaller,
     resolver: StaticBackendResolver,
     settings_store: AccountSettingsStore | None = None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> WorkspaceProfileWriter:
     return WorkspaceProfileWriter(
         mngr_caller=caller,
+        workspace_routes=workspace_routes,
         backend_resolver=resolver,
         session_store=None,
         settings_store=settings_store,
@@ -159,3 +173,112 @@ def test_the_timezone_clause_writes_the_file_only_when_absent(tmp_path: Path) ->
     second_clause = _timezone_once_clause("Europe/Berlin")
     subprocess.run(["bash", "-c", second_clause], cwd=tmp_path, check=True)
     assert timezone_file.read_text() == "America/New_York\n"
+
+
+def test_a_workspace_that_serves_the_routes_is_left_to_the_front_end(tmp_path: Path) -> None:
+    agent_id = AgentId.generate()
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0))
+    requests, handler = routing_workspace_forward({})
+    resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
+    writer = _writer(tmp_path, caller, resolver, workspace_routes=make_fake_workspace_routes_client(handler))
+
+    assert writer.write_profile_for_create(agent_id, "America/New_York") is False
+    writer.sync_profiles()
+
+    assert caller.calls == []
+    # The workspace is asked what it serves, and sent nothing else.
+    assert [request.url.path for request in requests] == [WORKSPACE_STATUS_PATH]
+    assert not (tmp_path / "workspace_profile_hashes" / str(agent_id)).exists()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        WORKSPACE_STATUS_NOT_FOUND,
+        workspace_status_response(operations=[WorkspaceOperation.SHARING_READ]),
+    ],
+    ids=["no_status_route", "a_status_naming_neither"],
+)
+def test_a_workspace_from_before_the_routes_is_written_by_the_command(tmp_path: Path, status: httpx2.Response) -> None:
+    agent_id = AgentId.generate()
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0))
+    requests, handler = routing_workspace_forward({}, status=status)
+    resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
+    writer = _writer(tmp_path, caller, resolver, workspace_routes=make_fake_workspace_routes_client(handler))
+
+    assert writer.write_profile_for_create(agent_id, "America/New_York") is True
+
+    (call,) = caller.calls
+    assert decode_written_profile_snapshot(call[2])["written_by"] == "device-under-test"
+    assert f"test -f {USER_TIMEZONE_PATH} ||" in call[2]
+    assert workspace_route_requests(requests) == []
+    assert (tmp_path / "workspace_profile_hashes" / str(agent_id)).exists()
+
+    writer.mark_profile_stale(agent_id)
+    writer.sync_profiles()
+
+    assert len(caller.calls) == 2
+    assert workspace_route_requests(requests) == []
+
+
+def test_only_the_file_whose_route_a_workspace_lacks_is_written_by_the_command(tmp_path: Path) -> None:
+    agent_id = AgentId.generate()
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0))
+    _requests, handler = routing_workspace_forward(
+        {}, status=workspace_status_response(operations=[WorkspaceOperation.PROFILE_WRITE])
+    )
+    resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
+    writer = _writer(tmp_path, caller, resolver, workspace_routes=make_fake_workspace_routes_client(handler))
+
+    assert writer.write_profile_for_create(agent_id, "America/New_York") is True
+    writer.sync_profiles()
+
+    (call,) = caller.calls
+    assert f"test -f {USER_TIMEZONE_PATH} ||" in call[2]
+    assert WORKSPACE_PROFILE_SNAPSHOT_PATH not in call[2]
+    assert not (tmp_path / "workspace_profile_hashes" / str(agent_id)).exists()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        httpx2.Response(503, headers={"X-Mngr-Forward-Reason": "NOT_LISTENING"}),
+        httpx2.ConnectError("refused"),
+    ],
+    ids=["the_forward_answered", "no_answer"],
+)
+def test_a_workspace_that_cannot_be_asked_runs_no_command_and_is_asked_again_next_pass(
+    tmp_path: Path, status: httpx2.Response | Exception
+) -> None:
+    agent_id = AgentId.generate()
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0))
+    requests, handler = routing_workspace_forward({}, status=status)
+    resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
+    writer = _writer(tmp_path, caller, resolver, workspace_routes=make_fake_workspace_routes_client(handler))
+
+    assert writer.write_profile_for_create(agent_id, "America/New_York") is False
+    writer.sync_profiles()
+
+    assert caller.calls == []
+    assert [request.url.path for request in requests] == [WORKSPACE_STATUS_PATH, WORKSPACE_STATUS_PATH]
+    assert not (tmp_path / "workspace_profile_hashes" / str(agent_id)).exists()
+
+
+def test_no_command_runs_in_a_workspace_that_is_too_new_whatever_its_status_names(tmp_path: Path) -> None:
+    agent_id = AgentId.generate()
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0))
+    # Too new, and naming neither operation: read by its operations alone, it would look too old to have them.
+    requests, handler = routing_workspace_forward(
+        {},
+        status=workspace_status_response(
+            operations=[WorkspaceOperation.SHARING_READ], compatibility=SUPPORTED_WORKSPACE_COMPATIBILITY + 1
+        ),
+    )
+    resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
+    writer = _writer(tmp_path, caller, resolver, workspace_routes=make_fake_workspace_routes_client(handler))
+
+    assert writer.write_profile_for_create(agent_id, "America/New_York") is False
+    writer.sync_profiles()
+
+    assert caller.calls == []
+    assert workspace_route_requests(requests) == []

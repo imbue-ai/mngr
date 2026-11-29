@@ -31,13 +31,8 @@ credentials as though they were the workspace's would be wrong, so asking for
 its store raises :class:`WorkspaceMachineNewerError` instead.
 """
 
-from loguru import logger
-
 from imbue.imbue_common.model_update import to_update
-from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.latchkey.permission_overview import PermissionOverviewError
-from imbue.minds.desktop_client.latchkey.permission_overview import WorkspaceHostUnresolvedError
-from imbue.minds.desktop_client.latchkey.permission_overview import resolve_workspace_host_id
 from imbue.mngr.primitives import HostId
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.remote.credentials import is_machine_recorded_as_newer
@@ -76,6 +71,8 @@ def machine_latchkey_for_host(desktop_latchkey: Latchkey, host_id: HostId) -> La
         raise PermissionOverviewError(f"Could not open the credentials of host '{host_id}': {e}") from e
 
 
+# CLEANUP: delete in phase 14 of specs/web-desktop-consolidation/spec.md with the backend's own
+# operations (owner_operations.py).
 def is_machine_store_of_its_own(desktop_latchkey: Latchkey, machine_latchkey: Latchkey) -> bool:
     """Whether ``machine_latchkey`` is a machine's own store rather than this computer's.
 
@@ -85,27 +82,6 @@ def is_machine_store_of_its_own(desktop_latchkey: Latchkey, machine_latchkey: La
     all of them at once.
     """
     return machine_latchkey.latchkey_directory != desktop_latchkey.latchkey_directory
-
-
-def machine_latchkey_for_workspace(
-    desktop_latchkey: Latchkey,
-    backend_resolver: BackendResolverInterface,
-    workspace_agent_id: str,
-) -> Latchkey:
-    """Return the latchkey store holding one workspace's machine's credentials.
-
-    Raises:
-        PermissionOverviewError: when the workspace's host cannot be resolved --
-            answering from the desktop's store instead would show, and connect,
-            the wrong machine's accounts.
-    """
-    host_id = resolve_workspace_host_id(backend_resolver, workspace_agent_id)
-    if host_id is None:
-        raise WorkspaceHostUnresolvedError(
-            f"Could not resolve host for workspace '{workspace_agent_id}'; cannot reach its credentials."
-        )
-    logger.trace("Resolving credentials for workspace {} against host {}", workspace_agent_id, host_id)
-    return machine_latchkey_for_host(desktop_latchkey, host_id)
 
 
 def services_catalog_for_machine(services_catalog: ServicesCatalog, machine_latchkey: Latchkey) -> ServicesCatalog:

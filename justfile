@@ -107,6 +107,45 @@ deploy-backup-store env:
 test-backup-store-worker:
   cd apps/backup_store/worker && pnpm install --frozen-lockfile && pnpm run typecheck && pnpm test
 
+# Type-check, build and test the doorway (libs/doorway).
+[group("doorway")]
+test-doorway:
+  cd libs/doorway && pnpm install --frozen-lockfile && pnpm run typecheck && pnpm run build && pnpm test
+
+# Writes the .deb a desktop uploads to a machine, the bootstrap that installs
+# it, and a manifest that names both.
+# Build the doorway and its machine package (libs/doorway/dist-package).
+[group("doorway")]
+doorway-package:
+  cd libs/doorway && pnpm install --frozen-lockfile && pnpm run build && pnpm run package
+
+# Marks the machine and runs a provisioning pass, so its software changes with
+# the recipe. Run it in an activated minds env: the pass has to use the latchkey
+# directory and program the app itself uses for that env, which hold this
+# computer's record of the machine. A move to the doorway installs the package
+# `just doorway-package` built.
+# Move a workspace's machine to the doorway (generation 2) or back to the mngr-latchkey package (1).
+[group("doorway")]
+doorway-set-machine-generation host_id agent_id generation:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  # An activation exports both; MNGR_HOST_DIR alone is also what an mngr agent's shell holds.
+  if [ -z "${MINDS_ROOT_NAME:-}" ] || [ -z "${MNGR_HOST_DIR:-}" ]; then
+    echo "error: no minds env activated in this shell." >&2
+    echo "       Run \`eval \"\$(uv run minds-admin env activate <name>)\"\` first." >&2
+    exit 2
+  fi
+  latchkey_directory="${MNGR_LATCHKEY_DIRECTORY:-$(dirname "$MNGR_HOST_DIR")/latchkey}"
+  latchkey_binary="${MNGR_LATCHKEY_BINARY:-$PWD/apps/minds/node_modules/.bin/latchkey}"
+  package_arguments=()
+  if [ "{{generation}}" = "2" ]; then
+    package_arguments=(--doorway-package-directory libs/doorway/dist-package)
+  fi
+  uv run mngr latchkey set-machine-generation \
+    --latchkey-directory "$latchkey_directory" --latchkey-binary "$latchkey_binary" \
+    --host-id {{host_id}} --agent-id {{agent_id}} --generation {{generation}} \
+    ${package_arguments[@]+"${package_arguments[@]}"}
+
 # Run the minds JS suites (Electron shell node:test units + SPA frontend vitest).
 [group("minds test")]
 test-minds-js:

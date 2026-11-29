@@ -1,0 +1,156 @@
+{
+  "cases": [
+    {
+      "name": "Announcing a desktop writes its record, and answers the snapshot",
+      "operation": "devices/announce",
+      "only": "doorway",
+      "body": {
+        "device_id": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+        "hostname": "hynek-laptop",
+        "port": 51234,
+        "gateway_password": "a-password-whose-value-does-not-matter",
+        "permissions_override": "a-token-whose-value-does-not-matter"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        }
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "devices/host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42.json": {
+          "device_id": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+          "hostname": "hynek-laptop",
+          "port": 51234,
+          "gateway_password": "a-password-whose-value-does-not-matter",
+          "permissions_override": "a-token-whose-value-does-not-matter"
+        }
+      }
+    },
+    {
+      "name": "The desktops that announced themselves are answered with none of the secrets of their records",
+      "operation": "devices",
+      "only": "doorway",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "devices/host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42.json": {
+          "device_id": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+          "hostname": "hynek-laptop",
+          "port": 51234,
+          "gateway_password": "a-password-whose-value-does-not-matter",
+          "permissions_override": "a-token-whose-value-does-not-matter"
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "devices": [
+          {
+            "device_id": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+            "hostname": "hynek-laptop",
+            "last_seen_at": "<any>"
+          }
+        ]
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "devices/host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42.json": {
+          "device_id": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+          "hostname": "hynek-laptop",
+          "port": 51234,
+          "gateway_password": "a-password-whose-value-does-not-matter",
+          "permissions_override": "a-token-whose-value-does-not-matter"
+        }
+      }
+    }
+  ]
+}

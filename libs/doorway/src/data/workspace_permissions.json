@@ -1,0 +1,75 @@
+{
+  "path_prefix": "/minds-api-proxy/api/v1/workspaces",
+  "verbs": [
+    {
+      "permission": "minds-workspaces-read",
+      "method": "GET",
+      "path": { "kind": "tree" },
+      "display_name": "List and read workspaces",
+      "description": "List all workspaces and read their detail, version, size, and backup catalog, and list the cloud connections a workspace can be created on. Applies to all workspaces (listing is not per-workspace)."
+    },
+    {
+      "permission": "minds-workspaces-create",
+      "method": "POST",
+      "path": { "kind": "collection" },
+      "display_name": "Create workspaces",
+      "description": "Create new workspaces."
+    },
+    {
+      "permission": "minds-workspaces-destroy",
+      "method": "POST",
+      "path": { "kind": "targeted", "suffix": "/destroy$" },
+      "display_name": "Destroy a workspace",
+      "description": "Permanently destroy the selected workspace."
+    },
+    {
+      "permission": "minds-workspaces-lifecycle",
+      "method": "POST",
+      "path": { "kind": "targeted", "suffix": "/(start|stop)$" },
+      "display_name": "Start/stop a workspace",
+      "description": "Start or stop the selected workspace's host."
+    },
+    {
+      "permission": "minds-workspaces-backups-export",
+      "method": "POST",
+      "path": { "kind": "targeted", "suffix": "/backups/[^/]+/export$" },
+      "display_name": "Export a workspace's backups",
+      "description": "Export a backup snapshot of the selected workspace."
+    },
+    {
+      "permission": "minds-workspaces-ssh",
+      "method": "POST",
+      "path": { "kind": "targeted", "suffix": "/ssh$" },
+      "display_name": "Establish SSH access to a workspace",
+      "description": "Establish SSH access into the selected workspace."
+    },
+    {
+      "permission": "minds-workspaces-backups-manage",
+      "method": "POST",
+      "path": { "kind": "targeted", "suffix": "/backup-service/(update(/cancel)?|configure|disable|verification)$" },
+      "display_name": "Update a workspace's backup service",
+      "description": "Update the selected workspace's backup service, and cancel a waiting update or restore. Turning backups on or off, choosing where they go, and backup verification are done in Imbue Studio's window, not by an agent."
+    },
+    {
+      "permission": "minds-workspaces-update",
+      "method": "PATCH",
+      "path": { "kind": "targeted", "suffix": "$" },
+      "display_name": "Update a workspace",
+      "description": "Update the selected workspace's settings (color, account association)."
+    },
+    {
+      "permission": "minds-workspaces-account-settings",
+      "method": "PUT",
+      "path": { "kind": "targeted", "suffix": "/account-settings/keybindings$" },
+      "display_name": "Change account keybindings from a workspace",
+      "description": "Save the selected workspace's keyboard shortcut changes to its account, so they apply in every workspace."
+    },
+    {
+      "permission": "minds-workspaces-recover",
+      "method": ["GET", "POST"],
+      "path": { "kind": "targeted", "suffix": "/(health|restart|machine-size)$" },
+      "display_name": "Recover a workspace",
+      "description": "Check the selected workspace's health, restart its services or host, or resize its machine and restart it."
+    }
+  ]
+}

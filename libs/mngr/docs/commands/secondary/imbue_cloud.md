@@ -444,7 +444,7 @@ mngr imbue_cloud machines resize [OPTIONS] MACHINE_REF
 
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
-| `--units` | integer | Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). Any multiple of 8 from 8 to 128; up or down. | None |
+| `--units` | integer | Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). Up or down; Imbue Cloud refuses a size it does not offer and names the ones it does. | None |
 | `--disk-gb` | integer | Desired data-disk size in GB. Grow-only: a value below the current size is refused. | None |
 | `--account` | text | Account email (defaults to the active account) | None |
 | `--connector-url` | text | Override connector URL | None |

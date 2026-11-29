@@ -1,0 +1,5 @@
+- The fast path of `mngr create` writes the files the create names with `--upload-file`, each with the mode it names (`LOCAL:REMOTE:MODE`). It used to skip them with the rest of the provisioning a pre-baked pool host does not need.
+
+- `-b backup_storage_document=<absolute remote path>` names one of a create's uploads as the JSON document that says where the new host's backups go. Where the document names Imbue Cloud and carries no storage, the provider asks the connector for the leased host's backup repository, once, adds the credentials to the document, and writes it with mode 0600 before the agent starts, on the fast path and the slow one. A plan with no room for another repository, or a backup store that cannot be reached, leaves the storage out and does not fail the create.
+
+- A backup repository answer the connector client cannot read raises `ImbueCloudBackupRepositoryError`, which names the members at fault and quotes nothing of the answer, where it raised pydantic's `ValidationError` with the answer, the repository's token included, in its text.

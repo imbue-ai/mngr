@@ -241,6 +241,24 @@ is_enabled = false
 # (production's comes from the feed's `<channel>-web.json`).
 [web_workspaces]
 template_repo = "github.com/imbue-ai/default-workspace-template"
+# The Modal image id of the tier's sign-in sandbox
+# (specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, section
+# 4.11), built by the template's auth_sandbox.modal_image_build against the
+# tier's Modal workspace. Pushed to the connector as
+# MINDS_AUTH_SANDBOX_IMAGE_ID; the env var of the same name overrides it for
+# one deploy. Unset leaves auth sandboxes disabled: the connector answers
+# every mint 503 and pools nothing.
+# auth_sandbox_image_id = "im-..."
+
+# The warm auth sandbox pool: blank sandboxes kept ready per pooled region so
+# a sign-in starts at once, replaced as they are claimed and rotated before
+# Modal's 24-hour bound. The regions are share region codes (empty pools the
+# tier's default region). The sweep's minutes set its cron at deploy time.
+# Each key's MINDS_AUTH_SANDBOX_<KEY> env var (POOL_SIZE, POOL_REGIONS
+# comma-separated, SWEEP_MINUTES) overrides it for one deploy.
+auth_sandbox_pool_size = 2
+auth_sandbox_pool_regions = []
+auth_sandbox_sweep_minutes = 5
 
 # Whether this tier deploys the analytics app (analytics-<tier>): the
 # gold-table aggregation + lake maintenance crons. Off until the tier's

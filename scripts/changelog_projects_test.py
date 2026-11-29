@@ -4,6 +4,7 @@ import pytest
 
 from scripts.changelog_projects import DEV_PROJECT
 from scripts.changelog_projects import all_known_projects
+from scripts.changelog_projects import node_only_projects
 from scripts.changelog_projects import project_dir
 from scripts.changelog_projects import project_entries_dir
 from scripts.changelog_projects import project_for_path
@@ -98,3 +99,35 @@ def test_all_known_projects_includes_libs_apps_and_dev(tmp_path: Path) -> None:
     # libs/garbage is excluded (no pyproject.toml).
     # dev is always last.
     assert names == ["minds", "mngr", "mngr_lima", DEV_PROJECT]
+
+
+def _seed_repo_with_node_only_project(tmp_path: Path) -> Path:
+    """The skeleton of ``_seed_repo``, plus a project that holds a ``package.json`` and no ``pyproject.toml``."""
+    repo = _seed_repo(tmp_path)
+    (repo / "libs" / "doorway").mkdir(parents=True)
+    (repo / "libs" / "doorway" / "package.json").write_text("{}")
+    # A Python project that also has a package.json stays a Python project.
+    (repo / "apps" / "minds" / "package.json").write_text("{}")
+    return repo
+
+
+def test_project_for_path_matches_a_project_with_only_a_package_json(tmp_path: Path) -> None:
+    repo = _seed_repo_with_node_only_project(tmp_path)
+    assert project_for_path("libs/doorway/src/main.ts", repo) == "doorway"
+
+
+def test_node_only_projects_lists_only_projects_without_a_pyproject(tmp_path: Path) -> None:
+    repo = _seed_repo_with_node_only_project(tmp_path)
+    assert node_only_projects(repo) == ["doorway"]
+    assert pyproject_projects(repo) == ["minds", "mngr", "mngr_lima"]
+
+
+def test_all_known_projects_orders_both_kinds_alphabetically_before_dev(tmp_path: Path) -> None:
+    repo = _seed_repo_with_node_only_project(tmp_path)
+    assert all_known_projects(repo) == ["doorway", "minds", "mngr", "mngr_lima", DEV_PROJECT]
+
+
+def test_project_dir_of_a_node_only_project(tmp_path: Path) -> None:
+    repo = _seed_repo_with_node_only_project(tmp_path)
+    assert project_dir("doorway", repo) == repo / "libs" / "doorway"
+    assert project_entries_dir("doorway", repo) == repo / "libs" / "doorway" / "changelog"

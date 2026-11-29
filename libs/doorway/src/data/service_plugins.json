@@ -1,0 +1,32 @@
+[
+  {
+    "name": "garmin",
+    "services": [
+      {
+        "service_name": "garmin",
+        "display_name": "Garmin Connect",
+        "api_domains": ["connectapi.garmin.com"]
+      }
+    ]
+  },
+  {
+    "name": "spotify",
+    "services": [
+      {
+        "service_name": "spotify",
+        "display_name": "Spotify",
+        "api_domains": ["spclient.wg.spotify.com", "api-partner.spotify.com"]
+      }
+    ]
+  },
+  {
+    "name": "strava",
+    "services": [
+      {
+        "service_name": "strava",
+        "display_name": "Strava",
+        "api_domains": ["www.strava.com"]
+      }
+    ]
+  }
+]

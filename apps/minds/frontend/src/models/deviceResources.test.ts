@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deviceResourcesWireView as wireView, jsonResponse } from "../testing";
+import { deviceResourcesWireView as wireView, jsonResponse, platformOverFetch } from "../testing";
 import { DeviceResourcesStore, STALE_AFTER_MS, describeUsage, viewFromWire } from "./deviceResources";
 
 afterEach(() => {
@@ -24,7 +24,7 @@ describe("this computer's resource readings in words", () => {
 describe("DeviceResourcesStore", () => {
   it("reads as stale once the backend has been silent too long", () => {
     let now = 1_000;
-    const store = new DeviceResourcesStore(async () => jsonResponse({}), () => now);
+    const store = new DeviceResourcesStore(platformOverFetch(async () => jsonResponse({})), () => now);
     store.applyMessage({ view: wireView() });
     expect(store.isStale).toBe(false);
     now += STALE_AFTER_MS + 1;
@@ -36,10 +36,12 @@ describe("DeviceResourcesStore", () => {
   it("saves the levels and takes the backend's answer, or throws its reason", async () => {
     const requests: { url: string; body: unknown }[] = [];
     let answer = jsonResponse(wireView({ settings: { ...wireView().settings, cpu_warning_percent: 80 } }));
-    const store = new DeviceResourcesStore(async (url, init) => {
-      requests.push({ url, body: JSON.parse(String(init?.body)) });
-      return answer;
-    });
+    const store = new DeviceResourcesStore(
+      platformOverFetch(async (url, init) => {
+        requests.push({ url, body: JSON.parse(String(init?.body)) });
+        return answer;
+      }),
+    );
     store.applyMessage({ view: wireView() });
     const redraw = vi.fn();
 
@@ -63,10 +65,12 @@ describe("DeviceResourcesStore", () => {
   it("refreshes the readings every few seconds while asked, and stops", async () => {
     vi.useFakeTimers();
     let calls = 0;
-    const store = new DeviceResourcesStore(async () => {
-      calls += 1;
-      return jsonResponse(wireView());
-    });
+    const store = new DeviceResourcesStore(
+      platformOverFetch(async () => {
+        calls += 1;
+        return jsonResponse(wireView());
+      }),
+    );
     store.startLiveRefresh(() => {});
     store.startLiveRefresh(() => {});
     await vi.advanceTimersByTimeAsync(10_000);

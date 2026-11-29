@@ -3198,7 +3198,7 @@ def test_write_file_sends_the_command_and_the_bytes_on_one_exec_channel_without_
     assert (channel_id, request_type, want_reply) == (7, "exec", False)
     shell, flag, chain = shlex.split(command)
     assert (shell, flag) == ("sh", "-c")
-    assert chain.startswith("mkdir -p '/srv/app dir' && cat > '/srv/app dir/.config.json.")
+    assert chain.startswith("mkdir -p '/srv/app dir' && (umask 077 && cat > '/srv/app dir/.config.json.")
     assert "chmod 0600 '/srv/app dir/.config.json." in chain
     assert chain.endswith("'/srv/app dir/config.json'")
     assert channel.sent == content
@@ -5757,3 +5757,52 @@ def test_a_transfer_whose_ssh_connection_the_peer_closed_is_run_again(
 
     assert finished.returncode == 0
     assert attempt_file.read_text().strip() == "2"
+
+
+def _make_host_class_answering_every_command(result: CommandResult) -> type[Host]:
+    """A Host subclass whose every idempotent command answers ``result``."""
+
+    class _FixedAnswerHost(Host):
+        def execute_idempotent_command(
+            self,
+            command: str,
+            user: str | None = None,
+            cwd: Path | None = None,
+            env: Mapping[str, str] | None = None,
+            timeout_seconds: float | None = None,
+            raise_on_timeout: bool = False,
+        ) -> CommandResult:
+            return result
+
+    return _FixedAnswerHost
+
+
+def test_the_remote_home_for_uploads_is_what_the_remote_host_answers(local_provider: LocalProviderInstance) -> None:
+    answering_home = _make_host_class_answering_every_command(
+        CommandResult(stdout="/home/remote-user\n", stderr="", success=True)
+    )
+    host = _create_host_of_class_with_fake_connector(local_provider, _FakePyinfraHost(), answering_home)
+
+    assert host._resolve_remote_home_for_uploads() == "/home/remote-user"
+
+
+def test_the_remote_home_for_uploads_is_empty_on_a_local_host(local_host: Host) -> None:
+    assert local_host._resolve_remote_home_for_uploads() == ""
+
+
+@pytest.mark.parametrize(
+    ("result", "expected_message"),
+    [
+        (CommandResult(stdout="", stderr="no shell", success=False), "no shell"),
+        (CommandResult(stdout="\n", stderr="", success=True), "resolved to an empty string"),
+    ],
+)
+def test_a_remote_home_for_uploads_that_cannot_be_determined_raises(
+    local_provider: LocalProviderInstance, result: CommandResult, expected_message: str
+) -> None:
+    host = _create_host_of_class_with_fake_connector(
+        local_provider, _FakePyinfraHost(), _make_host_class_answering_every_command(result)
+    )
+
+    with pytest.raises(MngrError, match=expected_message):
+        host._resolve_remote_home_for_uploads()

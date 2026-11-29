@@ -27,18 +27,26 @@ from imbue.minds.desktop_client.app import _visible_create_attempt_rows
 from imbue.minds.desktop_client.app import create_desktop_client
 from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
+from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.cookie_manager import SESSION_COOKIE_NAME
 from imbue.minds.desktop_client.cookie_manager import create_session_cookie
 from imbue.minds.desktop_client.create_attempt_discard import CreateAttemptDiscardStatus
 from imbue.minds.desktop_client.create_attempt_discard import read_discard
+from imbue.minds.desktop_client.destroying import has_destroying_marker
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRecord
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRequest
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptState
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptStore
+from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
+from imbue.minds.desktop_client.workspace_record_changes import RECORD_TOO_NEW_MESSAGE
 from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.primitives import LaunchMode
+from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import HostId
+from imbue.mngr.utils.polling import wait_for
 
 
 def _create_attempt_id() -> str:
@@ -98,6 +106,7 @@ def _make_client_with_store(
     root_concurrency_group: ConcurrencyGroup,
     live_create_attempt_id_str: str | None = None,
     mngr_binary: str = "mngr",
+    session_store: MultiAccountSessionStore | None = None,
 ) -> tuple[FlaskClient, PendingCreateAttemptStore, AgentCreator]:
     store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
     creator: AgentCreator
@@ -125,6 +134,7 @@ def _make_client_with_store(
         paths=InstallationPaths(data_dir=tmp_path / "minds"),
         root_concurrency_group=root_concurrency_group,
         mngr_binary=mngr_binary,
+        session_store=session_store,
     )
     client = app.test_client()
     client.set_cookie(SESSION_COOKIE_NAME, create_session_cookie(signing_key=auth_store.get_signing_key()))
@@ -265,6 +275,115 @@ def test_discard_with_leftover_labeled_host_destroys_it_and_finalizes(
     assert status_response.get_json()["is_done"] is True
     assert store.read_record(create_attempt_id) is None
     assert read_discard(create_attempt_id, paths) is None
+
+
+# this tests: IF a create failed once its machine was made (its record names the machine and the workspace), on
+# a provider whose hosts carry no label THEN: a discard destroys the workspace as a destroy does (the detached
+# destroy of its host, under the workspace's own marker, which is what marks its record destroyed once the host
+# is gone), and the attempt's record goes at once, so the page's first read of the discard answers 404
+def test_discard_of_a_create_that_failed_after_its_machine_was_made_destroys_the_workspace_as_a_destroy_does(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    create_attempt_id = _create_attempt_id()
+    made_agent_id = AgentId.generate()
+    made_host_id = HostId.generate()
+    mngr_binary, calls_path = _write_fake_listing_mngr(tmp_path, {"hosts": []})
+    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, mngr_binary=mngr_binary)
+    store.write_record(_record(create_attempt_id, PendingCreateAttemptState.IN_FLIGHT))
+    store.mark_done(create_attempt_id, agent_id=str(made_agent_id), host_id=str(made_host_id))
+    store.mark_failed(
+        create_attempt_id,
+        error="The new workspace did not take the settings it was created with.",
+        error_kind="SETTINGS_NOT_CONFIRMED",
+        log_tail=(),
+    )
+
+    post_response = client.post(f"/api/v1/workspaces/create-attempts/{create_attempt_id}/discard")
+
+    assert post_response.status_code == 202
+    assert post_response.get_json()["kind"] == "create_attempt_discard"
+    assert store.read_record(create_attempt_id) is None
+    assert client.get(f"/api/v1/workspaces/operations/create-attempt-discard/{create_attempt_id}").status_code == 404
+    paths = InstallationPaths(data_dir=tmp_path / "minds")
+    assert has_destroying_marker(made_agent_id, paths)
+    # The detached destroy is a real subprocess: wait for it to have run.
+    wait_for(
+        lambda: f"destroy @{made_host_id}.modal --force" in calls_path.read_text().splitlines(),
+        timeout=10.0,
+        error_message="the workspace's host was never destroyed",
+    )
+    assert read_discard(create_attempt_id, paths) is None
+
+
+# this tests: IF a create failed once its machine was made and a newer app version has since written the
+# workspace's record THEN: a discard is refused as a destroy of that workspace is, nothing is destroyed, and the
+# attempt's record is kept
+def test_discard_of_a_create_whose_workspace_record_a_newer_app_wrote_is_refused_and_destroys_nothing(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    create_attempt_id = _create_attempt_id()
+    made_agent_id = AgentId.generate()
+    made_host_id = HostId.generate()
+    email = "user@example.com"
+    cli = make_fake_imbue_cloud_cli()
+    cli.sync_records_by_email[email] = {
+        str(made_host_id): {
+            "host_id": str(made_host_id),
+            "agent_id": str(made_agent_id),
+            "provider_kind": "modal",
+            "state": "active",
+            "revision": 2,
+            "record_format": 2,
+        }
+    }
+    session_store = make_session_store_for_test(tmp_path / "sessions", cli=cli)
+    assert session_store.record_store is not None
+    assert session_store.record_store.pull("user-1", email) is not None
+    mngr_binary, calls_path = _write_fake_listing_mngr(tmp_path, {"hosts": []})
+    client, store, _creator = _make_client_with_store(
+        tmp_path, root_concurrency_group, mngr_binary=mngr_binary, session_store=session_store
+    )
+    store.write_record(_record(create_attempt_id, PendingCreateAttemptState.IN_FLIGHT))
+    store.mark_done(create_attempt_id, agent_id=str(made_agent_id), host_id=str(made_host_id))
+    store.mark_failed(
+        create_attempt_id,
+        error="The new workspace did not take the settings it was created with.",
+        error_kind="SETTINGS_NOT_CONFIRMED",
+        log_tail=(),
+    )
+
+    response = client.post(f"/api/v1/workspaces/create-attempts/{create_attempt_id}/discard")
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "RECORD_TOO_NEW"
+    assert response.get_json()["error"] == RECORD_TOO_NEW_MESSAGE
+    assert store.read_record(create_attempt_id) is not None
+    assert not has_destroying_marker(made_agent_id, InstallationPaths(data_dir=tmp_path / "minds"))
+    assert calls_path.read_text() == ""
+
+
+# this tests: IF a create is dismissed that failed once its machine was made THEN: the attempt's record goes and
+# nothing is destroyed: the workspace is kept
+def test_dismiss_of_a_create_that_failed_after_its_machine_was_made_keeps_the_workspace(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    create_attempt_id = _create_attempt_id()
+    made_agent_id = AgentId.generate()
+    mngr_binary, calls_path = _write_fake_listing_mngr(tmp_path, {"hosts": []})
+    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, mngr_binary=mngr_binary)
+    store.write_record(_record(create_attempt_id, PendingCreateAttemptState.IN_FLIGHT))
+    store.mark_done(create_attempt_id, agent_id=str(made_agent_id), host_id=str(HostId.generate()))
+    store.mark_failed(create_attempt_id, error="did not take its settings", error_kind=None, log_tail=())
+
+    response = client.delete(f"/api/v1/workspaces/create-attempts/{create_attempt_id}")
+
+    assert response.status_code == 200
+    assert store.read_record(create_attempt_id) is None
+    assert not has_destroying_marker(made_agent_id, InstallationPaths(data_dir=tmp_path / "minds"))
+    assert calls_path.read_text() == ""
 
 
 def test_discard_and_dismiss_refuse_a_live_create_attempt_with_409(

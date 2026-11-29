@@ -212,6 +212,16 @@ export function PermissionsShell(): m.Component<PermissionsShellAttrs> {
         // Right-aligned, Deny then Approve, each in its answer's color. Gone
         // with the request: once it has left the pending set nothing answers it.
         model.isRequestGone ? null : m("div", { class: "flex items-center justify-end gap-2" }, [
+          // A sign-in the user gave up on is ended from here: the browser it
+          // waits on may be long gone, and the approval waits for as long as
+          // the sign-in does.
+          model.isSignInRunning
+            ? m(
+                Button,
+                { variant: "ghost", id: "permissions-cancel-sign-in-btn", onclick: () => void model.cancelSignIn() },
+                "Cancel",
+              )
+            : null,
           m(
             Button,
             {

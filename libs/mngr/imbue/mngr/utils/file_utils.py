@@ -30,6 +30,19 @@ def read_json_dict(path: Path) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def write_bytes_with_mode(path: Path, content: bytes, mode: int) -> None:
+    """Write ``content`` to ``path``, which has ``mode`` before it holds any of it.
+
+    A file that names a mode may hold a secret; created under the process umask it would be readable by every
+    user of the machine until it was chmod-ed.
+    """
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        # The mode given to ``open`` is cut by the umask, and is not applied to a file that was already there.
+        os.fchmod(handle.fileno(), mode)
+        handle.write(content)
+
+
 def atomic_write(path: Path, content: str) -> None:
     """Write text content to a file atomically; see :func:`atomic_write_bytes`."""
     atomic_write_bytes(path, content.encode("utf-8"))

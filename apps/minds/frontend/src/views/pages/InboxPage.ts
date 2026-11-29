@@ -126,6 +126,7 @@ function InboxPageComponent(): m.Component {
     oninit() {
       const { shell, stores } = getAppContext();
       const activeModel = new InboxModel({
+        workspaceIdOf: (requestId) => stores.requests.workspaceIdOf(requestId),
         // The review is over (the request is answered, or the user closed one
         // the page can't show): back to the pane it was opened from (on its
         // list while other requests are still waiting, on Add connection once
@@ -136,6 +137,8 @@ function InboxPageComponent(): m.Component {
         },
         onResolved: (resolved) => shell.notifyRequestResolved(resolved),
         onGone: (requestId) => shell.forgetWaitingRequest(requestId),
+        onDenialNotRecorded: () => shell.reloadWaitingRequests(),
+        onPermissionsChangedWithoutVerdict: () => shell.reloadWaitingRequests(),
         redraw: () => m.redraw(),
       });
       activeModel.markPendingSetSeen(stores.requests.requestIds);

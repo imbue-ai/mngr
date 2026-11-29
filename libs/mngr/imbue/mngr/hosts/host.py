@@ -69,6 +69,7 @@ from imbue.mngr.hosts.common import get_agents_root_dir
 from imbue.mngr.hosts.common import get_descendant_pids
 from imbue.mngr.hosts.common import get_ssh_known_hosts_file
 from imbue.mngr.hosts.common import parse_tmux_pane_listings
+from imbue.mngr.hosts.file_upload import upload_file_specs
 from imbue.mngr.hosts.file_upload import upload_files_in_bulk
 from imbue.mngr.hosts.offline_host import BaseHost
 from imbue.mngr.hosts.offline_host import apply_rename_to_agent_data
@@ -3084,6 +3085,22 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         commands = self._build_source_env_commands(agent)
         return " && ".join(commands) + " && "
 
+    def _resolve_remote_home_for_uploads(self) -> str:
+        """The remote user's home, which `~/...` and relative upload destinations resolve against.
+
+        Empty for a local host, which writes its uploads directly. Raises when the home of a remote
+        host cannot be determined: an empty one would place every such upload at the filesystem root.
+        """
+        if self.is_local:
+            return ""
+        home_result = self.execute_idempotent_command("echo $HOME")
+        if not home_result.success:
+            raise MngrError(f"Failed to determine remote home directory: {home_result.stderr}")
+        remote_home = home_result.stdout.strip()
+        if not remote_home:
+            raise MngrError("Failed to determine remote home directory: $HOME resolved to an empty string")
+        return remote_home
+
     def provision_agent(
         self,
         agent: AgentInterface,
@@ -3122,19 +3139,9 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
                     agent.get_provision_file_transfers(host=self, options=options, mngr_ctx=mngr_ctx)
                 )
 
-            # Resolve the remote home once: bulk uploads stage files under their
-            # absolute remote paths, and relative destinations resolve against it.
-            # (Unused for local hosts, which write directly.) Fail loudly if the remote
-            # home cannot be determined -- an empty home would silently misplace every
-            # `~/...` or relative upload at the filesystem root instead of under $HOME.
-            remote_home = ""
-            if not self.is_local:
-                home_result = self.execute_idempotent_command("echo $HOME")
-                if not home_result.success:
-                    raise MngrError(f"Failed to determine remote home directory: {home_result.stderr}")
-                remote_home = home_result.stdout.strip()
-                if not remote_home:
-                    raise MngrError("Failed to determine remote home directory: $HOME resolved to an empty string")
+            # Resolved once: bulk uploads stage files under their absolute remote
+            # paths, and relative destinations resolve against it.
+            remote_home = self._resolve_remote_home_for_uploads()
 
             # Validate required files exist and execute transfers
             agent_file_transfer_thread = start_mngr_thread(
@@ -3174,15 +3181,8 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
                     self._mkdir(directory)
                     logger.trace("Created directory: {}", directory)
 
-                # Upload files in a single bulk transfer (rsync for remote hosts).
-                # skip_missing=False: a user-specified upload whose source is missing
-                # is an error.
-                upload_files_in_bulk(
-                    self,
-                    {spec.remote_path: spec.local_path for spec in provisioning.upload_files},
-                    remote_home,
-                    skip_missing=False,
-                )
+                # A user-specified upload whose source is missing is an error.
+                upload_file_specs(self, provisioning.upload_files, remote_home)
 
                 # Build the source prefix for commands (sources host env, then agent env)
                 source_prefix = self.build_source_env_prefix(agent)

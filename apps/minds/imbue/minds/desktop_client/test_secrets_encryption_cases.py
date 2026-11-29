@@ -1,0 +1,258 @@
+"""Verify this app reads what the web client wrote with the account's keys, and still writes its own half.
+
+``frontend/secrets-encryption-cases.json`` holds one SSH key carried by a
+record's encrypted part in each direction, and the account's master password
+set and changed in each direction, with what unlocking a stored key bundle
+answers. The front end's tests (``recordSecrets.test.ts`` and
+``masterPasswordCases.test.ts`` in ``src/platform/web/account``) hold the
+TypeScript to the half it writes and read the half Python wrote; this is the
+other side.
+"""
+
+import json
+from base64 import b64decode
+from base64 import b64encode
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+from typing import Final
+from uuid import uuid4
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+from pydantic import SecretStr
+
+from imbue.imbue_common.secret_wrapping import DEFAULT_KDF_MEMORY_KIB
+from imbue.imbue_common.secret_wrapping import DEFAULT_KDF_PARALLELISM
+from imbue.imbue_common.secret_wrapping import DEFAULT_KDF_TIME_COST
+from imbue.imbue_common.secret_wrapping import KDF_SALT_LENGTH_BYTES
+from imbue.imbue_common.secret_wrapping import KEY_LENGTH_BYTES
+from imbue.imbue_common.secret_wrapping import KdfParameters
+from imbue.imbue_common.secret_wrapping import SecretWrappingError
+from imbue.imbue_common.secret_wrapping import WrongPasswordOrCorruptDataError
+from imbue.imbue_common.secret_wrapping import decrypt_secrets
+from imbue.imbue_common.secret_wrapping import derive_kek
+from imbue.imbue_common.secret_wrapping import unwrap_dek
+from imbue.minds.config.data_types import InstallationPaths
+from imbue.minds.desktop_client.dek_store import dek_file_path
+from imbue.minds.desktop_client.dek_store import is_account_unlocked
+from imbue.minds.desktop_client.dek_store import load_dek
+from imbue.minds.desktop_client.dek_store import read_bundle_mirror
+from imbue.minds.desktop_client.dek_store import set_master_password_for_account
+from imbue.minds.desktop_client.dek_store import unlock_account_with_bundle
+from imbue.minds.desktop_client.dek_store import unwrap_bundle_json
+from imbue.minds.desktop_client.host_access_material import HostAccessLayout
+from imbue.minds.desktop_client.host_access_material import derive_openssh_public_key_line
+from imbue.minds.desktop_client.workspace_record_store import WorkspaceSecretsPayload
+from imbue.minds.desktop_client.workspace_record_store import host_access_material_from_payload
+from imbue.minds.desktop_client.workspace_record_store import serialize_record_secrets
+
+_CASES_PATH: Final[Path] = Path(__file__).resolve().parents[3] / "frontend" / "secrets-encryption-cases.json"
+_CASES: Final[dict[str, Any]] = json.loads(_CASES_PATH.read_text())
+_DEK: Final[bytes] = b64decode(_CASES["bundle"]["dek_b64"])
+_SSH_KEY: Final[dict[str, Any]] = _CASES["ssh_key"]
+_MASTER_PASSWORD: Final[dict[str, Any]] = _CASES["master_password"]
+_UNLOCKED: Final[dict[str, str]] = {"dek_b64": _CASES["bundle"]["dek_b64"]}
+_WRONG_PASSWORD: Final[dict[str, str]] = {"failure": "WRONG_PASSWORD"}
+_NONCE_LENGTH_BYTES: Final[int] = 12
+_TAG_LENGTH_BYTES: Final[int] = 16
+
+
+def _decrypted_text(written: dict[str, Any]) -> str:
+    return decrypt_secrets(_DEK, b64decode(written["blob_b64"])).decode("utf-8")
+
+
+def _seed_of(private_key_text: str) -> bytes:
+    private_key = serialization.load_ssh_private_key(private_key_text.encode("utf-8"), password=None)
+    assert isinstance(private_key, ed25519.Ed25519PrivateKey)
+    return private_key.private_bytes_raw()
+
+
+def test_the_data_key_of_the_cases_unwraps_under_the_key_the_password_derives() -> None:
+    kdf = _CASES["kdf"]
+    parameters = KdfParameters(
+        salt=b64decode(kdf["salt_b64"]),
+        time_cost=kdf["time_cost"],
+        memory_kib=kdf["memory_kib"],
+        parallelism=kdf["parallelism"],
+    )
+
+    kek = derive_kek(SecretStr(kdf["password"]), parameters)
+
+    assert kek == b64decode(kdf["kek_b64"])
+    assert unwrap_dek(kek, b64decode(_CASES["bundle"]["wrapped_dek_b64"])) == _DEK
+
+
+def test_an_encrypted_part_the_web_wrote_is_read_with_its_ssh_key() -> None:
+    written = _SSH_KEY["written_by_typescript"]
+
+    plaintext = _decrypted_text(written)
+    payload = WorkspaceSecretsPayload.model_validate_json(plaintext)
+
+    assert plaintext == written["plaintext"]
+    assert json.loads(plaintext) == written["secrets"]
+    assert payload.payload_format == 1
+    assert payload.restic_env == written["secrets"]["restic_env"]
+    assert payload.ssh_private_key == written["private_key"]
+
+
+def test_an_ssh_key_the_web_wrote_is_the_key_of_its_seed() -> None:
+    private_key_text = _SSH_KEY["written_by_typescript"]["private_key"]
+
+    assert _seed_of(private_key_text) == b64decode(_SSH_KEY["seed_b64"])
+    assert derive_openssh_public_key_line(private_key_text) == _SSH_KEY["public_key_line"]
+
+
+def test_an_ssh_key_the_web_wrote_becomes_the_key_files_that_reach_the_machine() -> None:
+    written = _SSH_KEY["written_by_typescript"]
+    payload = WorkspaceSecretsPayload.model_validate_json(_decrypted_text(written))
+
+    material = host_access_material_from_payload(payload)
+
+    assert material is not None
+    assert material.layout == HostAccessLayout.IMBUE_CLOUD.value
+    assert material.files == {"ssh_key": written["private_key"], "ssh_key.pub": _SSH_KEY["public_key_line"]}
+
+
+def test_the_web_writes_the_text_of_an_encrypted_part_as_this_app_does() -> None:
+    """Both halves hold the text this app encrypts for their contents."""
+    for written in (_SSH_KEY["written_by_typescript"], _SSH_KEY["written_by_python"]):
+        assert serialize_record_secrets(written["secrets"]) == written["plaintext"]
+
+
+def test_the_half_this_app_wrote_is_still_what_it_reads() -> None:
+    written = _SSH_KEY["written_by_python"]
+
+    plaintext = _decrypted_text(written)
+    payload = WorkspaceSecretsPayload.model_validate_json(plaintext)
+
+    assert plaintext == written["plaintext"]
+    assert payload.payload_format == 2
+    assert payload.ssh_private_key == written["private_key"]
+    assert payload.host_access is not None
+    assert payload.host_access.files["ssh_key"] == written["private_key"]
+    assert _seed_of(written["private_key"]) == b64decode(_SSH_KEY["seed_b64"])
+    assert derive_openssh_public_key_line(written["private_key"]) == _SSH_KEY["public_key_line"]
+
+
+def _device_holding_the_data_key(directory: Path, user_id: str) -> InstallationPaths:
+    """A device that holds the cases' data key for an account with no master password."""
+    paths = InstallationPaths(data_dir=directory)
+    key_path = dek_file_path(paths, user_id)
+    key_path.parent.mkdir(parents=True)
+    key_path.write_bytes(_DEK)
+    return paths
+
+
+def _unlocking(directory: Path, bundle: Mapping[str, Any], password: str) -> dict[str, str]:
+    """What unlocking a device answers where the account's stored bundle is ``bundle``, in the shape of a
+    case's ``expect``. A device that was not unlocked holds neither the key nor the bundle."""
+    paths = InstallationPaths(data_dir=directory / uuid4().hex)
+    user_id = uuid4().hex
+    try:
+        dek = unlock_account_with_bundle(paths, user_id, bundle, SecretStr(password))
+    except WrongPasswordOrCorruptDataError:
+        failure = "WRONG_PASSWORD"
+    except SecretWrappingError:
+        failure = "DAMAGED_KEY_BUNDLE"
+    else:
+        assert load_dek(paths, user_id) == dek
+        assert read_bundle_mirror(paths, user_id) == bundle
+        return {"dek_b64": b64encode(dek).decode("ascii")}
+    assert not is_account_unlocked(paths, user_id)
+    assert read_bundle_mirror(paths, user_id) is None
+    return {"failure": failure}
+
+
+def _assert_written_at_this_apps_costs(bundle: Mapping[str, Any], written_for_the_web: Mapping[str, Any]) -> None:
+    """``bundle`` has the members of the one the cases hold for the web, this app's costs, and a salt and a
+    wrapped key of the lengths a build writes."""
+    assert set(bundle) == set(written_for_the_web)
+    assert (bundle["kdf_time_cost"], bundle["kdf_memory_kib"], bundle["kdf_parallelism"]) == (
+        DEFAULT_KDF_TIME_COST,
+        DEFAULT_KDF_MEMORY_KIB,
+        DEFAULT_KDF_PARALLELISM,
+    )
+    assert len(b64decode(str(bundle["kdf_salt"]))) == KDF_SALT_LENGTH_BYTES
+    assert len(b64decode(str(bundle["wrapped_dek"]))) == _NONCE_LENGTH_BYTES + KEY_LENGTH_BYTES + _TAG_LENGTH_BYTES
+
+
+def test_the_costs_a_bundle_is_written_with_are_the_ones_the_web_writes_with() -> None:
+    assert _MASTER_PASSWORD["costs_of_this_build"] == {
+        "time_cost": DEFAULT_KDF_TIME_COST,
+        "memory_kib": DEFAULT_KDF_MEMORY_KIB,
+        "parallelism": DEFAULT_KDF_PARALLELISM,
+        "salt_length_bytes": KDF_SALT_LENGTH_BYTES,
+    }
+
+
+def test_a_first_master_password_the_web_set_unlocks_this_app_with_the_data_key(tmp_path: Path) -> None:
+    first = _MASTER_PASSWORD["first"]
+
+    assert _unlocking(tmp_path, first["written_by_typescript"]["bundle"], first["password"]) == _UNLOCKED
+
+
+def test_a_first_master_password_set_here_wraps_the_held_key_at_this_apps_costs_at_the_first_epoch(
+    tmp_path: Path,
+) -> None:
+    first = _MASTER_PASSWORD["first"]
+    written_for_the_web = first["written_by_python"]["bundle"]
+    user_id = uuid4().hex
+    paths = _device_holding_the_data_key(tmp_path, user_id)
+
+    bundle = set_master_password_for_account(paths, user_id, SecretStr(first["password"]))
+
+    assert bundle is not None
+    _assert_written_at_this_apps_costs(bundle, written_for_the_web)
+    assert bundle["key_epoch"] == written_for_the_web["key_epoch"] == 1
+    assert bundle["kdf_salt"] != written_for_the_web["kdf_salt"]
+    assert unwrap_bundle_json(bundle, SecretStr(first["password"])) == _DEK
+
+
+def test_the_first_master_password_this_app_wrote_for_the_web_is_still_what_it_reads(tmp_path: Path) -> None:
+    first = _MASTER_PASSWORD["first"]
+
+    assert _unlocking(tmp_path, first["written_by_python"]["bundle"], first["password"]) == _UNLOCKED
+
+
+def test_a_master_password_the_web_changed_unlocks_this_app_with_the_new_password_alone(tmp_path: Path) -> None:
+    changed = _MASTER_PASSWORD["changed"]
+    bundle = changed["written_by_typescript"]["bundle"]
+
+    assert _unlocking(tmp_path, bundle, changed["password_after"]) == _UNLOCKED
+    assert _unlocking(tmp_path, bundle, changed["password_before"]) == _WRONG_PASSWORD
+
+
+def test_a_master_password_changed_here_wraps_the_same_key_at_this_apps_costs_under_a_new_salt(tmp_path: Path) -> None:
+    """The bundle before names other costs and an epoch of its own: the costs are left behind and the epoch kept."""
+    changed = _MASTER_PASSWORD["changed"]
+    before = changed["before"]
+    user_id = uuid4().hex
+    paths = InstallationPaths(data_dir=tmp_path)
+    unlock_account_with_bundle(paths, user_id, before, SecretStr(changed["password_before"]))
+
+    bundle = set_master_password_for_account(paths, user_id, SecretStr(changed["password_after"]))
+
+    assert bundle is not None
+    _assert_written_at_this_apps_costs(bundle, changed["written_by_python"]["bundle"])
+    assert bundle["key_epoch"] == before["key_epoch"]
+    assert bundle["kdf_salt"] != before["kdf_salt"]
+    assert load_dek(paths, user_id) == _DEK
+    assert unwrap_bundle_json(bundle, SecretStr(changed["password_after"])) == _DEK
+    with pytest.raises(WrongPasswordOrCorruptDataError):
+        unwrap_bundle_json(bundle, SecretStr(changed["password_before"]))
+
+
+def test_the_changed_master_password_this_app_wrote_for_the_web_is_still_what_it_reads(tmp_path: Path) -> None:
+    changed = _MASTER_PASSWORD["changed"]
+    bundle = changed["written_by_python"]["bundle"]
+
+    assert bundle["key_epoch"] == changed["before"]["key_epoch"]
+    assert _unlocking(tmp_path, bundle, changed["password_after"]) == _UNLOCKED
+    assert _unlocking(tmp_path, bundle, changed["password_before"]) == _WRONG_PASSWORD
+
+
+@pytest.mark.parametrize("case", _MASTER_PASSWORD["unlock"], ids=[case["name"] for case in _MASTER_PASSWORD["unlock"]])
+def test_unlocking_answers_what_its_shared_case_expects(case: Mapping[str, Any], tmp_path: Path) -> None:
+    assert _unlocking(tmp_path, case["bundle"], case["password"]) == case["expect"]

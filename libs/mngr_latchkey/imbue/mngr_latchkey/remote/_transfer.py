@@ -11,10 +11,10 @@ never leaves this computer.
 Everything this computer *pushes* to a machine -- a connect (with the config
 snapshot that registers a custom service the credential needs the gateway to
 have), a disconnect (with the config snapshot that deregisters a custom
-service whose last account it takes away), a permissions snapshot (alone, or
+service whose last account it takes away), a config snapshot alone (which
+registers or deregisters a custom service), a permissions snapshot (alone, or
 with a desktop egress rules snapshot), or a permission grant (a connect and a
-snapshot together, with a desktop egress rules snapshot when the grant also
-changes a route) -- is one
+snapshot together) -- is one
 :class:`~imbue.mngr_latchkey.remote._machine.RemoteStateUpdate`
 applied by the machine's ``mngr-latchkey apply-state`` in a single remote
 command, and reading a machine back (:func:`fetch_machine_state`) is one
@@ -93,7 +93,10 @@ class FetchedMachineState(FrozenModel):
         default="", description="The format stamp the store came with; empty exactly when there is no store."
     )
     permissions_json: str | None = Field(
-        description="The policy the machine's gateway enforces, or ``None`` when it has none yet."
+        description=(
+            "The policy the machine's gateway enforces, or ``None`` when it has none yet, and when its doorway "
+            "keeps the policy as the machine's own, which a read is not answered."
+        )
     )
     desktop_egress_rules_json: str | None = Field(
         description="The desktop egress rules the machine's router reads, or ``None`` when it has no rules file."
@@ -112,6 +115,19 @@ class FetchedMachineState(FrozenModel):
             "The custom services registered on the machine, as the ``registeredServices`` entries of its config "
             "that this build can make sense of; empty when it has no config."
         )
+    )
+    operations: frozenset[str] = Field(
+        default_factory=frozenset,
+        description="The owner operations the machine named, by name; empty when its software names none.",
+    )
+
+
+class FetchedMachineConfig(FrozenModel):
+    """A machine's config as of one read, with what the same read said of the machine's software."""
+
+    config_json: str | None = Field(description="The machine's ``config.json``, or ``None`` when it has none.")
+    operations: frozenset[str] = Field(
+        description="The owner operations the machine named, by name; empty when its software names none."
     )
 
 
@@ -152,11 +168,12 @@ def fetch_machine_state(host: OuterHostInterface, latchkey: Latchkey, host_id: H
         permissions_format_version=state.permissions_format_version,
         policy_fingerprint=state.policy_fingerprint,
         custom_service_registrations=custom_service_registrations_of_config(state.config_json, host_id),
+        operations=state.operations,
     )
 
 
-def fetch_machine_config(host: OuterHostInterface, host_id: HostId) -> str | None:
-    """Read the machine's ``config.json`` as it stands, in one round trip; ``None`` when it has none.
+def fetch_machine_config(host: OuterHostInterface, host_id: HostId) -> FetchedMachineConfig:
+    """Read the machine's ``config.json`` as it stands, in one round trip.
 
     What a push that changes the machine's custom-service set reads first: the
     snapshot it installs is this file with one entry added or removed, so a
@@ -169,7 +186,7 @@ def fetch_machine_config(host: OuterHostInterface, host_id: HostId) -> str | Non
     """
     with log_span("Reading the latchkey config of host {} from VPS {}", host_id, host.get_name()):
         state = read_remote_state(host, RemoteStateRequest(), host_id)
-    return state.config_json
+    return FetchedMachineConfig(config_json=state.config_json, operations=state.operations)
 
 
 def custom_service_registrations_of_config(config_json: str | None, host_id: HostId) -> dict[str, JsonValue]:
@@ -417,8 +434,6 @@ def push_credentials_with_permissions(
     machine_key: SecretStr,
     permissions_json: str,
     permissions_format_version: PermissionsFormatVersion,
-    # The rules of a grant that also changes a route; ``None`` leaves the machine's rules as they are.
-    desktop_egress_rules_json: str | None,
     # As for :func:`push_permissions_snapshot`.
     expected_policy_fingerprint: MachinePolicyFingerprint | None,
     config_json: str | None = None,
@@ -432,21 +447,17 @@ def push_credentials_with_permissions(
     ``config_json`` lands ahead of both (see :func:`push_credentials`), and
     ``permissions_format_version`` -- the format the snapshot is written in --
     after the policy (see :func:`push_permissions_snapshot`).
-    ``desktop_egress_rules_json`` lands between the credential and the policy
-    (see :func:`push_permissions_and_desktop_egress_rules`).
     ``expected_policy_fingerprint`` makes the whole grant conditional, the
     credential included.
 
     Raises:
         MachinePolicyChangedError: when the machine's policy no longer has
             ``expected_policy_fingerprint``. Neither half was applied.
-        RemoteGatewayError: when a snapshot is not one this build can read,
+        RemoteGatewayError: when the snapshot is not one this build can read,
             the bundle cannot be built, or the machine refuses or fails the
             update.
     """
     _validate_permissions_snapshot(host_id, permissions_json)
-    if desktop_egress_rules_json is not None:
-        _validate_desktop_egress_rules_snapshot(host_id, desktop_egress_rules_json)
     with log_span(
         "Adding {} to the credentials of host {} and applying its permissions on VPS {}",
         service_name,
@@ -459,7 +470,6 @@ def push_credentials_with_permissions(
                 encryption_key=machine_key,
                 config_json=config_json,
                 credential_merge=_merge_of(machine_latchkey, host_id, service_name, account, machine_key),
-                desktop_egress_rules_json=desktop_egress_rules_json,
                 permissions_json=permissions_json,
                 permissions_format_version=permissions_format_version,
                 expected_policy_fingerprint=expected_policy_fingerprint,
@@ -505,6 +515,21 @@ def clear_remote_credentials(
             ),
             host_id,
         )
+
+
+def push_config(host: OuterHostInterface, host_id: HostId, config_json: str) -> None:
+    """Make ``config_json`` the ``config.json`` of ``host_id``'s machine, in one round trip, and change nothing else.
+
+    How a custom service is registered or deregistered on a machine apart
+    from any credential: ``config_json`` is the machine's config as it was
+    just read, with the one entry added or removed. It carries no key,
+    because a config is not encrypted.
+
+    Raises:
+        RemoteGatewayError: when the machine refuses or fails the update.
+    """
+    with log_span("Installing the latchkey config of host {} on VPS {}", host_id, host.get_name()):
+        apply_remote_state(host, RemoteStateUpdate(config_json=config_json), host_id)
 
 
 def push_permissions_snapshot(

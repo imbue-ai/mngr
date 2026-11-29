@@ -20,6 +20,7 @@ from imbue.minds.desktop_client.data_types import NotificationDestination
 from imbue.minds.desktop_client.latchkey.gateway_client import AccountsRequestPayload
 from imbue.minds.desktop_client.latchkey.gateway_client import PermissionEffect
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
+from imbue.minds.desktop_client.latchkey.response_events import RequestResponseEvent
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.latchkey.response_events import create_request_response_event
 from imbue.minds.desktop_client.notification_feed import AgentMessageCard
@@ -30,6 +31,7 @@ from imbue.minds.desktop_client.request_handler import UiUnsupportedDetail
 from imbue.minds.desktop_client.responses import make_response
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.testing import ChatInWorkspaceResolver
+from imbue.minds.desktop_client.testing import ListCountingPendingRequests
 from imbue.minds.desktop_client.testing import RecordingNotificationDispatcher
 from imbue.minds.desktop_client.testing import StaticPendingRequests
 from imbue.minds.desktop_client.testing import create_accounts_permission_request
@@ -79,10 +81,14 @@ class _StubDetailHandler(RequestEventHandler):
             rationale="because tests",
         )
 
-    def apply_grant_request(self, request: Request, permission_request: StreamedPermissionRequest) -> Response:
+    def apply_grant_request(
+        self, request: Request, permission_request: StreamedPermissionRequest, is_kept_on_machine: bool
+    ) -> Response:
         return make_response(content='{"outcome": "GRANTED"}', media_type="application/json")
 
-    def apply_deny_request(self, request: Request, permission_request: StreamedPermissionRequest) -> Response:
+    def apply_deny_request(
+        self, request: Request, permission_request: StreamedPermissionRequest, is_kept_on_machine: bool
+    ) -> Response:
         return make_response(content='{"outcome": "DENIED"}', media_type="application/json")
 
 
@@ -116,102 +122,6 @@ def _build_client(
     return client
 
 
-def test_inbox_list_requires_authentication(tmp_path: Path) -> None:
-    client = _build_client(tmp_path, inbox=StaticPendingRequests(), known_agent_ids=(), is_authenticated=False)
-
-    response = client.get("/ui/api/inbox")
-
-    assert response.status_code == 401
-
-
-def test_inbox_list_returns_cards_only_for_resolvable_agents(tmp_path: Path) -> None:
-    known_agent = AgentId()
-    vanished_agent = AgentId()
-    visible = _make_stub_request(str(known_agent))
-    hidden = _make_stub_request(str(vanished_agent))
-    inbox = StaticPendingRequests(
-        pending=(
-            visible,
-            hidden,
-        )
-    )
-    client = _build_client(tmp_path, inbox=inbox, known_agent_ids=(known_agent,))
-
-    response = client.get("/ui/api/inbox")
-
-    assert response.status_code == 200
-    body = response.get_json()
-    assert [card["id"] for card in body["cards"]] == [visible.request_id]
-    card = body["cards"][0]
-    assert card["kind_label"] == "stub"
-    assert card["display_name"] == "Stub Service"
-    assert card["ws_name"] == f"ws-{str(known_agent)[:8]}"
-    assert card["accent"] == DEFAULT_WORKSPACE_COLOR
-
-
-def test_inbox_detail_returns_typed_payload_from_the_owning_handler(tmp_path: Path) -> None:
-    agent = AgentId()
-    req = _make_stub_request(str(agent))
-    inbox = StaticPendingRequests(pending=(req,))
-    client = _build_client(tmp_path, inbox=inbox, known_agent_ids=(agent,))
-
-    response = client.get(f"/ui/api/inbox/{req.request_id}/detail")
-
-    assert response.status_code == 200
-    detail = response.get_json()["detail"]
-    assert detail["kind"] == "accounts"
-    assert detail["request_id"] == req.request_id
-    assert detail["ws_name"] == "stub-ws"
-    assert detail["rationale"] == "because tests"
-
-
-def test_inbox_detail_reports_unknown_ids_as_unavailable(tmp_path: Path) -> None:
-    client = _build_client(tmp_path, inbox=StaticPendingRequests(), known_agent_ids=())
-
-    response = client.get("/ui/api/inbox/evt-doesnotexist/detail")
-
-    assert response.status_code == 200
-    detail = response.get_json()["detail"]
-    assert detail["kind"] == "unavailable"
-    assert "expired" in detail["message"]
-
-
-def test_inbox_detail_reports_resolved_requests_as_unavailable(tmp_path: Path) -> None:
-    agent = AgentId()
-    req = _make_stub_request(str(agent))
-    resolution = create_request_response_event(
-        request_event_id=req.request_id,
-        status=RequestStatus.DENIED,
-        agent_id=str(agent),
-    )
-    inbox = StaticPendingRequests(pending=(req,), answered=(resolution,))
-    client = _build_client(tmp_path, inbox=inbox, known_agent_ids=(agent,))
-
-    response = client.get(f"/ui/api/inbox/{req.request_id}/detail")
-
-    assert response.status_code == 200
-    detail = response.get_json()["detail"]
-    assert detail["kind"] == "unavailable"
-    assert "already been processed" in detail["message"]
-
-
-def test_real_accounts_request_flows_through_the_stubless_pipeline(tmp_path: Path) -> None:
-    """A real accounts-permission event with no matching handler still lists as a generic card."""
-    agent = AgentId()
-    req = create_accounts_permission_request(agent_id=str(agent), rationale="list accounts")
-    inbox = StaticPendingRequests(pending=(req,))
-    client = _build_client(tmp_path, inbox=inbox, known_agent_ids=(agent,))
-
-    response = client.get("/ui/api/inbox")
-
-    assert response.status_code == 200
-    cards = response.get_json()["cards"]
-    assert [card["id"] for card in cards] == [req.request_id]
-    # The stub handler does not claim ACCOUNTS_PERMISSION, so the card falls
-    # back to the generic kind label rather than crashing.
-    assert cards[0]["kind_label"] == "request"
-
-
 def test_unsupported_detail_payload_shape_round_trips() -> None:
     payload = UiUnsupportedDetail(message="nope")
     assert payload.model_dump()["kind"] == "unsupported"
@@ -242,37 +152,6 @@ class _SiblingAgentResolver(StaticBackendResolver):
         return AgentDisplayInfo(agent_name=self.workspace_name, host_id="host-" + "0" * 32)
 
 
-def test_inbox_card_names_the_workspace_not_the_agent_that_filed_the_request(tmp_path: Path) -> None:
-    """``workspace_agent_id`` is the tile's agent, resolved by name from the filer.
-
-    Latchkey requests are filed by the workspace's system-services sibling, so a
-    request's own ``agent_id`` never equals the id of the workspace on screen.
-    The shell addresses its instant-resolution message by this field, so getting
-    it wrong means either never flipping the card or posting one workspace's
-    request id into another workspace's page.
-    """
-    workspace_agent_id, sibling_agent_id = AgentId(), AgentId()
-    request = _make_stub_request(str(sibling_agent_id))
-    resolver = _SiblingAgentResolver(
-        url_by_agent_and_service={},
-        workspace_agent_id=workspace_agent_id,
-        sibling_agent_id=sibling_agent_id,
-    )
-    client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path,
-        is_authenticated=True,
-        backend_resolver=resolver,
-        pending_requests=StaticPendingRequests(pending=(request,)),
-        request_event_handlers=(_StubDetailHandler(),),
-    )
-
-    response = client.get("/ui/api/inbox")
-
-    assert response.status_code == 200
-    card = response.get_json()["cards"][0]
-    assert card["workspace_agent_id"] == str(workspace_agent_id)
-
-
 def test_build_notification_card_mirrors_the_inbox_card_derivation() -> None:
     """The feed-input card carries the same display fields the inbox card renders."""
     agent_id = AgentId()
@@ -280,7 +159,7 @@ def test_build_notification_card_mirrors_the_inbox_card_derivation() -> None:
     filed_at = datetime(2026, 9, 18, 12, 0, 0, tzinfo=timezone.utc)
     req = _make_stub_request(str(agent_id), created_at=filed_at)
 
-    card = build_notification_card(req, (_StubDetailHandler(),), resolver, {})
+    card = build_notification_card(req, (_StubDetailHandler(),), None, resolver, "")
 
     assert card.request_id == req.request_id
     assert card.requested_at == filed_at.isoformat()
@@ -288,7 +167,7 @@ def test_build_notification_card_mirrors_the_inbox_card_derivation() -> None:
     # Every streamed request carries a rationale, stub kinds included.
     assert card.body == "because tests"
     assert card.workspace_name == f"ws-{str(agent_id)[:8]}"
-    # No primary agent shares the workspace name, so agent id and accent degrade.
+    # No workspace is named for the request, so the accent degrades.
     assert card.workspace_agent_id == ""
     assert card.workspace_accent == DEFAULT_WORKSPACE_COLOR
     assert card.service_name == ""
@@ -300,7 +179,7 @@ def test_build_notification_card_falls_back_to_the_kind_label_for_unknown_kinds(
     resolver = _KnownAgentsResolver(url_by_agent_and_service={}, known_agent_ids=(agent_id,))
     req = _make_stub_request(str(agent_id))
 
-    card = build_notification_card(req, (), resolver, {})
+    card = build_notification_card(req, (), None, resolver, "")
 
     assert card.title == "request"
 
@@ -313,7 +192,7 @@ def test_build_notification_card_uses_the_request_rationale_as_the_body() -> Non
         rationale="Needs your device accounts to hand off work.",
     )
 
-    card = build_notification_card(req, (), resolver, {})
+    card = build_notification_card(req, (), None, resolver, "")
 
     assert card.body == "Needs your device accounts to hand off work."
 
@@ -420,7 +299,7 @@ def _resolutions_url(workspace: AgentId) -> str:
     return f"/ui/api/inbox/resolutions?workspace={workspace}"
 
 
-def _sibling_response(request_event_id: str, status: RequestStatus, sibling_agent_id: AgentId):
+def _sibling_response(request_event_id: str, status: RequestStatus, sibling_agent_id: AgentId) -> RequestResponseEvent:
     return create_request_response_event(
         request_event_id=request_event_id,
         status=status,
@@ -428,10 +307,27 @@ def _sibling_response(request_event_id: str, status: RequestStatus, sibling_agen
     )
 
 
+def _build_client_over_a_workspace_and_its_sibling(
+    tmp_path: Path, inbox: StaticPendingRequests, workspace_agent_id: AgentId, sibling_agent_id: AgentId
+) -> FlaskClient:
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        backend_resolver=_SiblingAgentResolver(
+            url_by_agent_and_service={},
+            workspace_agent_id=workspace_agent_id,
+            sibling_agent_id=sibling_agent_id,
+        ),
+        pending_requests=inbox,
+        request_event_handlers=(_StubDetailHandler(),),
+    )
+    return client
+
+
 def test_inbox_resolutions_requires_authentication(tmp_path: Path) -> None:
     client = _build_client(tmp_path, inbox=StaticPendingRequests(), known_agent_ids=(), is_authenticated=False)
 
-    response = client.get(f"/ui/api/inbox/resolutions?workspace={AgentId()}")
+    response = client.get(_resolutions_url(AgentId()))
 
     assert response.status_code == 401
 
@@ -449,20 +345,10 @@ def test_inbox_resolutions_snapshots_only_the_asking_workspaces_verdicts(tmp_pat
         answered=(
             _sibling_response(granted.request_id, RequestStatus.GRANTED, sibling_agent_id),
             _sibling_response(denied.request_id, RequestStatus.DENIED, sibling_agent_id),
+            _sibling_response("evt-of-another-workspace", RequestStatus.GRANTED, AgentId()),
         ),
     )
-    resolver = _SiblingAgentResolver(
-        url_by_agent_and_service={},
-        workspace_agent_id=workspace_agent_id,
-        sibling_agent_id=sibling_agent_id,
-    )
-    client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path,
-        is_authenticated=True,
-        backend_resolver=resolver,
-        pending_requests=inbox,
-        request_event_handlers=(_StubDetailHandler(),),
-    )
+    client = _build_client_over_a_workspace_and_its_sibling(tmp_path, inbox, workspace_agent_id, sibling_agent_id)
 
     own = client.get(_resolutions_url(workspace_agent_id))
     foreign = client.get(_resolutions_url(AgentId()))
@@ -490,18 +376,7 @@ def test_inbox_resolutions_caps_the_snapshot_at_the_newest_verdicts(tmp_path: Pa
             _sibling_response(f"evt-{index}", RequestStatus.GRANTED, sibling_agent_id) for index in range(70)
         ),
     )
-    resolver = _SiblingAgentResolver(
-        url_by_agent_and_service={},
-        workspace_agent_id=workspace_agent_id,
-        sibling_agent_id=sibling_agent_id,
-    )
-    client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path,
-        is_authenticated=True,
-        backend_resolver=resolver,
-        pending_requests=inbox,
-        request_event_handlers=(_StubDetailHandler(),),
-    )
+    client = _build_client_over_a_workspace_and_its_sibling(tmp_path, inbox, workspace_agent_id, sibling_agent_id)
 
     body = client.get(_resolutions_url(workspace_agent_id)).get_json()
 
@@ -540,20 +415,10 @@ def test_pending_workspace_badge_survives_notification_dismissal_until_request_i
     assert after_answer.workspace_agent_ids == ()
 
 
-class _ListCountingPendingRequests(StaticPendingRequests):
-    """Counts reads of the pending set, each of which is a gateway round-trip in production."""
-
-    list_pending_call_count: int = Field(default=0, description="How many times list_pending ran")
-
-    def list_pending(self) -> tuple[StreamedPermissionRequest, ...]:
-        self.list_pending_call_count += 1
-        return super().list_pending()
-
-
 def test_one_publish_pass_reads_the_pending_requests_once(tmp_path: Path) -> None:
     """The inbox badge and the notification feed share one read of the pending set per pass."""
     workspace_id, sibling_id = AgentId(), AgentId()
-    pending = _ListCountingPendingRequests(pending=(_make_stub_request(str(sibling_id)),))
+    pending = ListCountingPendingRequests(pending=(_make_stub_request(str(sibling_id)),))
     resolver = _SiblingAgentResolver(
         url_by_agent_and_service={}, workspace_agent_id=workspace_id, sibling_agent_id=sibling_id
     )

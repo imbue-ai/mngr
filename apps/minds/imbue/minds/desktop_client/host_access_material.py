@@ -8,13 +8,21 @@ so any device that unlocks the account can lay the same files down under its
 own copy of the provider instance and reach the host. Only per-host material
 is ever collected: a provider-wide client key would open every host of that
 provider on the device that minted it.
+
+Two keys are also read out of that material for the signed path to a
+workspace's doorway (``specs/web-desktop-consolidation/phase_9_signed_path.md``):
+the SSH host key this device pins for a host's machine, which is the key that
+machine's doorway signs its answers with, and the public half of a host's own
+client key, which is the key its owner signs requests with.
 """
 
 import stat
 from collections.abc import Mapping
+from collections.abc import Sequence
 from enum import auto
 from pathlib import Path
 from typing import Final
+from typing import assert_never
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -34,6 +42,7 @@ from imbue.mngr.providers.host_access_manifest import HostAccessManifest
 from imbue.mngr.providers.host_access_manifest import host_access_per_host_dir
 from imbue.mngr.providers.host_access_manifest import host_access_pin_store_paths
 from imbue.mngr.providers.host_key_store import HostKeyOrigin
+from imbue.mngr.providers.host_key_store import HostKeyPin
 from imbue.mngr.providers.host_key_store import has_unpinned_bootstrap_drift
 from imbue.mngr.providers.host_key_store import load_current_host_key_pins
 from imbue.mngr.providers.host_key_store import load_host_key_record
@@ -45,10 +54,14 @@ from imbue.mngr_docker.constants import DOCKER_BACKEND_NAME
 from imbue.mngr_docker.constants import DOCKER_HOST_ACCESS_MANIFEST
 from imbue.mngr_imbue_cloud.primitives import IMBUE_CLOUD_BACKEND_NAME
 from imbue.mngr_imbue_cloud.primitives import IMBUE_CLOUD_HOST_ACCESS_MANIFEST
+from imbue.mngr_imbue_cloud.primitives import IMBUE_CLOUD_KNOWN_HOSTS_NAME
+from imbue.mngr_imbue_cloud.providers.adoption import load_bound_endpoints
 from imbue.mngr_lima.constants import LIMA_BACKEND_NAME
 from imbue.mngr_lima.constants import LIMA_HOST_ACCESS_MANIFEST
 from imbue.mngr_modal.constants import MODAL_HOST_ACCESS_MANIFEST
 from imbue.mngr_vps.primitives import VPS_HOST_ACCESS_MANIFEST
+from imbue.mngr_vps.primitives import VPS_HOST_KEY_NAME
+from imbue.mngr_vps.primitives import VPS_KNOWN_HOSTS_NAME
 
 # The device providers that are ordinary providers for every account: their
 # instance name is the backend name, and their per-host material rides the
@@ -58,6 +71,7 @@ LIMA_PROVIDER_NAME: Final[str] = str(LIMA_BACKEND_NAME)
 VULTR_PROVIDER_NAME: Final[str] = "vultr"
 
 _PUBLIC_KEY_SUFFIX: Final[str] = ".pub"
+_ED25519_KEY_TYPE: Final[str] = "ssh-ed25519"
 
 
 class HostAccessLayout(LowerCaseStrEnum):
@@ -68,6 +82,12 @@ class HostAccessLayout(LowerCaseStrEnum):
     MODAL = auto()
     LIMA = auto()
     DOCKER = auto()
+
+
+# The layouts of the providers that give each host a machine of its own: the VM its container runs in.
+LAYOUTS_WITH_A_MACHINE_OF_THEIR_OWN: Final[frozenset[HostAccessLayout]] = frozenset(
+    {HostAccessLayout.IMBUE_CLOUD, HostAccessLayout.VPS}
+)
 
 
 class HostAccessMaterial(FrozenModel):
@@ -199,6 +219,79 @@ def derive_openssh_public_key_line(private_key_text: str) -> str | None:
     return None
 
 
+@pure
+def ed25519_public_key_line(public_key: str) -> str | None:
+    """An OpenSSH public key as an ``ssh-ed25519`` line with no comment, or None for a key of any other type."""
+    parts = public_key.split()
+    if len(parts) < 2 or parts[0] != _ED25519_KEY_TYPE:
+        return None
+    return f"{parts[0]} {parts[1]}"
+
+
+def read_per_host_client_public_key(paths: HostAccessPaths) -> str | None:
+    """The public half of the host's own client key, as an ``ssh-ed25519`` line with no comment.
+
+    None for a host that has no client key of its own, which is one reached
+    with a key its whole provider shares: a link to that key in the host's
+    own dir counts as none, as it does for a record
+    (:func:`collect_host_access_material`). None as well for a key that is
+    not Ed25519.
+    """
+    key_path = paths.per_host_dir / paths.agent_key_file_name
+    if key_path.is_symlink():
+        return None
+    private_key_text = read_optional_text(key_path)
+    if private_key_text is None:
+        return None
+    public_key_line = derive_openssh_public_key_line(private_key_text)
+    return ed25519_public_key_line(public_key_line) if public_key_line is not None else None
+
+
+def read_pinned_machine_host_key(paths: HostAccessPaths) -> str | None:
+    """The Ed25519 SSH host key this device pins for the machine ``paths``' host runs on, with no comment.
+
+    A machine is the VM a workspace's container runs in, where the host has
+    one of its own: an Imbue Cloud host and a VPS host do. For Imbue Cloud the
+    key is the pin at the endpoint of the machine's own sshd, which is the
+    connector's until this account adopts the host and the rotated one from
+    then on; the container's sshd is pinned in the same store at another port.
+    For a VPS it is the pin of the VPS's sshd, or, on a device that has pinned
+    nothing yet, the host key that was made for the VPS when it was created.
+
+    None for every other layout, and when this device pins no Ed25519 key for
+    the machine.
+    """
+    match paths.layout:
+        case HostAccessLayout.IMBUE_CLOUD:
+            endpoints = load_bound_endpoints(paths.per_host_dir)
+            if endpoints is None:
+                return None
+            pins = _host_pins(
+                paths.pin_store_by_name[IMBUE_CLOUD_KNOWN_HOSTS_NAME], paths.host_id, paths.is_pin_store_per_host
+            )
+            return _first_ed25519_key([pin for pin in pins if (pin.address, pin.port) == endpoints.vm_endpoint])
+        case HostAccessLayout.VPS:
+            pinned = _first_ed25519_key(
+                _host_pins(paths.pin_store_by_name[VPS_KNOWN_HOSTS_NAME], paths.host_id, paths.is_pin_store_per_host)
+            )
+            if pinned is not None:
+                return pinned
+            created_with = read_optional_text(paths.per_host_dir / f"{VPS_HOST_KEY_NAME}{_PUBLIC_KEY_SUFFIX}")
+            return ed25519_public_key_line(created_with) if created_with is not None else None
+        case HostAccessLayout.MODAL | HostAccessLayout.LIMA | HostAccessLayout.DOCKER:
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _first_ed25519_key(pins: Sequence[HostKeyPin]) -> str | None:
+    for pin in pins:
+        key_line = ed25519_public_key_line(pin.public_key)
+        if key_line is not None:
+            return key_line
+    return None
+
+
 def read_optional_text(path: Path) -> str | None:
     if not path.is_file():
         return None
@@ -209,15 +302,19 @@ def read_optional_text(path: Path) -> str | None:
         return None
 
 
+def _host_pins(store_path: Path, host_id: HostId, is_per_host: bool) -> tuple[HostKeyPin, ...]:
+    """This host's pins in one store; none when the store is not there."""
+    if not store_path.exists():
+        return ()
+    if is_per_host:
+        return load_current_host_key_pins(store_path)
+    record = load_host_key_record(store_path, host_id)
+    return record.pins if record is not None else ()
+
+
 def _render_host_pins(store_path: Path, host_id: HostId, is_per_host: bool) -> str | None:
     """This host's pins in one store as known_hosts text, or None when the store holds none for it."""
-    if not store_path.exists():
-        return None
-    if is_per_host:
-        pins = load_current_host_key_pins(store_path)
-    else:
-        record = load_host_key_record(store_path, host_id)
-        pins = record.pins if record is not None else ()
+    pins = _host_pins(store_path, host_id, is_per_host)
     return render_pins_as_known_hosts_text(pins) if pins else None
 
 

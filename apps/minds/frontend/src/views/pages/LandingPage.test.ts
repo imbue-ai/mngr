@@ -4,7 +4,7 @@ import { clearAppContextForTests } from "../../app-context";
 import { errorDialogs } from "../../models/errorDialog";
 import { onboardingProgress } from "../../models/onboarding";
 import { webLogin } from "../../models/webLogin";
-import type { UiAccountEntry } from "../../channel/messages";
+import type { UiAccountEntry } from "../../platform/feed/messages";
 import type { UiConnectionEntry } from "../../generated/ui";
 import type { AnyVnode } from "../../testing";
 import {

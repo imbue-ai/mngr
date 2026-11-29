@@ -1,6 +1,6 @@
 """File-sharing permission grant/deny flow (wire ``request_type == "file-sharing"``).
 
-This module is one of the two sibling handlers under
+This module is one of the sibling handlers under
 :mod:`imbue.minds.desktop_client.latchkey.handlers`. It owns the
 flow for *file-sharing* permission requests: rendering the yes/no
 dialog for a single absolute file path, calling the gateway's
@@ -12,9 +12,9 @@ A file-sharing permission request asks the user to grant the agent
 access to a single absolute file path on this desktop, served
 through the ``minds-api-proxy`` Latchkey extension under this desktop's
 device id. A request always concerns the desktop it reached: the gateway
-mints the grant for its own device id, and the verdict names it. Unlike its
-:mod:`.predefined` sibling, there is no per-permission checkbox list:
-the request already names the single (path, access) pair. The dialog
+mints the grant for its own device id, and the verdict names it. There is
+no per-permission checkbox list: the request already names the single
+(path, access) pair. The dialog
 does, however, let the user *edit the shared path* before approving
 (the agent-requested path is pre-filled into an editable field, and a
 native file picker in the desktop app can fill it in). The access mode
@@ -39,7 +39,6 @@ Denial reuses the legacy ``DELETE /permission-requests/<id>`` path so
 the gateway forgets the pending entry.
 """
 
-import json
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -57,7 +56,6 @@ from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import resolve_workspace_display_name
 from imbue.minds.desktop_client.folder_sync import FolderSyncManager
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
-from imbue.minds.desktop_client.latchkey.failure_copy import NO_DEVICE_ID_SENTENCE
 from imbue.minds.desktop_client.latchkey.gateway_client import FileSharingRequestPayload
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClient
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClientError
@@ -65,26 +63,28 @@ from imbue.minds.desktop_client.latchkey.gateway_client import REQUEST_TYPE_FILE
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
 from imbue.minds.desktop_client.latchkey.handlers.messaging import MngrMessageSender
 from imbue.minds.desktop_client.latchkey.handlers.recovery import maybe_recover_host_permissions
+from imbue.minds.desktop_client.latchkey.handlers.resolution import answer_verdict
+from imbue.minds.desktop_client.latchkey.handlers.resolution import carry_grant_to_machine
+from imbue.minds.desktop_client.latchkey.handlers.resolution import deny_request
 from imbue.minds.desktop_client.latchkey.handlers.resolution import gateway_approval_failure_response
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_after_failed_push
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_request
-from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.request_handler import RequestDetailPayload
 from imbue.minds.desktop_client.request_handler import RequestEventHandler
 from imbue.minds.desktop_client.request_handler import UiFileSharingPermissionDetail
 from imbue.minds.desktop_client.request_handler import UiUnsupportedDetail
 from imbue.minds.desktop_client.responses import make_json_error_response
-from imbue.minds.desktop_client.responses import make_response
 from imbue.minds.desktop_client.state import get_state
+from imbue.minds.desktop_client.ui_api_folder_syncs import start_shared_path_sync
+from imbue.minds.desktop_client.ui_api_folder_syncs import workspace_sync_path_label
 from imbue.minds.desktop_client.ui_api_inbox import workspace_agent_id_for_request
-from imbue.minds.desktop_client.ui_api_permissions import start_shared_path_sync
-from imbue.minds.desktop_client.ui_api_permissions import workspace_sync_path_label
 from imbue.minds.desktop_client.webdav import get_file_sharing_roots
 from imbue.minds.errors import FolderSyncError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.file_sharing import FileSharingAccess
+
+# A desktop with no device id cannot name the computer a shared file is on.
+NO_DEVICE_ID_SENTENCE: Final[str] = "Imbue Studio can't share files from this computer."
 
 # Label shown on the inbox list card (lower-case, short).
 _KIND_LABEL: Final[str] = "file sharing"
@@ -341,12 +341,12 @@ class FileSharingGrantHandler(RequestEventHandler):
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
     ) -> Response:
         payload = permission_request.payload
         if not isinstance(payload, FileSharingRequestPayload):
             return make_json_error_response("Unsupported request type", status_code=500)
         request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
         # A host whose canonical permissions file was never materialized must
         # be repaired before the grant, or the approval lands in a file the
         # agent's gateway JWT does not resolve to.
@@ -416,68 +416,45 @@ class FileSharingGrantHandler(RequestEventHandler):
                 e,
             )
             return gateway_approval_failure_response(e)
-        # A remote workspace's machine enforces its own copy of the policy the
-        # gateway just spliced the grant into, so the edit is pushed to it
-        # before the grant is called done. The gateway has already consumed the
-        # pending record, so a machine that will not take it ends the request:
-        # the agent is told the approval did not reach it, never that it may do
-        # something it may not.
-        try:
-            self.push_permissions_to_machine(permission_request.agent_id)
-        except MachineOperationError as e:
-            return resolve_after_failed_push(
-                self.mngr_message_sender, self.data_dir, request_event_id, parsed_agent_id, e
-            )
+        failure = carry_grant_to_machine(
+            self.push_permissions_to_machine,
+            self.mngr_message_sender,
+            self.data_dir,
+            permission_request,
+            is_kept_on_machine,
+        )
+        if failure is not None:
+            return failure
 
         message = _format_granted_message(
             effective_path, str(payload.access), get_state().device_id
         ) + self._start_sync_if_asked(manager, permission_request, workspace_agent_id, effective_path, sync_choice)
-        resolve_request(
+        return answer_verdict(
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.GRANTED,
-            message=message,
-        )
-        return make_response(
-            content=json.dumps({"outcome": "GRANTED", "message": message}),
-            media_type="application/json",
+            permission_request,
+            RequestStatus.GRANTED,
+            message,
+            is_kept_on_machine,
         )
 
     def apply_deny_request(
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
     ) -> Response:
         payload = permission_request.payload
         if not isinstance(payload, FileSharingRequestPayload):
             return make_json_error_response("Unsupported request type", status_code=500)
-        request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
-        # DELETE tolerates 404 -- if the request is already gone we still
-        # want to write the response event and notify the agent.
-        try:
-            self.gateway_client.delete_permission_request(request_event_id)
-        except LatchkeyGatewayClientError as e:
-            logger.warning(
-                "Could not DELETE file-sharing request {} from gateway; will rely on next-restart cleanup: {}",
-                request_event_id,
-                e,
-            )
-
         message = _format_denied_message(payload.path, str(payload.access), get_state().device_id)
-        resolve_request(
+        return deny_request(
+            self.gateway_client,
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.DENIED,
-            message=message,
-        )
-        return make_response(
-            content=json.dumps({"outcome": "DENIED", "message": message}),
-            media_type="application/json",
+            permission_request,
+            message,
+            is_kept_on_machine,
         )
 
     def _start_sync_if_asked(

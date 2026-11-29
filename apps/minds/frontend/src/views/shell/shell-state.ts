@@ -6,10 +6,15 @@
 import m from "mithril";
 import type { AppStores } from "../../models/boot";
 import type { WorkspaceHealth } from "../../models/health";
-import type { UiChannelClient } from "../../channel/client";
+import { askComputer } from "../../platform/adapter";
+import type { PlatformAdapter, StateFeed } from "../../platform/adapter";
+import type { SignInSession } from "../../platform/machine/signInSession";
+import { getPlatform } from "../../platform/current";
+import { isReadableAnswer } from "../../platform/result";
 import type { RequestVerdict, ResolvedRequest } from "../../models/inbox";
 import type { NotificationsUiController } from "../../models/notificationsUi";
 import { AutoUpdatePromptModel } from "../../models/autoUpdatePrompt";
+import { runningWorkspaceIdsOf } from "../../models/heldSettings";
 import type { UpdateActionResult } from "../../models/updates";
 import {
   accentSourceForRoute,
@@ -35,7 +40,7 @@ import type {
   UiRouteAccountResponse,
   UiSwitchAccountRequest,
   UiSwitchAccountResponse,
-} from "../../channel/messages";
+} from "../../platform/feed/messages";
 import type { PopoutReattachAsk, TearOutReport } from "../../electron-bridge";
 import { electronBridge } from "../../electron-bridge";
 import { dismissTopmostModal, isAnyModalOpen } from "../components/Modal";
@@ -52,7 +57,7 @@ import {
   ClientPermissionPromptModel,
   clientPermissionPrompt,
 } from "../../models/clientPermissions";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { UiWorkspaceApp } from "../../generated/ui";
 import type { WorkspaceMessage } from "../../models/workspaceMessage";
 import { rowClickActionFor } from "../pages/landing-controls";
@@ -81,6 +86,8 @@ export interface WaitingRequestList {
   /** Whether the list still has anything on it (asked after an answer, so the
    * request just answered is already gone from it). */
   hasWaitingRequests(): boolean;
+  /** Read the list again, for an answer that turned out not to be recorded. */
+  reloadWaitingRequests(): void;
 }
 
 /** Sends a workspace message (a focus-chat ask, an app message) into the
@@ -139,11 +146,11 @@ interface SharedOpenOptions {
 export interface SharedFrameProgress {
   shareKey: string;
   phase: "connecting" | "failed";
-  /** Why the open failed in the frame, as the verdict the row records; null while connecting, and for an open the
-   * desktop refused before the frame loaded anything. */
+  /** Why the open failed in the frame, as the verdict the row records; null while connecting, and for an open
+   * refused before the frame loaded anything. */
   verdict: SharedVerdict | null;
-  /** The desktop's refusal of the open in its own words (the open route answered no plan, so no sign-in ran and no
-   * verdict is recorded); null otherwise. */
+  /** The refusal of the open in its own words (the open answered no plan, so no sign-in ran and no verdict is
+   * recorded); null otherwise. */
   refusalMessage: string | null;
   /** When this open's frame load began (epoch ms), for the overlay's "still connecting" state. */
   startedAtMs: number;
@@ -192,20 +199,6 @@ export interface UpdatesTabArrival {
   failure: UpdateActionResult | null;
 }
 
-/** The local address of an app as the forward serves it: its label under the
- * workspace's own origin (`https://<label>.<workspace id>.localhost:<port>/`),
- * or null when the app has no label yet or the forward's origin is unknown. */
-export function workspaceAppUrl(forwardOrigin: string, agentId: string, label: string): string | null {
-  if (label === "" || forwardOrigin === "") return null;
-  try {
-    const origin = new URL(forwardOrigin);
-    const port = origin.port === "" ? "" : `:${origin.port}`;
-    return `${origin.protocol}//${label}.${agentId}.localhost${port}/`;
-  } catch {
-    return null;
-  }
-}
-
 export class ShellState {
   readonly stores: AppStores;
   /** The one-time auto-update offer, one per window, so its answer and a
@@ -216,9 +209,9 @@ export class ShellState {
   private readonly webLogin: WebLoginModel;
   private readonly errorDialogs: ErrorDialogQueue;
   private readonly clientPermissionPrompt: ClientPermissionPromptModel;
-  channel: UiChannelClient | null = null;
+  feed: StateFeed | null = null;
   /** The notification arrival controller (toasts, badge relay, OS hint),
-   * installed by index.ts like the channel; null only before boot wiring. */
+   * installed by index.ts like the feed; null only before boot wiring. */
   notificationsUi: NotificationsUiController | null = null;
   isMac = false;
   /** The bar draws macOS-style traffic lights itself (a window off macOS made
@@ -227,7 +220,6 @@ export class ShellState {
   /** The window keeps its native frame (WSL), whose title bar carries the
    * window controls, so the bar draws none. */
   isNativeFrame = false;
-  mngrForwardOrigin = "";
   /** The bell's notification feed: local overlay state, not a route, so it
    * pops over whatever surface is on screen (a hub page, the create form, a
    * machine) without navigating and without swapping what is painted behind
@@ -370,9 +362,12 @@ export class ShellState {
   constructor(
     stores: AppStores,
     webLoginModel: WebLoginModel = webLogin,
-    autoUpdatePrompt: AutoUpdatePromptModel = new AutoUpdatePromptModel(),
+    autoUpdatePrompt: AutoUpdatePromptModel = new AutoUpdatePromptModel(undefined, undefined, undefined, (accountId) =>
+      runningWorkspaceIdsOf(stores.workspaces.workspaces, accountId),
+    ),
     errorDialogQueue: ErrorDialogQueue = errorDialogs,
     clientPermissionPromptModel: ClientPermissionPromptModel = clientPermissionPrompt,
+    private readonly platform: PlatformAdapter = getPlatform(),
   ) {
     this.stores = stores;
     this.webLogin = webLoginModel;
@@ -455,7 +450,7 @@ export class ShellState {
       window.history.replaceState(
         null,
         "",
-        rewritten + (search ? `?${search}` : ""),
+        this.platform.routePrefix + rewritten + (search ? `?${search}` : ""),
       );
     }
     this.takeUpAccount(accountId);
@@ -467,7 +462,7 @@ export class ShellState {
     // A switch or an adoption settles whose window this is, so an answer still
     // out for the route it happened on is dropped rather than undoing it.
     this.isRouteAccountUnknown = false;
-    this.channel?.setClientState(
+    this.feed?.setClientState(
       this.currentRoutePath(),
       this.displayedWorkspaceAgentId(),
       this.accountId,
@@ -518,32 +513,26 @@ export class ShellState {
     this.isAccountSwitchPending = true;
     const body: UiSwitchAccountRequest = {
       account_id: accountId,
-      client_id: this.channel?.clientId ?? "",
+      client_id: this.feed?.clientId ?? "",
       is_desktop: electronBridge.isDesktop,
     };
     const hubRoute = accountHubRoute(accountId);
     let route = hubRoute;
-    try {
-      const response = await fetch("/ui/api/windows/switch-account", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (response.ok)
-        route = ((await response.json()) as UiSwitchAccountResponse).route;
-      else
-        console.warn(
-          `[account-switch] switch-account answered ${response.status}; landing on the account's hub`,
-        );
-    } catch (error) {
-      // The hub is the landing when the backend cannot say better.
+    const result = await askComputer(this.platform, "hasMultipleAccounts", (computer) =>
+      computer.windows.switchAccount(body),
+    );
+    this.isAccountSwitchPending = false;
+    // The hub is the landing when the backend cannot say better.
+    if (result.ok && isReadableAnswer(result.body))
+      route = (result.body as UiSwitchAccountResponse).route;
+    else if (result.ok || result.status === 0)
       console.warn(
-        `[account-switch] switch-account could not be asked; landing on the account's hub: ${String(error)}`,
+        "[account-switch] switch-account could not be asked; landing on the account's hub",
       );
-    } finally {
-      this.isAccountSwitchPending = false;
-    }
+    else
+      console.warn(
+        `[account-switch] switch-account answered ${result.status}; landing on the account's hub`,
+      );
     this.takeUpAccount(accountId);
     this.routeAccountInHand = { path: route.split("?")[0], accountId };
     this.routeTo(route, undefined, hubRoute);
@@ -603,30 +592,25 @@ export class ShellState {
    * list has not said first.
    */
   private async askRouteAccount(path: string, search: string): Promise<void> {
-    let accountId: string;
-    try {
-      const params = new URLSearchParams({ path, query: search });
-      const response = await fetch(
-        `/ui/api/windows/route-account?${params.toString()}`,
-        { credentials: "same-origin" },
-      );
-      if (!response.ok) {
-        console.warn(
-          `[account] route-account answered ${response.status} for ${path}; the window keeps its account`,
-        );
-        return;
-      }
-      accountId = ((await response.json()) as UiRouteAccountResponse)
-        .account_id;
-      if (typeof accountId !== "string" || accountId === "") {
-        console.warn(
-          `[account] route-account named no account for ${path}; the window keeps its account`,
-        );
-        return;
-      }
-    } catch (error) {
+    const result = await askComputer(this.platform, "hasMultipleAccounts", (computer) =>
+      computer.windows.routeAccount(path, search),
+    );
+    if (!result.ok && result.status !== 0) {
       console.warn(
-        `[account] route-account could not be asked for ${path}; the window keeps its account: ${String(error)}`,
+        `[account] route-account answered ${result.status} for ${path}; the window keeps its account`,
+      );
+      return;
+    }
+    if (!result.ok || !isReadableAnswer(result.body)) {
+      console.warn(
+        `[account] route-account could not be asked for ${path}; the window keeps its account`,
+      );
+      return;
+    }
+    const accountId = (result.body as UiRouteAccountResponse).account_id;
+    if (typeof accountId !== "string" || accountId === "") {
+      console.warn(
+        `[account] route-account named no account for ${path}; the window keeps its account`,
       );
       return;
     }
@@ -710,7 +694,7 @@ export class ShellState {
    * does, then ask it to open the app's address, held until its page is
    * listening. An app with no address yet opens the workspace alone. */
   openWorkspaceApp(entry: UiWorkspaceEntry, app: UiWorkspaceApp, liveness: string): void {
-    const url = workspaceAppUrl(this.mngrForwardOrigin, entry.id, app.label ?? "");
+    const url = this.platform.workspace.addresses.appUrl(entry.id, app.label ?? "");
     // A blocked workspace goes nowhere, so no message is held for it: one
     // would fire whenever the workspace is next entered, for any reason.
     if (!this.enterWorkspaceOrRecover(entry, liveness)) return;
@@ -733,7 +717,7 @@ export class ShellState {
    * anywhere: false for a blocked row. */
   enterWorkspaceOrRecover(entry: UiWorkspaceEntry, liveness: string): boolean {
     const isHealthy = this.stores.health.statusFor(entry.id) === "healthy";
-    const returnTo = `/goto/${entry.id}/`;
+    const returnTo = this.platform.workspace.addresses.entryUrl(entry.id);
     switch (rowClickActionFor(entry, liveness, isHealthy)) {
       case "recover":
         m.route.set(recoveryRoute(entry.id, returnTo, null));
@@ -752,12 +736,13 @@ export class ShellState {
 
   /**
    * Open a workspace shared with this window's account (specs/shared-with-me,
-   * 4.7): the desktop records the acceptance and answers the target's link
-   * and the redeem URL; the window routes onto the workspace surface, whose
+   * 4.7): the open records the acceptance at the connector and answers the
+   * target's link and, where the platform signs the frame in on the way,
+   * the redeem URL; the window routes onto the workspace surface, whose
    * frame loads the redeem URL, which signs this window's partition in on
    * the accounts origin and sends the frame on to the link. Throws the
-   * desktop's refusal as a SharedWithMeError (its message and code, as the
-   * row shows them).
+   * open's refusal as a SharedWithMeError (its message and code, as the row
+   * shows them).
    */
   async openSharedWorkspace(shareKey: string, app: string | null, options: SharedOpenOptions = {}): Promise<void> {
     // Stamped before anything is awaited: a landing of the frame on the
@@ -793,14 +778,19 @@ export class ShellState {
     // Stamped again now that the frame is about to load: the half minute a
     // login-page landing is read as this open's runs from here.
     this.sharedReopenAtMsByShareKey.set(shareKey, Date.now());
-    this.sharedFrameProgress = {
-      shareKey: plan.share_key,
-      phase: "connecting",
-      verdict: null,
-      refusalMessage: null,
-      startedAtMs: Date.now(),
-      isSignInRetried: isRetry,
-    };
+    // The cover over the frame lifts when the workspace's page is up. An
+    // open that leaves the share's own confirmation to the frame has a page
+    // there for its visitor to answer first, which must not be covered.
+    this.sharedFrameProgress = !(plan.is_confirmed_in_frame ?? false)
+      ? {
+          shareKey: plan.share_key,
+          phase: "connecting",
+          verdict: null,
+          refusalMessage: null,
+          startedAtMs: Date.now(),
+          isSignInRetried: isRetry,
+        }
+      : null;
     const routeId = sharedRouteId(plan.share_key);
     const isFrameOnShare = this.isWorkspaceFrameOn(this.stores.workspaces.toAgentScopedId(routeId));
     const loadUrlBefore = this.stores.workspaces.workspaceFrameUrl(routeId);
@@ -828,7 +818,7 @@ export class ShellState {
     });
   }
 
-  /** The desktop refused to open the displayed shared workspace (no plan, so the frame loaded nothing): the overlay
+  /** The open of the displayed shared workspace was refused (no plan, so the frame loaded nothing): the overlay
    * says so in the refusal's words, as the row's own Open would, and no verdict is recorded. */
   private refuseDisplayedSharedOpen(error: unknown): void {
     const entry = this.displayedSharedEntry();
@@ -932,7 +922,7 @@ export class ShellState {
    * failing (a spent code, or a confirmation the broker did not see), and the
    * open has failed; later, it means the partition's session is gone, so the
    * workspace is opened again, which redeems a fresh sign-in (a refusal of
-   * that open is shown as the desktop's own). The frame never shows the
+   * that open is shown in its own words). The frame never shows the
    * sign-in form itself: Google sign-in cannot work there.
    */
   async handleSharedFrameLoginLanding(isSignInFailed: boolean): Promise<void> {
@@ -947,7 +937,7 @@ export class ShellState {
   /**
    * Open the displayed shared workspace again when its last open is more than
    * half a minute old, which signs the partition in afresh. A refused open is
-   * logged and shown as the desktop's refusal (the bridge handler that calls
+   * logged and shown in the refusal's words (the bridge handler that calls
    * this cannot catch it); with nothing displayed, nothing is due.
    */
   async reopenDisplayedSharedWorkspace(): Promise<SharedReopenOutcome> {
@@ -1063,6 +1053,14 @@ export class ShellState {
    * there is no verdict to relay but the row is just as gone. */
   forgetWaitingRequest(requestId: string): void {
     this.waitingRequestList?.forgetWaitingRequest(requestId);
+  }
+
+  /** Have the mounted pane read its list again. A denial is announced, and
+   * its row dropped, before the verdict is answered; when the verdict is then
+   * not recorded, the request is still waiting and nothing else would bring
+   * its row back. */
+  reloadWaitingRequests(): void {
+    this.waitingRequestList?.reloadWaitingRequests();
   }
 
   /** Register the mounted workspace frame's contract sender. */
@@ -1431,6 +1429,13 @@ export class ShellState {
     return true;
   }
 
+  /** The sign-in whose browser the layer shows, or null while it shows none:
+   * a browser made ready before a sign-in is asked for is not shown. */
+  private shownSignIn(): SignInSession | null {
+    const session = this.platform.machine.credentials.signInSession();
+    return session !== null && session.service !== null ? session : null;
+  }
+
   /**
    * Dismiss the topmost dismissible surface, reporting whether there was one.
    *
@@ -1439,11 +1444,13 @@ export class ShellState {
    * listener registration order (which follows mount order, not z-order).
    *
    * The error dialog leads: it is drawn above every other surface, the
-   * two menus included. Then the menus (z-[200]), then the
-   * client-permission prompt, which the Shell emits last of all the z-[110]
-   * surfaces, then the browser sign-in modal: the Shell emits it after every
-   * other z-[110] surface but that one, so it sits over the Settings that
-   * opened it, and over the recovery card too.
+   * two menus included. Then the menus (z-[200]), then the layer a service's
+   * browser sign-in is shown in, which the Shell emits last of all the
+   * z-[110] surfaces and which closing ends the sign-in of. Then the
+   * client-permission prompt, emitted last but for that layer, then the
+   * browser sign-in modal: the Shell emits it after every other z-[110]
+   * surface but those two, so it sits over the Settings that opened it, and
+   * over the recovery card too.
    * Then a dialog the page on screen raised, which is drawn over the flyouts
    * and the routed overlays.
    * Next the notification feed, which can also open over the recovery card.
@@ -1464,6 +1471,11 @@ export class ShellState {
     }
     if (this.isAccountSwitcherOpen) {
       this.closeAccountSwitcher();
+      return true;
+    }
+    const signIn = this.shownSignIn();
+    if (signIn !== null) {
+      signIn.cancel();
       return true;
     }
     if (this.clientPermissionPrompt.isOpen) {
@@ -1536,10 +1548,20 @@ export class ShellState {
         this.accountIdForRoute(path, search) ??
         this.routeAccountInHandFor(path);
       this.isRouteAccountUnknown = routeAccountId === null;
-      if (routeAccountId !== null) this.accountId = routeAccountId;
+      // Where one account is all a window can show, the window's account is
+      // the one the page was opened for, whatever a route says: an address
+      // from someone else, or one a sign-out left behind, names another's.
+      if (routeAccountId !== null) {
+        if (this.platform.capabilities.hasMultipleAccounts)
+          this.accountId = routeAccountId;
+      }
       // A route naming a workspace the list does not carry is asked of the
       // backend, once per navigation; a redraw keeps asking the list.
-      else if (!isSameRoute && ShellState.routeSubjectIdFromPath(path) !== null)
+      else if (
+        !isSameRoute &&
+        this.platform.capabilities.hasMultipleAccounts &&
+        ShellState.routeSubjectIdFromPath(path) !== null
+      )
         void this.askRouteAccount(path, search);
     }
     if (!isSameRoute) this.routeAccountInHand = null;
@@ -1624,7 +1646,7 @@ export class ShellState {
     }
     this.consumeReviewParam(path, search);
     this.consumeChatParam(path, search);
-    this.channel?.setClientState(path, agentScoped, this.accountId);
+    this.feed?.setClientState(path, agentScoped, this.accountId);
   }
 
   /** Consume a ``?chat=<chat-agent-id>`` param on the workspace surface --
@@ -1900,6 +1922,7 @@ export class ShellState {
     if (popoutFromPath(path) !== null) return;
     const isModalUp =
       this.errorDialogs.current !== null ||
+      this.shownSignIn() !== null ||
       this.clientPermissionPrompt.isOpen ||
       this.webLogin.isOpen ||
       this.openRecovery !== null ||

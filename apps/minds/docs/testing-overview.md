@@ -463,9 +463,11 @@ its desktop until its owner connects a provider and presses Next, or presses
 Skip. A user gives it the account's own through the chooser a tile opens: its
 "Sign in with Imbue" lane floats the desktop's AI-keys dialog, whose button
 mints a LiteLLM key and shows a two-line credential blob to paste back into the
-lane. The suite calls the two routes behind that lane directly -- `POST
-/settings/ai-keys/mint` on the desktop, then `POST
-/api/claude-auth/submit-credentials` from the provider page's own frame,
+lane. The suite sends the requests behind that lane directly -- the dialog's
+own two (`GET /ui/api/ai-keys` for the account the workspace's key is created
+under, then the connector's `POST /keys/workspace-mint` through the desktop's
+connector pass-through), then `POST /api/claude-auth/submit-credentials` from
+the provider page's own frame,
 requiring the workspace to report back the proxied `imbue` auth mode -- without
 driving the lane's own controls; exercising those is a follow-up recorded in
 the spec. It then requires the page to list that account under "Connected" and

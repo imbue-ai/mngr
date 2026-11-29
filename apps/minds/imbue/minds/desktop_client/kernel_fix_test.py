@@ -4,6 +4,7 @@ from pathlib import Path
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.kernel_fix import KERNEL_FIX_REFUSAL_MESSAGE_BY_OUTCOME
 from imbue.minds.desktop_client.kernel_fix import KernelFixDispatchOutcome
 from imbue.minds.desktop_client.kernel_fix import KernelFixRunner
 from imbue.minds.desktop_client.kernel_security import KernelMachineAccess
@@ -17,12 +18,16 @@ from imbue.minds.desktop_client.testing import host_offline_exec_result
 from imbue.minds.desktop_client.testing import machine_script_output
 from imbue.minds.desktop_client.testing import make_update_state_store
 from imbue.minds.desktop_client.testing import services_agent_listing_line
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
 from imbue.minds.desktop_client.testing import update_run_probe_stdout
 from imbue.minds.desktop_client.update_status import KernelFixActivity
 from imbue.minds.desktop_client.update_status import KernelSecurityStatus
 from imbue.minds.desktop_client.update_status import UpdateAvailability
 from imbue.minds.desktop_client.workspace_lifecycle import MindHostAction
 from imbue.minds.desktop_client.workspace_lifecycle import MindHostActionOutcome
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_update_state import UpdateDetection
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
 from imbue.minds.utils.mngr_caller import MngrCallResult
@@ -93,12 +98,14 @@ def _runner(
     hosts: _HostActions | None = None,
     ended: list[AgentId] | None = None,
     store: WorkspaceUpdateStateStore | None = None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> tuple[KernelFixRunner, WorkspaceUpdateStateStore]:
     store = store if store is not None else make_update_state_store(tmp_path)
     hosts = hosts if hosts is not None else _HostActions()
     runner = KernelFixRunner(
         state_store=store,
         mngr_caller=caller,
+        workspace_routes=workspace_routes,
         backend_resolver=StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}}),
         concurrency_group=concurrency_group,
         kernel_access_for=lambda _agent_id: access,
@@ -396,3 +403,32 @@ def test_an_install_that_times_out_ends_the_restart_without_starting_the_machine
         store.get(agent_id).kernel.failure
         == "Couldn't install the kernel package: could not reach the machine: timed out"
     )
+
+
+def test_a_workspace_that_is_too_new_refuses_the_restart_however_it_is_pressed_and_nothing_runs_in_it(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    caller = ScriptedMngrCaller(results=(_no_chats(agent_id), _INSTALLED, _CAME_BACK_FIXED))
+    hosts = _HostActions()
+    _, too_new_routes = too_new_workspace_routes_client()
+    runner, store = _runner(
+        tmp_path,
+        root_concurrency_group,
+        agent_id,
+        caller,
+        hosts=hosts,
+        workspace_routes=too_new_routes,
+    )
+    _offer_the_fix(store, agent_id, KernelProbeTransport.AGENT)
+
+    refused = runner.dispatch(agent_id, is_forced=False)
+    forced = runner.dispatch(agent_id, is_forced=True)
+
+    assert refused.outcome is KernelFixDispatchOutcome.NEWER_WORKSPACE
+    assert forced.outcome is KernelFixDispatchOutcome.NEWER_WORKSPACE
+    assert caller.calls == []
+    assert hosts.actions == []
+    assert store.get(agent_id).kernel.activity is KernelFixActivity.IDLE
+    # What the route answers the press with: the outcome's name is the refusal's code.
+    assert refused.outcome.value == NEWER_WORKSPACE_CODE
+    assert KERNEL_FIX_REFUSAL_MESSAGE_BY_OUTCOME[refused.outcome] == NEWER_WORKSPACE_SENTENCE

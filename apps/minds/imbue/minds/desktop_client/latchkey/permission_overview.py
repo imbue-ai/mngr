@@ -1,77 +1,45 @@
-"""Cross-workspace read/revoke view of predefined (catalog-backed) latchkey grants.
+"""What the desktop does to one workspace's connections, apart from showing them.
 
-Backs the App-level settings "Permissions" section: it enumerates the
-predefined-service permissions granted on every *active* workspace's host and
-lets the user revoke them. Revocation removes the rule from that host's
-``latchkey_permissions.json`` (through the gateway's bundled ``permissions``
-extension, the single owner of on-disk permission writes); stored credentials
-are left untouched, so a fresh grant does not force the user to re-authenticate.
+The pieces every write about a workspace's third-party services shares: finding
+the host a workspace runs on, asking latchkey how a service is signed in to,
+clearing one account's stored credential, and removing one account's grants
+from the host's policy (through the gateway's bundled ``permissions``
+extension, the single owner of on-disk permission writes). Grants are per
+*account*: a rule is keyed by a generated schema that gates one scope on one
+account (see :mod:`imbue.mngr_latchkey.account_scopes`), and which rules belong
+to a (service, account) pair is always read from that structure.
 
-Grants are per *account*: a host's rule key is ``<scope>:<account>`` (see
-:mod:`imbue.mngr_latchkey.account_scopes`), so the Connectors page is organized
-as one section per signed-in account rather than one per service. A section is
-shown for every account latchkey has stored *and* for every account that still
-appears in some host's rules without being connected (one whose credentials were
-cleared outside the app, or one that was granted before it was ever connected),
-so no grant is invisible and unrevocable.
-
-Permissions are stored per host -- every agent on a host shares one
-``latchkey_permissions.json`` (see :func:`permissions_path_for_host`). Imbue Studio
-workspaces map 1:1 to hosts, so each column in the settings view is one
-workspace, labelled by its primary agent's display name. Only non-destroyed
-workspaces are shown (via
-:meth:`BackendResolverInterface.list_active_workspace_ids`).
-
-This module is deliberately read/revoke only: changing (broadening or
-narrowing) an existing grant is done through the ordinary agent-driven
-permission-request flow, not here.
+Permissions are stored per host: every agent on a host shares one
+``latchkey_permissions.json`` (see :func:`permissions_path_for_host`).
 """
 
 import threading
 from collections.abc import Callable
-from collections.abc import Iterable
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
 from loguru import logger
-from pydantic import Field
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
-from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClient
+from imbue.minds.desktop_client.latchkey.machine_state import ServiceDescription
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
-from imbue.mngr_latchkey.core import DEFAULT_ACCOUNT
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyServiceInfo
-from imbue.mngr_latchkey.core import ServiceAccountCredential
-from imbue.mngr_latchkey.services_catalog import ServicePermissionInfo
 from imbue.mngr_latchkey.services_catalog import ServicesCatalog
-from imbue.mngr_latchkey.services_catalog import WILDCARD_PERMISSION_NAME
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.workspace_permissions import WORKSPACE_VERBS
-
-# The catch-all detent permission (matches every request under the scope) is
-# shown to users as "all", mirroring the permission-request dialog.
-_WILDCARD_DISPLAY_LABEL = "all"
-_WILDCARD_DESCRIPTION = "Unrestricted access: any request to this service is permitted."
 
 # File-sharing *and* cross-workspace-management grants share the domain-only
 # ``latchkey-self`` scope with baseline / accounts permissions (the gateway
 # unions per-feature permission schemas onto it rather than minting dedicated
 # scopes). So the whole ``latchkey-self`` rule must never be deleted; each
 # feature is read back by its permission-name prefix and revoked by removing
-# only its own permission names from the rule. Public because the
-# per-workspace toggle screen (:mod:`permission_toggles`) rewrites the same
-# rule.
+# only its own permission names from the rule.
 SELF_SCOPE = "latchkey-self"
-
-# User-facing labels: a write grant is a read+write superset, so it reads as
-# "read and write"; a read-only grant reads as "read".
-FILE_SHARING_READ_LABEL = "read"
-FILE_SHARING_WRITE_LABEL = "read and write"
 
 # Cross-workspace-management grants: verb permission schemas named
 # ``minds-workspaces-<verb>`` (an all-workspaces grant) or
@@ -90,67 +58,6 @@ class WorkspaceHostUnresolvedError(PermissionOverviewError):
     """Raised when the app has not located the machine a workspace runs on yet, so nothing about it can change."""
 
 
-class GrantedPermission(FrozenModel):
-    """A single granted permission plus its plain-English description for a tooltip."""
-
-    label: str = Field(description="User-facing label (the detent catch-all ``any`` is rendered as ``all``).")
-    description: str = Field(
-        default="",
-        description="Plain-English summary shown as a tooltip; empty when the catalog has none.",
-    )
-
-
-class SharedPath(FrozenModel):
-    """A single shared filesystem path and the access level granted on it."""
-
-    path: str = Field(description="Absolute path shared with the agent.")
-    access_label: str = Field(description="User-facing access level: ``read`` or ``read and write``.")
-
-
-# Label shown for a service's single unnamed "default" account (latchkey keys it
-# by the empty string). Users never typed a name for it, so we show a neutral
-# placeholder rather than an empty row.
-_DEFAULT_ACCOUNT_LABEL = "Default account"
-
-
-class ServiceAccount(FrozenModel):
-    """One signed-in account for a service, shown under the service's Connectors header."""
-
-    account: str = Field(
-        description='Latchkey account key (an e-mail / handle; ``""`` for the unnamed default); the disconnect key.',
-    )
-    label: str = Field(description="User-facing account label (the default account reads as ``Default account``).")
-
-
-def _granted_permissions(
-    service_infos: Sequence[ServicePermissionInfo],
-    granted: frozenset[str],
-) -> tuple[GrantedPermission, ...]:
-    """Map the granted permission schemas to labelled, described permissions in catalog order.
-
-    Iterates the catalog's declared permission schemas across every scope the
-    service owns (``any`` is index 0 of each), keeping only those actually
-    granted and de-duplicating across scopes. Grants that are not in the
-    catalog for the service are dropped (defence-in-depth against a hand-edited
-    file), and the catch-all ``any`` is relabeled ``all`` with a generic
-    description.
-    """
-    permissions: list[GrantedPermission] = []
-    seen: set[str] = set()
-    for info in service_infos:
-        for schema in info.permission_schemas:
-            if schema not in granted or schema in seen:
-                continue
-            seen.add(schema)
-            if schema == WILDCARD_PERMISSION_NAME:
-                permissions.append(GrantedPermission(label=_WILDCARD_DISPLAY_LABEL, description=_WILDCARD_DESCRIPTION))
-            else:
-                permissions.append(
-                    GrantedPermission(label=schema, description=info.description_by_permission_name.get(schema, ""))
-                )
-    return tuple(permissions)
-
-
 # Ceiling on how long the parallel browser-support probes may take to join.
 # Must stay above latchkey's own ``services info`` timeout so a stalled probe
 # resolves the way it does on its own (degrading to "unknown") instead of
@@ -158,6 +65,8 @@ def _granted_permissions(
 _BROWSER_SUPPORT_PROBE_EXIT_TIMEOUT_SECONDS: Final[float] = 30.0
 
 
+# CLEANUP: delete in phase 14 of specs/web-desktop-consolidation/spec.md with the backend's own
+# operations (owner_operations.py).
 def probe_services_info(
     latchkey: Latchkey,
     service_names: Sequence[str],
@@ -208,26 +117,14 @@ def probe_system_browser_login_support(latchkey: Latchkey, service_name: str) ->
     return info is not None and info.is_system_browser_login_supported
 
 
-class ServiceSignInOptions(FrozenModel):
-    """How a service can be signed in to, from its ``services info`` probe.
-
-    The static half of that call: which auth options latchkey compiled in for
-    the service, and the credential command it advertises. Unlike the accounts
-    and credential status the same call returns, these are fixed properties of
-    the latchkey binary, which is why they can be remembered.
-    """
-
-    is_browser_auth_supported: bool = Field(description="Whether latchkey can sign this service in through a browser.")
-    set_credentials_example: str = Field(description="Advertised credential command, empty when it advertises none.")
-
-
-# Remembered per service for the life of the process. The probe is one
-# subprocess per service and the pane offers every catalog service, so probing
-# on each payload build put a burst of them on every toggle write. Only a probe
-# that reported is stored: one that timed out is retried on the next build
-# rather than remembered as a guess about how the service connects.
-_SIGN_IN_OPTIONS_BY_SERVICE: Final[dict[str, ServiceSignInOptions]] = {}
-_SIGN_IN_OPTIONS_LOCK: Final[threading.Lock] = threading.Lock()
+# Remembered per service for the life of the process: the probe is one
+# subprocess per service, and a catalog describes every service it names. Only
+# a probe that reported is stored: one that timed out is retried on the next
+# read rather than remembered as a guess about how the service connects.
+# CLEANUP: delete this cache and ``clear_service_sign_in_options_cache`` in phase 14 of
+# specs/web-desktop-consolidation/spec.md with the backend's own operations (owner_operations.py).
+_DESCRIPTION_BY_SERVICE: Final[dict[str, ServiceDescription]] = {}
+_DESCRIPTION_LOCK: Final[threading.Lock] = threading.Lock()
 
 
 def clear_service_sign_in_options_cache() -> None:
@@ -237,62 +134,45 @@ def clear_service_sign_in_options_cache() -> None:
     invalidate them are that binary changing under a running process, and a
     test swapping in a different latchkey.
     """
-    with _SIGN_IN_OPTIONS_LOCK:
-        _SIGN_IN_OPTIONS_BY_SERVICE.clear()
+    with _DESCRIPTION_LOCK:
+        _DESCRIPTION_BY_SERVICE.clear()
 
 
-def probe_service_sign_in_options(
+# CLEANUP: delete in phase 14 of specs/web-desktop-consolidation/spec.md with the backend's own
+# operations (owner_operations.py).
+def probe_service_descriptions(
     latchkey: Latchkey,
     service_names: Sequence[str],
-) -> dict[str, ServiceSignInOptions]:
+) -> dict[str, ServiceDescription]:
     """How each service connects, probing only the ones not already known.
 
     A service missing from the result is one whose probe did not report; the
     caller decides what that defaults to.
     """
-    with _SIGN_IN_OPTIONS_LOCK:
-        unknown = tuple(name for name in service_names if name not in _SIGN_IN_OPTIONS_BY_SERVICE)
+    with _DESCRIPTION_LOCK:
+        unknown = tuple(name for name in service_names if name not in _DESCRIPTION_BY_SERVICE)
     if unknown:
         probed = probe_services_info(latchkey, unknown)
         for service_name in unknown:
             if service_name not in probed:
                 logger.debug("No services-info probe for {}; assuming its browser sign-in", service_name)
-        with _SIGN_IN_OPTIONS_LOCK:
+        with _DESCRIPTION_LOCK:
             for service_name, info in probed.items():
-                _SIGN_IN_OPTIONS_BY_SERVICE[service_name] = ServiceSignInOptions(
-                    is_browser_auth_supported=info.is_browser_auth_supported,
-                    set_credentials_example=info.set_credentials_example or "",
+                _DESCRIPTION_BY_SERVICE[service_name] = ServiceDescription(
+                    auth_options=info.auth_options,
+                    is_system_browser_login_supported=info.is_system_browser_login_supported,
+                    set_credentials_example=info.set_credentials_example,
                 )
-    with _SIGN_IN_OPTIONS_LOCK:
+    with _DESCRIPTION_LOCK:
         return {
-            service_name: _SIGN_IN_OPTIONS_BY_SERVICE[service_name]
+            service_name: _DESCRIPTION_BY_SERVICE[service_name]
             for service_name in service_names
-            if service_name in _SIGN_IN_OPTIONS_BY_SERVICE
+            if service_name in _DESCRIPTION_BY_SERVICE
         }
 
 
-def _sorted_accounts_by_label(accounts: Iterable[str]) -> tuple[str, ...]:
-    """Sort account names for display: named ones alphabetically, the unnamed default last."""
-    return tuple(sorted(accounts, key=lambda account: (account == DEFAULT_ACCOUNT, account.lower())))
-
-
-def account_label(account: str) -> str:
-    """Render a latchkey account key as a user-facing label (default account is unnamed)."""
-    return _DEFAULT_ACCOUNT_LABEL if account == DEFAULT_ACCOUNT else account
-
-
-def _service_accounts(accounts: Sequence[ServiceAccountCredential]) -> tuple[ServiceAccount, ...]:
-    """Turn one service's stored accounts (from :meth:`Latchkey.auth_list`) into UI rows.
-
-    Accounts are sorted for a stable UI, with the unnamed default account (if
-    any) shown last.
-    """
-    return tuple(
-        ServiceAccount(account=account.account, label=account_label(account.account))
-        for account in sorted(accounts, key=lambda entry: (entry.account == DEFAULT_ACCOUNT, entry.account.lower()))
-    )
-
-
+# CLEANUP: delete in phase 14 of specs/web-desktop-consolidation/spec.md with the backend's own
+# operations (owner_operations.py).
 def disconnect_account(latchkey: Latchkey, service_name: str, account: str) -> bool:
     """Clear one account's stored credentials for ``service_name``.
 
@@ -336,19 +216,6 @@ def parse_workspace_permission(permission_name: str) -> tuple[str, str | None] |
     return None
 
 
-def resolve_target_workspace_name(backend_resolver: BackendResolverInterface, target_workspace_id: str) -> str:
-    """Resolve a target workspace agent id to a display name, falling back to the raw id."""
-    try:
-        parsed = AgentId(target_workspace_id)
-    except ValueError:
-        return target_workspace_id
-    name = backend_resolver.get_workspace_name(parsed)
-    if name:
-        return name
-    info = backend_resolver.get_agent_display_info(parsed)
-    return info.agent_name if info is not None else target_workspace_id
-
-
 def resolve_workspace_host_id(
     backend_resolver: BackendResolverInterface,
     workspace_agent_id: str,
@@ -367,13 +234,16 @@ def resolve_workspace_host_id(
         return None
 
 
+# CLEANUP: delete in phase 14 of specs/web-desktop-consolidation/spec.md with the backend's own
+# operations (owner_operations.py).
 def _revoke_service_account_at_path(
     gateway_client: LatchkeyGatewayClient,
     services_catalog: ServicesCatalog,
     permissions_file_path: Path,
     service_name: str,
     account: str,
-) -> None:
+    # whether any rule was there to delete
+) -> bool:
     """Delete every rule of ``permissions_file_path`` that grants ``account`` of ``service_name``.
 
     The rules to delete are the ones :meth:`ServicesCatalog.list_service_account_grants`
@@ -384,11 +254,18 @@ def _revoke_service_account_at_path(
     once unreferenced, and a later re-grant overwrites it by name.
     """
     config = gateway_client.get_permissions_config(permissions_file_path)
-    for grant in services_catalog.list_service_account_grants(config):
-        if grant.service_name == service_name and grant.account == account:
-            gateway_client.delete_permission_rule(permissions_file_path, grant.rule_key)
+    rule_keys = tuple(
+        grant.rule_key
+        for grant in services_catalog.list_service_account_grants(config)
+        if grant.service_name == service_name and grant.account == account
+    )
+    for rule_key in rule_keys:
+        gateway_client.delete_permission_rule(permissions_file_path, rule_key)
+    return bool(rule_keys)
 
 
+# CLEANUP: delete in phase 14 of specs/web-desktop-consolidation/spec.md with the backend's own
+# operations (owner_operations.py).
 def revoke_service_account_for_workspace(
     backend_resolver: BackendResolverInterface,
     gateway_client: LatchkeyGatewayClient,
@@ -401,12 +278,13 @@ def revoke_service_account_for_workspace(
 ) -> None:
     """Remove one account's grants for ``service_name`` from the given workspace's host file.
 
-    The edited policy is then pushed to the workspace's own machine, and this
-    does not return until it lands there.
+    When any grant was there, the edited policy is then pushed to the
+    workspace's own machine, and this does not return until it lands there. An
+    account that holds nothing leaves the file as it is and pushes nothing.
 
     Raises :class:`PermissionOverviewError` for an unknown service or an
-    unresolvable workspace (the caller maps these to a 400 / 503), and
-    :class:`MachineOperationError` when the machine would not take the policy.
+    unresolvable workspace, and :class:`MachineOperationError` when the machine
+    would not take the policy.
     """
     if not services_catalog.get(service_name):
         raise PermissionOverviewError(f"Unknown service '{service_name}'.")
@@ -415,11 +293,12 @@ def revoke_service_account_for_workspace(
         raise WorkspaceHostUnresolvedError(
             f"Could not resolve host for workspace '{workspace_agent_id}'; cannot revoke.",
         )
-    _revoke_service_account_at_path(
+    is_policy_changed = _revoke_service_account_at_path(
         gateway_client,
         services_catalog,
         permissions_path_for_host(latchkey.plugin_data_dir, host_id),
         service_name,
         account,
     )
-    push_permissions_to_machine(workspace_agent_id)
+    if is_policy_changed:
+        push_permissions_to_machine(workspace_agent_id)

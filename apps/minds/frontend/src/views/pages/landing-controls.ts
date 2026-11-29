@@ -9,7 +9,7 @@
 // offering actions computed from one -- an action taken on a frozen reading
 // is worse than no action offered.
 
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { BadgeTone } from "../components/HomeBadge";
 import type { RemoteTileState } from "../../generated/ui";
 import type { RefusalNotice, RequestOutcome, UserFacingError } from "../../models/errors";
@@ -34,6 +34,7 @@ import type {
 } from "../../models/health";
 import type { MindLiveness } from "../../models/create";
 import { MIND_LIVENESS_LABELS } from "../../models/create";
+import { BACKUPS_NOT_RUNNING_LABEL } from "../../models/backupState";
 
 export interface MindControls {
   isStartShown: boolean;
@@ -528,7 +529,9 @@ export function backupsControlFor(
  * tile whose "Remove from this list" control drops its record mid-destroy. A
  * failed destroy whose host is gone is listed on its own row instead.
  */
-export function remoteTileEntries<Entry extends Pick<UiWorkspaceEntry, "id" | "is_remote">>(
+export function remoteTileEntries<
+  Entry extends Pick<UiWorkspaceEntry, "id" | "is_remote" | "create_attempt_state">,
+>(
   entries: readonly Entry[],
   orphanedFailedDestroyAgentIds: readonly string[],
   isDestroying: (agentId: string) => boolean,
@@ -536,6 +539,8 @@ export function remoteTileEntries<Entry extends Pick<UiWorkspaceEntry, "id" | "i
   return entries.filter(
     (entry) =>
       (entry.is_remote ?? false) &&
+      // A workspace that is being created elsewhere has its own card.
+      (entry.create_attempt_state ?? "") === "" &&
       !orphanedFailedDestroyAgentIds.includes(entry.id) &&
       !isDestroying(entry.id),
   );
@@ -565,6 +570,7 @@ const ALARM_LABELS: ReadonlySet<string> = new Set([
 ]);
 
 const WARN_LABELS: ReadonlySet<string> = new Set([
+  BACKUPS_NOT_RUNNING_LABEL,
   "Interrupted",
   "Enter your master password to open",
   "Needs a newer app",

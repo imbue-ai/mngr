@@ -1,0 +1,107 @@
+# Installs the imbue-doorway package this script travels with, and what the
+# package depends on. Sent as the text of one remote command, after a line
+# that sets _dw_deb to where the package was uploaded.
+set -e
+export DEBIAN_FRONTEND=noninteractive
+: "${_dw_deb:?the path of the uploaded package is not set}"
+
+# Only a machine that is marked for the doorway gets it: nothing below may run
+# on a machine of another generation, whatever sent this script.
+_dw_generation="$(cat '{{ generation_file }}' 2>/dev/null || true)"
+case "$_dw_generation" in
+  ''|*[!0-9]*) _dw_generation=1 ;;
+esac
+if [ "$_dw_generation" -gt {{ machine_generation }} ]; then
+  rm -f "$_dw_deb"
+  printf '%s\n' '{{ outcome_machine_newer }}'
+  exit 0
+fi
+if [ "$_dw_generation" -ne {{ machine_generation }} ]; then
+  rm -f "$_dw_deb"
+  printf '%s\n' "this machine is of generation $_dw_generation and is not marked for the doorway" >&2
+  exit 1
+fi
+
+# The package is never installed over a policy in a format its doorway does not
+# know: that doorway would answer the policy to a desktop as one of a format it
+# knows. Such a machine is a newer build's, and is left as a machine of a newer
+# generation is. A policy with no stamp is from before stamps, and is read as
+# the first format.
+_dw_policy_format=""
+if [ -e '{{ policy_format_file }}' ]; then
+  _dw_policy_format="$(cat '{{ policy_format_file }}')"
+fi
+case "$_dw_policy_format" in
+  '') _dw_policy_format=1 ;;
+  *[!0-9]*)
+    rm -f "$_dw_deb"
+    printf '%s\n' 'the stamp of the policy format at {{ policy_format_file }} is not a whole number' >&2
+    exit 1
+    ;;
+esac
+# Written as "not at most" so that a number the shell cannot compare, which
+# fails the test, leaves the machine alone too.
+if ! [ "$_dw_policy_format" -le {{ known_policy_format }} ]; then
+  rm -f "$_dw_deb"
+  printf '%s\n' '{{ outcome_machine_newer }}'
+  exit 0
+fi
+
+# The Debian dependencies the package declares. "dpkg -i" checks them but does
+# not resolve them, and the package's own scripts cannot run apt (dpkg holds
+# its lock while they run), so they are put in place here first.
+_dw_missing=""
+for _dw_pkg in {{ debian_dependencies }}; do
+  if ! dpkg -s "$_dw_pkg" >/dev/null 2>&1; then
+    _dw_missing="$_dw_missing $_dw_pkg"
+  fi
+done
+if [ -n "$_dw_missing" ]; then
+  apt-get update
+  apt-get install -y $_dw_missing
+fi
+
+# Node.js and npm via NodeSource, version-gated and not presence-gated: a
+# preinstalled distro node can be too old to run the doorway. The setup script
+# is downloaded to a file and not piped, so that "set -e" still aborts on a
+# failed download without bash-only pipefail. The file is in a directory of
+# this script's own: at a fixed path in /tmp, another user of the machine
+# could own the file and change what is run.
+_dw_node_major="$(node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1)"
+case "$_dw_node_major" in ''|*[!0-9]*) _dw_node_major=0 ;; esac
+if [ "$_dw_node_major" -lt {{ minimum_node_major_version }} ] || ! command -v npm >/dev/null 2>&1; then
+  _dw_nodesource_dir="$(mktemp -d)"
+  curl -fsSL 'https://deb.nodesource.com/setup_{{ node_major_version }}.x' -o "$_dw_nodesource_dir/setup.sh"
+  bash "$_dw_nodesource_dir/setup.sh"
+  apt-get install -y nodejs
+  rm -rf "$_dw_nodesource_dir"
+fi
+
+# CLEANUP: drop this block once no supported machine was set up by a build
+# that ran the owner-exec daemon.
+# An earlier build ran an owner-exec daemon on this machine, which nothing
+# calls. The package installed below carries no firewall rule for its port, so
+# a daemon that cannot be removed stops the install here, before anything that
+# is running is replaced.
+if [ -e /etc/systemd/system/owner-exec-vm.service ] || [ -e /usr/local/bin/owner-exec ] \
+  || [ -e /usr/local/bin/.owner-exec-version ] || [ -e /etc/owner-exec ]; then
+  systemctl disable --now owner-exec-vm >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/owner-exec-vm.service /usr/local/bin/owner-exec /usr/local/bin/.owner-exec-version
+  rm -rf /etc/owner-exec
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [ -e /etc/systemd/system/owner-exec-vm.service ] || [ -e /usr/local/bin/owner-exec ] \
+    || systemctl is-active --quiet owner-exec-vm 2>/dev/null; then
+    printf '%s\n' 'the owner-exec daemon an earlier build left on this machine could not be removed' >&2
+    exit 1
+  fi
+fi
+
+# Install (or reinstall, which re-runs its postinst) the package. This command
+# may be replayed after a transient SSH failure without knowing whether the
+# first run finished, so an already installed build whose artifact is gone is
+# recognized as done and does not fail on the missing file.
+if [ -f "$_dw_deb" ] || [ "$(dpkg-query -W -f '${Version}' 'imbue-doorway' 2>/dev/null || true)" != '{{ package_version }}' ]; then
+  dpkg -i "$_dw_deb"
+fi
+rm -f "$_dw_deb"
+printf '%s\n' '{{ outcome_done }}'

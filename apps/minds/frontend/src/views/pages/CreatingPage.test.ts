@@ -665,6 +665,85 @@ describe("CreatingPage", () => {
     );
   });
 
+  it("says a workspace that did not take its settings was made, offers to keep or remove it, and removes it on Discard", async () => {
+    vi.useFakeTimers();
+    const requested: string[] = [];
+    const { render } = await mountRecord(
+      "create-attempt-s",
+      recordWith("create-attempt-s", {
+        error: "The new workspace could not apply the settings it was created with: timezone: 'Nowhere' is not a timezone",
+        error_kind: "SETTINGS_NOT_CONFIRMED",
+      }),
+      (url, init) => {
+        requested.push(`${init?.method ?? "GET"} ${url}`);
+        if (url.endsWith("/discard")) return jsonResponse({ operation_id: "create-attempt-s" }, 202);
+        // The backend destroys the workspace as any workspace is destroyed and
+        // forgets the attempt at once, so the discard has nothing left to read.
+        return jsonResponse({ error: "Unknown operation create-attempt-s" }, 404);
+      },
+    );
+    const shell = registerShell();
+    const routed = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+
+    const view = render();
+    expect(allText(shownById(view, "error-message"))).toBe(
+      "workspace-create-attempt-s was created, but it didn't take the settings it was created with.  " +
+        "Select Dismiss to keep it : Imbue Studio writes its settings when you open it, and its Backups page " +
+        "turns its backups on.  Select Discard to remove it. ",
+    );
+    // The workspace's own reason is behind See details, not in the sentence.
+    expect(failureDetailsIn(view, "failure-view")).toContain("'Nowhere' is not a timezone");
+    // No Retry: the workspace exists, and holds its name.
+    expect([...failureActions(view).keys()]).toEqual(["Dismiss", "Discard"]);
+
+    failureActions(view).get("Discard")?.onclick();
+    expect(shownText(render())).toContain("Removing workspace-create-attempt-s…");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(routed).toHaveBeenCalledWith(shell.hubRoute(), undefined, undefined);
+    expect(requested).toEqual([
+      "POST /api/v1/workspaces/create-attempts/create-attempt-s/discard",
+      "GET /api/v1/workspaces/operations/create-attempt-discard/create-attempt-s",
+    ]);
+  });
+
+  it("keeps a made workspace's ways forward beside the report of a discard that could not start", async () => {
+    const { render } = await mountRecord(
+      "create-attempt-u",
+      recordWith("create-attempt-u", { error_kind: "SETTINGS_NOT_CONFIRMED" }),
+      (url) =>
+        url.endsWith("/discard")
+          ? jsonResponse({ error: "CreateAttempt management not configured" }, 501)
+          : jsonResponse({}),
+    );
+    const routed = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+
+    failureActions(render()).get("Discard")?.onclick();
+    await vi.waitFor(() => expect(failureNoticeIn(render(), "discard-failed")).toBeDefined());
+    expect(shownText(render())).toContain("Imbue Studio couldn't remove what was left of workspace-create-attempt-u");
+    const actions = (attrsOf(failureNoticeIn(render(), "discard-failed") ?? {}).actions ?? []) as ErrorAction[];
+    expect(actions.map((action) => action.label)).toEqual(["Dismiss", "Discard"]);
+    expect(routed).not.toHaveBeenCalled();
+  });
+
+  it("says a workspace too new for this app was made, and offers the update before keeping or removing it", async () => {
+    await withMindsNative({}, async () => {
+      const { render } = await mountRecord(
+        "create-attempt-v",
+        recordWith("create-attempt-v", {
+          error: "This workspace is on a newer version than this copy of Imbue Studio can work with.",
+          error_kind: "WORKSPACE_TOO_NEW",
+        }),
+      );
+      const view = render();
+      expect(allText(shownById(view, "error-message"))).toContain(
+        "workspace-create-attempt-v was created. This workspace is on a newer version than this copy of " +
+          "Imbue Studio can work with. Update Imbue Studio, then try again.",
+      );
+      expect([...failureActions(view).keys()]).toEqual(["Update Imbue Studio", "Dismiss", "Discard"]);
+    });
+  });
+
   it("stays on the page through a discard and leaves only once the discard has finished", async () => {
     vi.useFakeTimers();
     const statuses = [

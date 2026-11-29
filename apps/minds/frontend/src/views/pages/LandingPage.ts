@@ -23,6 +23,8 @@ import {
   recoveryRoute,
 } from "../../models/create";
 import { onboardingProgress } from "../../models/onboarding";
+import { backupBadgeFor } from "../../models/backupState";
+import { isWorkspaceRunning } from "../../models/heldSettings";
 import {
   REPORT_CONFIRMATION,
   type SharedApp,
@@ -45,11 +47,12 @@ import {
   verdictLabel,
 } from "../../models/sharedWithMe";
 import { showErrorDialog, titledError } from "../../models/errorDialog";
-import { errorFromException, errorFromResponse, fallbackErrorSentence } from "../../models/errors";
+import { TextResponseBody, errorFromException, errorFromResponse, fallbackErrorSentence } from "../../models/errors";
 import type { RequestOutcome } from "../../models/errors";
-import { defaultFetchJson } from "../../models/workspaceOptions";
+import { askComputer } from "../../platform/adapter";
+import { getPlatform } from "../../platform/current";
 import { webLogin } from "../../models/webLogin";
-import type { UiAccountEntry, UiWorkspaceEntry } from "../../channel/messages";
+import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messages";
 import type {
   UiAccountProvidersEntry,
   UiConnectionEntry,
@@ -311,6 +314,9 @@ export function homeTabsFor(invitationCount: number, hasDeclined: boolean): TabS
 }
 
 function loadExtras(state: LandingState): void {
+  // The extras are what the user's computer keeps beside the list; where
+  // there is none, the list is all the page has.
+  if (!getPlatform().capabilities.hasComputer) return;
   const accountId = getAppContext().shell.accountId;
   state.requestedExtrasAccountId = accountId;
   fetchLandingExtras(accountId)
@@ -451,16 +457,14 @@ export const LandingPage: m.ClosureComponent = () => {
   function submitSyncUnlock(): void {
     state.isUnlockPending = true;
     state.unlockError = "";
-    fetch("/_chrome/sync-unlock", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: state.unlockPassword }),
-    })
-      .then(async (response) => ({
-        status: response.status,
-        data: (await response.json()) as { ok?: boolean; error?: string },
-      }))
+    getPlatform()
+      .account.lockedAccounts.unlock(state.unlockPassword)
+      .then((answer) => {
+        // A request that got no response, or an answer that is not JSON, is told as the failed request below.
+        if (answer.status === 0 || answer.body === null || answer.body instanceof TextResponseBody)
+          throw new Error("no JSON answer");
+        return { status: answer.status, data: answer.body as { ok?: boolean; error?: string } };
+      })
       .then((result) => {
         state.isUnlockPending = false;
         if (result.status === 200 && result.data.ok) {
@@ -483,11 +487,7 @@ export const LandingPage: m.ClosureComponent = () => {
     const hostId = entry.host_id ?? "";
     if (!hostId) return;
     state.removedHostIds.add(hostId);
-    void defaultFetchJson("/_chrome/workspaces/remove-record", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ host_id: hostId }),
-    }).then((outcome) => {
+    void getPlatform().account.workspaceRecords.remove(hostId).then((outcome) => {
       if (!outcome.ok) {
         state.removedHostIds.delete(hostId);
         const failure = removeRecordFailureFor(outcome);
@@ -512,9 +512,9 @@ export const LandingPage: m.ClosureComponent = () => {
   function recheckConnection(entry: UiConnectionEntry): void {
     if (state.recheckingConnectionInstances.has(entry.instance)) return;
     state.recheckingConnectionInstances.add(entry.instance);
-    void defaultFetchJson(`/api/v1/desktop/cloud-accounts/${encodeURIComponent(entry.instance)}/recheck`, {
-      method: "POST",
-    }).then((outcome) => {
+    void askComputer(getPlatform(), "hasLocalProviders", (computer) =>
+      computer.cloudAccounts.recheck(entry.instance),
+    ).then((outcome) => {
       state.recheckingConnectionInstances.delete(entry.instance);
       if (!outcome.ok) {
         console.error("Failed to re-check connection", entry.instance, outcome.status, outcome.body);
@@ -545,9 +545,9 @@ export const LandingPage: m.ClosureComponent = () => {
     if (!isConfirmed || state.removingConnectionInstances.has(entry.instance))
       return;
     state.removingConnectionInstances.add(entry.instance);
-    void defaultFetchJson(`/api/v1/desktop/cloud-accounts/${encodeURIComponent(entry.instance)}`, {
-      method: "DELETE",
-    }).then((outcome) => {
+    void askComputer(getPlatform(), "hasLocalProviders", (computer) =>
+      computer.cloudAccounts.remove(entry.instance),
+    ).then((outcome) => {
       if (!outcome.ok) {
         state.removingConnectionInstances.delete(entry.instance);
         console.error("Failed to remove connection", entry.instance, outcome.status, outcome.body);
@@ -615,16 +615,44 @@ export const LandingPage: m.ClosureComponent = () => {
       getAppContext().stores.updates.isApplying(entry.id),
     );
     if (question !== null && !window.confirm(question)) return;
-    m.route.set(recoveryRoute(entry.id, `/goto/${entry.id}/`, "restart"));
+    m.route.set(recoveryRoute(entry.id, getPlatform().workspace.addresses.entryUrl(entry.id), "restart"));
   }
 
   function openInNewWindow(entry: UiWorkspaceEntry): void {
     if (electronBridge.isDesktop) {
       electronBridge.openWorkspaceInNewWindow(entry.id);
     } else {
-      const forwardOrigin = getAppContext().shell.mngrForwardOrigin;
-      window.open(`${forwardOrigin}/goto/${entry.id}/`, "_blank", "noopener");
+      window.open(getPlatform().workspace.addresses.tabUrl(entry.id), "_blank", "noopener");
     }
+  }
+
+  /** What opening a workspace beside this window is called: outside the desktop app the browser opens a tab. */
+  function newWindowLabel(): string {
+    return electronBridge.isDesktop ? "Open in new window" : "Open in new tab";
+  }
+
+  /** The card's control that opens its workspace beside this window. Outside the desktop app it is a link to a
+   * new tab, so the browser's own ways of opening a link work on it. */
+  function newWindowControl(entry: UiWorkspaceEntry): m.Children {
+    const attrs = { "data-card-action": "new-window" };
+    const label = newWindowLabel();
+    if (electronBridge.isDesktop)
+      return cardIconButton(label, "arrow-up-right", () => openInNewWindow(entry), { attrs });
+    return m(
+      "a",
+      {
+        href: getPlatform().workspace.addresses.tabUrl(entry.id),
+        target: "_blank",
+        rel: "noopener",
+        "aria-label": label,
+        "data-tooltip": label,
+        class: CARD_ICON_BUTTON_CLASS,
+        // The card under the link opens the workspace in this tab.
+        onclick: (event: MouseEvent) => event.stopPropagation(),
+        ...attrs,
+      },
+      m(Icon16, { name: "arrow-up-right" }),
+    );
   }
 
   function openSettings(entry: UiWorkspaceEntry): void {
@@ -684,6 +712,18 @@ export const LandingPage: m.ClosureComponent = () => {
     );
     if (label === null) return null;
     return badge(label, { "data-badge": "health", extra: "landing-health-badge" });
+  }
+
+  /** A running workspace whose own setup of its backups failed, or awaits storage, says that they are not
+   * running. A stopped one's last reading says nothing of now. */
+  function backupBadge(entry: UiWorkspaceEntry): m.Children {
+    if (!isWorkspaceRunning(entry)) return null;
+    const notRunning = backupBadgeFor(getPlatform().workspace.readings.backupsOf(entry.id));
+    if (notRunning === null) return null;
+    return badge(notRunning.label, {
+      "data-badge": "backups",
+      "data-tooltip": notRunning.tooltip,
+    });
   }
 
   function rowUpdateBadge(agentId: string): UpdateBadge | null {
@@ -769,25 +809,28 @@ export const LandingPage: m.ClosureComponent = () => {
       [
         m("span", `Updated to ${displayVersion(version)}.`),
         chatAgentId ? openRunChatButton(entry.id, chatAgentId) : null,
-        m(
-          Button,
-          {
-            variant: "ghost",
-            "aria-label": "Dismiss",
-            onclick: () => {
-              state.dismissedNoteKeys.add(noteKey);
-              void updates.dismissNote(entry.id).then((result) => {
-                // Put it back on a refusal rather than have the note vanish this
-                // session and return next launch with nothing said.
-                if (!result.isOk) {
-                  state.dismissedNoteKeys.delete(noteKey);
-                  m.redraw();
-                }
-              });
-            },
-          },
-          "Dismiss",
-        ),
+        // The dismissal is recorded on the user's computer.
+        getPlatform().capabilities.hasComputer
+          ? m(
+              Button,
+              {
+                variant: "ghost",
+                "aria-label": "Dismiss",
+                onclick: () => {
+                  state.dismissedNoteKeys.add(noteKey);
+                  void updates.dismissNote(entry.id).then((result) => {
+                    // Put it back on a refusal rather than have the note vanish this
+                    // session and return next launch with nothing said.
+                    if (!result.isOk) {
+                      state.dismissedNoteKeys.delete(noteKey);
+                      m.redraw();
+                    }
+                  });
+                },
+              },
+              "Dismiss",
+            )
+          : null,
       ],
     );
   }
@@ -947,6 +990,7 @@ export const LandingPage: m.ClosureComponent = () => {
 
   /** The menu's Backups entry for a row, or null when its backups page is not offered. */
   function backupsMenuItem(entry: UiWorkspaceEntry, liveness: MindLiveness | ""): CardMenuItem | null {
+    if (!getPlatform().capabilities.hasBackupBrowsing) return null;
     const backups = backupsControlFor(entry, liveness);
     if (!backups.isShown) return null;
     return {
@@ -1071,7 +1115,7 @@ export const LandingPage: m.ClosureComponent = () => {
     const facts: CardMenuFact[] = entry.provider_label ? [{ label: "Host:", value: entry.provider_label }] : [];
     const menuItems: CardMenuItem[] = [];
     if (isOpenable)
-      menuItems.push({ icon: "arrow-up-right", label: "Open in new window", onSelect: () => openInNewWindow(entry) });
+      menuItems.push({ icon: "arrow-up-right", label: newWindowLabel(), onSelect: () => openInNewWindow(entry) });
     if (runControl !== null)
       menuItems.push({
         icon: runControl.icon,
@@ -1093,11 +1137,7 @@ export const LandingPage: m.ClosureComponent = () => {
                 isDisabled: runControl.isDisabled,
                 attrs: { "data-run-control": runControl.icon },
               }),
-          isOpenable
-            ? cardIconButton("Open in new window", "arrow-up-right", () => openInNewWindow(entry), {
-                attrs: { "data-card-action": "new-window" },
-              })
-            : null,
+          isOpenable ? newWindowControl(entry) : null,
           m(CardMenu, { facts, items: menuItems }),
         ]),
         cardBadges([
@@ -1106,6 +1146,7 @@ export const LandingPage: m.ClosureComponent = () => {
             : badge(keyChip.label, { "data-tooltip": keyChip.tooltip, extra: "landing-key-state-chip" }),
           supportsShutdown ? livenessBadge(liveness, entry.stop_kind ?? "") : null,
           healthBadge(entry, liveness),
+          backupBadge(entry),
           updateBadge(entry),
         ]),
         note,
@@ -1143,7 +1184,11 @@ export const LandingPage: m.ClosureComponent = () => {
           : "Create failed";
     return cardFrame(
       entry,
-      { onOpen: () => m.route.set(`/creating/${entry.id}`), attrs: { "data-row-kind": "create-attempt" } },
+      {
+        // A create this window cannot enter, because another client is making the workspace, offers nothing.
+        onOpen: (entry.is_remote ?? false) ? null : () => m.route.set(`/creating/${entry.id}`),
+        attrs: { "data-row-kind": "create-attempt" },
+      },
       [cardTop(entry.name, [], "text-secondary"), cardBadges([badge(label)])],
     );
   }
@@ -1990,7 +2035,10 @@ export const LandingPage: m.ClosureComponent = () => {
     onupdate() {
       // The component instance survives a hub-to-hub navigation (same route
       // pattern, new account segment), so the account change is caught here.
-      if (getAppContext().shell.accountId !== state.requestedExtrasAccountId) {
+      if (
+        getPlatform().capabilities.hasComputer &&
+        getAppContext().shell.accountId !== state.requestedExtrasAccountId
+      ) {
         loadExtras(state);
       }
       redirectToStartFlowIfDue();
@@ -2001,6 +2049,7 @@ export const LandingPage: m.ClosureComponent = () => {
     },
     view() {
       const { stores, shell } = getAppContext();
+      const capabilities = getPlatform().capabilities;
       pickTabForDeepLink();
       const allEntries = stores.workspaces.workspaces;
       // Someone else's workspaces are listed in their own sections, never as
@@ -2036,7 +2085,10 @@ export const LandingPage: m.ClosureComponent = () => {
       // refetch lands, and their restorable answer is that account's.
       const windowExtras =
         state.extrasAccountId === shell.accountId ? extras : null;
+      // Whether discovery has finished is one of the extras: a platform that
+      // keeps none has nothing to wait for, and an empty list is just empty.
       const isDiscovering =
+        capabilities.hasComputer &&
         !hasRows &&
         !state.isExtrasFailed &&
         (windowExtras === null ||
@@ -2074,25 +2126,27 @@ export const LandingPage: m.ClosureComponent = () => {
             ? m("p", { class: "text-tertiary text-center py-6", id: "landing-discovering" }, "Discovering workspaces...")
             : null,
           m("div", { class: CARD_GRID_CLASS }, [workspaceCards, createCard()]),
-          m(
-            "div",
-            { class: "mt-3" },
-            m(
-              "a",
-              {
-                id: "landing-destroyed",
-                class:
-                  "inline-flex items-center gap-2 type-helper text-tertiary hover:text-primary no-underline",
-                ...routeLinkAttrs(shell.hubRoute("/workspaces/destroyed")),
-              },
-              m("span", "Recently destroyed workspaces"),
-            ),
-          ),
+          capabilities.hasBackupBrowsing
+            ? m(
+                "div",
+                { class: "mt-3" },
+                m(
+                  "a",
+                  {
+                    id: "landing-destroyed",
+                    class:
+                      "inline-flex items-center gap-2 type-helper text-tertiary hover:text-primary no-underline",
+                    ...routeLinkAttrs(shell.hubRoute("/workspaces/destroyed")),
+                  },
+                  m("span", "Recently destroyed workspaces"),
+                ),
+              )
+            : null,
         ]);
         return [
           yourWorkspaces,
           isSignedIn ? sharedWorkspacesSection(sharedRows.workspaceShares) : null,
-          providersPanel(),
+          capabilities.hasLocalProviders ? providersPanel() : null,
         ];
       }
       function appsTabSections(): m.Children[] {
@@ -2171,22 +2225,26 @@ export const LandingPage: m.ClosureComponent = () => {
               ]),
             ])
           : null,
-        hasRows || isDiscovering ? null : otherAccountsNotice(otherAccountsOfWindow()),
+        hasRows || isDiscovering || !capabilities.hasMultipleAccounts
+          ? null
+          : otherAccountsNotice(otherAccountsOfWindow()),
         m("div", { class: "mb-8" }, m(TabStrip, { tabs, selected: tab, onSelect: (id) => pickTab(id as HomeTab), label: "Home" })),
         m(
           "div",
           { class: "flex flex-col gap-12", "data-home-tab-panel": tab },
           tab === "workspaces" ? workspacesTabSections() : tab === "apps" ? appsTabSections() : invitationsTabSections(),
         ),
-        m(CloudAccountsModal, {
-          state: state.connectionModal,
-          regionOptionsByBackend:
-            state.formDefaults?.region_options_by_launch_mode ?? {},
-          backends: state.formDefaults?.connection_backends ?? [],
-          ownerOptions: getAppContext().stores.providers.connectionOwnerOptions(),
-          // The panel re-renders from the next providers frame (the materializer bounces discovery).
-          onAccountAdded: () => m.redraw(),
-        }),
+        capabilities.hasLocalProviders
+          ? m(CloudAccountsModal, {
+              state: state.connectionModal,
+              regionOptionsByBackend:
+                state.formDefaults?.region_options_by_launch_mode ?? {},
+              backends: state.formDefaults?.connection_backends ?? [],
+              ownerOptions: getAppContext().stores.providers.connectionOwnerOptions(),
+              // The panel re-renders from the next providers frame (the materializer bounces discovery).
+              onAccountAdded: () => m.redraw(),
+            })
+          : null,
         m("div", { class: "h-20", "aria-hidden": "true" }),
       ]);
     },

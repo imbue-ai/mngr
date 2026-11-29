@@ -6,7 +6,9 @@ Exposes two callables:
   the shared desktop ``latchkey gateway`` subprocess is up and exposes exactly
   one gateway at the agent's fixed ``LATCHKEY_GATEWAY`` URL, on
   ``AGENT_SIDE_LATCHKEY_PORT``. A local agent receives the desktop gateway,
-  reverse-tunneled onto its own loopback. A remote agent receives the VPS
+  reverse-tunneled onto its own loopback, and beside it, on
+  ``AGENT_SIDE_SIGNED_LISTENER_PORT``, the signed listener of the doorway that
+  gateway is, where this process was told of one. A remote agent receives the VPS
   gateway, which its container reaches over the docker bridge as
   ``host.docker.internal`` (see :mod:`imbue.mngr_latchkey.remote.provisioning`
   for the container that predates that mapping), while a desktop-to-VPS tunnel
@@ -35,10 +37,12 @@ existing tunnel and exit.
 import errno
 import threading
 import time
+from collections.abc import Callable
 from collections.abc import Iterator
 from datetime import datetime
 from datetime import timezone
 from enum import auto
+from pathlib import Path
 from typing import Final
 
 import paramiko
@@ -89,6 +93,7 @@ from imbue.mngr_forward.ssh_tunnel import SSHTunnelError
 from imbue.mngr_forward.ssh_tunnel import SSHTunnelManager
 from imbue.mngr_forward.ssh_tunnel import SSHTunnelPhase
 from imbue.mngr_latchkey.core import AGENT_SIDE_LATCHKEY_PORT
+from imbue.mngr_latchkey.core import AGENT_SIDE_SIGNED_LISTENER_PORT
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.devices import DesktopDeviceIdentity
@@ -97,6 +102,14 @@ from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationContext
 from imbue.mngr_latchkey.remote._machine import announce_device
 from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
+from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
+from imbue.mngr_latchkey.remote.doorway_owner import DEVICES_ANNOUNCE_OPERATION
+from imbue.mngr_latchkey.remote.doorway_owner import announce_device_by_operation
+from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
+from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
+from imbue.mngr_latchkey.remote.errors import DoorwayOperationNotServedError
+from imbue.mngr_latchkey.remote.errors import MachineHasNoDoorwayError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.provisioning import DEFAULT_REMOTE_PACKAGE_LAYOUT
 from imbue.mngr_latchkey.remote.provisioning import provision_remote_gateway
@@ -153,6 +166,7 @@ class _RemoteWiringStep(UpperCaseStrEnum):
     """One of the per-host SSH steps discovery re-runs every cycle until it succeeds."""
 
     DESKTOP_GATEWAY_TUNNEL = auto()
+    SIGNED_LISTENER_TUNNEL = auto()
     DESKTOP_TO_VPS_TUNNEL = auto()
     VPS_GATEWAY_PROVISIONING = auto()
     DEVICE_ANNOUNCEMENT = auto()
@@ -397,6 +411,21 @@ class LatchkeyDiscoveryHandler(MutableModel):
     device: DesktopDeviceIdentity = Field(
         description="Who this computer is to the machines it connects to: what it announces itself as on each"
     )
+    doorway_package_directory: Path | None = Field(
+        default=None,
+        description=(
+            "Where the doorway's package for a machine is, which a machine that runs the doorway is installed "
+            "from. ``None`` leaves such a machine alone, as a machine of a newer generation is left."
+        ),
+    )
+    signed_listener_port: int | None = Field(
+        default=None,
+        description=(
+            "The loopback port of the signed listener of the doorway that is this computer's gateway. An agent "
+            "that reaches that gateway through a reverse tunnel gets a second one to it, on "
+            "``AGENT_SIDE_SIGNED_LISTENER_PORT`` of its own loopback. ``None`` sets up no such tunnel."
+        ),
+    )
 
     _pending_remote_agents: set[str] = PrivateAttr(default_factory=set)
     _pending_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
@@ -618,13 +647,28 @@ class LatchkeyDiscoveryHandler(MutableModel):
         desktop->VPS tunnel set up right after this carries the same agent tag,
         so an agent-keyed removal tore it down and re-dialed it on every
         discovery cycle. In the steady state (no stale tunnel) this is a no-op.
+        The tunnel to the signed listener that cycle opened beside it goes too.
         """
-        if self.tunnel_manager.remove_reverse_tunnel(ssh_info, host_side_port):
+        if self._remove_desktop_gateway_tunnels(ssh_info, host_side_port):
             logger.debug(
                 "Removed a stale desktop->container latchkey tunnel for agent {} on host {}",
                 agent_id,
                 host_id,
             )
+
+    def _remove_desktop_gateway_tunnels(self, ssh_info: RemoteSSHInfo, host_side_port: int) -> bool:
+        """Drop the reverse tunnels from a container's endpoint to this computer's gateway, and say whether any was there.
+
+        They are removed by their exact keys: the one to the gateway itself,
+        and the one to its signed listener when this computer has one.
+        """
+        is_any_removed = self.tunnel_manager.remove_reverse_tunnel(ssh_info, host_side_port)
+        if self.signed_listener_port is not None:
+            is_signed_listener_tunnel_removed = self.tunnel_manager.remove_reverse_tunnel(
+                ssh_info, self.signed_listener_port
+            )
+            is_any_removed = is_any_removed or is_signed_listener_tunnel_removed
+        return is_any_removed
 
     def _forget_route_if_host_moved(
         self, host_id: HostId, provider_name: str, ssh_info: RemoteSSHInfo, host_side_port: int
@@ -677,6 +721,8 @@ class LatchkeyDiscoveryHandler(MutableModel):
             current_endpoint.port,
             "" if cached.outer_ssh_info is None else " and re-provisioning its VPS gateway",
         )
+        # Only the gateway's tunnel is ever made to an outer endpoint: the signed listener's is made to a
+        # container's alone.
         if cached.outer_ssh_info is not None and self.tunnel_manager.remove_reverse_tunnel(
             cached.outer_ssh_info, host_side_port
         ):
@@ -765,6 +811,10 @@ class LatchkeyDiscoveryHandler(MutableModel):
         transports against ports that no longer exist. Failures are logged
         rather than raised so they never prevent the independent VPS-resident
         gateway provisioning path.
+
+        Where this computer's gateway is a doorway with a signed listener, a
+        second tunnel beside the first carries that listener onto the agent's
+        ``127.0.0.1:AGENT_SIDE_SIGNED_LISTENER_PORT``, under the same tag.
         """
         try:
             self.tunnel_manager.setup_reverse_tunnel(
@@ -783,6 +833,26 @@ class LatchkeyDiscoveryHandler(MutableModel):
             )
             return
         self._record_wiring_step_success(host_id, _RemoteWiringStep.DESKTOP_GATEWAY_TUNNEL)
+        if self.signed_listener_port is None:
+            return
+        try:
+            self.tunnel_manager.setup_reverse_tunnel(
+                ssh_info=ssh_info,
+                local_port=self.signed_listener_port,
+                remote_port=AGENT_SIDE_SIGNED_LISTENER_PORT,
+                agent_id=AgentInstanceKey.build(agent_id, host_id),
+            )
+        except (SSHTunnelError, OSError, paramiko.SSHException) as e:
+            self._record_wiring_step_failure(
+                host_id,
+                _RemoteWiringStep.SIGNED_LISTENER_TUNNEL,
+                e,
+                f"set up desktop-side reachability of the signed listener for agent {agent_id} "
+                f"(host-side port {self.signed_listener_port})",
+                ssh_info,
+            )
+            return
+        self._record_wiring_step_success(host_id, _RemoteWiringStep.SIGNED_LISTENER_TUNNEL)
 
     def _setup_desktop_gateway_reachability_on_vps(
         self,
@@ -888,7 +958,7 @@ class LatchkeyDiscoveryHandler(MutableModel):
             self._announce_device(outer, host_id, device_port)
         except MachineNewerError as e:
             self._leave_newer_machine_alone(host_id, e)
-        except (MngrError, LatchkeyError, OSError, paramiko.SSHException, EOFError) as e:
+        except (MngrError, LatchkeyError, LatchkeyStoreError, OSError, paramiko.SSHException, EOFError) as e:
             self._record_wiring_step_failure(
                 host_id,
                 _RemoteWiringStep.DEVICE_ANNOUNCEMENT,
@@ -900,9 +970,13 @@ class LatchkeyDiscoveryHandler(MutableModel):
     def _announce_device(self, outer: OuterHostInterface, host_id: HostId, device_port: int) -> None:
         """Hand the machine this computer's record: its tunnel port and the secrets for the hop back here.
 
-        Raises whatever minting the secrets or the machine command raises
-        (``LatchkeyError``, ``RemoteGatewayError``); the caller decides whether
-        it is transient.
+        The record goes by the doorway's ``devices/announce`` operation to a
+        machine whose last read named it, and by the ``announce-device``
+        document to any other (see ``_send_device_record``).
+
+        Raises whatever minting the secrets, reading what the machine named or
+        the machine command raises (``LatchkeyError``, ``LatchkeyStoreError``,
+        ``RemoteGatewayError``); the caller decides whether it is transient.
         """
         host_id_str = str(host_id)
         with self._remote_hosts_lock:
@@ -920,11 +994,49 @@ class LatchkeyDiscoveryHandler(MutableModel):
             gateway_password=self.latchkey.derive_gateway_password(),
             permissions_override=permissions_override,
         )
-        announce_device(outer, record, host_id)
+        self._send_device_record(outer, record, host_id)
         with self._remote_hosts_lock:
             self._last_announcement_at_by_host_id[host_id_str] = time.monotonic()
         self._record_wiring_step_success(host_id, _RemoteWiringStep.DEVICE_ANNOUNCEMENT)
         logger.debug("Announced this computer to the machine of host {} on port {}", host_id, device_port)
+
+    def _send_device_record(self, outer: OuterHostInterface, record: DeviceRecord, host_id: HostId) -> None:
+        """Send this computer's record the way the machine's last read says it takes one.
+
+        A machine that named the operation and now runs no doorway was taken
+        back to the ``mngr-latchkey`` package since that read. Such a machine
+        names no operation, which is put on record, and takes the document.
+
+        A machine whose doorway serves nothing at the operation's path any
+        more had its doorway replaced by one that does not serve it. It takes
+        the document too, and only this operation is taken off the record:
+        what else that doorway serves is not known until the machine is read,
+        and the other names are what stops a push to a machine that makes the
+        change through an operation.
+        """
+        # CLEANUP: send the operation alone once every supported machine names it, which is when the documents
+        # are deleted (phase 14 of specs/web-desktop-consolidation/spec.md).
+        data_dir = self.latchkey.plugin_data_dir
+        named_operations = operations_named_by_machine(data_dir, host_id)
+        if DEVICES_ANNOUNCE_OPERATION not in named_operations:
+            announce_device(outer, record, host_id)
+            return
+        try:
+            announce_device_by_operation(outer, record, host_id)
+        except MachineHasNoDoorwayError:
+            logger.debug(
+                "The machine of host {} runs no doorway any more; announcing this computer with the document", host_id
+            )
+            record_operations_named_by_machine(data_dir, host_id, frozenset())
+            announce_device(outer, record, host_id)
+        except DoorwayOperationNotServedError:
+            logger.debug(
+                "The doorway of host {}'s machine does not serve {} any more; announcing this computer with the document",
+                host_id,
+                DEVICES_ANNOUNCE_OPERATION,
+            )
+            record_operations_named_by_machine(data_dir, host_id, named_operations - {DEVICES_ANNOUNCE_OPERATION})
+            announce_device(outer, record, host_id)
 
     def _leave_newer_machine_alone(self, host_id: HostId, error: MachineNewerError) -> None:
         """Record that a host's machine runs software of a newer generation than this build's, and stop wiring it.
@@ -1429,6 +1541,13 @@ class LatchkeyDiscoveryHandler(MutableModel):
             with self._pending_lock:
                 self._pending_remote_agents.discard(str(AgentInstanceKey.build(agent_id, host_id)))
 
+    def _doorway_package_loader(self) -> Callable[[], DoorwayMachinePackage] | None:
+        """What reads the doorway's package for a pass, or ``None`` when this process was given no directory."""
+        directory = self.doorway_package_directory
+        if directory is None:
+            return None
+        return lambda: load_doorway_machine_package(directory)
+
     def _provision_remote_gateway_for_agent(
         self,
         agent_id: AgentId,
@@ -1475,6 +1594,7 @@ class LatchkeyDiscoveryHandler(MutableModel):
                 desktop_gateway_password=self.latchkey.derive_gateway_password(),
                 package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
                 migration_context=PermissionsMigrationContext(device_id=self.device.device_id),
+                load_doorway_package=self._doorway_package_loader(),
             )
             self._forget_newer_machine_record(host_id)
             # The machine has the command now, and this computer's tunnel is

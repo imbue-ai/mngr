@@ -89,7 +89,7 @@ Key concepts in the Imbue Studio system:
   The code and older docs say "share" for this; the verb is "publish" from here on, and "share" survives only inside existing names such as share URL, share panel, and share-gateway.
 
 - **grant**: an entry in a workspace's grants document (`data/.secrets/share_grants.toml`) that admits a party to one app of the workspace while it is published.
-  The system interface is an app like the others, with one difference: a grant on it admits the entire workspace, every app included, which the Sharing pages call the full workspace. A grant on any other app admits that app alone, system apps included; an internal service (the terminal's pty, the exec channels) is never a grant's app and is reached only through the whole workspace.
+  The system interface is an app like the others, with one difference: a grant on it admits the entire workspace, every app included, which the Sharing pages call the full workspace. A grant on any other app admits that app alone, system apps included; an internal service (the terminal's pty, for one) is never a grant's app and is reached only through the whole workspace.
   The party is named by an account id, an email address, or a domain. The share-gateway re-reads the document on every request, so removing a grant takes effect immediately.
   A grant names who may enter and nothing more: it does not notify anyone, and it does not make someone a visitor until they visit.
 

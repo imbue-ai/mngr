@@ -10,6 +10,7 @@
 import m from "mithril";
 import { getAppContext } from "../../app-context";
 import { electronBridge } from "../../electron-bridge";
+import { getPlatform } from "../../platform/current";
 import type { ErrorAction, UserFacingError } from "../../models/errors";
 import { Button } from "./Button";
 import type { ButtonVariant } from "./constants";
@@ -150,11 +151,11 @@ export function relaunchAppActions(): ErrorAction[] {
     : [];
 }
 
-/** "Update Imbue Studio", in the desktop app, opening the app's Updates
- * settings; elsewhere there is no app updater to send anyone to. The remedy
- * for a refusal of this version as too old. */
+/** "Update Imbue Studio", where the app updates itself, opening the app's
+ * Updates settings; elsewhere there is no app updater to send anyone to. The
+ * remedy for a refusal of this version as too old. */
 export function updateAppActions(): ErrorAction[] {
-  return electronBridge.isDesktop
+  return getPlatform().capabilities.hasAppUpdates
     ? [
         {
           label: "Update Imbue Studio",
@@ -237,7 +238,8 @@ export function errorActionButtons(
     ),
     ...dismissals.map((action) => actionButton(action, "ghost")),
   ];
-  return isBugReportOffered
+  // A bug report is filed from the user's computer.
+  return isBugReportOffered && getPlatform().capabilities.hasComputer
     ? [
         ...buttons,
         m(ReportBugButton, {

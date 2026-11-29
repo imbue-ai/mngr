@@ -1,0 +1,1 @@
+- The generated command docs follow the Imbue Cloud plugin: `create`'s list of that provider's build args no longer names `backup_storage_document`, and `imbue_cloud machines resize` no longer lists the allowed sizes.

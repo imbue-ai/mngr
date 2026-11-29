@@ -219,10 +219,12 @@ import { fileURLToPath } from 'node:url';
 // ``{name, description}`` objects naming the permission schemas that
 // may be granted under that scope.
 const SERVICES_CATALOG_FILE = 'services.json';
-const SERVICES_CATALOG_PATH = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  SERVICES_CATALOG_FILE,
-);
+// The two data files sit beside this module in a gateway's extensions
+// directory. A host that keeps this module among its own read-only files
+// names the directory it has them written to instead.
+const EXTENSION_DATA_DIRECTORY =
+  process.env.DOORWAY_EXTENSION_DATA_DIRECTORY || dirname(fileURLToPath(import.meta.url));
+const SERVICES_CATALOG_PATH = resolve(EXTENSION_DATA_DIRECTORY, SERVICES_CATALOG_FILE);
 
 const COLLECTION_PATH = '/permission-requests';
 const APPROVE_PATH_PREFIX = '/permission-requests/approve/';
@@ -304,6 +306,19 @@ const CUSTOM_SERVICE_SCHEMES = new Set(['https', 'http']);
 // custom_services.py.
 const CUSTOM_SERVICE_DOMAIN_PATTERN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
 const CUSTOM_SERVICE_MAX_DOMAIN_LENGTH = 253;
+// An http(s) URL's authority as it is written. The parser also takes
+// ``https:example.com`` for a URL with a host, which it reads out of what
+// the text gives as a path.
+const CUSTOM_SERVICE_URL_AUTHORITY_PATTERN = /^https?:\/\/([^/?#]*)/i;
+// What the URL parser drops or rewrites as it reads: a backslash becomes a
+// slash, and white space and control characters go. U+0085 is white space to
+// Python's ``\s`` and not to JavaScript's. Mirrors
+// ``_URL_REWRITTEN_CHARACTER_PATTERN`` in custom_services.py.
+const CUSTOM_SERVICE_URL_REWRITTEN_CHARACTER_PATTERN = /[\\\s\x00-\x1f\x7f\u0085]/;
+// A path segment that a URL parser or a server resolves away: ``.`` or ``..``,
+// with a dot written ``%2e`` and a separator written ``%2f`` or ``%5c``
+// counted too. Mirrors ``_RESOLVED_PATH_SEGMENT_PATTERN`` in custom_services.py.
+const CUSTOM_SERVICE_RESOLVED_PATH_SEGMENT_PATTERN = /(?:^|\/|%2f|%5c)(?:\.|%2e){1,2}(?:\/|%2f|%5c|$)/i;
 // The gateway's own address, which a custom service must never be: it would
 // have credentials injected into requests to this extension itself.
 const GATEWAY_SELF_HOST = 'latchkey-self.invalid';
@@ -316,10 +331,7 @@ const GATEWAY_SELF_HOST = 'latchkey-self.invalid';
 // resolves it. We read it once at module load -- it is static package data, and
 // a package upgrade rematerializes it and restarts the gateway.
 const WORKSPACE_PERMISSIONS_FILE = 'workspace_permissions.json';
-const WORKSPACE_PERMISSIONS_PATH = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  WORKSPACE_PERMISSIONS_FILE,
-);
+const WORKSPACE_PERMISSIONS_PATH = resolve(EXTENSION_DATA_DIRECTORY, WORKSPACE_PERMISSIONS_FILE);
 
 // The "any workspace" id wildcard used when a targeted verb is granted broadly.
 const MINDS_WORKSPACES_ANY_SEGMENT = '[^/]+';
@@ -1169,6 +1181,22 @@ function parseCustomServiceHttpUrl(rawUrl, field) {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new InvalidRequestBodyError(`payload.login.'${field}' must be an http or https URL. Got ${rawUrl}.`);
   }
+  // The desktop reads a filed request with ``_validate_http_url`` in
+  // custom_services.py, which refuses the three forms below, and it leaves a
+  // request it cannot read out of what it shows. A request filed with one
+  // would be kept and never answered.
+  if (CUSTOM_SERVICE_URL_REWRITTEN_CHARACTER_PATTERN.test(rawUrl)) {
+    throw new InvalidRequestBodyError(`payload.login.'${field}' is not a valid URL: ${rawUrl}.`);
+  }
+  const authority = CUSTOM_SERVICE_URL_AUTHORITY_PATTERN.exec(rawUrl)?.[1] ?? '';
+  if (authority === '') {
+    throw new InvalidRequestBodyError(`payload.login.'${field}' must be an http or https URL. Got ${rawUrl}.`);
+  }
+  if (authority.includes('@')) {
+    throw new InvalidRequestBodyError(
+      `payload.login.'${field}' must not hold a username or a password. Got ${rawUrl}.`,
+    );
+  }
   return parsed;
 }
 
@@ -1306,6 +1334,15 @@ function validateMcpParams(params, domain, scheme) {
     params,
   );
   validateCustomServiceOriginUrl(params.mcpEndpoint, 'flow_params.mcpEndpoint', domain, scheme);
+  // What the origin publishes about the sign-in is read at this path behind a
+  // well-known prefix, and a path that climbs out of the prefix would have any
+  // file on the origin vouch for the sign-in's endpoints.
+  const mcpEndpointPath = params.mcpEndpoint.replace(CUSTOM_SERVICE_URL_AUTHORITY_PATTERN, '').split(/[?#]/, 1)[0];
+  if (CUSTOM_SERVICE_RESOLVED_PATH_SEGMENT_PATTERN.test(mcpEndpointPath)) {
+    throw new InvalidRequestBodyError(
+      `payload.login.'flow_params.mcpEndpoint' must not hold a '.' or '..' path segment. Got ${params.mcpEndpoint}.`,
+    );
+  }
   parseCustomServiceHttpUrl(params.tokenEndpoint, 'flow_params.tokenEndpoint');
   parseCustomServiceHttpUrl(params.registrationEndpoint, 'flow_params.registrationEndpoint');
   if (params.scopes !== undefined) {

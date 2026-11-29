@@ -38,7 +38,7 @@ import {
   workspaceButtonContent,
 } from "./trail";
 import { titlebarStatusFor } from "./workspace-notices";
-import { defaultFetchJson } from "../../models/workspaceOptions";
+import { getPlatform } from "../../platform/current";
 import { warmPermissionsOverview } from "../../models/permissionsPrefetch";
 
 export interface TitlebarAttrs {
@@ -149,7 +149,9 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
       // The permission badge tracks pending requests, not dismissible reminders.
       const currentWorkspaceAgentId =
         context.kind === "workspace" ? workspaces.toAgentScopedId(context.workspaceAnyId ?? "") : null;
-      const hasCurrentWorkspaceRequest = shell.stores.requests.hasPendingForWorkspace(currentWorkspaceAgentId);
+      const hasCurrentWorkspaceRequest =
+        getPlatform().capabilities.hasMachinePermissions &&
+        shell.stores.requests.hasPendingForWorkspace(currentWorkspaceAgentId);
       const isDesktop = electronBridge.isDesktop;
       const isHomeSelected = context.kind === "home";
       // An open flyout draws a raised copy of the bar's buttons at their
@@ -165,6 +167,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
       const isWorkspaceButtonShown = isWorkspace || isHomeSelected;
       const isAccountMenuOpen = shell.isAccountSwitcherOpen;
       const isWorkspaceMenuOpen = shell.isWorkspaceSwitcherOpen;
+      const capabilities = getPlatform().capabilities;
 
       const bar = m(
         "div#minds-titlebar",
@@ -196,21 +199,23 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
                 ` -webkit-mask: url("${lockupUrl}") no-repeat center / contain;`,
             }),
           ),
-          m(
-            TitlebarButton,
-            {
-              id: ACCOUNT_BUTTON_ID,
-              "aria-label": "Switch account",
-              "data-tooltip": "Switch account",
-              "aria-haspopup": "menu",
-              "aria-expanded": isAccountMenuOpen ? "true" : "false",
-              "data-account-id": shell.accountId,
-              variant: "trail",
-              extra: trailButtonExtra(isAccountMenuOpen, popupHiddenClass),
-              onclick: () => (isAccountMenuOpen ? shell.closeAccountSwitcher() : shell.openAccountSwitcher()),
-            },
-            accountButtonContent(shell, isAccountMenuOpen, "account-switcher-name"),
-          ),
+          capabilities.hasMultipleAccounts || capabilities.hasAccountChoicePage
+            ? m(
+                TitlebarButton,
+                {
+                  id: ACCOUNT_BUTTON_ID,
+                  "aria-label": "Switch account",
+                  "data-tooltip": "Switch account",
+                  "aria-haspopup": "menu",
+                  "aria-expanded": isAccountMenuOpen ? "true" : "false",
+                  "data-account-id": shell.accountId,
+                  variant: "trail",
+                  extra: trailButtonExtra(isAccountMenuOpen, popupHiddenClass),
+                  onclick: () => (isAccountMenuOpen ? shell.closeAccountSwitcher() : shell.openAccountSwitcher()),
+                },
+                accountButtonContent(shell, isAccountMenuOpen, "account-switcher-name"),
+              )
+            : null,
           m(
             "div#ws-crumb",
             { class: "flex items-center min-w-0", hidden: !isWorkspaceButtonShown },
@@ -261,20 +266,27 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
         m("div", { class: "flex items-center justify-end shrink-0 gap-1 pr-1" }, [
           // This computer's resource warning: about the device, not the account. Only its place is kept
           // here; the live pill is drawn above the bar (see ResourceWarning.ts).
-          m(DeviceResourceWarningSlot, { store: shell.stores.deviceResources }),
-          notificationsBell(shell, popupHiddenClass),
-          m(
-            TitlebarButton,
-            {
-              id: "help-toggle",
-              "aria-label": "Report a bug",
-              "data-tooltip": "Report a bug",
-              tone: "muted",
-              extra: popupHiddenClass + chromeAnchorRingClass(shell, "help"),
-              onclick: () => shell.openHelp(),
-            },
-            m(Icon16, { name: "bug" }),
-          ),
+          capabilities.hasComputer ? m(DeviceResourceWarningSlot, { store: shell.stores.deviceResources }) : null,
+          // The feed's entries are what the app keeps on the user's computer, and the requests a
+          // workspace's agents wait on, which a platform with no computer has too.
+          capabilities.hasComputer || capabilities.hasMachinePermissions
+            ? notificationsBell(shell, popupHiddenClass)
+            : null,
+          // A bug report is filed from the user's computer.
+          capabilities.hasComputer
+            ? m(
+                TitlebarButton,
+                {
+                  id: "help-toggle",
+                  "aria-label": "Report a bug",
+                  "data-tooltip": "Report a bug",
+                  tone: "muted",
+                  extra: popupHiddenClass + chromeAnchorRingClass(shell, "help"),
+                  onclick: () => shell.openHelp(),
+                },
+                m(Icon16, { name: "bug" }),
+              )
+            : null,
           // The one way into settings, from Home and from a workspace alike. A workspace's permissions live
           // there: while its agents wait on an answer, the gear carries the dot and opens straight onto them.
           m(
@@ -293,7 +305,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
               // it on a waiting request usually lands on an answer instead of on "Loading permissions...".
               onpointerenter: () => {
                 if (hasCurrentWorkspaceRequest && currentWorkspaceAgentId !== null)
-                  warmPermissionsOverview(currentWorkspaceAgentId, defaultFetchJson);
+                  warmPermissionsOverview(currentWorkspaceAgentId, getPlatform());
               },
               onclick: () => shell.openSettingsFromBar(),
             },
@@ -374,11 +386,13 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
             m("div", { class: "flex justify-end" }, m(Button, { variant: "secondary", onclick: closeNotYet }, "Close")),
           ])
         : null;
-      const resourceWarning = m(DeviceResourceWarning, {
-        store: shell.stores.deviceResources,
-        onOpenSettings: () => shell.openSettings({ tab: "studio", section: "this-computer" }),
-        extra: popupHiddenClass,
-      });
+      const resourceWarning = capabilities.hasComputer
+        ? m(DeviceResourceWarning, {
+            store: shell.stores.deviceResources,
+            onOpenSettings: () => shell.openSettings({ tab: "studio", section: "this-computer" }),
+            extra: popupHiddenClass,
+          })
+        : null;
       return [bar, resourceWarning, dialog];
     },
   };

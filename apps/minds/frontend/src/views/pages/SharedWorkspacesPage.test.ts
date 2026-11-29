@@ -1,21 +1,26 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
-import type { UiAccountEntry } from "../../channel/messages";
+import type { UiAccountEntry } from "../../platform/feed/messages";
 import { createEmptyStores } from "../../models/boot";
-import { accountSharesUrl, type SharedWorkspaceRow } from "../../models/sharedWorkspaces";
+import type { SharedWorkspaceRow } from "../../models/sharedWorkspaces";
+import { AccountSharesServers } from "../../platform/connector/shares.testing";
+import * as current from "../../platform/current";
+import { getPlatform } from "../../platform/current";
 import type { AnyVnode } from "../../testing";
 import {
   accountEntry,
   accountsMessage,
   allText,
   collectVnodes,
+  forwardedResponse,
   jsonResponse,
   renderDeep,
   secondAccountEntry,
   settle,
   sharedWorkspaceRow,
   withAttr,
+  withCapabilities,
 } from "../../testing";
 import { ShellState } from "../shell/shell-state";
 import { SharedWorkspacesPage } from "./SharedWorkspacesPage";
@@ -34,19 +39,15 @@ function row(account: UiAccountEntry, overrides: Partial<SharedWorkspaceRow> = {
   return sharedWorkspaceRow({ account_email: account.email, ...overrides });
 }
 
-/** Answer each account's shares route with its rows; any other URL is a 404. */
-function stubSharesFetch(rowsByAccount: ReadonlyMap<UiAccountEntry, SharedWorkspaceRow[]>): string[] {
-  const urls: string[] = [];
-  vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
-    const url = String(input);
-    urls.push(url);
-    for (const [account, rows] of rowsByAccount) {
-      if (url === accountSharesUrl(account.user_id))
-        return Promise.resolve(jsonResponse({ account_id: account.user_id, email: account.email, rows }));
-    }
-    return Promise.resolve(jsonResponse({ error: "no such account" }, 404));
-  });
-  return urls;
+/** The connector and the backend behind the page: they hold what makes each account's rows, and an account they
+ * hold nothing for is one Imbue Cloud fails to read. */
+function stubSharesFetch(rowsByAccount: ReadonlyMap<UiAccountEntry, SharedWorkspaceRow[]>): AccountSharesServers {
+  const servers = new AccountSharesServers();
+  for (const [account, rows] of rowsByAccount) servers.set(account.user_id, { email: account.email, rows });
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    Promise.resolve(servers.answer(String(input), init) ?? jsonResponse({ error: "no such account" }, 404)),
+  );
+  return servers;
 }
 
 function mountPage(accounts: UiAccountEntry[]): {
@@ -79,6 +80,7 @@ describe("SharedWorkspacesPage", () => {
   it("renders one account's rows, flagging the leaked one", async () => {
     const leaked = row(ALICE, {
       host_id: "host-" + "b".repeat(32),
+      workspace_id: "agent-beta",
       display_name: "beta",
       record_state: "destroyed",
       is_likely_leaked: true,
@@ -98,6 +100,31 @@ describe("SharedWorkspacesPage", () => {
     expect(collectVnodes(root).filter((node) => node.tag === "h2")).toEqual([]);
   });
 
+  it("offers to remove the share of a workspace still in use only where it could be given an address again", async () => {
+    const inUse = row(ALICE, { is_hosted_here: false });
+    const gone = row(ALICE, {
+      host_id: "host-" + "c".repeat(32),
+      workspace_id: "agent-gamma",
+      display_name: "gamma",
+      record_state: "destroyed",
+      is_hosted_here: false,
+    });
+    stubSharesFetch(new Map([[ALICE, [inUse, gone]]]));
+    const removeButtons = (root: AnyVnode): number =>
+      collectVnodes(root).filter((node) => node.tag === "button" && allText(node) === "Remove").length;
+
+    const publishing = mountPage([ALICE]);
+    await settle();
+    expect(removeButtons(publishing.render())).toBe(2);
+
+    const real = getPlatform();
+    vi.spyOn(current, "getPlatform").mockReturnValue(withCapabilities(real, { hasPublishing: false }));
+    const withoutPublishing = mountPage([ALICE]);
+    await settle();
+    // Only the share of the workspace that is gone: removing the other's would cut the web off from it.
+    expect(removeButtons(withoutPublishing.render())).toBe(1);
+  });
+
   it("picks up an account that signs in after it opened", async () => {
     stubSharesFetch(new Map([[ALICE, [row(ALICE)]]]));
     const { component, vnode, stores, render } = mountPage([]);
@@ -113,14 +140,9 @@ describe("SharedWorkspacesPage", () => {
 
   it("says why an account's shares could not be read, with a Try again that reads them again", async () => {
     let isFailing = true;
-    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === accountSharesUrl(ALICE.user_id) && !isFailing)
-        return Promise.resolve(jsonResponse({ account_id: ALICE.user_id, email: ALICE.email, rows: [row(ALICE)] }));
-      return Promise.resolve(
-        jsonResponse({ error: "Could not list this account's shares: boom", reason: "CONNECTOR_FAILED" }, 502),
-      );
-    });
+    const servers = stubSharesFetch(new Map([[ALICE, [row(ALICE)]]]));
+    servers.intercept = (line) =>
+      isFailing && line === "GET /shares" ? forwardedResponse({ detail: "boom" }, 503) : null;
     const { render, renderShallow } = mountPage([ALICE]);
     await settle();
 
@@ -152,7 +174,17 @@ describe("SharedWorkspacesPage", () => {
     stubSharesFetch(
       new Map([
         [ALICE, [row(ALICE)]],
-        [BOB, [row(BOB, { host_id: "host-" + "c".repeat(32), display_name: "gamma", device_label: "desk" })]],
+        [
+          BOB,
+          [
+            row(BOB, {
+              host_id: "host-" + "c".repeat(32),
+              display_name: "gamma",
+              device_label: "desk",
+              is_hosted_here: false,
+            }),
+          ],
+        ],
       ]),
     );
     const { render } = mountPage([ALICE, BOB]);

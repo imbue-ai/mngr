@@ -8,6 +8,12 @@ grants file, which the in-workspace share-gateway re-reads on every request
 (and consults only for a visitor who is not the owning account: the owner is
 admitted by the broker's identity, never by a grant).
 
+Publishing is also what gives a workspace web access: the doorway that serves
+it keeps a listener for the web client's signed requests, which is open for a
+workspace only while it is published. So a publish opens that listener and an
+unpublish closes it (``MachineOperator.set_web_access``), and neither fails
+when the doorway could not be told: the sync pass asserts it again.
+
 Publishing and granting are separate operations over the same two records.
 Publish = connector ``shares create`` -> inject share.env into the workspace
 (its share-gateway brings up caddy + frpc, and reads a grants document that
@@ -25,6 +31,15 @@ the granted accounts into the share's index and the owner's contacts, and
 answers the share's status, the invitation outcomes, and the grantees'
 identities. The sharing document the routes answer carries all of that, so
 the panel reads nothing else.
+
+The app's own page reads a workspace's sharing and saves its grants itself
+where the workspace serves the workspace routes
+(``frontend/src/platform/workspace/sharingOperations.ts``). The read and the
+save here answer for a workspace on an older template, and for a caller with
+the app's API token; they reach the workspace by ``mngr exec`` alone.
+Publishing, unpublishing and moving a share to a new address are this
+module's for every workspace, and a publish reads and writes the grants
+through the workspace's routes where it serves them.
 """
 
 import socket
@@ -67,6 +82,8 @@ from imbue.minds.desktop_client.imbue_cloud_cli import InvitationOutcomeCliEntry
 from imbue.minds.desktop_client.imbue_cloud_cli import MobileAccessLinkCliResult
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareGrantsPushCliResult
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.provider_display import is_imbue_cloud_provider_name
 from imbue.minds.desktop_client.session_store import AccountSession
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
@@ -77,15 +94,15 @@ from imbue.minds.desktop_client.share_materials_injection import ShareAgentProbe
 from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatus
 from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatusCache
 from imbue.minds.desktop_client.share_materials_injection import ShareGrantsUnreadableError
+from imbue.minds.desktop_client.share_materials_injection import ShareGrantsWrite
 from imbue.minds.desktop_client.share_materials_injection import ShareInjectionError
 from imbue.minds.desktop_client.share_materials_injection import ShareStateUnreadError
 from imbue.minds.desktop_client.share_materials_injection import build_share_env_text
 from imbue.minds.desktop_client.share_materials_injection import clear_share_publication_from_agent
-from imbue.minds.desktop_client.share_materials_injection import provision_share_files_in_agent
 from imbue.minds.desktop_client.share_materials_injection import read_share_gateway_status_from_agent
+from imbue.minds.desktop_client.share_materials_injection import read_share_state
 from imbue.minds.desktop_client.share_materials_injection import read_share_state_from_agent
-from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
-from imbue.minds.desktop_client.share_materials_injection import render_share_identities_json
+from imbue.minds.desktop_client.share_materials_injection import write_share_files
 from imbue.minds.desktop_client.share_targets import SharePushTargets
 from imbue.minds.desktop_client.share_targets import WHOLE_MACHINE_SERVICE
 from imbue.minds.desktop_client.share_targets import resolve_share_push_targets
@@ -93,6 +110,11 @@ from imbue.minds.desktop_client.share_targets import resolve_share_target_displa
 from imbue.minds.desktop_client.share_targets import resolve_share_target_labels
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
+from imbue.minds.desktop_client.workspace_routes import BoundWorkspaceRoutes
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import bind_workspace_routes
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.mngr.primitives import AgentId
 from imbue.mngr_imbue_cloud.errors import GRANTS_REFUSED_CODE
 
@@ -190,8 +212,12 @@ class SharingFailureReason(UpperCaseStrEnum):
     AGENT_INVITE_REFUSED = auto()
     # The visiting agent to revoke is not known to the workspace any more.
     AGENT_GONE = auto()
+    # The share is of a workspace this device does not run for the account, so it has nothing to unpublish.
+    NOT_HOSTED_HERE = auto()
     # The workspace is published, but its share was never set up inside it.
     SHARE_NOT_SET_UP = auto()
+    # The workspace's compatibility number is higher than this build knows; its name is ``NEWER_WORKSPACE_CODE``.
+    NEWER_WORKSPACE = auto()
 
 
 class SharingError(RuntimeError):
@@ -629,6 +655,35 @@ def _mark_shared_on_forward(
         forward_identity.mark_shared(str(agent_id), str(owner_account.user_id))
 
 
+def _set_web_access(agent_id: AgentId, machine_operator: MachineOperator | None, is_open: bool) -> None:
+    """Open or close the signed listener of the doorway that serves the workspace; a failure is logged, never raised.
+
+    The workspace is published or unpublished whether or not its doorway
+    could be told. A listener left closed is opened by the next sync pass,
+    which asserts it for every published workspace; one left open serves
+    nobody but the workspace's owner.
+    """
+    if machine_operator is None:
+        return
+    try:
+        outcome = machine_operator.set_web_access(str(agent_id), is_open)
+    except MachineOperationError as exc:
+        logger.warning(
+            "Could not {} the signed listener of the doorway that serves workspace {}: {}",
+            "open" if is_open else "close",
+            agent_id,
+            exc,
+        )
+        return
+    logger.debug("Set the web access of workspace {} to {} at its doorway: {}", agent_id, is_open, outcome)
+
+
+def _record_doorway_answer_key(session_store: MultiAccountSessionStore | None, agent_id: AgentId) -> None:
+    """Have the workspace's record name the key its doorway signs answers with, now that it has web access."""
+    if session_store is not None:
+        session_store.set_doorway_answer_key_in_record(str(agent_id))
+
+
 def owner_account_for_workspace(
     session_store: MultiAccountSessionStore | None, agent_id: AgentId
 ) -> AccountSession | None:
@@ -690,7 +745,7 @@ def publish_workspace(host_id: str, backend_resolver: BackendResolverInterface) 
     # Resolved here (a request-context caller) rather than deep inside the
     # share flow, so the same helper can serve the post-create enabler, which
     # runs off a request context and must be handed the config explicitly.
-    return _publish_workspace_with_cli(
+    document = _publish_workspace_with_cli(
         host_id,
         agent_id,
         build_agent_address(agent_id, backend_resolver),
@@ -702,9 +757,13 @@ def publish_workspace(host_id: str, backend_resolver: BackendResolverInterface) 
         identity_cache=state.identity_cache,
         forward_identity=state.forward_identity,
         owner_account=owner_account_for_workspace(session_store, agent_id),
+        machine_operator=state.machine_operator,
         grants=None,
         push_targets=resolve_share_push_targets(backend_resolver, agent_id),
+        workspace_routes=state.workspace_routes_client,
     )
+    _record_doorway_answer_key(session_store, agent_id)
+    return document
 
 
 def publish_workspace_with_grants(
@@ -723,7 +782,7 @@ def publish_workspace_with_grants(
         raise SharingError("imbue_cloud CLI is not configured on this app.", SharingFailureReason.UNAVAILABLE)
     session_store = state.session_store
     agent_id = resolve_agent_for_host(backend_resolver, host_id, session_store)
-    return _publish_workspace_with_cli(
+    document = _publish_workspace_with_cli(
         host_id,
         agent_id,
         build_agent_address(agent_id, backend_resolver),
@@ -735,9 +794,13 @@ def publish_workspace_with_grants(
         identity_cache=state.identity_cache,
         forward_identity=state.forward_identity,
         owner_account=owner_account_for_workspace(session_store, agent_id),
+        machine_operator=state.machine_operator,
         grants=grants,
         push_targets=resolve_share_push_targets(backend_resolver, agent_id),
+        workspace_routes=state.workspace_routes_client,
     )
+    _record_doorway_answer_key(session_store, agent_id)
+    return document
 
 
 def save_grants(
@@ -752,6 +815,10 @@ def save_grants(
     the workspace cannot take the write. Returns the sharing-status document
     carrying the saved grants.
     """
+    # CLEANUP: the commands behind this save go once SECURITY_FLOOR_VERSION reaches the first template release
+    # that serves the workspace routes (phase 4, P4-D14). The app's own page saves the grants of a workspace
+    # that serves them itself (frontend/src/platform/workspace/sharingOperations.ts), and asks this save only
+    # for a workspace on an older template; a caller with the app's API token asks it for any workspace.
     state = get_state()
     cli: ImbueCloudCli | None = state.imbue_cloud_cli
     if cli is None:
@@ -767,21 +834,8 @@ def save_grants(
         service_labels=resolve_share_target_labels(backend_resolver, agent_id),
         identity_cache=state.identity_cache,
         push_targets=resolve_share_push_targets(backend_resolver, agent_id),
+        routes=bind_workspace_routes(state.workspace_routes_client, agent_id),
     )
-
-
-@pure
-def _render_grants_document_toml(grants: SharingGrantsDocument) -> str:
-    """The document in the TOML the workspace gateway reads."""
-    return render_grants_toml(
-        _grant_list_to_plain(grants.workspace),
-        {name: _grant_list_to_plain(entry) for name, entry in grants.services.items()},
-    )
-
-
-@pure
-def _grant_list_to_plain(entry: SharingGrantList) -> dict[str, list[str]]:
-    return {"users": list(entry.users), "emails": list(entry.emails), "email_domains": list(entry.email_domains)}
 
 
 def _publish_workspace_with_cli(
@@ -811,16 +865,22 @@ def _publish_workspace_with_cli(
     identity_cache: IdentityCache | None,
     forward_identity: ForwardIdentityPublisher | None,
     owner_account: AccountSession | None,
+    # Tells the doorway that serves the workspace that it has web access. None tells no doorway.
+    machine_operator: MachineOperator | None,
     # A granter's document to store as part of this publish. None publishes
     # whatever the workspace already grants.
     grants: SharingGrantsDocument | None,
     push_targets: SharePushTargets | None,
+    # Calls the workspace's own routes for its share state and its grants; None reads and writes them
+    # through mngr exec alone.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> dict[str, Any]:
+    routes = bind_workspace_routes(workspace_routes, agent_id)
     with get_profiler().span("sharing.publish", host_id=host_id, is_cloud_row=is_cloud_row) as span:
-        # One exec answers everything the flow needs from the workspace: whether
+        # One read answers everything the flow needs from the workspace: whether
         # the template ships the share gateway, whether share.env is present, and
         # the current grants document.
-        probe = _probe_workspace_that_can_share(agent_address, cli)
+        probe = _probe_workspace_that_can_share(agent_address, cli, routes)
         stored_grants = _readable_grants_document(probe.grants_toml_text)
 
         # What this publish writes, if anything. With no document given the
@@ -836,13 +896,16 @@ def _publish_workspace_with_cli(
             grants_to_store = SharingGrantsDocument()
         else:
             grants_to_store = None
-        grants_toml = _render_grants_document_toml(grants_to_store) if grants_to_store is not None else None
         # What the file holds after this publish: what is about to be written, or the one already there.
         saved_grants = grants_to_store if grants_to_store is not None else (stored_grants or SharingGrantsDocument())
         span.add_args(is_first_publish=not probe.has_share_env)
         user_ids = _granted_user_ids(saved_grants)
         identities = _resolve_grant_identities(user_ids, identity_cache, cli, account_email)
-        identities_json = render_share_identities_json(identities) if grants_toml is not None else None
+        grants_write = (
+            ShareGrantsWrite(document=grants_to_store, identities=dict(identities))
+            if grants_to_store is not None
+            else None
+        )
 
         # Materials present means the workspace is published already or carries
         # stale ones from a share disabled elsewhere (re-provision). Only this path
@@ -851,8 +914,8 @@ def _publish_workspace_with_cli(
         existing = _read_active_share(cli, account_email, host_id) if probe.has_share_env else None
         if existing is not None:
             share = existing
-            if grants_toml is not None:
-                _write_grants_document(agent_address, grants_toml, identities_json, cli)
+            if grants_write is not None:
+                _write_grants_document(agent_address, grants_write, cli, routes)
         else:
             # Local shares with no materials in the workspace pick the relay by
             # measured latency from here (the workspace runs on this machine, so
@@ -872,11 +935,12 @@ def _publish_workspace_with_cli(
                 if is_relay_region_measured
                 else None,
                 service_labels=service_labels,
-                grants_toml_text=grants_toml,
-                identities_json_text=identities_json,
+                grants_write=grants_write,
+                routes=routes,
             )
 
         _mark_shared_on_forward(agent_id, forward_identity, owner_account)
+        _set_web_access(agent_id, machine_operator, is_open=True)
         # The create (or the status read above) is the authority on the share, not the push.
         sync = _sync_grants_with_connector(cli, account_email, host_id, saved_grants, push_targets)
         return _share_status_document(
@@ -899,12 +963,16 @@ def _save_grants_with_cli(
     service_labels: Mapping[str, str],
     identity_cache: IdentityCache | None,
     push_targets: SharePushTargets | None,
+    # Asked only whether the workspace is too new for this build.
+    routes: BoundWorkspaceRoutes | None = None,
 ) -> dict[str, Any]:
     with get_profiler().span("sharing.save_grants", host_id=host_id) as span:
+        _refuse_bound_workspace_too_new(routes)
         # One read answers everything this save needs of the workspace: whether the
         # gateway is there to read what it writes, and which of the entries being
-        # saved are new (only those face the rules).
-        probe = _probe_workspace_that_can_share(agent_address, cli)
+        # saved are new (only those face the rules). It never starts a stopped
+        # workspace, so a save to one is refused as unreachable.
+        probe = _probe_workspace_that_can_share(agent_address, cli, None)
         stored_grants = _readable_grants_document(probe.grants_toml_text) or SharingGrantsDocument()
         refusals = validate_grants_document(grants, account_email, stored_grants)
         if refusals:
@@ -914,7 +982,7 @@ def _save_grants_with_cli(
         span.add_args(user_count=len(user_ids))
         identities = _resolve_grant_identities(user_ids, identity_cache, cli, account_email)
         _write_grants_document(
-            agent_address, _render_grants_document_toml(saved_grants), render_share_identities_json(identities), cli
+            agent_address, ShareGrantsWrite(document=saved_grants, identities=dict(identities)), cli, None
         )
         # An unpublished workspace's save never reaches the connector: the next
         # publish pushes whatever the document holds by then.
@@ -933,29 +1001,48 @@ def _save_grants_with_cli(
         )
 
 
-def _probe_share_state(agent_address: str, cli: ImbueCloudCli) -> ShareAgentProbe:
-    """The workspace's share state; raises :class:`SharingError` when the probe could not run or read the grants."""
+def _refuse_workspace_too_new(workspace_routes: WorkspaceRoutesClient | None, agent_id: AgentId) -> None:
+    """Raise the refusal of everything sharing would read or write inside a workspace too new for this build."""
+    if is_workspace_too_new(workspace_routes, agent_id):
+        raise SharingError(NEWER_WORKSPACE_SENTENCE, SharingFailureReason.NEWER_WORKSPACE)
+
+
+def _refuse_bound_workspace_too_new(routes: BoundWorkspaceRoutes | None) -> None:
+    """:func:`_refuse_workspace_too_new` for routes already bound to their workspace."""
+    if routes is not None:
+        _refuse_workspace_too_new(routes.client, routes.agent_id)
+
+
+def _probe_share_state(agent_address: str, cli: ImbueCloudCli, routes: BoundWorkspaceRoutes | None) -> ShareAgentProbe:
+    """The workspace's share state; raises :class:`SharingError` when the read did not land or could not read the grants.
+
+    ``routes`` is the workspace's own routes, which a publish reads through where the workspace serves them;
+    None reads through the command alone.
+    """
+    _refuse_bound_workspace_too_new(routes)
     try:
-        return read_share_state_from_agent(agent_address, cli.mngr_caller)
+        return read_share_state(agent_address, cli.mngr_caller, routes)
     except ShareStateUnreadError as exc:
         raise SharingError(str(exc), SharingFailureReason.WORKSPACE_UNREACHABLE) from exc
     except ShareGrantsUnreadableError as exc:
         raise SharingError(str(exc), SharingFailureReason.GRANTS_UNREADABLE) from exc
 
 
-def _probe_workspace_that_can_share(agent_address: str, cli: ImbueCloudCli) -> ShareAgentProbe:
+def _probe_workspace_that_can_share(
+    agent_address: str, cli: ImbueCloudCli, routes: BoundWorkspaceRoutes | None
+) -> ShareAgentProbe:
     """The share state of a workspace that has the share gateway; refuses one too old to be shared."""
-    probe = _probe_share_state(agent_address, cli)
+    probe = _probe_share_state(agent_address, cli, routes)
     if not probe.has_gateway:
         raise SharingError(_PRE_GATEWAY_WORKSPACE_MESSAGE, SharingFailureReason.WORKSPACE_TOO_OLD)
     return probe
 
 
 def _write_grants_document(
-    agent_address: str, grants_toml: str, identities_json: str | None, cli: ImbueCloudCli
+    agent_address: str, grants_write: ShareGrantsWrite, cli: ImbueCloudCli, routes: BoundWorkspaceRoutes | None
 ) -> None:
     try:
-        provision_share_files_in_agent(agent_address, grants_toml, identities_json, None, cli.mngr_caller)
+        write_share_files(agent_address, grants_write, None, cli.mngr_caller, routes)
     except ShareInjectionError as exc:
         raise SharingError(str(exc), SharingFailureReason.WRITE_FAILED) from exc
 
@@ -1027,12 +1114,12 @@ def _create_share_and_write_materials(
     preferred_region: str | None,
     service_labels: Mapping[str, str],
     # None leaves the grants document the workspace already holds untouched
-    # (a stale-domain repair); otherwise it lands before share.env.
-    grants_toml_text: str | None,
-    # The grantees' identities, landing beside the grants document; None whenever that is None.
-    identities_json_text: str | None,
+    # (a stale-domain repair); otherwise it lands before share.env, with the
+    # grantees' identities beside it.
+    grants_write: ShareGrantsWrite | None,
+    routes: BoundWorkspaceRoutes | None,
 ) -> ShareCliInfo:
-    """Register (or re-register) the share with the connector and inject its materials in one exec.
+    """Register (or re-register) the share with the connector and inject its materials.
 
     The share create is where the connector mints the domain -- a fresh one
     for a first share, the stored one for a re-share, or a new one when the
@@ -1070,12 +1157,10 @@ def _create_share_and_write_materials(
         # there the chrome is path-served on the bare connector origin.
         chrome_origin=share.chrome_origin or _connector_base_url(client_env_config),
     )
-    # Everything lands in one exec, share.env last -- the gateway brings the
-    # stack up the moment it appears, so the grants must already be in place.
+    # share.env lands last -- the gateway brings the stack up the moment it
+    # appears, so the grants must already be in place.
     try:
-        provision_share_files_in_agent(
-            agent_address, grants_toml_text, identities_json_text, share_env_text, cli.mngr_caller
-        )
+        write_share_files(agent_address, grants_write, share_env_text, cli.mngr_caller, routes)
     except ShareInjectionError as exc:
         raise ShareMaterialsWriteError(str(exc)) from exc
     return share
@@ -1096,6 +1181,7 @@ def migrate_stale_share(
     identity_cache: IdentityCache | None,
     forward_identity: ForwardIdentityPublisher | None,
     owner_account: AccountSession | None,
+    machine_operator: MachineOperator | None,
     push_targets: SharePushTargets | None,
 ) -> dict[str, Any]:
     """Move a share the tier left on a previous content domain onto the current one.
@@ -1122,8 +1208,9 @@ def migrate_stale_share(
             client_env_config,
             preferred_region=None,
             service_labels=service_labels,
-            grants_toml_text=None,
-            identities_json_text=None,
+            grants_write=None,
+            # share.env alone is written, which no route takes.
+            routes=None,
         )
     except ShareMaterialsWriteError as exc:
         # The connector no longer flags the share, so the panel's retry (a
@@ -1135,6 +1222,7 @@ def migrate_stale_share(
         ) from exc
     logger.info("Moved sharing for {} from {} to {}", host_id, stale_share.workspace_domain, share.workspace_domain)
     _mark_shared_on_forward(agent_id, forward_identity, owner_account)
+    _set_web_access(agent_id, machine_operator, is_open=True)
     sync = _sync_grants_with_connector(cli, account_email, host_id, grants, push_targets)
     identities = _identities_after_sync(
         sync,
@@ -1161,6 +1249,8 @@ def enable_web_access_for_workspace(
     client_env_config: ClientEnvConfig,
     identity_cache: IdentityCache | None,
     forward_identity: ForwardIdentityPublisher | None,
+    machine_operator: MachineOperator | None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
     """Publish a just-created workspace so it is reachable from /web.
 
@@ -1187,9 +1277,12 @@ def enable_web_access_for_workspace(
         identity_cache=identity_cache,
         forward_identity=forward_identity,
         owner_account=owner_account_for_workspace(session_store, agent_id),
+        machine_operator=machine_operator,
         grants=None,
         push_targets=resolve_share_push_targets(backend_resolver, agent_id),
+        workspace_routes=workspace_routes,
     )
+    _record_doorway_answer_key(session_store, agent_id)
 
 
 def _share_status_document(
@@ -1283,6 +1376,10 @@ def get_sharing(
     # such a repair fail with the config error the enable path reports.
     client_env_config: ClientEnvConfig | None,
     forward_identity: ForwardIdentityPublisher | None,
+    # Told that the workspace has web access when this read moves its share to a new address.
+    machine_operator: MachineOperator | None,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> dict[str, Any]:
     """Return the machine's sharing document: publication status + the grants read from the workspace.
 
@@ -1316,6 +1413,7 @@ def get_sharing(
             return _with_publication_unknown_reason(
                 _unknown_grants_document(host_id, None, {}), PublicationUnknownReason.UNREADABLE
             )
+        _refuse_workspace_too_new(workspace_routes, agent_id)
         service_labels = resolve_share_target_labels(backend_resolver, agent_id)
         push_targets = resolve_share_push_targets(backend_resolver, agent_id)
         agent_address = build_agent_address(agent_id, backend_resolver)
@@ -1328,6 +1426,11 @@ def get_sharing(
             publication_without_account = SharePublicationRead(
                 share=None, unknown_reason=_publication_unknown_reason_for(exc.reason)
             )
+        # CLEANUP: this command goes once SECURITY_FLOOR_VERSION reaches the first template release that serves
+        # the workspace routes (phase 4, P4-D14). The app's own page reads a workspace that serves them itself
+        # (frontend/src/platform/workspace/sharingOperations.ts), and asks this read only for a workspace on an
+        # older template, or to move a share off an address its tier has left; a caller with the app's API
+        # token asks it for any workspace.
         try:
             probe = read_share_state_from_agent(agent_address, cli.mngr_caller)
         except ShareInjectionError as exc:
@@ -1390,6 +1493,7 @@ def get_sharing(
                 identity_cache,
                 forward_identity,
                 owner_account_for_workspace(session_store, agent_id),
+                machine_operator,
                 push_targets,
             )
         identities = _identities_after_sync(
@@ -1417,6 +1521,8 @@ def get_local_sharing(
     cli: ImbueCloudCli | None,
     session_store: MultiAccountSessionStore | None,
     identity_cache: IdentityCache | None,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> dict[str, Any]:
     """The machine's sharing document as this computer and the workspace can say it, without asking Imbue Cloud.
 
@@ -1430,7 +1536,8 @@ def get_local_sharing(
 
     Read-only, so it takes no sharing lock and never repairs a share. A
     workspace that cannot be resolved or read answers ``grants: null``, as
-    :func:`get_sharing` does.
+    :func:`get_sharing` does. Raises :class:`SharingError` for a workspace
+    that is too new for this build to read.
     """
     with get_profiler().span("sharing.get_local_sharing", host_id=host_id):
         if cli is None:
@@ -1440,7 +1547,11 @@ def get_local_sharing(
         except SharingError as exc:
             logger.debug("Local sharing read: {}", exc)
             return _local_document(_unknown_grants_document(host_id, None, {}))
+        _refuse_workspace_too_new(workspace_routes, agent_id)
         service_labels = resolve_share_target_labels(backend_resolver, agent_id)
+        # CLEANUP: this read and its route go once SECURITY_FLOOR_VERSION reaches the first template release
+        # that serves the workspace routes (phase 4, P4-D14): the app's own page, its one caller, reads a
+        # workspace that serves them itself.
         try:
             probe = read_share_state_from_agent(build_agent_address(agent_id, backend_resolver), cli.mngr_caller)
         except ShareInjectionError as exc:
@@ -1562,6 +1673,34 @@ def read_share_publication(
 
 
 @pure
+def sharing_owner_absence_of(owner_failure: SharingFailureReason | None) -> PublicationUnknownReason | None:
+    """Why no signed-in account can say whether the workspace is shared, when that leaves it unknown.
+
+    ``owner_failure`` is what :func:`sharing_owner_failure_reason` answered. None when an account is associated
+    with the workspace, and when none is in a way that leaves the workspace plainly unshared (see
+    :func:`read_share_publication`). What the app's own page is told, so that it reads the share of a workspace
+    that serves the workspace routes as this module would.
+    """
+    return None if owner_failure is None else _publication_unknown_reason_for(owner_failure)
+
+
+def sharing_owner_failure_reason(
+    session_store: MultiAccountSessionStore | None, agent_id: AgentId
+) -> SharingFailureReason | None:
+    """Why no signed-in account can share the workspace; None when one is associated with it.
+
+    The reason as :func:`resolve_account_email_for_workspace` names it, so that the app's own page says
+    of a workspace that serves the workspace routes what this module says of one that does not: nobody
+    signed in is told to sign in, and not to link the workspace.
+    """
+    try:
+        resolve_account_email_for_workspace(session_store, agent_id)
+    except SharingError as exc:
+        return exc.reason
+    return None
+
+
+@pure
 def _publication_unknown_reason_for(reason: SharingFailureReason) -> PublicationUnknownReason | None:
     """What a failure to find the share's account leaves the publication as: unknown, or (None) plainly unshared."""
     match reason:
@@ -1579,12 +1718,13 @@ def get_share_gateway_status_cached(
     cli: ImbueCloudCli | None,
     session_store: MultiAccountSessionStore | None,
     cache: ShareGatewayStatusCache,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> ShareGatewayStatus | None:
     """The workspace gateway's own bring-up status (why the share is not live yet), behind the short-TTL cache.
 
-    None when the machine cannot be resolved, the read fails, or the
-    workspace reports nothing -- the readiness poll then simply carries no
-    explanation.
+    None when the machine cannot be resolved, the read fails, the workspace
+    reports nothing, or the workspace is too new for this build to read --
+    the readiness poll then simply carries no explanation.
     """
     cached = cache.get(host_id)
     if cached is not None:
@@ -1595,6 +1735,9 @@ def get_share_gateway_status_cached(
         agent_id = resolve_agent_for_host(backend_resolver, host_id, session_store)
     except SharingError as exc:
         logger.debug("Cannot read the share gateway status for {} yet: {}", host_id, exc)
+        return None
+    if is_workspace_too_new(workspace_routes, agent_id):
+        logger.debug("Not reading the share gateway status of {}: {}", agent_id, NEWER_WORKSPACE_SENTENCE)
         return None
     status = read_share_gateway_status_from_agent(build_agent_address(agent_id, backend_resolver), cli.mngr_caller)
     cache.put(host_id, status)
@@ -1607,22 +1750,32 @@ def unpublish_workspace(
     cli: ImbueCloudCli | None,
     session_store: MultiAccountSessionStore | None,
     forward_identity: ForwardIdentityPublisher | None,
+    # Tells the doorway that serves the workspace that it has web access no more. None tells no doorway.
+    machine_operator: MachineOperator | None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
     """Take a workspace off the internet: clear share.env, then delete the connector share.
+
+    The signed listener of the workspace's doorway is closed before the
+    connector is asked for anything, so a connector that fails still leaves
+    it closed.
 
     The grants document stays where it is, so the panel goes on showing the
     list while publishing is off and the next publish admits the same people
     without them being re-added. Idempotent: an already-unpublished workspace
     is a success. Raises :class:`SharingError` on a missing CLI, no associated
-    account, or a connector error.
+    account, a connector error, or a workspace too new for this build, whose
+    share is then left as it is on both sides.
     """
     if cli is None:
         raise SharingError("imbue_cloud CLI is not configured.", SharingFailureReason.UNAVAILABLE)
     agent_id = resolve_agent_for_host(backend_resolver, host_id, session_store)
+    _refuse_workspace_too_new(workspace_routes, agent_id)
     account_email = resolve_account_email_for_workspace(session_store, agent_id)
     clear_share_publication_from_agent(build_agent_address(agent_id, backend_resolver), cli.mngr_caller)
     if forward_identity is not None:
         forward_identity.mark_unshared(str(agent_id))
+    _set_web_access(agent_id, machine_operator, is_open=False)
     try:
         existing = cli.get_share_status(account=account_email, host_id=host_id)
     except ImbueCloudCliError as exc:
@@ -1667,10 +1820,17 @@ def _workspace_display_name(backend_resolver: BackendResolverInterface, agent_id
 
 
 def _push_current_document(
-    cli: ImbueCloudCli, account_email: str, host_id: str, agent_address: str, push_targets: SharePushTargets | None
+    cli: ImbueCloudCli,
+    account_email: str,
+    host_id: str,
+    agent_address: str,
+    push_targets: SharePushTargets | None,
+    # Asked only whether the workspace is too new for this build.
+    routes: BoundWorkspaceRoutes | None,
 ) -> None:
     """Push the document the workspace holds right now, so an invitation refused as out of date can be tried again."""
-    probe = _probe_share_state(agent_address, cli)
+    _refuse_bound_workspace_too_new(routes)
+    probe = _probe_share_state(agent_address, cli, None)
     _sync_grants_with_connector(
         cli,
         account_email,
@@ -1745,6 +1905,7 @@ def invite_grantee_for_workspace(
             attempt,
             build_agent_address(agent_id, backend_resolver),
             resolve_share_push_targets(backend_resolver, agent_id),
+            bind_workspace_routes(state.workspace_routes_client, agent_id),
         )
 
 
@@ -1753,6 +1914,8 @@ def _invite_with_one_retry(
     attempt: _InvitationAttempt,
     agent_address: str,
     push_targets: SharePushTargets | None,
+    # Asked only whether the workspace is too new for this build.
+    routes: BoundWorkspaceRoutes | None = None,
 ) -> InvitationCliResult:
     """Invite; a refusal as ``grants_out_of_date`` pushes the workspace's document and tries once more."""
     try:
@@ -1760,7 +1923,7 @@ def _invite_with_one_retry(
     except ImbueCloudShareRefusedCliError as exc:
         if exc.code != "grants_out_of_date":
             raise
-        _push_current_document(cli, attempt.account_email, attempt.host_id, agent_address, push_targets)
+        _push_current_document(cli, attempt.account_email, attempt.host_id, agent_address, push_targets, routes)
         try:
             with get_profiler().span("sharing.invite_retry", host_id=attempt.host_id):
                 return _invite_through_cli(cli, attempt)

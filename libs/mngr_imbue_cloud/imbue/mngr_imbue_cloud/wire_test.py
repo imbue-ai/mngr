@@ -4,6 +4,7 @@ from pydantic import ValidationError
 
 from imbue.mngr_imbue_cloud.errors import ImbueCloudConnectorError
 from imbue.mngr_imbue_cloud.wire import WireModel
+from imbue.mngr_imbue_cloud.wire import describe_problems_without_values
 from imbue.mngr_imbue_cloud.wire import parse_wire_entries
 from imbue.mngr_imbue_cloud.wire import validate_wire
 from imbue.mngr_imbue_cloud.wire_types import LeaseResult
@@ -22,6 +23,17 @@ class _ExampleWireModel(WireModel):
 
     name: str = Field(description="A required field")
     count: int = Field(default=0, description="An optional field")
+
+
+def test_the_problems_of_an_answer_name_its_members_and_quote_none_of_it() -> None:
+    with pytest.raises(ValidationError) as raised:
+        validate_wire(_ExampleWireModel, {"name": ["a-secret-token"], "count": "another-secret"})
+
+    problems = describe_problems_without_values(raised.value)
+
+    assert problems.startswith("name: ")
+    assert "; count: " in problems
+    assert "secret" not in problems
 
 
 def test_wire_model_ignores_unknown_fields() -> None:

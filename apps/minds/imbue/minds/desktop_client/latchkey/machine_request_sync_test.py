@@ -24,6 +24,7 @@ from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.latchkey.response_events import create_request_response_event
 from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import FakeLatchkeyGatewayClient
+from imbue.minds.desktop_client.latchkey.testing import OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY
 from imbue.minds.desktop_client.testing import StaticPendingRequests
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.mngr.interfaces.host import OuterHostInterface
@@ -36,6 +37,7 @@ from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
 from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 from imbue.mngr_latchkey.store import permissions_path_for_host
 
@@ -357,6 +359,27 @@ def test_a_verdict_is_not_carried_to_a_machine_recorded_as_newer(tmp_path: Path)
 
     assert scenario.machine.forgotten == []
     assert scenario.access.opened == []
+
+
+def test_a_machine_that_keeps_its_own_requests_is_never_synced(tmp_path: Path) -> None:
+    """It keeps no records for the desktops, and what this desktop's gateway holds for it is not its queue."""
+    scenario = _sync(
+        tmp_path,
+        filed=(_filed("kept-by-the-machine"),),
+        pending_for_host=(("pending-here", timedelta(minutes=10)),),
+    )
+    record_operations_named_by_machine(
+        scenario.access.latchkey.plugin_data_dir, scenario.host_id, OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY
+    )
+
+    scenario.sync.sync_every_machine()
+    with scenario.access.concurrency_group:
+        scenario.sync.forget_in_background("answered-now", scenario.agent_id)
+
+    assert scenario.access.opened == []
+    assert scenario.machine.forgotten == []
+    assert scenario.gateway_client.filed_elsewhere == {}
+    assert scenario.gateway_client.deleted_request_ids == ()
 
 
 def test_a_machine_that_cannot_be_read_is_left_for_the_next_pass(tmp_path: Path) -> None:

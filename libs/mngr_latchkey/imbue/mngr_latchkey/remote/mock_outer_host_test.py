@@ -45,8 +45,10 @@ import subprocess
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 from typing import cast
 
+import paramiko
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import SecretStr
@@ -66,19 +68,26 @@ from imbue.mngr_latchkey.filed_permission_requests import FILED_REQUESTS_DIR_NAM
 from imbue.mngr_latchkey.filed_permission_requests import FILED_REQUESTS_SCHEMA_VERSION
 from imbue.mngr_latchkey.filed_permission_requests import FILED_REQUEST_FILE_SUFFIX
 from imbue.mngr_latchkey.remote._machine import ANSWER_PREFIX
+from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine import MACHINE_ENCRYPTION_KEY_FILENAME
 from imbue.mngr_latchkey.remote._machine import MACHINE_GATEWAY_PASSWORD_FILENAME
 from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION_FILE
+from imbue.mngr_latchkey.remote._machine import NEWEST_DRIVEN_MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine import OUTCOME_DONE_MARKER
+from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote._machine import REMOTE_COMMAND_NAME
 from imbue.mngr_latchkey.remote._machine import REMOTE_LATCHKEY_DIR_NAME
 from imbue.mngr_latchkey.remote._machine import _ANNOUNCE_DEVICE_SUBCOMMAND
 from imbue.mngr_latchkey.remote._machine import _ANSWER_CONTAINER_EXTRA_HOSTS
+from imbue.mngr_latchkey.remote._machine import _ANSWER_ENCRYPTION_KEY
 from imbue.mngr_latchkey.remote._machine import _ANSWER_FILED_PERMISSION_REQUESTS
 from imbue.mngr_latchkey.remote._machine import _ANSWER_HAS_CONTAINER_TUNNEL_KEY
 from imbue.mngr_latchkey.remote._machine import _ANSWER_HAS_CREDENTIAL_STORE
 from imbue.mngr_latchkey.remote._machine import _ANSWER_HOME
+from imbue.mngr_latchkey.remote._machine import _ANSWER_LISTEN_PASSWORD
+from imbue.mngr_latchkey.remote._machine import _ANSWER_OPERATIONS
 from imbue.mngr_latchkey.remote._machine import _ANSWER_PACKAGE_VERSION
+from imbue.mngr_latchkey.remote._machine import _ANSWER_PERMISSIONS_FORMAT_VERSION
 from imbue.mngr_latchkey.remote._machine import _APPLY_STATE_SUBCOMMAND
 from imbue.mngr_latchkey.remote._machine import _FORGET_REQUEST_SUBCOMMAND
 from imbue.mngr_latchkey.remote._machine import _LIST_REQUESTS_SUBCOMMAND
@@ -88,6 +97,7 @@ from imbue.mngr_latchkey.remote._mirror import machine_store_dir
 from imbue.mngr_latchkey.remote._mirror import materialize_machine_store
 from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
 from imbue.mngr_latchkey.remote._mirror import write_machine_credentials
+from imbue.mngr_latchkey.remote.doorway_package import DOORWAY_PACKAGE_MANIFEST_FILENAME
 from imbue.mngr_latchkey.remote.package import CONTAINER_TUNNEL_KEY_FILENAME
 from imbue.mngr_latchkey.remote.package import CURL_ROUTER_BIN
 from imbue.mngr_latchkey.remote.package import CURL_SHIMS_VERSION
@@ -153,15 +163,49 @@ class WrittenFile(MutableModel):
 
 
 def machine_command_lines(command: str) -> list[str]:
-    """The lines of a machine command from the one that runs the package's command on; empty for any other command.
+    """The line of a machine command that runs the package's command, then its document's lines; empty for any other command.
 
-    What precedes that line is the generation check every machine command carries.
+    A machine command names the package's command in the branch a generation 1
+    machine takes, and carries its document after the line that closes the
+    two branches: the entries, then the line that ends the document. What
+    precedes the branches is the generation check every machine command
+    carries.
     """
     lines = command.splitlines()
     command_line_idx = next(
-        (idx for idx, line in enumerate(lines) if line.startswith(f"{REMOTE_COMMAND_NAME} ")), None
+        (idx for idx, line in enumerate(lines) if line.strip().startswith(f"{REMOTE_COMMAND_NAME} ")), None
     )
-    return lines[command_line_idx:] if command_line_idx is not None else []
+    if command_line_idx is None:
+        return []
+    document_start_idx = next(
+        idx for idx, line in enumerate(lines) if idx > command_line_idx and line.startswith("fi <<")
+    )
+    return [lines[command_line_idx].strip(), *lines[document_start_idx + 1 :]]
+
+
+def machine_command_document(lines: Sequence[str]) -> dict[str, bytes]:
+    """The document of a machine command, entry by entry and decoded, from its :func:`machine_command_lines`."""
+    return {name: base64.b64decode(value) for name, value in (line.split(" ", 1) for line in lines[1:-1])}
+
+
+def documents_sent(
+    commands: Sequence[str],
+    # The one command whose documents are wanted, or ``None`` for those of every machine command.
+    subcommand: str | None = None,
+) -> list[dict[str, bytes]]:
+    """The documents the machine commands among ``commands`` carried, entry by entry and decoded."""
+    documents: list[dict[str, bytes]] = []
+    for command in commands:
+        lines = machine_command_lines(command)
+        if lines and (subcommand is None or lines[0] == f"{REMOTE_COMMAND_NAME} {subcommand}"):
+            documents.append(machine_command_document(lines))
+    return documents
+
+
+def operations_answer_line(operations: Sequence[str]) -> str:
+    """The line a doorway's answer to a read names the owner operations it serves in."""
+    encoded_names = base64.b64encode(json.dumps(list(operations)).encode("utf-8")).decode("ascii")
+    return f"{ANSWER_PREFIX}{_ANSWER_OPERATIONS}={encoded_names}"
 
 
 def rooted_layout(root: Path) -> RemotePackageLayout:
@@ -201,6 +245,13 @@ class FakeVps(MutableModel):
     written: list[WrittenFile] = Field(default_factory=list, description="Each file write recorded in order")
     installed_versions: list[str] = Field(
         default_factory=list, description="The version of every package the bootstrap installed, in order."
+    )
+    named_operations: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "The owner operations a read of the machine names, as a doorway's answer does; empty for a machine "
+            "that names none, which is what the package's own read answers."
+        ),
     )
 
     @property
@@ -397,6 +448,10 @@ class FakeVps(MutableModel):
         path = self.latchkey_dir / CONTAINER_TUNNEL_KEY_FILENAME
         return path.read_text() if path.is_file() else None
 
+    def name_operations(self, operations: Sequence[str]) -> None:
+        """Make every later read of the machine name ``operations``, as one whose doorway serves them does."""
+        self.named_operations = tuple(operations)
+
     def predate_outer_host_mapping(self) -> None:
         """Make the container one created before containers carried the outer-host mapping."""
         self.container_extra_hosts = ()
@@ -461,19 +516,13 @@ class FakeVps(MutableModel):
         encoded_secret = secret.encode("utf-8")
         return (
             any(secret in command for command in self.recorded_commands())
-            or any(encoded_secret in value for document in self._sent_documents() for value in document.values())
+            or any(
+                encoded_secret in value
+                for document in documents_sent(self.recorded_commands())
+                for value in document.values()
+            )
             or any(encoded_secret in entry.content for entry in self.written)
         )
-
-    def _sent_documents(self) -> list[dict[str, bytes]]:
-        """Every document a machine command carried, entry by entry and decoded."""
-        documents: list[dict[str, bytes]] = []
-        for command in self.recorded_commands():
-            lines = machine_command_lines(command)
-            if lines:
-                entries = (line.split(" ", 1) for line in lines[1:-1])
-                documents.append({name: base64.b64decode(value) for name, value in entries})
-        return documents
 
     # OuterHostInterface.
 
@@ -499,13 +548,28 @@ class FakeVps(MutableModel):
                 "\n".join(
                     (
                         machine_generation_check(self.layout.generation_file, None),
+                        "printf 'MNGR_LATCHKEY_GENERATION=%s\\n' \"$_lk_generation\"",
                         f"printf '%s\\n' '{self.docker_bridge_address}'",
                     )
                 )
             )
         if "dpkg -i" in command:
             return self._install_uploaded_package()
-        return self._run_shell(command.replace(str(MACHINE_GENERATION_FILE), str(self.layout.generation_file)))
+        result = self._run_shell(command.replace(str(MACHINE_GENERATION_FILE), str(self.layout.generation_file)))
+        return self._naming_operations(command, result)
+
+    def _naming_operations(self, command: str, result: CommandResult) -> CommandResult:
+        """``result`` with the line that names the machine's operations, when it is a read of a machine given some."""
+        first_line = next(iter(machine_command_lines(command)), "")
+        is_read = first_line == f"{REMOTE_COMMAND_NAME} {_READ_STATE_SUBCOMMAND}"
+        if not (self.named_operations and is_read and result.success):
+            return result
+        return CommandResult(
+            stdout=f"{operations_answer_line(self.named_operations)}\n{result.stdout}",
+            stderr=result.stderr,
+            success=result.success,
+            exit_code=result.exit_code,
+        )
 
     def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
         self.written.append(WrittenFile(path=str(path), content=content, mode=mode, is_atomic=is_atomic))
@@ -651,6 +715,29 @@ class AnsweringVps(FakeVps):
         return self.canned
 
 
+def answering_vps(tmp_path: Path, stdout: str, success: bool = True, stderr: str = "") -> OuterHostInterface:
+    """A machine, as the code under test takes one, that answers every command with the one result given."""
+    return cast(
+        OuterHostInterface,
+        AnsweringVps(root=tmp_path / "vps", canned=CommandResult(stdout=stdout, stderr=stderr, success=success)),
+    )
+
+
+def doorway_owner_answer_stdout(status_code: int, content_type: str, body: bytes) -> str:
+    """What the command that carries a request to a machine's doorway prints for a doorway that answered.
+
+    An empty ``content_type`` is an answer that named none.
+    """
+    return "\n".join(
+        (
+            f"{ANSWER_PREFIX}STATUS={status_code}",
+            f"{ANSWER_PREFIX}CONTENT_TYPE={base64.b64encode(content_type.encode()).decode()}",
+            f"{ANSWER_PREFIX}BODY={base64.b64encode(body).decode()}",
+            f"{OUTCOME_DONE_MARKER}\n",
+        )
+    )
+
+
 class UnreachableVps(FakeVps):
     """A fake machine no command reaches: running one raises ``error``, the way a connection that fails does."""
 
@@ -669,15 +756,29 @@ class UnreachableVps(FakeVps):
         raise self.error
 
 
+# The command that marks a machine as of a generation
+# (:func:`~imbue.mngr_latchkey.remote._machine.machine_generation_write_command`),
+# by the one thing in it that names the generation.
+_GENERATION_MARK_PATTERN = re.compile(r"printf '%s\\n' (\d+) > \S+generation\.tmp")
+
+# What every command that starts with the generation check names
+# (:func:`~imbue.mngr_latchkey.remote._machine.machine_generation_check`).
+_GENERATION_CHECK_VARIABLE = "_lk_generation"
+
+
 class ScriptedOuter(MutableModel):
     """An outer host that runs nothing: it answers by command substring and logs commands and writes in order.
 
     A ``read-state`` is answered as a machine holding nothing whose home is
     ``home`` (saying how its container was created only when
-    ``container_extra_hosts`` is set), an ``apply-state`` as applied, and any
-    other command with an empty success -- unless ``result_by_substring`` names
-    it (first match wins). Implements only the subset of ``OuterHostInterface``
-    the code under test touches.
+    ``container_extra_hosts`` is set, and naming ``named_operations``), an ``apply-state`` as applied, the
+    command that marks the machine's generation by being of that generation
+    from then on, and any other command with an empty success -- unless
+    ``result_by_substring`` names it (first match wins). A machine of a
+    generation newer than the code under test drives answers every command
+    that starts with the generation check as such a machine does: with the
+    newer-machine outcome, having run nothing. Implements only the
+    subset of ``OuterHostInterface`` the code under test touches.
     """
 
     name: str = Field(default="vps-test", description="Display name returned by get_name")
@@ -691,6 +792,12 @@ class ScriptedOuter(MutableModel):
     )
     docker_bridge_address: str = Field(
         default=DEFAULT_DOCKER_BRIDGE_ADDRESS, description="What the docker-bridge probe is answered with."
+    )
+    machine_generation: int = Field(
+        default=1, description="The generation the docker-bridge probe says the machine's software is of."
+    )
+    named_operations: tuple[str, ...] = Field(
+        default=(), description="The owner operations a read-state names; empty for a read that names none."
     )
     is_local: bool = Field(default=False, description="Whether this outer host is the local machine")
     result_by_substring: dict[str, CommandResult] = Field(
@@ -723,9 +830,19 @@ class ScriptedOuter(MutableModel):
         for substring, result in self.result_by_substring.items():
             if substring in command:
                 return result
+        marked_generation = _GENERATION_MARK_PATTERN.search(command)
+        if marked_generation is not None:
+            self.machine_generation = int(marked_generation.group(1))
+            return CommandResult(stdout="", stderr="", success=True)
+        if self.machine_generation > NEWEST_DRIVEN_MACHINE_GENERATION and _GENERATION_CHECK_VARIABLE in command:
+            return CommandResult(stdout=f"{OUTCOME_MACHINE_NEWER_MARKER}\n", stderr="", success=True)
         if "addr show docker0" in command:
-            return CommandResult(stdout=f"{self.docker_bridge_address}\n", stderr="", success=True)
-        canned = canned_machine_answer(command, self.home, self.container_extra_hosts)
+            return CommandResult(
+                stdout=f"MNGR_LATCHKEY_GENERATION={self.machine_generation}\n{self.docker_bridge_address}\n",
+                stderr="",
+                success=True,
+            )
+        canned = canned_machine_answer(command, self.home, self.container_extra_hosts, self.named_operations)
         return canned if canned is not None else CommandResult(stdout="", stderr="", success=True)
 
     def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
@@ -743,10 +860,60 @@ class ScriptedOuter(MutableModel):
         self.write_file(path, content.encode(encoding), mode=mode, is_atomic=is_atomic)
 
 
+class MachineLostAtTheMark(ScriptedOuter):
+    """A machine whose connection drops as the command that marks its generation is run."""
+
+    def execute_idempotent_command(
+        self,
+        command: str,
+        user: str | None = None,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> CommandResult:
+        if "generation.tmp" in command:
+            raise paramiko.SSHException("the session was closed")
+        return super().execute_idempotent_command(command, user, cwd, env, timeout_seconds)
+
+
 def scripted_outer(**kwargs: object) -> tuple[OuterHostInterface, ScriptedOuter]:
     """A ``ScriptedOuter`` both as the interface the code under test takes and as itself, for the assertions."""
     stub = ScriptedOuter.model_validate(kwargs)
     return cast(OuterHostInterface, stub), stub
+
+
+def read_state_answer_stdout(
+    home: Path,
+    # The key the machine says it runs under, or ``None`` for a machine that holds none.
+    encryption_key: str | None = None,
+    # The ``--add-host`` mappings a read says the container was created with, or ``None`` for a read that does not say.
+    container_extra_hosts: tuple[str, ...] | None = None,
+    # The owner operations the read names, as a doorway's does; empty for a read that names none.
+    operations: Sequence[str] = (),
+    # The format the read says the machine's policy is stamped with, or ``None`` for a machine never stamped.
+    permissions_format_version: int | None = None,
+    # The password the machine says its gateway listens under, or ``None`` for a machine that holds none.
+    listen_password: str | None = None,
+) -> str:
+    """What a read of a machine that holds no store and no policy prints."""
+    answers = {
+        _ANSWER_PACKAGE_VERSION: b"0+test",
+        _ANSWER_HOME: str(home).encode("utf-8"),
+        _ANSWER_HAS_CREDENTIAL_STORE: b"0",
+        _ANSWER_HAS_CONTAINER_TUNNEL_KEY: b"0",
+    }
+    if permissions_format_version is not None:
+        answers[_ANSWER_PERMISSIONS_FORMAT_VERSION] = str(permissions_format_version).encode("utf-8")
+    if encryption_key is not None:
+        answers[_ANSWER_ENCRYPTION_KEY] = encryption_key.encode("utf-8")
+    if listen_password is not None:
+        answers[_ANSWER_LISTEN_PASSWORD] = listen_password.encode("utf-8")
+    if container_extra_hosts is not None:
+        answers[_ANSWER_CONTAINER_EXTRA_HOSTS] = json.dumps(list(container_extra_hosts)).encode("utf-8")
+    lines = [f"{ANSWER_PREFIX}{name}={base64.b64encode(value).decode('ascii')}" for name, value in answers.items()]
+    if operations:
+        lines.append(operations_answer_line(operations))
+    return "\n".join((*lines, OUTCOME_DONE_MARKER)) + "\n"
 
 
 def canned_machine_answer(
@@ -754,20 +921,17 @@ def canned_machine_answer(
     home: Path,
     # The ``--add-host`` mappings a read says the container was created with, or ``None`` for a read that does not say.
     container_extra_hosts: tuple[str, ...] | None,
+    # The owner operations a read names; empty for a read that names none.
+    operations: Sequence[str],
 ) -> CommandResult | None:
     """What a machine holding nothing answers one of the package's commands with; ``None`` for any other command."""
     first_line = next(iter(machine_command_lines(command)), "")
     if first_line.startswith(f"{REMOTE_COMMAND_NAME} {_READ_STATE_SUBCOMMAND}"):
-        answers = {
-            _ANSWER_PACKAGE_VERSION: b"0+test",
-            _ANSWER_HOME: str(home).encode("utf-8"),
-            _ANSWER_HAS_CREDENTIAL_STORE: b"0",
-            _ANSWER_HAS_CONTAINER_TUNNEL_KEY: b"0",
-        }
-        if container_extra_hosts is not None:
-            answers[_ANSWER_CONTAINER_EXTRA_HOSTS] = json.dumps(list(container_extra_hosts)).encode("utf-8")
-        lines = [f"{ANSWER_PREFIX}{name}={base64.b64encode(value).decode('ascii')}" for name, value in answers.items()]
-        return CommandResult(stdout="\n".join((*lines, OUTCOME_DONE_MARKER)) + "\n", stderr="", success=True)
+        return CommandResult(
+            stdout=read_state_answer_stdout(home, container_extra_hosts=container_extra_hosts, operations=operations),
+            stderr="",
+            success=True,
+        )
     if first_line.startswith(f"{REMOTE_COMMAND_NAME} {_LIST_REQUESTS_SUBCOMMAND}"):
         answer = f"{ANSWER_PREFIX}{_ANSWER_FILED_PERMISSION_REQUESTS}={base64.b64encode(b'[]').decode('ascii')}"
         return CommandResult(stdout=f"{answer}\n{OUTCOME_DONE_MARKER}\n", stderr="", success=True)
@@ -873,6 +1037,11 @@ _FAKE_LATCHKEY_SOURCE = (
     "        account = rest[rest.index('--account') + 1]\n"
     "        rest = rest[: rest.index('--account')]\n"
     "    wanted = rest[1:] if rest[:1] == ['--services'] else None\n"
+    # The real CLI refuses, in these words, an account that none of the
+    # services it was told to take stores, and writes nothing.
+    "    selected = [name for name in data['accounts'] if wanted is None or name in wanted]\n"
+    "    if account is not None and not any(account in data['accounts'][name] for name in selected):\n"
+    "        sys.exit('Error: No stored credentials for account: ' + account)\n"
     # The real CLI decrypts the destination to merge into it, so a store there
     # written under a key other than the one it is to be written under (stdin,
     # else the source's) is refused the way any store under the wrong key is.
@@ -1084,3 +1253,35 @@ def grant_host_permissions(latchkey: Latchkey, host_id: HostId, rules_json: str)
 
 
 SLACK_GRANTED = dump_permissions_text(LatchkeyPermissionsConfig(rules=({"slack-api": ["slack-read-all"]},)))
+
+
+# What a test's stand-in for the doorway's build writes for a machine (see ``write_doorway_package_directory``).
+DOORWAY_TEST_PACKAGE_VERSION: Final[str] = "0.1.0+test"
+DOORWAY_TEST_PACKAGE_FILENAME: Final[str] = f"imbue-doorway_{DOORWAY_TEST_PACKAGE_VERSION}_all.deb"
+DOORWAY_TEST_PACKAGE_CONTENT: Final[bytes] = b"the doorway's package 61907"
+DOORWAY_TEST_BOOTSTRAP_FILENAME: Final[str] = "bootstrap.sh"
+DOORWAY_TEST_BOOTSTRAP_SCRIPT: Final[str] = (
+    'set -e\nprintf \'installing %s\\n\' "$_dw_deb"\ndpkg-install-the-doorway "$_dw_deb"\n'
+)
+DOORWAY_TEST_PLUGIN_SKIPPED_MESSAGE_PREFIX: Final[str] = "imbue-doorway: skipped latchkey plugin "
+
+
+def write_doorway_package_directory(directory: Path, **manifest_overrides: object) -> Path:
+    """Write what the doorway's build writes for a machine: a package, the script that installs it, and a manifest.
+
+    ``manifest_overrides`` replace or add entries of the manifest, for a test of one that is not as it should be.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / DOORWAY_TEST_PACKAGE_FILENAME).write_bytes(DOORWAY_TEST_PACKAGE_CONTENT)
+    (directory / DOORWAY_TEST_BOOTSTRAP_FILENAME).write_text(DOORWAY_TEST_BOOTSTRAP_SCRIPT)
+    manifest: dict[str, object] = {
+        "package_name": "imbue-doorway",
+        "package_version": DOORWAY_TEST_PACKAGE_VERSION,
+        "package_filename": DOORWAY_TEST_PACKAGE_FILENAME,
+        "bootstrap_filename": DOORWAY_TEST_BOOTSTRAP_FILENAME,
+        "machine_generation": DOORWAY_MACHINE_GENERATION,
+        "plugin_skipped_message_prefix": DOORWAY_TEST_PLUGIN_SKIPPED_MESSAGE_PREFIX,
+        **manifest_overrides,
+    }
+    (directory / DOORWAY_PACKAGE_MANIFEST_FILENAME).write_text(json.dumps(manifest))
+    return directory

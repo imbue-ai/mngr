@@ -13,7 +13,10 @@ import { WebLoginModal } from "../components/WebLoginModal";
 import { WorkspaceFrame } from "./WorkspaceFrame";
 import { AutoUpdatePromptModal } from "../components/AutoUpdatePromptModal";
 import { AutoUpdatePromptModel } from "../../models/autoUpdatePrompt";
-import type { UiNotificationEntry } from "../../channel/messages";
+import * as current from "../../platform/current";
+import { getPlatform } from "../../platform/current";
+import type { UiNotificationEntry } from "../../platform/feed/messages";
+import type { PlatformNotice } from "../../platform/notices";
 import type { ToastLink } from "../../electron-bridge";
 import type { ToastItem } from "../../models/notificationsUi";
 import type { AnyVnode, StubRect } from "../../testing";
@@ -23,6 +26,7 @@ import {
   collectVnodes,
   jsonResponse,
   notificationEntry,
+  platformOverFetch,
   renderRoot,
   settingsOverview,
   settle,
@@ -117,7 +121,7 @@ function updatesStoreStub(
  * layer, and both of those surfaces are covered by their own tests. */
 function makeShell(overrides: Partial<ShellState> = {}): FakeShell {
   const state = {
-    channel: null,
+    feed: null,
     isWorkspaceSwitcherOpen: false,
     isAccountSwitcherOpen: false,
     notificationsUi: null,
@@ -1267,6 +1271,82 @@ describe("Shell notice band wiring", () => {
   });
 });
 
+describe("Shell notice band with something of the platform's own to say", () => {
+  const reloads: number[] = [];
+  const behind: PlatformNotice = {
+    key: "page-behind",
+    variant: "warn",
+    message: "A newer version of this page is available.",
+    action: { label: "Reload", run: () => reloads.push(1) },
+  };
+
+  afterEach(() => {
+    reloads.length = 0;
+  });
+
+  /** The band the shell draws at `routePath` on a platform that says `behind`. */
+  function bandWith(
+    overrides: Partial<ShellState>,
+    routePath: string,
+    workspaceParam: string | null,
+  ): AnyVnode | undefined {
+    const real = getPlatform();
+    vi.spyOn(current, "getPlatform").mockReturnValue(
+      Object.create(real, { notices: { value: { current: () => [behind] } } }) as typeof real,
+    );
+    const { state } = makeShell(overrides);
+    const root = renderShell(state, routePath, m("div#content"), { workspaceParam });
+    return collectVnodes(root).find((vnode) => vnode.tag === NoticeBand);
+  }
+
+  it("says it in the strip over a workspace that has nothing of its own to say, with the notice's own action", () => {
+    const opened: string[] = [];
+    const band = bandWith(
+      { openRecoveryModal: (id: string) => opened.push(id) } as unknown as Partial<ShellState>,
+      `/workspace/${WORKSPACE_ID}`,
+      WORKSPACE_ID,
+    );
+
+    const attrs = attrsOf(band as AnyVnode);
+    expect(attrs.payload).toEqual({
+      key: "platform",
+      variant: "warn",
+      message: "A newer version of this page is available.",
+      actions: [{ label: "Reload", kind: "platform" }],
+    });
+    (attrs.onAction as (action: { label: string; kind: string }) => void)({ label: "Reload", kind: "platform" });
+    expect(reloads).toEqual([1]);
+    expect(opened).toEqual([]);
+  });
+
+  it("leaves the strip to what the workspace on screen has to say of its own", () => {
+    const { state: stuck } = makeShell();
+    const band = bandWith(
+      {
+        stores: {
+          ...stuck.stores,
+          health: {
+            statusFor: () => "stuck",
+            discoveryHealth: "healthy",
+            appEnvironmentCondition: () => "NONE",
+            recoveryKindFor: () => null,
+          },
+        },
+      } as unknown as Partial<ShellState>,
+      `/workspace/${WORKSPACE_ID}`,
+      WORKSPACE_ID,
+    );
+
+    expect(attrsOf(band as AnyVnode).payload).toMatchObject({
+      message: "Lost connection to this workspace. Reconnecting…",
+    });
+  });
+
+  it("draws no strip where no workspace is on screen: the hub page says it", () => {
+    expect(bandWith({}, "/", null)).toBeUndefined();
+  });
+});
+
 describe("Shell toast layer", () => {
   function findToastLayer(root: AnyVnode): AnyVnode | undefined {
     return collectVnodes(root).find((vnode) => vnode.tag === ToastLayer);
@@ -1473,7 +1553,7 @@ describe("Shell auto-update prompt", () => {
       );
     }) as typeof fetch;
     const model = new AutoUpdatePromptModel(
-      fetchImpl,
+      platformOverFetch(fetchImpl),
       () => Promise.resolve(true),
       () => undefined,
     );
@@ -1602,10 +1682,10 @@ describe("Shell auto-update prompt", () => {
 
   it("offers it for an out-of-date workspace only while that workspace follows Studio settings", async () => {
     const model = new AutoUpdatePromptModel(
-      (() =>
+      platformOverFetch((() =>
         Promise.resolve(
           jsonResponse(settingsOverview({ auto_update_prompt_decision: null })),
-        )) as typeof fetch,
+        )) as typeof fetch),
       () => Promise.resolve(false),
       () => undefined,
     );

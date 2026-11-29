@@ -16,11 +16,14 @@ tail of the create attempt log so the failure stays inspectable across restarts.
 State machine: ``IN_FLIGHT`` (written at start; a record still IN_FLIGHT at
 the next app startup means the create was interrupted) -> ``FAILED`` (the
 create attempt thread reported an error) or ``DONE`` (the create returned canonical
-ids; the record now only awaits discovery confirmation before deletion).
+ids; the record is deleted once discovery confirms the workspace and the
+create's thread has ended). A create that fails once its machine is made goes
+``DONE`` -> ``FAILED``, and its record keeps the ids of the workspace it left.
 """
 
 import threading
 from collections.abc import Mapping
+from collections.abc import Set
 from datetime import datetime
 from datetime import timezone
 from enum import auto
@@ -50,10 +53,12 @@ class PendingCreateAttemptState(UpperCaseStrEnum):
     # IN_FLIGHT at startup with no live create attempt behind it is "interrupted".
     IN_FLIGHT = auto()
     # The create attempt thread reported a failure; the record carries the error
-    # and the log tail so the failed row survives restarts until dismissed.
+    # and the log tail so the failed row survives restarts until dismissed. One
+    # that names an agent and a host failed after its machine was made.
     FAILED = auto()
     # ``mngr create`` returned canonical ids; the record is deleted once the
-    # workspace appears in a discovery snapshot (never on a timer).
+    # workspace appears in a discovery snapshot (never on a timer) and no live
+    # create attempt is still finishing behind it.
     DONE = auto()
 
 
@@ -285,13 +290,19 @@ class PendingCreateAttemptStore(MutableModel):
         with self._lock:
             return bool(self._done_create_attempt_ids)
 
-    def sweep_confirmed_records(self, known_agent_id_strs: frozenset[str]) -> list[str]:
+    def sweep_confirmed_records(
+        self, known_agent_id_strs: frozenset[str], live_create_attempt_ids: Set[str]
+    ) -> list[str]:
         """Delete DONE records whose workspace a discovery snapshot has confirmed.
 
         This is the only success-path deletion: a record survives until its
         canonical agent id shows up in discovery (no timeout bound), so the
         create attempt row can hand off to the real workspace row without flicker.
-        Returns the deleted create attempt ids.
+        A record is marked DONE when its machine is made, and the create goes on
+        to wait for the workspace: the record of an attempt in
+        ``live_create_attempt_ids`` stays, so an attempt that fails in that wait
+        still has the record that names its machine. Returns the deleted create
+        attempt ids.
         """
         with self._lock:
             done_ids = tuple(self._done_create_attempt_ids)
@@ -301,6 +312,8 @@ class PendingCreateAttemptStore(MutableModel):
             if record is None:
                 with self._lock:
                     self._done_create_attempt_ids.discard(create_attempt_id)
+                continue
+            if create_attempt_id in live_create_attempt_ids or record.state is not PendingCreateAttemptState.DONE:
                 continue
             if record.agent_id is not None and record.agent_id in known_agent_id_strs:
                 if self.delete_record(create_attempt_id):

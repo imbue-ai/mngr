@@ -1,0 +1,282 @@
+#!/bin/sh
+# Runs after every install of the package (dpkg -i re-runs it for an already
+# installed version too, which is how a provisioning pass repairs a machine).
+# Idempotent: each component is installed only when missing or when what is
+# recorded for it differs from what this build pins. Every component but the
+# plugins is required, and fails the install when it cannot be put in place; a
+# plugin that cannot be is reported and skipped.
+#
+# apt is never run here: dpkg holds its lock while this runs, so the Debian
+# dependencies and Node.js are put in place by the bootstrap script that
+# precedes the install.
+set -eu
+
+case "${1:-}" in
+  configure) ;;
+  *) exit 0 ;;
+esac
+
+DW_INSTALL_DIR='{{ install_dir }}'
+DW_HOME="${HOME:-/root}"
+DW_LATCHKEY_DIR="$DW_HOME/.latchkey"
+DW_PLUGINS_DIR="$DW_LATCHKEY_DIR/plugins"
+DW_RUNTIME_DIR='{{ runtime_dir }}'
+DW_ENCRYPTION_KEY_FILE="$DW_LATCHKEY_DIR/machine_encryption_key"
+DW_LISTEN_PASSWORD_FILE="$DW_LATCHKEY_DIR/machine_gateway_password"
+
+dw_fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+# Wait for the socket $1 to be there, for at most $2 fifths of a second.
+dw_wait_for_socket() {
+  _dw_socket_tries=0
+  while [ ! -S "$1" ]; do
+    [ "$_dw_socket_tries" -lt "$2" ] || return 1
+    sleep 0.2
+    _dw_socket_tries=$((_dw_socket_tries + 1))
+  done
+}
+
+# A complete file readable by its owner only: a sibling is filled first and
+# renamed over the destination.
+dw_install_file() {
+  cp "$2" "$1.tmp.$$"
+  chmod 600 "$1.tmp.$$"
+  mv -f "$1.tmp.$$" "$1"
+}
+
+# Scratch space for every download below. However the script ends, it is gone,
+# and so is any plugin download still running in the background: left behind,
+# one would hold this script's output open until it finished.
+_dw_tmp="$(mktemp -d)"
+_dw_cleanup() {
+  for _dw_pid_file in "$_dw_tmp"/*.pid; do
+    if [ -f "$_dw_pid_file" ]; then
+      kill "$(cat "$_dw_pid_file")" 2>/dev/null || true
+    fi
+  done
+  rm -rf "$_dw_tmp"
+}
+trap _dw_cleanup EXIT
+
+# The latchkey plugins this build pins, each the tarball of its repository at
+# one commit, gated on the commit stamped inside the installed copy. They are
+# downloaded in the background, all at once and alongside everything installed
+# below. Each download is bounded, so an unreachable GitHub cannot hold the
+# install up for long. They are waited for, and put in place, only where the
+# doorway is about to be started.
+_dw_start_plugin_download() {
+  _dw_plugin_dir="$DW_PLUGINS_DIR/$1"
+  if [ -L "$_dw_plugin_dir" ] || [ "$(cat "$_dw_plugin_dir/{{ plugin_commit_stamp_filename }}" 2>/dev/null)" = "$3" ]; then
+    return 0
+  fi
+  curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 2 --retry-max-time 40 -o "${_dw_tmp}/$1.tar.gz" "$2" &
+  printf '%s\n' "$!" > "${_dw_tmp}/$1.pid"
+}
+{{ plugin_download_calls }}
+
+# The curl router and the Chrome-impersonating curl it fronts, fetched from
+# the latchkey-curl-shims release: the statically linked musl build, so it
+# runs on any machine regardless of how old its glibc is, verified against
+# the sha256 pinned at build time and not one downloaded beside it. The
+# doorway's unit points latchkey at the router unconditionally, so a missing
+# pair would break every request.
+_dw_arch="$(uname -m)"
+case "$_dw_arch" in
+{{ curl_shims_cases }}
+  *) dw_fail "no impersonating curl build for arch $_dw_arch" ;;
+esac
+_dw_curl_want="{{ curl_shims_version }} ${_dw_triple}"
+if [ ! -x '{{ curl_router_path }}' ] || [ "$(cat '{{ curl_version_stamp_path }}' 2>/dev/null)" != "$_dw_curl_want" ]; then
+  _dw_tarball="latchkey-curl-shims-${_dw_triple}.tar.gz"
+  _dw_url="https://github.com/{{ curl_shims_repository }}/releases/download/{{ curl_shims_version }}/${_dw_tarball}"
+  curl -fsSL --retry 3 --retry-delay 2 -o "${_dw_tmp}/${_dw_tarball}" "$_dw_url"
+  (cd "${_dw_tmp}" && echo "${_dw_sha256}  ${_dw_tarball}" | sha256sum -c - >/dev/null)
+  tar -xzf "${_dw_tmp}/${_dw_tarball}" -C "${_dw_tmp}" --strip-components=1
+  # Staged beside their destinations and renamed into place: overwriting a
+  # binary a running gateway is executing fails with ETXTBSY. The router is
+  # swapped last, so no request reaches a new router fronting an old
+  # impersonator. The stamp is written only once both are in place.
+  install -m 0755 "${_dw_tmp}/latchkey-curl-router" '{{ curl_router_path }}.new'
+  install -m 0755 "${_dw_tmp}/curl-impersonate" '{{ curl_impersonate_path }}.new'
+  mv -f '{{ curl_impersonate_path }}.new' '{{ curl_impersonate_path }}'
+  mv -f '{{ curl_router_path }}.new' '{{ curl_router_path }}'
+  printf '%s\n' "$_dw_curl_want" > '{{ curl_version_stamp_path }}'
+fi
+
+# Node.js is installed by the bootstrap; verified here because a stale node
+# earlier on PATH can still shadow it, which would surface below as a cryptic
+# npm crash.
+_dw_node_major="$(node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1)"
+case "$_dw_node_major" in ''|*[!0-9]*) _dw_node_major=0 ;; esac
+if [ "$_dw_node_major" -lt {{ minimum_node_major_version }} ]; then
+  dw_fail "node at $(command -v node || echo missing) reports version $(node --version 2>/dev/null || echo none); the doorway needs Node.js >= {{ minimum_node_major_version }}. Remove or upgrade the shadowing installation."
+fi
+
+# latchkey and the HPKE packages, which the doorway imports as libraries.
+# Node.js resolves an import from the node_modules beside the importing file,
+# so they are installed beside the doorway and not globally, each at the
+# exact version this package pins: the install runs with no lockfile, so a
+# package left unnamed would come at whatever version its dependents allow.
+# They are installed beside their destination and swapped in whole, so an
+# install that fails, on one of them or on one of their dependencies, leaves
+# what was there, and the next run installs them again. Until one succeeds,
+# what was there may lack a package this doorway imports: the doorway that is
+# running goes on, and one started anew from this package would not start.
+_dw_doorway_needs_restart=0
+_dw_node_packages_stamp="$DW_INSTALL_DIR/.latchkey-installed"
+if [ "$(cat "$_dw_node_packages_stamp" 2>/dev/null)" != {{ node_packages_stamp }} ]; then
+  _dw_node_packages_staging="$DW_INSTALL_DIR/.latchkey-staging"
+  rm -rf "$_dw_node_packages_staging"
+  npm install --omit=dev --no-save --no-package-lock --no-audit --no-fund --prefix "$_dw_node_packages_staging" {{ node_packages }}
+  rm -rf "$DW_INSTALL_DIR/node_modules"
+  mv "$_dw_node_packages_staging/node_modules" "$DW_INSTALL_DIR/node_modules"
+  rm -rf "$_dw_node_packages_staging"
+  printf '%s\n' {{ node_packages_stamp }} > "$_dw_node_packages_stamp"
+  _dw_doorway_needs_restart=1
+fi
+
+# What should not outlive a boot lives in RAM: the records of the connected
+# desktops, each carrying the secrets presented on the hop back to that
+# desktop. The directory is created here so the check below can read it; the
+# doorway refuses it when it is not on a RAM-backed filesystem.
+mkdir -p "$DW_RUNTIME_DIR"
+chmod 700 "$DW_RUNTIME_DIR"
+
+# CLEANUP: drop this block once none of the user's computers runs a build that
+# kept the machine's secrets in RAM. The secrets such a build's gateway ran
+# under are copied to the latchkey directory, where the doorway reads them and
+# a reboot leaves them. A key in RAM replaces the one on disk: it is the key
+# the gateway last wrote the store under. A password in RAM is kept only by a
+# machine with none on disk: the one on disk is what the agents on the machine
+# were created with.
+_dw_ram_key="$DW_RUNTIME_DIR/gateway_encryption_key"
+_dw_ram_password="$DW_RUNTIME_DIR/gateway_listen_password"
+if [ -s "$_dw_ram_key" ] || [ -s "$_dw_ram_password" ]; then
+  (umask 077 && mkdir -p "$DW_LATCHKEY_DIR")
+fi
+if [ -s "$_dw_ram_key" ]; then
+  dw_install_file "$DW_ENCRYPTION_KEY_FILE" "$_dw_ram_key"
+fi
+if [ -s "$_dw_ram_password" ] && ! [ -s "$DW_LISTEN_PASSWORD_FILE" ]; then
+  dw_install_file "$DW_LISTEN_PASSWORD_FILE" "$_dw_ram_password"
+fi
+
+# The policy keeping the ports of the agent listener and the signed listener
+# on the docker bridge, loaded now and at every boot by the shipped oneshot,
+# before the doorway is started: binding the bridge address alone would still
+# deliver a packet for it that arrived on the public interface. "restart"
+# re-runs the oneshot so a changed policy is applied now, not only at the next
+# boot.
+systemctl daemon-reload
+systemctl enable --now '{{ firewall_unit_name }}'
+systemctl restart '{{ firewall_unit_name }}'
+
+# The keepalive drop-in for the desktops' tunnel sessions is in place; a
+# running sshd is told to re-read its configuration. Checked first: sshd
+# refusing its configuration is what would lock this machine out at the next
+# boot, so it is never reloaded into that.
+if ! sshd -t; then
+  dw_fail "sshd rejects its configuration with the doorway's drop-in in place; not reloading it"
+fi
+for _dw_sshd_unit in ssh sshd; do
+  if systemctl is-active --quiet "$_dw_sshd_unit"; then
+    systemctl reload "$_dw_sshd_unit"
+  fi
+done
+
+# The plugins whose download was started at the top, each put in place once
+# its download is over. A plugin is optional, so one whose download failed or
+# whose tarball does not unpack is reported and skipped, leaving whatever copy
+# is installed where it is, for a later install to try again. Unpacked under a
+# name latchkey skips and renamed into place, and the copy it replaces renamed
+# out under such a name before it is deleted, so a doorway that starts
+# meanwhile never loads a half-written or half-removed plugin.
+_dw_plugin_skipped() {
+  printf '%s%s\n' '{{ plugin_skipped_message_prefix }}' "$*" >&2
+}
+_dw_install_plugin() {
+  _dw_plugin_pid_file="${_dw_tmp}/$1.pid"
+  if [ ! -f "$_dw_plugin_pid_file" ]; then
+    return 0
+  fi
+  _dw_plugin_download_status=0
+  wait "$(cat "$_dw_plugin_pid_file")" || _dw_plugin_download_status=$?
+  rm -f "$_dw_plugin_pid_file"
+  if [ "$_dw_plugin_download_status" -ne 0 ]; then
+    _dw_plugin_skipped "$1: its download failed (curl exit status $_dw_plugin_download_status)"
+    return 0
+  fi
+  (umask 077 && mkdir -p "$DW_PLUGINS_DIR")
+  chmod 700 "$DW_PLUGINS_DIR"
+  _dw_plugin_staging="$DW_PLUGINS_DIR/.$1.installing"
+  rm -rf "$_dw_plugin_staging"
+  mkdir "$_dw_plugin_staging"
+  if ! tar -xzf "${_dw_tmp}/$1.tar.gz" -C "$_dw_plugin_staging" --strip-components=1; then
+    rm -rf "$_dw_plugin_staging"
+    _dw_plugin_skipped "$1: its downloaded archive does not unpack"
+    return 0
+  fi
+  printf '%s\n' "$2" > "$_dw_plugin_staging/{{ plugin_commit_stamp_filename }}"
+  _dw_plugin_dir="$DW_PLUGINS_DIR/$1"
+  _dw_plugin_doomed="$DW_PLUGINS_DIR/.$1.removing"
+  rm -rf "$_dw_plugin_doomed"
+  [ ! -e "$_dw_plugin_dir" ] || mv "$_dw_plugin_dir" "$_dw_plugin_doomed"
+  rm -rf "$_dw_plugin_doomed"
+  # A copy the doorway set aside because it could not be loaded is replaced by
+  # the one just installed.
+  rm -rf "$DW_PLUGINS_DIR/.$1.set-aside"
+  mv "$_dw_plugin_staging" "$_dw_plugin_dir"
+  _dw_doorway_needs_restart=1
+}
+{{ plugin_install_calls }}
+
+# CLEANUP: drop this block, and the unmasking in postrm, once no supported
+# machine has run the mngr-latchkey package (phase 14 of
+# specs/web-desktop-consolidation).
+# supervisord ran the gateway the doorway takes the place of. A desktop on a
+# build from before the doorway starts supervisord before it reaches the
+# package install that this package then refuses, and a masked unit does not
+# start. Left alone when supervisord runs anything of anyone else's.
+if command -v supervisorctl >/dev/null 2>&1; then
+  supervisorctl stop latchkey-gateway latchkey-tunnel >/dev/null 2>&1 || true
+fi
+_dw_other_programs="$(ls /etc/supervisor/conf.d/*.conf 2>/dev/null | grep -v '/latchkey-' || true)"
+if [ -z "$_dw_other_programs" ]; then
+  systemctl disable --now supervisor >/dev/null 2>&1 || true
+  systemctl mask supervisor >/dev/null 2>&1 || true
+fi
+
+# The doorway itself: started at every boot, and restarted now when this
+# install changed what it runs. The package version it was last started under
+# is recorded beside it, since the unit's file carries no trace of that.
+systemctl enable imbue-doorway >/dev/null 2>&1
+_dw_started_stamp="$DW_INSTALL_DIR/.started-package-version"
+if [ "$(cat "$_dw_started_stamp" 2>/dev/null)" != '{{ package_version }}' ]; then
+  _dw_doorway_needs_restart=1
+fi
+if [ "$_dw_doorway_needs_restart" = 1 ]; then
+  systemctl restart imbue-doorway
+else
+  systemctl start imbue-doorway
+fi
+# systemctl answers once the process is started, which is before it has opened
+# its owner socket, and what installed this package sends its next command to
+# that socket.
+dw_wait_for_socket '{{ owner_socket_dir }}/owner.sock' 75 \
+  || dw_fail 'imbue-doorway did not open {{ owner_socket_dir }}/owner.sock within 15 seconds of being started; see: journalctl -u imbue-doorway'
+printf '%s\n' '{{ package_version }}' > "$_dw_started_stamp"
+
+# The generation of the software now installed, which a build of an older
+# generation reads to leave this machine alone. Last, so the file never names
+# software whose install did not finish, and renamed into place, so a reader
+# never sees a half-written number. Readable by all: it is no secret, and the
+# check that reads it need not run as root.
+_dw_generation_file='{{ generation_file }}'
+mkdir -p "$(dirname "$_dw_generation_file")"
+chmod 755 "$(dirname "$_dw_generation_file")"
+printf '%s\n' '{{ machine_generation }}' > "$_dw_generation_file.tmp.$$"
+chmod 644 "$_dw_generation_file.tmp.$$"
+mv -f "$_dw_generation_file.tmp.$$" "$_dw_generation_file"

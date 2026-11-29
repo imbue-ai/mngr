@@ -79,6 +79,9 @@ from imbue.minds.desktop_client.folder_sync_store import FolderSyncStore
 from imbue.minds.desktop_client.mngr_command import extract_exec_failure_detail
 from imbue.minds.desktop_client.mngr_command import extract_exec_stdout
 from imbue.minds.desktop_client.mngr_command import run_mngr_to_completion
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.errors import FolderSyncError
 from imbue.minds.errors import FolderSyncRecordMissingError
 from imbue.minds.errors import FolderSyncStoreError
@@ -757,6 +760,11 @@ class FolderSyncManager(MutableModel):
     backend_resolver: BackendResolverInterface = Field(
         frozen=True,
         description="Says which machine a workspace runs on, which is the side a sync pairs with",
+    )
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Asked whether a workspace is too new for a sync's scripts; None runs them in every workspace",
     )
 
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
@@ -1476,6 +1484,7 @@ class FolderSyncManager(MutableModel):
         Raises :class:`FolderSyncError` when the machine cannot be reached or
         the script failed, naming what was being attempted.
         """
+        self._refuse_workspace_too_new(spec)
         try:
             with log_span("Running a folder-sync script on the workspace for {}", spec.local_path):
                 stdout = run_mngr_to_completion(
@@ -1702,6 +1711,7 @@ class FolderSyncManager(MutableModel):
         runs first rather than leaving the user to go and make it. It comes back
         with the absolute path, which the caller hands to ``--source-path``.
         """
+        self._refuse_workspace_too_new(spec)
         argv = _build_workspace_prepare_argv(self.mngr_binary, self._agent_address_for(spec), spec)
         try:
             with log_span("Preparing {} in the workspace", spec.workspace_path):
@@ -1729,6 +1739,11 @@ class FolderSyncManager(MutableModel):
             path=f"{home_dir.rstrip('/')}/{WORKSPACE_SYNC_DIRECTORY}/{spec.workspace_path}",
             is_resumed=is_resumed,
         )
+
+    def _refuse_workspace_too_new(self, spec: FolderSyncSpec) -> None:
+        """Raise in place of running a script, or a sync, inside a workspace too new for this build."""
+        if is_workspace_too_new(self.workspace_routes, AgentId(spec.agent_id)):
+            raise FolderSyncError(NEWER_WORKSPACE_SENTENCE)
 
     def _subprocess_env(self) -> dict[str, str]:
         """The environment every ``mngr`` this manager runs inherits."""

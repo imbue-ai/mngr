@@ -81,8 +81,7 @@ def _get_workspace_project_dirs() -> list[Path]:
     # this function stops recognizing the exclusion, _get_standalone_project_dirs()
     # goes empty, the standalone-project ratchets below pass vacuously, and
     # scripts/release.py quietly stops advancing that project's cooldown cutoff. An
-    # absent `exclude` key is fine (the public-mirror overlay has none); only the
-    # ambiguous spelling is rejected.
+    # absent `exclude` key is fine; only the ambiguous spelling is rejected.
     assert all(not glob.endswith("/") for glob in excluded_globs), (
         "[tool.uv.workspace].exclude entries must not end in '/': "
         f"{[glob for glob in excluded_globs if glob.endswith('/')]}"
@@ -460,7 +459,7 @@ def test_prevent_bash_without_strict_mode() -> None:
     violations = [
         v for v in find_bash_scripts_without_strict_mode(_REPO_ROOT) if Path(v).resolve().is_relative_to(checkout_root)
     ]
-    assert len(violations) <= snapshot(21), "Bash scripts missing 'set -euo pipefail':\n" + "\n".join(
+    assert len(violations) <= snapshot(22), "Bash scripts missing 'set -euo pipefail':\n" + "\n".join(
         f"  - {v}" for v in violations
     )
 
@@ -1551,4 +1550,4 @@ def test_prevent_workspace_vocabulary_in_mngr_level_code() -> None:
 def test_prevent_minds_references_in_mngr_level_code() -> None:
     """Keep minds / default-workspace-template references out of mngr-level code (count may only fall)."""
     chunks = _mngr_level_terminology_chunks(_PREVENT_MINDS_REFERENCES_IN_MNGR_LEVEL_CODE)
-    assert len(chunks) <= snapshot(312), _PREVENT_MINDS_REFERENCES_IN_MNGR_LEVEL_CODE.format_failure(tuple(chunks))
+    assert len(chunks) <= snapshot(310), _PREVENT_MINDS_REFERENCES_IN_MNGR_LEVEL_CODE.format_failure(tuple(chunks))

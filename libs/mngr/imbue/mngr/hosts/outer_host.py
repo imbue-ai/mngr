@@ -90,6 +90,7 @@ from imbue.mngr.interfaces.data_types import VolumeFile
 from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.utils.command_logging import loggable_command
 from imbue.mngr.utils.command_logging import withheld_command_label
+from imbue.mngr.utils.file_utils import write_bytes_with_mode
 from imbue.mngr.utils.read_deadline import remaining_read_timeout
 from imbue.mngr.utils.ssh_transport import SSH_CONNECT_HANDSHAKE_RETRY_BACKOFF_SECONDS
 from imbue.mngr.utils.ssh_transport import SSH_CONNECT_HANDSHAKE_RETRY_DEADLINE_SECONDS
@@ -761,6 +762,14 @@ def _parse_file_mode(mode: str | None) -> int | None:
     return int(mode, 8)
 
 
+def _write_bytes_with_mode(write_path: Path, content: bytes, mode: int | None) -> None:
+    """Write ``content`` to ``write_path``, which has ``mode``, when one is named, before it holds any of it."""
+    if mode is None:
+        write_path.write_bytes(content)
+        return
+    write_bytes_with_mode(write_path, content, mode)
+
+
 def _build_exec_write_command(write_path: str, mode: int | None, rename_onto: str | None) -> str:
     """Build the one shell command that lands a file from stdin, with its mode and final name.
 
@@ -780,9 +789,12 @@ def _build_exec_write_command(write_path: str, mode: int | None, rename_onto: st
     ``execute_idempotent_command`` runs.
     """
     staged = shlex.quote(write_path)
+    # A file that names a mode may hold a secret, so it is created readable by its owner alone: under the
+    # login shell's umask it would be readable by every user of the host until the chmod below.
+    land_bytes = f"cat > {staged}" if mode is None else f"(umask 077 && cat > {staged})"
     parts = [
         f"mkdir -p {shlex.quote(str(Path(write_path).parent))}",
-        f"cat > {staged}",
+        land_bytes,
     ]
     if mode is not None:
         parts.append(f"chmod {mode:04o} {staged}")
@@ -1744,10 +1756,10 @@ class OuterHost(OuterHostInterface):
         than the write did, and that latency is what stretches under a loaded machine.
         """
         try:
-            write_path.write_bytes(content)
+            _write_bytes_with_mode(write_path, content, mode)
         except FileNotFoundError:
             write_path.parent.mkdir(parents=True, exist_ok=True)
-            write_path.write_bytes(content)
+            _write_bytes_with_mode(write_path, content, mode)
         if write_path == path:
             if mode is not None:
                 write_path.chmod(mode)

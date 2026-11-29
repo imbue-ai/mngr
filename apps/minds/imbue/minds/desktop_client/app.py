@@ -37,11 +37,7 @@ from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptInfo
 from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptStatus
 from imbue.minds.desktop_client.agent_creator import AgentCreator
-from imbue.minds.desktop_client.agent_creator import make_workspace_probe_client
 from imbue.minds.desktop_client.agent_creator import probe_workspace_through_plugin
-from imbue.minds.desktop_client.ai_keys import AiKeyMintError
-from imbue.minds.desktop_client.ai_keys import mint_workspace_credential_blob
-from imbue.minds.desktop_client.ai_keys import resolve_workspace_account
 from imbue.minds.desktop_client.api_schema import create_api_schema_blueprint
 from imbue.minds.desktop_client.api_transport import agent_label_from_environ
 from imbue.minds.desktop_client.api_transport import is_local_trusted_environ
@@ -54,10 +50,12 @@ from imbue.minds.desktop_client.auth import AuthStoreInterface
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
+from imbue.minds.desktop_client.backup_credentials_mirror import BackupCredentialsMirror
 from imbue.minds.desktop_client.backup_env_store import read_canonical_env
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailure
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureStore
-from imbue.minds.desktop_client.backup_setup_failures import backup_setup_failure_body
+from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureReporter
+from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_WATCH_DIRNAME
+from imbue.minds.desktop_client.backup_setup_notice import BackupSetupFailureNotifier
+from imbue.minds.desktop_client.backup_setup_notice import forget_backup_setup_watch
 from imbue.minds.desktop_client.connection_operations import ConnectionOperationRegistry
 from imbue.minds.desktop_client.connections.account_lifecycle import CREATE_IN_FLIGHT_ON_ACCOUNT_MESSAGE
 from imbue.minds.desktop_client.connections.account_lifecycle import account_panel_state
@@ -73,6 +71,7 @@ from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provid
 from imbue.minds.desktop_client.connections.primitives import is_connection_instance_name
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_synced_row
 from imbue.minds.desktop_client.connections.provider_settings import ProviderSettingsMaterializer
+from imbue.minds.desktop_client.connector_http import ConnectorHttpRoute
 from imbue.minds.desktop_client.create_attempt_rows import CreateAttemptOwner
 from imbue.minds.desktop_client.create_attempt_rows import CreateAttemptRow
 from imbue.minds.desktop_client.create_attempt_rows import derive_create_attempt_rows
@@ -99,7 +98,6 @@ from imbue.minds.desktop_client.environment_signals import SleepTracker
 from imbue.minds.desktop_client.error_notifications import AccountSignedOutReporter
 from imbue.minds.desktop_client.error_notifications import ErrorNotificationGate
 from imbue.minds.desktop_client.error_notifications import WorkspaceRecoveryFailureReporter
-from imbue.minds.desktop_client.error_notifications import build_workspace_system_event_card
 from imbue.minds.desktop_client.folder_sync import FolderSyncManager
 from imbue.minds.desktop_client.folder_sync_store import FolderSyncStore
 from imbue.minds.desktop_client.forward_cli import EnvelopeStreamConsumer
@@ -108,18 +106,21 @@ from imbue.minds.desktop_client.host_timezone import read_host_timezone
 from imbue.minds.desktop_client.identity_records import IdentityCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudPlanRefusedCliError
 from imbue.minds.desktop_client.kernel_fix import KernelFixRunner
 from imbue.minds.desktop_client.kernel_security import KernelMachineAccess
 from imbue.minds.desktop_client.kernel_security import KernelProbeTransport
 from imbue.minds.desktop_client.kernel_security import kernel_machine_access_for_provider
 from imbue.minds.desktop_client.kernel_security import read_kernel_probe
-from imbue.minds.desktop_client.latchkey.failure_copy import make_failure_response
+from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClientError
+from imbue.minds.desktop_client.latchkey.gateway_client import PermissionRequestRefusedError
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
-from imbue.minds.desktop_client.latchkey.handlers.predefined import LatchkeyPermissionGrantHandler
+from imbue.minds.desktop_client.latchkey.handlers.resolution import gateway_approval_failure_response
+from imbue.minds.desktop_client.latchkey.latchkey_access import LatchkeyAccess
+from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_operations import describe_machine_failure
+from imbue.minds.desktop_client.latchkey.machine_requests import HeldRequest
 from imbue.minds.desktop_client.latchkey.pending_requests import PendingRequestsInterface
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.local_prerequisites import HostProbeInterface
@@ -143,8 +144,10 @@ from imbue.minds.desktop_client.request_profiling import install_request_profili
 from imbue.minds.desktop_client.request_session import register_session_renewal
 from imbue.minds.desktop_client.request_session import set_fresh_session_cookie
 from imbue.minds.desktop_client.request_timing import install_request_timing
+from imbue.minds.desktop_client.responses import make_failure_response
 from imbue.minds.desktop_client.responses import make_html_response
 from imbue.minds.desktop_client.responses import make_json_error_response
+from imbue.minds.desktop_client.responses import make_newer_workspace_response
 from imbue.minds.desktop_client.responses import make_redirect_response
 from imbue.minds.desktop_client.responses import make_response
 from imbue.minds.desktop_client.responses import safe_local_redirect_path
@@ -183,12 +186,15 @@ from imbue.minds.desktop_client.ui_account_scope import ACCOUNTS_SETTINGS_ROUTE
 from imbue.minds.desktop_client.ui_api import SPA_INDEX_ENDPOINT_PREFIX
 from imbue.minds.desktop_client.ui_api import create_ui_blueprint
 from imbue.minds.desktop_client.ui_api import serve_spa_index
+from imbue.minds.desktop_client.ui_api_held_settings import build_held_settings_source
+from imbue.minds.desktop_client.ui_api_held_settings import held_settings_fingerprint
 from imbue.minds.desktop_client.ui_api_inbox import build_notification_card
 from imbue.minds.desktop_client.ui_api_inbox import displayable_among
+from imbue.minds.desktop_client.ui_api_inbox import primary_agent_id_of_request_workspace
+from imbue.minds.desktop_client.ui_api_inbox import primary_agent_ids_by_host_id
 from imbue.minds.desktop_client.ui_api_inbox import primary_agent_ids_by_workspace_name
 from imbue.minds.desktop_client.ui_api_inbox import refusal_notice_for_request
-from imbue.minds.desktop_client.ui_api_inbox import workspace_name_for_request
-from imbue.minds.desktop_client.ui_api_updates import build_workspace_updates_message
+from imbue.minds.desktop_client.ui_api_updates import build_workspace_update_facts_message
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
 from imbue.minds.desktop_client.ui_channel import UiChannelBroadcaster
 from imbue.minds.desktop_client.ui_login import handle_static_login_page
@@ -211,7 +217,7 @@ from imbue.minds.desktop_client.ui_models import UiProvidersMessage
 from imbue.minds.desktop_client.ui_models import UiRequestsMessage
 from imbue.minds.desktop_client.ui_models import UiWindowKind
 from imbue.minds.desktop_client.ui_models import UiWorkspaceEntry
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspacesMessage
 from imbue.minds.desktop_client.ui_publisher import UiStatePublisher
 from imbue.minds.desktop_client.update_apply_window import UpdateApplyWindowManager
@@ -226,7 +232,6 @@ from imbue.minds.desktop_client.wallpaper_cache import WALLPAPER_FETCH_TIMEOUT_S
 from imbue.minds.desktop_client.wallpaper_cache import WallpaperCache
 from imbue.minds.desktop_client.wallpaper_cache import WallpaperRefresher
 from imbue.minds.desktop_client.webdav import create_webdav_app
-from imbue.minds.desktop_client.welcome_chat import ChatAppForwardRoute
 from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
 from imbue.minds.desktop_client.workspace_apps import resolve_workspace_apps
 from imbue.minds.desktop_client.workspace_color import DEFAULT_WORKSPACE_COLOR
@@ -247,6 +252,10 @@ from imbue.minds.desktop_client.workspace_recovery import is_network_dependent_w
 from imbue.minds.desktop_client.workspace_recovery import provider_error_reason
 from imbue.minds.desktop_client.workspace_recovery import read_backend_unreachable_verdict
 from imbue.minds.desktop_client.workspace_recovery import read_device_cannot_connect_verdict
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
+from imbue.minds.desktop_client.workspace_service_route import WorkspaceServiceForwardRoute
+from imbue.minds.desktop_client.workspace_service_route import make_workspace_probe_client
 from imbue.minds.desktop_client.workspace_update_state import AutoUpdatePolicy
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateDetector
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
@@ -843,9 +852,12 @@ def _handle_help_assist() -> Response:
                 health_tracker=state.system_interface_health_tracker,
             )
         ),
+        is_workspace_too_new=lambda: is_workspace_too_new(state.workspace_routes_client, workspace_agent_id),
     )
     if launch.outcome is AssistChatOutcome.STARTED:
         return make_response(status_code=200, content=json.dumps({"ok": True}), media_type="application/json")
+    if launch.outcome is AssistChatOutcome.NEWER_WORKSPACE:
+        return make_newer_workspace_response(reason=launch.outcome.value)
     response_body: dict[str, object] = {
         "error": _ASSIST_FAILURE_MESSAGE_BY_OUTCOME[launch.outcome],
         "reason": launch.outcome.value,
@@ -1207,7 +1219,8 @@ def _finalize_destroyed_workspace(
     minds_config: MindsConfig | None,
     workspace_install_settings_store: WorkspaceInstallSettingsStore | None,
 ) -> None:
-    """Tombstone a fully-destroyed workspace's record, drop its own settings, then delete the destroying marker.
+    """Tombstone a fully-destroyed workspace's record, drop what this device kept for it alone, then delete the
+    destroying marker.
 
     Runs only once the host is confirmed gone (DONE). The workspace record is
     kept (state=DESTROYED, secrets intact) so the workspace's backups stay
@@ -1253,6 +1266,7 @@ def _finalize_destroyed_workspace(
             workspace_install_settings_store.forget_workspace(str(agent_id))
         except WorkspaceInstallSettingsStoreError as e:
             logger.warning("Could not drop destroyed agent {}'s client permissions: {}", agent_id, e)
+    forget_backup_setup_watch(paths.data_dir / BACKUP_SETUP_WATCH_DIRNAME, agent_id)
     delete_destroying(agent_id, paths)
 
 
@@ -1797,6 +1811,8 @@ def _cloud_row_key_state(
 
 def _build_requests_payload(
     displayable_requests: Sequence[StreamedPermissionRequest],
+    # What says which of the requests a machine keeps, or None when this app holds no requests.
+    pending_requests: PendingRequestsInterface | None,
     backend_resolver: BackendResolverInterface,
 ) -> dict[str, Any]:
     """Build the pending requests summary pushed over the UI channel.
@@ -1817,11 +1833,21 @@ def _build_requests_payload(
     rendered cards stay in agreement.
     """
     request_ids = [req.request_id for req in displayable_requests]
-    primary_ids = primary_agent_ids_by_workspace_name(backend_resolver)
+    primary_agent_id_by_host_id = primary_agent_ids_by_host_id(backend_resolver)
+    primary_agent_id_by_ws_name = primary_agent_ids_by_workspace_name(backend_resolver)
     workspace_id_by_request_id = {
         req.request_id: primary_id
         for req in displayable_requests
-        if (primary_id := primary_ids.get(workspace_name_for_request(req, backend_resolver))) is not None
+        if (
+            primary_id := primary_agent_id_of_request_workspace(
+                req,
+                None if pending_requests is None else pending_requests.held_by_machine(req.request_id),
+                backend_resolver,
+                primary_agent_id_by_host_id,
+                primary_agent_id_by_ws_name,
+            )
+        )
+        is not None
     }
     return {
         "count": len(request_ids),
@@ -1869,39 +1895,6 @@ def _handle_account_trim_backups(user_id: str) -> Response:
     return make_response(status_code=303, headers={"Location": ACCOUNTS_SETTINGS_ROUTE})
 
 
-def _handle_account_set_plan(user_id: str) -> Response:
-    """Switch an account's plan; on failure return the server's reason for the SPA to surface."""
-    if not is_ui_request_authenticated():
-        return make_response(status_code=403, content="Not authenticated")
-    plan = str(request.form.get("plan", "")).strip()
-    if not plan:
-        return make_json_error_response("Pick a plan to switch to, then select Switch plan.", 422)
-    session_store: MultiAccountSessionStore | None = get_state().session_store
-    cli: ImbueCloudCli | None = get_state().imbue_cloud_cli
-    account = next(
-        (a for a in (session_store.list_accounts() if session_store else []) if str(a.user_id) == user_id),
-        None,
-    )
-    if cli is None:
-        return _account_action_unavailable_response()
-    if account is None:
-        return _account_action_account_missing_response()
-    try:
-        cli.set_account_plan(str(account.email), plan)
-    except ImbueCloudPlanRefusedCliError as exc:
-        # The connector's stated reason, which no retry changes; the page words it.
-        return make_response(
-            status_code=403,
-            content=json.dumps({"code": "plan_refused", "reason": exc.reason}),
-            media_type="application/json",
-        )
-    except ImbueCloudCliError as exc:
-        logger.warning("Could not switch {} to the {} plan: {}", account.email, plan, exc)
-        # No sentence of our own: the page names the switch that failed, with this text behind See details.
-        return make_response(status_code=502, content=json.dumps({"detail": str(exc)}), media_type="application/json")
-    return make_response(status_code=303, headers={"Location": ACCOUNTS_SETTINGS_ROUTE})
-
-
 def _account_action_account_missing_response() -> Response:
     """The refusal of an account action for an account missing from the list, or a list that could not be read.
 
@@ -1919,81 +1912,6 @@ def _account_action_account_missing_response() -> Response:
 def _account_action_unavailable_response() -> Response:
     """The refusal of an account action on a copy of Imbue Studio with no Imbue Cloud set up."""
     return make_json_error_response("Imbue Studio can't do that on this computer.", 503)
-
-
-def _find_predefined_permission_handler() -> LatchkeyPermissionGrantHandler | None:
-    """Return the registered predefined-permission handler, or ``None`` if absent.
-
-    The handler owns the latchkey gateway client, the services catalog, and the
-    :class:`Latchkey` wrapper the permissions settings section needs. It is
-    registered in ``request_event_handlers`` at startup; minimal setups (some
-    tests) may omit it, in which case the permissions section renders empty.
-    """
-    for handler in get_state().request_event_handlers:
-        if isinstance(handler, LatchkeyPermissionGrantHandler):
-            return handler
-    return None
-
-
-def _workspace_record_store() -> WorkspaceRecordStore | None:
-    """The workspace-record store, when the sync machinery is configured."""
-    sync_scheduler = get_state().sync_scheduler
-    return None if sync_scheduler is None else sync_scheduler.record_store
-
-
-def _handle_mint_ai_key() -> Response:
-    """Mint a LiteLLM key for a workspace (POST /settings/ai-keys/mint).
-
-    JSON body: ``{"workspace": "<workspace_id>"}`` (a machine's host id is
-    also accepted while in-workspace deep links transition). Returns
-    ``{"credentials": ...}`` (the env-var-style blob the workspace modal
-    expects) on success, or ``{"error": ...}`` with a matching status code.
-    """
-    if not is_ui_request_authenticated():
-        return make_response(status_code=403, content='{"error": "Not authenticated"}', media_type="application/json")
-    body = request.get_json(silent=True, force=True) or {}
-    workspace_coordinate = str(body.get("workspace", "")).strip()
-    if not workspace_coordinate:
-        return make_response(
-            status_code=400,
-            content=json.dumps({"error": "Missing 'workspace' (the workspace id)"}),
-            media_type="application/json",
-        )
-    resolved = resolve_workspace_account(workspace_coordinate, _workspace_record_store(), get_state().session_store)
-    if resolved is None:
-        return make_response(
-            status_code=400,
-            content=json.dumps(
-                {
-                    "error": "This workspace has no associated Imbue account. Associate one on the "
-                    "workspace's settings page first."
-                }
-            ),
-            media_type="application/json",
-        )
-    imbue_cloud_cli = get_state().imbue_cloud_cli
-    if imbue_cloud_cli is None:
-        return make_response(
-            status_code=501,
-            content=json.dumps({"error": "Imbue Cloud is not configured on this install"}),
-            media_type="application/json",
-        )
-    try:
-        credential_blob = mint_workspace_credential_blob(
-            workspace_id=resolved.workspace_id,
-            account_email=resolved.account_email,
-            imbue_cloud_cli=imbue_cloud_cli,
-        )
-    except AiKeyMintError as exc:
-        logger.warning("LiteLLM key mint failed for workspace {}: {}", resolved.workspace_id, exc)
-        return make_json_error_response(
-            "Couldn't create a key for this workspace. Try again. If this persists, report a bug.",
-            502,
-            detail=str(exc),
-        )
-    return make_response(
-        status_code=200, content=json.dumps({"credentials": credential_blob}), media_type="application/json"
-    )
 
 
 def _handle_account_logout(
@@ -2084,6 +2002,81 @@ _MACHINE_READ_FAILED_BEFORE_GRANT_SENTENCE: Final[str] = (
 )
 
 
+_HELD_REQUEST_REFUSED_SENTENCE: Final[str] = (
+    "Imbue Studio can't approve this request as the agent sent it. Deny it, and ask the agent to send it again."
+)
+
+
+def _file_held_request_with_own_gateway(
+    held_request: HeldRequest,
+    permission_request: StreamedPermissionRequest,
+    # Whether this call filed the request, which is False for one the gateway already held, and the answer
+    # to give when the request could not be filed, or None when the gateway now holds it.
+) -> tuple[bool, Response | None]:
+    """File a request its machine keeps with this computer's own gateway, under the machine's id.
+
+    The gateway judges the agent's request as it would one filed with it, and
+    works out what approving it writes into the policy this computer keeps of
+    its own for the request's host. A request the gateway already holds is the
+    one being filed: on a computer whose own doorway keeps the request, for a
+    workspace on it, that record is the pending request itself.
+
+    The policy is first made this computer's own, where it is not yet, so a
+    grant never lands in a file that a later takeover rewrites from the
+    machine's old grants.
+    """
+    state = get_state()
+    access = state.latchkey_access
+    if access is None:
+        return False, make_json_error_response(
+            _REQUEST_ACTION_FAILED_SENTENCE, status_code=500, detail="Latchkey is not set up on this app."
+        )
+    if state.machine_operator is not None:
+        try:
+            state.machine_operator.take_over_own_policy(permission_request.agent_id)
+        except MachineOperationError as e:
+            return False, make_failure_response(
+                describe_machine_failure(e, _MACHINE_READ_FAILED_BEFORE_GRANT_SENTENCE),
+                status_code=502,
+                detail=str(e),
+            )
+    try:
+        is_filed_by_this_call = access.gateway_client.file_permission_request_as_filed_elsewhere(
+            held_request.request.as_filed(), held_request.request.request_id, Path(permission_request.target)
+        )
+    except PermissionRequestRefusedError as e:
+        return False, make_json_error_response(_HELD_REQUEST_REFUSED_SENTENCE, status_code=400, detail=str(e))
+    except LatchkeyGatewayClientError as e:
+        logger.warning(
+            "Could not file permission request {} with this computer's gateway: {}", held_request.request.request_id, e
+        )
+        return False, gateway_approval_failure_response(e)
+    return is_filed_by_this_call, None
+
+
+def _is_approval_taken_by_own_gateway(answer: Response) -> bool:
+    """Whether a grant route's answer says this computer's gateway approved the request, which consumes its record."""
+    body = answer.get_json(silent=True) if answer.status_code == 200 else None
+    return isinstance(body, dict) and body.get("outcome") == str(RequestStatus.GRANTED)
+
+
+def _withdraw_held_request_from_own_gateway(request_id: str) -> None:
+    """Take back the record a request its machine keeps was filed with in this computer's gateway.
+
+    The record is there for one approval. Left behind by an approval that
+    stopped, it would outlive the request on its machine, and be listed as a
+    pending request of the gateway's own whenever the machine's list is not
+    known here, such as before the first read of it after a start.
+    """
+    access = get_state().latchkey_access
+    if access is None:
+        return
+    try:
+        access.gateway_client.delete_permission_request(request_id)
+    except LatchkeyGatewayClientError as e:
+        logger.warning("Could not take permission request {} back from this computer's gateway: {}", request_id, e)
+
+
 def _dispatch_request_action(
     request_id: str,
     action: str,
@@ -2099,6 +2092,12 @@ def _dispatch_request_action(
     machine holds; a grant another of the user's computers made since this one
     last read the machine would otherwise be erased by the push. A machine
     that cannot be read fails the grant and leaves the request pending.
+
+    A request its machine keeps is granted into a file that is this computer's
+    own, so the machine is not read. This computer's gateway holds no record
+    of such a request, so the grant first files it there, under the machine's
+    id, for the gateway to work out what the grant writes
+    (:func:`_file_held_request_with_own_gateway`).
     """
     if not is_ui_request_authenticated():
         return make_json_error_response(_REQUEST_ACTION_FAILED_SENTENCE, status_code=403, detail="Not authenticated")
@@ -2115,9 +2114,13 @@ def _dispatch_request_action(
         return make_json_error_response(
             "This request was already answered.", status_code=409, is_request_resolved=True
         )
-    permission_request = pending.get_pending(request_id)
-    if permission_request is None:
+    # The request and who keeps it are asked for once, together, and handed down: the reader of the machines'
+    # requests replaces what they list while a verdict is applied, and a verdict that began as the machine's
+    # to record has to end as one.
+    found = pending.get_pending_with_holder(request_id)
+    if found is None:
         return make_json_error_response(_REQUEST_ACTION_FAILED_SENTENCE, status_code=404, detail="Request not found")
+    permission_request, held_request = found.request, found.held
 
     handlers: tuple[RequestEventHandler, ...] = get_state().request_event_handlers
     handler = find_handler_for_event(handlers, permission_request)
@@ -2137,6 +2140,16 @@ def _dispatch_request_action(
             request_id,
         )
     machine_operator = get_state().machine_operator
+    if action == "grant" and held_request is not None:
+        is_record_filed_by_this_grant, refusal = _file_held_request_with_own_gateway(held_request, permission_request)
+        if refusal is not None:
+            return refusal
+        answer = handler.apply_grant_request(request, permission_request, is_kept_on_machine=True)
+        if is_record_filed_by_this_grant and not _is_approval_taken_by_own_gateway(answer):
+            _withdraw_held_request_from_own_gateway(request_id)
+        return answer
+    # CLEANUP: drop the read of the machine below in phase 14 of specs/web-desktop-consolidation/spec.md, once
+    # every machine keeps its own requests.
     if action == "grant":
         if machine_operator is not None:
             try:
@@ -2154,7 +2167,7 @@ def _dispatch_request_action(
                     status_code=502,
                     detail=str(e),
                 )
-        return handler.apply_grant_request(request, permission_request)
+        return handler.apply_grant_request(request, permission_request, is_kept_on_machine=False)
     if action == "deny":
         # A denial recorded here could not be carried to a machine this build leaves alone, which
         # would go on showing the request as open to the user's other computers. So it is refused,
@@ -2167,7 +2180,7 @@ def _dispatch_request_action(
                 detail=refusal_notice.detail,
                 remedy=refusal_notice.remedy,
             )
-        return handler.apply_deny_request(request, permission_request)
+        return handler.apply_deny_request(request, permission_request, is_kept_on_machine=held_request is not None)
     return make_json_error_response(
         _REQUEST_ACTION_FAILED_SENTENCE, status_code=500, detail=f"Unsupported action '{action}'"
     )
@@ -2313,7 +2326,7 @@ def _derive_ui_requests_and_notifications_messages(
         state = get_state()
         all_pending = state.pending_requests.list_pending() if state.pending_requests is not None else ()
         displayable_requests = displayable_among(all_pending, backend_resolver)
-        payload = _build_requests_payload(displayable_requests, backend_resolver)
+        payload = _build_requests_payload(displayable_requests, state.pending_requests, backend_resolver)
         requests_message = UiRequestsMessage(
             count=payload["count"],
             request_ids=tuple(payload["request_ids"]),
@@ -2321,7 +2334,11 @@ def _derive_ui_requests_and_notifications_messages(
             workspace_agent_id_by_request_id=payload["workspace_agent_id_by_request_id"],
         )
         return requests_message, _reconcile_notification_feed(
-            state, all_pending, displayable_requests, backend_resolver
+            state,
+            all_pending,
+            displayable_requests,
+            requests_message.workspace_agent_id_by_request_id,
+            backend_resolver,
         )
 
 
@@ -2338,6 +2355,8 @@ def _reconcile_notification_feed(
     state: DesktopClientState,
     all_pending: Sequence[StreamedPermissionRequest],
     displayable_requests: Sequence[StreamedPermissionRequest],
+    # The primary agent of the workspace each request is read and answered through, for each one that has one.
+    workspace_agent_id_by_request_id: Mapping[str, str],
     backend_resolver: BackendResolverInterface,
 ) -> UiNotificationsMessage:
     """Reconcile the notification feed against the displayable pending requests.
@@ -2355,9 +2374,14 @@ def _reconcile_notification_feed(
     unlisted_request_ids = frozenset(
         req.request_id for req in all_pending if req.request_id not in displayable_request_ids
     )
-    primary_agent_id_by_ws_name = primary_agent_ids_by_workspace_name(backend_resolver)
     pending_cards = tuple(
-        build_notification_card(req, state.request_event_handlers, backend_resolver, primary_agent_id_by_ws_name)
+        build_notification_card(
+            req,
+            state.request_event_handlers,
+            None if state.latchkey_access is None else state.latchkey_access.services_catalog,
+            backend_resolver,
+            workspace_agent_id_by_request_id.get(req.request_id, ""),
+        )
         for req in displayable_requests
     )
     responses_by_request_id: dict[str, NotificationOutcome] = {}
@@ -2478,20 +2502,28 @@ class _LegacyUiStateDeriver(MutableModel):
     def derive_health_states(self) -> tuple[UiHealthMessage, ...]:
         return _derive_ui_health_states(self.system_interface_health_tracker)
 
-    def derive_workspace_updates(self) -> UiWorkspaceUpdatesMessage:
+    def derive_workspace_updates(self) -> UiWorkspaceUpdateFactsMessage:
         # The device's values are the frame's base; the publisher's account
         # projection swaps in each account's own resolved pair.
         settings_context = load_settings_context(self.minds_config, self.account_settings_store, LOCAL_PROFILE_USER_ID)
         window = resolve_update_window(settings_context)
         if self.workspace_update_service is None:
-            return UiWorkspaceUpdatesMessage(
-                updates={},
+            return UiWorkspaceUpdateFactsMessage(
+                facts={},
                 update_window=format_update_window(window),
                 update_window_start_hour=window[0],
                 update_window_end_hour=window[1],
             )
-        return build_workspace_updates_message(
-            self.workspace_update_service, window, settings_context, self.workspace_facts_cache
+        state = get_state(self.flask_app)
+        return build_workspace_update_facts_message(
+            self.workspace_update_service,
+            window,
+            settings_context,
+            self.workspace_facts_cache,
+            # The time a snapshot was written is no part of the fingerprint, so any one time serves.
+            lambda agent_id: held_settings_fingerprint(
+                build_held_settings_source(state, agent_id, datetime.fromtimestamp(0, timezone.utc))
+            ),
         )
 
     def derive_account_update_settings(self, account_id: str) -> tuple[tuple[int, int], bool]:
@@ -2632,6 +2664,7 @@ def _arm_for_auto_update(app: Flask, agent_id: AgentId) -> None:
 
 def _read_update_facts_through_cache(
     mngr_caller: MngrCaller,
+    workspace_routes_client: WorkspaceRoutesClient | None,
     backend_resolver: BackendResolverInterface,
     settings_source: UpdateSettingsSource,
     facts_cache: WorkspaceFactsCache,
@@ -2640,21 +2673,19 @@ def _read_update_facts_through_cache(
 ) -> UpdateWorkspaceFacts | None:
     """The sweep's one read, with the facts cache's write-through riding it and its answer adopted.
 
-    The queued skip and dismissals travel as the read's flags (the program merges them into the
-    workspace's own files), and the merged answer is folded back into the cache before the
-    sweep acts on the row -- so a dismissal made on another computer suppresses the record in
-    the same pass that read it.
+    The queued skip and dismissals are written into the workspace's own files on the way, and the
+    answer is folded back into the cache before the sweep acts on the row -- so a dismissal made on
+    another computer suppresses the record in the same pass that read it.
     """
-    facts = read_workspace_update_facts(
+    return read_workspace_update_facts(
         mngr_caller,
+        workspace_routes_client,
+        agent_id,
         build_agent_address(agent_id, backend_resolver),
         settings_source.settings_for(agent_id),
+        facts_cache,
         is_sign_in_checked=is_sign_in_checked,
-        fact_write_arguments=facts_cache.pending_update_fact_arguments(agent_id),
     )
-    if facts is not None:
-        facts_cache.adopt_update_facts(agent_id, facts.skipped_target, facts.dismissals)
-    return facts
 
 
 def _effective_auto_update_for_workspace(
@@ -2725,6 +2756,7 @@ def _build_workspace_update_service(
     dispatch_recovery: Callable[[AgentId], None] | None,
     mngr_binary: str,
     mngr_host_dir: Path,
+    workspace_routes_client: WorkspaceRoutesClient | None,
 ) -> WorkspaceUpdateService | None:
     """Assemble the update machinery, or None when this build cannot run updates.
 
@@ -2748,6 +2780,7 @@ def _build_workspace_update_service(
         tracker=system_interface_health_tracker,
         store=state_store,
         mngr_caller=mngr_caller,
+        workspace_routes=workspace_routes_client,
         backend_resolver=backend_resolver,
         concurrency_group=root_concurrency_group,
         dispatch_recovery=dispatch_recovery,
@@ -2781,8 +2814,15 @@ def _build_workspace_update_service(
         read_release_channel=lambda: read_release_channel(
             paths.data_dir, is_update_feed_configured=is_update_feed_configured
         ),
+        workspace_routes=workspace_routes_client,
         read_update_facts=lambda agent_id, is_sign_in_checked: _read_update_facts_through_cache(
-            mngr_caller, backend_resolver, settings_source, facts_cache, agent_id, is_sign_in_checked
+            mngr_caller,
+            workspace_routes_client,
+            backend_resolver,
+            settings_source,
+            facts_cache,
+            agent_id,
+            is_sign_in_checked,
         ),
         read_auto_update_policy=lambda agent_id: _read_auto_update_policy(
             minds_config, account_settings_store, session_store, facts_cache, agent_id
@@ -2804,6 +2844,7 @@ def _build_workspace_update_service(
     kernel_fix = KernelFixRunner(
         state_store=state_store,
         mngr_caller=mngr_caller,
+        workspace_routes=workspace_routes_client,
         backend_resolver=backend_resolver,
         concurrency_group=root_concurrency_group,
         kernel_access_for=kernel_access,
@@ -2811,11 +2852,12 @@ def _build_workspace_update_service(
         start_workspace=host_lifecycle.start_and_wait,
         on_fix_ended=lambda agent_id: _reread_machine_after_kernel_fix(detector, agent_id),
     )
-    return WorkspaceUpdateService(
+    service = WorkspaceUpdateService(
         state_store=state_store,
         detector=detector,
         apply_window=apply_window,
         mngr_caller=mngr_caller,
+        workspace_routes=workspace_routes_client,
         backend_resolver=backend_resolver,
         settings_source=settings_source,
         facts_cache=facts_cache,
@@ -2823,6 +2865,12 @@ def _build_workspace_update_service(
         start_workspace=host_lifecycle.start_and_wait,
         kernel_fix=kernel_fix,
     )
+    if workspace_routes_client is not None:
+        # An update that landed may have given the workspace routes it did not serve before.
+        service.add_on_update_landed_callback(
+            lambda agent_id, *, run_started_at, ended_at: workspace_routes_client.forget_status(agent_id)
+        )
+    return service
 
 
 def _reread_machine_after_kernel_fix(detector: WorkspaceUpdateDetector, agent_id: AgentId) -> None:
@@ -2934,7 +2982,11 @@ def create_desktop_client(
     notification_dispatcher: NotificationDispatcher | None = None,
     paths: InstallationPaths | None = None,
     welcome_chat_seeder: WelcomeChatSeeder | None = None,
-    chat_app_route: ChatAppForwardRoute | None = None,
+    workspace_service_route: WorkspaceServiceForwardRoute | None = None,
+    # Shared with whatever else calls a workspace's routes (the profile writer, the agent creator), so they
+    # keep one record of which workspace serves what; built here from the forward route when not given.
+    workspace_routes_client: WorkspaceRoutesClient | None = None,
+    connector_route: ConnectorHttpRoute | None = None,
     minds_config: MindsConfig | None = None,
     client_env_config: ClientEnvConfig | None = None,
     envelope_stream_consumer: EnvelopeStreamConsumer | None = None,
@@ -2953,6 +3005,8 @@ def create_desktop_client(
     minds_api_key: str | None = None,
     session_preauth_cookie: SecretStr | None = None,
     latchkey_forward_supervisor: LatchkeyForwardSupervisor | None = None,
+    local_doorway: LocalDoorway | None = None,
+    latchkey_access: LatchkeyAccess | None = None,
     machine_operator: MachineOperator | None = None,
     discovery_health_watchdog: DiscoveryHealthWatchdog | None = None,
     mngr_caller: MngrCaller | None = None,
@@ -3085,6 +3139,11 @@ def create_desktop_client(
     # the app exists, and a test-built app over a data dir gets its own.
     if workspace_facts_cache is None and paths is not None:
         workspace_facts_cache = WorkspaceFactsCache(records_dir=paths.data_dir / "workspace_facts_cache")
+    resolved_workspace_routes_client = (
+        workspace_routes_client
+        if workspace_routes_client is not None or workspace_service_route is None
+        else WorkspaceRoutesClient(route=workspace_service_route)
+    )
     workspace_update_service = _build_workspace_update_service(
         app=app,
         backend_resolver=backend_resolver,
@@ -3104,6 +3163,7 @@ def create_desktop_client(
         ),
         mngr_binary=mngr_binary,
         mngr_host_dir=resolved_mngr_host_dir,
+        workspace_routes_client=resolved_workspace_routes_client,
     )
     # The wallpapers the home page paints cards with (specs/home-screen-redesign, 4.12): cached
     # under the data dir, fetched through the forward when a workspace is loaded.
@@ -3170,19 +3230,39 @@ def create_desktop_client(
         on_change=ui_publisher.notify_change,
     )
     # The creator was built before the feed existed (it predates the app), so
-    # its backup-setup failures are bound to the feed here, the same way the
-    # stop-kind tracker's change callback is bound to the publisher above.
-    backup_setup_failures = BackupSetupFailureStore()
+    # its report of a backup setup it gave up on is bound to the feed here.
+    # CLEANUP: remove with ``backup_setup_failures``.
     if agent_creator is not None:
-        agent_creator.report_backup_setup_failure = _BackupSetupFailureReporter(
-            notification_feed=notification_feed,
-            backend_resolver=backend_resolver,
-            failure_store=backup_setup_failures,
+        agent_creator.report_backup_setup_failure = BackupSetupFailureReporter(
+            notification_feed=notification_feed, backend_resolver=backend_resolver
         )
     # Error states that would go unseen while no window is in front: each
     # reporter turns an edge an existing detector fires into a feed entry.
     if sync_scheduler is not None:
         sync_scheduler.on_account_signed_out = AccountSignedOutReporter(notification_feed=notification_feed)
+    # A workspace sets up its own backups and holds the credentials that are right. The record sync mirrors
+    # them to this device and to the record with no window open, and its read of each workspace's backup
+    # state is what tells of a setup that keeps failing.
+    if (
+        sync_scheduler is not None
+        and session_store is not None
+        and paths is not None
+        and resolved_workspace_routes_client is not None
+    ):
+        backup_setup_notifier = BackupSetupFailureNotifier(
+            records_dir=paths.data_dir / BACKUP_SETUP_WATCH_DIRNAME,
+            notification_feed=notification_feed,
+            backend_resolver=backend_resolver,
+        )
+        sync_scheduler.mirror_backup_credentials = BackupCredentialsMirror(
+            paths=paths,
+            session_store=session_store,
+            workspace_routes=resolved_workspace_routes_client,
+            resolver=backend_resolver,
+            on_backup_state_read=lambda agent_id, state: backup_setup_notifier.note_setup_read(
+                agent_id, state.setup.state
+            ),
+        ).mirror_all
     if system_interface_health_tracker is not None:
         system_interface_health_tracker.add_on_change_callback(
             WorkspaceRecoveryFailureReporter(
@@ -3204,6 +3284,7 @@ def create_desktop_client(
             device_id=device_id,
             backend_resolver=backend_resolver,
             store=(None if paths is None else FolderSyncStore(records_dir=paths.data_dir / "folder_syncs")),
+            workspace_routes=resolved_workspace_routes_client,
         )
 
     # Without a data directory there is nowhere to keep client-permission
@@ -3226,10 +3307,23 @@ def create_desktop_client(
             welcome_chat_seeder
             if welcome_chat_seeder is not None
             else WelcomeChatSeeder(
-                mngr_caller=mngr_caller or get_default_mngr_caller(), backend_resolver=backend_resolver
+                mngr_caller=mngr_caller or get_default_mngr_caller(),
+                backend_resolver=backend_resolver,
+                workspace_routes=resolved_workspace_routes_client,
             )
         ),
-        chat_app_route=chat_app_route,
+        workspace_service_route=workspace_service_route,
+        workspace_routes_client=resolved_workspace_routes_client,
+        # An app handed no route reaches the connector its imbue_cloud CLI is configured with.
+        connector_route=(
+            connector_route
+            if connector_route is not None or imbue_cloud_cli is None
+            else ConnectorHttpRoute(
+                connector_url=imbue_cloud_cli.connector_url,
+                mngr_host_dir=resolved_mngr_host_dir,
+                imbue_cloud_cli=imbue_cloud_cli,
+            )
+        ),
         imbue_cloud_cli=imbue_cloud_cli,
         notification_dispatcher=notification_dispatcher,
         api_v1_paths=paths,
@@ -3259,6 +3353,8 @@ def create_desktop_client(
         minds_api_key=minds_api_key,
         session_preauth_cookie=session_preauth_cookie,
         latchkey_forward_supervisor=latchkey_forward_supervisor,
+        local_doorway=local_doorway,
+        latchkey_access=latchkey_access,
         machine_operator=machine_operator,
         device_id=device_id,
         discovery_health_watchdog=discovery_health_watchdog,
@@ -3289,7 +3385,6 @@ def create_desktop_client(
         machine_stop_kind_tracker=machine_stop_kind_tracker,
         notification_feed=notification_feed,
         workspace_operation_registry=workspace_operation_registry,
-        backup_setup_failures=backup_setup_failures,
         workspace_update_service=workspace_update_service,
         identity_cache=identity_cache,
         forward_identity=forward_identity,
@@ -3471,8 +3566,6 @@ def create_desktop_client(
     app.add_url_rule("/post-login", view_func=_handle_post_login_redirect)
 
     # Account management action routes
-    app.add_url_rule("/settings/ai-keys/mint", view_func=_handle_mint_ai_key, methods=["POST"])
-    app.add_url_rule("/accounts/<user_id>/plan", view_func=_handle_account_set_plan, methods=["POST"])
     app.add_url_rule("/accounts/<user_id>/trim-backups", view_func=_handle_account_trim_backups, methods=["POST"])
     app.add_url_rule("/accounts/<user_id>/logout", view_func=_handle_account_logout, methods=["POST"])
 
@@ -3526,35 +3619,6 @@ class _NotificationDispatchPreferencesReader(FrozenModel):
         return NotificationDispatchPreferences(
             is_enabled=resolve_notifications_enabled(settings_context),
             style=resolve_notification_style(settings_context),
-        )
-
-
-class _BackupSetupFailureReporter(FrozenModel):
-    """Lands a detached backup-setup task's final failure for a workspace in the notification feed.
-
-    Records the failure for the workspace's Backups page (which shows its text
-    and offers the setup again), and resolves the workspace's display name and
-    accent at report time (the creator does not hold the resolver), so the
-    entry reads like every other workspace-scoped one and its click lands on
-    that Backups page.
-    """
-
-    model_config = {"arbitrary_types_allowed": True, "frozen": True, "extra": "forbid"}
-
-    notification_feed: NotificationFeed = Field(frozen=True, description="The feed the event is appended to")
-    backend_resolver: BackendResolverInterface = Field(frozen=True, description="Resolves the workspace's display")
-    failure_store: BackupSetupFailureStore = Field(frozen=True, description="Where the Backups page reads it from")
-
-    def __call__(self, agent_id: AgentId, failure: BackupSetupFailure) -> None:
-        self.failure_store.record(agent_id, failure)
-        self.notification_feed.append_system_event(
-            build_workspace_system_event_card(
-                agent_id=agent_id,
-                title="Backup setup failed",
-                body=backup_setup_failure_body(failure.kind),
-                link_path="",
-                backend_resolver=self.backend_resolver,
-            )
         )
 
 

@@ -68,7 +68,6 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.desktop_client.agent_address import agent_address_for_instance
 from imbue.minds.desktop_client.agent_creator import WORKSPACE_READY_TIMEOUT_SECONDS
-from imbue.minds.desktop_client.agent_creator import make_workspace_probe_client
 from imbue.minds.desktop_client.agent_creator import probe_workspace_through_plugin
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
@@ -97,6 +96,7 @@ from imbue.minds.desktop_client.workspace_lifecycle import HOST_START_TIMEOUT_SE
 from imbue.minds.desktop_client.workspace_lifecycle import HOST_STOP_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationKind
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRegistryInterface
+from imbue.minds.desktop_client.workspace_service_route import make_workspace_probe_client
 from imbue.minds.desktop_client.workspace_ssh_tunnel import is_loopback_host
 from imbue.minds.errors import AccountsIndexUnreadableError
 from imbue.minds.errors import MindError

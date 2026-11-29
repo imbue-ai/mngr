@@ -1,13 +1,14 @@
 // The shared-workspaces page (/workspaces/shared): every share each signed-in
-// account holds, joined by the backend to the account's workspace records so
-// a share whose workspace is destroyed or unknown reads as leaked. Removing a
-// row frees its max_shared_workspaces slot: an unpublish when this device runs
-// the workspace, else a plain delete of the share at the connector.
+// account holds, joined to the account's workspace records so a share whose
+// workspace is destroyed or unknown reads as leaked. Removing a row frees its
+// max_shared_workspaces slot: an unpublish when this device runs the
+// workspace, else a plain delete of the share at the connector.
 
-import type { UiAccountEntry } from "../channel/messages";
+import type { UiAccountEntry } from "../platform/feed/messages";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
 import type { RequestResult } from "./errors";
 import { shareFailureFrom, type ShareFailure } from "./shareFailures";
-import { defaultFetchJson } from "./workspaceOptions";
 
 export type SharedWorkspaceRecordState = "active" | "destroyed" | "missing";
 
@@ -32,24 +33,27 @@ interface AccountSharesPayload {
   rows: SharedWorkspaceRow[];
 }
 
-/** The page's requests, each answering its status (0 when no answer came)
- * and its body, since the page words a refusal from the route's reason. */
+/** Where the page's requests go, and how it asks to be drawn again. */
 export interface SharedWorkspacesDeps {
-  getJson(url: string): Promise<RequestResult>;
-  deleteJson(url: string): Promise<RequestResult>;
+  platform: PlatformAdapter;
   redraw(): void;
 }
 
 export function browserSharedWorkspacesDeps(redraw: () => void): SharedWorkspacesDeps {
-  return {
-    getJson: (url) => defaultFetchJson(url),
-    deleteJson: (url) => defaultFetchJson(url, { method: "DELETE" }),
-    redraw,
-  };
+  return { platform: getPlatform(), redraw };
 }
 
 /** The context the page's failures are worded in: it acts on no one workspace. */
 const NO_WORKSPACE_CONTEXT = { isWorkspaceStopped: false };
+
+/** What the backend answers a request under an account that is not signed in.
+ * The device's own account has no connector to ask, so its section reads as
+ * that refusal. */
+const NOT_SIGNED_IN: RequestResult = {
+  ok: false,
+  status: 404,
+  body: { error: "This account is not signed in.", reason: "NOT_SIGNED_IN" },
+};
 
 /** One account's section of the page. `rows` is null while its read is out
  * or after it failed; `failure` says why it failed. */
@@ -58,10 +62,6 @@ export interface AccountSharesSection {
   email: string;
   rows: SharedWorkspaceRow[] | null;
   failure: ShareFailure | null;
-}
-
-export function accountSharesUrl(accountId: string): string {
-  return `/api/v1/account-shares/${encodeURIComponent(accountId)}`;
 }
 
 export class SharedWorkspacesModel {
@@ -118,7 +118,7 @@ export class SharedWorkspacesModel {
   }
 
   private async loadSection(section: AccountSharesSection): Promise<void> {
-    const outcome = await this.deps.getJson(accountSharesUrl(section.accountId));
+    const outcome = await (this.deps.platform.connector(section.accountId)?.shares.list() ?? NOT_SIGNED_IN);
     if (outcome.ok) {
       section.rows = (outcome.body as AccountSharesPayload).rows;
       section.failure = null;
@@ -147,9 +147,7 @@ export class SharedWorkspacesModel {
     this.removingHostIds.add(hostId);
     this.removeFailure = null;
     this.deps.redraw();
-    const outcome = await this.deps.deleteJson(
-      `${accountSharesUrl(section.accountId)}/${encodeURIComponent(hostId)}`,
-    );
+    const outcome = await (this.deps.platform.connector(section.accountId)?.shares.remove(hostId) ?? NOT_SIGNED_IN);
     this.removingHostIds.delete(hostId);
     if (!outcome.ok) {
       this.removeFailure = shareFailureFrom("share_remove", outcome, NO_WORKSPACE_CONTEXT);

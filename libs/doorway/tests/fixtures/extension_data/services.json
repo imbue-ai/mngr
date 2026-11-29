@@ -1,0 +1,12 @@
+{
+  "slack": [
+    {
+      "scope": "slack-api",
+      "display_name": "Slack",
+      "description": "Any interaction with Slack.",
+      "permissions": [
+        { "name": "slack-read-all", "description": "All read operations across Slack." }
+      ]
+    }
+  ]
+}

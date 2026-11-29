@@ -17,9 +17,13 @@ writes and the gateway's own invite upgrades) holds an exclusive ``flock`` on
 ``share_grants.toml.lock`` around its read-modify-write, so the two never tear
 the document; the later whole-document write still wins.
 
-All files are written via ``mngr exec`` through the shared warm-process
-``MngrCaller``, base64-encoded in transit so arbitrary emails and tokens never
-need shell quoting.
+A workspace on a template with the workspace routes serves the share state and
+takes the grants over HTTP (``GET /api/workspace/sharing`` and
+``PUT /api/workspace/sharing/grants``, see ``workspace_routes``): ``read_share_state``
+and ``write_share_files`` use those where the workspace serves them. ``share.env``
+itself, and every file of a workspace on an older template, is written via
+``mngr exec`` through the shared warm-process ``MngrCaller``, base64-encoded in
+transit so arbitrary emails and tokens never need shell quoting.
 """
 
 import base64
@@ -33,6 +37,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from typing import Final
+from typing import assert_never
 
 from loguru import logger
 from pydantic import Field
@@ -44,10 +49,25 @@ from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.primitives import NonNegativeInt
 from imbue.imbue_common.profiling import get_profiler
 from imbue.imbue_common.pure import pure
+from imbue.minds.desktop_client.api_models import SharingGrantList
+from imbue.minds.desktop_client.api_models import SharingGrantsDocument
 from imbue.minds.desktop_client.data_types import ShareGatewayState
 from imbue.minds.desktop_client.host_keyed_ttl_cache import HostKeyedTtlCache
 from imbue.minds.desktop_client.identity_records import IdentityRecord
 from imbue.minds.desktop_client.mngr_command import extract_exec_stdout
+from imbue.minds.desktop_client.workspace_routes import BoundWorkspaceRoutes
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import READ_SHARING
+from imbue.minds.desktop_client.workspace_routes import REPLACE_GRANTS
+from imbue.minds.desktop_client.workspace_routes import ReplaceWorkspaceGrantsRequest
+from imbue.minds.desktop_client.workspace_routes import WorkspaceGrantList
+from imbue.minds.desktop_client.workspace_routes import WorkspaceGrantListRequest
+from imbue.minds.desktop_client.workspace_routes import WorkspaceGrantedIdentity
+from imbue.minds.desktop_client.workspace_routes import WorkspaceGrants
+from imbue.minds.desktop_client.workspace_routes import WorkspaceGrantsRequest
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRouteReach
+from imbue.minds.desktop_client.workspace_routes import call_bound_workspace_route
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.mngr_imbue_cloud.wire import WireModel
 
@@ -66,6 +86,9 @@ SHARE_IDENTITIES_FILE_VERSION: Final[int] = 1
 _SHARE_GATEWAY_STATUS_FILE: Final[str] = "data/.state/share_gateway/status.json"
 
 SHARE_EXEC_TIMEOUT_SECONDS: Final[float] = 60.0
+
+# What the sharing route answers for a grants file that is there and cannot be read.
+_GRANTS_ERROR_UNREADABLE: Final[str] = "UNREADABLE"
 
 # How long one gateway-status read is reused by the readiness poll (which
 # fires every ~2 seconds; each read is an exec into the workspace).
@@ -86,6 +109,11 @@ class ShareStateUnreadError(ShareInjectionError):
 
 class ShareGrantsUnreadableError(ShareInjectionError):
     """Raised when the workspace holds a grants document that cannot be read back."""
+
+
+class ShareWorkspaceTooNewError(ShareInjectionError):
+    """Raised when a workspace's grants are not read, or its share files not written, because the workspace is
+    too new for this build to act inside."""
 
 
 class MachineSharingLockRegistry(MutableModel):
@@ -389,6 +417,169 @@ def read_share_state_from_agent(agent_address: str, mngr_caller: MngrCaller) -> 
         has_share_env=value_by_prefix.get(_PROBE_SHARE_ENV_PREFIX) == "1",
         grants_toml_text=grants_toml_text,
     )
+
+
+class ShareGrantsWrite(FrozenModel):
+    """A grants document to store in a workspace, with what this desktop knows of the accounts it grants."""
+
+    document: SharingGrantsDocument = Field(description="The whole grants document, already normalized")
+    identities: dict[str, IdentityRecord] = Field(description="The granted accounts' identities, by user id")
+
+
+@pure
+def _grant_list_to_plain(entry: SharingGrantList | WorkspaceGrantList) -> dict[str, list[str]]:
+    return {"users": list(entry.users), "emails": list(entry.emails), "email_domains": list(entry.email_domains)}
+
+
+@pure
+def render_grants_document_toml(grants: SharingGrantsDocument | WorkspaceGrants) -> str:
+    """The document in the TOML the workspace gateway reads."""
+    return render_grants_toml(
+        _grant_list_to_plain(grants.workspace),
+        {name: _grant_list_to_plain(entry) for name, entry in grants.services.items()},
+    )
+
+
+def read_share_state(
+    agent_address: str, mngr_caller: MngrCaller, routes: BoundWorkspaceRoutes | None
+) -> ShareAgentProbe:
+    """The workspace's share state, from its sharing route where it serves one, else from the one-exec probe.
+
+    Raises as :func:`read_share_state_from_agent` does: :class:`ShareStateUnreadError` for a read that never
+    landed (the workspace was not reached, or its route failed), and :class:`ShareGrantsUnreadableError` for a
+    grants document that is there and cannot be read. A workspace that serves the route has the share gateway.
+    """
+    call = call_bound_workspace_route(routes, READ_SHARING, None, SHARE_EXEC_TIMEOUT_SECONDS)
+    match call.reach:
+        case WorkspaceRouteReach.NOT_SERVED:
+            # CLEANUP: drop the probe (and ``read_share_state_from_agent``) once SECURITY_FLOOR_VERSION reaches
+            # the first template release that serves the workspace routes.
+            return read_share_state_from_agent(agent_address, mngr_caller)
+        case WorkspaceRouteReach.NOT_REACHED | WorkspaceRouteReach.FAILED:
+            raise ShareStateUnreadError(
+                f"Could not read the share state of agent {agent_address}: {call.failure_detail}"
+            )
+        case WorkspaceRouteReach.NEWER_WORKSPACE:
+            raise ShareStateUnreadError(NEWER_WORKSPACE_SENTENCE)
+        case WorkspaceRouteReach.SERVED:
+            state = call.answer
+            if state is None:
+                refusal = call.refusal.detail if call.refusal is not None else ""
+                raise ShareStateUnreadError(f"Could not read the share state of agent {agent_address}: {refusal}")
+            if state.grants_error == _GRANTS_ERROR_UNREADABLE:
+                raise ShareGrantsUnreadableError(
+                    f"The share grants document in agent {agent_address} exists but could not be read"
+                )
+            grants_toml_text = render_grants_document_toml(state.grants) if state.grants is not None else None
+            return ShareAgentProbe(has_gateway=True, has_share_env=state.is_shared, grants_toml_text=grants_toml_text)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+@pure
+def _grant_list_request(entry: SharingGrantList) -> WorkspaceGrantListRequest:
+    return WorkspaceGrantListRequest(users=entry.users, emails=entry.emails, email_domains=entry.email_domains)
+
+
+def _is_grants_written_through_route(
+    agent_address: str, grants_write: ShareGrantsWrite, routes: BoundWorkspaceRoutes | None
+) -> bool:
+    """Store the grants through the workspace's grants route; False when it serves none and the command is to run.
+
+    Raises :class:`ShareInjectionError` when the route was not reached, failed, or refused the document.
+    """
+    request = ReplaceWorkspaceGrantsRequest(
+        grants=WorkspaceGrantsRequest(
+            workspace=_grant_list_request(grants_write.document.workspace),
+            services={name: _grant_list_request(entry) for name, entry in grants_write.document.services.items()},
+        ),
+        identities={
+            user_id: WorkspaceGrantedIdentity(email=record.email, display_name=record.display_name)
+            for user_id, record in grants_write.identities.items()
+        },
+    )
+    call = call_bound_workspace_route(routes, REPLACE_GRANTS, request, SHARE_EXEC_TIMEOUT_SECONDS)
+    match call.reach:
+        case WorkspaceRouteReach.NOT_SERVED:
+            return False
+        case WorkspaceRouteReach.NOT_REACHED | WorkspaceRouteReach.FAILED:
+            raise ShareInjectionError(f"Failed to write share files into agent {agent_address}: {call.failure_detail}")
+        case WorkspaceRouteReach.NEWER_WORKSPACE:
+            raise ShareWorkspaceTooNewError(NEWER_WORKSPACE_SENTENCE)
+        case WorkspaceRouteReach.SERVED:
+            if call.answer is None:
+                refusal = call.refusal.detail if call.refusal is not None else ""
+                raise ShareInjectionError(f"Agent {agent_address} refused the grants document: {refusal}")
+            return True
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def write_share_files(
+    agent_address: str,
+    # None means "share.env only" (a stale-domain repair): the grants document the workspace already holds
+    # is left exactly as it is.
+    grants_write: ShareGrantsWrite | None,
+    # None means "grants only"; the running gateway re-reads grants per request, so share.env is untouched
+    # and the tunnel never restarts.
+    share_env_text: str | None,
+    mngr_caller: MngrCaller,
+    routes: BoundWorkspaceRoutes | None,
+) -> None:
+    """Write a share's files into the workspace: the grants through its route where it serves one, and
+    whatever is left (share.env always, and the grants of an older template) in one exec.
+
+    The grants land before share.env either way: the gateway brings the whole stack up the moment share.env
+    appears. Raises :class:`ShareInjectionError` when a write did not land.
+    """
+    # Asked here as well as by the grants route: a write of share.env alone calls no route.
+    if routes is not None and is_workspace_too_new(routes.client, routes.agent_id):
+        raise ShareWorkspaceTooNewError(NEWER_WORKSPACE_SENTENCE)
+    is_grants_written = grants_write is not None and _is_grants_written_through_route(
+        agent_address, grants_write, routes
+    )
+    # CLEANUP: write only share.env through the exec once SECURITY_FLOOR_VERSION reaches the first template
+    # release that serves the workspace routes.
+    is_grants_left_to_the_exec = grants_write is not None and not is_grants_written
+    if not is_grants_left_to_the_exec and share_env_text is None:
+        return
+    provision_share_files_in_agent(
+        agent_address,
+        render_grants_document_toml(grants_write.document)
+        if grants_write is not None and is_grants_left_to_the_exec
+        else None,
+        render_share_identities_json(grants_write.identities)
+        if grants_write is not None and is_grants_left_to_the_exec
+        else None,
+        share_env_text,
+        mngr_caller,
+    )
+
+
+def read_share_grants_text(
+    agent_address: str, mngr_caller: MngrCaller, routes: BoundWorkspaceRoutes | None, timeout_seconds: float
+) -> str | None:
+    """The workspace's grants document as TOML text, from its sharing route or the command; None when absent.
+
+    Raises :class:`ShareInjectionError` when the read never landed, as :func:`read_share_grants_from_agent` does.
+    """
+    call = call_bound_workspace_route(routes, READ_SHARING, None, timeout_seconds)
+    match call.reach:
+        case WorkspaceRouteReach.NOT_SERVED:
+            # CLEANUP: drop this command (and ``read_share_grants_from_agent``) once SECURITY_FLOOR_VERSION
+            # reaches the first template release that serves the workspace routes.
+            return read_share_grants_from_agent(agent_address, mngr_caller, timeout_seconds)
+        case WorkspaceRouteReach.NOT_REACHED | WorkspaceRouteReach.FAILED:
+            raise ShareInjectionError(f"Could not read share grants from agent {agent_address}: {call.failure_detail}")
+        case WorkspaceRouteReach.NEWER_WORKSPACE:
+            raise ShareWorkspaceTooNewError(NEWER_WORKSPACE_SENTENCE)
+        case WorkspaceRouteReach.SERVED:
+            state = call.answer
+            if state is None or state.grants_error == _GRANTS_ERROR_UNREADABLE:
+                raise ShareInjectionError(f"Could not read share grants from agent {agent_address}")
+            return render_grants_document_toml(state.grants) if state.grants is not None else None
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def clear_share_publication_from_agent(agent_address: str, mngr_caller: MngrCaller) -> bool:

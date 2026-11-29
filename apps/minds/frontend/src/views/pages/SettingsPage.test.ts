@@ -6,32 +6,38 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
-import type { UiAccountEntry, UiWorkspaceEntry } from "../../channel/messages";
+import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { UiSharedWorkspace } from "../../generated/ui";
-import type { AccountPlanView } from "../../models/accountsDetail";
 import { clearAccountPlanCacheForTests } from "../../models/accountsDetail";
 import { createEmptyStores } from "../../models/boot";
 import { getAppQueryClient } from "../../models/queryClient";
 import { SETTINGS_SECTIONS } from "../../models/settings";
 import type { SharePanelModel } from "../../models/sharePanel";
 import { webLogin } from "../../models/webLogin";
-import type { WorkspaceOptionsData } from "../../models/workspaceOptions";
+import type { WorkspaceSettingsOptions } from "../../platform/workspace/settingsOptions";
 import { WorkspaceOptionsModel } from "../../models/workspaceOptions";
 import { PermissionsModel } from "../../models/workspacePermissions";
-import { permissionsView } from "../../models/workspacePermissions.testing";
+import { machineCatalog, machineSnapshot } from "../../platform/machine/fixtures.testing";
 import type { AnyVnode } from "../../testing";
 import {
   OUT_OF_DATE_UPDATE,
   SHARED_WORKSPACE_DOMAIN,
   accountEntry,
+  accountInfo,
   accountsMessage,
   allText,
   attrsOf,
   byId,
   classTokensOf,
   collectVnodes,
+  isMachineStatusRequest,
+  isWorkspaceStatusRequest,
   jsonResponse,
+  noDoorwayResponse,
+  olderTemplateStatusResponse,
   namedSharedOwner,
+  planReadResponse,
+  planReadUrls,
   renderDeep,
   required,
   secondAccountEntry,
@@ -97,7 +103,7 @@ function tools(shareOverrides: Partial<UiSharedWorkspace> = {}): UiWorkspaceEntr
   );
 }
 
-function optionsData(agentId: string, overrides: Partial<WorkspaceOptionsData> = {}): WorkspaceOptionsData {
+function optionsData(agentId: string, overrides: Partial<WorkspaceSettingsOptions> = {}): WorkspaceSettingsOptions {
   return workspaceOptionsData({
     agent_id: agentId,
     host_id: `host-of-${agentId}`,
@@ -144,6 +150,12 @@ interface HarnessOptions {
   respond?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
 }
 
+/** What the read of a workspace's machine ends with: the Permissions page is drawn from its snapshot. */
+const MACHINE_SNAPSHOT_SUFFIX = "/machine/snapshot";
+
+/** A machine that holds one account, of the one service its catalog lists. */
+const MACHINE_WITH_SLACK = machineSnapshot({ accounts: [{ service: "slack", account: "", credential_type: "oauth" }] });
+
 /** Every page a test opened, so each one's models are let go when the test ends. */
 const openPages: Page[] = [];
 
@@ -169,14 +181,19 @@ function openSettings(route: string, options: HarnessOptions = {}): Harness {
     requests.push(url);
     const answer = respond?.(url, init);
     if (answer !== undefined) return Promise.resolve(answer);
+    if (isWorkspaceStatusRequest(url)) return Promise.resolve(olderTemplateStatusResponse());
+    if (isMachineStatusRequest(url)) return Promise.resolve(noDoorwayResponse());
     if (url.startsWith("/ui/api/settings")) return Promise.resolve(jsonResponse(settingsOverview()));
-    if (url.startsWith("/ui/api/accounts/"))
-      return Promise.resolve(jsonResponse({ plan_view: null, trim_status: null }));
+    // An account's plan is one the connector does not answer, unless a test answers it.
+    const planRead = planReadResponse(url);
+    if (planRead !== null) return Promise.resolve(planRead);
     if (url.startsWith("/api/v1/workspace-sharing/"))
       return Promise.resolve(jsonResponse({ enabled: false, url: null, grants: null }));
     const optionsOf = /^\/ui\/api\/workspaces\/([^/]+)\/options$/.exec(url);
     if (optionsOf !== null) return Promise.resolve(jsonResponse(optionsData(decodeURIComponent(optionsOf[1]))));
-    if (url.endsWith("/permissions")) return Promise.resolve(jsonResponse(permissionsView()));
+    if (url.endsWith(MACHINE_SNAPSHOT_SUFFIX)) return Promise.resolve(jsonResponse(MACHINE_WITH_SLACK));
+    if (url.endsWith("/machine/catalog")) return Promise.resolve(jsonResponse(machineCatalog()));
+    if (url === "/ui/api/requests") return Promise.resolve(jsonResponse({ requests: [] }));
     return Promise.resolve(jsonResponse({}));
   });
 
@@ -818,15 +835,15 @@ describe("Settings › Accounts", () => {
       ALICE.user_id,
       BOB.user_id,
     ]);
-    expect(harness.requests.filter((url) => url.endsWith("/plan"))).toEqual([
-      `/ui/api/accounts/${ALICE.user_id}/plan`,
-      `/ui/api/accounts/${BOB.user_id}/plan`,
-    ]);
+    const planReads = [...planReadUrls(ALICE.user_id), ...planReadUrls(BOB.user_id)];
+    expect(harness.requests.filter((url) => planReads.includes(url))).toEqual(planReads);
   });
 
   it("reads no account's details while another tab is shown, and reads them once Accounts is", async () => {
     const accountReads = (requests: string[]): string[] =>
-      requests.filter((url) => url.startsWith("/ui/api/accounts/"));
+      requests.filter(
+        (url) => url.startsWith("/ui/api/accounts/") || url.startsWith("/ui/api/passthrough/connector/"),
+      );
     const harness = openSettings(`/settings?workspace=${ALPHA}&tab=workspace&group=sharing`);
     await drawLoaded(harness);
     harness.page.onbeforeupdate();
@@ -839,24 +856,14 @@ describe("Settings › Accounts", () => {
     harness.draw();
     await settle();
 
-    expect(accountReads(harness.requests).filter((url) => url.endsWith("/plan"))).toEqual([
-      `/ui/api/accounts/${ALICE.user_id}/plan`,
-      `/ui/api/accounts/${BOB.user_id}/plan`,
-    ]);
+    const planReads = [...planReadUrls(ALICE.user_id), ...planReadUrls(BOB.user_id)];
+    expect(accountReads(harness.requests).filter((url) => planReads.includes(url))).toEqual(planReads);
   });
 
   it("shows the plan an earlier visit read as soon as Accounts is turned to, while it is read again", async () => {
-    const explorer: AccountPlanView = {
-      plan_name: "explorer",
-      plan_display_name: "Explorer",
-      available_plans: ["free", "explorer"],
-      usage_rows: [],
-      is_over_storage_quota: false,
-      is_at_bucket_quota: false,
-      is_sharing_workspaces: false,
-    };
+    const explorer = accountInfo({ plan_name: "explorer", available_plans: ["free", "explorer"] });
     const earlier = openSettings(ACCOUNTS, {
-      respond: (url) => (url.endsWith("/plan") ? jsonResponse({ plan_view: explorer, trim_status: null }) : undefined),
+      respond: (url) => planReadResponse(url, { account: explorer }) ?? undefined,
     });
     await drawLoaded(earlier);
     // The next visit's reads of the accounts never land, so only what the window kept can be on screen.
@@ -1051,7 +1058,7 @@ describe("Settings › Workspace & apps: one of the account's own workspaces", (
   }
 
   function permissionsReads(harness: Harness): string[] {
-    return harness.requests.filter((url) => url.endsWith("/permissions"));
+    return harness.requests.filter((url) => url.endsWith(MACHINE_SNAPSHOT_SUFFIX));
   }
 
   describe("the rail", () => {
@@ -1396,7 +1403,7 @@ describe("Settings › Workspace & apps: one of the account's own workspaces", (
       const sharingReads = harness.requests
         .map((url, index) => (url.startsWith("/api/v1/workspace-sharing/") ? index : -1))
         .filter((index) => index >= 0);
-      const permissionsRead = harness.requests.findIndex((url) => url.endsWith("/permissions"));
+      const permissionsRead = harness.requests.findIndex((url) => url.endsWith(MACHINE_SNAPSHOT_SUFFIX));
       expect(sharingReads.length).toBeGreaterThan(0);
       expect(permissionsReads(harness)).toHaveLength(1);
       expect(permissionsRead).toBeGreaterThan(Math.max(...sharingReads.slice(0, 2)));
@@ -1440,27 +1447,32 @@ describe("Settings › Workspace & apps: one of the account's own workspaces", (
       const harness = openSettings(`${ON_ALPHA}&group=sharing`);
       harness.draw();
       await settle();
+      expect(permissionsReads(harness)).toEqual([]);
 
       // The first draw with the options in hand starts the read; the page does not wait for it.
       expect(attrsOf(sharePage(harness.draw())).connections).toBeNull();
-      expect(permissionsReads(harness)).toEqual([`/ui/api/workspaces/${ALPHA}/permissions`]);
       await settle();
 
       const connections = attrsOf(sharePage(harness.draw())).connections as { service_name: string }[];
       expect(connections.map((connection) => connection.service_name)).toEqual(["slack"]);
-      expect(permissionsReads(harness)).toHaveLength(1);
+      expect(permissionsReads(harness)).toEqual([`/ui/api/workspaces/${ALPHA}/machine/snapshot`]);
     });
 
-    it("leaves the connections out when the permissions cannot be read", async () => {
+    it.each([
+      { failure: "is refused", answer: () => Promise.resolve(jsonResponse({ error: "no gateway" }, 502)) },
+      { failure: "gets no answer", answer: () => Promise.reject<Response>(new TypeError("Failed to fetch")) },
+    ])("leaves the connections out when the read of the permissions $failure", async ({ answer }) => {
       const harness = openSettings(`${ON_ALPHA}&group=sharing`, {
-        respond: (url) => (url.endsWith("/permissions") ? jsonResponse({ error: "no gateway" }, 502) : undefined),
+        respond: (url) => (url.endsWith(MACHINE_SNAPSHOT_SUFFIX) ? answer() : undefined),
       });
       harness.draw();
       await settle();
       harness.draw();
       await settle();
 
-      expect(attrsOf(sharePage(harness.draw())).connections).toBeNull();
+      expect(permissionsReads(harness)).toHaveLength(1);
+      // Not known and none draw the same on the page: no reminder at all.
+      expect(attrsOf(sharePage(harness.draw())).connections ?? []).toEqual([]);
     });
 
     it("opens a connection's own page in Permissions from its tile", async () => {

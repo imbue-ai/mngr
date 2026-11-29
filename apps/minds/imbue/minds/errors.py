@@ -163,10 +163,6 @@ class InvalidJsonBodyError(MindError, ValueError):
     ...
 
 
-class EmptySuggestionSettingsChangeError(MindError, ValueError):
-    """A change to a workspace's suggestion switches named none of them."""
-
-
 class RemoteCommandRequestError(MindError, ValueError):
     """Raised when a remote-execution request cannot be run as asked, before anything runs.
 
@@ -289,6 +285,16 @@ class SshCaConfigError(MindError, ValueError):
     ...
 
 
+class AuthSandboxPoolConfigError(MindError, ValueError):
+    """Raised when a deploy.toml ``[web_workspaces]`` auth sandbox pool setting, or its deploy-time override, is invalid.
+
+    Subclasses ``ValueError`` so pydantic treats it as a validation failure
+    when raised while validating the field.
+    """
+
+    ...
+
+
 class WebTemplateRefRequiredError(MindError):
     """Raised when a dev-tier deploy with web workspaces enabled has no explicit ``MINDS_WEB_TEMPLATE_REF``."""
 
@@ -297,6 +303,22 @@ class WebTemplateRefRequiredError(MindError):
 
 class EnvelopeStreamConsumerError(MindError, RuntimeError):
     """Raised when the envelope stream consumer is used out of lifecycle order."""
+
+    ...
+
+
+class CreateNotConfirmedError(MindError):
+    """Raised when a new workspace did not confirm that it applied the initial data its create handed it.
+
+    The message is the workspace's own reason where it gave one, or that it never answered in the time the
+    create allows. The machine is made by then, and stays.
+    """
+
+    ...
+
+
+class CreatedWorkspaceTooNewError(CreateNotConfirmedError):
+    """Raised when a new workspace is on a template too new for this build, which then asks it nothing more."""
 
     ...
 
@@ -337,6 +359,12 @@ class DeviceIdError(MindError):
     ...
 
 
+class LocalDoorwayError(MindError):
+    """Raised when the doorway of this computer cannot be configured or started."""
+
+    ...
+
+
 class WorkspaceSyncError(MindError):
     """Raised when a workspace-record sync (push/pull/reconcile) operation fails."""
 
@@ -361,6 +389,28 @@ class WorkspaceRecordTooNewError(WorkspaceSyncError):
     corrupt semantics this version cannot see. The record stays readable; the
     remedy is updating the app.
     """
+
+    ...
+
+
+class WorkspaceRecordPayloadTooNewError(WorkspaceRecordTooNewError):
+    """Raised when a change to a record's encrypted part meets one whose payload_format postdates this app.
+
+    The record's other fields can still be written, since a write that leaves
+    the encrypted part out keeps it as stored.
+    """
+
+    ...
+
+
+class WorkspaceRecordChangeError(WorkspaceSyncError, ValueError):
+    """Raised when a change to a workspace record cannot be built: a new record with no machine, or an action with no value."""
+
+    ...
+
+
+class WorkspaceRecordConflictError(WorkspaceSyncError):
+    """Raised when a record kept moving under a change for every write the client is allowed."""
 
     ...
 
@@ -542,7 +592,3 @@ class WorkspaceMessageTypeError(MindError, ValueError):
     """
 
     ...
-
-
-class SharedLinkRowMissingError(MindError):
-    """A share key names no row of the account: neither a listed share nor a pasted link (one just recorded included)."""

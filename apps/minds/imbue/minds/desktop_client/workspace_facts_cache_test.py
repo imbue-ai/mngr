@@ -154,6 +154,22 @@ def test_a_stale_write_through_confirmation_never_clobbers_a_newer_toggle(tmp_pa
     assert record.is_backup_verification_dirty is False
 
 
+def test_whether_a_workspace_holds_its_update_settings_survives_a_relaunch_and_follows_its_status(
+    tmp_path: Path,
+) -> None:
+    cache = _cache(tmp_path)
+    agent_id = AgentId.generate()
+    assert not cache.is_holding_update_settings(agent_id)
+
+    cache.record_holding_update_settings(agent_id, is_holding=True)
+
+    assert _cache(tmp_path).is_holding_update_settings(agent_id)
+
+    cache.record_holding_update_settings(agent_id, is_holding=False)
+
+    assert not _cache(tmp_path).is_holding_update_settings(agent_id)
+
+
 def test_parse_helpers_tolerate_malformed_payloads() -> None:
     assert parse_workspace_skipped_target(None) is None
     assert parse_workspace_skipped_target({"target_ref": ""}) is None

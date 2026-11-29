@@ -1,5 +1,6 @@
-// The Backup group inside Workspace settings: what the workspace's backups are
-// doing, the five most recent (with Download / Restore, and a link to the full
+// The Backup group inside Workspace settings: the workspace's own account of
+// its backups (where they go, how their setup stands, and whether another
+// backup task is running), what the backups are doing, the five most recent (with Download / Restore, and a link to the full
 // history at /workspace/<id>/backups), where the backups are stored, the
 // verification toggle, and the one idempotent "Update backup software"
 // converge every reported problem points at.
@@ -10,9 +11,14 @@
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
+import { getPlatform } from "../../../platform/current";
 import { Button } from "../../components/Button";
 import { Card } from "../../components/Card";
-import { ErrorNotice } from "../../components/ErrorDisplay";
+import {
+  ErrorNotice,
+  restartAppActions,
+  updateAppActions,
+} from "../../components/ErrorDisplay";
 import { FormLabel, Select, Textarea } from "../../components/FormControls";
 import { SectionHeader } from "../../components/Layout";
 import { Spinner } from "../../components/Spinner";
@@ -34,6 +40,12 @@ import {
   formatRelativeAgo,
 } from "../../../models/backups";
 import {
+  backupDestinationSentence,
+  backupSetupProblem,
+  backupTaskSentence,
+  isBackupSetupUnderWay,
+} from "../../../models/backupState";
+import {
   OperationStrip,
   operationStripErrors,
   serviceConfigHelpModel,
@@ -44,6 +56,12 @@ import { SnapshotTable } from "../lifecycle/SnapshotTable";
 /** The sentence the problems notice leads with. */
 const PROBLEMS_FOUND_SENTENCE =
   "The backup check found problems with this workspace's backups.";
+
+/** What stands in the storage form's place for a workspace that backs up to
+ * storage of the user's own, where that storage cannot be chosen: the form
+ * there offers Imbue Studio's storage or none, and either would move it. */
+export const OWN_STORAGE_ELSEWHERE_LINE =
+  "This workspace backs up to storage of your own. Its backups are managed from the Imbue Studio desktop app.";
 
 /** Why a backup action is held while another backup task runs. */
 const BACKUP_TASK_RUNNING =
@@ -72,6 +90,11 @@ function isTooOldForUpdate(agentId: string): boolean {
   return isRecreationRequired(getAppContext().stores.updates.forAgent(agentId));
 }
 
+/** Read the workspace's backups, where they can be listed at all. */
+function loadBackups(model: BackupSettingsModel): void {
+  if (getPlatform().capabilities.hasBackupBrowsing) void model.load();
+}
+
 function buildState(agentId: string): BackupGroupState {
   const deps = browserLifecycleDeps(() => m.redraw());
   const model = new BackupSettingsModel(agentId, deps);
@@ -93,7 +116,7 @@ export function BackupGroup(): m.Component<BackupGroupAttrs, BackupGroupState> {
     oninit(vnode) {
       Object.assign(vnode.state, buildState(vnode.attrs.agentId));
       void vnode.state.controller.reattach();
-      void vnode.state.model.load();
+      loadBackups(vnode.state.model);
     },
     onremove(vnode) {
       vnode.state.model.stop();
@@ -108,8 +131,9 @@ export function BackupGroup(): m.Component<BackupGroupAttrs, BackupGroupState> {
         vnode.state.controller.stop();
         Object.assign(vnode.state, buildState(agentId));
         void vnode.state.controller.reattach();
-        void vnode.state.model.load();
+        loadBackups(vnode.state.model);
       }
+      const capabilities = getPlatform().capabilities;
       const { model, controller, serviceConfigHelp } = vnode.state;
       const isBusy = controller.isRunning;
       const historyActions = historyErrorActions(model);
@@ -138,25 +162,39 @@ export function BackupGroup(): m.Component<BackupGroupAttrs, BackupGroupState> {
       ].filter((error): error is ShownError => error !== null);
       return m("div", { id: "backup-section", class: "max-w-md" }, [
         m(SectionHeader, "Backups"),
-        renderStatus(model, shownErrors),
-        m(
-          "p",
-          { class: "type-helper text-tertiary mb-4" },
-          "If this workspace is destroyed, its backups are kept for 30 days and can be downloaded from the " +
-            "Recently destroyed workspaces page, then deleted automatically.",
-        ),
-
-        renderRecentBackups(vnode, historyActions),
+        renderBackupState(model, capabilities.hasBackupBrowsing),
+        capabilities.hasBackupBrowsing
+          ? [
+              renderStatus(model, shownErrors),
+              m(
+                "p",
+                { class: "type-helper text-tertiary mb-4" },
+                "If this workspace is destroyed, its backups are kept for 30 days and can be downloaded from the " +
+                  "Recently destroyed workspaces page, then deleted automatically.",
+              ),
+              renderRecentBackups(vnode, historyActions),
+            ]
+          : null,
         m(OperationStrip, { controller, serviceConfigHelp }),
 
         m(SectionHeader, "Where your backups are stored"),
-        renderStorageForm(vnode, isBusy),
+        renderStorageForm(
+          vnode,
+          isBusy,
+          capabilities.hasBackupDestinationChoice,
+        ),
 
-        m(SectionHeader, "Backup service verification"),
-        renderVerification(model, isBusy, verificationActions),
+        // Both read the check of the workspace's backup service, which is
+        // run where its backups can be listed.
+        capabilities.hasBackupBrowsing
+          ? [
+              m(SectionHeader, "Backup service verification"),
+              renderVerification(model, isBusy, verificationActions),
 
-        m(SectionHeader, "Fix backup problems"),
-        renderFixProblems(vnode, isBusy, problemsActions),
+              m(SectionHeader, "Fix backup problems"),
+              renderFixProblems(vnode, isBusy, problemsActions),
+            ]
+          : null,
 
         m(RestoreDialog, {
           snapshot: vnode.state.pendingRestoreSnapshot,
@@ -177,6 +215,63 @@ export function BackupGroup(): m.Component<BackupGroupAttrs, BackupGroupState> {
       ]);
     },
   };
+}
+
+/** The workspace's own account of its backups, on every platform: where they
+ * go, a setup that is under way or that left them not running, and another
+ * backup task that is running. Nothing is drawn for a workspace that gives no
+ * such account. `isStatusDrawn` is whether the listing's status is drawn
+ * beneath, which says the same of backups that are off once this computer's
+ * copy of the workspace's credentials has followed the workspace. */
+function renderBackupState(
+  model: BackupSettingsModel,
+  isStatusDrawn: boolean,
+): m.Children {
+  const reading = model.reading;
+  if (reading === null) return null;
+  const problem = backupSetupProblem(reading);
+  const task = backupTaskSentence(reading);
+  const destination = backupDestinationSentence(reading.state);
+  const isSaidBelow = isStatusDrawn && model.statusLine === destination;
+  return m("div", { id: "backup-state", class: "mb-2" }, [
+    isSaidBelow
+      ? null
+      : m(
+          "p",
+          { id: "backup-destination", class: "type-body text-secondary mb-1" },
+          destination,
+        ),
+    isBackupSetupUnderWay(reading)
+      ? m(
+          "p",
+          {
+            id: "backup-setup-progress",
+            class:
+              "type-body text-secondary mb-1 inline-flex items-center gap-2",
+          },
+          [
+            m(Spinner, { size: "sm" }),
+            m("span", "This workspace is setting up its backups..."),
+          ],
+        )
+      : null,
+    task !== null
+      ? m(
+          "p",
+          { id: "backup-task-running", class: "type-body text-secondary mb-1" },
+          task,
+        )
+      : null,
+    problem !== null
+      ? m(ErrorNotice, {
+          id: "backup-setup-problem",
+          error: problem.error,
+          isBugReportOffered: problem.isBugReportOffered,
+          actions: [],
+          workspaceAgentId: model.agentId,
+        })
+      : null,
+  ]);
 }
 
 /** What the backups are doing and what the service check concluded; a listing
@@ -293,16 +388,36 @@ function renderRecentBackups(
   ]);
 }
 
+/** Where the workspace's backups go, and the one switch that turns them on
+ * or off. A platform where the destination cannot be chosen offers Imbue
+ * Studio's own storage or none: storage of the user's own is typed, kept and
+ * changed where it can be. */
 function renderStorageForm(
   vnode: m.Vnode<BackupGroupAttrs, BackupGroupState>,
   isBusy: boolean,
+  hasDestinationChoice: boolean,
 ): m.Children {
-  const { controller } = vnode.state;
+  const { controller, model } = vnode.state;
+  if (
+    !hasDestinationChoice &&
+    model.reading?.state.destination === "OWN_STORAGE"
+  )
+    return m(
+      "div",
+      { id: "backup-configure", class: "mb-6" },
+      m(
+        "p",
+        { id: "backup-managed-elsewhere", class: "type-body text-secondary" },
+        OWN_STORAGE_ELSEWHERE_LINE,
+      ),
+    );
   return m("div", { id: "backup-configure", class: "mb-6" }, [
     m(
       "p",
       { class: "type-body text-secondary mb-2" },
-      "Backups are encrypted on your computer, so only you can read them.",
+      hasDestinationChoice
+        ? "Backups are encrypted on your computer, so only you can read them."
+        : "Backups are encrypted with a key only your account holds, so only you can read them.",
     ),
     m(
       Button,
@@ -313,7 +428,9 @@ function renderStorageForm(
           vnode.state.isStorageFormOpen = !vnode.state.isStorageFormOpen;
         },
       },
-      "Change storage location",
+      hasDestinationChoice
+        ? "Change storage location"
+        : "Turn backups on or off",
     ),
     vnode.state.isStorageFormOpen
       ? m(
@@ -348,14 +465,16 @@ function renderStorageForm(
                     },
                     "Imbue Studio",
                   ),
-                  m(
-                    "option",
-                    {
-                      value: "API_KEY",
-                      selected: vnode.state.storageProvider === "API_KEY",
-                    },
-                    "My own storage",
-                  ),
+                  hasDestinationChoice
+                    ? m(
+                        "option",
+                        {
+                          value: "API_KEY",
+                          selected: vnode.state.storageProvider === "API_KEY",
+                        },
+                        "My own storage",
+                      )
+                    : null,
                   m(
                     "option",
                     {
@@ -367,7 +486,7 @@ function renderStorageForm(
                 ],
               ),
             ]),
-            vnode.state.storageProvider === "API_KEY"
+            hasDestinationChoice && vnode.state.storageProvider === "API_KEY"
               ? m("div", { id: "backup-api-key-row" }, [
                   m(
                     FormLabel,
@@ -418,6 +537,8 @@ function verificationErrorActions(
   isBusy: boolean,
 ): ErrorAction[] | null {
   if (model.verificationError === null) return null;
+  if (model.isVerificationReconnectNeeded) return restartAppActions();
+  if (!model.isVerificationRetryOffered) return updateAppActions();
   return [
     {
       label: "Try again",

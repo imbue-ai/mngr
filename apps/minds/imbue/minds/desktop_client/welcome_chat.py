@@ -5,13 +5,19 @@ with no turns, flagged as a first-run arrival. This module posts it to the chat 
 route (``POST /api/chats/seed``) and gets the chat's id back; the workspace then owes its owner
 the provider page and opens that chat on its first conversation.
 
-The page asks as soon as it loads, while the workspace is still being built, and the seed runs
-when the create attempt finishes (``WelcomeChatSeeder``), so a workspace the user enters some
-other way -- from the workspace list, after leaving the creation page -- still plays its
-arrival. A create whose creation page never asked (one made through the API alone) is not
-seeded.
+A workspace on a current template opens that chat itself on its first boot, whoever created
+it. The creation page still asks here once the create attempt is done, because it shows the chat
+and so needs its id: the chat app answers a first-run seed with the chat that is already there,
+or opens it when the workspace has not yet, and the workspace then reads the taken name as its
+own chat having been opened. Either order leaves one welcome chat.
 
-The seed goes to the chat app's own origin through ``mngr forward`` (``ChatAppForwardRoute``),
+For a workspace on a template from before that, the page asks as soon as it loads, while the
+workspace is still being built, and the seed runs when the create attempt finishes
+(``WelcomeChatSeeder.seed_if_owed``), so a workspace the user enters some other way -- from the
+workspace list, after leaving the creation page -- still plays its arrival. A create of such a
+workspace whose creation page never asked (one made through the API alone) is not seeded.
+
+The seed goes to the chat app's own origin through ``mngr forward`` (``WorkspaceServiceForwardRoute``),
 retried every quarter second while the forward cannot route it yet or the chat app is not ready
 to take it. When that route is not configured, or cannot deliver the seed (it keeps failing past
 its window, or answers the way only a route that cannot reach the chat app does), the seed falls
@@ -25,10 +31,8 @@ import base64
 import json
 import shlex
 import threading
-from collections.abc import Callable
 from collections.abc import Mapping
 from concurrent.futures import Future
-from pathlib import Path
 from typing import Final
 
 import httpx2
@@ -43,17 +47,22 @@ from tenacity import wait_fixed
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import info_span
 from imbue.imbue_common.mutable_model import MutableModel
-from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.agent_address import build_agent_address
-from imbue.minds.desktop_client.agent_creator import MNGR_FORWARD_SCHEME
-from imbue.minds.desktop_client.agent_creator import make_workspace_probe_client
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.in_workspace_mngr import in_workspace_failure_detail
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
+from imbue.minds.desktop_client.workspace_service_route import WorkspaceServiceForwardRoute
+from imbue.minds.desktop_client.workspace_service_route import describe_forward_transport_failure
+from imbue.minds.desktop_client.workspace_service_route import forward_answer_detail
+from imbue.minds.desktop_client.workspace_service_route import service_forward_host
 from imbue.minds.errors import MindError
 from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.mngr.primitives import AgentId
+from imbue.mngr_forward.primitives import ServiceLabel
 
 # The template's seeding script, relative to the repo root ``mngr exec`` runs from.
 SEED_SCRIPT_PATH: Final[str] = "system/scripts/seed_welcome_chat.py"
@@ -64,14 +73,13 @@ SEED_TIMEOUT_SECONDS: Final[float] = 150.0
 # The chat app's registered service name. Its origin through ``mngr forward`` is
 # ``chat.<workspace id>.localhost``: the forward resolves an origin label it holds no mapping for
 # as the service name itself, and the app's minted label is ``chat-<rand>``, never the bare name.
-CHAT_SERVICE_NAME: Final[str] = "chat"
+CHAT_SERVICE_NAME: Final[ServiceLabel] = ServiceLabel("chat")
 CHAT_SEED_PATH: Final[str] = "/api/chats/seed"
 # How long the forward route retries a seed it cannot deliver yet before the seed falls back to
 # ``mngr exec``: the chat app registers its service and reads its agent list a few seconds after
 # the shell the readiness probe waits for answers.
 FORWARD_SEED_WINDOW_SECONDS: Final[float] = 30.0
 FORWARD_SEED_RETRY_INTERVAL_SECONDS: Final[float] = 0.25
-FORWARD_SEED_REQUEST_TIMEOUT_SECONDS: Final[float] = 10.0
 
 
 # What the chat app's seed route is sent for every workspace: an empty chat that the workspace
@@ -84,6 +92,10 @@ class WelcomeChatOutcome(FrozenModel):
 
     chat_id: str = Field(default="", description="The seeded chat's id; empty when seeding failed")
     failure_detail: str = Field(default="", description="Why the chat was not seeded; empty on success")
+    is_refused_as_too_new: bool = Field(
+        default=False,
+        description="Whether nothing was sent because the workspace is too new for this build to act inside",
+    )
 
     @property
     def is_seeded(self) -> bool:
@@ -136,41 +148,12 @@ def seed_welcome_chat(mngr_caller: MngrCaller, workspace_address: str) -> Welcom
     return WelcomeChatOutcome(failure_detail=_failure_detail(result))
 
 
-class ChatAppForwardRoute(FrozenModel):
-    """How the desktop reaches a workspace's chat app through ``mngr forward``: the proxy's port and a client for it."""
+class ForwardSeedRetryWindow(FrozenModel):
+    """How long a seed the forward cannot deliver yet is retried before it falls back to mngr exec."""
 
-    forward_port: int = Field(description="The port the ``mngr forward`` proxy listens on, on loopback")
-    make_client: Callable[[], httpx2.Client] = Field(
-        description="Builds a client the proxy accepts: its session cookie set and its local CA trusted"
-    )
-    window_seconds: float = Field(
-        default=FORWARD_SEED_WINDOW_SECONDS,
-        description="How long a seed the route cannot deliver yet is retried before it falls back to mngr exec",
-    )
+    window_seconds: float = Field(default=FORWARD_SEED_WINDOW_SECONDS, description="How long the retries go on")
     retry_interval_seconds: float = Field(
         default=FORWARD_SEED_RETRY_INTERVAL_SECONDS, description="The wait between those retries"
-    )
-
-    def chat_app_url(self, path: str) -> str:
-        """The proxy's URL for a chat app path; which workspace's chat app rides the ``Host`` header."""
-        return f"{MNGR_FORWARD_SCHEME}://127.0.0.1:{self.forward_port}{path}"
-
-
-@pure
-def chat_app_forward_host(workspace_agent_id: AgentId) -> str:
-    """The ``Host`` the proxy routes to the workspace's chat app."""
-    return f"{CHAT_SERVICE_NAME}.{workspace_agent_id}.localhost"
-
-
-def make_chat_app_forward_route(forward_port: int, preauth_cookie: str, ca_cert_path: Path) -> ChatAppForwardRoute:
-    """The route through the running proxy, with the client configuration the workspace readiness probe uses."""
-    return ChatAppForwardRoute(
-        forward_port=forward_port,
-        make_client=lambda: make_workspace_probe_client(
-            preauth_cookie=preauth_cookie,
-            probe_timeout_seconds=FORWARD_SEED_REQUEST_TIMEOUT_SECONDS,
-            ca_cert_path=ca_cert_path,
-        ),
     )
 
 
@@ -187,23 +170,6 @@ class _SeedNotDeliverableYetError(MindError):
     """The forward could not route the seed yet, or the chat app was not ready for it; nothing acted on it."""
 
 
-def forward_answer_detail(response: httpx2.Response) -> str:
-    """The ``detail`` of a JSON error answer (the chat app's own words), else the bare status."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if isinstance(body, dict) and isinstance(body.get("detail"), str) and body["detail"]:
-        return body["detail"]
-    return f"HTTP {response.status_code}"
-
-
-def describe_forward_transport_failure(error: httpx2.TransportError) -> str:
-    # httpx2 leaves several transport errors without a message, so the class name is all there is then.
-    message = str(error)
-    return f"{type(error).__name__}: {message}" if message else type(error).__name__
-
-
 def _post_seed(client: httpx2.Client, url: str, host: str) -> httpx2.Response:
     """Post the seed once; raises ``_SeedNotDeliverableYetError`` for the failures that are safe to retry."""
     try:
@@ -218,7 +184,10 @@ def _post_seed(client: httpx2.Client, url: str, host: str) -> httpx2.Response:
 
 
 def seed_welcome_chat_through_forward(
-    route: ChatAppForwardRoute, client: httpx2.Client, workspace_agent_id: AgentId
+    route: WorkspaceServiceForwardRoute,
+    client: httpx2.Client,
+    workspace_agent_id: AgentId,
+    retry_window: ForwardSeedRetryWindow,
 ) -> ForwardSeedAttempt:
     """Post the seed to the workspace's chat app through the forward, retrying while it cannot be delivered yet.
 
@@ -229,19 +198,19 @@ def seed_welcome_chat_through_forward(
     to ``mngr exec``. Sending it again that way cannot open a second chat: the chat app refuses a
     seed whose name is taken.
     """
-    url = route.chat_app_url(CHAT_SEED_PATH)
-    host = chat_app_forward_host(workspace_agent_id)
+    url = route.service_url(CHAT_SEED_PATH)
+    host = service_forward_host(CHAT_SERVICE_NAME, workspace_agent_id)
     try:
         for attempt in Retrying(
             retry=retry_if_exception_type(_SeedNotDeliverableYetError),
-            stop=stop_after_delay(route.window_seconds),
-            wait=wait_fixed(route.retry_interval_seconds),
+            stop=stop_after_delay(retry_window.window_seconds),
+            wait=wait_fixed(retry_window.retry_interval_seconds),
             reraise=True,
         ):
             with attempt:
                 response = _post_seed(client, url, host)
     except _SeedNotDeliverableYetError as e:
-        return ForwardSeedAttempt(unavailable_reason=f"not delivered within {route.window_seconds:g}s: {e}")
+        return ForwardSeedAttempt(unavailable_reason=f"not delivered within {retry_window.window_seconds:g}s: {e}")
     except httpx2.TransportError as e:
         return ForwardSeedAttempt(unavailable_reason=f"the request failed: {describe_forward_transport_failure(e)}")
     status = response.status_code
@@ -263,34 +232,49 @@ def seed_welcome_chat_through_forward(
     return ForwardSeedAttempt(unavailable_reason=f"the forward answered {forward_answer_detail(response)}")
 
 
-def _seed_through_route(route: ChatAppForwardRoute, workspace_agent_id: AgentId) -> ForwardSeedAttempt:
+def _seed_through_route(
+    route: WorkspaceServiceForwardRoute, workspace_agent_id: AgentId, retry_window: ForwardSeedRetryWindow
+) -> ForwardSeedAttempt:
     try:
         client = route.make_client()
     except OSError as e:
         # The proxy's CA certificate could not be read.
         return ForwardSeedAttempt(unavailable_reason=f"its client could not be built: {e}")
     with client:
-        return seed_welcome_chat_through_forward(route, client, workspace_agent_id)
+        return seed_welcome_chat_through_forward(route, client, workspace_agent_id, retry_window)
 
 
 class WelcomeChatSeeder(MutableModel):
-    """Seeds each create attempt's welcome chat in its new workspace once, whether or not the creation page is there.
+    """Seeds each create attempt's welcome chat in its new workspace once, and answers its id to the creation page.
 
     The page asks while the workspace is still being built (``owe``), and the agent creator's
-    done hook seeds the workspace the moment the attempt finishes (``seed_if_owed``). A page
-    still open at that moment asks for the seed itself (``seed``) and waits on the one already
-    running instead of starting a second chat. A seed that failed is not kept, so the next ask
-    runs it again.
+    done hook seeds a workspace that does not open its own chat the moment the attempt finishes
+    (``seed_if_owed``). A page still open at that moment asks for the seed itself (``seed``) and
+    waits on the one already running instead of starting a second chat. A seed that failed is not
+    kept, so the next ask runs it again.
     """
 
     model_config = {"arbitrary_types_allowed": True}
 
     mngr_caller: MngrCaller = Field(frozen=True, description="How the seeding script is run in the workspace")
     backend_resolver: BackendResolverInterface = Field(frozen=True, description="Resolves the workspace's address")
-    chat_app_route: ChatAppForwardRoute | None = Field(
+    workspace_service_route: WorkspaceServiceForwardRoute | None = Field(
         default=None,
         frozen=True,
         description="Posts the seed to the chat app through mngr forward; None seeds through mngr exec alone",
+    )
+    forward_seed_retry_window: ForwardSeedRetryWindow = Field(
+        default_factory=ForwardSeedRetryWindow,
+        frozen=True,
+        description="How long a seed the forward cannot deliver yet is retried before it goes through mngr exec",
+    )
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Asked whether a workspace is too new to be seeded, and whether it opens its own welcome chat; "
+            "None seeds every workspace"
+        ),
     )
 
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
@@ -306,13 +290,43 @@ class WelcomeChatSeeder(MutableModel):
         with self._lock:
             return create_attempt_id in self._owed_attempts
 
+    def _is_opening_its_own_welcome_chat(self, workspace_agent_id: AgentId) -> bool:
+        """Whether the workspace's template opens the welcome chat at first boot.
+
+        That came with the template release in which a workspace holds its own update settings, which its
+        status names. A workspace that cannot be asked reads as one that does not: a seed sent to one that
+        does answers its chat, so seeding when unsure leaves one chat, and not seeding could leave none.
+        """
+        if self.workspace_routes is None:
+            return False
+        return self.workspace_routes.read_status(workspace_agent_id).is_holding_update_settings
+
     def seed_if_owed(self, create_attempt_id: CreateAttemptId, workspace_agent_id: AgentId) -> None:
-        """The agent creator's done hook: seed the workspace when its creation page asked for it."""
-        if self.is_owed(create_attempt_id):
-            self.seed(create_attempt_id, workspace_agent_id)
+        """The agent creator's done hook: seed a workspace that does not open its own welcome chat, when its
+        creation page asked for it.
+
+        CLEANUP: remove this hook, with ``owe``, ``is_owed`` and the page's ask while the workspace is being
+        built, once SECURITY_FLOOR_VERSION reaches the first template release in which a workspace opens its
+        own welcome chat at first boot.
+        """
+        if not self.is_owed(create_attempt_id):
+            return
+        if is_workspace_too_new(self.workspace_routes, workspace_agent_id):
+            logger.debug("Not seeding the welcome chat of {}: {}", workspace_agent_id, NEWER_WORKSPACE_SENTENCE)
+            return
+        if self._is_opening_its_own_welcome_chat(workspace_agent_id):
+            logger.debug("Not seeding the welcome chat of {}: the workspace opens its own", workspace_agent_id)
+            return
+        self.seed(create_attempt_id, workspace_agent_id)
 
     def seed(self, create_attempt_id: CreateAttemptId, workspace_agent_id: AgentId) -> WelcomeChatOutcome:
-        """Seed the finished attempt's workspace now, or wait for the seed already under way, and answer its outcome."""
+        """Seed the finished attempt's workspace now, or wait for the seed already under way, and answer its outcome.
+
+        For a workspace that opens its own welcome chat this answers that chat's id, which the creation page
+        shows. A workspace that is too new for this build is sent nothing, by either route.
+        """
+        if is_workspace_too_new(self.workspace_routes, workspace_agent_id):
+            return WelcomeChatOutcome(failure_detail=NEWER_WORKSPACE_SENTENCE, is_refused_as_too_new=True)
         own: Future[WelcomeChatOutcome] = Future()
         with self._lock:
             running = self._seed_by_attempt.get(create_attempt_id)
@@ -340,8 +354,10 @@ class WelcomeChatSeeder(MutableModel):
 
     def _deliver(self, workspace_agent_id: AgentId, address: str) -> WelcomeChatOutcome:
         """Seed through the forward when it can deliver the seed, else through mngr exec."""
-        if self.chat_app_route is not None:
-            attempt = _seed_through_route(self.chat_app_route, workspace_agent_id)
+        if self.workspace_service_route is not None:
+            attempt = _seed_through_route(
+                self.workspace_service_route, workspace_agent_id, self.forward_seed_retry_window
+            )
             if attempt.outcome is not None:
                 return attempt.outcome
             logger.info(

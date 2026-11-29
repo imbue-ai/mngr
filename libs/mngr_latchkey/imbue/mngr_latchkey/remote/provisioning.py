@@ -42,8 +42,10 @@ what the read found: the machine's own key and listen password are adopted
 from a machine already running under them. (What its forwarding extension
 presents to this computer is not provisioning's business: each connected
 desktop announces its own pair, on every discovery cycle, with
-:func:`imbue.mngr_latchkey.remote._machine.announce_device`.) A machine
-holding a store that neither it nor this computer knows the key to has the
+:func:`imbue.mngr_latchkey.remote._machine.announce_device` or, where the
+machine's doorway names the operation, with
+:func:`imbue.mngr_latchkey.remote.doorway_owner.announce_device_by_operation`.)
+A machine holding a store that neither it nor this computer knows the key to has the
 desktop's key tried against that store before the store is given up on; the
 read hands the store over whenever this computer has no key recorded for the
 machine, and the key is tried here, so that costs no extra operation and the
@@ -62,7 +64,9 @@ it has one; otherwise its store is given up and it starts again under a fresh
 key (see :func:`_resolve_machine_encryption_key`).
 """
 
+import shlex
 import time
+from collections.abc import Callable
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -74,6 +78,7 @@ from pydantic import SecretStr
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.pure import pure
+from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import OUTER_HOST_HOSTNAME_IN_CONTAINER
@@ -81,8 +86,9 @@ from imbue.mngr_latchkey.core import EncryptedCredentialStore
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.core import merge_minds_latchkey_config
+from imbue.mngr_latchkey.docker_bridge import DockerBridge
 from imbue.mngr_latchkey.docker_bridge import DockerBridgeAddressError
-from imbue.mngr_latchkey.docker_bridge import resolve_docker_bridge_address
+from imbue.mngr_latchkey.docker_bridge import resolve_docker_bridge
 from imbue.mngr_latchkey.encryption_key import LatchkeyEncryptionKeyPermissionError
 from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 from imbue.mngr_latchkey.migrations.interface import PermissionsFormatNewerError
@@ -91,6 +97,9 @@ from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationError
 from imbue.mngr_latchkey.migrations.runner import CURRENT_PERMISSIONS_FORMAT_VERSION
 from imbue.mngr_latchkey.primitives import MachinePolicyFingerprint
 from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
+from imbue.mngr_latchkey.remote._machine import COMMAND_TRANSPORT_FAILURES
+from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
+from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION
 
 # Re-exported (the redundant alias marks it as such): the desktop app's host
 # diagnostics name the machine's latchkey directory through it, to tail the
@@ -103,6 +112,7 @@ from imbue.mngr_latchkey.remote._machine import RemoteStateUpdate
 from imbue.mngr_latchkey.remote._machine import RemoteTunnelTarget
 from imbue.mngr_latchkey.remote._machine import apply_remote_state
 from imbue.mngr_latchkey.remote._machine import is_machine_newer_outcome
+from imbue.mngr_latchkey.remote._machine import machine_generation_write_command
 from imbue.mngr_latchkey.remote._machine import read_remote_state
 from imbue.mngr_latchkey.remote._mirror import generate_machine_encryption_key
 from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
@@ -113,7 +123,14 @@ from imbue.mngr_latchkey.remote._transfer import adopt_machine_permissions
 from imbue.mngr_latchkey.remote._transfer import adopt_machine_permissions_format_version
 from imbue.mngr_latchkey.remote._transfer import custom_service_registrations_of_config
 from imbue.mngr_latchkey.remote._transfer import is_policy_provisioned
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
+from imbue.mngr_latchkey.remote.credentials import keep_newer_machine_policy_apart
+from imbue.mngr_latchkey.remote.credentials import machine_policy_newer_than_this_build_reads
 from imbue.mngr_latchkey.remote.credentials import migrate_permissions_and_push
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
+from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
+from imbue.mngr_latchkey.remote.doorway_package import doorway_machine_marking_command
+from imbue.mngr_latchkey.remote.errors import DoorwayPackageUnavailableError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 
@@ -140,7 +157,9 @@ from imbue.mngr_latchkey.remote.package import remote_package_context
 from imbue.mngr_latchkey.remote.package import render_bootstrap_script
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import LatchkeyStoreError
+from imbue.mngr_latchkey.store import PERMISSIONS_FORMAT_VERSION_FILENAME
 from imbue.mngr_latchkey.store import dump_permissions_text
+from imbue.mngr_latchkey.store import forget_newer_machine_permissions
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.store import plugin_data_dir
 from imbue.mngr_latchkey.store import read_permissions_format_version
@@ -152,6 +171,12 @@ REMOTE_LOG_DIR: Final[Path] = DEFAULT_REMOTE_PACKAGE_LAYOUT.log_dir
 # Generous wall-clock ceiling: ``apt-get update`` + a NodeSource install +
 # ``npm install -g`` on a cold VPS routinely runs into the low minutes.
 _INSTALL_TIMEOUT_SECONDS: Final[float] = 300.0
+
+# Writing one small file: anything slower than this is a machine that is not answering.
+_MARK_GENERATION_TIMEOUT_SECONDS: Final[float] = 30.0
+
+# Reading one small file: anything slower than this is a machine that is not answering.
+_READ_POLICY_STAMP_TIMEOUT_SECONDS: Final[float] = 30.0
 
 # If the install round-trip exceeds this, something is degrading (slow apt
 # mirror, slow npm registry) even though it eventually succeeded; warn so we
@@ -184,8 +209,10 @@ class _MachineKeyDecision(FrozenModel):
 def provision_remote_gateway(
     host: OuterHostInterface,
     host_id: HostId,
-    container_ssh_user: str,
-    container_ssh_port: int,
+    # How the container's sshd is reached from the machine's own loopback, which only the reverse tunnel needs:
+    # ``None`` for a caller that has not got it, whose pass fails on a machine that needs the tunnel.
+    container_ssh_user: str | None,
+    container_ssh_port: int | None,
     latchkey: Latchkey,
     # This computer's own gateway listen password: what the hosts it
     # creates are given, and so what a machine being provisioned for the first
@@ -195,8 +222,20 @@ def provision_remote_gateway(
     # This computer, which grants from before grants named a desktop are attributed to when the machine's policy is
     # migrated.
     migration_context: PermissionsMigrationContext,
+    # Reads the doorway's package, which a machine of generation 2 is installed with, or ``None`` when this process
+    # was given none. Called only for such a machine, so a package that cannot be read costs no other machine its
+    # pass.
+    load_doorway_package: Callable[[], DoorwayMachinePackage] | None,
 ) -> None:
     """Stand up a VPS-resident latchkey gateway where the agent's container can reach it.
+
+    Which software that gateway is depends on the machine's generation, which
+    the pass's first command reads and never changes: the ``mngr-latchkey``
+    package described below for generation 1, and the doorway's package
+    (``load_doorway_package``) for generation 2. A machine that runs the doorway is
+    read and handed the same things, through the same documents; what differs
+    is that its container is not looked at and no reverse tunnel is wired,
+    since the doorway has none.
 
     Installs the package on the agent's outer host (the VPS) -- whose
     ``postinst`` loads the nftables policy that fences the gateway's port
@@ -217,8 +256,9 @@ def provision_remote_gateway(
     is then brought to the format this build reads and handed back (see
     :func:`~imbue.mngr_latchkey.remote.credentials.migrate_permissions_and_push`),
     so nothing here edits a policy in an older shape. A policy stamped newer
-    than this build knows is left as it is, with a warning: a gateway has to be
-    wired whichever build wrote its policy.
+    than this build knows is left as it is on the machine and is not adopted
+    over this computer's copy, with a warning: a gateway has to be wired
+    whichever build wrote its policy.
 
     An agent whose ``LATCHKEY_GATEWAY`` names its own loopback instead (see
     :func:`_does_container_need_reverse_tunnel` for how that is recognized)
@@ -242,10 +282,20 @@ def provision_remote_gateway(
     machine fails, and :class:`LatchkeyStoreError` if what was read from it
     cannot be stored here.
 
-    A machine whose software is of a newer generation than this build's
-    (:data:`~imbue.mngr_latchkey.remote._machine.MACHINE_GENERATION`) is left
-    alone: the pass's first command finds out, before anything is uploaded,
-    and the pass raises :class:`MachineNewerError` having changed nothing.
+    A machine whose software is of a newer generation than this build drives
+    (:data:`~imbue.mngr_latchkey.remote._machine.NEWEST_DRIVEN_MACHINE_GENERATION`)
+    is left alone: the pass's first command finds out, before anything is
+    uploaded, and the pass raises :class:`MachineNewerError` having changed
+    nothing. So is a machine that runs the doorway when ``load_doorway_package``
+    is ``None``, with :class:`DoorwayPackageUnavailableError`.
+
+    A machine that keeps a policy of its own
+    (:func:`~imbue.mngr_latchkey.remote.credentials.is_host_policy_this_computers_own`,
+    which the pass's read settles) changes its state through its doorway's
+    operations, and is handed only what those do not cover: the address its
+    gateway binds, and the listen password and the key when it holds none. No
+    policy, config or credential is sent to it, none of its policy is adopted
+    here, and nothing is migrated.
     """
     if host.is_local:
         logger.debug(
@@ -253,25 +303,51 @@ def provision_remote_gateway(
             host.get_name(),
         )
         return
-    listen_host = _resolve_bridge_listen_host(host)
-    context = remote_package_context(package_layout)
-    _install_remote_package(host, context, build_remote_package(context))
+    bridge = _resolve_bridge(host)
+    if bridge.machine_generation == DOORWAY_MACHINE_GENERATION:
+        if load_doorway_package is None:
+            raise DoorwayPackageUnavailableError(host.get_name())
+        install_doorway_package(host, package_layout.artifact_dir, load_doorway_package())
+        is_doorway_machine = True
+    elif bridge.machine_generation == MACHINE_GENERATION:
+        context = remote_package_context(package_layout)
+        _install_remote_package(host, context, build_remote_package(context))
+        is_doorway_machine = False
+    else:
+        raise RemoteGatewayError(
+            f"VPS {host.get_name()} is marked as generation {bridge.machine_generation}, which no package of "
+            "this build is for"
+        )
+    listen_host = bridge.address
     latchkey_directory = latchkey.latchkey_directory
     recorded_key = _recorded_machine_encryption_key(latchkey_directory, host_id)
     # Without a recorded key, deciding one may mean trying the desktop's key
-    # against the machine's store, so the store comes back with this read.
+    # against the machine's store, so the store comes back with this read. The
+    # container is looked at only to decide the reverse tunnel, which a machine
+    # that runs the doorway never has.
     state = read_remote_state(
         host,
-        RemoteStateRequest(container_host_id=host_id, is_credential_store_included=recorded_key is None),
+        RemoteStateRequest(
+            container_host_id=None if is_doorway_machine else host_id,
+            is_credential_store_included=recorded_key is None,
+        ),
         host_id,
     )
+    record_operations_named_by_machine(plugin_data_dir(latchkey_directory), host_id, state.operations)
     key_decision = _resolve_machine_encryption_key(latchkey, host_id, state, recorded_key)
     listen_password = _resolve_machine_gateway_password(latchkey_directory, host_id, state, desktop_gateway_password)
+    if is_host_policy_this_computers_own(plugin_data_dir(latchkey_directory), host_id):
+        _provision_machine_that_keeps_its_own_policy(
+            host, host_id, latchkey, state, key_decision, listen_password, listen_host
+        )
+        return
+    # CLEANUP: delete the rest of this pass, with the seed, the config and the migration it sends, in phase 14 of
+    # specs/web-desktop-consolidation/spec.md, once every machine keeps a policy of its own.
     # CLEANUP: drop the tunnel target together with the reverse tunnel; see the
     # comment above ``_does_container_need_reverse_tunnel``.
     tunnel = (
-        RemoteTunnelTarget(host_id=host_id, ssh_user=container_ssh_user, ssh_port=container_ssh_port)
-        if _does_container_need_reverse_tunnel(host, host_id, state)
+        _reverse_tunnel_target(host, host_id, container_ssh_user, container_ssh_port)
+        if not is_doorway_machine and _does_container_need_reverse_tunnel(host, host_id, state)
         else None
     )
     seed = _policy_to_seed(latchkey_directory, host_id, state)
@@ -294,10 +370,289 @@ def provision_remote_gateway(
     if key_decision.is_decided_here:
         _record_machine_encryption_key(latchkey_directory, host_id, key_decision.key)
     adopt_machine_custom_services(latchkey, host_id, custom_service_registrations_of_config(config_json, host_id))
+    data_dir = plugin_data_dir(latchkey_directory)
+    newer_permissions_json = machine_policy_newer_than_this_build_reads(
+        host_id, state.permissions_json, state.permissions_format_version
+    )
+    if newer_permissions_json is not None:
+        keep_newer_machine_policy_apart(data_dir, host_id, newer_permissions_json, state.permissions_format_version)
+        logger.warning(
+            "Leaving the permissions of host {} as its machine holds them, and this computer's copy as it is: they "
+            "are in format version {}, which this build cannot read",
+            host_id,
+            state.permissions_format_version,
+        )
+        return
+    forget_newer_machine_permissions(data_dir, host_id)
     if seed is None and state.permissions_json is not None:
         adopt_machine_permissions(latchkey_directory, host_id, state.permissions_json)
         adopt_machine_permissions_format_version(latchkey_directory, host_id, state.permissions_format_version)
     _migrate_adopted_permissions_and_push(host, latchkey, host_id, migration_context, policy_fingerprint)
+
+
+def _provision_machine_that_keeps_its_own_policy(
+    host: OuterHostInterface,
+    host_id: HostId,
+    latchkey: Latchkey,
+    state: RemoteMachineState,
+    key_decision: _MachineKeyDecision,
+    listen_password: str,
+    listen_host: str,
+) -> None:
+    """Hand a machine that changes its own state through operations the little a pass still sends it.
+
+    The address its gateway binds, with the restart that makes it bind there,
+    every time. Its listen password only when it holds none, and its key the
+    same way, with the removal of a store nobody holds the key to: without a
+    key the machine can keep no credential, and no operation hands it one.
+    The custom services its config registers are adopted here as they were
+    read, since nothing is merged into that config from this computer.
+
+    Raises:
+        RemoteGatewayError: when the machine does not take the update, or the
+            key it took cannot be recorded.
+        LatchkeyStoreError: when the machine's custom services cannot be
+            stored here.
+    """
+    is_key_missing = state.encryption_key is None
+    update = RemoteStateUpdate(
+        is_credential_store_abandoned=is_key_missing and key_decision.is_store_abandoned,
+        encryption_key=key_decision.key if is_key_missing else None,
+        listen_password=listen_password if state.listen_password is None else None,
+        gateway_listen_host=listen_host,
+        is_gateway_restarted=True,
+    )
+    with log_span("Applying the gateway address of host {} to VPS {}", host_id, host.get_name()):
+        apply_remote_state(host, update, host_id)
+    if key_decision.is_decided_here:
+        _record_machine_encryption_key(latchkey.latchkey_directory, host_id, key_decision.key)
+    adopt_machine_custom_services(
+        latchkey, host_id, custom_service_registrations_of_config(state.config_json, host_id)
+    )
+    forget_newer_machine_permissions(plugin_data_dir(latchkey.latchkey_directory), host_id)
+
+
+def _reverse_tunnel_target(
+    host: OuterHostInterface, host_id: HostId, container_ssh_user: str | None, container_ssh_port: int | None
+) -> RemoteTunnelTarget:
+    """Where the reverse tunnel into the host's container connects. Raises :class:`RemoteGatewayError` when the caller could not say."""
+    if container_ssh_user is None or container_ssh_port is None:
+        raise RemoteGatewayError(
+            f"The container of host {host_id} on VPS {host.get_name()} reaches its gateway over the reverse "
+            "tunnel, which only the pass of a running ``mngr latchkey forward`` can wire"
+        )
+    return RemoteTunnelTarget(host_id=host_id, ssh_user=container_ssh_user, ssh_port=container_ssh_port)
+
+
+def set_machine_generation(
+    host: OuterHostInterface,
+    host_id: HostId,
+    # The generation the machine is to run: the ``mngr-latchkey`` package's, or the doorway's.
+    target_generation: int,
+    latchkey: Latchkey,
+    desktop_gateway_password: str,
+    package_layout: RemotePackageLayout,
+    migration_context: PermissionsMigrationContext,
+    doorway_package: DoorwayMachinePackage | None,
+) -> None:
+    """Move a machine to another generation of its software, and install that generation's package.
+
+    The machine is marked first and provisioned second, which is the order a
+    machine marked for the doorway when it is created goes through: the pass
+    installs the software of the generation the machine is marked as. A
+    machine that is moved keeps its key, its gateway's password and its
+    credential store. A doorway rewrites the machine's policy as it starts, in
+    format 2: the grants for the user's computers leave it for
+    ``device_grants_before_split.json``. A machine
+    already of the target generation is provisioned again, which repairs it.
+
+    A machine is not moved to the doorway while its container reaches the
+    gateway over the reverse tunnel, which the doorway does not have. A machine
+    is not moved back from the doorway once its doorway has rewritten its
+    policy in a format the ``mngr-latchkey`` package's side does not read: that
+    policy lets every agent call the routes a computer answers, because each
+    computer decides those for itself, and this computer would adopt it as the
+    whole of what the workspace may do here.
+
+    Raises:
+        MachineNewerError: when the machine's software is of a newer
+            generation than this build drives.
+        RemoteGatewayError: when the machine is local, the target is not a
+            generation this build drives, the machine is marked as a
+            generation this build does not know, the doorway's package was
+            not given for a move to the doorway, the machine needs the
+            reverse tunnel, its doorway has rewritten its policy, or a step
+            against the machine fails.
+    """
+    if host.is_local:
+        raise RemoteGatewayError(f"Host {host_id} runs on this computer and has no machine of its own to move")
+    if target_generation not in (MACHINE_GENERATION, DOORWAY_MACHINE_GENERATION):
+        raise RemoteGatewayError(
+            f"Generation {target_generation} is not one this build drives "
+            f"({MACHINE_GENERATION} or {DOORWAY_MACHINE_GENERATION})"
+        )
+    if target_generation == DOORWAY_MACHINE_GENERATION and doorway_package is None:
+        raise RemoteGatewayError(
+            f"Moving VPS {host.get_name()} to the doorway needs the doorway's package (--doorway-package-directory)"
+        )
+    bridge = _resolve_bridge(host)
+    if bridge.machine_generation not in (MACHINE_GENERATION, DOORWAY_MACHINE_GENERATION):
+        raise RemoteGatewayError(
+            f"VPS {host.get_name()} is marked as generation {bridge.machine_generation}, which this build does "
+            "not know; the machine keeps its mark and its software"
+        )
+    is_moving_to_doorway = (
+        target_generation == DOORWAY_MACHINE_GENERATION and bridge.machine_generation != DOORWAY_MACHINE_GENERATION
+    )
+    if is_moving_to_doorway:
+        _refuse_machine_that_needs_reverse_tunnel(host, host_id)
+    is_moving_back_from_doorway = (
+        target_generation == MACHINE_GENERATION and bridge.machine_generation == DOORWAY_MACHINE_GENERATION
+    )
+    if is_moving_back_from_doorway:
+        _refuse_machine_whose_doorway_rewrote_its_policy(host, host_id)
+    if bridge.machine_generation != target_generation:
+        with log_span(
+            "Marking VPS {} as generation {} (it was {})",
+            host.get_name(),
+            target_generation,
+            bridge.machine_generation,
+        ):
+            _mark_machine_generation(
+                host,
+                machine_generation_write_command(package_layout.generation_file, target_generation),
+                target_generation,
+            )
+    provision_remote_gateway(
+        host,
+        host_id=host_id,
+        container_ssh_user=None,
+        container_ssh_port=None,
+        latchkey=latchkey,
+        desktop_gateway_password=desktop_gateway_password,
+        package_layout=package_layout,
+        migration_context=migration_context,
+        load_doorway_package=None if doorway_package is None else _loader_of_package_already_read(doorway_package),
+    )
+
+
+def _mark_machine_generation(host: OuterHostInterface, marking_command: str, generation: int) -> None:
+    """Run the command that marks a machine as of ``generation``. Raises :class:`RemoteGatewayError` when it does not land."""
+    try:
+        result = host.execute_idempotent_command(marking_command, timeout_seconds=_MARK_GENERATION_TIMEOUT_SECONDS)
+    except COMMAND_TRANSPORT_FAILURES as e:
+        raise RemoteGatewayError(f"Failed to mark VPS {host.get_name()} as generation {generation}: {e}") from e
+    if not result.success:
+        raise RemoteGatewayError(
+            f"Failed to mark VPS {host.get_name()} as generation {generation}: "
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        )
+
+
+def install_doorway_on_new_machine(
+    host: OuterHostInterface,
+    host_id: HostId,
+    # Where on the machine the package is uploaded to before it is installed.
+    artifact_dir: Path,
+    package: DoorwayMachinePackage,
+) -> None:
+    """Leave a machine nobody owns yet running the doorway, with an address for it to bind.
+
+    For whatever creates a machine, to run before any desktop's provisioning
+    pass reaches it. Three steps against the machine, in this order: it is
+    marked for the doorway, the doorway's package is uploaded and installed,
+    and it is sent the address its doorway binds, which is its docker bridge's.
+    The address is resolved before the mark, so a machine whose software is of
+    a newer generation keeps its mark, and one with no bridge to bind is left
+    as it was.
+
+    The machine is sent no key and no listen password. Its doorway creates the
+    key when it first starts, and the password is decided by whoever creates
+    the machine's first workspace, so the doorway serves no agents until then.
+    That is also why the update asks for no restart: a doorway fails an update
+    that asks for one and leaves it serving no agents.
+
+    Raises:
+        MachineNewerError: when the machine's software is of a newer
+            generation than this build drives.
+        RemoteGatewayError: when the machine is local, cannot be marked, has
+            no docker bridge address, does not take the package, or does not
+            take the address.
+        MngrError: when the machine cannot be reached while the package is
+            uploaded or installed, as the host itself reports it.
+    """
+    if host.is_local:
+        raise RemoteGatewayError(f"Host {host_id} runs on this computer and has no machine of its own to install on")
+    bridge = _resolve_bridge(host)
+    with log_span("Marking VPS {} as generation {}", host.get_name(), DOORWAY_MACHINE_GENERATION):
+        _mark_machine_generation(host, doorway_machine_marking_command(), DOORWAY_MACHINE_GENERATION)
+    install_doorway_package(host, artifact_dir, package)
+    with log_span("Applying the gateway address of host {} to VPS {}", host_id, host.get_name()):
+        apply_remote_state(host, RemoteStateUpdate(gateway_listen_host=bridge.address), host_id)
+
+
+@pure
+def _loader_of_package_already_read(package: DoorwayMachinePackage) -> Callable[[], DoorwayMachinePackage]:
+    """What a pass is handed in place of a read, by a caller that read the doorway's package before it touched the machine."""
+    return lambda: package
+
+
+def _refuse_machine_that_needs_reverse_tunnel(host: OuterHostInterface, host_id: HostId) -> None:
+    """Raise :class:`RemoteGatewayError` for a machine whose container reaches the gateway over the reverse tunnel.
+
+    The machine still runs the ``mngr-latchkey`` package here, whose read
+    looks at the container. A machine no pass has provisioned has no such
+    command, and fails the read.
+    """
+    state = read_remote_state(
+        host, RemoteStateRequest(container_host_id=host_id, is_credential_store_included=False), host_id
+    )
+    if _does_container_need_reverse_tunnel(host, host_id, state):
+        raise RemoteGatewayError(
+            f"The container of host {host_id} on VPS {host.get_name()} reaches its gateway over the reverse "
+            "tunnel, which the doorway does not have; the machine keeps its current software"
+        )
+
+
+@pure
+def machine_policy_stamp_command() -> str:
+    """The POSIX ``sh`` command that prints the stamp of a machine's policy from the machine's own files, or nothing for a machine that holds none."""
+    stamp_file = f'"$HOME"/{REMOTE_LATCHKEY_DIR_NAME}/{PERMISSIONS_FORMAT_VERSION_FILENAME}'
+    return f"if [ -e {stamp_file} ]; then cat {stamp_file}; fi"
+
+
+def _refuse_machine_whose_doorway_rewrote_its_policy(host: OuterHostInterface, host_id: HostId) -> None:
+    """Raise :class:`RemoteGatewayError` for a machine whose policy is in a format newer than this build writes.
+
+    The stamp is read from the machine's files and not through its doorway,
+    so that a machine whose doorway does not answer, and never rewrote its
+    policy, can still be moved back.
+    """
+    try:
+        result = host.execute_idempotent_command(
+            machine_policy_stamp_command(), timeout_seconds=_READ_POLICY_STAMP_TIMEOUT_SECONDS
+        )
+    except COMMAND_TRANSPORT_FAILURES as e:
+        raise RemoteGatewayError(f"Failed to read the policy's format of VPS {host.get_name()}: {e}") from e
+    if not result.success:
+        raise RemoteGatewayError(
+            f"Failed to read the policy's format of VPS {host.get_name()}: "
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        )
+    stamp = result.stdout.strip()
+    if stamp == "":
+        return
+    if not stamp.isdecimal():
+        raise RemoteGatewayError(
+            f"The policy of host {host_id} on VPS {host.get_name()} is stamped with a format that cannot be "
+            f"read ({stamp!r}); the machine keeps its current software"
+        )
+    if int(stamp) > CURRENT_PERMISSIONS_FORMAT_VERSION:
+        raise RemoteGatewayError(
+            f"The doorway of VPS {host.get_name()} has rewritten the policy of host {host_id} in format "
+            f"{stamp}, which the mngr-latchkey package's side does not read "
+            f"(it reads up to {CURRENT_PERMISSIONS_FORMAT_VERSION}); the machine keeps its current software"
+        )
 
 
 def _migrate_adopted_permissions_and_push(
@@ -364,15 +719,69 @@ def _install_remote_package(
             render_bootstrap_script(context, artifact), timeout_seconds=_INSTALL_TIMEOUT_SECONDS
         )
         elapsed_seconds = time.monotonic() - started_at
+    _judge_package_install(
+        host_name,
+        f"latchkey gateway package {artifact.version}",
+        result,
+        elapsed_seconds,
+        PLUGIN_SKIPPED_MESSAGE_PREFIX,
+    )
+
+
+def install_doorway_package(host: OuterHostInterface, artifact_dir: Path, package: DoorwayMachinePackage) -> None:
+    """Upload the doorway's package and run the script that installs it (and what it depends on).
+
+    The script is the doorway's own, sent as the text of one remote command
+    after a line that names where the package was uploaded. It installs only
+    on a machine marked for the doorway, and is idempotent in the ways the
+    ``mngr-latchkey`` package's is. Installing the doorway removes that
+    package, which the doorway's conflicts with. Raises
+    :class:`RemoteGatewayError` if the package cannot be read here or the
+    install fails, and :class:`MachineNewerError` if the script found the
+    machine's software of a newer generation, or its policy in a format the
+    package's doorway does not know, and installed nothing.
+    """
+    host_name = host.get_name()
+    artifact_path = artifact_dir / package.package_filename
+    try:
+        package_content = package.package_path.read_bytes()
+    except OSError as e:
+        raise RemoteGatewayError(f"Failed to read the doorway package {package.package_path}: {e}") from e
+    with log_span("Installing doorway package {} on VPS {}", package.package_version, host_name):
+        # Atomic, so the rename replaces whatever another local user planted at this predictable path.
+        host.write_file(artifact_path, package_content, is_atomic=True)
+        started_at = time.monotonic()
+        result = host.execute_idempotent_command(
+            f"_dw_deb={shlex.quote(str(artifact_path))}\n{package.bootstrap_script}",
+            timeout_seconds=_INSTALL_TIMEOUT_SECONDS,
+        )
+        elapsed_seconds = time.monotonic() - started_at
+    _judge_package_install(
+        host_name,
+        f"doorway package {package.package_version}",
+        result,
+        elapsed_seconds,
+        package.plugin_skipped_message_prefix,
+    )
+
+
+def _judge_package_install(
+    host_name: str,
+    package_description: str,
+    result: CommandResult,
+    elapsed_seconds: float,
+    plugin_skipped_message_prefix: str,
+) -> None:
+    """Raise for an install that failed or stopped at a newer machine, and log what one that succeeded had to say."""
     if not result.success:
         raise RemoteGatewayError(
-            "Failed to install latchkey gateway package {} on VPS {}: {}".format(
-                artifact.version, host_name, result.stderr.strip() or result.stdout.strip()
+            "Failed to install {} on VPS {}: {}".format(
+                package_description, host_name, result.stderr.strip() or result.stdout.strip()
             )
         )
     if is_machine_newer_outcome(result.stdout):
         raise MachineNewerError(host_name)
-    for skipped_plugin in _skipped_plugin_reports(result.stderr):
+    for skipped_plugin in _skipped_plugin_reports(result.stderr, plugin_skipped_message_prefix):
         logger.warning(
             "VPS {} runs without latchkey plugin {}; its services are unavailable there until a later "
             "provisioning pass installs it",
@@ -381,30 +790,29 @@ def _install_remote_package(
         )
     if elapsed_seconds > _SLOW_INSTALL_WARNING_THRESHOLD_SECONDS:
         logger.warning(
-            "Installing the latchkey gateway package on VPS {} took {:.0f}s",
+            "Installing the {} on VPS {} took {:.0f}s",
+            package_description,
             host_name,
             elapsed_seconds,
         )
 
 
 @pure
-def _skipped_plugin_reports(install_stderr: str) -> tuple[str, ...]:
-    """What the package's ``postinst`` said of each latchkey plugin it skipped: the plugin's name and why."""
+def _skipped_plugin_reports(install_stderr: str, message_prefix: str) -> tuple[str, ...]:
+    """What a package's ``postinst`` said of each latchkey plugin it skipped: the plugin's name and why."""
     return tuple(
-        line.removeprefix(PLUGIN_SKIPPED_MESSAGE_PREFIX)
-        for line in install_stderr.splitlines()
-        if line.startswith(PLUGIN_SKIPPED_MESSAGE_PREFIX)
+        line.removeprefix(message_prefix) for line in install_stderr.splitlines() if line.startswith(message_prefix)
     )
 
 
-def _resolve_bridge_listen_host(host: OuterHostInterface) -> str:
-    """The VPS's docker bridge address, which the gateway binds.
+def _resolve_bridge(host: OuterHostInterface) -> DockerBridge:
+    """The VPS's docker bridge address, which the gateway binds, and the generation of the machine's software.
 
     Raises :class:`RemoteGatewayError` rather than falling back to a wildcard
     bind, which on a VPS would put the gateway on the public interface.
     """
     try:
-        return resolve_docker_bridge_address(host)
+        return resolve_docker_bridge(host)
     except DockerBridgeAddressError as e:
         raise RemoteGatewayError(
             "Refusing to bind the latchkey gateway on VPS {} to a public/wildcard interface: {}".format(

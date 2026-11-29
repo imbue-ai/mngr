@@ -18,6 +18,7 @@ from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAtte
 from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.primitives import LaunchMode
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import HostId
 
 
 def _live_info(
@@ -47,6 +48,7 @@ def _record(
     host_name: str = "my-workspace",
     display_name: str = "My Machine",
     agent_id: str | None = None,
+    host_id: str | None = None,
     error: str | None = None,
     created_at: datetime | None = None,
 ) -> PendingCreateAttemptRecord:
@@ -58,6 +60,7 @@ def _record(
         created_at=effective_created_at,
         updated_at=effective_created_at,
         agent_id=agent_id,
+        host_id=host_id,
         error=error,
         request=PendingCreateAttemptRequest(
             repo_source="https://example.com/repo.git",
@@ -124,6 +127,19 @@ def test_record_without_live_create_attempt_derives_interrupted_or_failed() -> N
     assert kind_by_id[failed.create_attempt_id] is CreateAttemptRowKind.FAILED
     failed_row = next(row for row in rows if row.create_attempt_id == failed.create_attempt_id)
     assert failed_row.error == "boom"
+
+
+def test_a_record_of_a_create_that_failed_after_its_machine_was_made_produces_no_row_once_no_live_attempt_is_behind_it() -> (
+    None
+):
+    record = _record(
+        "create-attempt-" + "e" * 32,
+        PendingCreateAttemptState.FAILED,
+        agent_id=str(AgentId()),
+        host_id=str(HostId.generate()),
+        error="The new workspace did not take the settings it was created with.",
+    )
+    assert derive_create_attempt_rows([], [record], frozenset()) == []
 
 
 def test_done_record_without_live_create_attempt_produces_no_row() -> None:

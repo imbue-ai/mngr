@@ -1,6 +1,6 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnyVnode } from "../../../testing";
+import type { AnyVnode, SharePanelOptionOverrides } from "../../../testing";
 import {
   allText,
   attrsOf,
@@ -30,8 +30,8 @@ import type {
   MachineSharingResponse,
   VisitingAgentEntry,
 } from "../../../models/workspaceOptions";
-import { RESOLVE_USER_URL } from "../../../models/workspaceOptions";
-import type { Grant, SharePanelModelOptions } from "../../../models/sharePanel";
+import { isResolveUserRequest, UNVERIFIED_REFUSAL_STATUS } from "../../../testing";
+import type { Grant } from "../../../models/sharePanel";
 import { SharePanelModel } from "../../../models/sharePanel";
 import { slackConnection } from "../../../models/workspacePermissions.testing";
 import { clearAppContextForTests, registerAppContext } from "../../../app-context";
@@ -57,13 +57,14 @@ const WHOLE = "system_interface";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  clearAppContextForTests();
 });
 
 /** A loaded panel over `response`, with the shared fixture's two apps: `web`,
  * whose address the backend knows, and `docs`, whose it does not. */
 async function readyPanel(
   response: Partial<MachineSharingResponse> = {},
-  overrides: Partial<SharePanelModelOptions> = {},
+  overrides: SharePanelOptionOverrides = {},
 ): Promise<SharePanelModel> {
   const model = new SharePanelModel(
     sharePanelOptions({
@@ -85,13 +86,15 @@ async function readyPanel(
     }),
   );
   await model.load();
+  // The read of the outcomes that a load leaves behind it has landed too.
+  await settle();
   return model;
 }
 
 /** A published panel whose link is live. */
 async function publishedPanel(
   response: Partial<MachineSharingResponse> = {},
-  overrides: Partial<SharePanelModelOptions> = {},
+  overrides: SharePanelOptionOverrides = {},
 ): Promise<SharePanelModel> {
   return readyPanel(
     { enabled: true, url: "https://m.relay.example/", ...response },
@@ -1039,6 +1042,7 @@ describe("ShareTab while its first read is out", () => {
       }),
     );
     void share.load();
+    await settle();
 
     hooksOf(renderTab(share)).oncreate();
     hooksOf(renderTab(share)).onupdate();
@@ -1052,6 +1056,7 @@ describe("ShareTab while its first read is out", () => {
     await settle();
     hooksOf(renderTab(share)).onupdate();
     hooksOf(renderTab(share)).onupdate();
+    await settle();
 
     expect(urls.filter((url) => url.endsWith("/agents"))).toHaveLength(1);
   });
@@ -1389,7 +1394,7 @@ describe("ShareTab mobile access link", () => {
   it("shows an unverified-email refusal as an ordinary failed send, the refusal behind See details", async () => {
     const share = await linkablePanel(UNVERIFIED_REFUSAL, {
       ok: false,
-      status: 409,
+      status: UNVERIFIED_REFUSAL_STATUS,
     });
 
     pressMobileLink(renderTab(share));
@@ -1723,7 +1728,7 @@ describe("ShareTab grant list", () => {
       { enabled: true, url: "https://m.relay.example/" },
       {
         fetchJson: (url: string, init?: RequestInit) =>
-          url === RESOLVE_USER_URL || init?.method === "PUT"
+          isResolveUserRequest(url) || init?.method === "PUT"
             ? new Promise(() => undefined)
             : Promise.resolve({
                 ok: true,
@@ -2662,7 +2667,7 @@ describe("ShareTab while the link is being prepared", () => {
       { enabled: true, url: "https://m.relay.example/" },
       {
         fetchJson: (url: string, init?: RequestInit) =>
-          url === RESOLVE_USER_URL || init?.method === "PUT"
+          isResolveUserRequest(url) || init?.method === "PUT"
             ? new Promise(() => undefined)
             : Promise.resolve({
                 ok: true,
@@ -2731,7 +2736,7 @@ describe("ShareTab row states together", () => {
       {
         monotonicNowMs: () => now,
         fetchJson: (url: string, init?: RequestInit) => {
-          if (url === RESOLVE_USER_URL) return new Promise(() => undefined);
+          if (isResolveUserRequest(url)) return new Promise(() => undefined);
           if (init?.method === "PUT") {
             if (!isFirstWrite) return new Promise(() => undefined);
             isFirstWrite = false;
@@ -3277,6 +3282,7 @@ describe("ShareTab invitations", () => {
       inviteControl(rowByText(renderTab(share), "friend@example.com")),
     ).toBeUndefined();
 
+    await settle();
     answer({ ok: true, status: 200, body: { outcome: "too_soon" } });
     await inviting;
     await settle();
@@ -3289,7 +3295,10 @@ describe("ShareTab invitations", () => {
   });
 
   it("shows an unverified-email refusal as an ordinary failed invite, the refusal behind See details", async () => {
-    const { share, friend } = await invitedFriend(UNVERIFIED_REFUSAL);
+    const { share, friend } = await invitedFriend(UNVERIFIED_REFUSAL, {
+      ok: false,
+      status: UNVERIFIED_REFUSAL_STATUS,
+    });
 
     const refusal = refusalOf(rowByText(renderTab(share), "friend@example.com"));
     expect(allText(refusal)).toContain(
@@ -4423,6 +4432,7 @@ describe("ShareTab mobile access coach bubble", () => {
 
     expect(bubbleOf(byId(renderTab(share), "ws-share-mobile-link"))).toBeDefined();
 
+    await settle();
     answer({
       ok: true,
       status: 200,

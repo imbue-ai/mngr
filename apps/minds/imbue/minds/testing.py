@@ -78,6 +78,21 @@ def fetch_default_workspace_template_file(repo_relative_path: str) -> str | None
         return None
 
 
+def is_default_workspace_template_file_absent(repo_relative_path: str) -> bool:
+    """Whether GitHub answers that default-workspace-template's default branch has no such file (a 404).
+
+    For a test of a file that a template change not yet on the default branch adds: there is nothing to hold
+    until it lands, which is not the same as the fetch failing.
+    """
+    url = f"https://api.github.com/repos/{DEFAULT_WORKSPACE_TEMPLATE_OWNER_REPO}/contents/{repo_relative_path}"
+    try:
+        response = httpx2.get(url, headers=_github_api_headers(), timeout=30.0, follow_redirects=True)
+    except httpx2.HTTPError as e:
+        logger.warning("Failed to ask whether {} exists: {}", url, e)
+        return False
+    return response.status_code == 404
+
+
 def stacked_create_template_published_ports(
     settings: Mapping[str, Any], template_names: Sequence[str]
 ) -> tuple[PublishedPortDeclaration, ...]:

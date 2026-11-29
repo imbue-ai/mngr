@@ -1,5 +1,7 @@
 import pytest
 
+from imbue.minds.desktop_client.e2e_workspace_runner import PageFetchAnswer
+from imbue.minds.smoke_tests.app_flows import is_mint_refused_for_unsynced_record
 from imbue.minds.smoke_tests.app_flows import is_sharing_enabled
 from imbue.minds.smoke_tests.app_flows import is_workspace_gone
 from imbue.minds.smoke_tests.app_flows import share_url_for_service
@@ -47,3 +49,22 @@ def test_a_workspace_is_gone_when_unlisted_or_listed_without_a_live_host() -> No
     assert is_workspace_gone([{"agent_id": agent_id, "host_state": "DESTROYED"}], agent_id) is True
     assert is_workspace_gone([{"agent_id": agent_id, "host_state": "RUNNING"}], agent_id) is False
     assert is_workspace_gone([{"agent_id": agent_id, "host_state": "STOPPING"}], agent_id) is False
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "is_refused_for_unsynced_record"),
+    [
+        (403, '{"detail": "No active workspace record for this workspace"}', True),
+        (403, '{"detail": {"code": "email_not_verified", "message": "Verify your email"}}', False),
+        (403, '{"error": "Only Imbue Studio\'s own page may send this request", "code": "REFUSED"}', False),
+        (403, "Forbidden", False),
+        (403, "", False),
+        (404, '{"detail": "No active workspace record for this workspace"}', False),
+        (200, '{"key": "key-for-test", "base_url": "https://llm.example.com"}', False),
+    ],
+)
+def test_only_the_connector_s_refusal_for_a_missing_record_is_worth_minting_again(
+    status: int, body: str, is_refused_for_unsynced_record: bool
+) -> None:
+    answer = PageFetchAnswer(status=status, body=body)
+    assert is_mint_refused_for_unsynced_record(answer) is is_refused_for_unsynced_record

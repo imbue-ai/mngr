@@ -1,15 +1,16 @@
-// SPA entry: read the inlined bootstrap, seed the stores, open the channel,
-// wire the Electron bridge, and mount the router.
+// SPA entry: open the account, read the bootstrap, seed the stores, start
+// the state feed, wire the Electron bridge, and mount the router.
 
 import m from "mithril";
 import "@fontsource/besley/500.css";
 import "./style.css";
 import { registerAppContext } from "./app-context";
-import { UiChannelClient } from "./channel/client";
 import { electronBridge, isBrowserSwitcherChord } from "./electron-bridge";
 import { installCursorHidingWhileTyping } from "./hide-cursor-while-typing";
+import { AccountGateModel } from "./models/accountGate";
 import { bootFromBootstrap, createEmptyStores } from "./models/boot";
 import { onboardingProgress } from "./models/onboarding";
+import { followWindowAttention } from "./models/readingMoments";
 import { LOCAL_PROFILE_USER_ID } from "./models/providers";
 import {
   NotificationGestures,
@@ -17,18 +18,23 @@ import {
 } from "./models/notificationsUi";
 import { consumeWebLoginParams, webLogin } from "./models/webLogin";
 import { clientPermissionPrompt } from "./models/clientPermissions";
-import { installProfiling } from "./profiling";
+import type { FeedHandlers } from "./platform/adapter";
+import { getPlatform } from "./platform/current";
 import { mountRouter, navigateExternalUrl } from "./router";
+import { AccountGate } from "./views/shell/AccountGate";
 import { ShellState } from "./views/shell/shell-state";
 import { installTooltips } from "./views/shell/tooltips";
 import { setRelayedWindowFocus } from "./window-focus";
 import { setScreenLocked } from "./screen-lock";
 
-function main(): void {
-  const bootstrap = window.__MINDS_BOOTSTRAP__;
-  // Installed before anything fetches, so the first request already carries
+/** `openAccountId` is the one account the platform shows, where it has one
+ * and the page was served with no state that names it. */
+function main(root: HTMLElement, openAccountId: string | null): void {
+  const platform = getPlatform();
+  const bootstrap = platform.readBootstrap();
+  // Started before anything fetches, so the first request already carries
   // its traceparent and lands in the trace.
-  if (bootstrap?.profiling?.is_enabled === true) installProfiling();
+  platform.startTracing(bootstrap);
   const bootContext = bootstrap
     ? bootFromBootstrap(bootstrap)
     : {
@@ -36,7 +42,6 @@ function main(): void {
         seed: {
           accent: "",
           isMac: electronBridge.isMacPlatform,
-          mngrForwardOrigin: "",
           // No bootstrap means no server verdict; treat the install as past
           // onboarding so a bare page never bounces to the start flow.
           isOnboardingComplete: true,
@@ -52,8 +57,7 @@ function main(): void {
   shell.isMac = bootContext.seed.isMac;
   shell.isTrafficLightsDrawn = electronBridge.isTrafficLightsDrawn;
   shell.isNativeFrame = electronBridge.isNativeFrame;
-  shell.mngrForwardOrigin = bootContext.seed.mngrForwardOrigin;
-  shell.accountId = bootContext.seed.accountId;
+  shell.accountId = openAccountId ?? bootContext.seed.accountId;
   onboardingProgress.seed(bootContext.seed.isOnboardingComplete);
 
   // Arrival behavior for the notification feed (toasts, dock badge); the
@@ -112,16 +116,14 @@ function main(): void {
     );
   }
 
-  const channel = new UiChannelClient({
+  const feed = platform.feed;
+  const feedHandlers: FeedHandlers = {
     stores: bootContext.stores,
     expectedSchemaVersion: bootContext.schemaVersion,
-    // Main keeps minimal window bookkeeping fed by this verbatim relay
-    // (workspaces/health/workspace_stopped/open_help).
-    relayShellEvent: (message) => electronBridge.sendShellEvent(message),
     onWorkspaceStopped: (message) => {
-      // Main closes other windows showing this workspace (via the relay
-      // above); locally, leave the dead workspace if we display it. A popout
-      // is never navigated elsewhere: main closes it with the workspace's
+      // Main closes other windows showing this workspace (the feed relays the
+      // message to it); locally, leave the dead workspace if we display it. A
+      // popout is never navigated elsewhere: main closes it with the workspace's
       // other windows, and mid-recovery it keeps showing its window, whose
       // health band says what is going on.
       if (shell.popoutRoute() !== null) return;
@@ -172,8 +174,8 @@ function main(): void {
         message.loaded_before == null ? null : Date.parse(message.loaded_before),
       );
     },
-  });
-  shell.channel = channel;
+  };
+  shell.feed = feed;
 
   // The server's OS-dispatch gate needs this window's live focus state, not
   // just what it is displaying (see _FocusedMainWindowReader): with no main
@@ -183,16 +185,16 @@ function main(): void {
   // The window's own events only fire while keyboard focus sits in this
   // document (not inside the workspace iframe); in the desktop app, main
   // relays every window focus and blur, which is the signal that holds.
-  window.addEventListener("focus", () => channel.resendClientState());
-  window.addEventListener("blur", () => channel.resendClientState());
+  window.addEventListener("focus", () => feed.resendClientState());
+  window.addEventListener("blur", () => feed.resendClientState());
   electronBridge.onWindowFocusChanged((isFocused) => {
     setRelayedWindowFocus(isFocused);
-    channel.resendClientState();
+    feed.resendClientState();
     if (isFocused) void notificationsUi.loadPrefs();
   });
   electronBridge.onScreenLockChanged((isLocked) => {
     setScreenLocked(isLocked);
-    channel.resendClientState();
+    feed.resendClientState();
   });
   // A one-off message from main flashes as an in-app toast in the window it
   // happened in.
@@ -227,6 +229,10 @@ function main(): void {
   // Register the shared page-level context BEFORE mounting so page
   // components (which the router mounts without attrs) can read the stores.
   registerAppContext({ stores: bootContext.stores, shell });
+
+  // Another window, or another client, may have changed a workspace while
+  // this window was away: what it shows of each is read again as it comes back.
+  followWindowAttention(platform.workspace.readings);
 
   // Repaint the accent when the workspace list (and its accent cache)
   // changes -- covers the boot-before-mapping case and live color edits.
@@ -302,10 +308,6 @@ function main(): void {
     m.redraw();
   });
 
-  const root =
-    document.getElementById("app") ??
-    document.body.appendChild(document.createElement("div"));
-  root.id = "app";
   mountRouter(root, shell);
   // Register after the router: preload may immediately drain clicks received
   // during bootstrap, and their shared action can navigate synchronously.
@@ -317,14 +319,18 @@ function main(): void {
   // buttons, etc.); one document-level install survives mithril's re-renders.
   installTooltips();
   installCursorHidingWhileTyping(document);
-  channel.start();
+  feed.start(feedHandlers);
 
   // ``?web-login=1`` asks this window to start the browser sign-in as soon
   // as it loads: the backend's legacy /auth page URLs redirect here, and the
   // Electron shell navigates here on auth_required events. The optional
-  // message explains why the sign-in is being asked for.
+  // message explains why the sign-in is being asked for. Both senders are on
+  // the user's computer. A page with none takes no such ask: its address is
+  // one anybody can write, message and all.
   const bootParams = new URLSearchParams(window.location.search);
-  const webLoginMessage = consumeWebLoginParams(bootParams);
+  const webLoginMessage = platform.capabilities.hasComputer
+    ? consumeWebLoginParams(bootParams)
+    : null;
   if (webLoginMessage !== null) {
     // The boot params are one-shot: consumed here so a later reload of the
     // same URL does not restart the flow.
@@ -340,4 +346,26 @@ function main(): void {
   }
 }
 
-main();
+/** Draw the gate for as long as something stands between the page and its
+ * account, then the app. A platform whose pages are served with their
+ * accounts open never draws it. */
+function start(): void {
+  const root =
+    document.getElementById("app") ??
+    document.body.appendChild(document.createElement("div"));
+  root.id = "app";
+  const gate = new AccountGateModel();
+  let isGateShown = false;
+  void gate
+    .open(() => {
+      if (isGateShown) return;
+      isGateShown = true;
+      m.mount(root, { view: () => m(AccountGate, { model: gate }) });
+    })
+    .then((openAccountId) => {
+      if (isGateShown) m.mount(root, null);
+      main(root, openAccountId);
+    });
+}
+
+start();

@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 from collections.abc import Mapping
 from enum import auto
 from functools import cached_property
@@ -12,6 +13,7 @@ from pydantic import AnyUrl
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import computed_field
+from pydantic import field_validator
 from pydantic import model_validator
 
 from imbue.imbue_common.enums import UpperCaseStrEnum
@@ -21,6 +23,7 @@ from imbue.imbue_common.primitives import NonNegativeFloat
 from imbue.imbue_common.primitives import NonNegativeInt
 from imbue.imbue_common.primitives import PositiveInt
 from imbue.imbue_common.pure import pure
+from imbue.minds.errors import AuthSandboxPoolConfigError
 from imbue.minds.errors import DeployLifecycleConfigError
 from imbue.minds.errors import MalformedMngrOutputError
 from imbue.minds.errors import ManagementPlaneConfigError
@@ -137,6 +140,22 @@ class ClientEnvConfig(FrozenModel):
             "(production: https://accounts.imbue.com). None falls back to `connector_url` "
             "(the broker is served by the connector app, so the plain connector URL works "
             "wherever no dedicated accounts domain exists yet, e.g. dev envs)."
+        ),
+    )
+
+    is_doorway_offered: bool = Field(
+        default=False,
+        description=(
+            "Whether a create on this env may ask for its workspace's machine to run the doorway (the create's "
+            "`use_doorway`). Off unless the file says otherwise; `minds-admin env deploy` writes it on for a dev env."
+        ),
+    )
+    is_doorway_on_by_default: bool = Field(
+        default=False,
+        description=(
+            "Whether an app on this env runs this computer's gateway as the doorway, and asks for the doorway on "
+            "a new workspace's machine, where neither the install nor the create says otherwise. Off unless the "
+            "file says otherwise; `minds-admin env deploy` writes it on for a dev env."
         ),
     )
 
@@ -461,6 +480,13 @@ class LegacyBackupBucketsDeployConfig(FrozenModel):
     )
 
 
+# A share region code (``us1``), as the connector's relays and auth sandbox
+# pool name regions.
+_AUTH_SANDBOX_REGION_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9]*")
+# The sweep's cron is ``*/<minutes>`` in the minute field.
+MAX_AUTH_SANDBOX_SWEEP_MINUTES: Final[int] = 59
+
+
 class WebWorkspacesConfig(FrozenModel):
     """The ``[web_workspaces]`` block of a ``deploy.toml`` -- the tier's pinned web-create template.
 
@@ -482,6 +508,10 @@ class WebWorkspacesConfig(FrozenModel):
     overrides the default on every other tier). Tiers with no feed run on
     that fallback outright. ``MINDS_WEB_TEMPLATE_REPO`` likewise overrides
     ``template_repo`` at deploy time.
+
+    The block also holds the tier's sign-in sandbox settings (the
+    ``auth_sandbox_*`` fields), which the same deploy pushes as
+    ``MINDS_AUTH_SANDBOX_*``.
     """
 
     template_repo: NonEmptyStr | None = Field(
@@ -504,6 +534,59 @@ class WebWorkspacesConfig(FrozenModel):
         default=None,
         description="Blessed GPU count for web creates; unset leaves the lease unconstrained on GPUs.",
     )
+    auth_sandbox_image_id: NonEmptyStr | None = Field(
+        default=None,
+        description=(
+            "The Modal image id of the tier's sign-in sandbox "
+            "(specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, section 4.11), pushed to the "
+            "connector as MINDS_AUTH_SANDBOX_IMAGE_ID; the MINDS_AUTH_SANDBOX_IMAGE_ID env var overrides it at "
+            "deploy time. Unset leaves auth sandboxes disabled on the tier (the connector answers 503)."
+        ),
+    )
+    auth_sandbox_pool_size: NonNegativeInt = Field(
+        default=NonNegativeInt(0),
+        description=(
+            "Warm auth sandboxes the connector keeps ready per pooled region, pushed as "
+            "MINDS_AUTH_SANDBOX_POOL_SIZE; the env var of the same name overrides it at deploy time. 0 keeps "
+            "no pool: every sign-in creates its sandbox on demand."
+        ),
+    )
+    auth_sandbox_pool_regions: tuple[NonEmptyStr, ...] = Field(
+        default=(),
+        description=(
+            "The share region codes (e.g. us1, us2) the connector pools auth sandboxes in, pushed "
+            "comma-separated as MINDS_AUTH_SANDBOX_POOL_REGIONS; the env var of the same name overrides "
+            "it at deploy time. Empty pools the tier's default region only."
+        ),
+    )
+    auth_sandbox_sweep_minutes: PositiveInt = Field(
+        default=PositiveInt(5),
+        description=(
+            "Minutes between runs of the connector's auth sandbox sweep (1 to 59), threaded into the "
+            "connector's deploy as MINDS_AUTH_SANDBOX_SWEEP_MINUTES, which the env var of the same name "
+            "overrides; the cron schedule is fixed at deploy time."
+        ),
+    )
+
+    @field_validator("auth_sandbox_pool_regions")
+    @classmethod
+    def _check_pool_regions_are_region_codes(cls, value: tuple[NonEmptyStr, ...]) -> tuple[NonEmptyStr, ...]:
+        for region in value:
+            if _AUTH_SANDBOX_REGION_CODE_PATTERN.fullmatch(region) is None:
+                raise AuthSandboxPoolConfigError(
+                    f"[web_workspaces] auth_sandbox_pool_regions entries must be region codes like 'us1', got {region!r}"
+                )
+        return value
+
+    @field_validator("auth_sandbox_sweep_minutes")
+    @classmethod
+    def _check_sweep_minutes_fit_an_hour(cls, value: PositiveInt) -> PositiveInt:
+        if value > MAX_AUTH_SANDBOX_SWEEP_MINUTES:
+            raise AuthSandboxPoolConfigError(
+                f"[web_workspaces] auth_sandbox_sweep_minutes must be at most {MAX_AUTH_SANDBOX_SWEEP_MINUTES}, "
+                f"got {value}"
+            )
+        return value
 
 
 class OriginsConfig(FrozenModel):

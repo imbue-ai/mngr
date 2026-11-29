@@ -19,11 +19,16 @@ import httpx2
 from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.concurrency_group.subprocess_utils import DEFAULT_SIGTERM_GRACE_SECONDS
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.api_socket import create_local_socket_server
 from imbue.minds.desktop_client.app import create_desktop_client
 from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
+from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
+from imbue.minds.desktop_client.latchkey.testing import build_local_doorway_for_test
+from imbue.minds.desktop_client.latchkey.testing import is_doorway_program_running
+from imbue.minds.desktop_client.latchkey.testing import write_stand_in_doorway
 from imbue.minds.desktop_client.mock_provider_relay_test import RecordingSignInCallbackForwarder
 from imbue.minds.desktop_client.provider_relay import ProviderSignInRelay
 from imbue.minds.desktop_client.provider_relay import RelayArmResult
@@ -37,6 +42,7 @@ from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.testing import serve_wsgi_server_in_thread
 from imbue.minds.desktop_client.ws_gateway import create_websocket_aware_wsgi_server
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import find_free_port
 from imbue.mngr_latchkey.forward_supervisor import LatchkeyForwardSupervisor
 
@@ -102,6 +108,18 @@ def test_shutdown_triggers_root_concurrency_group_so_watcher_strands_exit(tmp_pa
     # and the teardown must complete far below the group's 5s exit timeout.
     assert is_strand_finished.is_set()
     assert teardown_elapsed_seconds < 4.0
+
+
+def test_shutdown_ends_every_running_browser_sign_in(tmp_path: Path) -> None:
+    state = DesktopClientState(
+        auth_store=FileAuthStore(data_directory=tmp_path / "auth"),
+        backend_resolver=MngrCliBackendResolver(),
+    )
+    sign_in_ending = state.sign_ins.begin("agent-" + "5b" * 16)
+
+    _shutdown_desktop_client(state, is_externally_managed_client=True)
+
+    assert sign_in_ending.is_set()
 
 
 def test_shutdown_gives_up_every_armed_sign_in_relays_port(tmp_path: Path) -> None:
@@ -180,6 +198,55 @@ def test_shutdown_does_not_wait_out_a_slow_latchkey_forward_stop(tmp_path: Path)
         assert not supervisor.release.is_set()
     finally:
         supervisor.release.set()
+
+
+def test_shutdown_stops_the_doorway_of_this_computer(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, doorways_to_stop: list[LocalDoorway]
+) -> None:
+    stand_in = write_stand_in_doorway(tmp_path)
+    doorway = build_local_doorway_for_test(tmp_path, root_concurrency_group, stand_in)
+    doorways_to_stop.append(doorway)
+    doorway.start()
+    assert is_doorway_program_running(stand_in)
+    state = DesktopClientState(
+        auth_store=FileAuthStore(data_directory=tmp_path / "auth"),
+        backend_resolver=MngrCliBackendResolver(),
+        local_doorway=doorway,
+    )
+
+    _shutdown_desktop_client(state, is_externally_managed_client=True)
+
+    assert poll_until(lambda: not is_doorway_program_running(stand_in), timeout=10.0)
+    assert not doorway.is_running
+    # Stopped for good: the watch that restarts a doorway that died leaves this one alone.
+    doorway.ensure_running()
+    assert not doorway.is_running
+
+
+def test_shutdown_does_not_wait_long_for_a_doorway_that_is_slow_to_stop(
+    tmp_path: Path, doorways_to_stop: list[LocalDoorway]
+) -> None:
+    """The exit of the root group waits for the doorway's process, inside what the shell gives the backend."""
+    concurrency_group = ConcurrencyGroup(name=f"test-shutdown-{uuid4().hex}")
+    concurrency_group.__enter__()
+    stand_in = write_stand_in_doorway(tmp_path, is_sigterm_ignored=True)
+    doorway = build_local_doorway_for_test(tmp_path, concurrency_group, stand_in)
+    doorways_to_stop.append(doorway)
+    doorway.start()
+    state = DesktopClientState(
+        auth_store=FileAuthStore(data_directory=tmp_path / "auth"),
+        backend_resolver=MngrCliBackendResolver(),
+        root_concurrency_group=concurrency_group,
+        local_doorway=doorway,
+    )
+
+    teardown_start = time.monotonic()
+    _shutdown_desktop_client(state, is_externally_managed_client=True)
+    teardown_elapsed_seconds = time.monotonic() - teardown_start
+
+    # Killed, and in less than a process of the group is given by default.
+    assert not is_doorway_program_running(stand_in)
+    assert teardown_elapsed_seconds < DEFAULT_SIGTERM_GRACE_SECONDS
 
 
 def test_runtime_leaves_externally_managed_http_client_untouched(tmp_path: Path) -> None:

@@ -28,8 +28,8 @@ from imbue.minds.desktop_client.ui_api_shared_with_me import SHARED_WITH_ME_ENDP
 NOT_OWNED_ERROR_CODE: Final[str] = "not_owned"
 # The path parameters that name a workspace or its machine across the API and UI routes.
 _GATED_PATH_KEYS: Final[tuple[str, ...]] = ("agent_id", "workspace_id", "host_id")
-# The query parameters and JSON body fields that name one (``workspace`` is the overlays' and the
-# mint's spelling; ``workspace_agent_id`` the help chat's and the bug report's).
+# The query parameters and JSON body fields that name one (``workspace`` is the overlays'
+# spelling; ``workspace_agent_id`` the help chat's and the bug report's).
 _GATED_VALUE_KEYS: Final[tuple[str, ...]] = ("agent_id", "workspace_id", "host_id", "workspace", "workspace_agent_id")
 # The JSON body fields that name several (the bulk update routes).
 _GATED_LIST_KEYS: Final[tuple[str, ...]] = ("agent_ids",)

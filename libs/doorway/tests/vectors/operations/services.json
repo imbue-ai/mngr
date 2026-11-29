@@ -1,0 +1,2680 @@
+{
+  "cases": [
+    {
+      "name": "Registering a service by its domain alone registers it for a typed bearer token",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "https"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service with a header keeps the header its typed value is sent under",
+      "operation": "services/register",
+      "body": {
+        "domain": "hdr.example.com",
+        "scheme": "https",
+        "header": "X-Api-Key: {token}"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_hdr_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            },
+            "custom_https_hdr_example_com": {
+              "baseApiUrl": "https://hdr.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service with a browser sign-in keeps the sign-in as latchkey takes it",
+      "operation": "services/register",
+      "body": {
+        "domain": "app.example.com",
+        "scheme": "https",
+        "login": {
+          "url": "https://app.example.com/login",
+          "flow": "cookie-capture",
+          "flow_params": {
+            "cookieKeys": [
+              "session"
+            ],
+            "cookieUrl": "https://app.example.com/"
+          }
+        }
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_app_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_app_example_com": {
+              "baseApiUrl": "https://app.example.com/",
+              "loginUrl": "https://app.example.com/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "session"
+                  ],
+                  "cookieUrl": "https://app.example.com/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service the machine has, with the same description, succeeds and changes nothing",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "https"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service the machine has with another description is refused, and answers the one it has",
+      "operation": "services/register",
+      "body": {
+        "domain": "app.example.com",
+        "scheme": "https",
+        "header": "X-Api-Key: {token}"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_app_example_com": {
+              "baseApiUrl": "https://app.example.com/",
+              "loginUrl": "https://app.example.com/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "session"
+                  ],
+                  "cookieUrl": "https://app.example.com/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 409,
+      "answer": {
+        "code": "SERVICE_EXISTS",
+        "error": "<any>",
+        "detail": "<any>",
+        "service": "custom_https_app_example_com",
+        "registration": {
+          "origin": "https://app.example.com",
+          "login": {
+            "url": "https://app.example.com/login",
+            "flow": "cookie-capture",
+            "flow_params": {
+              "cookieKeys": [
+                "session"
+              ],
+              "cookieUrl": "https://app.example.com/"
+            }
+          },
+          "credential_header": null
+        }
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_app_example_com": {
+              "baseApiUrl": "https://app.example.com/",
+              "loginUrl": "https://app.example.com/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "session"
+                  ],
+                  "cookieUrl": "https://app.example.com/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service keeps what else the machine's config holds",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "https"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "curlCommand": "/usr/local/bin/curl",
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_hdr_example_com": {
+              "baseApiUrl": "https://hdr.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "curlCommand": "/usr/local/bin/curl",
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_hdr_example_com": {
+              "baseApiUrl": "https://hdr.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service whose domain is not a domain is refused",
+      "operation": "services/register",
+      "body": {
+        "domain": "not a domain",
+        "scheme": "https"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 422,
+      "answer": {
+        "code": "INVALID_DOMAIN",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service with both a sign-in and a header is refused",
+      "operation": "services/register",
+      "body": {
+        "domain": "app.example.com",
+        "scheme": "https",
+        "login": {
+          "url": "https://app.example.com/login",
+          "flow": "cookie-capture",
+          "flow_params": {
+            "cookieKeys": [
+              "session"
+            ],
+            "cookieUrl": "https://app.example.com/"
+          }
+        },
+        "header": "X-Api-Key: {token}"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Removing a registered service that no account is stored for removes its registration alone",
+      "operation": "services/remove",
+      "body": {
+        "service": "custom_https_api_example_com"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            },
+            "custom_https_hdr_example_com": {
+              "baseApiUrl": "https://hdr.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "custom_https_hdr_example_com",
+          "account": ""
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [
+            {
+              "service": "custom_https_hdr_example_com",
+              "account": "",
+              "credential_type": "rawCurl"
+            }
+          ],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        }
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_hdr_example_com": {
+              "baseApiUrl": "https://hdr.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Removing a registered service that an account is stored for is refused",
+      "operation": "services/remove",
+      "body": {
+        "service": "custom_https_api_example_com"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "custom_https_api_example_com",
+          "account": ""
+        }
+      ],
+      "status": 409,
+      "answer": {
+        "code": "SERVICE_IN_USE",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Removing a registered service a second time succeeds and changes nothing",
+      "operation": "services/remove",
+      "body": {
+        "service": "custom_https_api_example_com"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_hdr_example_com": {
+              "baseApiUrl": "https://hdr.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        }
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_hdr_example_com": {
+              "baseApiUrl": "https://hdr.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Removing a service the machine does not register itself is refused",
+      "operation": "services/remove",
+      "body": {
+        "service": "slack"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 404,
+      "answer": {
+        "code": "UNKNOWN_SERVICE",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service the machine has with no header, and naming the default header, succeeds and changes nothing",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "https",
+        "header": "Authorization: Bearer {token}"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service the machine has under the default header, and naming no header, succeeds and changes nothing",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "https"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/",
+              "mindsCredentialHeader": "Authorization: Bearer {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/",
+              "mindsCredentialHeader": "Authorization: Bearer {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service over a registration that is not an object writes over it",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "https",
+        "header": "X-Api-Key: {token}"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": "not a registration"
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service over a registration that names no address writes over it",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "https",
+        "header": "X-Api-Key: {token}"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "loginUrl": "https://api.example.com/login"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/",
+              "mindsCredentialHeader": "X-Api-Key: {token}"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering the sign-in of an MCP server that publishes nothing, with its endpoints on the service's domain, registers it",
+      "operation": "services/register",
+      "body": {
+        "domain": "mcp.example.com",
+        "scheme": "https",
+        "login": {
+          "url": "https://example.com/authorize",
+          "flow": "mcp",
+          "flow_params": {
+            "mcpEndpoint": "https://mcp.example.com/mcp",
+            "tokenEndpoint": "https://mcp.example.com/token",
+            "registrationEndpoint": "https://auth.mcp.example.com/register"
+          }
+        }
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_mcp_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_mcp_example_com": {
+              "baseApiUrl": "https://mcp.example.com/",
+              "loginUrl": "https://example.com/authorize",
+              "loginFlow": {
+                "name": "mcp",
+                "params": {
+                  "mcpEndpoint": "https://mcp.example.com/mcp",
+                  "registrationEndpoint": "https://auth.mcp.example.com/register",
+                  "tokenEndpoint": "https://mcp.example.com/token"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering the sign-in of an MCP server that publishes nothing, with an endpoint on another domain, is refused, and answers that nothing is published",
+      "operation": "services/register",
+      "body": {
+        "domain": "mcp.example.com",
+        "scheme": "https",
+        "login": {
+          "url": "https://mcp.example.com/authorize",
+          "flow": "mcp",
+          "flow_params": {
+            "mcpEndpoint": "https://mcp.example.com/mcp",
+            "tokenEndpoint": "https://auth.elsewhere.test/token",
+            "registrationEndpoint": "https://mcp.example.com/register"
+          }
+        }
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 422,
+      "answer": {
+        "code": "LOGIN_MISMATCH",
+        "error": "<any>",
+        "detail": "<any>",
+        "published": []
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service whose domain is not a domain, with both a sign-in and a header, is refused for naming both",
+      "operation": "services/register",
+      "body": {
+        "domain": "not a domain",
+        "scheme": "https",
+        "login": {
+          "url": "https://app.example.com/login",
+          "flow": "cookie-capture",
+          "flow_params": {
+            "cookieKeys": [
+              "session"
+            ]
+          }
+        },
+        "header": "X-Api-Key: {token}"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service whose domain is not a domain, under a scheme that is not one, is refused for the domain",
+      "operation": "services/register",
+      "body": {
+        "domain": "not a domain",
+        "scheme": "ftp"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 422,
+      "answer": {
+        "code": "INVALID_DOMAIN",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service under a scheme that is not one is refused",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": "ftp"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service whose scheme is written in capitals with spaces around it registers it under that scheme",
+      "operation": "services/register",
+      "body": {
+        "domain": "api.example.com",
+        "scheme": " HTTPS "
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "service": "custom_https_api_example_com"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            },
+            "custom_https_api_example_com": {
+              "baseApiUrl": "https://api.example.com/"
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Registering a service whose sign-in page is written with a username and a password is refused",
+      "operation": "services/register",
+      "body": {
+        "domain": "app.example.com",
+        "scheme": "https",
+        "login": {
+          "url": "https://u:p@app.example.com/login",
+          "flow": "cookie-capture",
+          "flow_params": {
+            "cookieKeys": [
+              "session"
+            ]
+          }
+        }
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    }
+  ]
+}

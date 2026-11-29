@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable
 from collections.abc import Generator
+from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
 from datetime import datetime
@@ -27,6 +28,7 @@ from uuid import uuid4
 
 import httpx2
 import pytest
+from pydantic import Field
 from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
@@ -38,6 +40,7 @@ from imbue.minds.desktop_client.agent_creator import AgentCreator
 from imbue.minds.desktop_client.agent_creator import CREATE_ATTEMPT_LOG_REPLAY_MAX_LINES
 from imbue.minds.desktop_client.agent_creator import CreateAttemptErrorKind
 from imbue.minds.desktop_client.agent_creator import CreateAttemptLogSink
+from imbue.minds.desktop_client.agent_creator import INITIAL_DATA_DIR_PREFIX
 from imbue.minds.desktop_client.agent_creator import LOG_SENTINEL
 from imbue.minds.desktop_client.agent_creator import ORPHANED_SCRATCH_CLONE_AGE_SECONDS
 from imbue.minds.desktop_client.agent_creator import SCRATCH_CLONE_DIR_PREFIX
@@ -63,7 +66,6 @@ from imbue.minds.desktop_client.agent_creator import latchkey_gateway_location_f
 from imbue.minds.desktop_client.agent_creator import latest_release_tag_from_ls_remote_output
 from imbue.minds.desktop_client.agent_creator import launch_mode_for_provider_name
 from imbue.minds.desktop_client.agent_creator import make_scratch_clone_root
-from imbue.minds.desktop_client.agent_creator import make_workspace_probe_client
 from imbue.minds.desktop_client.agent_creator import network_restricted_label_args
 from imbue.minds.desktop_client.agent_creator import probe_workspace_through_plugin
 from imbue.minds.desktop_client.agent_creator import provider_instance_name_for_launch
@@ -71,18 +73,24 @@ from imbue.minds.desktop_client.agent_creator import quota_refusal_of
 from imbue.minds.desktop_client.agent_creator import resolve_template_version
 from imbue.minds.desktop_client.agent_creator import run_mngr_aws_prepare
 from imbue.minds.desktop_client.agent_creator import run_mngr_create
+from imbue.minds.desktop_client.agent_creator import sweep_orphaned_initial_data_copies
 from imbue.minds.desktop_client.agent_creator import sweep_orphaned_scratch_clones
 from imbue.minds.desktop_client.backend_resolver import NETWORK_RESTRICTED_LABEL
+from imbue.minds.desktop_client.backup_env_store import write_canonical_env
 from imbue.minds.desktop_client.backup_provisioning import BackupSetupRequest
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailure
 from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureKind
 from imbue.minds.desktop_client.conftest import FAKE_CONNECTOR_URL
-from imbue.minds.desktop_client.conftest import RecordingImbueCloudCli
+from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
+from imbue.minds.desktop_client.conftest import UnreachableBackupStoreCli
+from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
 from imbue.minds.desktop_client.create_progress import OperationProgressTracker
 from imbue.minds.desktop_client.data_types import CreateAttemptQuotaRefusal
 from imbue.minds.desktop_client.data_types import MachineSizeSelection
+from imbue.minds.desktop_client.imbue_cloud_cli import BackupRepositoryCredentials
 from imbue.minds.desktop_client.imbue_cloud_cli import EMAIL_NOT_VERIFIED_ERROR_CLASS
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import QUOTA_EXCEEDED_ERROR_CLASS
 from imbue.minds.desktop_client.machine_size import narrow_machine_size_to_launch_mode
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRecord
@@ -97,17 +105,39 @@ from imbue.minds.desktop_client.template_mngr_pin import INTERNAL_GIT_TOKEN_VAUL
 from imbue.minds.desktop_client.template_mngr_pin import INTERNAL_MNGR_REPO_URL
 from imbue.minds.desktop_client.template_mngr_pin import PUBLIC_MNGR_REPO_URL
 from imbue.minds.desktop_client.template_mngr_pin import TemplateMngrPinError
+from imbue.minds.desktop_client.testing import ForwardAnswer
+from imbue.minds.desktop_client.testing import READ_BACKUP_STATE_ROUTE
+from imbue.minds.desktop_client.testing import WORKSPACE_STATUS_NOT_FOUND
+from imbue.minds.desktop_client.testing import WRITE_BACKUP_DESTINATION_ROUTE
+from imbue.minds.desktop_client.testing import applied_initial_data_status
 from imbue.minds.desktop_client.testing import capture_error_logs
 from imbue.minds.desktop_client.testing import install_stub_mngr_on_path
 from imbue.minds.desktop_client.testing import install_stub_on_path
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
 from imbue.minds.desktop_client.testing import make_test_workspace_template_cache
 from imbue.minds.desktop_client.testing import mngr_create_stub_body
+from imbue.minds.desktop_client.testing import routing_workspace_forward
 from imbue.minds.desktop_client.testing import scripted_workspace_probe_server
+from imbue.minds.desktop_client.testing import too_new_workspace_status_response
 from imbue.minds.desktop_client.testing import vault_kv_stub_body
+from imbue.minds.desktop_client.testing import workspace_backup_state_body
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.testing import workspace_status_response
 from imbue.minds.desktop_client.testing import write_forward_ca_for_test
 from imbue.minds.desktop_client.testing import write_template_pyproject_pinning_mngr
 from imbue.minds.desktop_client.workspace_defaults import DEFAULT_WORKSPACE_TEMPLATE_GIT_URL
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_template_ref
+from imbue.minds.desktop_client.workspace_initial_data import INITIAL_DATA_FILE_NAME
+from imbue.minds.desktop_client.workspace_initial_data import INITIAL_DATA_REMOTE_PATH
+from imbue.minds.desktop_client.workspace_initial_data import InitialDataUpdateSettings
+from imbue.minds.desktop_client.workspace_initial_data import WorkspaceInitialData
+from imbue.minds.desktop_client.workspace_initial_data import build_workspace_initial_data
+from imbue.minds.desktop_client.workspace_initial_data import initial_data_document
+from imbue.minds.desktop_client.workspace_profile_writer import build_profile_snapshot_document
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_PATH
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_service_route import make_workspace_probe_client
 from imbue.minds.desktop_client.workspace_template_cache import WorkspaceTemplateCache
 from imbue.minds.desktop_client.workspace_template_cache import WorkspaceTemplateCacheStatus
 from imbue.minds.errors import CreateOutcomeUnknownError
@@ -128,6 +158,8 @@ from imbue.minds.primitives import GitUrl
 from imbue.minds.primitives import LaunchMode
 from imbue.minds.primitives import TemplateReleaseTag
 from imbue.minds.utils.secret_redaction import redact_secret_env_assignments
+from imbue.mngr.hosts.file_upload import UPLOAD_STAGING_DIR_PREFIX
+from imbue.mngr.interfaces.host import UploadFileSpec
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostName
@@ -139,9 +171,11 @@ from imbue.mngr.utils.progress import ProgressEvent
 from imbue.mngr.utils.progress import ProgressEventKind
 from imbue.mngr.utils.progress import ProgressStep
 from imbue.mngr.utils.testing import capture_log_warnings
+from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr_latchkey.agent_setup import LatchkeyGatewayLocation
 from imbue.mngr_latchkey.agent_setup import SECRET_LATCHKEY_ENV_VAR_NAMES
 from imbue.mngr_latchkey.core import Latchkey
+from imbue.mngr_latchkey.remote.doorway_package import doorway_machine_marking_command
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.testing import make_full_fake_latchkey
 
@@ -1001,6 +1035,59 @@ def test_latchkey_gateway_location_for_launch_uses_vps(launch_mode: LaunchMode) 
     assert latchkey_gateway_location_for_launch(launch_mode) is LatchkeyGatewayLocation.VPS
 
 
+@pytest.mark.parametrize(
+    ("launch_mode", "cloud_account"),
+    [
+        (LaunchMode.VULTR, None),
+        (LaunchMode.IMBUE_CLOUD, None),
+        (LaunchMode.AWS, _AWS_CONNECTION),
+        (LaunchMode.GCP, "gcp_" + "0" * 32),
+        (LaunchMode.AZURE, "azure_" + "0" * 32),
+    ],
+    ids=["vultr", "imbue_cloud", "aws", "gcp", "azure"],
+)
+def test_build_mngr_create_command_marks_the_machine_for_the_doorway(
+    launch_mode: LaunchMode, cloud_account: str | None, tmp_path: Path
+) -> None:
+    command = _build_mngr_create_command(
+        launch_mode=launch_mode,
+        host_name=HostName("hello"),
+        imbue_cloud_user_id="user-1",
+        cloud_account=cloud_account,
+        is_machine_on_doorway=True,
+    )
+
+    outer_command = command[command.index("--post-host-create-outer-command") + 1]
+    assert outer_command == doorway_machine_marking_command()
+    # What the command does on the machine, run against a scratch root in place of ``/``.
+    assert "/etc/mngr-machine/generation" in outer_command
+    generation_file = tmp_path / "etc" / "mngr-machine" / "generation"
+    scratch_command = outer_command.replace("/etc/mngr-machine", str(generation_file.parent))
+    completed = subprocess.run(["sh", "-c", scratch_command], capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    assert generation_file.read_text() == "2\n"
+    assert [path.name for path in generation_file.parent.iterdir()] == ["generation"]
+
+
+def test_build_mngr_create_command_leaves_the_machine_unmarked_unless_asked() -> None:
+    command = _build_mngr_create_command(launch_mode=LaunchMode.VULTR, host_name=HostName("hello"))
+
+    assert "--post-host-create-outer-command" not in command
+
+
+@pytest.mark.parametrize("launch_mode", [LaunchMode.DOCKER, LaunchMode.LIMA, LaunchMode.MODAL])
+def test_build_mngr_create_command_refuses_the_doorway_for_a_mode_with_no_machine_of_its_own(
+    launch_mode: LaunchMode,
+) -> None:
+    with pytest.raises(MngrCommandError, match="no machine of its own"):
+        _build_mngr_create_command(
+            launch_mode=launch_mode,
+            host_name=HostName("hello"),
+            cloud_account=f"modal_{uuid4().hex}" if launch_mode is LaunchMode.MODAL else None,
+            is_machine_on_doorway=True,
+        )
+
+
 def test_provider_instance_name_for_launch_aws_uses_cloud_account() -> None:
     """AWS resolves only through a connection instance name."""
     assert provider_instance_name_for_launch(LaunchMode.AWS, cloud_account=_AWS_CONNECTION) == _AWS_CONNECTION
@@ -1706,15 +1793,18 @@ def _make_test_creator(
     poll_interval_seconds: float = 0.05,
     probe_timeout_seconds: float = 0.5,
     system_interface_health_tracker: SystemInterfaceHealthTracker | None = None,
-    report_backup_setup_failure: Callable[[AgentId, BackupSetupFailure], None] | None = None,
-    backup_setup_retry_budget_seconds: float = 0.0,
-    backup_setup_retry_wait_seconds: float = 0.0,
     pending_create_attempt_store: PendingCreateAttemptStore | None = None,
     mngr_binary: str | None = None,
     on_create_attempts_changed: Callable[[], None] | None = None,
     on_create_attempt_done: Callable[[CreateAttemptId, AgentId], None] | None = None,
     template_clone_cache: TemplateCloneCacheInterface | None = None,
     latchkey: Latchkey | None = None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
+    imbue_cloud_cli: ImbueCloudCli | None = None,
+    backup_quota_evictor_factory: Callable[[str], Callable[[], bool] | None] | None = None,
+    write_profile_of_older_template: Callable[[AgentId], None] | None = None,
+    note_backup_credentials_set: Callable[[AgentId], None] | None = None,
+    report_backup_setup_failure: Callable[[AgentId, BackupSetupFailureKind], None] | None = None,
 ) -> AgentCreator:
     paths = InstallationPaths(data_dir=tmp_path)
     cg = ConcurrencyGroup(name="agent-creator-test")
@@ -1723,7 +1813,6 @@ def _make_test_creator(
         paths=paths,
         root_concurrency_group=cg,
         template_clone_cache=template_clone_cache,
-        report_backup_setup_failure=report_backup_setup_failure,
         mngr_forward_port=mngr_forward_port,
         mngr_forward_preauth_cookie=preauth_cookie,
         mngr_forward_ca_cert_path=_forward_ca_cert_path(tmp_path) if is_forward_ca_configured else None,
@@ -1731,47 +1820,44 @@ def _make_test_creator(
         workspace_ready_poll_interval_seconds=poll_interval_seconds,
         workspace_ready_probe_timeout_seconds=probe_timeout_seconds,
         system_interface_health_tracker=system_interface_health_tracker or SystemInterfaceHealthTracker(),
-        backup_setup_retry_budget_seconds=backup_setup_retry_budget_seconds,
-        backup_setup_retry_wait_seconds=backup_setup_retry_wait_seconds,
         pending_create_attempt_store=pending_create_attempt_store,
         on_create_attempts_changed=on_create_attempts_changed,
         on_create_attempt_done=on_create_attempt_done,
         mngr_binary=mngr_binary if mngr_binary is not None else MNGR_BINARY,
         latchkey=latchkey,
-    )
-
-
-def test_provision_backups_notifies_user_after_retry_budget_exhausted(tmp_path) -> None:
-    """A backup setup that keeps failing notifies the user once the retry budget is spent.
-
-    Uses an API_KEY request with no RESTIC_REPOSITORY, which fails deterministically
-    (no network) on every attempt. With a zero-second budget the loop makes a single
-    attempt, then gives up and reports exactly one failure -- and must not let
-    the exception escape the detached-thread entry point.
-    """
-    reported: list[tuple[AgentId, BackupSetupFailure]] = []
-    creator = _make_test_creator(
-        tmp_path,
-        report_backup_setup_failure=lambda agent_id, detail: reported.append((agent_id, detail)),
+        workspace_routes=workspace_routes,
+        imbue_cloud_cli=imbue_cloud_cli,
+        backup_quota_evictor_factory=backup_quota_evictor_factory,
+        write_profile_of_older_template=write_profile_of_older_template,
+        note_backup_credentials_set=note_backup_credentials_set,
+        report_backup_setup_failure=report_backup_setup_failure,
+        # A backup setup that fails is not tried again for five minutes in a test.
         backup_setup_retry_budget_seconds=0.0,
         backup_setup_retry_wait_seconds=0.0,
     )
-    request = BackupSetupRequest(backup_provider=BackupProvider.API_KEY, api_key_env_text="")
+
+
+def test_provision_backups_tells_the_workspaces_record_of_the_credentials_it_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record's sync reads no change of backup credentials from the env files, so a setup that
+    succeeded says what the workspace now uses."""
+    install_stub_mngr_on_path(tmp_path / "fake-bin", monkeypatch, "exit 0")
+    workspaces_told_of_credentials: list[AgentId] = []
+    creator = _make_test_creator(tmp_path, note_backup_credentials_set=workspaces_told_of_credentials.append)
     agent_id = AgentId.generate()
+    repository = str(tmp_path / "repo")
+    # An env this device already holds is injected as it is, so no repository is initialized.
+    write_canonical_env(creator.paths, agent_id, f"RESTIC_REPOSITORY={repository}\nRESTIC_PASSWORD=pw\n")
 
     creator._provision_backups(
         agent_id=agent_id,
-        host_id="host-00000000000000000000000000000000",
-        backup_request=request,
+        backup_request=BackupSetupRequest(
+            backup_provider=BackupProvider.API_KEY, api_key_env_text=f"RESTIC_REPOSITORY={repository}\n"
+        ),
     )
 
-    ((reported_agent_id, failure),) = reported
-    assert reported_agent_id == agent_id
-    # The failure keeps its own text (for the Backups page's See details) and the
-    # request that failed (for its "Set up backups" retry).
-    assert failure.kind == BackupSetupFailureKind.OTHER
-    assert "RESTIC_REPOSITORY" in failure.detail
-    assert failure.request == request
+    assert workspaces_told_of_credentials == [agent_id]
 
 
 def test_wait_for_workspace_ready_short_circuits_when_disabled(tmp_path) -> None:
@@ -2061,8 +2147,8 @@ def test_wait_for_workspace_ready_follows_the_bootstrap_events_by_the_agents_ids
     assert calls_path.read_text().splitlines() == [f"event {aid}@{hid}.docker bootstrap --follow"]
 
 
-def test_wait_for_workspace_ready_publishes_anyway_on_timeout(tmp_path) -> None:
-    """If the probe times out, we still return so the caller can publish the redirect."""
+def test_wait_for_workspace_ready_returns_on_timeout(tmp_path) -> None:
+    """If the probe times out, the wait returns: asking the workspace's status is what then settles the create."""
     with scripted_workspace_probe_server(ca_cert_path=_forward_ca_cert_path(tmp_path), not_ready_count=10**6) as port:
         creator = _make_test_creator(
             tmp_path,
@@ -2084,31 +2170,12 @@ def test_wait_for_workspace_ready_publishes_anyway_on_timeout(tmp_path) -> None:
     assert any("did not become ready" in line for line in drained)
 
 
-# Create-time credential regression tests
-#
-# AI-provider selection moved out of the create flow entirely: workspaces boot
-# unauthenticated and sign in through the workspace's own provider chooser. These
-# guard the removal -- create attempt must never mint a LiteLLM key (the mint moved
-# to the desktop app's /settings/ai-keys page; see ai_keys_test.py).
-
-
 def _make_fake_repo(tmp_path: Path) -> Path:
     """Create a directory that ``_create_agent_background`` will accept as a local
     repo (it just needs to exist and not look like a git worktree)."""
     repo_dir = tmp_path / "fake-repo"
     repo_dir.mkdir()
     return repo_dir
-
-
-def _make_creator_with_cli(tmp_path: Path, cli: RecordingImbueCloudCli) -> AgentCreator:
-    cg = ConcurrencyGroup(name="agent-creator-test")
-    cg.__enter__()
-    return AgentCreator(
-        paths=InstallationPaths(data_dir=tmp_path),
-        root_concurrency_group=cg,
-        imbue_cloud_cli=cli,
-        system_interface_health_tracker=SystemInterfaceHealthTracker(),
-    )
 
 
 def _wait_until_finished(
@@ -2128,26 +2195,6 @@ def _wait_until_finished(
             return
         threading.Event().wait(0.05)
     raise AssertionError(f"create attempt {create_attempt_id} did not finish within {deadline_seconds}s")
-
-
-def test_start_create_attempt_never_mints_a_litellm_key(tmp_path: Path) -> None:
-    """CreateAttempt injects no Anthropic credentials: even with an imbue_cloud
-    account supplied (for compute/backups), no LiteLLM key is minted -- the
-    machine signs in through its own modal after boot."""
-    cli = RecordingImbueCloudCli(
-        connector_url=FAKE_CONNECTOR_URL,
-    )
-    creator = _make_creator_with_cli(tmp_path, cli)
-
-    create_attempt_id = creator.start_create_attempt(
-        repo_source=str(_make_fake_repo(tmp_path)),
-        host_name="my-workspace",
-        launch_mode=LaunchMode.DOCKER,
-        account_email="alice@imbue.com",
-    )
-    _wait_until_finished(creator, create_attempt_id)
-
-    assert cli.create_calls == []
 
 
 def test_checkout_existing_branch_is_noop_when_already_on_branch_without_fetch_head(tmp_path: Path) -> None:
@@ -2800,6 +2847,53 @@ def test_implicit_discard_destroys_leftover_host_and_deletes_dead_record(tmp_pat
     assert store.read_record(dead_record.create_attempt_id) is None
 
 
+# this tests: IF an earlier create under this name failed after ``mngr create`` had made its machine (its record
+# names the machine), and the workspace it left was kept THEN: a new create under the name destroys nothing and
+# leaves the attempt's record, although the workspace's host still carries the attempt's label
+@pytest.mark.parametrize("provider_instance_name", ["lima", "docker"])
+def test_implicit_discard_never_destroys_a_workspace_a_failed_create_made(
+    tmp_path: Path, provider_instance_name: str
+) -> None:
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+    kept = _make_dead_record(
+        "create-attempt-" + "c" * 32, provider_instance_name=provider_instance_name, host_name="kept-name-90212"
+    )
+    store.write_record(kept)
+    store.mark_done(kept.create_attempt_id, agent_id=str(AgentId.generate()), host_id="host-kept")
+    store.mark_failed(
+        kept.create_attempt_id,
+        error="The new workspace did not take the settings it was created with.",
+        error_kind=CreateAttemptErrorKind.SETTINGS_NOT_CONFIRMED.value,
+        log_tail=(),
+    )
+    mngr_binary, calls_path = _write_fake_discard_mngr(
+        tmp_path,
+        {
+            "hosts": [
+                {
+                    "id": "host-kept",
+                    "name": "kept-name-90212",
+                    "provider": provider_instance_name,
+                    "state": "RUNNING",
+                    "labels": {"create-attempt-id": kept.create_attempt_id},
+                }
+            ]
+        },
+    )
+    creator = _make_test_creator(tmp_path, pending_create_attempt_store=store, mngr_binary=mngr_binary)
+
+    creator._discard_dead_create_attempts_holding_name(
+        current_create_attempt_id_str="create-attempt-" + "0" * 32,
+        provider_instance_name=provider_instance_name,
+        host_name="kept-name-90212",
+        log_sink=CreateAttemptLogSink(),
+    )
+
+    assert not any(call.startswith("destroy") for call in calls_path.read_text().splitlines())
+    still_there = store.read_record(kept.create_attempt_id)
+    assert still_there is not None and still_there.host_id == "host-kept"
+
+
 def test_implicit_discard_keeps_record_when_the_destroy_fails(tmp_path: Path) -> None:
     store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
     dead_record = _make_dead_record("create-attempt-" + "b" * 32, host_name="retry-name-90211")
@@ -2970,6 +3064,37 @@ def test_create_attempts_change_after_canonical_ids_follows_the_host_permissions
 
     assert is_host_file_present_by_canonical_notification
     assert all(is_host_file_present_by_canonical_notification), is_host_file_present_by_canonical_notification
+
+
+def test_a_create_that_asks_for_the_doorway_has_mngr_create_mark_the_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setting of a create reaches the ``mngr create`` it runs, as the command run on the new outer machine."""
+    create_arguments_path = tmp_path / "mngr-create-arguments.txt"
+    record_create_arguments = (
+        f'if [ "$1" = "create" ]; then printf \'%s\\n\' "$@" > {shlex.quote(str(create_arguments_path))}; fi\n'
+    )
+    install_stub_mngr_on_path(
+        tmp_path / "fake-bin",
+        monkeypatch,
+        record_create_arguments + mngr_create_stub_body(AgentId.generate(), HostId.generate()),
+    )
+    with scripted_workspace_probe_server(ca_cert_path=_forward_ca_cert_path(tmp_path), not_ready_count=0) as port:
+        creator = _make_test_creator(tmp_path, mngr_forward_port=port, preauth_cookie="any-preauth")
+        create_attempt_id = creator.start_create_attempt(
+            str(_make_fake_repo(tmp_path)),
+            host_name="doorway-create-71004",
+            launch_mode=LaunchMode.VULTR,
+            is_machine_on_doorway=True,
+        )
+        _wait_until_finished(creator, create_attempt_id)
+        info = creator.get_create_attempt_info(create_attempt_id)
+        assert info is not None and info.status is AgentCreateAttemptStatus.DONE, info
+        creator.wait_for_all()
+
+    create_arguments = create_arguments_path.read_text().splitlines()
+    outer_command = create_arguments[create_arguments.index("--post-host-create-outer-command") + 1]
+    assert outer_command == doorway_machine_marking_command()
 
 
 def test_a_finished_create_attempt_runs_the_done_hook_with_its_workspace(tmp_path: Path, monkeypatch) -> None:
@@ -3192,6 +3317,28 @@ def test_sweep_reclaims_stale_scratch_clones_but_spares_live_ones(tmp_path: Path
     assert unrelated.is_dir()
 
 
+# this tests: IF a create was killed while its initial data was on this computer, in this app's directory or in
+# the one mngr stages an rsync upload in
+# THEN: the startup sweep removes each such directory once it is a day old, and keeps a fresh one and any other
+@pytest.mark.parametrize("prefix", [INITIAL_DATA_DIR_PREFIX, UPLOAD_STAGING_DIR_PREFIX])
+def test_sweep_removes_stale_initial_data_copies_but_spares_live_ones(tmp_path: Path, prefix: str) -> None:
+    stale = tmp_path / f"{prefix}left-by-a-killed-create"
+    live = tmp_path / f"{prefix}of-a-running-create"
+    unrelated = tmp_path / "some-other-tempdir"
+    for directory in (stale, live, unrelated):
+        directory.mkdir()
+        (directory / INITIAL_DATA_FILE_NAME).write_text("{}")
+    aged_out = time.time() - ORPHANED_SCRATCH_CLONE_AGE_SECONDS - 60
+    os.utime(stale, (aged_out, aged_out))
+    os.utime(unrelated, (aged_out, aged_out))
+
+    sweep_orphaned_initial_data_copies(tmp_path)
+
+    assert not stale.exists()
+    assert (live / INITIAL_DATA_FILE_NAME).is_file()
+    assert (unrelated / INITIAL_DATA_FILE_NAME).is_file()
+
+
 def test_build_mngr_create_command_keeps_a_repo_path_with_spaces_whole_through_mngrs_build_arg_tokenizing() -> None:
     repo_path = "/Users/someone/Imbue Dropbox/src/default-workspace-template"
     command = _build_mngr_create_command(
@@ -3277,3 +3424,666 @@ def test_bootstrap_progress_tail_tolerates_a_command_that_cannot_start() -> None
         tail.start()
         tail.stop()
     assert tail.tracker.snapshot().current_label == ""
+
+
+# The initial data a create hands its workspace, and what the create ends on
+
+_INITIAL_DATA_UPLOAD_SUFFIX = f":{INITIAL_DATA_REMOTE_PATH}:0600"
+_IMBUE_CLOUD_BACKUPS = BackupSetupRequest(
+    backup_provider=BackupProvider.IMBUE_CLOUD, account_email="owner@example.com"
+)
+
+
+def _initial_data(backup_request: BackupSetupRequest | None) -> WorkspaceInitialData:
+    return build_workspace_initial_data(
+        profile_snapshot=build_profile_snapshot_document(
+            "user-7c4d", "device-1", datetime(2026, 10, 28, tzinfo=timezone.utc), {}
+        ),
+        timezone_name="Europe/Berlin",
+        update_settings=InitialDataUpdateSettings(
+            channel="stable",
+            feed_base_url="https://updates.example.com",
+            is_auto_update_enabled=True,
+            window_start_hour=2,
+            window_end_hour=5,
+        ),
+        backup_request=backup_request,
+    )
+
+
+def _install_mngr_recording_its_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent_id: AgentId,
+    host_id: HostId,
+    is_exec_refused: bool = False,
+    is_fast_path_unavailable: bool = False,
+) -> Path:
+    """Put a ``mngr`` stub on PATH whose create keeps its arguments and a copy of the initial data it was told to
+    upload, and whose exec keeps its command (and then fails, when ``is_exec_refused``); returns the directory it
+    records into. With ``is_fast_path_unavailable`` a create that requires the Imbue Cloud fast path fails as the
+    provider fails one it has no matching pool host for."""
+    record_dir = tmp_path / "mngr-record"
+    record_dir.mkdir()
+    quoted_record_dir = shlex.quote(str(record_dir))
+    install_stub_mngr_on_path(
+        tmp_path / "fake-bin",
+        monkeypatch,
+        f'if [ "$1" = "create" ]; then\n'
+        f"  printf '%s\\n' \"$@\" > {quoted_record_dir}/create-argv\n"
+        f'  for arg in "$@"; do\n'
+        f'    case "$arg" in\n'
+        f'      *{_INITIAL_DATA_UPLOAD_SUFFIX}) cp "${{arg%%:*}}" {quoted_record_dir}/uploaded.json ;;\n'
+        f"    esac\n"
+        f"  done\n"
+        f"fi\n"
+        f'if [ "$1" = "exec" ]; then printf \'%s\\n\' "$*" >> {quoted_record_dir}/exec-calls; fi\n'
+        + (
+            'if [ "$1" = "exec" ]; then echo "the machine refused the command" >&2; exit 1; fi\n'
+            if is_exec_refused
+            else ""
+        )
+        + (
+            'if [ "$1" = "create" ]; then for arg in "$@"; do if [ "$arg" = "fast_mode=require" ]; then\n'
+            '  echo \'{"event": "error", "error_class": "FastPathUnavailableError", "message": "no match"}\'\n'
+            "  exit 1\n"
+            "fi; done; fi\n"
+            if is_fast_path_unavailable
+            else ""
+        )
+        + mngr_create_stub_body(agent_id, host_id),
+    )
+    return record_dir
+
+
+def _recorded_create_argv(record_dir: Path) -> list[str]:
+    return (record_dir / "create-argv").read_text().splitlines()
+
+
+def _recorded_exec_calls(record_dir: Path) -> list[str]:
+    """Each ``mngr exec`` run so far, by its arguments."""
+    exec_calls = record_dir / "exec-calls"
+    return exec_calls.read_text().splitlines() if exec_calls.exists() else []
+
+
+def _install_restic_that_initializes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the app at a restic stand-in that answers its version and fails everything else, so that the older
+    setup of a workspace's backups asks the connector for its repository and then gives up without the network."""
+    stub = tmp_path / "restic-that-initializes-nothing"
+    stub.write_text(
+        '#!/bin/sh\nif [ "$1" = "version" ]; then echo "restic 0.18.0 compiled with go"; exit 0; fi\n'
+        'echo "Fatal: this restic initializes nothing" >&2\nexit 1\n'
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("MINDS_RESTIC_BINARY", str(stub))
+
+
+def _create_with_initial_data(
+    tmp_path: Path,
+    *,
+    status: ForwardAnswer,
+    answers_by_route: Mapping[tuple[str, str], ForwardAnswer] | None = None,
+    backup_request: BackupSetupRequest | None = None,
+    initial_data: WorkspaceInitialData | None = None,
+    write_record: Callable[[AgentId, HostId], None] | None = None,
+    imbue_cloud_cli: ImbueCloudCli | None = None,
+    write_profile_of_older_template: Callable[[AgentId], None] | None = None,
+    timeout_seconds: float = 5.0,
+    launch_mode: LaunchMode = LaunchMode.DOCKER,
+    account_id: str = "",
+    report_backup_setup_failure: Callable[[AgentId, BackupSetupFailureKind], None] | None = None,
+    # What the threads a finished create leaves running are waited on for, before they are stopped.
+    is_settled: Callable[[], bool] | None = None,
+) -> tuple[AgentCreateAttemptInfo, list[httpx2.Request]]:
+    """Run one create to its end against a workspace whose status route answers ``status``; the attempt as it
+    ended, and every request the workspace was sent."""
+    requests, handler = routing_workspace_forward(answers_by_route or {}, status=status)
+    creator = _make_test_creator(
+        tmp_path,
+        timeout_seconds=timeout_seconds,
+        poll_interval_seconds=0.02,
+        workspace_routes=make_fake_workspace_routes_client(handler),
+        imbue_cloud_cli=imbue_cloud_cli,
+        write_profile_of_older_template=write_profile_of_older_template,
+        report_backup_setup_failure=report_backup_setup_failure,
+    )
+    create_attempt_id = creator.start_create_attempt(
+        str(_make_fake_repo(tmp_path)),
+        host_name="initial-data-71010",
+        launch_mode=launch_mode,
+        account_id=account_id,
+        backup_request=backup_request,
+        initial_data=initial_data if initial_data is not None else _initial_data(backup_request),
+        write_record=write_record,
+    )
+    _wait_until_finished(creator, create_attempt_id)
+    creator.wait_for_all()
+    if is_settled is not None:
+        wait_for(is_settled, timeout=10.0, error_message="what the create left running never settled")
+    creator.root_concurrency_group.__exit__(None, None, None)
+    info = creator.get_create_attempt_info(create_attempt_id)
+    assert info is not None
+    return info, requests
+
+
+@pytest.mark.parametrize("launch_mode", [LaunchMode.DOCKER, LaunchMode.LIMA, LaunchMode.VULTR, LaunchMode.IMBUE_CLOUD])
+def test_build_mngr_create_command_uploads_the_initial_data_to_the_machines_host_directory(
+    launch_mode: LaunchMode,
+) -> None:
+    command = _build_mngr_create_command(
+        launch_mode,
+        HostName("workspace-1"),
+        imbue_cloud_user_id="user-7c4d",
+        initial_data_path=Path("/tmp/minds-initial-data-x/initial_data.json"),
+    )
+
+    upload = command[command.index("--upload-file") + 1]
+    # The mode is named, so that a provider that provisions by upload writes the document, which can hold
+    # storage credentials, readable by its owner alone.
+    assert upload == "/tmp/minds-initial-data-x/initial_data.json:/home/user/.mngr/initial_data.json:0600"
+    assert UploadFileSpec.from_string(upload) == UploadFileSpec(
+        local_path=Path("/tmp/minds-initial-data-x/initial_data.json"),
+        remote_path=Path(INITIAL_DATA_REMOTE_PATH),
+        mode="0600",
+    )
+    assert INITIAL_DATA_REMOTE_PATH == f"{WORKSPACE_HOST_DIR}/initial_data.json"
+
+
+def test_build_mngr_create_command_uploads_nothing_for_a_create_with_no_initial_data() -> None:
+    command = _build_mngr_create_command(
+        LaunchMode.IMBUE_CLOUD, HostName("workspace-1"), imbue_cloud_user_id="user-7c4d"
+    )
+
+    assert "--upload-file" not in command
+
+
+# this tests: IF the workspace's status says the initial data was applied
+# THEN: the create is DONE, and the document it uploaded was the one it was given, gone from this computer again
+def test_a_create_is_done_once_the_workspace_says_it_applied_its_initial_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    record_dir = _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, host_id)
+    backup_request = BackupSetupRequest(
+        backup_provider=BackupProvider.API_KEY,
+        api_key_env_text="RESTIC_REPOSITORY=s3:https://s3.example.com/bucket\nAWS_ACCESS_KEY_ID=access-key\n",
+    )
+    recorded: list[tuple[AgentId, HostId]] = []
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(initial_data=applied_initial_data_status()),
+        backup_request=backup_request,
+        write_record=lambda created_agent_id, created_host_id: recorded.append((created_agent_id, created_host_id)),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert json.loads((record_dir / "uploaded.json").read_text()) == initial_data_document(
+        _initial_data(backup_request)
+    )
+    (upload,) = [arg for arg in _recorded_create_argv(record_dir) if arg.endswith(_INITIAL_DATA_UPLOAD_SUFFIX)]
+    assert not Path(upload.removesuffix(_INITIAL_DATA_UPLOAD_SUFFIX)).exists()
+    assert recorded == [(agent_id, host_id)]
+    # Nothing was written into the workspace by this app, and nothing was run in it.
+    assert workspace_route_requests(requests) == []
+    assert not (record_dir / "exec-calls").exists()
+
+
+# this tests: IF the workspace says it could not apply the document
+# THEN: the workspace's record is written, as for a create that succeeded, and the create then fails with the
+# workspace's own reason, so the machine that was made is a workspace like any other
+def test_a_create_writes_the_record_and_then_fails_with_the_workspaces_reason_when_the_initial_data_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, host_id)
+    recorded: list[tuple[AgentId, HostId]] = []
+    cli = make_fake_imbue_cloud_cli()
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(
+            initial_data={
+                "state": "FAILED",
+                "detail": "backups: repository_url must be a rest: address",
+                "applied_at": None,
+            }
+        ),
+        backup_request=_IMBUE_CLOUD_BACKUPS,
+        imbue_cloud_cli=cli,
+        write_record=lambda created_agent_id, created_host_id: recorded.append((created_agent_id, created_host_id)),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.FAILED
+    assert info.error is not None and "backups: repository_url must be a rest: address" in info.error
+    assert info.error_kind is CreateAttemptErrorKind.SETTINGS_NOT_CONFIRMED
+    assert recorded == [(agent_id, host_id)]
+    # The create's last step is for a workspace that applied its initial data: nothing is asked of Imbue Cloud
+    # for this one, and nothing is written into it.
+    assert cli.created_backup_repositories == []
+    assert workspace_route_requests(requests) == []
+
+
+# this tests: IF the workspace says it found no document (or names a state this build does not know)
+# THEN: the record is written, and the create fails saying the workspace did not take what it was created with
+@pytest.mark.parametrize("state", ["NONE", "SOMETHING_NEWER"])
+def test_a_create_fails_when_the_workspace_did_not_take_its_initial_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    agent_id = AgentId.generate()
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, HostId.generate())
+    recorded: list[AgentId] = []
+
+    info, _requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(initial_data={"state": state, "detail": "", "applied_at": None}),
+        write_record=lambda created_agent_id, _host_id: recorded.append(created_agent_id),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.FAILED
+    assert info.error is not None and "did not take the settings it was created with" in info.error
+    assert info.error_kind is CreateAttemptErrorKind.SETTINGS_NOT_CONFIRMED
+    assert recorded == [agent_id]
+
+
+# this tests: IF the workspace's status never answers in the time the create allows for readiness
+# THEN: the record is written, and the create fails for that: it does not pass for a workspace nobody confirmed
+def test_a_create_fails_when_the_workspace_never_confirms_in_the_readiness_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id = AgentId.generate()
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, HostId.generate())
+    recorded: list[AgentId] = []
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=httpx2.ConnectError("the workspace is not listening"),
+        timeout_seconds=0.3,
+        write_record=lambda created_agent_id, _host_id: recorded.append(created_agent_id),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.FAILED
+    assert info.error is not None and "did not answer within" in info.error
+    assert info.error_kind is CreateAttemptErrorKind.SETTINGS_NOT_CONFIRMED
+    assert recorded == [agent_id]
+    assert len(requests) > 1
+
+
+# this tests: IF the record of a create that did not confirm its settings cannot be written
+# THEN: the create fails as not confirmed all the same, with the workspace's reason and not the record's
+def test_a_create_that_did_not_confirm_its_settings_fails_as_not_confirmed_when_its_record_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, AgentId.generate(), HostId.generate())
+
+    def refuse(_agent_id: AgentId, _host_id: HostId) -> None:
+        raise ImbueCloudCliError("the connector could not be reached")
+
+    info, _requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(initial_data={"state": "NONE", "detail": "", "applied_at": None}),
+        write_record=refuse,
+    )
+
+    assert info.status is AgentCreateAttemptStatus.FAILED
+    assert info.error_kind is CreateAttemptErrorKind.SETTINGS_NOT_CONFIRMED
+    assert info.error is not None and "the connector could not be reached" not in info.error
+
+
+# this tests: IF the record of a create whose workspace applied its initial data cannot be written on this computer
+# THEN: the create is DONE all the same: the workspace is made and holds its settings, and a failed create
+# would offer to make it again under a name it holds
+def test_a_create_whose_settings_were_applied_is_done_when_its_record_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, AgentId.generate(), HostId.generate())
+
+    def refuse(_agent_id: AgentId, _host_id: HostId) -> None:
+        raise OSError("No space left on device")
+
+    info, _requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(initial_data=applied_initial_data_status()),
+        write_record=refuse,
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert info.error_kind is None
+
+
+# this tests: IF the workspace's status carries no ``initial_data`` member, or the workspace has no status at all
+# (a template from before the initial data, which ignored the document)
+# THEN: the document is removed from the machine before the workspace's record is written, the create is DONE,
+# and this app writes the profile by its command
+@pytest.mark.parametrize("status", [workspace_status_response(), WORKSPACE_STATUS_NOT_FOUND])
+def test_a_create_on_a_template_from_before_the_initial_data_runs_the_older_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: httpx2.Response
+) -> None:
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    record_dir = _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, host_id)
+    removal = f"exec {agent_id}@{host_id}.docker rm -f {INITIAL_DATA_REMOTE_PATH} --no-start"
+    profile_written_for: list[AgentId] = []
+    exec_calls_at_the_record: list[list[str]] = []
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=status,
+        write_profile_of_older_template=profile_written_for.append,
+        write_record=lambda _agent_id, _host_id: exec_calls_at_the_record.append(_recorded_exec_calls(record_dir)),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert profile_written_for == [agent_id]
+    assert exec_calls_at_the_record == [[removal]]
+    assert _recorded_exec_calls(record_dir) == [removal]
+    assert workspace_route_requests(requests) == []
+
+
+# this tests: IF the document a template from before the initial data ignored cannot be removed from the machine
+# THEN: the create is DONE all the same, with its record written, and the failure is logged as a warning
+def test_a_create_on_an_older_template_is_done_when_the_ignored_document_cannot_be_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    record_dir = _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, host_id, is_exec_refused=True)
+    recorded: list[AgentId] = []
+
+    with capture_loguru(level="WARNING") as log_output:
+        info, _requests = _create_with_initial_data(
+            tmp_path,
+            status=workspace_status_response(),
+            write_record=lambda created_agent_id, _host_id: recorded.append(created_agent_id),
+        )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert recorded == [agent_id]
+    assert len(_recorded_exec_calls(record_dir)) == 1
+    assert (
+        f"Could not remove the initial data document that workspace {agent_id} ignored: "
+        "the machine refused the command"
+    ) in log_output.getvalue()
+
+
+# this tests: IF a create on Imbue Cloud leases a machine on a template from before the initial data (its status
+# has no ``initial_data`` member)
+# THEN: the document is removed from that machine, named by its Imbue Cloud provider, before the workspace's
+# record is written, the older setup of the backups is the one ask the connector gets for the workspace, and no
+# workspace route is called
+def test_an_imbue_cloud_create_on_an_older_template_asks_the_connector_once_by_the_older_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    record_dir = _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, host_id)
+    _install_restic_that_initializes_nothing(tmp_path, monkeypatch)
+    account_id = "user-7c4d"
+    provider_instance_name = provider_instance_name_for_launch(LaunchMode.IMBUE_CLOUD, imbue_cloud_user_id=account_id)
+    removal = f"exec {agent_id}@{host_id}.{provider_instance_name} rm -f {INITIAL_DATA_REMOTE_PATH} --no-start"
+    events: list[tuple[str, list[str]]] = []
+    given_up_on: list[AgentId] = []
+
+    def note(event: str) -> None:
+        events.append((event, _recorded_exec_calls(record_dir)))
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(),
+        launch_mode=LaunchMode.IMBUE_CLOUD,
+        account_id=account_id,
+        backup_request=_IMBUE_CLOUD_BACKUPS,
+        imbue_cloud_cli=_AskNotingCli(connector_url=FAKE_CONNECTOR_URL, note_ask=note),
+        write_record=lambda _agent_id, _host_id: note("record written"),
+        report_backup_setup_failure=lambda reported_agent_id, _kind: given_up_on.append(reported_agent_id),
+        is_settled=lambda: bool(given_up_on),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert events == [
+        ("record written", [removal]),
+        (f"connector asked for {agent_id} as owner@example.com", [removal]),
+    ]
+    assert workspace_route_requests(requests) == []
+
+
+# this tests: IF a create that chose Imbue Cloud backups lands on a template from before the initial data, whose
+# workspace would say it awaits storage were it asked
+# THEN: this app's older setup of the backups runs once, asking the connector once and telling the user when it
+# gives up, and the create's last step, which is for a workspace that applied its initial data, does not run
+def test_a_create_on_an_older_template_sets_the_backups_up_by_the_older_path_and_skips_the_last_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id = AgentId.generate()
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, HostId.generate())
+    _install_restic_that_initializes_nothing(tmp_path, monkeypatch)
+    cli = make_fake_imbue_cloud_cli()
+    reported: list[tuple[AgentId, BackupSetupFailureKind]] = []
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(),
+        answers_by_route={
+            READ_BACKUP_STATE_ROUTE: httpx2.Response(
+                200, json=workspace_backup_state_body("IMBUE_CLOUD", "AWAITING_STORAGE")
+            )
+        },
+        backup_request=_IMBUE_CLOUD_BACKUPS,
+        imbue_cloud_cli=cli,
+        report_backup_setup_failure=lambda reported_agent_id, kind: reported.append((reported_agent_id, kind)),
+        is_settled=lambda: bool(reported),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert cli.created_backup_repositories == [str(agent_id)]
+    assert reported == [(agent_id, BackupSetupFailureKind.OTHER)]
+    assert workspace_route_requests(requests) == []
+
+
+# this tests: IF the workspace is too new for this build
+# THEN: its record is written, the create fails with the sentence that says so under a kind of its own, and
+# neither the older paths nor the last step runs
+def test_a_create_of_a_workspace_too_new_for_this_build_fails_and_runs_neither_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id = AgentId.generate()
+    record_dir = _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, HostId.generate())
+    profile_written_for: list[AgentId] = []
+    recorded: list[AgentId] = []
+    cli = make_fake_imbue_cloud_cli()
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=too_new_workspace_status_response(),
+        backup_request=_IMBUE_CLOUD_BACKUPS,
+        imbue_cloud_cli=cli,
+        write_profile_of_older_template=profile_written_for.append,
+        write_record=lambda created_agent_id, _host_id: recorded.append(created_agent_id),
+    )
+
+    assert info.status is AgentCreateAttemptStatus.FAILED
+    assert info.error == NEWER_WORKSPACE_SENTENCE
+    assert info.error_kind is CreateAttemptErrorKind.WORKSPACE_TOO_NEW
+    assert recorded == [agent_id]
+    assert profile_written_for == []
+    assert not (record_dir / "exec-calls").exists()
+    assert cli.created_backup_repositories == []
+    assert workspace_route_requests(requests) == []
+
+
+class _AskNotingCli(FakeImbueCloudCli):
+    """Tells the test of each ask for a backup repository, so the test can order it among its other events."""
+
+    note_ask: Callable[[str], None] = Field(description="Called with a sentence about each ask")
+
+    def create_backup_repository(self, *, account: str, workspace_id: str) -> BackupRepositoryCredentials:
+        self.note_ask(f"connector asked for {workspace_id} as {account}")
+        return super().create_backup_repository(account=account, workspace_id=workspace_id)
+
+
+# this tests: IF a workspace on a provider other than Imbue Cloud chose Imbue Cloud backups, so that its initial
+# data named them with no storage THEN: with no window involved, the backend writes the record, asks the connector
+# and hands the workspace what it answered, in that order, and only then is the create done
+def test_the_last_step_of_a_create_on_another_provider_supplies_the_backup_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, host_id)
+    events: list[str] = []
+    cli = _AskNotingCli(connector_url=FAKE_CONNECTOR_URL, note_ask=events.append)
+    requests, handler = routing_workspace_forward(
+        {
+            READ_BACKUP_STATE_ROUTE: httpx2.Response(
+                200, json=workspace_backup_state_body("IMBUE_CLOUD", "AWAITING_STORAGE")
+            ),
+            WRITE_BACKUP_DESTINATION_ROUTE: httpx2.Response(
+                202, json=workspace_backup_state_body("IMBUE_CLOUD", "INITIALIZING")
+            ),
+        },
+        status=workspace_status_response(initial_data=applied_initial_data_status()),
+    )
+    create_attempt_ids: list[CreateAttemptId] = []
+
+    def recording_handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path != WORKSPACE_STATUS_PATH:
+            info = creator.get_create_attempt_info(create_attempt_ids[0])
+            assert info is not None
+            events.append(f"{request.method} {request.url.path} while {info.status.value}")
+        return handler(request)
+
+    creator = _make_test_creator(
+        tmp_path, workspace_routes=make_fake_workspace_routes_client(recording_handler), imbue_cloud_cli=cli
+    )
+    create_attempt_ids.append(
+        creator.start_create_attempt(
+            str(_make_fake_repo(tmp_path)),
+            host_name="last-step-71011",
+            backup_request=_IMBUE_CLOUD_BACKUPS,
+            initial_data=_initial_data(_IMBUE_CLOUD_BACKUPS),
+            write_record=lambda _agent_id, _host_id: events.append("record written"),
+            on_created=lambda _agent_id, _host_id: events.append("done"),
+        )
+    )
+    _wait_until_finished(creator, create_attempt_ids[0])
+    creator.wait_for_all()
+
+    info = creator.get_create_attempt_info(create_attempt_ids[0])
+    assert info is not None and info.status is AgentCreateAttemptStatus.DONE, info
+    assert events == [
+        "record written",
+        "GET /api/workspace/backups while WAITING_FOR_READY",
+        f"connector asked for {agent_id} as owner@example.com",
+        "PUT /api/workspace/backups/destination while WAITING_FOR_READY",
+        "done",
+    ]
+    assert json.loads(requests[-1].content)["imbue_cloud_storage"]["rest_username"] == str(agent_id)
+
+
+# this tests: IF the backup store cannot be reached at the create's last step
+# THEN: the create is done all the same, with the workspace left awaiting its storage
+def test_a_store_that_cannot_be_reached_does_not_fail_the_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_id = AgentId.generate()
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, agent_id, HostId.generate())
+    cli = UnreachableBackupStoreCli(connector_url=FAKE_CONNECTOR_URL)
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(initial_data=applied_initial_data_status()),
+        answers_by_route={
+            READ_BACKUP_STATE_ROUTE: httpx2.Response(
+                200, json=workspace_backup_state_body("IMBUE_CLOUD", "AWAITING_STORAGE")
+            )
+        },
+        backup_request=_IMBUE_CLOUD_BACKUPS,
+        imbue_cloud_cli=cli,
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert cli.created_backup_repositories == [str(agent_id)]
+    assert workspace_route_requests(requests) == [READ_BACKUP_STATE_ROUTE]
+
+
+# this tests: IF a create on Imbue Cloud chose Imbue Cloud backups, on the provider's fast path and on the slow
+# path it falls back to
+# THEN: the document the create uploads names Imbue Cloud with no storage, and the create's last step asks the
+# connector once and hands the workspace what it answered
+@pytest.mark.parametrize(("is_fast_path_unavailable", "fast_mode"), [(False, "require"), (True, "prevent")])
+def test_the_last_step_of_a_create_on_imbue_cloud_supplies_the_backup_storage_on_both_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_fast_path_unavailable: bool, fast_mode: str
+) -> None:
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    record_dir = _install_mngr_recording_its_calls(
+        tmp_path, monkeypatch, agent_id, host_id, is_fast_path_unavailable=is_fast_path_unavailable
+    )
+    cli = make_fake_imbue_cloud_cli()
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(initial_data=applied_initial_data_status()),
+        answers_by_route={
+            READ_BACKUP_STATE_ROUTE: httpx2.Response(
+                200, json=workspace_backup_state_body("IMBUE_CLOUD", "AWAITING_STORAGE")
+            ),
+            WRITE_BACKUP_DESTINATION_ROUTE: httpx2.Response(
+                202, json=workspace_backup_state_body("IMBUE_CLOUD", "INITIALIZING")
+            ),
+        },
+        launch_mode=LaunchMode.IMBUE_CLOUD,
+        account_id="user-7c4d",
+        backup_request=_IMBUE_CLOUD_BACKUPS,
+        imbue_cloud_cli=cli,
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert f"fast_mode={fast_mode}" in _recorded_create_argv(record_dir)
+    assert json.loads((record_dir / "uploaded.json").read_text())["backups"] == {"destination": "IMBUE_CLOUD"}
+    assert cli.created_backup_repositories == [str(agent_id)]
+    assert workspace_route_requests(requests) == [READ_BACKUP_STATE_ROUTE, WRITE_BACKUP_DESTINATION_ROUTE]
+    assert json.loads(requests[-1].content)["imbue_cloud_storage"]["rest_username"] == str(agent_id)
+
+
+# this tests: IF the workspace says it awaits no storage when the create's last step runs
+# THEN: the connector is not asked, which would end the token of the repository the workspace holds
+def test_the_last_step_asks_nothing_for_a_workspace_that_holds_its_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_mngr_recording_its_calls(tmp_path, monkeypatch, AgentId.generate(), HostId.generate())
+    cli = make_fake_imbue_cloud_cli()
+
+    info, requests = _create_with_initial_data(
+        tmp_path,
+        status=workspace_status_response(initial_data=applied_initial_data_status()),
+        answers_by_route={
+            READ_BACKUP_STATE_ROUTE: httpx2.Response(
+                200, json=workspace_backup_state_body("IMBUE_CLOUD", "INITIALIZING")
+            )
+        },
+        backup_request=_IMBUE_CLOUD_BACKUPS,
+        imbue_cloud_cli=cli,
+    )
+
+    assert info.status is AgentCreateAttemptStatus.DONE, info.error
+    assert cli.created_backup_repositories == []
+    assert workspace_route_requests(requests) == [READ_BACKUP_STATE_ROUTE]
+
+
+# this tests: IF this app gives up setting up the backups of a workspace on a template from before workspaces
+# set up their own THEN: the user is told once, and the workspace's record is told of no credentials
+def test_provision_backups_reports_a_setup_it_gave_up_on(tmp_path: Path) -> None:
+    """Uses an API_KEY request with no RESTIC_REPOSITORY, which fails on every attempt without any network. With
+    a zero-second budget the loop makes one attempt, and must not let the failure escape its detached thread."""
+    reported: list[tuple[AgentId, BackupSetupFailureKind]] = []
+    workspaces_told_of_credentials: list[AgentId] = []
+    creator = _make_test_creator(
+        tmp_path,
+        report_backup_setup_failure=lambda agent_id, kind: reported.append((agent_id, kind)),
+        note_backup_credentials_set=workspaces_told_of_credentials.append,
+    )
+    agent_id = AgentId.generate()
+
+    creator._provision_backups(
+        agent_id=agent_id,
+        backup_request=BackupSetupRequest(backup_provider=BackupProvider.API_KEY, api_key_env_text=""),
+    )
+
+    assert reported == [(agent_id, BackupSetupFailureKind.OTHER)]
+    assert workspaces_told_of_credentials == []

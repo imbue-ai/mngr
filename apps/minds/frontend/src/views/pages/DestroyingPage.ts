@@ -6,6 +6,7 @@
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
+import { getPlatform } from "../../platform/current";
 import { Card } from "../components/Card";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import { PageContainer } from "../components/Layout";
@@ -55,7 +56,7 @@ export const DestroyingPage: m.Component<Record<string, never>, DestroyingState>
       m("div", { class: "flex flex-col gap-4 pt-10 pb-10" }, [
         m("h1", { class: "type-heading-lg" }, "Destroying workspace"),
         model.status === "failed" ? failedNotice(model) : statusLine(model),
-        model.status === "failed" ? null : logBox(model),
+        model.status === "failed" || !getPlatform().capabilities.hasOperationLogs ? null : logBox(model),
       ]),
     );
   },

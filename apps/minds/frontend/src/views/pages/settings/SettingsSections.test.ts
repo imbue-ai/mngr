@@ -21,7 +21,7 @@ import { studioSettingsPanel } from "./SettingsSections";
 import { createEmptyStores } from "../../../models/boot";
 import { ShellState } from "../../shell/shell-state";
 import { Button } from "../../components/Button";
-import { jsonResponse, settingsOverview } from "../../../testing";
+import { jsonResponse, platformOverFetch, settingsOverview } from "../../../testing";
 import type { AnyVnode } from "../../../testing";
 import {
   allText,
@@ -817,10 +817,10 @@ async function notificationsModel(
     jsonResponse({ version: "np-2" }),
 ): Promise<SettingsModel> {
   const model = new SettingsModel(
-    async (input, init) =>
+    platformOverFetch(async (input, init) =>
       String(input).endsWith("/settings/notifications")
         ? onWrite(JSON.parse(String(init?.body)))
-        : jsonResponse(NOTIFICATIONS_OVERVIEW),
+        : jsonResponse(NOTIFICATIONS_OVERVIEW)),
     () => {},
   );
   await model.load();
@@ -1039,7 +1039,7 @@ describe("the master password panel", () => {
   it("names each account that couldn't be updated and keeps its reason behind See details", async () => {
     vi.stubGlobal("window", {});
     const model = new SettingsModel(
-      async () =>
+      platformOverFetch(async () =>
         jsonResponse({
           ok: false,
           results: [
@@ -1050,7 +1050,7 @@ describe("the master password panel", () => {
               error: "locked on this device",
             },
           ],
-        }),
+        })),
       () => {},
     );
     model.overview = settingsOverview();
@@ -1080,11 +1080,11 @@ describe("the master password panel", () => {
   it("lists a change every account took as done, with nothing to report", async () => {
     vi.stubGlobal("window", {});
     const model = new SettingsModel(
-      async () =>
+      platformOverFetch(async () =>
         jsonResponse({
           ok: true,
           results: [{ account: "a@b.com", is_ok: true, error: null }],
-        }),
+        })),
       () => {},
     );
     model.overview = settingsOverview();

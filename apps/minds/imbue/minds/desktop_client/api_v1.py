@@ -71,6 +71,7 @@ from imbue.minds.desktop_client import workspace_settings
 from imbue.minds.desktop_client import workspace_ssh
 from imbue.minds.desktop_client import workspace_ssh_tunnel
 from imbue.minds.desktop_client import workspace_version
+from imbue.minds.desktop_client.account_settings_store import SETTINGS_UNREADABLE_SENTENCE
 from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptStatus
 from imbue.minds.desktop_client.agent_creator import AgentCreator
@@ -78,6 +79,7 @@ from imbue.minds.desktop_client.agent_creator import CREATE_ATTEMPT_LOG_REPLAY_M
 from imbue.minds.desktop_client.agent_creator import CreateAttemptLogSink
 from imbue.minds.desktop_client.agent_creator import LOG_SENTINEL
 from imbue.minds.desktop_client.agent_creator import OutputCallback
+from imbue.minds.desktop_client.agent_creator import is_doorway_available_for_launch
 from imbue.minds.desktop_client.agent_creator import launch_mode_for_provider_name
 from imbue.minds.desktop_client.agent_creator import make_log_callback
 from imbue.minds.desktop_client.agent_creator import provider_instance_name_for_launch
@@ -91,10 +93,11 @@ from imbue.minds.desktop_client.api_auth import json_field_error as _json_field_
 from imbue.minds.desktop_client.api_auth import json_response as _json_response
 from imbue.minds.desktop_client.api_auth import require_api_or_cookie_auth
 from imbue.minds.desktop_client.api_auth import require_api_or_local_socket_auth
+from imbue.minds.desktop_client.api_auth import require_window_auth_for_backup_changes
+from imbue.minds.desktop_client.api_models import AccountHostedWorkspacesResponse
 from imbue.minds.desktop_client.api_models import AccountKeybindingsPutRequest
 from imbue.minds.desktop_client.api_models import AccountKeybindingsResponse
 from imbue.minds.desktop_client.api_models import AccountShareRemovedResponse
-from imbue.minds.desktop_client.api_models import AccountSharesResponse
 from imbue.minds.desktop_client.api_models import AccountSummary
 from imbue.minds.desktop_client.api_models import AccountsResponse
 from imbue.minds.desktop_client.api_models import AgentFolderSync
@@ -105,7 +108,6 @@ from imbue.minds.desktop_client.api_models import AppVersionResponse
 from imbue.minds.desktop_client.api_models import BackupRestoreRequest
 from imbue.minds.desktop_client.api_models import BackupServiceConfigureRequest
 from imbue.minds.desktop_client.api_models import BackupServiceUpdateRequest
-from imbue.minds.desktop_client.api_models import BackupSetupFailureSummary
 from imbue.minds.desktop_client.api_models import BackupSnapshotSummary
 from imbue.minds.desktop_client.api_models import BackupVerificationToggleRequest
 from imbue.minds.desktop_client.api_models import BugReportRequest
@@ -173,7 +175,6 @@ from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import NETWORK_RESTRICTED_LABEL
 from imbue.minds.desktop_client.backend_resolver import WORKSPACE_DISPLAY_NAME_LABEL
 from imbue.minds.desktop_client.backup_env_store import ArchivedBackupEnv
-from imbue.minds.desktop_client.backup_env_store import has_archived_env
 from imbue.minds.desktop_client.backup_env_store import has_canonical_env
 from imbue.minds.desktop_client.backup_env_store import list_previous_destination_envs
 from imbue.minds.desktop_client.backup_env_store import read_archived_env
@@ -184,7 +185,6 @@ from imbue.minds.desktop_client.backup_provisioning import env_text_defines_rest
 from imbue.minds.desktop_client.backup_reaper import backup_target_from_env
 from imbue.minds.desktop_client.backup_reaper import is_backup_target_present
 from imbue.minds.desktop_client.backup_reaper import make_quota_evictor
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailure
 from imbue.minds.desktop_client.backup_verification_store import is_backup_verification_enabled
 from imbue.minds.desktop_client.backup_verification_store import set_backup_verification_enabled
 from imbue.minds.desktop_client.connection_operations import ConnectionOperationFailure
@@ -224,6 +224,7 @@ from imbue.minds.desktop_client.create_progress import OperationProgressTracker
 from imbue.minds.desktop_client.create_progress import TrackerEventSink
 from imbue.minds.desktop_client.create_status import status_text_for
 from imbue.minds.desktop_client.data_types import MachineSizeSelection
+from imbue.minds.desktop_client.data_types import ShareRemovalOutcome
 from imbue.minds.desktop_client.host_names import normalize_host_name_slug
 from imbue.minds.desktop_client.host_names import resolve_create_host_name
 from imbue.minds.desktop_client.host_timezone import read_host_timezone
@@ -252,6 +253,7 @@ from imbue.minds.desktop_client.remote_command_runner import RemoteCommandLog
 from imbue.minds.desktop_client.remote_command_runner import RemoteCommandRequestCode
 from imbue.minds.desktop_client.remote_command_runner import resolve_remote_command
 from imbue.minds.desktop_client.responses import make_file_response
+from imbue.minds.desktop_client.responses import make_newer_workspace_response
 from imbue.minds.desktop_client.responses import make_streaming_response
 from imbue.minds.desktop_client.session_store import AccountSession
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
@@ -262,8 +264,8 @@ from imbue.minds.desktop_client.share_grant_validation import GrantRefusal
 from imbue.minds.desktop_client.share_targets import WHOLE_MACHINE_SERVICE
 from imbue.minds.desktop_client.shared_with_me_store import SharedWorkspaceRow
 from imbue.minds.desktop_client.shared_workspaces import SHARED_WORKSPACES_PAGE_PATH
-from imbue.minds.desktop_client.shared_workspaces import list_account_shared_workspaces
-from imbue.minds.desktop_client.shared_workspaces import remove_account_share
+from imbue.minds.desktop_client.shared_workspaces import hosted_workspace_ids_of_account
+from imbue.minds.desktop_client.shared_workspaces import stop_sharing_hosted_workspace
 from imbue.minds.desktop_client.sharing_handler import GrantsRefusedError
 from imbue.minds.desktop_client.sharing_handler import ShareQuotaExceededError
 from imbue.minds.desktop_client.sharing_handler import SharingError
@@ -290,6 +292,7 @@ from imbue.minds.desktop_client.supertokens_routes import bounce_latchkey_forwar
 from imbue.minds.desktop_client.system_interface_health import HostRecoveryKind
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.ui_api_folder_syncs import folder_sync_rows
+from imbue.minds.desktop_client.ui_api_held_settings import build_initial_data_for_create
 from imbue.minds.desktop_client.ui_api_inbox import build_agent_message_card
 from imbue.minds.desktop_client.ui_api_inbox import primary_agent_ids_by_workspace_name
 from imbue.minds.desktop_client.ui_api_inbox import resolve_chat_agent_id
@@ -324,12 +327,14 @@ from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationKi
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRecord
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRegistryInterface
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationStatus
+from imbue.minds.desktop_client.workspace_record_changes import RECORD_TOO_NEW_MESSAGE
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
-from imbue.minds.desktop_client.workspace_record_store import RECORD_TOO_NEW_MESSAGE
 from imbue.minds.desktop_client.workspace_record_store import is_record_too_new
 from imbue.minds.desktop_client.workspace_recovery import HostRecoveryTrigger
 from imbue.minds.desktop_client.workspace_recovery import RecoveryDispatchOutcome
 from imbue.minds.desktop_client.workspace_recovery import dispatch_host_recovery
+from imbue.minds.desktop_client.workspace_routes import is_workspace_setting_up_its_own_backups
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.desktop_client.workspace_update_state import ORIGINAL_MINDS_VERSION_LABEL
 from imbue.minds.desktop_client.workspace_update_state import is_below_in_place_update_floor
 from imbue.minds.envs.docker_cleanup import DockerCleanupError
@@ -342,8 +347,10 @@ from imbue.minds.errors import ConnectionTooNewError
 from imbue.minds.errors import ConnectionUpdateInProgressError
 from imbue.minds.errors import MngrCommandError
 from imbue.minds.errors import RemoteCommandRequestError
+from imbue.minds.errors import SettingValueError
 from imbue.minds.errors import SettingsRecordTooNewError
 from imbue.minds.errors import WorkspaceNameInUseError
+from imbue.minds.errors import WorkspaceRecordTooNewError
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.minds.primitives import BackupProvider
 from imbue.minds.primitives import CONFIGURED_AWS_INSTANCE_TYPES
@@ -722,48 +729,39 @@ def _signed_in_account_or_none(account_id: str) -> AccountSession | None:
 
 
 @require_api_or_cookie_auth
-@API_SPEC.validate(resp=json_response_model(AccountSharesResponse))
-def _handle_list_account_shares(account_id: str) -> AccountSharesResponse | Response:
-    """List the shares one signed-in account holds, each joined to the account's workspace records.
+@API_SPEC.validate(resp=json_response_model(AccountHostedWorkspacesResponse))
+def _handle_list_account_hosted_workspaces(account_id: str) -> AccountHostedWorkspacesResponse | Response:
+    """Name the workspaces this device runs for one signed-in account.
 
-    The shared-workspaces page: every active share (the ones counted against
-    ``max_shared_workspaces``) plus any suspended one, each joined to the
-    account's workspace records for the workspace's name and device, when its
-    tunnel was last alive, and whether it looks leaked (its workspace is
-    destroyed or unknown). Slow: one connector round trip. Lives in its own
-    ``account-shares`` namespace rather than under ``/accounts`` because the
-    gateway's ``minds-accounts-read`` permission covers the whole
-    ``/api/v1/accounts`` subtree, and an account's share inventory is more
-    than that permission (listing the signed-in accounts) lets an agent see.
+    The shared-workspaces page lists an account's shares from the connector
+    itself; this is the one thing about them only this device knows. The share
+    of a workspace named here is stopped through the DELETE route below, since
+    that writes into the workspace. Lives in its own ``account-shares``
+    namespace rather than under ``/accounts`` because the gateway's
+    ``minds-accounts-read`` permission covers the whole ``/api/v1/accounts``
+    subtree, and what an account shares is more than that permission (listing
+    the signed-in accounts) lets an agent see.
     """
     state = get_state()
     account = _signed_in_account_or_none(account_id)
     if account is None or state.session_store is None:
         return _sharing_refusal_response("This account is not signed in.", SharingFailureReason.NOT_SIGNED_IN, 404)
-    if state.imbue_cloud_cli is None:
-        return _sharing_refusal_response(
-            "Imbue Cloud is not configured on this app.", SharingFailureReason.UNAVAILABLE, 503
-        )
-    try:
-        rows = list_account_shared_workspaces(
-            str(account.email),
-            str(account.user_id),
-            state.imbue_cloud_cli,
-            state.session_store,
-            state.backend_resolver,
-        )
-    except SharingError as exc:
-        return _sharing_error_response(exc)
-    return AccountSharesResponse(account_id=str(account.user_id), email=str(account.email), rows=tuple(rows))
+    workspace_ids = hosted_workspace_ids_of_account(str(account.email), state.session_store, state.backend_resolver)
+    return AccountHostedWorkspacesResponse(
+        account_id=str(account.user_id), email=str(account.email), workspace_ids=tuple(workspace_ids)
+    )
 
 
 @require_api_or_cookie_auth
 @API_SPEC.validate(resp=json_response_model(AccountShareRemovedResponse))
 def _handle_remove_account_share(account_id: str, host_id: str) -> AccountShareRemovedResponse | Response:
-    """Free one share's slot: unpublish the workspace when this device runs it, else delete the share.
+    """Stop sharing a workspace this device runs for the account: clear its share materials, then delete the share.
 
-    Idempotent (a share already gone answers ``removed``). The workspace's
-    grants document stays where it is, as an unpublish leaves it.
+    Idempotent (a workspace already unpublished answers ``stopped_sharing``).
+    The workspace's grants document stays where it is, as an unpublish leaves
+    it. A share of anything else is refused with 404 ``NOT_HOSTED_HERE``: this
+    device has nothing to clear for it, and the page removes it at the
+    connector itself.
     """
     state = get_state()
     account = _signed_in_account_or_none(account_id)
@@ -776,19 +774,27 @@ def _handle_remove_account_share(account_id: str, host_id: str) -> AccountShareR
     try:
         with state.machine_sharing_locks.get_lock(host_id):
             try:
-                outcome = remove_account_share(
+                is_stopped = stop_sharing_hosted_workspace(
                     str(account.email),
                     host_id,
                     state.imbue_cloud_cli,
                     state.session_store,
                     state.backend_resolver,
                     state.forward_identity,
+                    state.machine_operator,
+                    state.workspace_routes_client,
                 )
             finally:
                 state.invalidate_sharing_caches(host_id)
     except SharingError as exc:
         return _sharing_error_response(exc)
-    return AccountShareRemovedResponse(host_id=host_id, outcome=outcome)
+    if not is_stopped:
+        return _sharing_refusal_response(
+            "This device runs no workspace on that host for this account.",
+            SharingFailureReason.NOT_HOSTED_HERE,
+            404,
+        )
+    return AccountShareRemovedResponse(host_id=host_id, outcome=ShareRemovalOutcome.STOPPED_SHARING)
 
 
 @require_api_or_cookie_auth
@@ -835,6 +841,8 @@ def _handle_workspace_version(agent_id: str) -> WorkspaceVersionResponse | Respo
     backend_resolver = get_state().backend_resolver
     if parsed_id not in backend_resolver.list_known_workspace_ids():
         return _json_error(f"Unknown workspace {agent_id}", 404)
+    if is_workspace_too_new(get_state().workspace_routes_client, parsed_id):
+        return make_newer_workspace_response()
 
     original = backend_resolver.get_agent_label(parsed_id, ORIGINAL_MINDS_VERSION_LABEL)
     # The (best-effort) in-workspace git read runs through the shared
@@ -1036,11 +1044,19 @@ def _check_backup_service_safely(
     resolver: BackendResolverInterface,
     facts_cache: WorkspaceFactsCache,
     parent_cg: ConcurrencyGroup | None,
+    session_store: MultiAccountSessionStore | None,
+    is_workspace_env_its_own: bool | None,
 ) -> "backup_verification.BackupServiceCheck":
     """Run the backup-service check, degrading a crash to UNKNOWN (no badge)."""
     try:
         return backup_verification.check_backup_service_for_workspace(
-            paths, parsed_id, resolver=resolver, facts_cache=facts_cache, parent_cg=parent_cg
+            paths,
+            parsed_id,
+            resolver=resolver,
+            facts_cache=facts_cache,
+            note_credentials_set=_backup_credentials_set_note(session_store, parsed_id),
+            is_workspace_env_its_own=is_workspace_env_its_own,
+            parent_cg=parent_cg,
         )
     except BackupProvisioningError as e:
         # A real error (e.g. the adoption write to the canonical env store
@@ -1128,7 +1144,6 @@ def _handle_workspace_backups(agent_id: str) -> WorkspaceBackupsResponse | Respo
         listing_timeout_seconds=backup_status.HISTORY_RESTIC_TIMEOUT_SECONDS,
         parent_cg=state.root_concurrency_group,
     )
-    setup_failure = _unresolved_backup_setup_failure(paths, parsed_id)
     # Previous destinations cost one restic listing each, so only the full
     # history page asks for them; the landing badges and settings never do.
     previous = (
@@ -1146,11 +1161,6 @@ def _handle_workspace_backups(agent_id: str) -> WorkspaceBackupsResponse | Respo
     return WorkspaceBackupsResponse(
         agent_id=str(parsed_id),
         is_configured=has_canonical_env(paths, parsed_id),
-        setup_failure=(
-            BackupSetupFailureSummary(kind=setup_failure.kind, detail=setup_failure.detail)
-            if setup_failure is not None
-            else None
-        ),
         is_backing_up=listing.is_backing_up,
         snapshots=listing.snapshots,
         snapshots_total=listing.total,
@@ -1174,6 +1184,8 @@ def _handle_workspace_backup_check(agent_id: str) -> WorkspaceBackupCheckRespons
     paths: InstallationPaths | None = state.api_v1_paths
     if paths is None:
         return _json_error("Backups are not configured", 501)
+    if is_workspace_too_new(state.workspace_routes_client, parsed_id):
+        return make_newer_workspace_response()
     _materialize_env_from_record_if_missing(paths, parsed_id)
 
     facts_cache = _require_workspace_facts_cache(state)
@@ -1182,9 +1194,15 @@ def _handle_workspace_backup_check(agent_id: str) -> WorkspaceBackupCheckRespons
     check_results: list[backup_verification.BackupServiceCheck] = []
     resolver = state.backend_resolver
     parent_cg = state.root_concurrency_group
+    session_store = state.session_store
+    is_workspace_env_its_own = is_workspace_setting_up_its_own_backups(state.workspace_routes_client, parsed_id)
 
     def _run_check_into_results() -> None:
-        check_results.append(_check_backup_service_safely(paths, parsed_id, resolver, facts_cache, parent_cg))
+        check_results.append(
+            _check_backup_service_safely(
+                paths, parsed_id, resolver, facts_cache, parent_cg, session_store, is_workspace_env_its_own
+            )
+        )
 
     cg_name = f"backup-detail-{parsed_id}"
     cg = (
@@ -1441,6 +1459,7 @@ def _start_backup_store_migration_scan(
                 "session_store": state.session_store,
                 "record_store": state.session_store.record_store if state.session_store is not None else None,
                 "parent_cg": root_cg,
+                "workspace_routes": state.workspace_routes_client,
             },
             name="backup-store-migration-scan",
             daemon=True,
@@ -1579,13 +1598,18 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
     longer asks for a name), or from the operator's base when
     ``MINDS_DEFAULT_WORKSPACE_NAME_BASE`` is set.
 
-    Backup provisioning and account association match the desktop UI's
+    Backups and account association match the desktop UI's
     create flow: the optional ``backup_*`` fields (``backup_provider``,
-    ``backup_api_key_env``) build the same restic
-    setup request, and -- when an ``account_id`` is given -- the same
-    post-create-attempt callback associates the peer with the account.
-    Both reuse the shared helpers in ``workspace_create`` so the two
-    front doors stay in lockstep.
+    ``backup_api_key_env``) name where the new workspace's backups go, and --
+    when an ``account_id`` is given -- the same hook associates the peer with
+    the account. Both reuse the shared helpers in ``workspace_create`` so the
+    two front doors stay in lockstep.
+
+    The new workspace is handed its initial data by the create (its account's
+    settings, this computer's timezone and its backup destination), sets its
+    own backups up from it, and the operation is DONE only once the workspace
+    says it applied it. That holds with no window open, so a workspace an
+    agent creates needs nobody to finish anything.
     """
     agent_creator: AgentCreator | None = get_state().agent_creator
     if agent_creator is None:
@@ -1624,6 +1648,31 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
         return _json_field_error(
             "Sharing needs a signed-in account, so turn it off to create this workspace.", "enable_web_access"
         )
+    # The request model admits a JSON boolean or null and nothing else.
+    use_doorway = body.get("use_doorway")
+    if use_doorway is True:
+        client_env_config = get_state().client_env_config
+        if client_env_config is None or not client_env_config.is_doorway_offered:
+            return _json_field_error("The doorway is not offered on this environment.", "use_doorway")
+        if not get_state().has_doorway_machine_package():
+            return _json_field_error(
+                "This app has no doorway package to install on the workspace's machine. Build it "
+                "(`just doorway-package` in a checkout) and restart the app.",
+                "use_doorway",
+            )
+        if not is_doorway_available_for_launch(launch_mode):
+            return _json_field_error(
+                f"A {launch_mode.value} workspace has no machine of its own, so it cannot run the doorway.",
+                "use_doorway",
+            )
+        is_machine_on_doorway = True
+    elif use_doorway is None:
+        # A create that does not say follows the env's default, which never fails it.
+        is_machine_on_doorway = (
+            is_doorway_available_for_launch(launch_mode) and get_state().is_doorway_on_by_default_here()
+        )
+    else:
+        is_machine_on_doorway = False
     submitted_region = str(body.get("region", "")).strip()
     instance_type = str(body.get("instance_type", "")).strip()
     if instance_type:
@@ -1758,6 +1807,15 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
     )
     if backup_error is not None:
         return _json_field_error(backup_error, "backup_api_key_env")
+    # What the new workspace is handed when it is created: its account's settings, this computer's timezone,
+    # and where its backups go. Built here, where the account and its settings are at hand, so a backup
+    # choice that cannot be handed over is refused on the form and not minutes into the create.
+    try:
+        initial_data = build_initial_data_for_create(
+            get_state(), account_id, backup_request, datetime.now(timezone.utc)
+        )
+    except BackupProvisioningError as exc:
+        return _json_field_error(str(exc), "backup_api_key_env")
 
     # For imbue_cloud compute the lease needs the resolved template version
     # (with no branch given: the app's pinned release tag for the default
@@ -1767,9 +1825,10 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
         branch_or_tag = resolve_template_version(git_url, branch, parent_cg=agent_creator.root_concurrency_group)
 
     # Resolve the effective region (honoring a valid submitted value, else the
-    # provider default) and, on a successful create, build the post-create-attempt
-    # callback that associates the account and persists the chosen region --
-    # exactly as the create form does.
+    # provider default) and build the create's hooks: the one that associates
+    # the account once the workspace has confirmed its initial data, and the
+    # one that brings up web access and persists the chosen region once the
+    # create is done.
     minds_config = get_state().minds_config
     if matching is not None and matching.is_region_pinned:
         # A pinned backend's placement (region, or GCE zone) is fixed per
@@ -1820,6 +1879,9 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
             docker_runtime=docker_runtime,
             original_minds_version=(branch_or_tag or branch or FALLBACK_BRANCH),
             account_id=account_id,
+            is_machine_on_doorway=is_machine_on_doorway,
+            initial_data=initial_data,
+            write_record=on_created.write_record,
         )
     except WorkspaceNameInUseError as exc:
         # A live in-flight create attempt already holds this name on the same
@@ -1856,35 +1918,71 @@ def _handle_destroy_workspace(agent_id: str) -> tuple[OperationHandleResponse, i
             f"Cannot resolve a host to destroy for {agent_id}", 409, code="WORKSPACE_MACHINE_UNRESOLVED"
         )
 
-    # A record written by a newer app version is read-only here: destroying
-    # the workspace would require tombstoning semantics this version cannot
-    # interpret, so refuse with the remedy before touching the host.
-    session_store = get_state().session_store
-    if session_store is not None and session_store.record_store is not None:
-        found = session_store.record_store.find_active_record(str(parsed_id))
-        if found is not None and is_record_too_new(found[1]):
-            return _json_error(RECORD_TOO_NEW_MESSAGE, 409, code="RECORD_TOO_NEW")
+    refusal = _refusal_to_destroy_a_record_too_new(parsed_id)
+    if refusal is not None:
+        return refusal
 
+    _start_destroy_of_workspace(parsed_id, host_id, info.provider_name, paths)
+    _forget_failed_create_attempts_of(parsed_id, paths)
+    return OperationHandleResponse(operation_id=str(parsed_id), kind="destroy"), 202
+
+
+def _refusal_to_destroy_a_record_too_new(agent_id: AgentId) -> Response | None:
+    """The refusal of a destroy of a workspace whose record a newer app version wrote, or None.
+
+    Such a record is read-only here: destroying the workspace would require tombstoning semantics
+    this version cannot interpret, so the destroy is refused with the remedy before the host is touched.
+    """
+    session_store = get_state().session_store
+    if session_store is None or session_store.record_store is None:
+        return None
+    found = session_store.record_store.find_active_record(str(agent_id))
+    if found is None or not is_record_too_new(found[1]):
+        return None
+    return _json_error(RECORD_TOO_NEW_MESSAGE, 409, code="RECORD_TOO_NEW")
+
+
+def _start_destroy_of_workspace(
+    agent_id: AgentId, host_id: HostId, provider_name: str | None, paths: InstallationPaths
+) -> None:
+    """Start the detached destroy of a workspace's host, which the home page follows to its end.
+
+    The workspace's record is marked destroyed once the host is confirmed gone
+    (``_finalize_destroyed_workspace``), not here.
+    """
     # A destroy makes the machine unreachable on purpose, exactly as a stop
     # does: its interface dies within seconds and the probe loop reads that as a
     # wedge, so without the mark the unattended dispatch runs ``mngr start``
     # against a host that is being torn down. Marked as in flight, since the
     # interface answers for the first seconds of a teardown and a 200 taken
-    # there must not clear it. Nothing reconciles it afterwards -- this returns
-    # 202 with the destroy still running -- which is the intent: a destroyed
+    # there must not clear it. Nothing reconciles it afterwards -- the destroy
+    # is still running when this returns -- which is the intent: a destroyed
     # machine never answers again, and one whose destroy failed is the user's to
     # deal with rather than something to cold-boot.
     tracker = get_state().system_interface_health_tracker
     if tracker is not None:
-        tracker.suppress_unattended_recovery(parsed_id, is_stop_in_flight=True)
+        tracker.suppress_unattended_recovery(agent_id, is_stop_in_flight=True)
     destroying.start_destroy(
-        parsed_id,
+        agent_id,
         paths,
         host_id,
-        provider_name=info.provider_name,
+        provider_name=provider_name,
         mngr_binary=get_state().mngr_binary,
     )
-    return OperationHandleResponse(operation_id=str(parsed_id), kind="destroy"), 202
+
+
+def _forget_failed_create_attempts_of(agent_id: AgentId, paths: InstallationPaths) -> None:
+    """Drop the record of a create that failed after it made this workspace.
+
+    Left behind, the record would outlast the workspace it names, and its
+    creating page would still offer to keep or remove that workspace.
+    """
+    agent_creator: AgentCreator | None = get_state().agent_creator
+    if agent_creator is None or agent_creator.pending_create_attempt_store is None:
+        return
+    for record in agent_creator.pending_create_attempt_store.list_records():
+        if record.state is PendingCreateAttemptState.FAILED and record.agent_id == str(agent_id):
+            _cleanup_discarded_create_attempt(record.create_attempt_id, paths)
 
 
 # mngr's stderr is appended to a failure message as context. Discovery can warn
@@ -2032,6 +2130,13 @@ def _apply_workspace_display_label(
     )
     if returncode != 0:
         return _json_error(f"Failed to update workspace name: {stderr.strip()[:200]}", 502)
+    # The record is the truth for the name, and the label just written follows it.
+    session_store = get_state().session_store
+    if session_store is not None:
+        try:
+            session_store.set_display_name_in_record(str(agent_id), display_name)
+        except WorkspaceRecordTooNewError as exc:
+            return _json_error(str(exc), 409, code="RECORD_TOO_NEW")
     # Optimistically reflect the just-persisted name in the discovery-fed resolver
     # cache so an immediate settings reload renders the new name instead of the stale
     # one; discovery re-reads the label on its next snapshot and reconciles (or
@@ -2049,12 +2154,22 @@ def _handle_workspace_rename(agent_id: str) -> Response:
     name normalizes to the same slug as the current host name, only the display
     label is rewritten -- no host rename, so it works on every provider and
     while offline. ``agent_id`` is the workspace's ``system-services`` agent id.
+
+    The display name is written to the workspace's record as well, which is
+    the truth for it when the workspace has one: every other client shows the
+    record's name, and this device's labels follow it. A record a newer app
+    wrote cannot be written, so the rename is refused for it.
     """
     parsed_id = AgentId(agent_id)
     state = get_state()
     backend_resolver = state.backend_resolver
     if parsed_id not in backend_resolver.list_known_workspace_ids():
         return _json_error(f"Unknown workspace {agent_id}", 404)
+    # The name is a host name and a label, both of which ``mngr`` writes inside the workspace's machine.
+    if is_workspace_too_new(state.workspace_routes_client, parsed_id):
+        return make_newer_workspace_response()
+    if state.session_store is not None and state.session_store.is_record_written_by_a_newer_app(str(parsed_id)):
+        return _json_error(RECORD_TOO_NEW_MESSAGE, 409, code="RECORD_TOO_NEW")
     parent_cg = state.root_concurrency_group
     if parent_cg is None:
         return _json_error("Workspace rename is unavailable in this configuration", 503)
@@ -2306,10 +2421,11 @@ def _record_imbue_cloud_machine_size(
 ) -> MachineSizeChangeResponse | Response:
     """Record ``body``'s RAM and disk on the connector for the leased machine at ``host_id``; never restarts it.
 
-    One unit of the connector's size is one GB of RAM. The plugin validates
-    the allowed-size set and the grow-only disk, and the connector checks the
-    account's quotas; either refusal is quoted back (a quota refusal as a
-    409, since the size is fine but the account cannot hold it right now).
+    One unit of the connector's size is one GB of RAM. The connector holds the
+    size to its allowed set, the disk to growing only, and both to the
+    account's quotas, and nothing here checks any of them first: its refusal
+    is quoted back (a quota refusal as a 409, since the size is fine but the
+    account cannot hold it right now).
     """
     selection = MachineSizeSelection(memory_gb=body.get("memory_gb"), disk_gb=body.get("disk_gb"))
     if selection.is_empty:
@@ -2367,7 +2483,8 @@ def _record_imbue_cloud_machine_size(
 
 @pure
 def _imbue_cloud_refusal_text(exc: ImbueCloudCliError) -> str:
-    """The plugin's own sentence from a wrapped ``machines resize`` failure, without the prefix the wrapper adds."""
+    """The sentence a wrapped ``machines resize`` failure carries (the connector's own for a size it refuses),
+    without the prefix the wrapper adds."""
     message = str(exc)
     for prefix in (f"{MACHINES_RESIZE_COMMAND_REPR} failed: ", f"{MACHINES_RESIZE_COMMAND_REPR}: "):
         if message.startswith(prefix):
@@ -2550,7 +2667,7 @@ def _backup_configure_refusal_code(backup_provider: BackupProvider, api_key_env:
 
 
 def _resolve_backup_route_context(agent_id: str) -> "tuple[AgentId, InstallationPaths, ConcurrencyGroup] | Response":
-    """Shared 404/503 gating for the backup-service mutation routes."""
+    """Shared 404/503/409 gating for the backup-service mutation routes, each of which runs inside the workspace."""
     parsed_id = AgentId(agent_id)
     state = get_state()
     if parsed_id not in state.backend_resolver.list_known_workspace_ids():
@@ -2559,7 +2676,41 @@ def _resolve_backup_route_context(agent_id: str) -> "tuple[AgentId, Installation
     parent_cg = state.root_concurrency_group
     if paths is None or parent_cg is None:
         return _json_error("Backup management is unavailable in this configuration", 503)
+    if is_workspace_too_new(state.workspace_routes_client, parsed_id):
+        return make_newer_workspace_response()
     return parsed_id, paths, parent_cg
+
+
+# CLEANUP: remove the two codes and the refusal below with the two routes that call it
+# (``_handle_backup_service_configure`` says when).
+_OWN_BACKUP_SETUP_CODE: Final[str] = "WORKSPACE_SETS_UP_ITS_OWN_BACKUPS"
+# The code the window words a change of a workspace's backups by when the workspace could not be reached
+# (``BACKUP_WORKSPACE_UNREACHED_CODE`` in ``frontend/src/platform/workspace/backups.ts``).
+_BACKUP_WORKSPACE_UNREACHED_CODE: Final[str] = "BACKUP_WORKSPACE_UNREACHED"
+
+
+def _refusal_for_a_workspace_that_sets_up_its_own_backups(parsed_id: AgentId) -> Response | None:
+    """The 409 that keeps this app's own backup setup and turn-off out of a workspace that sets up its own.
+
+    Such a workspace holds the one token of its repository and writes its own ``restic.env``. Setting its
+    backups up from here would ask the connector for the repository again, which ends the token in use, and
+    write over the workspace's file. The window changes such a workspace's backups through its own route.
+    A workspace that could not be asked may be one of these, so it is refused too, with a 502.
+    """
+    is_setting_up_its_own = is_workspace_setting_up_its_own_backups(get_state().workspace_routes_client, parsed_id)
+    if is_setting_up_its_own is None:
+        return _json_error(
+            "Imbue Studio couldn't reach this workspace, so its backups were left as they are.",
+            502,
+            code=_BACKUP_WORKSPACE_UNREACHED_CODE,
+        )
+    if not is_setting_up_its_own:
+        return None
+    return _json_error(
+        "This workspace sets up its own backups, which are changed through the workspace itself.",
+        409,
+        code=_OWN_BACKUP_SETUP_CODE,
+    )
 
 
 def _resolve_workspace_version_ref(parsed_id: AgentId) -> str | None:
@@ -2671,6 +2822,8 @@ def _handle_backup_service_update(agent_id: str) -> tuple[OperationHandleRespons
             "facts_cache": facts_cache,
             "is_stop_chats": _is_stop_chats_requested(),
             "workspace_version_ref": version_ref,
+            "workspace_routes": state.workspace_routes_client,
+            "note_credentials_set": _backup_credentials_set_note(state.session_store, parsed_id),
         },
         operation_target=None,
     )
@@ -2762,28 +2915,40 @@ def _handle_workspace_backup_restore(
             "is_skip_safety_snapshot": bool(body.get("skip_safety_snapshot", False)),
             "is_skip_chat_gate": bool(body.get("skip_chat_gate", False)),
             "workspace_version_ref": _resolve_workspace_version_ref(parsed_id),
+            "workspace_routes": state.workspace_routes_client,
+            "note_credentials_set": _backup_credentials_set_note(state.session_store, parsed_id),
         },
         operation_target=snapshot_id,
     )
 
 
-@require_api_or_cookie_auth
+# CLEANUP: remove this route, ``_handle_backup_service_disable`` and ``_handle_backup_verification_toggle``, with
+# the commands behind them, once SECURITY_FLOOR_VERSION reaches the first template release in which a workspace
+# sets up its own backups: the window names a destination to every such workspace, and writes its
+# verification flag, through the workspace's own routes.
+@require_window_auth_for_backup_changes
 @API_SPEC.validate(
     json=BackupServiceConfigureRequest, resp=json_response_model(OperationHandleResponse, status_code=202)
 )
 def _handle_backup_service_configure(agent_id: str) -> tuple[OperationHandleResponse, int] | Response:
-    """Enable backups on a workspace, or change where its backups go.
+    """Enable backups on a workspace, or change where its backups go. Not available to an agent (409).
 
-    Both are the same idempotent fresh-provisioning path: when a canonical env
-    already exists it is archived first (destination change; the old repository
-    stays reachable through the archive), then the ordinary provisioning runs
-    against the new inputs and injects the rotated env. Env-only -- never
-    touches the repo, so no chat gate applies.
+    Backups are changed in Imbue Studio's window, which names a destination to
+    a workspace that sets up its own backups through the workspace's own route.
+    This route is what the window calls for a workspace on a template from
+    before that: when a canonical env already exists it is archived first
+    (destination change; the old repository stays reachable through the
+    archive), then the repository is initialized from this machine, the env
+    written into the workspace, and the workspace's record told of it.
+    Env-only -- never touches the repo, so no chat gate applies.
     """
     context = _resolve_backup_route_context(agent_id)
     if isinstance(context, Response):
         return context
     parsed_id, paths, parent_cg = context
+    own_setup_refusal = _refusal_for_a_workspace_that_sets_up_its_own_backups(parsed_id)
+    if own_setup_refusal is not None:
+        return own_setup_refusal
     state = get_state()
     registry = state.workspace_operation_registry
     # Fast-path rejection before any validation work; the authoritative,
@@ -2831,46 +2996,6 @@ def _handle_backup_service_configure(agent_id: str) -> tuple[OperationHandleResp
     )
 
 
-@require_api_or_cookie_auth
-@API_SPEC.validate(resp=json_response_model(OperationHandleResponse, status_code=202))
-def _handle_backup_setup_retry(agent_id: str) -> tuple[OperationHandleResponse, int] | Response:
-    """Run a new workspace's failed backup setup again, with the inputs it was created with.
-
-    Only while backups are still not set up: once any setup succeeded, the
-    failure it would retry is history.
-    """
-    context = _resolve_backup_route_context(agent_id)
-    if isinstance(context, Response):
-        return context
-    parsed_id, paths, parent_cg = context
-    state = get_state()
-    failure = _unresolved_backup_setup_failure(paths, parsed_id)
-    if failure is None:
-        return _json_error(f"No failed backup setup to retry for {agent_id}", 404, code="NO_SETUP_TO_RETRY")
-    if state.backend_resolver.get_agent_display_info(parsed_id) is None:
-        return _json_error(f"Workspace {agent_id} has no discovered host", 502, code="WORKSPACE_MACHINE_NOT_FOUND")
-    account = state.session_store.get_account_for_workspace(str(parsed_id)) if state.session_store else None
-    return _dispatch_backup_configure(
-        parsed_id=parsed_id,
-        paths=paths,
-        parent_cg=parent_cg,
-        backup_request=failure.request,
-        account_user_id=str(account.user_id) if account is not None else None,
-        account_email=failure.request.account_email,
-    )
-
-
-def _unresolved_backup_setup_failure(paths: InstallationPaths, agent_id: AgentId) -> BackupSetupFailure | None:
-    """The workspace's failed creation-time backup setup, unless a setup has succeeded since.
-
-    A canonical env (backups on) or an archived one (backups set up, then
-    moved or turned off) means one did, and the failure is history.
-    """
-    if has_canonical_env(paths, agent_id) or has_archived_env(paths, agent_id):
-        return None
-    return get_state().backup_setup_failures.get(agent_id)
-
-
 def _dispatch_backup_configure(
     *,
     parsed_id: AgentId,
@@ -2896,7 +3021,8 @@ def _dispatch_backup_configure(
     # A quota-limited account frees space by evicting the oldest destroyed
     # workspace's backup (something the reapers would delete anyway) and
     # retrying, so enabling backups self-heals quota pressure.
-    record_store = state.session_store.record_store if state.session_store is not None else None
+    session_store = state.session_store
+    record_store = session_store.record_store if session_store is not None else None
     quota_evictor = (
         make_quota_evictor(
             record_store=record_store,
@@ -2921,7 +3047,9 @@ def _dispatch_backup_configure(
                 "parent_cg": parent_cg,
                 "registry": registry,
                 "is_destination_change": is_destination_change,
+                "note_credentials_set": _backup_credentials_set_note(session_store, parsed_id),
                 "quota_evictor": quota_evictor,
+                "workspace_routes": state.workspace_routes_client,
             },
             name=f"backup-configure-{parsed_id}",
             daemon=True,
@@ -2938,21 +3066,45 @@ def _dispatch_backup_configure(
     return OperationHandleResponse(operation_id=str(parsed_id), kind="backup_configure"), 202
 
 
-@require_api_or_cookie_auth
+def _backup_credentials_set_note(
+    session_store: MultiAccountSessionStore | None, agent_id: AgentId
+) -> Callable[[], None]:
+    """What a backup worker calls to tell the workspace's record of the credentials it installed."""
+    return lambda: _note_backup_credentials_set(session_store, agent_id)
+
+
+def _note_backup_credentials_set(session_store: MultiAccountSessionStore | None, agent_id: AgentId) -> None:
+    if session_store is not None:
+        session_store.set_backup_credentials_in_record(str(agent_id))
+
+
+def _note_backup_credentials_archived(session_store: MultiAccountSessionStore | None, agent_id: AgentId) -> None:
+    if session_store is not None:
+        session_store.archive_backup_credentials_in_record(str(agent_id))
+
+
+@require_window_auth_for_backup_changes
 @API_SPEC.validate(resp=json_response_model(OperationHandleResponse, status_code=202))
 def _handle_backup_service_disable(agent_id: str) -> tuple[OperationHandleResponse, int] | Response:
-    """Turn a workspace's backups off; return a handle to poll.
+    """Turn a workspace's backups off; return a handle to poll. Not available to an agent (409).
 
-    Archives the canonical env on the Imbue Studio side (old snapshots stay reachable
-    through the archive) and rotates the workspace's ``restic.env`` aside so
-    the backup service goes idle. Env-only -- no chat gate, and no master
-    password is needed to turn backups off. The verification check will
-    afterwards report NOT_CONFIGURED, which is accurate.
+    Backups are changed in Imbue Studio's window, which turns them off through
+    the workspace's own route for a workspace that sets up its own backups.
+    This route is what the window calls for a workspace on a template from
+    before that: it archives the canonical env on the Imbue Studio side (old
+    snapshots stay reachable through the archive), rotates the workspace's
+    ``restic.env`` aside so the backup service goes idle, and tells the
+    workspace's record, which keeps the credentials in its archive. Env-only --
+    no chat gate, and no master password is needed to turn backups off. The
+    verification check will afterwards report NOT_CONFIGURED, which is accurate.
     """
     context = _resolve_backup_route_context(agent_id)
     if isinstance(context, Response):
         return context
     parsed_id, paths, parent_cg = context
+    own_setup_refusal = _refusal_for_a_workspace_that_sets_up_its_own_backups(parsed_id)
+    if own_setup_refusal is not None:
+        return own_setup_refusal
     state = get_state()
     registry = state.workspace_operation_registry
     if not registry.start_if_idle(
@@ -2960,6 +3112,7 @@ def _handle_backup_service_disable(agent_id: str) -> tuple[OperationHandleRespon
     ):
         return _operation_conflict_error(registry.get(parsed_id))
     registry.append_log(parsed_id, "Disabling backups...")
+    session_store = state.session_store
     try:
         parent_cg.start_new_thread(
             target=backup_update_module.run_backup_disable_sequence,
@@ -2969,6 +3122,8 @@ def _handle_backup_service_disable(agent_id: str) -> tuple[OperationHandleRespon
                 "paths": paths,
                 "parent_cg": parent_cg,
                 "registry": registry,
+                "workspace_routes": state.workspace_routes_client,
+                "note_credentials_archived": lambda: _note_backup_credentials_archived(session_store, parsed_id),
             },
             name=f"backup-disable-{parsed_id}",
             daemon=True,
@@ -2985,10 +3140,16 @@ def _handle_backup_service_disable(agent_id: str) -> tuple[OperationHandleRespon
     return OperationHandleResponse(operation_id=str(parsed_id), kind="backup_configure"), 202
 
 
-@require_api_or_cookie_auth
+@require_window_auth_for_backup_changes
 @API_SPEC.validate(json=BackupVerificationToggleRequest, resp=json_response_model(EmptyResponse))
 def _handle_backup_verification_toggle(agent_id: str) -> EmptyResponse | Response:
-    """Enable/disable backup verification (checks + badge) for one workspace."""
+    """Enable/disable backup verification (checks + badge) for one workspace. Not available to an agent (409).
+
+    Backups are changed in Imbue Studio's window, which writes the flag through
+    the workspace's own route where the workspace serves it. This route is what
+    the window calls for a workspace on a template from before the routes, and
+    for one it cannot reach, whose flag is written once it runs again.
+    """
     parsed_id = AgentId(agent_id)
     state = get_state()
     if parsed_id not in state.backend_resolver.list_known_workspace_ids():
@@ -3002,6 +3163,9 @@ def _handle_backup_verification_toggle(agent_id: str) -> EmptyResponse | Respons
     facts_cache = _require_workspace_facts_cache(state)
     if isinstance(facts_cache, Response):
         return facts_cache
+    # Refused before the flag is cached: a cached flag is one the sync scheduler would go on to write.
+    if is_workspace_too_new(state.workspace_routes_client, parsed_id):
+        return make_newer_workspace_response()
     # Cached at once (every reader answers from it), written into the workspace's own
     # backup.toml now when it is reachable, else queued for the sync scheduler's next pass.
     set_backup_verification_enabled(
@@ -3010,6 +3174,7 @@ def _handle_backup_verification_toggle(agent_id: str) -> EmptyResponse | Respons
         bool(body.get("enabled")),
         mngr_caller=state.mngr_caller,
         backend_resolver=state.backend_resolver,
+        workspace_routes=state.workspace_routes_client,
     )
     return EmptyResponse()
 
@@ -3246,6 +3411,8 @@ def _handle_establish_ssh(agent_id: str) -> SshConnectionResponse | Response:
     parent_cg = get_state().root_concurrency_group
     if parent_cg is None:
         return _json_error("SSH access not configured", 501)
+    if is_workspace_too_new(get_state().workspace_routes_client, parsed_id):
+        return make_newer_workspace_response()
 
     # Body shape (``public_key`` + ``requester_workspace_id`` present, strings) is
     # enforced by the spectree model; the empty-after-strip check below is semantic.
@@ -3305,7 +3472,8 @@ def _handle_establish_ssh(agent_id: str) -> SshConnectionResponse | Response:
         "json",
     ]
     # The write only lands while the file still reads as it did; another writer
-    # (the share gateway's visiting-agent reconcile) in between means a re-read.
+    # in between (the share gateway, removing the lines an earlier release wrote
+    # for visiting agents) means a re-read.
     for _attempt in range(_SSH_GRANT_WRITE_ATTEMPTS):
         try:
             read_returncode, read_stdout, read_stderr = _run_mngr_blocking(read_argv, parent_cg)
@@ -3642,6 +3810,9 @@ def _handle_patch_workspace(agent_id: str) -> Response:
     applied: dict[str, object] = {"agent_id": str(parsed_id)}
 
     if "color" in body:
+        # The colour is a label ``mngr`` writes inside the workspace's machine.
+        if is_workspace_too_new(state.workspace_routes_client, parsed_id):
+            return make_newer_workspace_response()
         try:
             applied["color"] = workspace_settings.set_workspace_color(
                 parsed_id,
@@ -3651,6 +3822,7 @@ def _handle_patch_workspace(agent_id: str) -> Response:
                 state.mngr_host_dir,
                 state.root_concurrency_group,
                 state.workspace_color_writes,
+                state.session_store,
             )
         except workspace_settings.WorkspaceColorError as exc:
             return _json_error(exc.code, exc.status_code)
@@ -3658,6 +3830,9 @@ def _handle_patch_workspace(agent_id: str) -> Response:
     if "account_id" in body:
         account_value = body.get("account_id")
         is_disassociate = account_value is None or (isinstance(account_value, str) and not account_value.strip())
+        # Unlinking clears the share materials inside the workspace, which must not be left behind by an unlink.
+        if is_disassociate and is_workspace_too_new(state.workspace_routes_client, parsed_id):
+            return make_newer_workspace_response()
         try:
             if is_disassociate:
                 workspace_settings.disassociate_workspace_account(
@@ -3726,10 +3901,17 @@ def _handle_put_account_keybindings(agent_id: str) -> AccountKeybindingsResponse
             f"(format {settings_store.get_stored_settings_format(owning_account_id)}) and can only be changed there",
             409,
         )
+    except SettingValueError as e:
+        logger.warning("Refused a keybindings save onto a settings record that would not read: {}", e)
+        return _json_error(SETTINGS_UNREADABLE_SENTENCE, 409)
     if state.workspace_profile_writer is not None:
         state.workspace_profile_writer.mark_profile_stale(parsed_id)
     if state.sync_scheduler is not None:
         state.sync_scheduler.kick()
+    # The front end writes the snapshot into every workspace that serves the profile route, and hears that the
+    # account's settings moved from the frame this publishes.
+    if state.ui_publisher is not None:
+        state.ui_publisher.notify_change()
     applied = resolve_keybindings(load_settings_context(state.minds_config, settings_store, owning_account_id))
     return AccountKeybindingsResponse(account_id=owning_account_id, keybindings=applied)
 
@@ -3760,8 +3942,9 @@ def _handle_dismiss_destroy_operation(operation_id: str) -> EmptyResponse:
 # subprocess whose output streams to the create attempt detail page -- the same
 # pattern as a workspace destroy -- and deletes the record once the destroy
 # reports DONE. Dismiss is the failed row's cheap path: it just deletes the
-# record (a failed create's host was already torn down by mngr's own
-# create-failure cleanup).
+# record (a create that failed before its machine was made had its host torn
+# down by mngr's own create-failure cleanup, and one that failed after it left
+# a workspace, which a dismiss keeps).
 
 
 def _mngr_env_for_create_attempts() -> dict[str, str]:
@@ -3799,6 +3982,13 @@ def _handle_create_attempt_discard(create_attempt_id: str) -> tuple[OperationHan
     create attempt with no leftover host completes immediately. The pending record
     is deleted only once the discard reports DONE -- a failed destroy keeps
     the row (with the error log) so the discard can be retried.
+
+    A create that failed once ``mngr create`` had made its machine (its record
+    names the machine) left a workspace, on any provider, not a leftover. That
+    workspace is destroyed as any workspace is: the machine is released, and its
+    record is marked destroyed once the machine is gone. The attempt's record is
+    deleted at once, so the first status read answers 404, which the page reads
+    as done, and the home page shows the workspace's removal from there.
     """
     state = get_state()
     agent_creator: AgentCreator | None = state.agent_creator
@@ -3825,6 +4015,16 @@ def _handle_create_attempt_discard(create_attempt_id: str) -> tuple[OperationHan
     # Idempotent: reuse an already-running discard rather than spawning a second.
     existing = create_attempt_discard.read_discard(create_attempt_id, paths)
     if existing is not None and existing.status is create_attempt_discard.CreateAttemptDiscardStatus.RUNNING:
+        return OperationHandleResponse(operation_id=create_attempt_id, kind="create_attempt_discard"), 202
+
+    if record.agent_id is not None and record.host_id is not None:
+        refusal = _refusal_to_destroy_a_record_too_new(AgentId(record.agent_id))
+        if refusal is not None:
+            return refusal
+        _start_destroy_of_workspace(
+            AgentId(record.agent_id), HostId(record.host_id), record.provider_instance_name or None, paths
+        )
+        _cleanup_discarded_create_attempt(create_attempt_id, paths)
         return OperationHandleResponse(operation_id=create_attempt_id, kind="create_attempt_discard"), 202
 
     leftover = None
@@ -3944,9 +4144,11 @@ def _handle_create_attempt_discard_logs(operation_id: str) -> Response:
 def _handle_dismiss_create_attempt(create_attempt_id: str) -> EmptyResponse | Response:
     """Dismiss a dead create attempt row: delete its record without touching any host.
 
-    The failed row's action (a failed create's host was already cleaned up by
-    mngr's own create-failure teardown). Refused for a live create attempt.
-    Idempotent: an unknown id is a no-op 200.
+    The failed row's action. A create that ``mngr create`` failed left no host
+    (mngr's own create-failure teardown removed it). One that failed after its
+    machine was made left a workspace, with its record, which a dismissal keeps
+    and a discard destroys. Refused for a live create attempt. Idempotent: an
+    unknown id is a no-op 200.
     """
     agent_creator: AgentCreator | None = get_state().agent_creator
     if agent_creator is not None and create_attempt_id in agent_creator.live_in_flight_create_attempt_ids():
@@ -4038,7 +4240,14 @@ def _sharing_error_response(exc: SharingError) -> Response:
     """A failed sharing operation's answer (a 502, or a full share quota's 403): its full account and its reason."""
     if isinstance(exc, ShareQuotaExceededError):
         return _share_quota_exceeded_response(exc)
+    if exc.reason is SharingFailureReason.NEWER_WORKSPACE:
+        return _newer_workspace_sharing_response()
     return _json_response({"error": str(exc), "reason": exc.reason}, status_code=502)
+
+
+def _newer_workspace_sharing_response() -> Response:
+    """The sharing refusal for a workspace too new for this build: the shared 409, with the reason the panel reads."""
+    return make_newer_workspace_response(reason=str(SharingFailureReason.NEWER_WORKSPACE))
 
 
 def _unknown_sharing_workspace_response(workspace_id: str) -> Response:
@@ -4090,11 +4299,18 @@ def _handle_workspace_sharing_local_get(workspace_id: str) -> MachineSharingResp
     if host_id is None:
         return _unknown_sharing_workspace_response(workspace_id)
     state = get_state()
-    return _sharing_document_to_response(
-        get_local_sharing(
-            host_id, state.backend_resolver, state.imbue_cloud_cli, state.session_store, state.identity_cache
+    try:
+        document = get_local_sharing(
+            host_id,
+            state.backend_resolver,
+            state.imbue_cloud_cli,
+            state.session_store,
+            state.identity_cache,
+            state.workspace_routes_client,
         )
-    )
+    except SharingError as exc:
+        return _sharing_error_response(exc)
+    return _sharing_document_to_response(document)
 
 
 @require_api_or_cookie_auth
@@ -4258,6 +4474,9 @@ def _visiting_agents_workspace(workspace_id: str) -> tuple[str, AgentId] | Respo
         agent_id = resolve_agent_for_host(state.backend_resolver, host_id, state.session_store)
     except SharingError as exc:
         return _sharing_refusal_response(str(exc), exc.reason, 404)
+    # Every visiting-agent route runs the workspace's own CLI inside it.
+    if is_workspace_too_new(state.workspace_routes_client, agent_id):
+        return _newer_workspace_sharing_response()
     return host_id, agent_id
 
 
@@ -4397,6 +4616,8 @@ def _machine_sharing_get_core(host_id: str) -> MachineSharingResponse | Response
                 state.identity_cache,
                 state.client_env_config,
                 state.forward_identity,
+                state.machine_operator,
+                state.workspace_routes_client,
             )
     except SharingError as exc:
         # A failed repair may still have moved the share on the connector, so
@@ -4519,7 +4740,13 @@ def _unpublish_workspace_core(host_id: str) -> MachineSharingResponse | Response
         with state.machine_sharing_locks.get_lock(host_id):
             try:
                 unpublish_workspace(
-                    host_id, state.backend_resolver, state.imbue_cloud_cli, state.session_store, state.forward_identity
+                    host_id,
+                    state.backend_resolver,
+                    state.imbue_cloud_cli,
+                    state.session_store,
+                    state.forward_identity,
+                    state.machine_operator,
+                    state.workspace_routes_client,
                 )
                 # The grants document outlives the publication, so the reply
                 # carries it: the panel keeps showing the list while off.
@@ -4531,6 +4758,8 @@ def _unpublish_workspace_core(host_id: str) -> MachineSharingResponse | Response
                     state.identity_cache,
                     state.client_env_config,
                     state.forward_identity,
+                    state.machine_operator,
+                    state.workspace_routes_client,
                 )
             finally:
                 state.invalidate_sharing_caches(host_id)
@@ -4593,7 +4822,12 @@ def _machine_sharing_readiness_core(host_id: str) -> SharingReadinessResponse:
         # so a failing or halted provisioning is explained instead of spinning.
         span.add_args(is_gateway_cached=state.gateway_status_cache.get(host_id) is not None)
         gateway_status = get_share_gateway_status_cached(
-            host_id, state.backend_resolver, state.imbue_cloud_cli, state.session_store, state.gateway_status_cache
+            host_id,
+            state.backend_resolver,
+            state.imbue_cloud_cli,
+            state.session_store,
+            state.gateway_status_cache,
+            state.workspace_routes_client,
         )
         return SharingReadinessResponse(
             ready=False,
@@ -5935,8 +6169,9 @@ def create_api_v1_blueprint() -> Blueprint:
 
     # Backup service verification + management. The per-workspace health read
     # (the ``/workspaces/<agent_id>/backup-check`` route above) rides the
-    # ``minds-workspaces-read`` grant; the mutating backup-service routes are
-    # gated by ``minds-workspaces-backups-manage`` at the gateway.
+    # ``minds-workspaces-read`` grant; the backup service's update and its cancel
+    # are gated by ``minds-workspaces-backups-manage`` at the gateway. Configure,
+    # disable and verification are the window's alone, and answer an agent 409.
     blueprint.add_url_rule(
         "/workspaces/<agent_id>/backup-service/update",
         view_func=_handle_backup_service_update,
@@ -5950,11 +6185,6 @@ def create_api_v1_blueprint() -> Blueprint:
     blueprint.add_url_rule(
         "/workspaces/<agent_id>/backup-service/configure",
         view_func=_handle_backup_service_configure,
-        methods=["POST"],
-    )
-    blueprint.add_url_rule(
-        "/workspaces/<agent_id>/backup-service/setup/retry",
-        view_func=_handle_backup_setup_retry,
         methods=["POST"],
     )
     blueprint.add_url_rule(
@@ -6178,7 +6408,9 @@ def create_api_v1_blueprint() -> Blueprint:
     # Account shares (the shared-workspaces page). Its own namespace, like
     # workspace-sharing: no agent verb maps it, so agents stay deny-all at the
     # gateway, while the ``minds-accounts-read`` grant stays the account list.
-    blueprint.add_url_rule("/account-shares/<account_id>", view_func=_handle_list_account_shares, methods=["GET"])
+    blueprint.add_url_rule(
+        "/account-shares/<account_id>/hosted", view_func=_handle_list_account_hosted_workspaces, methods=["GET"]
+    )
     blueprint.add_url_rule(
         "/account-shares/<account_id>/<host_id>", view_func=_handle_remove_account_share, methods=["DELETE"]
     )

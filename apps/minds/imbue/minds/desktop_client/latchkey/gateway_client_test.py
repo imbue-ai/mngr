@@ -25,6 +25,7 @@ from imbue.minds.desktop_client.latchkey.gateway_client import PredefinedRequest
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
 from imbue.minds.desktop_client.latchkey.gateway_client import WorkspaceRequestPayload
 from imbue.mngr_latchkey.account_scopes import build_account_grant
+from imbue.mngr_latchkey.file_sharing import FileSharingAccess
 from imbue.mngr_latchkey.store import acquire_forward_lock
 from imbue.mngr_latchkey.store import update_forward_owner_gateway_port
 from imbue.mngr_latchkey.testing import make_full_fake_latchkey
@@ -452,10 +453,11 @@ def test_filing_a_request_as_filed_elsewhere_posts_the_body_under_the_machines_i
         posted.append(json.loads(request.content))
         return httpx2.Response(201, json={"request_id": "machine-id-41"})
 
-    _build_client(_handler).file_permission_request_as_filed_elsewhere(
+    is_filed = _build_client(_handler).file_permission_request_as_filed_elsewhere(
         _filed_elsewhere_body(), "machine-id-41", Path("/perms/hosts/h/latchkey_permissions.json")
     )
 
+    assert is_filed
     assert posted == [
         {
             **_filed_elsewhere_body(),
@@ -465,14 +467,16 @@ def test_filing_a_request_as_filed_elsewhere_posts_the_body_under_the_machines_i
     ]
 
 
-def test_filing_a_request_already_pending_under_its_id_is_success() -> None:
+def test_filing_a_request_already_pending_under_its_id_is_success_and_files_nothing() -> None:
     def _handler(request: httpx2.Request) -> httpx2.Response:
         del request
         return httpx2.Response(409, json={"error": "Permission request 'machine-id-41' is already pending."})
 
-    _build_client(_handler).file_permission_request_as_filed_elsewhere(
+    is_filed = _build_client(_handler).file_permission_request_as_filed_elsewhere(
         _filed_elsewhere_body(), "machine-id-41", Path("/perms/latchkey_permissions.json")
     )
+
+    assert not is_filed
 
 
 def test_filing_a_request_the_gateway_refuses_raises_the_refusal_apart_from_other_failures() -> None:
@@ -501,6 +505,23 @@ def test_filing_a_request_the_gateway_refuses_raises_the_refusal_apart_from_othe
                 _filed_elsewhere_body(), "machine-id-41", Path("/perms/latchkey_permissions.json")
             )
         assert not isinstance(failure.value, PermissionRequestRefusedError)
+
+
+def test_a_file_sharing_request_the_gateway_refuses_raises_the_refusal_apart_from_other_failures() -> None:
+    def _refusing(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(400, json={"error": "Invalid request body: payload.'path' must be absolute"})
+
+    def _failing(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(500, json={"error": "Internal error"})
+
+    target = Path("/perms/latchkey_permissions.json")
+    with pytest.raises(PermissionRequestRefusedError, match="payload.'path' must be absolute"):
+        _build_client(_refusing).create_file_sharing_request("agent-1", "notes", FileSharingAccess.READ, target)
+    with pytest.raises(LatchkeyGatewayClientError, match="returned 500") as failure:
+        _build_client(_failing).create_file_sharing_request("agent-1", "/notes", FileSharingAccess.READ, target)
+    assert not isinstance(failure.value, PermissionRequestRefusedError)
 
 
 def test_approve_permission_request_posts_through_gateway() -> None:

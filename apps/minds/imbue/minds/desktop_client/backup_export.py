@@ -116,6 +116,12 @@ def is_export_in_flight(agent_id: AgentId) -> bool:
         return str(agent_id) in _EXPORTS_IN_FLIGHT
 
 
+def list_exports_in_flight() -> tuple[AgentId, ...]:
+    """The agents whose backup an export is currently reading in this process, in a stable order."""
+    with _EXPORTS_IN_FLIGHT_LOCK:
+        return tuple(AgentId(agent_id) for agent_id in sorted(_EXPORTS_IN_FLIGHT))
+
+
 def export_snapshot_zip(
     *,
     paths: InstallationPaths,

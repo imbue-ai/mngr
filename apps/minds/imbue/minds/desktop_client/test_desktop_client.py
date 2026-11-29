@@ -44,6 +44,8 @@ from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.backup_env_store import write_canonical_env
+from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_WATCH_DIRNAME
+from imbue.minds.desktop_client.backup_setup_notice import BackupSetupWatch
 from imbue.minds.desktop_client.conftest import DEFAULT_SERVICE_NAME
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import add_modal_connection_for_test
@@ -109,9 +111,12 @@ from imbue.minds.desktop_client.testing import record_provider_discovery_error
 from imbue.minds.desktop_client.testing import session_cookie_morsel_from_response
 from imbue.minds.desktop_client.testing import skill_chat_launch_stdout
 from imbue.minds.desktop_client.testing import tamper_session_cookie_signed_content
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.testing import write_dead_destroy_marker
 from imbue.minds.desktop_client.testing import write_stub_mngr
 from imbue.minds.desktop_client.ui_api_inbox import displayable_pending_requests
+from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.minds.desktop_client.ui_models import UiClientStateMessage
 from imbue.minds.desktop_client.workspace_install_settings_store import WorkspaceInstallSettingsStore
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
@@ -119,6 +124,8 @@ from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceSecretsPayload
 from imbue.minds.desktop_client.workspace_record_store import encode_encrypted_secrets
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
 from imbue.minds.primitives import CookieSigningKey
 from imbue.minds.primitives import LaunchMode
 from imbue.minds.primitives import OneTimeCode
@@ -1054,6 +1061,24 @@ def test_a_removed_workspace_forgets_its_client_permissions(tmp_path: Path) -> N
     assert store.read(str(kept_agent_id)).client_permissions == {"microphone": ClientPermissionDecision.GRANTED}
 
 
+def test_a_removed_workspace_forgets_what_was_kept_of_its_failing_backup_setup(tmp_path: Path) -> None:
+    paths = InstallationPaths(data_dir=tmp_path)
+    removed_agent_id = AgentId.generate()
+    kept_agent_id = AgentId.generate()
+    write_dead_destroy_marker(paths, removed_agent_id, HostId.generate())
+    watch_dir = tmp_path / BACKUP_SETUP_WATCH_DIRNAME
+    watch_dir.mkdir()
+    # Each was told of a setup that kept failing; no read of the removed one will ever say READY.
+    for agent_id in (removed_agent_id, kept_agent_id):
+        (watch_dir / f"{agent_id}.json").write_text(
+            BackupSetupWatch(failing_since=1_000_000.0, is_notice_raised=True).model_dump_json()
+        )
+
+    _finalize_and_mark_destroying(paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None)
+
+    assert [path.name for path in watch_dir.iterdir()] == [f"{kept_agent_id}.json"]
+
+
 def test_an_unreadable_config_does_not_hold_up_finalizing_a_removed_workspace(tmp_path: Path) -> None:
     paths = InstallationPaths(data_dir=tmp_path)
     agent_id = AgentId.generate()
@@ -1230,9 +1255,12 @@ def _upsert_remote_record(
     device_label: str,
     encrypted_secrets: str | None,
 ) -> ReplicaRecord:
-    """Store an ACTIVE record for a workspace this device does not host (so it renders as a remote tile)."""
+    """Have the connector hold an ACTIVE record for a workspace this device does not host, as another device
+    would have written it, and pull it (so it renders as a remote tile)."""
     record_store = session_store.record_store
     assert record_store is not None
+    cli = record_store.cli
+    assert isinstance(cli, FakeImbueCloudCli)
     record = ReplicaRecord(
         host_id=str(HostId.generate()),
         agent_id=str(agent_id),
@@ -1243,7 +1271,8 @@ def _upsert_remote_record(
         state=RECORD_STATE_ACTIVE,
         encrypted_secrets=encrypted_secrets,
     )
-    record_store.upsert_local_record(user_id, email, record)
+    cli.sync_records_by_email.setdefault(email, {})[record.agent_id] = record.to_wire(1)
+    assert record_store.pull(user_id, email) is not None
     return record
 
 
@@ -1651,9 +1680,10 @@ def test_build_requests_payload_empty_inbox() -> None:
     """An empty inbox yields a zero count and no pending ids."""
     resolver = _AllAgentsKnownStaticResolver(url_by_agent_and_service={})
     expected = {"count": 0, "request_ids": [], "workspace_agent_ids": [], "workspace_agent_id_by_request_id": {}}
-    assert _build_requests_payload(displayable_pending_requests(None, resolver), resolver) == expected
+    assert _build_requests_payload(displayable_pending_requests(None, resolver), None, resolver) == expected
+    empty_inbox = StaticPendingRequests()
     assert (
-        _build_requests_payload(displayable_pending_requests(StaticPendingRequests(), resolver), resolver) == expected
+        _build_requests_payload(displayable_pending_requests(empty_inbox, resolver), empty_inbox, resolver) == expected
     )
 
 
@@ -1662,9 +1692,8 @@ def test_build_requests_payload_carries_pending_ids() -> None:
     agent_id = str(AgentId())
     event = create_predefined_permission_request(agent_id=agent_id, scope="slack-api", rationale="post updates")
     resolver = _AllAgentsKnownStaticResolver(url_by_agent_and_service={})
-    payload = _build_requests_payload(
-        displayable_pending_requests(StaticPendingRequests(pending=(event,)), resolver), resolver
-    )
+    inbox = StaticPendingRequests(pending=(event,))
+    payload = _build_requests_payload(displayable_pending_requests(inbox, resolver), inbox, resolver)
     assert payload["count"] == 1
     assert payload["request_ids"] == [event.request_id]
 
@@ -1693,8 +1722,8 @@ def test_build_requests_payload_distinguishes_equal_count_different_contents() -
     )
 
     resolver = _AllAgentsKnownStaticResolver(url_by_agent_and_service={})
-    payload_a = _build_requests_payload(displayable_pending_requests(inbox_with_a, resolver), resolver)
-    payload_b = _build_requests_payload(displayable_pending_requests(inbox_with_b, resolver), resolver)
+    payload_a = _build_requests_payload(displayable_pending_requests(inbox_with_a, resolver), inbox_with_a, resolver)
+    payload_b = _build_requests_payload(displayable_pending_requests(inbox_with_b, resolver), inbox_with_b, resolver)
     assert payload_a["count"] == payload_b["count"] == 1
     assert payload_a != payload_b
     assert payload_b["request_ids"] == [request_b.request_id]
@@ -2084,6 +2113,31 @@ def test_help_assist_refuses_a_workspace_without_the_assist_skill(tmp_path: Path
     assert response.status_code == 409
     assert response.get_json()["reason"] == "TOO_OLD"
     assert len(caller.calls) == 1
+
+
+def test_help_assist_refuses_a_workspace_that_is_too_new_and_launches_no_chat_in_it(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(
+        result=MngrCallResult(returncode=0, stdout=skill_chat_launch_stdout("assist", is_skill_present=True))
+    )
+    requests, too_new_routes = too_new_workspace_routes_client()
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        mngr_caller=caller,
+        workspace_routes_client=too_new_routes,
+    )
+
+    response = client.post("/help/assist", json={"description": "it broke", "workspace_agent_id": str(AgentId())})
+
+    assert response.status_code == 409
+    assert response.get_json() == {
+        "error": NEWER_WORKSPACE_SENTENCE,
+        "code": NEWER_WORKSPACE_CODE,
+        "remedy": str(ErrorRemedy.UPDATE_APP),
+        "reason": "NEWER_WORKSPACE",
+    }
+    assert caller.calls == []
+    assert workspace_route_requests(requests) == []
 
 
 def test_help_assist_reports_unreachable_workspace(tmp_path: Path) -> None:

@@ -81,6 +81,8 @@ The recognized build args (`repo_url`, `repo_branch_or_tag`, `cpus`, `memory_gb`
 
 The slow path needs a usable build context: run `mngr create` from (or `--project` at) a default-workspace-template checkout whose `imbue_cloud` create template supplies the Dockerfile build args. The logs state which path was taken (`FAST PATH` vs `SLOW PATH`).
 
+The files a create names with `--upload-file LOCAL:REMOTE` (or `LOCAL:REMOTE:MODE`, to write one with a mode such as `0600`) reach the host on both paths, before the create starts the agent. The slow path uploads them with the rest of mngr's provisioning. The fast path skips that provisioning, since the pool host was provisioned when it was baked, and writes the create's own uploads itself while it adopts the pre-baked agent.
+
 If a step fails after a successful lease, the lease is released back to the pool before the error propagates. When the pool is empty, even the slow-path lease returns `ImbueCloudLeaseUnavailableError`.
 
 Imbue Studio drives this automatically: it tries `fast_mode=require` first and, on `FastPathUnavailableError`, retries with `fast_mode=prevent`.
@@ -98,7 +100,9 @@ across stop/start). A machine's size has two independent factors:
 
 - **Units** -- the single compute knob: 1 unit = 1GiB of machine RAM, with vCPUs and
   fair-share bandwidth scaling proportionally. Allowed sizes are any multiple of 8 units
-  from 8 to 128; every new workspace starts at the default 8 units.
+  from 8 to 128; every new workspace starts at the default 8 units. The connector is what
+  holds a resize to that set: `machines resize` sends the size as given and prints the
+  connector's own refusal for one it does not offer.
 - **Disk** -- grow-only: the data disk is sized once at creation (3.5GiB per unit, so
   28GB at the default size) and can be grown independently afterwards. It never shrinks.
 
@@ -282,6 +286,8 @@ Grants that actually reduce usage are unlimited; only grants that free nothing c
 ```bash
 # Workspace records: pull all, push one (CAS on revision), delete one, or
 # retire one (kept as a destroyed tombstone when it holds anything to recover).
+# A push sends the fields its document gives: the connector keeps its stored
+# value for a field left out, and clears one given as null.
 mngr imbue_cloud sync records pull
 mngr imbue_cloud sync records push --input-file record.json
 mngr imbue_cloud sync records delete agent-<hex>

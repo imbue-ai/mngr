@@ -36,6 +36,7 @@ server inside it.
 import signal
 import ssl
 import threading
+import time
 from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -99,11 +100,15 @@ _SERVER_THREAD_POOL_SIZE: Final[int] = 50
 _LOCAL_SOCKET_THREAD_POOL_SIZE: Final[int] = 8
 _LOCAL_SOCKET_STOP_TIMEOUT_SECONDS: Final[float] = 5.0
 
-# How long the teardown waits for the latchkey forward to exit after everything
-# else is down. The Electron shell SIGKILLs the backend 5s after its SIGTERM,
-# so this must stay well inside that; a forward still winding down past it is
-# finished off by its own ``--parent-pid`` watch and the next start's restart.
-_LATCHKEY_FORWARD_STOP_JOIN_TIMEOUT_SECONDS: Final[float] = 2.0
+# How long the teardown waits for the latchkey forward, and the doorway when
+# this process runs one, to exit after everything else is down: one wait for
+# both. The Electron shell SIGKILLs the backend 5s after its SIGTERM, so this
+# must stay well inside that; a forward still winding down past it is finished
+# off by its own ``--parent-pid`` watch and the next start's restart. The
+# doorway is a process of the root group, whose exit has already waited for it
+# by then, for no longer than the second after which a doorway that is still
+# stopping is killed (``local_doorway.py``).
+_SIDE_STOP_JOIN_TIMEOUT_SECONDS: Final[float] = 2.0
 
 
 def _wake_sse_handlers(state: DesktopClientState) -> None:
@@ -191,17 +196,31 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
             target=state.latchkey_forward_supervisor.stop, name="minds-latchkey-forward-stop", daemon=True
         )
         forward_stop_thread.start()
+    # The forward's own teardown needs nothing from the gateway, so the doorway
+    # is not kept for it. Its stop waits for the doorway to exit, so it runs
+    # alongside too.
+    doorway_stop_thread: threading.Thread | None = None
+    if state.local_doorway is not None:
+        doorway_stop_thread = threading.Thread(
+            target=state.local_doorway.stop, name="minds-local-doorway-stop", daemon=True
+        )
+        doorway_stop_thread.start()
     # Sets the consumer's stop event and closes the in-flight follow-stream so
     # its reader thread unblocks from its iter_lines read.
     if state.permission_requests_consumer is not None:
         state.permission_requests_consumer.stop()
     if state.machine_request_sync is not None:
         state.machine_request_sync.stop()
+    if state.machine_requests_reader is not None:
+        state.machine_requests_reader.stop()
     # Stop every folder sync, so no `mngr pair` (and no unison under it) keeps
     # writing to the user's folders after the app is gone.
     if state.folder_sync_manager is not None:
         state.folder_sync_manager.stop_all()
     state.provider_relay_registry.stop_all()
+    # End every browser sign-in, so no `latchkey auth browser` outlives the app and each request removes the
+    # directory its sign-in ran in.
+    state.sign_ins.cancel_all()
     # Tear down any hub-brokered cross-workspace SSH tunnels (paramiko reverse
     # forwards + their connections) so their threads don't outlive the app.
     state.ssh_tunnel_manager.cleanup()
@@ -239,12 +258,20 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
             # Strands reported failures or timed out during shutdown; log but
             # don't propagate so other cleanup can run.
             logger.warning("Root concurrency group exit reported errors: {}", exc)
+    side_stop_deadline = time.monotonic() + _SIDE_STOP_JOIN_TIMEOUT_SECONDS
     if forward_stop_thread is not None:
-        forward_stop_thread.join(timeout=_LATCHKEY_FORWARD_STOP_JOIN_TIMEOUT_SECONDS)
+        forward_stop_thread.join(timeout=_SIDE_STOP_JOIN_TIMEOUT_SECONDS)
         if forward_stop_thread.is_alive():
             logger.warning(
                 "mngr latchkey forward is still winding down after {}s; its --parent-pid watch finishes the job",
-                _LATCHKEY_FORWARD_STOP_JOIN_TIMEOUT_SECONDS,
+                _SIDE_STOP_JOIN_TIMEOUT_SECONDS,
+            )
+    if doorway_stop_thread is not None:
+        doorway_stop_thread.join(timeout=max(side_stop_deadline - time.monotonic(), 0.0))
+        if doorway_stop_thread.is_alive():
+            logger.warning(
+                "The doorway of this computer is still stopping after {}s; its watch of this process finishes the job",
+                _SIDE_STOP_JOIN_TIMEOUT_SECONDS,
             )
     # Flush Sentry and any pending S3 attachment uploads so errors captured
     # during the session (including any logged above during teardown) are sent

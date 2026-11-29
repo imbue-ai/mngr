@@ -112,6 +112,33 @@ without rebasing. viztracer's filters are tuned per investigation:
 `--min_duration` keeps the file small and `--include_files` narrows it to our
 packages.
 
+## Trying the doorway
+
+The doorway (`libs/doorway`) can take the place of the latchkey gateway, behind two switches.
+Both are off by default on production and staging, and on by default on a dev env (`minds-admin env deploy` writes `is_doorway_on_by_default = true`), for a checkout that has built the doorway.
+Both need the doorway built once, and again after a change to it:
+
+```bash
+just doorway-package
+```
+
+- **This computer's gateway.** On a dev env the app runs it as the doorway once the doorway is built, and runs the latchkey gateway, saying so in its log, until then.
+  `MINDS_LOCAL_DOORWAY=1` or `0` (or `use_local_doorway` in the state directory's `config.toml`) says which, whatever the env's default.
+  With the doorway, the backend runs it itself and tells `mngr latchkey forward` its port.
+  Its owner side is a socket file in the state directory (`doorway/owner-<backend pid>.sock`), which only your user can open.
+  It also has a signed listener, on a second loopback port the backend chooses (`DOORWAY_SIGNED_LISTEN_PORT`) and tells the forward (`--signed-listener-port`), which keeps a tunnel from port 1990 of each local workspace's container to it.
+  The doorway signs that listener's answers with a key it makes at its first start and keeps in the state directory (`doorway/answer_key`, named to it as `DOORWAY_ANSWER_KEY_PATH`). Both ports and the socket are in the backend's startup log (`Local doorway: on (...)`).
+  To see whether a local workspace has web access at the doorway, read `hosts/<host id>/web_access.json` under the latchkey directory's `mngr_latchkey/`: publishing the workspace writes it open, with the public half of the host's own client key.
+  Its log lines start with `doorway:` in the app's log, at debug level.
+- **A workspace's machine.** On a dev env (`minds-admin env deploy` writes `is_doorway_offered = true`), the create form's advanced view shows "Run this workspace's machine on the doorway (experimental)" for Vultr, AWS, GCP, Azure and Imbue Cloud, and `POST /api/v1/workspaces` takes `use_doorway`.
+  On a dev env the switch starts on, and a create through the API that leaves `use_doorway` out gets the doorway.
+  An app that has no built package to install (`libs/doorway/dist-package`) offers neither, and creates on the gateway's package.
+  An existing machine is moved with `just doorway-set-machine-generation <host-id> <agent-id> <1|2>`, in a shell with the env activated, which runs `mngr latchkey set-machine-generation` over that env's latchkey directory with the built package.
+  A machine whose doorway has rewritten its policy in format 2 is not moved back to the gateway's package.
+
+A packaged build carries the doorway and its machine package, staged by `apps/minds/scripts/build.js`.
+The design is `specs/web-desktop-consolidation/phase_7_the_doorway.md`, and the signed listener's is `specs/web-desktop-consolidation/phase_9_signed_path.md`.
+
 ## Imbue-internal: developing against a dev env
 
 Everything above is what a contributor working from the public repo needs.

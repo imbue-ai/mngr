@@ -46,9 +46,9 @@
     {
       "permission": "minds-workspaces-backups-manage",
       "method": "POST",
-      "path": { "kind": "targeted", "suffix": "/backup-service/(update(/cancel)?|configure|setup/retry|disable|verification)$" },
-      "display_name": "Manage a workspace's backups",
-      "description": "Update the selected workspace's backup service, enable, disable, or repoint its backups, and toggle backup verification."
+      "path": { "kind": "targeted", "suffix": "/backup-service/(update(/cancel)?|configure|disable|verification)$" },
+      "display_name": "Update a workspace's backup service",
+      "description": "Update the selected workspace's backup service, and cancel a waiting update or restore. Turning backups on or off, choosing where they go, and backup verification are done in Imbue Studio's window, not by an agent."
     },
     {
       "permission": "minds-workspaces-update",

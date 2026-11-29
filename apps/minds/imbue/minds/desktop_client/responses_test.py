@@ -3,8 +3,11 @@ import json
 import pytest
 
 from imbue.minds.desktop_client.responses import make_json_error_response
+from imbue.minds.desktop_client.responses import make_newer_workspace_response
 from imbue.minds.desktop_client.responses import safe_local_redirect_path
 from imbue.minds.desktop_client.ui_models import ErrorRemedy
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
 
 
 @pytest.mark.parametrize(
@@ -62,3 +65,22 @@ def test_json_error_response_carries_detail_and_remedy_keys_only_when_given() ->
         "error": "Service down",
         "remedy": "RESTART_APP",
     }
+
+
+def test_the_newer_workspace_refusal_is_a_409_with_the_sentence_the_code_and_the_remedy_that_updates_the_app() -> None:
+    response = make_newer_workspace_response()
+
+    assert response.status_code == 409
+    assert response.mimetype == "application/json"
+    assert json.loads(response.get_data(as_text=True)) == {
+        "error": NEWER_WORKSPACE_SENTENCE,
+        "code": NEWER_WORKSPACE_CODE,
+        "remedy": str(ErrorRemedy.UPDATE_APP),
+    }
+
+
+def test_the_newer_workspace_refusal_carries_the_reason_of_a_route_whose_refusals_name_one() -> None:
+    body = json.loads(make_newer_workspace_response(reason="NEWER_WORKSPACE").get_data(as_text=True))
+
+    assert body["reason"] == "NEWER_WORKSPACE"
+    assert body["error"] == NEWER_WORKSPACE_SENTENCE

@@ -13,19 +13,62 @@
 // Everything network- or timer-shaped is injected so vitest drives the state
 // machines synchronously; pages construct with the browser defaults.
 
+import { askComputer, computerFor } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
+import { MAX_CONSECUTIVE_POLL_FAILURES } from "../platform/lifecycle/operation";
+import type {
+  Operation,
+  OperationOptions,
+  OperationProgress,
+  StartedOperation,
+} from "../platform/lifecycle/operation";
+import type {
+  RecoveryEnd,
+  RecoveryStep,
+} from "../platform/lifecycle/recovery";
+import type {
+  DestroyEnd,
+  DestroyStep,
+} from "../platform/lifecycle/workspaces";
+import type { ClientResult } from "../platform/result";
+import type { EventSourceLike } from "../platform/streams";
+import type {
+  BackupChangeEnd,
+  BackupChangeStep,
+} from "../platform/workspace/backupService";
+import {
+  BACKUP_DESTINATION_INVALID_CODE,
+  BACKUP_OPERATION_RUNNING_CODE,
+  BACKUP_STORAGE_REQUEST_FAILED_CODE,
+  BACKUP_STORAGE_SIGN_IN_NEEDED_CODE,
+  BACKUP_WORKSPACE_UNREACHED_CODE,
+} from "../platform/workspace/backups";
+import type { BackupReading } from "../platform/workspace/readings";
+import { NEWER_WORKSPACE_CODE } from "../platform/workspace/refusals";
+import { NEWER_WORKSPACE_SENTENCE } from "../platform/workspace/routes";
+import {
+  STORAGE_QUOTA_SENTENCE,
+  STORAGE_SIGN_IN_SENTENCE,
+  isBackupsTurnedOff,
+} from "./backupState";
 import {
   NO_RESPONSE_SENTENCE,
+  TextResponseBody,
+  asSentence,
   errorCodeFromBody,
   errorFromResponse,
+  errorMessageFromBody,
   errorFromSentenceResponse,
   fallbackErrorSentence,
   operationKindFromBody,
-  readResponseBody,
+  refusalDetailFromBody,
   responseDetails,
 } from "./errors";
 import type {
   RefusalNotice,
   RequestOutcome,
+  RequestResult,
   ResponseBody,
   UserFacingError,
 } from "./errors";
@@ -38,12 +81,12 @@ import type { DestroyRefusal } from "./workspaceOptions";
 export const BACKUP_HISTORY_PAGE_SIZE = 15;
 
 const OPERATION_POLL_INTERVAL_MS = 2000;
-const DESTROY_POLL_INTERVAL_MS = 1000;
-// LifecycleDeps.getJson maps both non-2xx and network failure to null, so a
+
+// A status read answers null for a non-2xx and for no response alike, so a
 // permanently broken status endpoint (e.g. a 404) would otherwise keep the
-// "Working..." state alive forever. Bound the run of consecutive nulls
-// (~5 minutes at the 2s operation cadence) and then declare the poll lost.
-export const MAX_CONSECUTIVE_POLL_FAILURES = 150;
+// "Working..." state alive forever. The run of consecutive nulls is bounded
+// (~5 minutes at the 2s operation cadence), and the poll then declared lost.
+export { MAX_CONSECUTIVE_POLL_FAILURES };
 
 export interface BackupSnapshot {
   snapshot_id: string;
@@ -51,23 +94,35 @@ export interface BackupSnapshot {
   tags?: string[];
 }
 
-export interface EventSourceLike {
-  close(): void;
-  onmessage: ((event: { data: string }) => void) | null;
-  onerror: ((event: unknown) => void) | null;
-}
+export type { EventSourceLike };
 
 export interface LifecycleDeps {
-  /** GET returning parsed JSON, or null on any failure/non-2xx. */
-  getJson(url: string): Promise<unknown | null>;
-  /** POST returning its status, and the body when it failed (null when it
-   * succeeded). */
-  postJson(url: string, body: unknown): Promise<RequestOutcome>;
-  /** DELETE returning the HTTP status. */
-  deleteResource(url: string): Promise<number>;
-  openEventSource(url: string): EventSourceLike;
+  /** Where the models send their requests. */
+  platform: PlatformAdapter;
   schedule(callback: () => void, delayMs: number): void;
   redraw(): void;
+}
+
+/** The scheduler a model's operations wait on: the model's own, so whatever
+ * drives its waits drives theirs. */
+function operationOptionsOf(deps: LifecycleDeps): OperationOptions {
+  return {
+    schedule: (callback, delayMs) => deps.schedule(callback, delayMs),
+  };
+}
+
+/** A read's answer as the models here take it: the JSON of a success, and
+ * null for a failure of any kind, a success whose body was not JSON included. */
+function readOrNull(result: RequestResult): unknown | null {
+  return result.ok && !(result.body instanceof TextResponseBody)
+    ? result.body
+    : null;
+}
+
+/** A write's result as the models here take it: its status (0 when no
+ * response arrived), and its body only when it failed. */
+export function writeOutcome(result: RequestResult): RequestOutcome {
+  return { status: result.status, body: result.ok ? null : result.body };
 }
 
 export function formatRelativeAgo(iso: string, nowMs: number): string {
@@ -160,8 +215,6 @@ const DISABLE_FAILED_SENTENCE =
   "Couldn't turn backups off for this workspace. *Press Save to try again.* If this persists, report a bug.";
 const RESTIC_PASSWORD_SET_SENTENCE =
   "*Remove `RESTIC_PASSWORD` from these settings*; Imbue Studio sets each workspace's password itself.";
-const STORAGE_QUOTA_SENTENCE =
-  "Your Imbue Cloud plan has no room for this workspace's backups.";
 const OPERATION_IN_PROGRESS_SENTENCE =
   "Another task is already running on this workspace. *Wait for it to finish, then try again.*";
 
@@ -203,10 +256,6 @@ function reconnectFailure(outcome: RequestOutcome): OperationFailure {
   };
 }
 
-/** The dispatch kind of "Set up backups" on the Backups page: a configure,
- * but one whose retry is the button beside it rather than Save. */
-const BACKUP_SETUP_RETRY_KIND = "backup_setup_retry";
-
 /** The dispatch kind of turning backups off: a configure operation on the
  * server, but its failure is worded as the disable it was. */
 const BACKUP_DISABLE_KIND = "backup_disable";
@@ -231,12 +280,6 @@ function operationFallbackFailure(
       isBugReportOffered: true,
       isRetryOffered: false,
     });
-  if (kind === BACKUP_SETUP_RETRY_KIND)
-    return failure(
-      fallbackErrorSentence("Couldn't set up backups for this workspace"),
-      details,
-      { isBugReportOffered: true, isRetryOffered: true },
-    );
   if (kind === "backup_restore")
     return failure(
       fallbackErrorSentence("Couldn't restore this backup"),
@@ -398,6 +441,12 @@ const FAILURE_BY_REASON: Record<
       isBugReportOffered: true,
       isRetryOffered: false,
     }),
+  // The backend's own sentence: it names what holds the workspace's backup lease.
+  BACKUP_OPERATION_RUNNING: ({ rawError }) =>
+    failure(rawError, "", {
+      isBugReportOffered: false,
+      isRetryOffered: true,
+    }),
 };
 
 /** The reason a status payload names, when this build knows it. A reason it does
@@ -467,6 +516,14 @@ export function dispatchRefusalFor(
         isReloadOffered: true,
       },
     );
+  if (code === NEWER_WORKSPACE_CODE)
+    // The refusal's own sentence says what to do: this copy of the app is
+    // too old for the workspace, and trying again changes nothing.
+    return failure(
+      errorMessageFromBody(body, NEWER_WORKSPACE_SENTENCE),
+      details,
+      { isBugReportOffered: false, isRetryOffered: false },
+    );
   if (code === "BACKUP_CHOICE_INVALID")
     return failure(
       "*Choose where your backups should be stored, then press Save.*",
@@ -480,6 +537,37 @@ export function dispatchRefusalFor(
       details,
       { isBugReportOffered: false, isRetryOffered: false },
     );
+  if (code === BACKUP_DESTINATION_INVALID_CODE) {
+    // The workspace's own sentence names what is wrong with the settings.
+    const said = refusalDetailFromBody(body);
+    return failure(
+      said === ""
+        ? "This workspace can't use these storage settings. *Correct them, then press Save.*"
+        : `This workspace can't use these storage settings: ${asSentence(said)} *Correct them, then press Save.*`,
+      details,
+      { isBugReportOffered: false, isRetryOffered: false },
+    );
+  }
+  if (code === BACKUP_WORKSPACE_UNREACHED_CODE)
+    return failure(
+      "Imbue Studio couldn't reach this workspace to change its backups. " +
+        "*Make sure the workspace is running, then try again.*",
+      details,
+      { isBugReportOffered: false, isRetryOffered: false },
+    );
+  if (code === BACKUP_STORAGE_SIGN_IN_NEEDED_CODE)
+    return failure(
+      `${STORAGE_SIGN_IN_SENTENCE} *Sign in again, then press Save.*`,
+      details,
+      { isBugReportOffered: false, isRetryOffered: false },
+    );
+  if (code === BACKUP_STORAGE_REQUEST_FAILED_CODE)
+    return failure(
+      "Imbue Studio couldn't get this workspace's backup storage from Imbue Cloud. " +
+        "*Press Save to try again.* If this persists, report a bug.",
+      details,
+      { isBugReportOffered: true, isRetryOffered: false },
+    );
   if (code === "RESTIC_PASSWORD_SET")
     return failure(RESTIC_PASSWORD_SET_SENTENCE, details, {
       isBugReportOffered: false,
@@ -487,23 +575,17 @@ export function dispatchRefusalFor(
     });
   if (code === "WORKSPACE_MACHINE_NOT_FOUND")
     return failure(
-      `Imbue Studio can't find this workspace's machine, so it can't ${
-        kind === BACKUP_SETUP_RETRY_KIND
-          ? "set up its backups"
-          : "change where its backups go"
-      }. *Make sure the workspace is running and try again.*`,
+      "Imbue Studio can't find this workspace's machine, so it can't change where its backups go. " +
+        "*Make sure the workspace is running and try again.*",
       details,
       { isBugReportOffered: false, isRetryOffered: false },
     );
-  if (code === "NO_SETUP_TO_RETRY")
+  if (code === BACKUP_OPERATION_RUNNING_CODE)
+    // The refusal names the backup task that holds the workspace.
     return failure(
-      "This workspace's backups may already be set up. *Reload the page to check.*",
+      errorMessageFromBody(body, OPERATION_IN_PROGRESS_SENTENCE),
       details,
-      {
-        isBugReportOffered: false,
-        isRetryOffered: false,
-        isReloadOffered: true,
-      },
+      { isBugReportOffered: false, isRetryOffered: false },
     );
   // Every other refusal of these routes that carries a 409 is one operation
   // losing to another already running on the workspace.
@@ -615,6 +697,8 @@ export class BackupOperationController {
   private retrySkipSafety: (() => void) | null = null;
   private retryForce: (() => void) | null = null;
   private isStopped = false;
+  /** Stops watching the operation `follow` is following; null when none is. */
+  private stopFollowing: (() => void) | null = null;
 
   constructor(agentId: string, deps: LifecycleDeps) {
     this.agentId = agentId;
@@ -625,6 +709,8 @@ export class BackupOperationController {
   stop(): void {
     this.isStopped = true;
     this.closeLogSource();
+    this.stopFollowing?.();
+    this.stopFollowing = null;
   }
 
   successMessageFor(kind: string): string {
@@ -647,8 +733,10 @@ export class BackupOperationController {
       repository: options.repositoryId ?? null,
     };
     this.dispatch(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backups/${encodeURIComponent(snapshot.snapshot_id)}/restore`,
-      body,
+      () =>
+        askComputer(this.deps.platform, "hasBackupBrowsing", (computer) =>
+          computer.backups.restore(this.agentId, snapshot.snapshot_id, body),
+        ),
       {
         isRestore: true,
         snapshotId: snapshot.snapshot_id,
@@ -680,8 +768,10 @@ export class BackupOperationController {
   /** The idempotent "Update backup software" converge. */
   startUpdate(options: { stopChats?: boolean } = {}): void {
     this.dispatch(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-service/update`,
-      { stop_chats: options.stopChats === true },
+      () =>
+        this.deps.platform.workspace.backupService.update(this.agentId, {
+          stop_chats: options.stopChats === true,
+        }),
       {
         isCancellable: true,
         label: OPERATION_RUNNING_LABELS.backup_update,
@@ -693,26 +783,15 @@ export class BackupOperationController {
     );
   }
 
-  /** Run a new workspace's failed backup setup again, with the inputs it was created with. */
-  startSetupRetry(): void {
-    this.dispatch(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-service/setup/retry`,
-      {},
-      {
-        label: "Setting up backups...",
-        successMessage: OPERATION_SUCCESS_MESSAGES.backup_configure,
-        kind: BACKUP_SETUP_RETRY_KIND,
-        retrySame: () => this.startSetupRetry(),
-      },
-    );
-  }
-
   /** Enable backups, move where they go, or (provider "NONE") turn them off. */
   startStorageChange(provider: string, apiKeyEnv: string): void {
     if (provider === "NONE") {
-      this.dispatch(
-        `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-service/disable`,
-        {},
+      this.follow(
+        () =>
+          this.deps.platform.workspace.backupService.disable(
+            this.agentId,
+            operationOptionsOf(this.deps),
+          ),
         {
           label: "Turning backups off...",
           successMessage: "Backups are now turned off for this workspace.",
@@ -721,9 +800,13 @@ export class BackupOperationController {
       );
       return;
     }
-    this.dispatch(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-service/configure`,
-      { backup_provider: provider, api_key_env: apiKeyEnv },
+    this.follow(
+      () =>
+        this.deps.platform.workspace.backupService.configure(
+          this.agentId,
+          { backup_provider: provider, api_key_env: apiKeyEnv },
+          operationOptionsOf(this.deps),
+        ),
       {
         label: OPERATION_RUNNING_LABELS.backup_configure,
         successMessage: OPERATION_SUCCESS_MESSAGES.backup_configure,
@@ -764,9 +847,7 @@ export class BackupOperationController {
   /** Attach to an operation started elsewhere (another window / a reload). */
   async reattach(): Promise<void> {
     if (this.isRunning || this.isStopped) return;
-    const payload = (await this.deps.getJson(
-      this.operationUrl(),
-    )) as OperationStatusPayload | null;
+    const payload = await this.readOperation();
     if (this.isRunning || this.isStopped) return;
     if (payload === null || payload.status !== "RUNNING") return;
     this.clearLastOutcome();
@@ -791,9 +872,10 @@ export class BackupOperationController {
   }
 
   async requestCancel(): Promise<void> {
-    const result = await this.deps.postJson(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-service/update/cancel`,
-      {},
+    const result = writeOutcome(
+      await this.deps.platform.workspace.backupService.cancelUpdate(
+        this.agentId,
+      ),
     );
     if (result.status >= 400 || result.status === 0) {
       this.showFailure(cancelRefusalFor(result));
@@ -801,9 +883,9 @@ export class BackupOperationController {
     this.deps.redraw();
   }
 
+  /** Run the operation `send` asks the app to start, and follow it. */
   dispatch(
-    url: string,
-    body: unknown,
+    send: () => Promise<RequestResult>,
     opts: {
       isRestore?: boolean;
       snapshotId?: string;
@@ -832,7 +914,8 @@ export class BackupOperationController {
       opts.label ?? "Working...",
     );
     this.consecutivePollFailures = 0;
-    void this.deps.postJson(url, body).then((result) => {
+    void send().then((sent) => {
+      const result = writeOutcome(sent);
       if (result.status === 202) {
         this.streamLogs();
         this.pollSoon();
@@ -846,8 +929,94 @@ export class BackupOperationController {
     });
   }
 
-  private operationUrl(): string {
-    return `/api/v1/workspaces/operations/backup/${encodeURIComponent(this.agentId)}`;
+  /** Run a change to the workspace's backups that the platform carries out
+   * as an operation, and follow it to its end. */
+  private follow(
+    start: () => StartedOperation<BackupChangeStep, BackupChangeEnd>,
+    opts: {
+      label: string;
+      successMessage: string;
+      kind: string;
+    },
+  ): void {
+    this.clearLastOutcome();
+    this.isRestore = false;
+    this.restoringSnapshotId = null;
+    this.pendingSuccessMessage = opts.successMessage;
+    this.dispatchedKind = opts.kind;
+    this.retrySame = null;
+    this.retryWithStopChats = null;
+    this.retrySkipSafety = null;
+    this.retryForce = null;
+    this.logLines = [];
+    this.setRunning(true, false, opts.label);
+    void start().then(async (started) => {
+      // The page was left while the request was in flight: subscribing would
+      // start a watch that nothing is left to stop.
+      if (this.isStopped) return;
+      if (!started.ok) {
+        this.setRunning(false, false, "");
+        this.showFailure(
+          dispatchRefusalFor(opts.kind, started.status, started.body),
+        );
+        this.deps.redraw();
+        return;
+      }
+      this.stopFollowing = started.body.subscribe((progress) => {
+        this.logLines = [...progress.logLines];
+        this.progressLine = progress.logLines.at(-1) ?? null;
+        this.deps.redraw();
+      });
+      // An operation the platform only watches is no longer watched once the
+      // page is left, and its end then never arrives here.
+      const result = await started.body.result;
+      this.stopFollowing?.();
+      this.stopFollowing = null;
+      if (this.isStopped) return;
+      this.setRunning(false, false, "");
+      this.clearTerminalNotices();
+      if (!result.ok) {
+        if (result.status === 0) this.showLostContact();
+        else
+          this.showFailure(
+            dispatchRefusalFor(opts.kind, result.status, result.body),
+          );
+      } else if (result.body.outcome === "done") {
+        this.successMessage = opts.successMessage;
+        this.onSuccess?.();
+      } else {
+        this.showFailure(
+          operationFailureFor(
+            opts.kind,
+            knownFailureReason(result.body.reason),
+            result.body.error,
+          ),
+        );
+      }
+      this.deps.redraw();
+    });
+  }
+
+  /** The operation's status could not be read for too long to go on waiting. */
+  private showLostContact(): void {
+    this.showError(
+      {
+        message:
+          "Lost contact with the backup operation; its status could not be read for several minutes. " +
+          "*Reload this page to check whether it finished.*",
+        details: "",
+      },
+      true,
+    );
+    this.isReloadOffered = true;
+  }
+
+  private async readOperation(): Promise<OperationStatusPayload | null> {
+    return readOrNull(
+      await askComputer(this.deps.platform, "hasComputer", (computer) =>
+        computer.backups.operation(this.agentId),
+      ),
+    ) as OperationStatusPayload | null;
   }
 
   private pollSoon(): void {
@@ -857,9 +1026,7 @@ export class BackupOperationController {
   /** One status-poll tick; reschedules itself while the operation runs. */
   async pollOnce(): Promise<void> {
     if (this.isStopped) return;
-    const payload = (await this.deps.getJson(
-      this.operationUrl(),
-    )) as OperationStatusPayload | null;
+    const payload = await this.readOperation();
     if (this.isStopped) return;
     if (payload === null) {
       // Transient fetch failure: keep polling rather than ending the
@@ -868,16 +1035,7 @@ export class BackupOperationController {
       this.consecutivePollFailures += 1;
       if (this.consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
         this.setRunning(false, false, "");
-        this.showError(
-          {
-            message:
-              "Lost contact with the backup operation; its status could not be read for several minutes. " +
-              "*Reload this page to check whether it finished.*",
-            details: "",
-          },
-          true,
-        );
-        this.isReloadOffered = true;
+        this.showLostContact();
         this.deps.redraw();
         return;
       }
@@ -892,6 +1050,9 @@ export class BackupOperationController {
       return;
     }
     this.setRunning(false, false, "");
+    // The task changed the workspace's backups or held its backup lease, so
+    // what the window last read of them is no longer so.
+    this.deps.platform.workspace.readings.refresh(this.agentId);
     // A cancel refused while the task ran is moot once the task has ended.
     this.clearTerminalNotices();
     if (payload.status === "CANCELLED") {
@@ -945,9 +1106,9 @@ export class BackupOperationController {
     this.logLines = [];
     this.progressLine = null;
     this.closeLogSource();
-    const source = this.deps.openEventSource(
-      `/api/v1/workspaces/operations/backup/${encodeURIComponent(this.agentId)}/logs`,
-    );
+    const computer = computerFor(this.deps.platform, "hasComputer");
+    if (computer === null) return;
+    const source = computer.backups.operationLogs(this.agentId);
     this.logSource = source;
     source.onmessage = (event) => {
       let frame: { log?: string; done?: boolean };
@@ -1030,13 +1191,7 @@ export class BackupOperationController {
   }
 }
 
-interface BackupSetupFailurePayload {
-  kind: string;
-  detail: string;
-}
-
 interface BackupsListingPayload {
-  setup_failure?: BackupSetupFailurePayload | null;
   is_configured?: boolean;
   is_backing_up?: boolean;
   snapshots?: BackupSnapshot[];
@@ -1055,13 +1210,14 @@ export class BackupHistoryModel {
   previousRepositories: PreviousBackupRepository[] = [];
   /** Whether the workspace has current backups; a restore (from any storage) needs them. */
   isBackupsConfigured = false;
+  /** Whether the listing found no backup credentials for the workspace on
+   * this computer, which `statusMessage` then words as backups turned off.
+   * The workspace's own account says whether they are. */
+  isUnconfiguredHere = false;
   /** Human status line replacing the table (loading / empty states). */
   statusMessage: string | null = "Loading backup history...";
   /** Why the listing could not be read, shown in place of the table. */
   loadError: UserFacingError | null = null;
-  /** Why backups could not be set up after the workspace was created, while
-   * they still are not. */
-  setupFailure: BackupSetupFailureNotice | null = null;
   /** The backup-check verdict gating Restore (OFFLINE disables it). */
   checkState: string | null = null;
 
@@ -1096,22 +1252,22 @@ export class BackupHistoryModel {
 
   async loadPage(): Promise<void> {
     this.statusMessage = "Loading backup history...";
+    this.isUnconfiguredHere = false;
     this.loadError = null;
     this.deps.redraw();
     // Previous destinations do not page and cost the server one restic
     // listing each, so only the first page asks for them; later pages keep
     // the ones already loaded.
     const isFirstPage = this.offset === 0;
-    const url =
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backups` +
-      `?limit=${BACKUP_HISTORY_PAGE_SIZE}&offset=${this.offset}` +
-      (isFirstPage ? "&include_previous=1" : "");
-    const payload = (await this.deps.getJson(
-      url,
-    )) as BackupsListingPayload | null;
-    this.setupFailure = backupSetupFailureNotice(
-      payload?.setup_failure ?? null,
-    );
+    const payload = readOrNull(
+      await askComputer(this.deps.platform, "hasBackupBrowsing", (computer) =>
+        computer.backups.list(this.agentId, {
+          limit: BACKUP_HISTORY_PAGE_SIZE,
+          offset: this.offset,
+          includePrevious: isFirstPage,
+        }),
+      ),
+    ) as BackupsListingPayload | null;
     if (payload === null) {
       this.statusMessage = null;
       this.loadError = backupHistoryLoadError("");
@@ -1131,10 +1287,8 @@ export class BackupHistoryModel {
       return;
     }
     if (payload.is_configured !== true) {
-      this.statusMessage =
-        this.setupFailure === null
-          ? "Backups are turned off for this workspace."
-          : null;
+      this.statusMessage = "Backups are turned off for this workspace.";
+      this.isUnconfiguredHere = true;
       this.deps.redraw();
       return;
     }
@@ -1153,9 +1307,11 @@ export class BackupHistoryModel {
   }
 
   async fetchCheckState(): Promise<void> {
-    const payload = (await this.deps.getJson(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-check`,
-    )) as { check_state?: string } | null;
+    const payload = readOrNull(
+      await askComputer(this.deps.platform, "hasBackupBrowsing", (computer) =>
+        computer.backups.check(this.agentId),
+      ),
+    ) as { check_state?: string } | null;
     if (payload?.check_state !== undefined) {
       this.checkState = payload.check_state;
       this.deps.redraw();
@@ -1200,31 +1356,6 @@ const BACKUP_PROBLEM_LABELS: Record<string, string> = {
     'This workspace has not backed up recently even though it is running. Click "Update backup software" to fix this.',
 };
 
-/** How the Backups page tells a failed setup after create. */
-export interface BackupSetupFailureNotice {
-  error: UserFacingError;
-  /** Off for a plan limit, which is no bug. */
-  isBugReportOffered: boolean;
-}
-
-/** The Backups page's account of a failed setup after create: what is true
- * now, with the failure's own text behind See details. */
-export function backupSetupFailureNotice(
-  failure: BackupSetupFailurePayload | null,
-): BackupSetupFailureNotice | null {
-  if (failure === null) return null;
-  const isQuota = failure.kind === "STORAGE_QUOTA";
-  return {
-    error: {
-      message: isQuota
-        ? STORAGE_QUOTA_SENTENCE
-        : "Backups aren't set up for this workspace yet.",
-      details: failure.detail,
-    },
-    isBugReportOffered: !isQuota,
-  };
-}
-
 /** The listing of a workspace's backups could not be read: the route did not
  * answer, or restic failed (its message is the detail). */
 export function backupHistoryLoadError(listingError: string): UserFacingError {
@@ -1268,6 +1399,9 @@ export class BackupSettingsModel {
   isVerificationPending = false;
   /** A failed verification write, which has no operation strip of its own. */
   verificationError: UserFacingError | null = null;
+  /** Whether the verification write failed because this window's login with
+   * Imbue Studio has lapsed, which only restarting the app mends. */
+  isVerificationReconnectNeeded = false;
   /** What the failed verification write asked for, so its Try again sends the same. */
   private failedVerificationTarget: boolean | null = null;
 
@@ -1284,6 +1418,12 @@ export class BackupSettingsModel {
     this.isStopped = true;
   }
 
+  /** What was last read of the workspace's own account of its backups; null
+   * for a workspace that gives none. */
+  get reading(): BackupReading | null {
+    return this.deps.platform.workspace.readings.backupsOf(this.agentId);
+  }
+
   async load(): Promise<void> {
     await Promise.all([this.loadSnapshots(), this.loadCheck()]);
   }
@@ -1298,9 +1438,11 @@ export class BackupSettingsModel {
   }
 
   async loadSnapshots(): Promise<void> {
-    const payload = (await this.deps.getJson(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backups?limit=${BACKUP_SETTINGS_RECENT_LIMIT}`,
-    )) as BackupsListingPayload | null;
+    const payload = readOrNull(
+      await askComputer(this.deps.platform, "hasBackupBrowsing", (computer) =>
+        computer.backups.list(this.agentId, { limit: BACKUP_SETTINGS_RECENT_LIMIT }),
+      ),
+    ) as BackupsListingPayload | null;
     if (this.isStopped) return;
     this.isSnapshotsLoaded = true;
     if (payload === null) {
@@ -1324,15 +1466,21 @@ export class BackupSettingsModel {
 
   async loadCheck(): Promise<void> {
     this.isCheckLoading = true;
-    const payload = (await this.deps.getJson(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-check`,
-    )) as BackupCheckPayload | null;
+    const payload = readOrNull(
+      await askComputer(this.deps.platform, "hasBackupBrowsing", (computer) =>
+        computer.backups.check(this.agentId),
+      ),
+    ) as BackupCheckPayload | null;
     if (this.isStopped) return;
     this.isCheckLoading = false;
     // A verdict that did not arrive leaves `check` null, which the group reads
     // as "no verdict" -- never as a clean bill of health.
     this.check = payload;
     this.deps.redraw();
+  }
+
+  private get isTurnedOff(): boolean {
+    return isBackupsTurnedOff(this.isConfigured, this.reading);
   }
 
   /** What the workspace's backups are doing, or "" when `statusError` says it instead. */
@@ -1343,7 +1491,9 @@ export class BackupSettingsModel {
     if (newest !== null)
       return `Last backup: ${new Date(newest).toLocaleString()}`;
     if (this.isSnapshotsErrored) return "";
-    if (!this.isConfigured) return "Backups are turned off for this workspace.";
+    if (this.isTurnedOff) return "Backups are turned off for this workspace.";
+    // The workspace's own account says why a destination has no backups yet.
+    if (!this.isConfigured) return "";
     return "No successful backup yet.";
   }
 
@@ -1386,7 +1536,8 @@ export class BackupSettingsModel {
     // that did not answer leaves `isConfigured` at its default, which is not a
     // reading of anything.
     if (this.isSnapshotsErrored) return backupHistoryLoadError("").message;
-    if (!this.isConfigured) return BACKUP_PROBLEM_LABELS.NOT_CONFIGURED;
+    if (this.isTurnedOff) return BACKUP_PROBLEM_LABELS.NOT_CONFIGURED;
+    if (!this.isConfigured) return "No backups yet.";
     if (this.snapshots.length > 0) return null;
     return this.isBackingUp
       ? "Backing up now... the first backup will appear shortly."
@@ -1415,13 +1566,20 @@ export class BackupSettingsModel {
     return parts.join(" / ");
   }
 
-  /** Every problem the check found, in plain words. */
+  /** Every problem the check found, in plain words. A workspace that names
+   * a destination and has no credentials in place yet is not turned off, as
+   * the check words it: its own account says how its setup stands. */
   get problemLines(): string[] {
     const check = this.check;
     if (check === null || check.check_state !== "PROBLEMS") return [];
-    return (check.problems ?? []).map(
-      (problem) => BACKUP_PROBLEM_LABELS[problem] ?? problem,
-    );
+    const reading = this.reading;
+    const isDestinationNamed =
+      reading !== null && reading.state.destination !== "NONE";
+    return (check.problems ?? [])
+      .filter(
+        (problem) => !(problem === "NOT_CONFIGURED" && isDestinationNamed),
+      )
+      .map((problem) => BACKUP_PROBLEM_LABELS[problem] ?? problem);
   }
 
   /** Whether "Update backup software" fixes any of the problems the check
@@ -1458,13 +1616,26 @@ export class BackupSettingsModel {
     return this.check?.check_state === "OFFLINE";
   }
 
-  /** Verification defaults to on, so an unread verdict must not read as off. */
+  /** The workspace's own word where it gives one now. A workspace that has
+   * stopped answering holds what it said last, while the platform keeps a
+   * change made since for it: the check's word is then the one to show.
+   * Verification defaults to on, so an unread verdict must not read as off. */
   get isVerificationEnabled(): boolean {
+    const reading = this.reading;
+    if (reading !== null && reading.isCurrent)
+      return reading.state.is_verification_enabled;
     return this.check?.is_verification_enabled !== false;
   }
 
   async toggleVerification(): Promise<void> {
     await this.changeVerification(!this.isVerificationEnabled);
+  }
+
+  /** Whether the verification change that failed can be sent again: not one
+   * refused for a workspace this build is too old for, nor one a lapsed
+   * window login refused. */
+  get isVerificationRetryOffered(): boolean {
+    return this.failedVerificationTarget !== null;
   }
 
   /** Send the verification change that failed again. */
@@ -1476,20 +1647,33 @@ export class BackupSettingsModel {
   private async changeVerification(target: boolean): Promise<void> {
     this.isVerificationPending = true;
     this.verificationError = null;
+    this.isVerificationReconnectNeeded = false;
     this.failedVerificationTarget = null;
     this.deps.redraw();
-    const result = await this.deps.postJson(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/backup-service/verification`,
-      { enabled: target },
-    );
+    const sent =
+      await this.deps.platform.workspace.backupService.setVerification(
+        this.agentId,
+        { enabled: target },
+      );
+    const result = writeOutcome(sent);
     if (this.isStopped) return;
     if (result.status >= 400 || result.status === 0) {
       this.isVerificationPending = false;
-      this.verificationError = {
-        message: "Could not change the verification setting. Try again.",
-        details: responseDetails(result),
-      };
-      this.failedVerificationTarget = target;
+      // The refusal of a workspace this build is too old for says what to
+      // do, and so does the refusal of a window whose login has lapsed:
+      // trying again changes neither.
+      const isTooNew = errorCodeFromBody(result.body) === NEWER_WORKSPACE_CODE;
+      this.isVerificationReconnectNeeded = !sent.ok && isReconnectNeeded(sent);
+      this.verificationError = this.isVerificationReconnectNeeded
+        ? reconnectError(result)
+        : {
+            message: isTooNew
+              ? errorMessageFromBody(result.body, NEWER_WORKSPACE_SENTENCE)
+              : "Could not change the verification setting. Try again.",
+            details: responseDetails(result),
+          };
+      this.failedVerificationTarget =
+        isTooNew || this.isVerificationReconnectNeeded ? null : target;
       this.deps.redraw();
       return;
     }
@@ -1550,9 +1734,9 @@ export class DestroyedWorkspacesModel {
   }
 
   async load(): Promise<void> {
-    const payload = (await this.deps.getJson(
-      "/ui/api/destroyed-workspaces",
-    )) as DestroyedWorkspacesPayload | null;
+    const payload = readOrNull(
+      await this.deps.platform.account.destroyedWorkspaces.list(),
+    ) as DestroyedWorkspacesPayload | null;
     if (payload === null) {
       this.loadError = {
         message: "Could not load recently destroyed workspaces.",
@@ -1574,9 +1758,10 @@ export class DestroyedWorkspacesModel {
     this.deleteFailure = null;
     this.deletingAgentIds.add(agentId);
     this.deps.redraw();
-    const result = await this.deps.postJson(
-      `/ui/api/destroyed-workspaces/${encodeURIComponent(agentId)}/delete-backup`,
-      {},
+    const result = writeOutcome(
+      await this.deps.platform.account.destroyedWorkspaces.deleteBackup(
+        agentId,
+      ),
     );
     this.deletingAgentIds.delete(agentId);
     // A 404 is the backup already gone: the list, read again, shows that.
@@ -1619,9 +1804,9 @@ export function deleteBackupFailureFor(outcome: RequestOutcome): RefusalNotice {
 }
 
 /** "confirming": the removal finished, and its host is not yet seen gone. */
-export type DestroyStatus = "running" | "confirming" | "failed" | "done";
+export type DestroyStatus = DestroyStep;
 
-/** The destroy detail page driver: status poll + log tail + retry/dismiss. */
+/** The destroy detail page driver: follows the removal, and offers retry / dismiss. */
 export class DestroyingModel {
   readonly agentId: string;
   status: DestroyStatus = "running";
@@ -1634,9 +1819,7 @@ export class DestroyingModel {
   onDone: (() => void) | null = null;
 
   private readonly deps: LifecycleDeps;
-  private source: EventSourceLike | null = null;
-  private consecutivePollFailures = 0;
-  private isStopped = false;
+  private unfollow: (() => void) | null = null;
 
   constructor(agentId: string, deps: LifecycleDeps) {
     this.agentId = agentId;
@@ -1644,26 +1827,30 @@ export class DestroyingModel {
   }
 
   start(): void {
-    this.isStopped = false;
-    this.consecutivePollFailures = 0;
-    this.openLogSource();
-    void this.pollOnce();
+    this.follow(
+      this.deps.platform.lifecycle.workspaces.destroyUnderWay(
+        this.agentId,
+        operationOptionsOf(this.deps),
+      ),
+    );
   }
 
   stop(): void {
-    this.isStopped = true;
-    this.closeSource();
+    this.unfollow?.();
+    this.unfollow = null;
   }
 
   async retry(): Promise<void> {
     this.retryFailure = null;
-    const result = await this.deps.postJson(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/destroy`,
-      {},
+    const started = await this.deps.platform.lifecycle.workspaces.destroy(
+      this.agentId,
+      operationOptionsOf(this.deps),
     );
-    // Status 0 is the browser deps' network-failure sentinel.
-    if (result.status >= 400 || result.status === 0) {
-      this.retryFailure = destroyDispatchFailureFor(result);
+    if (!started.ok) {
+      this.retryFailure = destroyDispatchFailureFor({
+        status: started.status,
+        body: started.body,
+      });
       this.deps.redraw();
       return;
     }
@@ -1671,99 +1858,37 @@ export class DestroyingModel {
     this.isLogUnavailable = false;
     this.status = "running";
     this.deps.redraw();
-    this.start();
+    this.follow(started.body);
   }
 
   async dismiss(): Promise<void> {
-    await this.deps.deleteResource(
-      `/api/v1/workspaces/operations/destroy/${encodeURIComponent(this.agentId)}`,
+    await askComputer(this.deps.platform, "hasComputer", (computer) =>
+      computer.failedDestroys.dismiss(this.agentId),
     );
     this.onDone?.();
   }
 
-  async pollOnce(): Promise<void> {
-    if (this.isStopped) return;
-    const payload = (await this.deps.getJson(
-      `/api/v1/workspaces/operations/destroy/${encodeURIComponent(this.agentId)}`,
-    )) as { status?: string } | null;
-    if (this.isStopped) return;
-    if (payload?.status !== undefined) {
-      this.consecutivePollFailures = 0;
-      this.applyStatus(payload.status.toLowerCase());
-    } else {
-      // Unreadable status: tolerate a bounded run of failures, then mark
-      // the destroy failed rather than showing "running" forever.
-      this.consecutivePollFailures += 1;
-      if (this.consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
-        this.applyStatus("failed");
-        return;
-      }
-    }
-    if (this.status === "running" || this.status === "confirming") {
-      this.deps.schedule(() => void this.pollOnce(), DESTROY_POLL_INTERVAL_MS);
-    }
+  private follow(operation: Operation<DestroyStep, DestroyEnd>): void {
+    this.stop();
+    this.unfollow = operation.subscribe((progress) =>
+      this.applyProgress(progress),
+    );
   }
 
-  applyStatus(status: string): void {
-    if (this.isStopped && status !== "done") return;
+  private applyProgress(progress: OperationProgress<DestroyStep>): void {
+    const logText = progress.logLines.join("\n");
+    const isStatusNew = progress.step !== this.status;
     if (
-      status !== "running" &&
-      status !== "confirming" &&
-      status !== "failed" &&
-      status !== "done"
+      !isStatusNew &&
+      logText === this.logText &&
+      progress.isLogUnavailable === this.isLogUnavailable
     )
       return;
-    if (status === this.status) return;
-    this.status = status;
+    this.logText = logText;
+    this.isLogUnavailable = progress.isLogUnavailable;
+    this.status = progress.step;
     this.deps.redraw();
-    if (status === "done") {
-      this.closeSource();
-      this.isStopped = true;
-      this.onDone?.();
-    } else if (status === "failed") {
-      this.closeSource();
-    }
-  }
-
-  private openLogSource(): void {
-    this.closeSource();
-    const source = this.deps.openEventSource(
-      `/api/v1/workspaces/operations/destroy/${encodeURIComponent(this.agentId)}/logs`,
-    );
-    this.source = source;
-    source.onmessage = (event) => {
-      let frame: { log?: string; done?: boolean; status?: string };
-      try {
-        frame = JSON.parse(event.data) as {
-          log?: string;
-          done?: boolean;
-          status?: string;
-        };
-      } catch {
-        return;
-      }
-      if (frame.log !== undefined) {
-        this.logText += frame.log;
-        this.deps.redraw();
-      }
-      if (frame.done === true) {
-        this.closeSource();
-        if (frame.status !== undefined)
-          this.applyStatus(frame.status.toLowerCase());
-      }
-    };
-    source.onerror = () => {
-      this.closeSource();
-      if (this.logText === "") {
-        this.isLogUnavailable = true;
-        this.deps.redraw();
-      }
-    };
-  }
-
-  private closeSource(): void {
-    this.source?.close();
-    this.source = null;
+    if (isStatusNew && progress.step === "done") this.onDone?.();
   }
 }
 
@@ -1793,13 +1918,6 @@ export interface RecoveryInfo {
   is_access_rejected?: boolean;
   is_device_cannot_connect: boolean;
   device_error_detail: string;
-}
-
-interface RecoveryStatusPayload {
-  status?: string;
-  is_done?: boolean;
-  error?: string | null;
-  warning?: string | null;
 }
 
 /** The workspace operations the app runs one at a time (WorkspaceOperationKind). */
@@ -1919,7 +2037,9 @@ export class RecoveryModel {
   logLines: string[] = [];
 
   private readonly deps: LifecycleDeps;
-  private logSource: EventSourceLike | null = null;
+  /** The recovery being followed, or the last one that was. */
+  private recovery: Operation<RecoveryStep, RecoveryEnd> | null = null;
+  private unfollowRecovery: (() => void) | null = null;
   private isStopped = false;
 
   constructor(workspaceAnyId: string, deps: LifecycleDeps) {
@@ -1953,14 +2073,14 @@ export class RecoveryModel {
 
   stop(): void {
     this.isStopped = true;
-    this.logSource?.close();
-    this.logSource = null;
+    this.unfollowRecovery?.();
+    this.unfollowRecovery = null;
   }
 
-  private fetchInfo(): Promise<RecoveryInfo | null> {
-    return this.deps.getJson(
-      `/ui/api/workspaces/${encodeURIComponent(this.workspaceAnyId)}/recovery-info`,
-    ) as Promise<RecoveryInfo | null>;
+  private async fetchInfo(): Promise<RecoveryInfo | null> {
+    return readOrNull(
+      await this.deps.platform.lifecycle.recovery.state(this.workspaceAnyId),
+    ) as RecoveryInfo | null;
   }
 
   /**
@@ -1968,7 +2088,7 @@ export class RecoveryModel {
    *
    * Only ``info`` is written: the recovery fields belong to a recovery this
    * model is running and are owned by ``dispatchRecovery`` /
-   * ``pollRecoveryOnce``, which follow the operation itself rather than the
+   * ``applyRecoveryEnd``, which follow the operation itself rather than the
    * tracker's summary of it.
    *
    * A recovery this model is not already running is attached to, so one
@@ -1980,7 +2100,7 @@ export class RecoveryModel {
    * only ever cleared by a recovery that started after it.
    *
    * The one recovery never attached to is the one this model has already given
-   * up following (``pollRecoveryOnce``'s bound). The tracker goes on reporting
+   * up following (the operation's result is a failure). The tracker goes on reporting
    * it as running -- that is the state whose status could not be read -- so
    * attaching would clear the lost-contact report and start the bound over,
    * every poll, for as long as the tracker says so. The tracker leaving
@@ -2015,9 +2135,12 @@ export class RecoveryModel {
     this.isRecoveryFollowLost = false;
     this.recoveryNotice = null;
     this.logLines = [];
-    this.consecutiveRecoveryPollFailures = 0;
-    this.streamRecoveryLogs(payload.agent_id);
-    this.pollRecoverySoon(payload.agent_id);
+    this.followRecovery(
+      this.deps.platform.lifecycle.recovery.recoveryUnderWay(
+        payload.agent_id,
+        operationOptionsOf(this.deps),
+      ),
+    );
   }
 
   private pollInfoSoon(): void {
@@ -2050,7 +2173,6 @@ export class RecoveryModel {
     this.pollInfoSoon();
   }
 
-  private consecutiveRecoveryPollFailures = 0;
   /** How many recoveries this model was following have reported an outcome.
    * Stamped on each recovery-info read so a late one can be told apart from a
    * current one. */
@@ -2078,171 +2200,87 @@ export class RecoveryModel {
     this.isRecoveryFollowLost = false;
     this.recoveryNotice = null;
     this.isRecoverySucceeded = false;
-    this.consecutiveRecoveryPollFailures = 0;
     this.isRecoveryFollowAbandoned = false;
     this.logLines = [];
     this.deps.redraw();
-    const result = await this.deps.postJson(
-      `/api/v1/workspaces/${encodeURIComponent(agentId)}/restart`,
-      {
-        scope: "host",
-        // The body field keeps its wire name: agents inside workspaces post it.
-        start_only: kind === "start",
-      },
+    const started = await this.deps.platform.lifecycle.recovery.recover(
+      agentId,
+      kind,
+      operationOptionsOf(this.deps),
     );
-    // The card may have gone away while the POST was in flight; a stopped model
-    // must not open a log stream nothing will ever close.
+    // The card may have gone away while the request was in flight; a stopped
+    // model must not follow a recovery nothing will ever stop following.
     if (this.isStopped) return;
-    // Status 0 is a POST the app's own server never answered: nothing was dispatched.
-    if (result.status === 0 || result.status >= 400) {
+    // A request nothing answered dispatched nothing, as a refused one did.
+    if (!started.ok) {
       this.isRecoveryRunning = false;
-      this.recoveryError = recoveryDispatchError(kind, result);
+      this.recoveryError = recoveryDispatchError(kind, {
+        status: started.status,
+        body: started.body,
+      });
       this.deps.redraw();
       return;
     }
-    this.streamRecoveryLogs(agentId);
-    this.pollRecoverySoon(agentId);
+    this.followRecovery(started.body);
   }
 
-  private pollRecoverySoon(agentId: string): void {
-    this.deps.schedule(
-      () => void this.pollRecoveryOnce(agentId),
-      OPERATION_POLL_INTERVAL_MS,
+  /** Follow a recovery to its end. The one followed before is let go of,
+   * which is what stops its output arriving. */
+  private followRecovery(operation: Operation<RecoveryStep, RecoveryEnd>): void {
+    this.unfollowRecovery?.();
+    this.recovery = operation;
+    this.unfollowRecovery = operation.subscribe((progress) => {
+      if (progress.logLines.length === this.logLines.length) return;
+      this.logLines = [...progress.logLines];
+      this.deps.redraw();
+    });
+    void operation.result.then((result) =>
+      this.applyRecoveryEnd(operation, result),
     );
   }
 
-  async pollRecoveryOnce(agentId: string): Promise<void> {
-    if (this.isStopped) return;
-    const payload = (await this.deps.getJson(
-      `/api/v1/workspaces/operations/restart/${encodeURIComponent(agentId)}`,
-    )) as RecoveryStatusPayload | null;
-    if (this.isStopped) return;
-    if (payload === null) {
-      // Transient fetch failure: keep polling for a bounded run, exactly like
-      // the backup/lifecycle pollers -- a permanent failure must not pin the
-      // card on its in-flight state forever.
-      this.consecutiveRecoveryPollFailures += 1;
-      if (
-        this.consecutiveRecoveryPollFailures >= MAX_CONSECUTIVE_POLL_FAILURES
-      ) {
-        this.isRecoveryRunning = false;
-        // The tracker still calls this recovery running, and will until it
-        // ends. Marking it abandoned is what keeps the recovery-info poll from
-        // re-attaching to it and starting this same bounded run over.
-        this.isRecoveryFollowAbandoned = true;
-        // No longer "reload to find out": the card's own state poll is a
-        // separate loop, still running against the same origin, and it is what
-        // reports where the machine ended up.
-        this.isRecoveryFollowLost = true;
-        this.deps.redraw();
-        return;
-      }
-      this.pollRecoverySoon(agentId);
-      return;
-    }
-    this.consecutiveRecoveryPollFailures = 0;
-    if (payload.status === "RUNNING") {
-      this.pollRecoverySoon(agentId);
-      return;
-    }
+  private applyRecoveryEnd(
+    operation: Operation<RecoveryStep, RecoveryEnd>,
+    result: ClientResult<RecoveryEnd>,
+  ): void {
+    if (this.isStopped || this.recovery !== operation) return;
     this.isRecoveryRunning = false;
+    if (!result.ok) {
+      // The recovery's status could not be read for a bounded run of checks.
+      // The tracker still calls this recovery running, and will until it
+      // ends. Marking it abandoned is what keeps the recovery-info poll from
+      // re-attaching to it and starting this same bounded run over.
+      this.isRecoveryFollowAbandoned = true;
+      // The card's own state poll is a separate loop, still running against
+      // the same origin, and it is what reports where the machine ended up.
+      this.isRecoveryFollowLost = true;
+      this.deps.redraw();
+      return;
+    }
     this.recoveryOutcomeCount += 1;
-    if (payload.status === "DECLINED") {
+    const end = result.body;
+    if (end.outcome === "declined") {
       // Refused before anything changed: the machine is no more answering
       // than before, so this is not a success the page may leave on.
-      this.recoveryNotice =
-        payload.warning ?? RECOVERY_DECLINED_FALLBACK_MESSAGE;
-    } else if (payload.is_done === true) {
+      this.recoveryNotice = end.reason ?? RECOVERY_DECLINED_FALLBACK_MESSAGE;
+    } else if (end.outcome === "done") {
       this.isRecoverySucceeded = true;
     } else {
       // The card words this from the step that failed once the workspace's
       // state reports it; until then it has only the operation's own account.
       this.recoveryError = {
         message: recoveryFailureSentence(null, this.followedRecoveryKind),
-        details: payload.error ?? "",
+        details: end.error,
       };
     }
     this.deps.redraw();
-  }
-
-  private streamRecoveryLogs(agentId: string): void {
-    this.logSource?.close();
-    const source = this.deps.openEventSource(
-      `/api/v1/workspaces/operations/restart/${encodeURIComponent(agentId)}/logs`,
-    );
-    this.logSource = source;
-    source.onmessage = (event) => {
-      let frame: { log?: string; done?: boolean };
-      try {
-        frame = JSON.parse(event.data) as { log?: string; done?: boolean };
-      } catch {
-        return;
-      }
-      if (frame.log !== undefined) {
-        this.logLines.push(frame.log);
-        this.deps.redraw();
-      }
-      if (frame.done === true) {
-        source.close();
-      }
-    };
-    source.onerror = () => source.close();
   }
 }
 
 /** Browser-default dependency wiring (pages use this; tests inject fakes). */
 export function browserLifecycleDeps(redraw: () => void): LifecycleDeps {
   return {
-    async getJson(url: string): Promise<unknown | null> {
-      try {
-        const response = await fetch(url, { credentials: "same-origin" });
-        if (!response.ok) return null;
-        return (await response.json()) as unknown;
-      } catch {
-        return null;
-      }
-    },
-    async postJson(url: string, body: unknown): Promise<RequestOutcome> {
-      try {
-        const response = await fetch(url, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body ?? {}),
-        });
-        return {
-          status: response.status,
-          body: response.ok ? null : await readResponseBody(response),
-        };
-      } catch {
-        return { status: 0, body: null };
-      }
-    },
-    async deleteResource(url: string): Promise<number> {
-      try {
-        const response = await fetch(url, {
-          method: "DELETE",
-          credentials: "same-origin",
-        });
-        return response.status;
-      } catch {
-        return 0;
-      }
-    },
-    openEventSource(url: string): EventSourceLike {
-      // Adapter over the browser EventSource so the model-facing surface
-      // stays the minimal string-data shape tests can fake.
-      const source = new EventSource(url);
-      const wrapper: EventSourceLike = {
-        close: () => source.close(),
-        onmessage: null,
-        onerror: null,
-      };
-      source.onmessage = (event) =>
-        wrapper.onmessage?.({ data: String(event.data) });
-      source.onerror = (event) => wrapper.onerror?.(event);
-      return wrapper;
-    },
+    platform: getPlatform(),
     schedule(callback: () => void, delayMs: number): void {
       setTimeout(callback, delayMs);
     },
@@ -2257,17 +2295,13 @@ export async function downloadSnapshotExport(
   // An archive id exports from one of the workspace's previous backup
   // destinations; null exports from its current backups.
   repositoryId: string | null = null,
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<boolean> {
+  const computer = computerFor(platform, "hasBackupBrowsing");
+  if (computer === null) return false;
   let response: Response;
-  const query =
-    repositoryId === null
-      ? ""
-      : `?repository=${encodeURIComponent(repositoryId)}`;
   try {
-    response = await fetch(
-      `/api/v1/workspaces/${encodeURIComponent(agentId)}/backups/${encodeURIComponent(snapshotId)}/export${query}`,
-      { method: "POST", credentials: "same-origin" },
-    );
+    response = await computer.backups.export(agentId, snapshotId, repositoryId);
   } catch {
     return false;
   }

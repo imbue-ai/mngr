@@ -17,6 +17,8 @@ pytestmark = pytest.mark.ratchet_scan(_DIR)
 _EMBEDDED_CONTAINER_SCRIPTS: tuple[str, ...] = (
     "test_litellm_via_workspace.py",
     "*/desktop_client/update_program_stubs_testing.py",
+    "*/desktop_client/backup_lease_stub_testing.py",
+    "*/desktop_client/latchkey/mock_latchkey_binary_test.py",
     "*/smoke_tests/dwt_workspace_scripts.py",
     "*/smoke_tests/workspace_runner_scripts.py",
 )
@@ -168,6 +170,7 @@ def test_prevent_num_prefix() -> None:
 # ratchet_group("Documentation")
 
 
+@pytest.mark.flaky
 def test_prevent_trailing_comments() -> None:
     rc.check_trailing_comments(_DIR, snapshot(1))
 

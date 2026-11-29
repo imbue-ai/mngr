@@ -122,7 +122,7 @@ def test_build_openapi_document_over_the_local_socket_includes_the_desktop_and_f
         ("/api/v1/desktop/running-workspaces", ApiTransport.LOCAL_SOCKET, True),
         ("/api/v1/files/foo", ApiTransport.LOCAL_SOCKET, True),
         ("/api/v1/workspaces", ApiTransport.GATEWAY, True),
-        ("/ui/api/inbox", ApiTransport.LOCAL_SOCKET, False),
+        ("/ui/api/requests", ApiTransport.LOCAL_SOCKET, False),
     ],
 )
 def test_is_reachable_path_depends_on_transport(path: str, transport: ApiTransport, expected: bool) -> None:

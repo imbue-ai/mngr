@@ -46,6 +46,10 @@ imbue-overlay = { workspace = true }
 
 [tool.uv.workspace]
 members = ["libs/*", "apps/*"]
+# libs/doorway is the TypeScript project of the doorway, with no Python in it.
+# uv refuses a member pattern that matches a directory without a
+# pyproject.toml, so the directory is named here.
+exclude = ["libs/doorway"]
 
 [dependency-groups]
 dev = [

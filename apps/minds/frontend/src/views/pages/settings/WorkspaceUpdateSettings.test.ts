@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests } from "../../../app-context";
-import type { UiWorkspaceUpdate } from "../../../channel/messages";
+import type { UiWorkspaceUpdate } from "../../../platform/feed/messages";
 import { SettingsModel } from "../../../models/settings";
 import type { AnyVnode } from "../../../testing";
 import {

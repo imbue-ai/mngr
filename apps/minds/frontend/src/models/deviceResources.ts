@@ -14,6 +14,11 @@ import type {
   ResourceAlert,
   UiDeviceResourcesMessage,
 } from "../generated/ui";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
+import { TextResponseBody } from "../platform/result";
+import type { ResponseBody } from "../platform/result";
 
 export type { GaugeResource, ResourceAlert };
 
@@ -39,9 +44,6 @@ export const DEFAULT_DISK_WARNING_FREE_GB = 10;
 export const STALE_AFTER_MS = 150_000;
 /** How often the open settings section fetches the readings. */
 export const LIVE_REFRESH_INTERVAL_MS = 5000;
-
-const VIEW_URL = "/ui/api/device-resources";
-const SETTINGS_URL = "/ui/api/device-resources/settings";
 
 type WireView = NonNullable<UiDeviceResourcesMessage["view"]>;
 
@@ -93,16 +95,11 @@ export function alertOf(view: DeviceResourceView, resource: GaugeResource): Reso
   return view.alerts.find((alert) => alert.resource === resource) ?? null;
 }
 
-type FetchImpl = (input: string, init?: RequestInit) => Promise<Response>;
-
 /** Why a settings save failed, in the backend's words when it gave any. */
-async function failureOf(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as { error?: unknown };
-    if (typeof body.error === "string" && body.error !== "") return body.error;
-  } catch {
-    // Not JSON: fall through to the generic sentence.
-  }
+function failureOf(body: ResponseBody): string {
+  // A body that is not JSON carries its text under `error`, which is not the backend's sentence.
+  if (body !== null && !(body instanceof TextResponseBody) && typeof body.error === "string" && body.error !== "")
+    return body.error;
   return "Imbue Studio couldn't save that change. Try again. If this persists, report a bug.";
 }
 
@@ -117,7 +114,7 @@ export class DeviceResourcesStore {
   private liveTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
-    private readonly fetchImpl: FetchImpl = (input, init) => fetch(input, init),
+    private readonly platform: PlatformAdapter = getPlatform(),
     private readonly now: () => number = () => Date.now(),
   ) {}
 
@@ -151,14 +148,11 @@ export class DeviceResourcesStore {
 
   /** Save new levels and take the backend's answer as the view; throws with the backend's reason on refusal. */
   async saveSettings(settings: DeviceResourceSettings, redraw: () => void): Promise<void> {
-    const response = await this.fetchImpl(SETTINGS_URL, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(settingsToWire(settings)),
-    });
-    if (!response.ok) throw new Error(await failureOf(response));
-    this.apply(viewFromWire((await response.json()) as WireView), redraw);
+    const result = await askComputer(this.platform, "hasComputer", (computer) =>
+      computer.deviceResources.saveSettings(settingsToWire(settings)),
+    );
+    if (!result.ok) throw new Error(failureOf(result.body));
+    this.apply(viewFromWire(result.body as WireView), redraw);
     redraw();
   }
 
@@ -176,15 +170,10 @@ export class DeviceResourcesStore {
   }
 
   private async refresh(redraw: () => void): Promise<void> {
-    let response: Response;
-    try {
-      response = await this.fetchImpl(VIEW_URL, { credentials: "same-origin" });
-    } catch {
-      // A missed fetch keeps the last view; the next one, or the backend's own push, replaces it.
-      return;
-    }
-    if (!response.ok) return;
-    this.apply(viewFromWire((await response.json()) as WireView), redraw);
+    const result = await askComputer(this.platform, "hasComputer", (computer) => computer.deviceResources.get());
+    // A missed read keeps the last view; the next one, or the backend's own push, replaces it.
+    if (!result.ok) return;
+    this.apply(viewFromWire(result.body as WireView), redraw);
     redraw();
   }
 }

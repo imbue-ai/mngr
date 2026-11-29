@@ -27,6 +27,7 @@ import click
 import pluggy
 import pytest
 from click.testing import CliRunner
+from click.testing import Result
 from loguru import logger
 from pydantic import PrivateAttr
 
@@ -45,9 +46,10 @@ from imbue.mngr_latchkey.cli import ENV_DEVICE_ID
 from imbue.mngr_latchkey.cli import ENV_LATCHKEY_BINARY
 from imbue.mngr_latchkey.cli import ENV_LATCHKEY_DIRECTORY
 from imbue.mngr_latchkey.cli import _DEFAULT_LATCHKEY_DIRECTORY
+from imbue.mngr_latchkey.cli import _bring_up_gateway
 from imbue.mngr_latchkey.cli import _ignore_sighup_until_handlers_installed
-from imbue.mngr_latchkey.cli import _migrate_hosts_without_a_machine
 from imbue.mngr_latchkey.cli import _push_host_permissions
+from imbue.mngr_latchkey.cli import _register_agent_with_machine
 from imbue.mngr_latchkey.cli import _resolve_device_identity
 from imbue.mngr_latchkey.cli import _resolve_latchkey_settings
 from imbue.mngr_latchkey.cli import _run_forward_with_error_reporting
@@ -57,35 +59,38 @@ from imbue.mngr_latchkey.config import LatchkeyPluginConfig
 from imbue.mngr_latchkey.core import LATCHKEY_BINARY
 from imbue.mngr_latchkey.core import LATCHKEY_MIN_VERSION
 from imbue.mngr_latchkey.core import Latchkey
+from imbue.mngr_latchkey.devices import DesktopDeviceIdentity
 from imbue.mngr_latchkey.discovery_stream import DiscoveryStreamConsumer
-from imbue.mngr_latchkey.migrations.runner import CURRENT_PERMISSIONS_FORMAT_VERSION
-from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
 from imbue.mngr_latchkey.remote._machine_policy import project_policy_for_machine
 from imbue.mngr_latchkey.remote._mirror import generate_machine_encryption_key
 from imbue.mngr_latchkey.remote._mirror import machine_key_path
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
 from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
+from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
 from imbue.mngr_latchkey.remote.mock_outer_host_test import SLACK_GRANTED
 from imbue.mngr_latchkey.remote.mock_outer_host_test import as_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import desktop_latchkey
+from imbue.mngr_latchkey.remote.mock_outer_host_test import documents_sent
 from imbue.mngr_latchkey.remote.mock_outer_host_test import fake_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import grant_host_permissions
+from imbue.mngr_latchkey.service_plugins import plugins_dir
 from imbue.mngr_latchkey.store import LatchkeyForwardOwner
 from imbue.mngr_latchkey.store import acquire_forward_lock
+from imbue.mngr_latchkey.store import default_permissions_path
 from imbue.mngr_latchkey.store import forward_lock_path
 from imbue.mngr_latchkey.store import forward_owner_path
-from imbue.mngr_latchkey.store import hosts_dir
-from imbue.mngr_latchkey.store import load_permissions
+from imbue.mngr_latchkey.store import load_forward_owner
 from imbue.mngr_latchkey.store import machine_policy_record_path
-from imbue.mngr_latchkey.store import permissions_format_version_path
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.store import plugin_data_dir
 from imbue.mngr_latchkey.store import update_forward_owner_gateway_port
-from imbue.mngr_latchkey.store import write_permissions_format_version
 from imbue.mngr_latchkey.testing import MIGRATING_DEVICE_ID
 from imbue.mngr_latchkey.testing import MIGRATION_CONTEXT
-from imbue.mngr_latchkey.testing import write_raw_host_permissions
+from imbue.mngr_latchkey.testing import host_with_a_policy_here
+from imbue.mngr_latchkey.testing import permissions_left_as_they_are_log_line
+from imbue.mngr_latchkey.testing import stamp_permissions_newer_than_this_build
 
 # A version string the upstream ``Latchkey.initialize`` is happy with.
 # Pinned to ``LATCHKEY_MIN_VERSION`` so the fake binary we drop on $PATH
@@ -635,6 +640,114 @@ def test_link_permissions_rejects_missing_opaque_path(
     assert "does not exist" in result.output
 
 
+# set-machine-generation
+
+
+def _use_latchkey_directory(
+    monkeypatch: pytest.MonkeyPatch, latchkey_root: Path, fake_latchkey_binary: Path, home: Path
+) -> None:
+    """Point a command at a latchkey directory, a latchkey binary and a home of the test's own."""
+    monkeypatch.setenv(ENV_LATCHKEY_DIRECTORY, str(latchkey_root))
+    monkeypatch.setenv(ENV_LATCHKEY_BINARY, str(fake_latchkey_binary))
+    monkeypatch.setenv("HOME", str(home))
+
+
+def _invoke_set_machine_generation(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    generation: str,
+    *extra_args: str,
+    host_id: str = str(_HOST_ID_ONE),
+    agent_id: str | None = None,
+    catch_exceptions: bool = True,
+) -> Result:
+    return cli_runner.invoke(
+        latchkey,
+        [
+            "set-machine-generation",
+            "--host-id",
+            host_id,
+            "--agent-id",
+            agent_id if agent_id is not None else str(AgentId.generate()),
+            "--generation",
+            generation,
+            *extra_args,
+        ],
+        obj=plugin_manager,
+        catch_exceptions=catch_exceptions,
+    )
+
+
+def test_set_machine_generation_fails_cleanly_when_the_hosts_machine_cannot_be_found(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    latchkey_root: Path,
+    fake_latchkey_binary: Path,
+    clean_latchkey_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """No discovery event stream exists here, so the agent resolves to no provider and nothing is sent anywhere."""
+    del clean_latchkey_env
+    _use_latchkey_directory(monkeypatch, latchkey_root, fake_latchkey_binary, tmp_path)
+
+    result = _invoke_set_machine_generation(cli_runner, plugin_manager, "1", catch_exceptions=False)
+
+    assert result.exit_code != 0
+    assert f"Failed to move the machine of host {_HOST_ID_ONE} to generation 1" in result.output
+    assert "could not find which provider runs agent" in result.output
+
+
+def test_set_machine_generation_fails_cleanly_when_the_doorways_package_cannot_be_read(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    latchkey_root: Path,
+    fake_latchkey_binary: Path,
+    clean_latchkey_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    del clean_latchkey_env
+    _use_latchkey_directory(monkeypatch, latchkey_root, fake_latchkey_binary, tmp_path)
+    (tmp_path / "no-package-here").mkdir()
+
+    result = _invoke_set_machine_generation(
+        cli_runner,
+        plugin_manager,
+        "2",
+        "--doorway-package-directory",
+        str(tmp_path / "no-package-here"),
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code != 0
+    assert "Cannot read the doorway package's manifest" in result.output
+
+
+@pytest.mark.parametrize(
+    ("host_id", "agent_id", "option"),
+    # ``None`` is a well-formed agent id, made when the test runs: one made here would be part of the case's id.
+    [("not-a-host", None, "--host-id"), (str(_HOST_ID_ONE), "not-an-agent", "--agent-id")],
+)
+def test_set_machine_generation_names_the_option_whose_id_is_malformed(
+    cli_runner: CliRunner, plugin_manager: pluggy.PluginManager, host_id: str, agent_id: str | None, option: str
+) -> None:
+    result = _invoke_set_machine_generation(cli_runner, plugin_manager, "1", host_id=host_id, agent_id=agent_id)
+
+    assert result.exit_code == 2
+    assert f"{option} is not a valid" in result.output
+
+
+@pytest.mark.parametrize("generation", ["0", "3", "doorway"])
+def test_set_machine_generation_takes_only_a_generation_this_build_drives(
+    cli_runner: CliRunner, plugin_manager: pluggy.PluginManager, generation: str
+) -> None:
+    result = _invoke_set_machine_generation(cli_runner, plugin_manager, generation)
+
+    assert result.exit_code == 2
+    assert "--generation" in result.output
+
+
 # forward
 
 
@@ -709,6 +822,75 @@ def test_forward_reports_an_unclaimable_directory_as_a_clean_failure(
     )
     assert result.exit_code != 0
     assert "failed to claim this latchkey directory" in result.output.lower()
+
+
+def test_forward_given_a_gateway_port_prepares_nothing_starts_no_gateway_and_records_the_port(
+    tmp_path: Path, fake_latchkey_binary: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """A gateway the forward's caller runs is the caller's to prepare for: the forward only publishes its port."""
+    manager = Latchkey(
+        latchkey_directory=tmp_path / "latchkey",
+        latchkey_binary=str(fake_latchkey_binary),
+        external_gateway_port=41877,
+    )
+    manager.initialize()
+    # A host the migration would look at, and say so: its policy is stamped newer than this build reads.
+    host_id = host_with_a_policy_here(manager, '{"rules": []}')
+    stamp_permissions_newer_than_this_build(manager, host_id)
+    forward_lock = acquire_forward_lock(manager.plugin_data_dir)
+    assert forward_lock is not None
+    try:
+        with capture_loguru() as log:
+            _bring_up_gateway(
+                temp_mngr_ctx, manager, DesktopDeviceIdentity(device_id=MIGRATING_DEVICE_ID, hostname="laptop.local")
+            )
+        owner = load_forward_owner(manager.plugin_data_dir)
+    finally:
+        forward_lock.release()
+
+    assert owner is not None
+    assert owner.gateway_port == 41877
+    assert permissions_left_as_they_are_log_line(host_id) not in log.getvalue()
+    assert not plugins_dir(manager.latchkey_directory).exists()
+    assert not default_permissions_path(manager.plugin_data_dir).exists()
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "http"])
+def test_forward_refuses_a_gateway_port_that_is_not_a_port(
+    cli_runner: CliRunner, plugin_manager: pluggy.PluginManager, port: str
+) -> None:
+    result = cli_runner.invoke(latchkey, ["forward", "--gateway-port", port], obj=plugin_manager)
+
+    assert result.exit_code == 2
+    assert "--gateway-port" in result.output
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "http"])
+def test_forward_refuses_a_signed_listener_port_that_is_not_a_port(
+    cli_runner: CliRunner, plugin_manager: pluggy.PluginManager, port: str
+) -> None:
+    result = cli_runner.invoke(
+        latchkey, ["forward", "--gateway-port", "41877", "--signed-listener-port", port], obj=plugin_manager
+    )
+
+    assert result.exit_code == 2
+    assert "--signed-listener-port" in result.output
+
+
+def test_forward_refuses_a_signed_listener_port_with_no_gateway_of_the_callers_to_have_one(
+    cli_runner: CliRunner, plugin_manager: pluggy.PluginManager, tmp_path: Path
+) -> None:
+    """The signed listener is the doorway's that the caller runs as the gateway, so one is named with the other."""
+    result = cli_runner.invoke(
+        latchkey,
+        ["forward", "--signed-listener-port", "41878", "--latchkey-directory", str(tmp_path / "latchkey")],
+        obj=plugin_manager,
+    )
+
+    assert result.exit_code == 2
+    assert "needs --gateway-port" in result.output
+    # Refused before the directory is claimed or anything is started over it.
+    assert not (tmp_path / "latchkey").exists()
 
 
 # register-agent
@@ -821,6 +1003,78 @@ def test_register_agent_fails_loudly_when_the_host_has_a_machine_it_cannot_reach
     assert _registered_agent_ids(latchkey_root, _HOST_ID_ONE) == {str(agent_id)}
 
 
+def test_register_agent_writes_the_local_file_alone_for_a_host_whose_machine_keeps_its_own_policy(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    latchkey_root: Path,
+    fake_latchkey_binary: Path,
+    clean_latchkey_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The file here is this computer's own, so the machine, which could not be reached here, is not asked."""
+    del clean_latchkey_env
+    monkeypatch.setenv(ENV_LATCHKEY_DIRECTORY, str(latchkey_root))
+    monkeypatch.setenv(ENV_LATCHKEY_BINARY, str(fake_latchkey_binary))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    data_dir = plugin_data_dir(latchkey_root)
+    store_machine_encryption_key(data_dir, _HOST_ID_ONE, generate_machine_encryption_key())
+    record_operations_named_by_machine(data_dir, _HOST_ID_ONE, frozenset({"snapshot", "policy.route"}))
+    agent_id = AgentId.generate()
+
+    result = cli_runner.invoke(
+        latchkey,
+        ["register-agent", "--host-id", str(_HOST_ID_ONE), "--agent-id", str(agent_id)],
+        obj=plugin_manager,
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _registered_agent_ids(latchkey_root, _HOST_ID_ONE) == {str(agent_id)}
+
+
+def test_register_agent_pushes_nothing_to_a_machine_its_read_finds_keeping_its_own_policy(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """Nothing here said so before the read, which is what records it: the registration here is the whole change."""
+    host_id = HostId.generate()
+    agent_id = AgentId.generate()
+    outer = fake_vps(tmp_path, machine_permissions='{"rules": [{"github-api": ["any"]}]}')
+    as_vps(outer).name_operations(["snapshot", "policy.route"])
+    desktop = desktop_latchkey(tmp_path, host_id=host_id)
+    machine = MachineCredentials(host=outer, latchkey=desktop, host_id=host_id)
+    data_dir = plugin_data_dir(desktop.latchkey_directory)
+    named_before_the_read = operations_named_by_machine(data_dir, host_id)
+
+    _register_agent_with_machine(temp_mngr_ctx, desktop, machine, agent_id)
+
+    assert named_before_the_read == frozenset()
+    assert _registered_agent_ids(desktop.latchkey_directory, host_id) == {str(agent_id)}
+    assert len(documents_sent(as_vps(outer).recorded_commands(), "read-state")) == 1
+    assert documents_sent(as_vps(outer).recorded_commands(), "apply-state") == []
+    assert as_vps(outer).machine_permissions() == '{"rules": [{"github-api": ["any"]}]}'
+
+
+def test_register_agent_hands_the_copy_it_registered_on_back_to_a_machine_that_takes_whole_policies(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    host_id = HostId.generate()
+    agent_id = AgentId.generate()
+    outer = fake_vps(tmp_path, machine_permissions=None)
+    desktop = desktop_latchkey(tmp_path, host_id=host_id)
+    machine = MachineCredentials(host=outer, latchkey=desktop, host_id=host_id)
+
+    _register_agent_with_machine(temp_mngr_ctx, desktop, machine, agent_id)
+
+    assert _registered_agent_ids(desktop.latchkey_directory, host_id) == {str(agent_id)}
+    assert len(documents_sent(as_vps(outer).recorded_commands(), "read-state")) == 1
+    (apply_document,) = documents_sent(as_vps(outer).recorded_commands(), "apply-state")
+    assert "permissions_json" in apply_document
+    assert as_vps(outer).machine_permissions() == project_policy_for_machine(
+        permissions_path_for_host(plugin_data_dir(desktop.latchkey_directory), host_id).read_text()
+    )
+
+
 def test_register_agent_registers_locally_and_says_so_when_the_hosts_machine_is_recorded_as_newer(
     cli_runner: CliRunner,
     plugin_manager: pluggy.PluginManager,
@@ -896,6 +1150,7 @@ def test_group_exposes_documented_subcommands() -> None:
         "create-agent-env",
         "link-permissions",
         "register-agent",
+        "set-machine-generation",
         "forward",
         "admin-jwt",
         "gateway-info",
@@ -1054,103 +1309,6 @@ def test_startup_sighup_guard_sets_ignore_disposition() -> None:
         assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     finally:
         signal.signal(signal.SIGHUP, original_handler)
-
-
-# The forward's startup migration of hosts whose only copy is here. The build
-# ships no migration to observe running, so a stamp one above what it knows,
-# which the runner refuses before it looks at the registry, is what shows a host
-# was looked at.
-
-
-def _host_with_a_policy_here(latchkey: Latchkey, policy: str) -> HostId:
-    host_id = HostId.generate()
-    write_raw_host_permissions(latchkey.plugin_data_dir, host_id, policy)
-    return host_id
-
-
-def _stamp_newer_than_this_build(latchkey: Latchkey, host_id: HostId) -> None:
-    write_permissions_format_version(
-        latchkey.plugin_data_dir, host_id, PermissionsFormatVersion(CURRENT_PERMISSIONS_FORMAT_VERSION + 1)
-    )
-
-
-def _left_as_they_are(host_id: HostId) -> str:
-    return f"Leaving the permissions of host {host_id} as they are"
-
-
-def test_the_forward_looks_at_hosts_without_a_machine_and_leaves_the_rest_to_their_machines(tmp_path: Path) -> None:
-    """A host with a machine of its own is migrated when the machine is read, since the machine owns its policy."""
-    latchkey = Latchkey(latchkey_directory=tmp_path / "latchkey")
-    local_host_id = _host_with_a_policy_here(latchkey, '{"rules": []}')
-    _stamp_newer_than_this_build(latchkey, local_host_id)
-    remote_host_id = _host_with_a_policy_here(latchkey, '{"rules": []}')
-    _stamp_newer_than_this_build(latchkey, remote_host_id)
-    store_machine_encryption_key(latchkey.plugin_data_dir, remote_host_id, generate_machine_encryption_key())
-
-    with capture_loguru() as log:
-        _migrate_hosts_without_a_machine(latchkey, MIGRATION_CONTEXT)
-
-    assert _left_as_they_are(local_host_id) in log.getvalue()
-    assert _left_as_they_are(remote_host_id) not in log.getvalue()
-
-
-def test_the_forward_attributes_a_local_hosts_grants_from_before_devices_to_its_own_device(tmp_path: Path) -> None:
-    latchkey = Latchkey(latchkey_directory=tmp_path / "latchkey")
-    legacy_name = "minds-file-server-read-/tmp/shared-3301"
-    host_id = _host_with_a_policy_here(
-        latchkey,
-        json.dumps(
-            {
-                "rules": [{"latchkey-self": [legacy_name]}],
-                "schemas": {
-                    legacy_name: {
-                        "properties": {
-                            "path": {
-                                "type": "string",
-                                "pattern": "^/minds-api-proxy/api/v1/files/tmp/shared-3301(/.*)?$",
-                            }
-                        }
-                    }
-                },
-            }
-        ),
-    )
-
-    _migrate_hosts_without_a_machine(latchkey, MIGRATION_CONTEXT)
-
-    assert load_permissions(permissions_path_for_host(latchkey.plugin_data_dir, host_id)).rules == (
-        {"latchkey-self": [legacy_name, f"minds-file-server-read-{MIGRATING_DEVICE_ID}:/tmp/shared-3301"]},
-    )
-
-
-def test_the_forward_keeps_going_when_one_hosts_policy_cannot_be_migrated(tmp_path: Path) -> None:
-    """One host's bad stamp must not keep the supervisor, which serves every other host, from starting."""
-    latchkey = Latchkey(latchkey_directory=tmp_path / "latchkey")
-    broken_host_id = _host_with_a_policy_here(latchkey, '{"rules": []}')
-    permissions_format_version_path(latchkey.plugin_data_dir, broken_host_id).write_text("banana\n")
-    newer_host_id = _host_with_a_policy_here(latchkey, '{"rules": []}')
-    _stamp_newer_than_this_build(latchkey, newer_host_id)
-
-    with capture_loguru() as log:
-        _migrate_hosts_without_a_machine(latchkey, MIGRATION_CONTEXT)
-
-    assert f"Failed to migrate the permissions of host {broken_host_id}" in log.getvalue()
-    assert _left_as_they_are(newer_host_id) in log.getvalue()
-
-
-def test_the_forward_skips_a_hosts_directory_that_is_not_a_hosts(tmp_path: Path) -> None:
-    latchkey = Latchkey(latchkey_directory=tmp_path / "latchkey")
-    host_id = _host_with_a_policy_here(latchkey, '{"rules": []}')
-    _stamp_newer_than_this_build(latchkey, host_id)
-    stray_dir = hosts_dir(latchkey.plugin_data_dir) / "not-a-host-id"
-    stray_dir.mkdir()
-    (stray_dir / permissions_path_for_host(latchkey.plugin_data_dir, host_id).name).write_text('{"rules": []}')
-
-    with capture_loguru() as log:
-        _migrate_hosts_without_a_machine(latchkey, MIGRATION_CONTEXT)
-
-    assert f"Skipping the data at {stray_dir}" in log.getvalue()
-    assert _left_as_they_are(host_id) in log.getvalue()
 
 
 def test_the_forward_device_identity_prefers_the_flag_then_the_env_then_the_local_host_id(

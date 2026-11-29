@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { jsonResponse } from "../testing";
+import { jsonResponse, platformOverFetch } from "../testing";
 import { OnboardingProgress, markOnboardingComplete, recordErrorReportingConsent } from "./onboarding";
 
 describe("onboarding transitions", () => {
   it("posts the consent answer and reports success", async () => {
     const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
-    const ok = await recordErrorReportingConsent(false, (url, init) => {
+    const ok = await recordErrorReportingConsent(false, platformOverFetch((url, init) => {
       calls.push({ url, method: init?.method, body: init?.body });
       return Promise.resolve(jsonResponse({}));
-    });
+    }));
     expect(ok).toBe(true);
     expect(calls).toEqual([
       { url: "/ui/api/onboarding/consent", method: "POST", body: JSON.stringify({ report_unexpected_errors: false }) },
@@ -16,12 +16,12 @@ describe("onboarding transitions", () => {
   });
 
   it("reports failure (without throwing) when the consent post fails", async () => {
-    const ok = await recordErrorReportingConsent(true, () => Promise.reject(new Error("offline")));
+    const ok = await recordErrorReportingConsent(true, platformOverFetch(() => Promise.reject(new Error("offline"))));
     expect(ok).toBe(false);
   });
 
   it("reports a non-ok consent response as unsuccessful", async () => {
-    const ok = await recordErrorReportingConsent(true, () => Promise.resolve(new Response("", { status: 403 })));
+    const ok = await recordErrorReportingConsent(true, platformOverFetch(() => Promise.resolve(new Response("", { status: 403 }))));
     expect(ok).toBe(false);
   });
 
@@ -29,10 +29,10 @@ describe("onboarding transitions", () => {
     const progress = new OnboardingProgress();
     progress.seed(false);
     const calls: Array<{ url: string; method?: string }> = [];
-    const ok = await markOnboardingComplete((url, init) => {
+    const ok = await markOnboardingComplete(platformOverFetch((url, init) => {
       calls.push({ url, method: init?.method });
       return Promise.resolve(jsonResponse({}));
-    }, progress);
+    }), progress);
     expect(ok).toBe(true);
     expect(calls).toEqual([{ url: "/ui/api/onboarding/complete", method: "POST" }]);
     expect(progress.isComplete).toBe(true);
@@ -43,7 +43,7 @@ describe("onboarding transitions", () => {
     // may ask again. The window itself must not bounce back to /start.
     const progress = new OnboardingProgress();
     progress.seed(false);
-    const ok = await markOnboardingComplete(() => Promise.reject(new Error("offline")), progress);
+    const ok = await markOnboardingComplete(platformOverFetch(() => Promise.reject(new Error("offline"))), progress);
     expect(ok).toBe(false);
     expect(progress.isComplete).toBe(true);
   });

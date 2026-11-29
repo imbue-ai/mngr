@@ -1,7 +1,8 @@
 """Background scheduler for workspace-record and connection sync.
 
 Runs the reconcile (pull + legacy migration + metadata refresh + dirty pushes
-+ definitively-absent tombstoning) event-driven: once after the session's
++ definitively-absent tombstoning), then the mirror of each reachable
+workspace's backup credentials, event-driven: once after the session's
 first complete discovery snapshot, then on a slow periodic tick, and
 immediately whenever :meth:`WorkspaceSyncScheduler.kick` is called (sign-in /
 sign-out, password changes). A periodic pass that falls due while a workspace
@@ -11,7 +12,9 @@ held. The legacy password-file conversion runs at the
 start of every pass (a no-op once converted). Each pass also pulls every
 account's cloud connections, re-materializes the provider blocks, and retires accounts whose imbue_cloud session discovery
 reports as expired (one forced refresh; a definitive refusal signs the
-account out locally, a transient failure never does).
+account out locally, a transient failure never does). Each pass also asserts,
+once for each host while the app runs, that the doorway serving each workspace
+the connector lists as shared holds its signed listener open.
 
 One daemon thread; every pass is wrapped so an expected failure (a connector
 outage, or any sync / crypto / file error) can never kill the loop.
@@ -55,6 +58,11 @@ from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_AUTH_ERROR_CL
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeMatchCliInfo
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
+from imbue.minds.desktop_client.latchkey.machine_operations import WebAccessOutcome
+from imbue.minds.desktop_client.latchkey.permission_overview import resolve_workspace_host_id
+from imbue.minds.desktop_client.latchkey_auto_register import DOWN_HOST_STATES
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeStore
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
@@ -64,6 +72,7 @@ from imbue.minds.errors import SyncCryptoError
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.minds.mngr_settings.errors import MindsSettingsError
 from imbue.mngr.errors import PROVIDER_AUTHORIZATION_ERROR_TYPE_NAMES
+from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import ProviderInstanceName
 
 # How often the loop re-reconciles when nothing kicks it. Records change
@@ -141,6 +150,19 @@ class SyncLoopTiming(FrozenModel):
     )
 
 
+def _close_web_access_of_workspace_shared_no_more(machine_operator: MachineOperator, agent_id: str) -> None:
+    """Close the signed listener a sync pass opened for a workspace that is listed as shared no more.
+
+    A failure is logged and not tried again: the operator no longer counts the
+    host as asserted once it has been told anything, and a listener left open
+    serves nobody but the workspace's owner.
+    """
+    try:
+        machine_operator.set_web_access(agent_id, False)
+    except MachineOperationError as e:
+        logger.warning("Could not close the signed listener of workspace {}, which is shared no more: {}", agent_id, e)
+
+
 class WorkspaceSyncScheduler(MutableModel):
     """Owns the background sync loop: each pass reconciles workspace records, pulls every
     account's cloud connections (re-materializing the provider blocks afterwards),
@@ -202,8 +224,8 @@ class WorkspaceSyncScheduler(MutableModel):
         default=None,
         frozen=True,
         description=(
-            "Rewrites the profile snapshot of every running workspace whose resolved content moved "
-            "(spec section 8.2), at the end of each pass; None disables"
+            "Rewrites the profile snapshot of every running workspace from before the workspace routes whose "
+            "resolved content moved (spec section 8.2), at the end of each pass; None disables"
         ),
     )
     flush_workspace_fact_writes: Callable[[], None] | None = Field(
@@ -212,6 +234,27 @@ class WorkspaceSyncScheduler(MutableModel):
         description=(
             "Writes queued per-workspace facts (today the backup-verification flag) into reachable "
             "workspaces at the end of each pass; None disables"
+        ),
+    )
+    write_records_to_labels: Callable[[Sequence[str]], None] | None = Field(
+        default=None,
+        description=(
+            "Given the user ids of the accounts whose records this pass read from the connector, writes each "
+            "of their records' display name and colour into the labels of its workspace where they differ, "
+            "after every reconcile: the record is the truth for both, and a rename made by another client "
+            "reaches this device's labels here. An account whose records could not be read is left out, "
+            "since this device's copy of them may be an old one. Wired post-construction, once the app "
+            "holding the colour writes exists; None leaves the labels alone"
+        ),
+    )
+    mirror_backup_credentials: Callable[[], None] | None = Field(
+        default=None,
+        description=(
+            "Brings this device's copy of each reachable workspace's backup credentials, and its record, in "
+            "line with what the workspace says it uses (``backup_credentials_mirror``), after every "
+            "reconcile and before the records' secrets are applied to this device, so a record that is "
+            "behind its workspace is corrected and not applied. Wired post-construction, once the app "
+            "holding the notification feed exists; None leaves the copies to follow their records"
         ),
     )
     provider_materializer: ProviderSettingsMaterializer | None = Field(
@@ -252,6 +295,22 @@ class WorkspaceSyncScheduler(MutableModel):
             "every pass, and its listing refetched when the records pull's match set moved, the cache is absent "
             "or stale, or the pass was kicked; None disables"
         ),
+    )
+    machine_operator: MachineOperator | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Tells the doorway that serves each shared workspace that it has web access, once for each host "
+            "while the app runs: what opens the signed listener of a workspace published by a build from before "
+            "that listener, or before its machine ran a doorway. It is also told to close a listener a pass "
+            "opened for a workspace that is listed as shared no more; None disables"
+        ),
+    )
+    # The hosts whose doorway has taken this run's assertion that their workspace has web access, each with
+    # that workspace, by the account whose listing named the workspace as shared. Only the loop's thread
+    # touches it.
+    _web_access_asserted_agent_id_by_host_id_by_user_id: dict[str, dict[HostId, str]] = PrivateAttr(
+        default_factory=dict
     )
     _last_session_refresh_at_by_user_id: dict[str, float] = PrivateAttr(default_factory=dict)
     _kick_event: threading.Event = PrivateAttr(default_factory=threading.Event)
@@ -330,6 +389,12 @@ class WorkspaceSyncScheduler(MutableModel):
         if is_shared_refresh_forced:
             self._shared_refresh_forced_event.clear()
         outcome = self.record_store.reconcile(accounts, self.resolver)
+        if self.write_records_to_labels is not None:
+            self.write_records_to_labels(
+                tuple(user_id for user_id in accounts if outcome.is_pull_ok_by_user_id.get(user_id, False))
+            )
+        if self.mirror_backup_credentials is not None:
+            self.mirror_backup_credentials()
         self._sync_connections(accounts)
         self._sync_account_settings(accounts)
         self._sync_shared_with_me(accounts, outcome.shared_with_me_matches_by_user_id, is_shared_refresh_forced)
@@ -338,6 +403,7 @@ class WorkspaceSyncScheduler(MutableModel):
             no_longer_shared = self.forward_identity.apply_sync_results(outcome.shared_agent_ids_by_user_id)
             if no_longer_shared and self.on_shares_retired_elsewhere is not None:
                 self.on_shares_retired_elsewhere(no_longer_shared)
+        self._assert_web_access_of_shared_workspaces(outcome.shared_agent_ids_by_user_id)
         # Materialize synced secrets (backup envs + cloud-row SSH material)
         # into their local consumers for every unlocked account. The SSH
         # application (key files + known_hosts pins, applied through the
@@ -357,6 +423,78 @@ class WorkspaceSyncScheduler(MutableModel):
             self.workspace_profile_writer.sync_profiles()
         if self.flush_workspace_fact_writes is not None:
             self.flush_workspace_fact_writes()
+
+    def _assert_web_access_of_shared_workspaces(
+        self, shared_agent_ids_by_user_id: Mapping[str, Sequence[str]]
+    ) -> None:
+        """Have the doorway that serves each shared workspace hold its signed listener open.
+
+        A publish opens that listener itself, so this is for the workspaces
+        no publish of this build reached: one published before the listener
+        existed, or before its machine ran a doorway that names the operation,
+        or from another device. A host is asserted once while the app runs:
+        only a doorway that took the assertion is remembered, so a failure is
+        tried again on the next pass, and so is a machine that names no such
+        operation yet, which costs no remote call until it does. A host whose
+        doorway took a publish's open is remembered as it is. A host whose
+        workspace is listed as shared no more is forgotten, and asserted
+        afresh when it is listed again. So is one whose doorway this app has
+        told anything else since: an unpublish closed its listener, or a
+        publish could not open it.
+
+        A listing is read early in a pass and may be older than an unpublish
+        that ran since, so a pass can open a listener the unpublish had just
+        closed. The pass that finds the workspace listed no more therefore
+        closes the listener of a host it remembers, when this app's last word
+        to that doorway was an open: an unpublish from here has closed it
+        already, and so costs no call.
+
+        Only the accounts whose pull reached the connector are in the listing,
+        so what is remembered for any other account is kept as it is. A host
+        that discovery reports as down is left for a pass that finds it up: its
+        machine is not there to be told.
+        """
+        machine_operator = self.machine_operator
+        if machine_operator is None:
+            return
+        for user_id, agent_ids in shared_agent_ids_by_user_id.items():
+            host_id_by_agent_id = {
+                agent_id: host_id
+                for agent_id in agent_ids
+                if (host_id := resolve_workspace_host_id(self.resolver, agent_id)) is not None
+            }
+            listed_host_ids = set(host_id_by_agent_id.values())
+            asserted_agent_id_by_host_id: dict[HostId, str] = {}
+            remembered = self._web_access_asserted_agent_id_by_host_id_by_user_id.get(user_id, {})
+            for host_id, agent_id in remembered.items():
+                if host_id in listed_host_ids:
+                    asserted_agent_id_by_host_id[host_id] = agent_id
+                    continue
+                # Forgotten: still listed, on that host no more (destroyed, say), or closed already.
+                if (
+                    agent_id in agent_ids
+                    or resolve_workspace_host_id(self.resolver, agent_id) != host_id
+                    or not machine_operator.is_web_access_asserted(host_id)
+                ):
+                    continue
+                if self.resolver.get_host_state(host_id) in DOWN_HOST_STATES:
+                    asserted_agent_id_by_host_id[host_id] = agent_id
+                else:
+                    _close_web_access_of_workspace_shared_no_more(machine_operator, agent_id)
+            for agent_id, host_id in host_id_by_agent_id.items():
+                if machine_operator.is_web_access_asserted(host_id):
+                    asserted_agent_id_by_host_id.setdefault(host_id, agent_id)
+                    continue
+                if self.resolver.get_host_state(host_id) in DOWN_HOST_STATES:
+                    continue
+                try:
+                    web_access_outcome = machine_operator.set_web_access(agent_id, True)
+                except MachineOperationError as e:
+                    logger.debug("Left the web access of shared workspace {} to be asserted again: {}", agent_id, e)
+                    continue
+                if web_access_outcome is WebAccessOutcome.APPLIED:
+                    asserted_agent_id_by_host_id[host_id] = agent_id
+            self._web_access_asserted_agent_id_by_host_id_by_user_id[user_id] = asserted_agent_id_by_host_id
 
     def _sync_connections(self, accounts: Mapping[str, str]) -> None:
         """Pull every account's connections, push dirty rows, and re-materialize the provider blocks.

@@ -132,11 +132,6 @@ def delete_dek(paths: InstallationPaths, user_id: str) -> None:
         raise SyncCryptoError(f"Could not delete the DEK file for {user_id}: {e}") from e
 
 
-# ---------------------------------------------------------------------------
-# Bundle (password-wrapped DEK) helpers
-# ---------------------------------------------------------------------------
-
-
 def wrap_dek_to_bundle_json(dek: bytes, password: SecretStr, key_epoch: int) -> dict[str, object]:
     """Wrap the DEK under the master password; returns the wire-shaped bundle JSON."""
     parameters = generate_kdf_parameters()
@@ -159,7 +154,9 @@ def unwrap_bundle_json(bundle: Mapping[str, object], password: SecretStr) -> byt
     malformed bundle (missing fields, bad base64, invalid KDF costs) -- the
     callers treat both as "this password cannot unlock this bundle", and a
     bundle written by an unknown client version must never escape as an
-    untyped KeyError/ValueError.
+    untyped KeyError/ValueError. A cost outside the 32 bits argon2id takes
+    one in is an ``OverflowError`` of the binding's, raised before argon2id
+    sees it.
     """
     try:
         parameters = KdfParameters(
@@ -170,7 +167,7 @@ def unwrap_bundle_json(bundle: Mapping[str, object], password: SecretStr) -> byt
         )
         wrapped = base64.b64decode(str(bundle["wrapped_dek"]))
         kek = derive_kek(password, parameters)
-    except (KeyError, ValueError, TypeError, Argon2Error) as e:
+    except (KeyError, ValueError, TypeError, OverflowError, Argon2Error) as e:
         raise SecretWrappingError(f"Malformed key bundle: {e}") from e
     return unwrap_dek(kek, wrapped)
 
@@ -254,11 +251,6 @@ def unlock_account_with_bundle(
     _write_secret_bytes(dek_file_path(paths, user_id), dek)
     write_bundle_mirror(paths, user_id, bundle)
     return dek
-
-
-# ---------------------------------------------------------------------------
-# Legacy backup_password / backup_password_hash conversion
-# ---------------------------------------------------------------------------
 
 
 def _legacy_password_path(paths: InstallationPaths) -> Path:

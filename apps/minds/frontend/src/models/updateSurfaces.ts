@@ -3,12 +3,16 @@
 // pushed update state, so every state's label, tone, click target, status
 // block and action row can be read and tested in one place.
 
-import type { UiWorkspaceUpdate } from "../channel/messages";
+import type { UiWorkspaceUpdate } from "../platform/feed/messages";
+import { newerWorkspaceSentence } from "../platform/workspace/routes";
+import type { GettingCurrent } from "../platform/workspace/routes";
+import { OLDEST_IN_PLACE_UPDATABLE_VERSION } from "../platform/workspace/updateRow";
 import {
   displayVersion,
   isArmedByAutoUpdate,
   isHandledByAutoUpdate,
   isKernelFixInFlight,
+  isWorkspaceTooNew,
   isKernelFixOffered,
   isRecreationRequired,
   isRunInFlight,
@@ -206,6 +210,8 @@ export function updatePillFor(
       target: "tab",
     };
   }
+  // The tab of a workspace this build is too old for offers nothing, its kernel's restart included.
+  if (isWorkspaceTooNew(update)) return null;
   // The template is settled; the machine under it still needs its kernel restart.
   if (isKernelFixOffered(update) && !isRunInFlight(update))
     return attentionPill("kernel-update", "Security update available", KERNEL_TOOLTIP, "tab");
@@ -257,9 +263,6 @@ const CHECK_IN_LINE = "Check in with the update agent in the update chat.";
 
 /** What a stopped machine's update surfaces say, its update state being held back until it starts. */
 const STOPPED_UPDATES_LINE = "Start this workspace to see its updates.";
-
-/** The oldest version that updates in place; anything older needs a new workspace. */
-const OLDEST_IN_PLACE_VERSION = "minds-v0.3.10";
 
 /** What the verdict of a finished run says, in the reader's terms; it points at the run's chat only when
  * the app knows the chat. */
@@ -319,6 +322,10 @@ const NO_APP_VERSION_LINE =
   "This build of Imbue Studio tracks a branch rather than a released version, so it has nothing to compare " +
   "workspaces against. Every workspace reads as unknown here, whatever version it is on.";
 
+const NO_CHANNEL_VERSION_LINE =
+  "This workspace hasn't read which version its release channel is on yet, so there is nothing to compare " +
+  "its own version against. It reads the channel by itself, and this page says what it found once it has.";
+
 /** The situations an update can be started or scheduled from, whose costs the tab says. */
 const COST_SITUATIONS: ReadonlySet<UpdateSituation> = new Set<UpdateSituation>([
   "offered",
@@ -341,7 +348,11 @@ const RELEASE_ON_OFFER_SITUATIONS: ReadonlySet<UpdateSituation> = new Set<Update
  * store's word that nothing of a stopped machine's update state is shown;
  * `workspaceWindow` is the window its updates start in (its own, else
  * Studio's), which its schedule falls back to when the machine's own file
- * names none.
+ * names none; `isSelfArming` is whether the machine arms its own updates
+ * (`UpdatesStore.isSelfArming`), which is also the machine whose row measures
+ * it against its own release channel's version and not against the app's;
+ * `gettingCurrent` is how this platform's client gets current, which a
+ * machine that is too new for it is told.
  */
 export function updateTabStatusFor(
   update: UiWorkspaceUpdate,
@@ -349,6 +360,8 @@ export function updateTabStatusFor(
   isQuietWhileStopped: boolean,
   isAutoUpdateEnabled: boolean,
   workspaceWindow: string,
+  isSelfArming = false,
+  gettingCurrent: GettingCurrent = "UPDATE_APP",
 ): UpdateTabStatus {
   const situation: UpdateSituation = isQuietWhileStopped ? "stopped" : updateSituation(update, isUpdating);
   const base = {
@@ -436,10 +449,22 @@ export function updateTabStatusFor(
         title: "Too old to update in place",
         line:
           `This workspace runs ${displayVersion(update.current_version) || "an old version"}; the oldest that ` +
-          `updates in place is ${displayVersion(OLDEST_IN_PLACE_VERSION)}. Create a new workspace and ask its ` +
+          `updates in place is ${displayVersion(OLDEST_IN_PLACE_UPDATABLE_VERSION)}. Create a new workspace and ask its ` +
           "agent to migrate your work across.",
       };
     case "app-behind":
+      // The version such a machine is ahead of is its release channel's, which
+      // no update of the app moves.
+      if (isSelfArming)
+        return {
+          ...base,
+          tone: "neutral",
+          icon: "arrow-up",
+          title: "Ahead of its release channel",
+          line:
+            `This workspace (${displayVersion(update.current_version)}) is newer than the version its release ` +
+            `channel is on (${displayVersion(update.supported_version)}). There's nothing to run here.`,
+        };
       return {
         ...base,
         tone: "neutral",
@@ -501,6 +526,16 @@ export function updateTabStatusFor(
             versions: landed,
           };
     case "unknown":
+      if (isWorkspaceTooNew(update))
+        return {
+          ...base,
+          tone: "warn",
+          icon: "alert",
+          title: "Needs a newer Imbue Studio",
+          line: newerWorkspaceSentence(gettingCurrent),
+          versions: null,
+          isCostShown: false,
+        };
       return update.unknown_reason === "NO_APP_VERSION"
         ? {
             ...base,
@@ -514,7 +549,9 @@ export function updateTabStatusFor(
               "just minds-start pins this build to your template worktree's branch. To compare against a " +
               "release instead, launch with just minds-start-cloud or just minds-start <minds-vX.Y.Z>.",
           }
-        : { ...base, tone: "neutral", icon: "alert", title: "Version unknown", line: UNREADABLE_MACHINE_LINE };
+        : update.unknown_reason === "NO_CHANNEL_VERSION"
+          ? { ...base, tone: "neutral", icon: "alert", title: "Version unknown", line: NO_CHANNEL_VERSION_LINE }
+          : { ...base, tone: "neutral", icon: "alert", title: "Version unknown", line: UNREADABLE_MACHINE_LINE };
     case "up-to-date":
       return {
         ...base,
@@ -573,9 +610,11 @@ export function updateTabActionsFor(
       : [schedule, now];
   };
   switch (status.situation) {
+    case "unknown":
+      // Every action inside a workspace this build is too old for is refused.
+      return isWorkspaceTooNew(update) ? [] : pressPair();
     case "offered":
     case "skipped":
-    case "unknown":
       return pressPair();
     case "scheduled": {
       const actions: UpdateTabAction[] = [
@@ -636,7 +675,7 @@ export function isSkipOffered(actions: UpdateTabAction[]): boolean {
 
 /** Whether "Update to a specific version" is offered: on any machine that can update in place. */
 export function isSpecificVersionOffered(update: UiWorkspaceUpdate, status: UpdateTabStatus): boolean {
-  return status.situation !== "stopped" && !isRecreationRequired(update);
+  return status.situation !== "stopped" && !isRecreationRequired(update) && !isWorkspaceTooNew(update);
 }
 
 /** The tab's two cost notes, said wherever an update can be started. */

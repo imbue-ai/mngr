@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const paths = require('./paths');
 const { BUNDLED_UV_ENV } = require('./bundled-uv-env');
+const { doorwayEnv } = require('./doorway-env');
 const { getBuildMetadata } = require('./build-metadata');
 const { createRotatingLogStream } = require('./log-rotation');
 const { formatTimestampedLine, createLineSplitter } = require('./log-timestamp');
@@ -60,6 +61,16 @@ function latchkeyCurlEnv() {
     return {};
   }
   return { LATCHKEY_CURL: router };
+}
+
+/** Where this build's doorway is, for the backend (see doorway-env.js). */
+function shellDoorwayEnv() {
+  return doorwayEnv({
+    isDev: paths.isDev(),
+    monorepoRoot: paths.getMonorepoRoot(),
+    resourcesDir: paths.getResourcesDir(),
+    env: process.env,
+  });
 }
 
 /**
@@ -357,6 +368,7 @@ function startBackend(
           MINDS_RELEASE_ID: releaseId,
           MINDS_GIT_SHA: gitSha,
           ...latchkeyCurlEnv(),
+          ...shellDoorwayEnv(),
           ...latchkeyCaBundleEnv(caBundlePath),
           ...pythonCaBundleEnv(caBundlePath),
           ...profileFileEnv(profilePath),
@@ -439,6 +451,7 @@ function startBackend(
           MINDS_RELEASE_ID: releaseId,
           MINDS_GIT_SHA: gitSha,
           ...latchkeyCurlEnv(),
+          ...shellDoorwayEnv(),
           ...latchkeyCaBundleEnv(caBundlePath),
           ...pythonCaBundleEnv(caBundlePath),
           // How an agent brings this install up in the background when it

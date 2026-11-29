@@ -4,7 +4,7 @@
 // whose manifest registers its type (a notification's destination), or a
 // link to open where the workspace opens it (an own app's icon on the home page).
 
-import type { NotificationDestination } from "../channel/messages";
+import type { NotificationDestination } from "../platform/feed/messages";
 
 export type WorkspaceMessage =
   | { kind: "focus-chat"; chatAgentId: string }

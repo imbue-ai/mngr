@@ -1,11 +1,14 @@
 """Tests for the create form's "enable web access" post-create hook."""
 
 import base64
+import json
 from pathlib import Path
 
 import pytest
 from pydantic import Field
+from pydantic import SecretStr
 
+from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.minds.config.data_types import ClientEnvConfig
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.conftest import FAKE_CONNECTOR_URL
@@ -14,10 +17,14 @@ from imbue.minds.desktop_client.conftest import SucceedingCreateShareCli
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.conftest import make_share_probe_result
+from imbue.minds.desktop_client.dek_store import load_dek
+from imbue.minds.desktop_client.dek_store import set_master_password_for_account
 from imbue.minds.desktop_client.imbue_cloud_cli import ActiveShareCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareCliInfo
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
+from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
 from imbue.minds.desktop_client.sharing_handler import SharingError
@@ -79,7 +86,13 @@ class _RecordingCreateShareCli(FakeImbueCloudCli):
 
 
 def _store_with_associated_workspace(
-    tmp_path: Path, cli: FakeImbueCloudCli | None = None, is_cloud_row: bool = True
+    tmp_path: Path,
+    cli: FakeImbueCloudCli | None = None,
+    is_cloud_row: bool = True,
+    # The provider the workspace was created on; None is the one its row kind implies.
+    provider_kind: str | None = None,
+    # Whether the account has a master password, without which a record has no encrypted part.
+    is_master_password_set: bool = False,
 ) -> tuple[MultiAccountSessionStore, FakeImbueCloudCli]:
     effective_cli = cli if cli is not None else make_fake_imbue_cloud_cli()
     # The enable flow's first step is the one-exec workspace state probe; a
@@ -90,6 +103,11 @@ def _store_with_associated_workspace(
     caller.result = make_share_probe_result(is_gateway_present=True, is_share_env_present=False)
     effective_cli.add_account(user_id="user-1", email="owner@example.com", display_name=None)
     store = make_session_store_for_test(tmp_path, cli=effective_cli)
+    if is_master_password_set:
+        assert store.record_store is not None
+        bundle = set_master_password_for_account(store.record_store.paths, "user-1", SecretStr("pw"))
+        assert bundle is not None
+        effective_cli.sync_bundle_push("owner@example.com", bundle)
     store.associate_created_workspace(
         user_id="user-1",
         agent_id=str(_AGENT_ID),
@@ -97,6 +115,7 @@ def _store_with_associated_workspace(
         display_name="ws",
         color=None,
         is_cloud_row=is_cloud_row,
+        provider_kind=provider_kind,
     )
     return store, effective_cli
 
@@ -121,6 +140,7 @@ def test_enable_web_access_cloud_rows_use_the_client_side_share_create(tmp_path:
             client_env_config=_client_env_config(),
             identity_cache=None,
             forward_identity=None,
+            machine_operator=None,
         )
 
     assert cli.create_share_calls == [("owner@example.com", _HOST_ID, None)]
@@ -141,6 +161,7 @@ def test_enable_web_access_raises_for_a_workspace_with_no_account(tmp_path: Path
             client_env_config=_client_env_config(),
             identity_cache=None,
             forward_identity=None,
+            machine_operator=None,
         )
     assert cli.shares_by_account == {}
 
@@ -169,6 +190,7 @@ def test_enable_web_access_local_rows_record_the_shell_label(tmp_path: Path) -> 
             client_env_config=_client_env_config(),
             identity_cache=None,
             forward_identity=None,
+            machine_operator=None,
         )
 
     assert cli.create_share_calls == [("owner@example.com", _HOST_ID, "system_interface-abc123")]
@@ -198,6 +220,7 @@ def test_enable_web_access_local_row_resolves_urls_without_an_app_context(tmp_pa
         client_env_config=_client_env_config(),
         identity_cache=None,
         forward_identity=None,
+        machine_operator=None,
     )
 
     # The share.env actually reached the agent, carrying the connector URL
@@ -329,3 +352,56 @@ def test_web_access_enabler_invalidates_the_readiness_polls_share_cache(tmp_path
     enabler(_AGENT_ID, HostId(_HOST_ID))
 
     assert cache.get(_HOST_ID) is None
+
+
+def test_web_access_enabler_opens_the_signed_listener_of_the_workspace_it_just_published(tmp_path: Path) -> None:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    store, cli = _store_with_associated_workspace(tmp_path, cli=cli, is_cloud_row=False)
+    latchkey_directory = tmp_path / "latchkey"
+    latchkey_directory.mkdir()
+    operator = build_recording_machine_operator(
+        FakeAccountsLatchkey(latchkey_directory=latchkey_directory, latchkey_binary="/nonexistent")
+    )
+    enabler = WebAccessEnabler(
+        cli=cli,
+        session_store=store,
+        is_cloud_row=False,
+        backend_resolver=_empty_resolver(),
+        client_env_config=_client_env_config(),
+        notification_feed=make_notification_feed_for_test(dispatcher=None, is_main_window_focused=False),
+        active_share_cache=ActiveShareCache(),
+        machine_operator=operator,
+    )
+
+    enabler(_AGENT_ID, HostId(_HOST_ID))
+
+    assert "SHARE_WORKSPACE_DOMAIN=" in read_injected_share_env_text(cli)
+    assert operator.web_access_calls == [(str(_AGENT_ID), True)]
+
+
+def test_web_access_enabler_tells_the_record_the_key_of_the_doorway_that_serves_the_workspace(tmp_path: Path) -> None:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    store, cli = _store_with_associated_workspace(
+        tmp_path, cli=cli, is_cloud_row=False, provider_kind="docker", is_master_password_set=True
+    )
+    record_store = store.record_store
+    assert record_store is not None
+    doorway_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDoorwayAnswerKeyOfThisComputer"
+    record_store.local_doorway_answer_key_for = lambda agent_id: doorway_key if agent_id == str(_AGENT_ID) else None
+    enabler = WebAccessEnabler(
+        cli=cli,
+        session_store=store,
+        is_cloud_row=False,
+        backend_resolver=_empty_resolver(),
+        client_env_config=_client_env_config(),
+        active_share_cache=ActiveShareCache(),
+    )
+
+    enabler(_AGENT_ID, HostId(_HOST_ID))
+
+    dek = load_dek(record_store.paths, "user-1")
+    assert dek is not None
+    encrypted_secrets = cli.sync_records_by_email["owner@example.com"][str(_AGENT_ID)]["encrypted_secrets"]
+    assert isinstance(encrypted_secrets, str)
+    secrets = json.loads(decrypt_secrets(dek, base64.b64decode(encrypted_secrets)))
+    assert secrets["doorway_answer_key"] == doorway_key

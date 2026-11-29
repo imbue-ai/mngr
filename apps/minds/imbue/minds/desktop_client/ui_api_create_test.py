@@ -39,18 +39,27 @@ from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAtte
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptStore
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
+from imbue.minds.desktop_client.testing import DOORWAY_DEFAULT_CLIENT_ENV_CONFIG
+from imbue.minds.desktop_client.testing import DOORWAY_OFFERING_CLIENT_ENV_CONFIG
 from imbue.minds.desktop_client.testing import FIXED_WELCOME_CHAT_SEED_BODY
 from imbue.minds.desktop_client.testing import answering_forward
+from imbue.minds.desktop_client.testing import forward_supervisor_holding_the_doorway_package
 from imbue.minds.desktop_client.testing import install_stub_mngr_on_path
-from imbue.minds.desktop_client.testing import make_fake_chat_app_forward_route
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
+from imbue.minds.desktop_client.testing import make_fake_workspace_service_forward_route
 from imbue.minds.desktop_client.testing import mngr_create_stub_body
 from imbue.minds.desktop_client.testing import scripted_workspace_probe_server
+from imbue.minds.desktop_client.testing import too_new_workspace_forward
 from imbue.minds.desktop_client.testing import welcome_chat_seed_body_sent_through_mngr_exec
 from imbue.minds.desktop_client.testing import write_dead_destroy_marker
 from imbue.minds.desktop_client.ui_api_create import RETRY_CONNECTION_REMOVED_REASON
+from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
 from imbue.minds.desktop_client.workspace_defaults import DEFAULT_WORKSPACE_TEMPLATE_GIT_URL
 from imbue.minds.desktop_client.workspace_defaults import FALLBACK_BRANCH
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_PATH
 from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.primitives import LaunchMode
 from imbue.minds.utils.mngr_caller import MngrCallResult
@@ -131,6 +140,55 @@ def _two_cpu_docker_host() -> FakeHostProbe:
             "docker info --format {{.NCPU}}": CommandProbeResult(returncode=0, stdout="2\n"),
         },
     )
+
+
+def test_form_defaults_offer_the_doorway_for_the_modes_with_a_machine_only_where_it_can_be_asked_for(
+    tmp_path: Path,
+) -> None:
+    """The env has to offer it, and the app has to hold the package its forward installs on the machine."""
+    offering_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "offering",
+        is_authenticated=True,
+        client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+    plain_env_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "plain",
+        is_authenticated=True,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+    no_package_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "no-package", is_authenticated=True, client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG
+    )
+
+    offered = json.loads(offering_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+    plain_env = json.loads(plain_env_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+    no_package = json.loads(no_package_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+
+    assert set(offered["doorway_launch_modes"]) == {"VULTR", "IMBUE_CLOUD", "AWS", "GCP", "AZURE"}
+    assert offered["is_doorway_on_by_default"] is False
+    assert plain_env["doorway_launch_modes"] == []
+    assert no_package["doorway_launch_modes"] == []
+
+
+def test_form_defaults_start_the_doorway_on_where_the_env_says_so_and_the_app_can_install_it(tmp_path: Path) -> None:
+    default_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "default",
+        is_authenticated=True,
+        client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+    no_package_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "no-package", is_authenticated=True, client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG
+    )
+
+    by_default = json.loads(default_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+    no_package = json.loads(no_package_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+
+    assert by_default["is_doorway_on_by_default"] is True
+    # A default is never one the app cannot follow: with no package the switch is not offered at all.
+    assert no_package["is_doorway_on_by_default"] is False
+    assert no_package["doorway_launch_modes"] == []
 
 
 def test_form_defaults_lower_the_docker_cpu_default_to_what_the_local_daemon_can_give(tmp_path: Path) -> None:
@@ -1193,7 +1251,7 @@ def test_the_fixed_seed_goes_to_the_chat_app_through_the_forward_when_the_app_ha
     seeder = WelcomeChatSeeder(
         mngr_caller=caller,
         backend_resolver=MngrCliBackendResolver(),
-        chat_app_route=make_fake_chat_app_forward_route(handler),
+        workspace_service_route=make_fake_workspace_service_forward_route(handler),
     )
     client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, welcome_chat_seeder=seeder)
     create_attempt_id = str(CreateAttemptId.generate())
@@ -1277,3 +1335,31 @@ def test_a_seed_asked_for_while_the_workspace_is_built_runs_when_it_finishes_wit
     lines = log_output.getvalue().splitlines()
     assert _received_welcome_chat_line(create_attempt_id) in lines
     assert not [line for line in lines if line.startswith("Seeding the welcome chat")]
+
+
+def test_the_welcome_chat_of_a_workspace_that_is_too_new_is_refused_and_no_seed_is_sent(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    requests, handler = too_new_workspace_forward()
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout='{"chat_id": "agent-seeded"}\n'))
+    seeder = WelcomeChatSeeder(
+        mngr_caller=caller,
+        backend_resolver=MngrCliBackendResolver(),
+        workspace_service_route=make_fake_workspace_service_forward_route(handler),
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, welcome_chat_seeder=seeder)
+    create_attempt_id = str(CreateAttemptId.generate())
+    store.write_record(_done_record(create_attempt_id))
+
+    response = client.post(f"/ui/api/create/attempts/{create_attempt_id}/welcome-chat")
+
+    assert response.status_code == 409
+    assert json.loads(response.get_data(as_text=True)) == {
+        "error": NEWER_WORKSPACE_SENTENCE,
+        "code": NEWER_WORKSPACE_CODE,
+        "remedy": str(ErrorRemedy.UPDATE_APP),
+    }
+    assert [request.url.path for request in requests] == [WORKSPACE_STATUS_PATH]
+    assert caller.calls == []

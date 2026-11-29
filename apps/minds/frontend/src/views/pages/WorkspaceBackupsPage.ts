@@ -8,6 +8,7 @@
 // busy workspace.
 
 import m from "mithril";
+import { getPlatform } from "../../platform/current";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { ErrorNotice } from "../components/ErrorDisplay";
@@ -20,6 +21,12 @@ import {
   browserLifecycleDeps,
   formatRelativeAgo,
 } from "../../models/backups";
+import {
+  backupSetupProblem,
+  backupTaskSentence,
+  isBackupSetupUnderWay,
+  isBackupsTurnedOff,
+} from "../../models/backupState";
 import type { AskAgentModel } from "../../models/assistChat";
 import {
   OperationStrip,
@@ -40,6 +47,8 @@ interface WorkspaceBackupsState {
   serviceConfigHelp: AskAgentModel;
   pendingRestore: PendingRestore | null;
   onBecameObservable: () => void;
+  /** Ends the closer reading of the workspace this page is open on. */
+  stopWatching: () => void;
 }
 
 /** The heading of one previous-destination section, e.g. "Previous storage (retired 3 days ago)". */
@@ -75,6 +84,7 @@ export const WorkspaceBackupsPage: m.Component<
       vnode.state.onBecameObservable,
     );
     window.addEventListener("focus", vnode.state.onBecameObservable);
+    vnode.state.stopWatching = getPlatform().workspace.readings.watch(agentId);
     void vnode.state.controller.reattach();
     void vnode.state.history.loadPage();
     void vnode.state.history.fetchCheckState();
@@ -85,6 +95,7 @@ export const WorkspaceBackupsPage: m.Component<
       vnode.state.onBecameObservable,
     );
     window.removeEventListener("focus", vnode.state.onBecameObservable);
+    vnode.state.stopWatching();
     vnode.state.controller.stop();
   },
   view(vnode) {
@@ -100,6 +111,16 @@ export const WorkspaceBackupsPage: m.Component<
         ? null
         : "Turn backups on for this workspace to restore from its previous storage.");
     const nowMs = Date.now();
+    // The workspace's own account of a setup that is under way, or that left
+    // its backups not running. The workspace tries a failed one again itself.
+    const reading = getPlatform().workspace.readings.backupsOf(history.agentId);
+    const setupProblem = reading === null ? null : backupSetupProblem(reading);
+    const isSetupUnderWay = isBackupSetupUnderWay(reading);
+    // A backup task this page did not start, from another window or another
+    // computer: the strip above reports the one it follows itself.
+    const taskElsewhere = controller.isRunning
+      ? null
+      : backupTaskSentence(reading);
     return m(
       PageContainer,
       m("div", { class: "flex flex-col gap-4 pt-10 pb-10" }, [
@@ -108,24 +129,22 @@ export const WorkspaceBackupsPage: m.Component<
           controller,
           serviceConfigHelp: vnode.state.serviceConfigHelp,
         }),
-        history.setupFailure !== null
+        taskElsewhere !== null
+          ? m(
+              "div",
+              { id: "backup-task-running", class: "type-body text-secondary" },
+              taskElsewhere,
+            )
+          : null,
+        setupProblem !== null
           ? m(ErrorNotice, {
               id: "backup-setup-failure",
-              error: history.setupFailure.error,
-              // A failed setup retry's own notice carries the page's one report.
+              error: setupProblem.error,
+              // A failed operation's own notice carries the page's one report.
               isBugReportOffered:
-                history.setupFailure.isBugReportOffered &&
+                setupProblem.isBugReportOffered &&
                 !(controller.error !== null && controller.isErrorReportOffered),
-              // A failed setup retry's own Try again is this button already.
-              actions:
-                controller.isRunning || controller.isRetryOffered
-                  ? []
-                  : [
-                      {
-                        label: "Set up backups",
-                        onclick: () => controller.startSetupRetry(),
-                      },
-                    ],
+              actions: [],
               workspaceAgentId: history.agentId,
             })
           : null,
@@ -138,32 +157,43 @@ export const WorkspaceBackupsPage: m.Component<
               ],
               workspaceAgentId: history.agentId,
             })
-          : history.setupFailure !== null
-            ? null
-            : history.statusMessage !== null
-              ? m(
+          : history.statusMessage !== null
+            ? // The notice above says why the backups are not running, in the
+              // status line's place.
+              setupProblem !== null
+              ? null
+              : m(
                   "div",
-                  { class: "type-body text-secondary" },
-                  history.statusMessage,
+                  { id: "backup-history-status", class: "type-body text-secondary" },
+                  // This computer's copy of the credentials follows the
+                  // workspace's own a little later, so a listing that found
+                  // none here leaves it to the workspace to say whether its
+                  // backups are off.
+                  !history.isUnconfiguredHere
+                    ? history.statusMessage
+                    : isSetupUnderWay
+                      ? "This workspace is setting up its backups..."
+                      : isBackupsTurnedOff(false, reading)
+                        ? history.statusMessage
+                        : "No backups yet.",
                 )
-              : m(Card, { padding: "tight" }, [
-                  m(SnapshotTable, {
-                    agentId: history.agentId,
-                    snapshots: history.snapshots,
-                    controller,
-                    restoreDisabledReason,
-                    repositoryId: null,
-                    onRestoreRequested: (snapshot) => {
-                      vnode.state.pendingRestore = {
-                        snapshot,
-                        repositoryId: null,
-                      };
-                    },
-                  }),
-                ]),
+            : m(Card, { padding: "tight" }, [
+                m(SnapshotTable, {
+                  agentId: history.agentId,
+                  snapshots: history.snapshots,
+                  controller,
+                  restoreDisabledReason,
+                  repositoryId: null,
+                  onRestoreRequested: (snapshot) => {
+                    vnode.state.pendingRestore = {
+                      snapshot,
+                      repositoryId: null,
+                    };
+                  },
+                }),
+              ]),
         history.statusMessage === null &&
         history.loadError === null &&
-        history.setupFailure === null &&
         history.isPaginationShown
           ? m("div", { class: "flex items-center justify-between" }, [
               m(

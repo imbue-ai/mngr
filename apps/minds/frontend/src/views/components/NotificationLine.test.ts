@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { UiNotificationEntry } from "../../channel/messages";
+import type { UiNotificationEntry } from "../../platform/feed/messages";
 import type { AnyVnode } from "../../testing";
 import {
   allText,

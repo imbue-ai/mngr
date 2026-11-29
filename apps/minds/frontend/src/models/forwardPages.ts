@@ -8,7 +8,7 @@
 // a spinner, never as a sentence about retrying).
 
 import type { UserFacingError } from "./errors";
-import { isWorkspaceOrigin } from "./workspaces";
+import { getPlatform } from "../platform/current";
 
 /** The proxy's reasons (`X-Mngr-Forward-Reason`, mngr_forward's ProxyAnswerReason). */
 const FORWARD_PAGE_REASONS = [
@@ -79,7 +79,12 @@ export interface FramedMessage {
 export class ForwardPageTracker {
   private held: { report: ForwardPageReport; origin: string; sinceMs: number } | null = null;
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    /** Whether an origin is one a workspace's frame may be at; a message from any other is not a proxy page's. */
+    private readonly isFrameOrigin: (origin: string) => boolean = (origin) =>
+      getPlatform().workspace.addresses.isFrameOrigin(origin),
+  ) {}
 
   get report(): ForwardPageReport | null {
     return this.held?.report ?? null;
@@ -93,7 +98,7 @@ export class ForwardPageTracker {
 
   /** Take one message; whether the page the frame holds changed. */
   receive(message: FramedMessage): boolean {
-    if (!isWorkspaceOrigin(message.origin)) return false;
+    if (!this.isFrameOrigin(message.origin)) return false;
     const parsed = parseForwardPageMessage(message.data);
     if (parsed === null) return false;
     if (parsed.kind === "closed") {

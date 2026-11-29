@@ -16,9 +16,10 @@ import { CopyField, SectionHeader } from "../../components/Layout";
 import { FormLabel, Select, TextInput } from "../../components/FormControls";
 import type {
   WorkspaceMachineSizeData,
-  WorkspaceOptionsData,
   WorkspaceOptionsModel,
 } from "../../../models/workspaceOptions";
+import { getPlatform } from "../../../platform/current";
+import type { WorkspaceSettingsOptions } from "../../../platform/workspace/settingsOptions";
 import {
   INVALID_HEX_SENTENCE,
   formatPendingMachineSize,
@@ -79,6 +80,18 @@ export function WorkspaceSettingsGroup(): m.Component<WorkspaceSettingsGroupAttr
     sizeDraft: null,
   };
   let isOwnerSectionShown = false;
+  // The workspace whose settings are open is read more closely, so that a
+  // change made elsewhere shows here soon after. A route change between
+  // workspaces keeps this component, so the workspace watched follows it.
+  let watched: { agentId: string; stop: () => void } | null = null;
+  function watch(agentId: string | null): void {
+    if (watched?.agentId === agentId) return;
+    watched?.stop();
+    watched =
+      agentId === null
+        ? null
+        : { agentId, stop: getPlatform().workspace.readings.watch(agentId) };
+  }
   function showOwnerSection(vnode: m.VnodeDOM<WorkspaceSettingsGroupAttrs>): void {
     if (!vnode.attrs.isOwnerSectionAsked) {
       isOwnerSectionShown = false;
@@ -93,9 +106,11 @@ export function WorkspaceSettingsGroup(): m.Component<WorkspaceSettingsGroupAttr
   return {
     oncreate: showOwnerSection,
     onupdate: showOwnerSection,
+    onremove: () => watch(null),
     view(vnode) {
       const { model, group } = vnode.attrs;
       const data = model.data;
+      watch(data?.agent_id ?? null);
       if (data === null) return null;
 
       return [
@@ -283,7 +298,8 @@ function renderGeneralGroup(
       data.agent_id,
     ),
 
-    data.ssh_command
+    // The machine's SSH endpoint is one this computer's discovery found.
+    getPlatform().capabilities.hasComputer && data.ssh_command
       ? [
           m(SectionHeader, "Connect over SSH"),
           m("div", { id: "ssh-section", class: "mb-8" }, [
@@ -738,7 +754,7 @@ function renderMachineResizeFromChoices(
 /** Why rename and color are locked: discovery errored for the workspace's
  * provider. An expired Imbue Cloud sign-in is fixed by signing in again;
  * anything else only by waiting for discovery to recover. */
-function providerTroubleNotice(data: WorkspaceOptionsData): m.Children {
+function providerTroubleNotice(data: WorkspaceSettingsOptions): m.Children {
   if (!data.is_stale) return null;
   if (data.is_provider_signed_out) {
     return m(Notice, { variant: "warn", extra: "mb-6", id: "provider-signed-out" }, [
@@ -826,6 +842,18 @@ function renderOwnerSection(
   const data = model.data;
   if (data === null) return null;
 
+  // Linking and unlinking choose among the accounts signed in on the user's
+  // computer, so a platform with none only names the account.
+  if (!getPlatform().capabilities.hasComputer) {
+    const ownerEmail = data.current_account?.email ?? data.account_email;
+    return ownerEmail === ""
+      ? null
+      : m("div", { class: "mb-8" }, [
+          m(SectionHeader, "Owner"),
+          m("p", { id: OWNER_SECTION_ID, class: "type-body text-primary" }, ["Linked to ", m("strong", ownerEmail), "."]),
+        ]);
+  }
+
   return m("div", { class: "mb-8" }, [
     m(SectionHeader, "Owner"),
     m("div", { id: OWNER_SECTION_ID }, [
@@ -877,7 +905,7 @@ function renderOwnerSection(
                 model.isAccountBusy ? "Unlinking..." : "Unlink",
               ),
             ]
-          : renderAssociatePrompt(model, data.accounts),
+          : renderAssociatePrompt(model, data.accounts ?? []),
       model.accountError !== null
         ? m(
             "div",

@@ -8,6 +8,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 import urllib.error
 import urllib.request
@@ -36,8 +37,11 @@ from imbue.mngr_latchkey.core import LatchkeyServiceInfo
 from imbue.mngr_latchkey.core import ServiceAccountCredential
 from imbue.mngr_latchkey.devices import DesktopDeviceId
 from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationContext
+from imbue.mngr_latchkey.migrations.runner import CURRENT_PERMISSIONS_FORMAT_VERSION
+from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import permissions_path_for_host
+from imbue.mngr_latchkey.store import write_permissions_format_version
 
 _POLL_INTERVAL_SECONDS: Final[float] = 0.05
 
@@ -172,7 +176,7 @@ class FakeLatchkey(Latchkey):
         self._services_info_calls.append((service_name, is_offline))
         return self._service_info
 
-    def auth_list(self, *, is_offline: bool = False) -> dict[str, tuple[ServiceAccountCredential, ...]]:
+    def read_auth_list(self, *, is_offline: bool = False) -> dict[str, tuple[ServiceAccountCredential, ...]]:
         self._auth_list_calls.append(is_offline)
         if self._auth_list_error is not None:
             raise self._auth_list_error
@@ -432,6 +436,29 @@ def write_raw_host_permissions(data_dir: Path, host_id: HostId, permissions_json
     return path
 
 
+def host_with_a_policy_here(latchkey: Latchkey, policy: str) -> HostId:
+    """A new host whose policy, ``policy`` verbatim, is on this computer."""
+    host_id = HostId.generate()
+    write_raw_host_permissions(latchkey.plugin_data_dir, host_id, policy)
+    return host_id
+
+
+def stamp_permissions_newer_than_this_build(latchkey: Latchkey, host_id: HostId) -> None:
+    """Stamp the host's policy one format above what this build reads.
+
+    The migration runner refuses such a policy and says so (:func:`permissions_left_as_they_are_log_line`),
+    which is how a test sees that a host was looked at.
+    """
+    write_permissions_format_version(
+        latchkey.plugin_data_dir, host_id, PermissionsFormatVersion(CURRENT_PERMISSIONS_FORMAT_VERSION + 1)
+    )
+
+
+def permissions_left_as_they_are_log_line(host_id: HostId) -> str:
+    """How the migration of the hosts without a machine starts the line for a host whose policy it cannot migrate."""
+    return f"Leaving the permissions of host {host_id} as they are"
+
+
 def _node_extension_driver_script(extension_path: Path, permissions_config_path: Path | None) -> str:
     # A request the extension leaves alone is answered by a stand-in for the
     # next extension, so a test can tell a request that passed through from
@@ -517,3 +544,82 @@ def http_request(
     """Send one HTTP request and return its status and body, an error status included."""
     status, _response_headers, response_body = http_request_with_headers(url, method, headers, body)
     return status, response_body
+
+
+# Where the fake ``mngr`` of :func:`write_fake_mngr_forward_binary` records the arguments its forward was started with,
+# under the plugin's data directory.
+FAKE_MNGR_FORWARD_ARGUMENTS_FILENAME: Final[str] = "observed_arguments.json"
+
+
+def write_fake_mngr_forward_binary(tmp_path: Path) -> Path:
+    """Build a shell script that imitates ``mngr`` for the supervisor's purposes.
+
+    Recognised invocations:
+
+    * ``mngr latchkey forward --latchkey-directory <dir> [...]`` -- mirrors
+      the real :func:`_forward_command` to the extent the supervisor's tests
+      care about: takes the directory's ownership lock (exiting 97 when
+      another already holds it), which records it as the directory's owner,
+      then idles until SIGTERM.
+    * Anything else -- exits 99. Lets tests assert that the supervisor
+      only ever spawns the supported subcommand.
+    """
+    script = tmp_path / "mngr"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, signal, sys, threading\n"
+        "from pathlib import Path\n"
+        "from imbue.mngr_latchkey.store import acquire_forward_lock\n"
+        'if sys.argv[1:3] != ["latchkey", "forward"]:\n'
+        "    sys.exit(99)\n"
+        "args = sys.argv[3:]\n"
+        "latchkey_directory = None\n"
+        "for i, arg in enumerate(args):\n"
+        '    if arg == "--latchkey-directory" and i + 1 < len(args):\n'
+        "        latchkey_directory = Path(args[i + 1])\n"
+        "        break\n"
+        "if latchkey_directory is None:\n"
+        "    sys.exit(98)\n"
+        'plugin_dir = latchkey_directory / "mngr_latchkey"\n'
+        "plugin_dir.mkdir(parents=True, exist_ok=True)\n"
+        # Take the same ownership lock the real forward takes, so the fake is
+        # bound by the real one-forward-per-directory invariant.
+        "_forward_lock = acquire_forward_lock(plugin_dir)\n"
+        "if _forward_lock is None:\n"
+        "    sys.exit(97)\n"
+        # Record the working directory the supervisor launched us in so a test
+        # can assert the `cwd` field is threaded through to the spawn.
+        '(plugin_dir / "observed_cwd.txt").write_text(os.getcwd())\n'
+        # And the arguments it was started with, for the flags the supervisor passes through.
+        f'(plugin_dir / "{FAKE_MNGR_FORWARD_ARGUMENTS_FILENAME}").write_text(json.dumps(sys.argv[3:]))\n'
+        # Written last, so a test that waits for it knows this fake has finished
+        # claiming the directory and stamping itself as its owner.
+        '(plugin_dir / f"ready_{os.getpid()}.txt").write_text("ready")\n'
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+        # Mirror the real forward's SIGHUP observe-bounce handler with a
+        # delivery sentinel, so bounce tests can assert whether the signal was
+        # actually delivered (inherited dispositions make death-on-SIGHUP an
+        # unreliable delivery signal across test environments).
+        "def _on_hup(*_):\n"
+        '    (plugin_dir / f"sighup_received_{os.getpid()}.txt").write_text("1")\n'
+        "signal.signal(signal.SIGHUP, _on_hup)\n"
+        # Block forever (handlers still run) rather than ``signal.pause()``,
+        # which would fall through and exit after the first handled SIGHUP.
+        "threading.Event().wait()\n"
+    )
+    script.chmod(0o755)
+    return script
+
+
+def wait_for_fake_mngr_forward_ready(plugin_dir: Path, pid: int) -> None:
+    """Block until the fake forward ``pid`` of :func:`write_fake_mngr_forward_binary` has written its ready sentinel.
+
+    The sentinel (``ready_<pid>.txt``) is the fake's last write, so its presence
+    proves that fake has claimed the directory, stamped itself as the owner and
+    recorded how it was started. A supervisor waits for the claim alone, so a
+    test that reads what the fake recorded, or stamps a gateway port onto its
+    record, waits here first. Fails the test on timeout.
+    """
+    sentinel = plugin_dir / f"ready_{pid}.txt"
+    if not poll_until(sentinel.exists, timeout=PROCESS_WAIT_TIMEOUT_SECONDS, poll_interval=_POLL_INTERVAL_SECONDS):
+        raise AssertionError(f"forward pid {pid} never wrote {sentinel} within {PROCESS_WAIT_TIMEOUT_SECONDS}s")

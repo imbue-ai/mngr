@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { UiWorkspaceUpdate } from "../channel/messages";
+import type { UiWorkspaceUpdate } from "../platform/feed/messages";
 import { OUT_OF_DATE_UPDATE } from "../testing";
+import { NEWER_WORKSPACE_SENTENCE } from "../platform/workspace/routes";
+import { OLDEST_IN_PLACE_UPDATABLE_VERSION } from "../platform/workspace/updateRow";
 import {
+  isSpecificVersionOffered,
   kernelCardFor,
   updateNavDotFor,
   updatePillFor,
   updateTabActionsFor,
   updateTabStatusFor,
 } from "./updateSurfaces";
-import { updateBadgeFor } from "./updates";
+import { displayVersion, updateBadgeFor } from "./updates";
 
 const BEHIND: UiWorkspaceUpdate = {
   ...OUT_OF_DATE_UPDATE,
@@ -436,6 +439,36 @@ describe("the Updates tab, for every update state", () => {
     ).toEqual(["Update now instead", "Cancel schedule"]);
   });
 
+  it.each([
+    {
+      ceiling: "the app's version",
+      isSelfArming: false,
+      title: "Ahead of Imbue Studio",
+      line:
+        "This workspace (v0.4.2) is newer than this copy of Imbue Studio (v0.4.1). " +
+        "Update the app to catch up — there's nothing to run here.",
+    },
+    {
+      ceiling: "its own release channel's version",
+      isSelfArming: true,
+      title: "Ahead of its release channel",
+      line:
+        "This workspace (v0.4.2) is newer than the version its release channel is on (v0.4.1). " +
+        "There's nothing to run here.",
+    },
+  ])(
+    "says of a workspace ahead of $ceiling what it is ahead of, and offers nothing",
+    ({ isSelfArming, title, line }) => {
+      const ahead = STATES["ahead of Studio"].update;
+
+      const status = updateTabStatusFor(ahead, false, false, false, "", isSelfArming);
+
+      expect(status).toMatchObject({ title, line });
+      expect(status.line.includes("Update the app")).toBe(!isSelfArming);
+      expect(updateTabActionsFor(ahead, status, false, "")).toEqual([]);
+    },
+  );
+
   it("says a stopped workspace's update waits for it to start, with nothing to do and no versions", () => {
     const status = updateTabStatusFor(BEHIND, false, true, false, "");
     expect(status).toMatchObject({
@@ -456,6 +489,13 @@ describe("the Updates tab, in the states the mockup does not draw", () => {
     const failed = STATES.failed.update;
     const status = updateTabStatusFor(failed, false, false, false, "");
     expect(updateTabActionsFor(failed, status, false, "")).toEqual([]);
+  });
+
+  it("names the oldest version that updates in place to a workspace below it", () => {
+    expect(lineOf(STATES["too old"].update)).toBe(
+      `This workspace runs v0.3.4; the oldest that updates in place is ${displayVersion(OLDEST_IN_PLACE_UPDATABLE_VERSION)}. ` +
+        "Create a new workspace and ask its agent to migrate your work across.",
+    );
   });
 
   it("says a run that found nothing to do changed nothing, with nothing to do about it", () => {
@@ -595,6 +635,92 @@ describe("the Updates tab, in the states the mockup does not draw", () => {
     };
     const status = updateTabStatusFor(refused, false, false, false, "");
     expect(updateTabActionsFor(refused, status, false, "")).toEqual([]);
+  });
+});
+
+describe("the Updates tab under auto-update, by how far behind the workspace is", () => {
+  const PATCH: UiWorkspaceUpdate = { ...BEHIND, availability: "PATCH_AVAILABLE", current_version: "minds-v0.4.0" };
+  const OFFERED = "v0.4.1 is ready for this workspace. Schedule it for the update window, or update now.";
+  const HANDLED =
+    "v0.4.1 is ready for this workspace. Studio will schedule it for the next window, or schedule or update it yourself.";
+  const SKIPPED =
+    "You skipped v0.4.1 for this workspace. Imbue Studio won't update it automatically until a newer version is available.";
+
+  // Whether an update is armed with nobody asking is the workspace's own to say, whatever the gap.
+  it.each<[string, UiWorkspaceUpdate, string, string, string]>([
+    ["a release behind, arming itself", { ...BEHIND, will_self_arm: true }, "offered", "Update available", HANDLED],
+    ["a release behind, which nothing arms", { ...BEHIND, will_self_arm: false }, "offered", "Update available", OFFERED],
+    ["a patch behind, arming itself", { ...PATCH, will_self_arm: true }, "offered", "Update available", HANDLED],
+    ["a patch behind, which nothing arms", { ...PATCH, will_self_arm: false }, "offered", "Update available", OFFERED],
+    ["a release behind, skipped", { ...BEHIND, is_update_skipped: true }, "skipped", "Skipped v0.4.1", SKIPPED],
+    ["a patch behind, skipped", { ...PATCH, is_update_skipped: true }, "skipped", "Skipped v0.4.1", SKIPPED],
+    // A schedule armed by hand since is the newer intent.
+    [
+      "a patch behind, skipped, then scheduled by hand",
+      { ...PATCH, is_update_skipped: true, is_scheduled: true },
+      "scheduled",
+      "Update scheduled",
+      "Scheduled to update in the next update window (2:00 AM-5:00 AM).",
+    ],
+  ])("says of a workspace %s what will be done about it", (_case, update, situation, title, line) => {
+    const status = updateTabStatusFor(update, false, false, true, "2:00 AM-5:00 AM");
+
+    expect(status).toMatchObject({ situation, title, line });
+  });
+
+  it("keeps a skipped patch off the badge and the pill, which offer nothing for a patch", () => {
+    const skipped = { ...PATCH, is_update_skipped: true };
+
+    expect(updateBadgeFor(skipped, false, true)).toBeNull();
+    expect(updatePillFor(skipped, false, true, false)).toBeNull();
+  });
+});
+
+describe("a workspace on a template this build is too old for", () => {
+  const tooNew: UiWorkspaceUpdate = {
+    availability: "UNKNOWN",
+    unknown_reason: "NEWER_WORKSPACE",
+    current_version: "minds-v9.0.0",
+    supported_version: "",
+    activity: "IDLE",
+  };
+
+  it("says in the Updates tab that it needs a newer Imbue Studio, and offers nothing to press", () => {
+    const status = updateTabStatusFor(tooNew, false, false, false, "");
+
+    expect(status).toMatchObject({
+      situation: "unknown",
+      title: "Needs a newer Imbue Studio",
+      line: NEWER_WORKSPACE_SENTENCE,
+      isCostShown: false,
+    });
+    expect(updateTabActionsFor(tooNew, status, false, "")).toEqual([]);
+    expect(isSpecificVersionOffered(tooNew, status)).toBe(false);
+  });
+
+  it.each([
+    ["UPDATE_APP", "Update Imbue Studio, then try again."],
+    ["RELOAD_PAGE", "Reload this page, then try again."],
+  ] as const)("ends its line on how this platform's client gets current (%s)", (gettingCurrent, ending) => {
+    const status = updateTabStatusFor(tooNew, false, false, false, "", false, gettingCurrent);
+
+    expect(status.line).toBe(
+      `This workspace is on a newer version than this copy of Imbue Studio can work with. ${ending}`,
+    );
+  });
+
+  it("says so on its badge, which does not call its version unknown", () => {
+    const badge = updateBadgeFor(tooNew, false);
+
+    expect(badge?.label).toBe("Needs newer Studio");
+    expect(badge?.tooltip).toContain("newer version than this copy of Imbue Studio");
+  });
+
+  it("says nothing of a kernel restart probed for earlier, which its tab does not offer", () => {
+    const vulnerable: UiWorkspaceUpdate = { ...tooNew, kernel: { status: "VULNERABLE", is_fix_offered: true } };
+
+    expect(updateBadgeFor(vulnerable, false)?.label).toBe("Needs newer Studio");
+    expect(updatePillFor(vulnerable, false, false, false)).toBeNull();
   });
 });
 

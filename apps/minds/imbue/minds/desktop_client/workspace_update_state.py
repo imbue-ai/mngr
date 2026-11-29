@@ -17,6 +17,14 @@ The machine's kernel is a second axis the same sweep reads, for the machines the
 holds root on (``kernel_security``): a kernel below the app's kernel security floor is
 reported beside the template verdict, with the restart that applies the fix offered
 where the app can run it. Updating the template changes nothing about the kernel.
+
+How much of this the sweep does inside a workspace goes by the workspace's template
+(``_UpdateSweepKind``). All of it holds for a workspace on a template from before
+workspaces held their own update settings. One that holds them arms its own updates,
+and its row is composed in the front end from the workspace's own routes: the sweep
+arms, refreshes and queues nothing for it, and keeps only the version its status names
+and its run's record, for the kernel fix and the apply window. One that is too new for
+this build is asked for its status and nothing else.
 """
 
 import threading
@@ -26,6 +34,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from enum import auto
 from typing import Final
 from typing import Generic
 from typing import TypeVar
@@ -36,9 +45,11 @@ from pydantic import Field
 from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.kernel_security import KERNEL_SECURITY_FLOOR_PACKAGE_VERSION
@@ -47,6 +58,7 @@ from imbue.minds.desktop_client.kernel_security import KernelProbeTransport
 from imbue.minds.desktop_client.kernel_security import classify_kernel
 from imbue.minds.desktop_client.kernel_security import is_kernel_fix_offered
 from imbue.minds.desktop_client.minds_version import parse_minds_version
+from imbue.minds.desktop_client.ui_models import UiUpdateRowState
 from imbue.minds.desktop_client.ui_models import UiWorkspaceKernel
 from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdate
 from imbue.minds.desktop_client.update_channel import ReleaseChannel
@@ -58,21 +70,36 @@ from imbue.minds.desktop_client.update_status import KernelSecurityStatus
 from imbue.minds.desktop_client.update_status import LANDED_UPDATE_VERDICTS
 from imbue.minds.desktop_client.update_status import UpdateActivity
 from imbue.minds.desktop_client.update_status import UpdateAvailability
+from imbue.minds.desktop_client.update_status import UpdateDetectionFacts
 from imbue.minds.desktop_client.update_status import UpdateDispatchFailure
 from imbue.minds.desktop_client.update_status import UpdateLastDispatch
+from imbue.minds.desktop_client.update_status import UpdateRunFacts
 from imbue.minds.desktop_client.update_status import UpdateRunStatus
+from imbue.minds.desktop_client.update_status import UpdateScheduleFacts
 from imbue.minds.desktop_client.update_status import UpdateScheduleRecord
-from imbue.minds.desktop_client.update_status import UpdateSkipReason
 from imbue.minds.desktop_client.update_status import UpdateStartedBy
 from imbue.minds.desktop_client.update_status import UpdateUnknownReason
 from imbue.minds.desktop_client.update_status import UpdateVerdict
 from imbue.minds.desktop_client.update_status import describe_skip_reason
+from imbue.minds.desktop_client.update_status import parse_update_run_record
+from imbue.minds.desktop_client.update_status import parse_update_skip_reason
 from imbue.minds.desktop_client.update_workspace_command import UpdateWorkspaceFacts
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.desktop_client.workspace_facts_cache import is_run_dismissed
+from imbue.minds.desktop_client.workspace_routes import READ_UPDATE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRouteReach
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateAction
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateRun
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateSchedule
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateState
+from imbue.minds.desktop_client.workspace_routes import call_workspace_route
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.desktop_client.workspace_version import read_workspace_current_version
 from imbue.minds.errors import MindError
+from imbue.minds.errors import WorkspaceFactsCacheError
 from imbue.minds.utils.mngr_caller import MngrCaller
+from imbue.minds.workspace_programs.update_dispatcher import current_window
 from imbue.mngr.errors import MngrError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostState
@@ -92,6 +119,8 @@ OLDEST_IN_PLACE_UPDATABLE_VERSION: Final[str] = "minds-v0.3.10"
 # (docs/deploy/ops/app-release.md), never lowered. It stays above the in-place
 # cutoff, so a workspace that needs recreating is missing the fix as well.
 SECURITY_FLOOR_VERSION: Final[str] = "minds-v0.9.0"
+
+_SECONDS_PER_DAY: Final[int] = 24 * 60 * 60
 
 
 class UpdateDetection(FrozenModel):
@@ -176,91 +205,6 @@ def topology_signature(host_state_by_agent: Mapping[AgentId, HostState | None]) 
     )
 
 
-class _DetectionFacts(FrozenModel):
-    """The detection-sweep half of a workspace's update state."""
-
-    availability: UpdateAvailability = Field(default=UpdateAvailability.UNKNOWN)
-    unknown_reason: UpdateUnknownReason | None = Field(default=None)
-    current_version: str = Field(default="")
-    supported_version: str = Field(default="")
-    is_readable: bool = Field(default=False)
-
-
-class _RunFacts(FrozenModel):
-    """A workspace's run as the app knows it: the run's own record, plus what only the app tracks."""
-
-    activity: UpdateActivity = Field(default=UpdateActivity.IDLE)
-    record: UpdateRunStatus = Field(
-        default_factory=UpdateRunStatus,
-        description="The run's own record (``run.json``), or the dispatch's claim until the poll has read one",
-    )
-    target_override: str = Field(default="")
-    success_note_version: str = Field(default="")
-    success_note_at: datetime | None = Field(default=None)
-    # The note outlives the record once a newer run starts, so a dismissal must
-    # name the run that earned it rather than the one on the record.
-    success_note_run_started_at: datetime | None = Field(default=None)
-    dispatch_failure: UpdateDispatchFailure | None = Field(
-        default=None, description="Why the last run asked for never went out; None once one has, or was dismissed"
-    )
-    # A run record started after this is a run the failed attempt did not account for.
-    dispatch_attempted_at: datetime | None = Field(default=None)
-    chat_agent_id: str = Field(
-        default="",
-        description="The run's chat's id, for opening it: from the create, the poll's listing, or the sweep's",
-    )
-    is_chat_gone: bool = Field(
-        default=False, description="Whether a listing found the run's chat deleted, so there is no chat left to open"
-    )
-    is_sign_in_refused: bool = Field(
-        default=False, description="Whether the last arm or start was refused because no account is signed in"
-    )
-
-    def with_record(self, status: UpdateRunStatus) -> "_RunFacts":
-        """These facts with ``status`` as the run's record; a verdict ends the run and may earn the note.
-
-        A record with no readable start keeps the one already held: ``started_at`` is what tells
-        this run's record apart from the next's.
-        """
-        if status.started_at is None:
-            status = status.model_copy_update(to_update(status.field_ref().started_at, self.record.started_at))
-        if status.verdict is None:
-            return self.model_copy_update(to_update(self.field_ref().record, status))
-        is_note_earned = status.verdict in LANDED_UPDATE_VERDICTS
-        completed_at = status.verdict_at if status.verdict_at is not None else datetime.now(timezone.utc)
-        return self.model_copy_update(
-            to_update(self.field_ref().activity, UpdateActivity.IDLE),
-            to_update(self.field_ref().record, status),
-            to_update(
-                self.field_ref().success_note_version,
-                status.resulting_ref if is_note_earned else self.success_note_version,
-            ),
-            to_update(self.field_ref().success_note_at, completed_at if is_note_earned else self.success_note_at),
-            to_update(
-                self.field_ref().success_note_run_started_at,
-                status.started_at if is_note_earned else self.success_note_run_started_at,
-            ),
-        )
-
-
-class _ScheduleFacts(FrozenModel):
-    """The schedule half of a workspace's update state: its schedule file and its last dispatch, as last read."""
-
-    record: UpdateScheduleRecord | None = Field(default=None, description="The armed schedule; None when none is")
-    last_dispatch: UpdateLastDispatch | None = Field(default=None, description="The update chat last created there")
-    is_signed_in: bool | None = Field(
-        default=None, description="Whether an account is signed in, when the read asked; None when it did not"
-    )
-
-    @property
-    def is_sign_in_skip_standing(self) -> bool:
-        """Whether the dispatcher's last attempt found no account, and nothing has said one is signed in since."""
-        if self.record is None or self.is_signed_in is True:
-            return False
-        reason = UpdateSkipReason.NEEDS_SIGN_IN.value
-        return reason in (self.record.pending_skip_reason, self.record.last_skip_reason)
-
-
 # A schedule file is stamped by the workspace's clock while the arm runs, before the app records how
 # the arm's exec ended: up to the arm's own timeout earlier, give or take the clocks' skew.
 _ARM_LANDED_MARGIN: Final[timedelta] = timedelta(minutes=10)
@@ -282,7 +226,9 @@ class _KernelFacts(FrozenModel):
         return classify_kernel(self.probe, KERNEL_SECURITY_FLOOR_PACKAGE_VERSION)
 
 
-def _is_landed_arm_of(schedule: UpdateScheduleRecord | None, previous: _ScheduleFacts, run: _RunFacts) -> bool:
+def _is_landed_arm_of(
+    schedule: UpdateScheduleRecord | None, previous: UpdateScheduleFacts, run: UpdateRunFacts
+) -> bool:
     """Whether ``schedule`` is new to the row and was armed by the attempt whose failure the row records."""
     if schedule is None or schedule.armed_at is None or run.dispatch_failure is None:
         return False
@@ -293,7 +239,7 @@ def _is_landed_arm_of(schedule: UpdateScheduleRecord | None, previous: _Schedule
     )
 
 
-def _started_by(run: _RunFacts, schedule: _ScheduleFacts) -> UpdateStartedBy | None:
+def _started_by(run: UpdateRunFacts, schedule: UpdateScheduleFacts) -> UpdateStartedBy | None:
     """How the row's run was started: its record's own word, else the dispatch that created its chat."""
     if run.record.started_by is not None:
         return run.record.started_by
@@ -303,7 +249,7 @@ def _started_by(run: _RunFacts, schedule: _ScheduleFacts) -> UpdateStartedBy | N
     return None
 
 
-def _chat_agent_id(run: _RunFacts, schedule: _ScheduleFacts) -> str:
+def _chat_agent_id(run: UpdateRunFacts, schedule: UpdateScheduleFacts) -> str:
     if run.is_chat_gone:
         return ""
     if run.chat_agent_id:
@@ -323,7 +269,7 @@ def _without_outcome(record: UpdateRunStatus) -> UpdateRunStatus:
     )
 
 
-def _compose_kernel(detected: _DetectionFacts, kernel: _KernelFacts) -> UiWorkspaceKernel:
+def _compose_kernel(detected: UpdateDetectionFacts, kernel: _KernelFacts) -> UiWorkspaceKernel:
     """The kernel slice as the reader sees it; whether the fix is offered needs the template version too."""
     status = kernel.status
     return UiWorkspaceKernel(
@@ -339,13 +285,36 @@ def _compose_kernel(detected: _DetectionFacts, kernel: _KernelFacts) -> UiWorksp
     )
 
 
+@pure
+def next_update_window(now: float, start_minute_utc: int, length_minutes: int) -> tuple[float, float]:
+    """``(opens_at, closes_at)``, in seconds since the epoch, of the daily update window ``now`` is inside, else of
+    the next one to open."""
+    window = current_window(now, start_minute_utc, length_minutes)
+    if window is not None:
+        return window
+    opens_at = now - now % _SECONDS_PER_DAY + start_minute_utc * 60
+    if opens_at <= now:
+        opens_at += _SECONDS_PER_DAY
+    return opens_at, opens_at + length_minutes * 60
+
+
+def _schedule_window(schedule: UpdateScheduleRecord | None, now: float) -> tuple[float | None, float | None]:
+    if schedule is None:
+        return None, None
+    return next_update_window(now, schedule.window_start_minute_utc, schedule.window_length_minutes)
+
+
+def _needs_sign_in(run: UpdateRunFacts, schedule_facts: UpdateScheduleFacts) -> bool:
+    return run.is_sign_in_refused or schedule_facts.is_sign_in_skip_standing
+
+
 def _compose(
-    detected: _DetectionFacts, run: _RunFacts, schedule_facts: _ScheduleFacts, kernel: _KernelFacts
+    detected: UpdateDetectionFacts, run: UpdateRunFacts, schedule_facts: UpdateScheduleFacts, kernel: _KernelFacts
 ) -> UiWorkspaceUpdate:
     """One workspace's four slices as the one model every reader sees."""
     is_waiting = run.activity is UpdateActivity.WAITING
     schedule = schedule_facts.record
-    dispatch = schedule_facts.last_dispatch
+    window_opens_at, window_closes_at = _schedule_window(schedule, time.time())
     return UiWorkspaceUpdate(
         availability=detected.availability,
         unknown_reason=detected.unknown_reason,
@@ -363,17 +332,16 @@ def _compose(
         is_scheduled=schedule is not None,
         override_ref=schedule.override_ref if schedule is not None else "",
         is_schedule_auto_armed=schedule.is_auto_armed if schedule is not None else False,
-        schedule_window_start_minute_utc=schedule.window_start_minute_utc if schedule is not None else None,
-        schedule_window_length_minutes=schedule.window_length_minutes if schedule is not None else None,
+        schedule_window_opens_at=window_opens_at,
+        schedule_window_closes_at=window_closes_at,
         last_skip_reason=describe_skip_reason(schedule.last_skip_reason) if schedule is not None else "",
-        needs_sign_in=run.is_sign_in_refused or schedule_facts.is_sign_in_skip_standing,
+        needs_sign_in=_needs_sign_in(run, schedule_facts),
         is_decision_pending=run.record.verdict is UpdateVerdict.NEEDS_DECISION,
         started_by=_started_by(run, schedule_facts),
         success_note_version=run.success_note_version,
         chat_agent_name=run.record.chat_agent_name,
         chat_agent_id=_chat_agent_id(run, schedule_facts),
         is_chat_gone=run.is_chat_gone,
-        last_dispatch_target_ref=dispatch.target_ref if dispatch is not None else "",
         dispatch_failure=run.dispatch_failure.message if run.dispatch_failure is not None else "",
         dispatch_failure_detail=run.dispatch_failure.detail if run.dispatch_failure is not None else "",
         dispatch_failure_code=run.dispatch_failure.code if run.dispatch_failure is not None else "",
@@ -381,7 +349,156 @@ def _compose(
     )
 
 
+class UpdateRowSlices(FrozenModel):
+    """The slices the sweep keeps of one workspace's updates, which the state of its row is built from."""
+
+    detected: UpdateDetectionFacts = Field(description="The workspace's version against the newest it may take")
+    run: UpdateRunFacts = Field(description="The latest run, and what was asked for since")
+    schedule: UpdateScheduleFacts = Field(description="The armed schedule and the last dispatch, as last read")
+
+
+def _run_on_show(run: UpdateRunFacts, schedule_facts: UpdateScheduleFacts) -> WorkspaceUpdateRun | None:
+    """The row's run in the shape a workspace's own update read answers it; None with nothing of a run to show."""
+    record = run.record
+    is_anything_of_a_run_there = (
+        run.activity is not UpdateActivity.IDLE
+        or bool(record.chat_agent_name)
+        or record.started_at is not None
+        or record.verdict is not None
+        or bool(run.success_note_version)
+    )
+    if not is_anything_of_a_run_there:
+        return None
+    dispatch = schedule_facts.last_dispatch
+    dispatch_of_run = dispatch if dispatch is not None and dispatch.chat_agent_name == record.chat_agent_name else None
+    is_holding = run.activity is UpdateActivity.WAITING and record.is_holding
+    return WorkspaceUpdateRun(
+        started_at=record.started_at.timestamp() if record.started_at is not None else None,
+        chat_agent_name=record.chat_agent_name,
+        chat_id=_chat_agent_id(run, schedule_facts),
+        is_chat_gone=run.is_chat_gone,
+        started_by=_started_by(run, schedule_facts),
+        target_ref=dispatch_of_run.target_ref if dispatch_of_run is not None else "",
+        override_ref=run.target_override,
+        is_holding=is_holding,
+        hold_detail=record.hold_detail if is_holding else "",
+        verdict=record.verdict,
+        verdict_detail=record.detail,
+        in_place_compatible_ref=record.in_place_compatible_ref,
+        updated_to=run.success_note_version,
+    )
+
+
+def _allowed_actions(
+    detected: UpdateDetectionFacts, run: UpdateRunFacts, *, is_scheduled: bool, is_update_skipped: bool
+) -> tuple[WorkspaceUpdateAction, ...]:
+    """What may be asked of the row as it stands, decided as a workspace's own update read decides it."""
+    # A fresh run would set aside the work a pending decision is about, and a schedule armed during a run
+    # outlives it.
+    is_run_startable = (
+        run.activity not in IN_FLIGHT_ACTIVITIES and run.record.verdict is not UpdateVerdict.NEEDS_DECISION
+    )
+    is_outcome_showing = run.record.verdict is not None or run.activity is UpdateActivity.STALLED
+    is_allowed_by_action = {
+        WorkspaceUpdateAction.START: is_run_startable,
+        WorkspaceUpdateAction.SCHEDULE: is_run_startable,
+        WorkspaceUpdateAction.CANCEL_SCHEDULE: is_scheduled,
+        WorkspaceUpdateAction.SKIP: parse_minds_version(detected.supported_version) is not None
+        and not is_update_skipped,
+        WorkspaceUpdateAction.DISMISS_OUTCOME: is_outcome_showing or run.dispatch_failure is not None,
+        WorkspaceUpdateAction.DISMISS_NOTE: bool(run.success_note_version),
+    }
+    return tuple(action for action, is_allowed in is_allowed_by_action.items() if is_allowed)
+
+
+# A frame of facts replaces the last one whole, so nothing orders two row states the way a workspace's own
+# answers are ordered. One fixed time keeps a frame that says nothing new equal to the last, which is what
+# lets the publisher leave it unsent.
+_HANDED_OVER_AS_OF: Final[float] = 0.0
+
+
+# CLEANUP: drop this function, with ``UpdateRowSlices`` and the row state the facts hand over, once
+# OLDEST_IN_PLACE_UPDATABLE_VERSION reaches the first template release whose workspaces hold their own update
+# settings: until then it is what gives a workspace on an older template its row.
+def build_update_row_state(
+    slices: UpdateRowSlices,
+    *,
+    is_auto_update_enabled: bool,
+    is_update_skipped: bool,
+    is_backup_configured: bool,
+    now: float,
+) -> UiUpdateRowState:
+    """What the sweep keeps of a workspace on a template from before workspaces held their own update settings,
+    in the shape such a workspace's own update read would answer, so that the front end composes every row
+    from one shape.
+
+    ``is_auto_update_enabled`` is the workspace's own setting over its account's, and ``is_update_skipped``
+    whether the user skipped this build's ceiling for it.
+    """
+    detected, run, schedule_facts = slices.detected, slices.run, slices.schedule
+    schedule = schedule_facts.record
+    dispatch = schedule_facts.last_dispatch
+    needs_sign_in = _needs_sign_in(run, schedule_facts)
+    window_opens_at, window_closes_at = _schedule_window(schedule, now)
+    # A release a run already went out for is not armed again, and neither is one whose arm was refused.
+    will_self_arm = (
+        is_auto_update_enabled
+        and detected.availability in (UpdateAvailability.OUT_OF_DATE, UpdateAvailability.SECURITY_UPDATE)
+        and detected.is_readable
+        and not needs_sign_in
+        and not (is_update_skipped and schedule is None)
+        and run.dispatch_failure is None
+        and (dispatch.target_ref if dispatch is not None else "") != detected.supported_version
+    )
+    return UiUpdateRowState(
+        state=WorkspaceUpdateState(
+            as_of=_HANDED_OVER_AS_OF,
+            installed_version=detected.current_version,
+            settings=None,
+            channel_version=None,
+            activity=run.activity,
+            run=_run_on_show(run, schedule_facts),
+            start_failure=None,
+            schedule=WorkspaceUpdateSchedule(
+                target_ref=schedule.target_ref,
+                override_ref=schedule.override_ref,
+                is_auto_armed=schedule.is_auto_armed,
+                window_opens_at=window_opens_at,
+                window_closes_at=window_closes_at,
+                last_skip_reason=parse_update_skip_reason(schedule.last_skip_reason),
+            )
+            if schedule is not None
+            else None,
+            needs_sign_in=needs_sign_in,
+            is_update_skipped=is_update_skipped,
+            will_self_arm=will_self_arm,
+            is_backup_configured=is_backup_configured,
+            allowed_actions=_allowed_actions(
+                detected, run, is_scheduled=schedule is not None, is_update_skipped=is_update_skipped
+            ),
+            run_record=None,
+            last_start=None,
+        ),
+        availability=detected.availability,
+        unknown_reason=detected.unknown_reason,
+        supported_version=detected.supported_version,
+        is_current=detected.is_readable,
+        dispatch_failure=run.dispatch_failure,
+    )
+
+
 OnUpdateStateChangedCallback = Callable[[], None]
+
+
+class WorkspaceUpdateFactsOfStore(FrozenModel):
+    """What the store keeps of one workspace for the front end, which composes the workspace's row from it."""
+
+    row_slices: UpdateRowSlices | None = Field(
+        description="What the row's state is built from; None for a workspace whose update state the front end "
+        "reads for itself"
+    )
+    is_applying: bool = Field(description="Whether the workspace's run is seen applying")
+    kernel: UiWorkspaceKernel = Field(description="The kernel slice as the reader sees it")
 
 
 class WorkspaceUpdateStateStore(MutableModel):
@@ -401,10 +518,14 @@ class WorkspaceUpdateStateStore(MutableModel):
     )
 
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
-    _detected_by_agent: dict[str, _DetectionFacts] = PrivateAttr(default_factory=dict)
-    _run_by_agent: dict[str, _RunFacts] = PrivateAttr(default_factory=dict)
-    _schedule_by_agent: dict[str, _ScheduleFacts] = PrivateAttr(default_factory=dict)
+    _detected_by_agent: dict[str, UpdateDetectionFacts] = PrivateAttr(default_factory=dict)
+    _run_by_agent: dict[str, UpdateRunFacts] = PrivateAttr(default_factory=dict)
+    _schedule_by_agent: dict[str, UpdateScheduleFacts] = PrivateAttr(default_factory=dict)
     _kernel_by_agent: dict[str, _KernelFacts] = PrivateAttr(default_factory=dict)
+    # The workspaces whose update state the front end reads through their own routes. Of these the store keeps
+    # the kernel, the detection the kernel fix is offered by, and at most the run, which the apply window asks
+    # about.
+    _front_end_read_agent_ids: set[str] = PrivateAttr(default_factory=set)
     _on_change_callbacks: list[OnUpdateStateChangedCallback] = PrivateAttr(default_factory=list)
 
     def add_on_change_callback(self, callback: OnUpdateStateChangedCallback) -> None:
@@ -435,7 +556,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         ``is_readable`` is whether this sweep could read the workspace, which is what it
         takes for the sweep to arm it.
         """
-        detected = _DetectionFacts(
+        detected = UpdateDetectionFacts(
             availability=detection.availability,
             unknown_reason=detection.unknown_reason,
             current_version=current_version,
@@ -448,6 +569,36 @@ class WorkspaceUpdateStateStore(MutableModel):
         if is_changed:
             self._fire_on_change()
         return is_changed
+
+    def leave_to_front_end(self, agent_id: AgentId, *, is_run_kept: bool) -> None:
+        """The front end reads this workspace's update state through the workspace's own routes from here on.
+
+        The schedule is dropped: nothing in the backend acts on it for such a workspace. The detection stays,
+        since whether the kernel fix is offered depends on the workspace's version. ``is_run_kept`` keeps the
+        run, which is how the apply window knows an update is applying there.
+        """
+        aid_str = str(agent_id)
+        with self._lock:
+            is_changed = (
+                aid_str not in self._front_end_read_agent_ids
+                or aid_str in self._schedule_by_agent
+                or (not is_run_kept and aid_str in self._run_by_agent)
+            )
+            self._front_end_read_agent_ids.add(aid_str)
+            self._schedule_by_agent.pop(aid_str, None)
+            if not is_run_kept:
+                self._run_by_agent.pop(aid_str, None)
+        if is_changed:
+            self._fire_on_change()
+
+    def take_back_from_front_end(self, agent_id: AgentId) -> None:
+        """The sweep keeps this workspace's whole update state again, and hands it to the front end."""
+        aid_str = str(agent_id)
+        with self._lock:
+            is_changed = aid_str in self._front_end_read_agent_ids
+            self._front_end_read_agent_ids.discard(aid_str)
+        if is_changed:
+            self._fire_on_change()
 
     def forget(self, agent_id: AgentId) -> None:
         """Drop the in-memory slices for a workspace the sweep no longer sees.
@@ -467,6 +618,7 @@ class WorkspaceUpdateStateStore(MutableModel):
             self._run_by_agent.pop(aid_str, None)
             self._schedule_by_agent.pop(aid_str, None)
             self._kernel_by_agent.pop(aid_str, None)
+            self._front_end_read_agent_ids.discard(aid_str)
         if is_present:
             self._fire_on_change()
 
@@ -501,7 +653,7 @@ class WorkspaceUpdateStateStore(MutableModel):
             facts = self._kernel_by_agent.get(aid_str, _KernelFacts())
             if facts.activity is not KernelFixActivity.IDLE:
                 return False
-            if self._run_by_agent.get(aid_str, _RunFacts()).activity in IN_FLIGHT_ACTIVITIES:
+            if self._run_by_agent.get(aid_str, UpdateRunFacts()).activity in IN_FLIGHT_ACTIVITIES:
                 return False
             self._kernel_by_agent[aid_str] = facts.model_copy_update(
                 to_update(facts.field_ref().activity, KernelFixActivity.INSTALLING),
@@ -553,10 +705,10 @@ class WorkspaceUpdateStateStore(MutableModel):
         signed in ends a sign-in refusal the last Schedule or Update now met, and one that found
         the schedule an unanswered arm wrote ends that arm's failure.
         """
-        facts = _ScheduleFacts(record=schedule, last_dispatch=last_dispatch, is_signed_in=is_signed_in)
+        facts = UpdateScheduleFacts(record=schedule, last_dispatch=last_dispatch, is_signed_in=is_signed_in)
         aid_str = str(agent_id)
         with self._lock:
-            previous = self._schedule_by_agent.get(aid_str, _ScheduleFacts())
+            previous = self._schedule_by_agent.get(aid_str, UpdateScheduleFacts())
             is_changed = previous != facts
             self._schedule_by_agent[aid_str] = facts
             run = self._run_by_agent.get(aid_str)
@@ -574,12 +726,12 @@ class WorkspaceUpdateStateStore(MutableModel):
         """An arm landed: the row is scheduled now, ahead of the sweep's next read, and no longer refused."""
         aid_str = str(agent_id)
         with self._lock:
-            previous = self._schedule_by_agent.get(aid_str, _ScheduleFacts())
+            previous = self._schedule_by_agent.get(aid_str, UpdateScheduleFacts())
             self._schedule_by_agent[aid_str] = previous.model_copy_update(
                 to_update(previous.field_ref().record, schedule),
                 to_update(previous.field_ref().is_signed_in, None),
             )
-            run = self._run_by_agent.get(aid_str, _RunFacts())
+            run = self._run_by_agent.get(aid_str, UpdateRunFacts())
             self._run_by_agent[aid_str] = run.model_copy_update(
                 to_update(run.field_ref().is_sign_in_refused, False),
                 to_update(run.field_ref().dispatch_failure, None),
@@ -600,7 +752,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         """Note whether the last arm or start was refused for want of a signed-in account."""
         aid_str = str(agent_id)
         with self._lock:
-            run = self._run_by_agent.get(aid_str, _RunFacts())
+            run = self._run_by_agent.get(aid_str, UpdateRunFacts())
             if run.is_sign_in_refused == is_refused:
                 return
             self._run_by_agent[aid_str] = run.model_copy_update(
@@ -618,7 +770,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         """
         aid_str = str(agent_id)
         with self._lock:
-            facts = self._run_by_agent.get(aid_str, _RunFacts())
+            facts = self._run_by_agent.get(aid_str, UpdateRunFacts())
             if only_from is not None and facts.activity not in only_from:
                 return False
             is_new_run = activity is not UpdateActivity.IDLE and facts.activity is UpdateActivity.IDLE
@@ -663,7 +815,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         """
         aid_str = str(agent_id)
         with self._lock:
-            facts = self._run_by_agent.get(aid_str, _RunFacts())
+            facts = self._run_by_agent.get(aid_str, UpdateRunFacts())
             if facts.activity in IN_FLIGHT_ACTIVITIES:
                 return False
             if self._kernel_by_agent.get(aid_str, _KernelFacts()).activity is not KernelFixActivity.IDLE:
@@ -712,7 +864,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         """``started_at`` is the run's start for a run under way; a claimed run keeps its claim's."""
         aid_str = str(agent_id)
         with self._lock:
-            facts = self._run_by_agent.get(aid_str, _RunFacts())
+            facts = self._run_by_agent.get(aid_str, UpdateRunFacts())
             if facts.activity is not UpdateActivity.STARTING:
                 return False
             self._run_by_agent[aid_str] = facts.model_copy_update(
@@ -789,7 +941,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         """
         aid_str = str(agent_id)
         with self._lock:
-            facts = self._run_by_agent.get(aid_str, _RunFacts())
+            facts = self._run_by_agent.get(aid_str, UpdateRunFacts())
             if facts.activity is not UpdateActivity.STARTING:
                 return False
             self._run_by_agent[aid_str] = facts.model_copy_update(
@@ -807,7 +959,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         """
         aid_str = str(agent_id)
         with self._lock:
-            facts = self._run_by_agent.get(aid_str, _RunFacts())
+            facts = self._run_by_agent.get(aid_str, UpdateRunFacts())
             if facts.activity in IN_FLIGHT_ACTIVITIES:
                 return False
             self._run_by_agent[aid_str] = facts.model_copy_update(
@@ -848,7 +1000,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         # restore what was just dismissed.
         self.facts_cache.load()
         with self._lock:
-            facts = self._run_by_agent.get(aid_str, _RunFacts())
+            facts = self._run_by_agent.get(aid_str, UpdateRunFacts())
             if facts.activity in IN_FLIGHT_ACTIVITIES:
                 return
             dismissals = self.facts_cache.read(agent_id)
@@ -977,26 +1129,52 @@ class WorkspaceUpdateStateStore(MutableModel):
         """The composed state for one workspace (all-unknown defaults when unseen)."""
         aid_str = str(agent_id)
         with self._lock:
-            detected = self._detected_by_agent.get(aid_str, _DetectionFacts())
-            run = self._run_by_agent.get(aid_str, _RunFacts())
-            schedule = self._schedule_by_agent.get(aid_str, _ScheduleFacts())
+            detected = self._detected_by_agent.get(aid_str, UpdateDetectionFacts())
+            run = self._run_by_agent.get(aid_str, UpdateRunFacts())
+            schedule = self._schedule_by_agent.get(aid_str, UpdateScheduleFacts())
             kernel = self._kernel_by_agent.get(aid_str, _KernelFacts())
         return _compose(detected, run, schedule, kernel)
+
+    def facts_snapshot(self) -> dict[str, WorkspaceUpdateFactsOfStore]:
+        """What the front end composes each workspace's row from, for every workspace any writer has touched."""
+        with self._lock:
+            facts_by_agent: dict[str, WorkspaceUpdateFactsOfStore] = {}
+            for aid_str in self._known_agent_ids_locked():
+                detected = self._detected_by_agent.get(aid_str, UpdateDetectionFacts())
+                run = self._run_by_agent.get(aid_str, UpdateRunFacts())
+                is_front_end_read = aid_str in self._front_end_read_agent_ids
+                facts_by_agent[aid_str] = WorkspaceUpdateFactsOfStore(
+                    row_slices=None
+                    if is_front_end_read
+                    else UpdateRowSlices(
+                        detected=detected,
+                        run=run,
+                        schedule=self._schedule_by_agent.get(aid_str, UpdateScheduleFacts()),
+                    ),
+                    is_applying=run.activity is UpdateActivity.APPLYING,
+                    kernel=_compose_kernel(detected, self._kernel_by_agent.get(aid_str, _KernelFacts())),
+                )
+            return facts_by_agent
+
+    def _known_agent_ids_locked(self) -> set[str]:
+        """Every workspace any writer has touched. Must hold ``self._lock``."""
+        return (
+            set(self._detected_by_agent)
+            | set(self._run_by_agent)
+            | set(self._schedule_by_agent)
+            | set(self._kernel_by_agent)
+            | self._front_end_read_agent_ids
+        )
 
     def snapshot(self) -> dict[str, UiWorkspaceUpdate]:
         """The composed state for every workspace any writer has touched."""
         with self._lock:
-            agent_ids = (
-                set(self._detected_by_agent)
-                | set(self._run_by_agent)
-                | set(self._schedule_by_agent)
-                | set(self._kernel_by_agent)
-            )
+            agent_ids = self._known_agent_ids_locked()
             return {
                 aid_str: _compose(
-                    self._detected_by_agent.get(aid_str, _DetectionFacts()),
-                    self._run_by_agent.get(aid_str, _RunFacts()),
-                    self._schedule_by_agent.get(aid_str, _ScheduleFacts()),
+                    self._detected_by_agent.get(aid_str, UpdateDetectionFacts()),
+                    self._run_by_agent.get(aid_str, UpdateRunFacts()),
+                    self._schedule_by_agent.get(aid_str, UpdateScheduleFacts()),
                     self._kernel_by_agent.get(aid_str, _KernelFacts()),
                 )
                 for aid_str in agent_ids
@@ -1013,6 +1191,9 @@ _SHUTDOWN_CHECK_INTERVAL_SECONDS: Final[float] = 1.0
 # Each read is an ``mngr exec`` that may spawn its own warm process, so this
 # bounds processes rather than just threads.
 _MAX_CONCURRENT_VERSION_READS: Final[int] = 4
+
+# How long the read of a self-arming workspace's run record may take: its shell answering from its own files.
+_RUN_RECORD_READ_TIMEOUT_SECONDS: Final[float] = 30.0
 
 
 ReadT = TypeVar("ReadT")
@@ -1064,6 +1245,22 @@ def should_auto_arm(
     return True
 
 
+class _UpdateSweepKind(UpperCaseStrEnum):
+    """What the sweep does inside one workspace, decided from the workspace's status on every pass."""
+
+    SWEPT = auto()
+    """A template from before workspaces held their own update settings: the sweep reads its updates, keeps an
+    armed schedule current, delivers queued skips and dismissals, and arms it under auto-update."""
+    ARMS_ITSELF = auto()
+    """The workspace names the update settings operation: it arms its own updates and the front end reads its
+    update state, so the sweep only watches its run for the apply window."""
+    TOO_NEW = auto()
+    """The workspace's compatibility number is higher than this build knows: nothing is run inside it."""
+    UNASKED = auto()
+    """The workspace could not be asked, and no status of it has ever said it arms itself: nothing is run inside
+    it this pass."""
+
+
 class WorkspaceUpdateDetector(MutableModel):
     """Background sweep that keeps every workspace's detection slice current.
 
@@ -1080,6 +1277,12 @@ class WorkspaceUpdateDetector(MutableModel):
         "create-time labels",
     )
     mngr_caller: MngrCaller = Field(frozen=True, description="Runs the in-workspace git read")
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Asks a workspace's own status route for its version and for whether it arms its own "
+        "updates; None reads the version with git alone and sweeps every workspace",
+    )
     concurrency_group: ConcurrencyGroup = Field(
         frozen=True, description="Parent group for the sweep strand and for each sweep's concurrent reads"
     )
@@ -1122,6 +1325,8 @@ class WorkspaceUpdateDetector(MutableModel):
     _cache_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _cached_read_by_agent: dict[str, _CachedRead[str]] = PrivateAttr(default_factory=dict)
     _cached_kernel_by_agent: dict[str, _CachedRead[KernelProbe]] = PrivateAttr(default_factory=dict)
+    # agent_id_str -> the kind its status last decided, for a pass in which it cannot be asked.
+    _last_kind_by_agent: dict[str, _UpdateSweepKind] = PrivateAttr(default_factory=dict)
     _signature_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _last_topology_signature: frozenset[tuple[str, bool]] | None = PrivateAttr(default=None)
     _is_started: bool = PrivateAttr(default=False)
@@ -1194,6 +1399,8 @@ class WorkspaceUpdateDetector(MutableModel):
                 del self._cached_read_by_agent[stale_id_str]
             for stale_id_str in set(self._cached_kernel_by_agent) - active_id_strs:
                 del self._cached_kernel_by_agent[stale_id_str]
+            for stale_id_str in set(self._last_kind_by_agent) - active_id_strs:
+                del self._last_kind_by_agent[stale_id_str]
 
     def _detect_all(
         self,
@@ -1238,19 +1445,89 @@ class WorkspaceUpdateDetector(MutableModel):
         with read_slots:
             self._detect_one(agent_id, host_state, supported_version, channel)
 
+    def _sweep_kind(self, agent_id: AgentId, host_state: HostState | None) -> _UpdateSweepKind:
+        """What this pass does inside the workspace, from the workspace's own status.
+
+        A workspace that names the update settings operation arms its own updates. One whose host cannot
+        answer, or whose status did not, keeps the kind it last had: a workspace that arms itself must not be
+        swept because it was stopped, nor one that does not left unswept because its shell was restarting.
+        That a workspace arms itself is kept across launches, in the facts cache: handed back to the sweep for
+        being stopped when the app started, its update actions would go to the backend's handlers, which
+        keep what they are told where such a workspace never reads it. A status that is too new says nothing
+        of the update settings, so what is kept stays as the last status that could be read left it.
+        With no routes client no workspace can be asked, and every one is swept.
+        """
+        if self.workspace_routes is None:
+            return _UpdateSweepKind.SWEPT
+        aid_str = str(agent_id)
+        with self._cache_lock:
+            last_kind = self._last_kind_by_agent.get(aid_str)
+        if last_kind is None:
+            last_kind = (
+                _UpdateSweepKind.ARMS_ITSELF
+                if self.store.facts_cache.is_holding_update_settings(agent_id)
+                else _UpdateSweepKind.UNASKED
+            )
+        if not is_workspace_readable(host_state):
+            return last_kind
+        status = self.workspace_routes.read_status(agent_id)
+        if self.workspace_routes.is_status_too_new(agent_id, status):
+            kind = _UpdateSweepKind.TOO_NEW
+        elif status.reach is WorkspaceRouteReach.NOT_REACHED:
+            return last_kind
+        elif status.is_holding_update_settings:
+            kind = _UpdateSweepKind.ARMS_ITSELF
+        else:
+            kind = _UpdateSweepKind.SWEPT
+        with self._cache_lock:
+            self._last_kind_by_agent[aid_str] = kind
+        if kind is _UpdateSweepKind.TOO_NEW:
+            return kind
+        try:
+            self.store.facts_cache.record_holding_update_settings(
+                agent_id, is_holding=kind is _UpdateSweepKind.ARMS_ITSELF
+            )
+        except WorkspaceFactsCacheError as e:
+            # The kind stands for this launch; only the next one starts without it.
+            logger.warning("Could not keep whether {} holds its own update settings: {}", agent_id, e)
+        return kind
+
     def _detect_one(
         self, agent_id: AgentId, host_state: HostState | None, supported_version: str, channel: ReleaseChannel
     ) -> None:
+        kind = self._sweep_kind(agent_id, host_state)
+        if kind in (_UpdateSweepKind.ARMS_ITSELF, _UpdateSweepKind.TOO_NEW):
+            self._detect_front_end_read(agent_id, host_state, supported_version, channel, kind)
+            return
+        self.store.take_back_from_front_end(agent_id)
+        # CLEANUP: drop the arming at the end of this method, with ``read_auto_update_policy``,
+        # ``arm_for_auto_update`` and ``should_auto_arm``, once SECURITY_FLOOR_VERSION reaches the first template
+        # release whose workspaces hold their own update settings. Drop the rest of the method and
+        # ``read_update_facts`` once OLDEST_IN_PLACE_UPDATABLE_VERSION reaches that release: a workspace comes
+        # to hold its own settings only by being updated, and until then this read is what gives one on an
+        # older template its row.
+        is_asked = kind is _UpdateSweepKind.SWEPT
         label_version = self.backend_resolver.get_agent_label(agent_id, ORIGINAL_MINDS_VERSION_LABEL)
         below_floor_label_version = label_version if is_below_in_place_update_floor(label_version) else None
-        version = self._read_git_version(agent_id, host_state) or below_floor_label_version
+        version = (self._read_git_version(agent_id, host_state) if is_asked else None) or below_floor_label_version
+        # The version read asks the status afresh when its cached read cannot answer, which is where a workspace
+        # updated since the kept status is found out: one that has come to arm itself, or become too new, is
+        # not swept in this pass either.
+        kind_by_the_fresh_status = self._sweep_kind(agent_id, host_state) if is_asked else kind
+        if kind_by_the_fresh_status in (_UpdateSweepKind.ARMS_ITSELF, _UpdateSweepKind.TOO_NEW):
+            self._detect_front_end_read(agent_id, host_state, supported_version, channel, kind_by_the_fresh_status)
+            return
         # The run record and the schedule file ride the sweep: they are how a
         # scheduled or undispatched run, or a verdict written while the app was
         # closed, reaches the row. An unreadable host cannot answer ``--no-start``,
         # and a stopped one has no cron to run a schedule.
         is_host_readable = is_workspace_readable(host_state)
         # A row that says it needs a sign-in asks whether one has landed since, so it can stop saying so.
-        facts = self.read_update_facts(agent_id, self.store.get(agent_id).needs_sign_in) if is_host_readable else None
+        facts = (
+            self.read_update_facts(agent_id, self.store.get(agent_id).needs_sign_in)
+            if is_host_readable and is_asked
+            else None
+        )
         self.store.record_detection(
             agent_id,
             detection=derive_update_detection(version, supported_version or None, channel=channel),
@@ -1258,7 +1535,9 @@ class WorkspaceUpdateDetector(MutableModel):
             supported_version=supported_version,
             is_readable=facts is not None,
         )
-        self._detect_kernel(agent_id, host_state)
+        # For some machines the kernel probe is a command inside the workspace.
+        if is_asked:
+            self._detect_kernel(agent_id, host_state)
         if not is_host_readable:
             self.store.record_schedule(agent_id, schedule=None, last_dispatch=None, is_signed_in=None)
             return
@@ -1277,6 +1556,56 @@ class WorkspaceUpdateDetector(MutableModel):
         ):
             logger.info("Arming the update of {} under auto-update", agent_id)
             self.arm_for_auto_update(agent_id)
+
+    def _detect_front_end_read(
+        self,
+        agent_id: AgentId,
+        host_state: HostState | None,
+        supported_version: str,
+        channel: ReleaseChannel,
+        kind: _UpdateSweepKind,
+    ) -> None:
+        """One pass over a workspace whose update state the front end reads through the workspace's routes.
+
+        Nothing is armed, refreshed or queued. The version the status names is kept, since the kernel fix is
+        offered by it, and the run record of a workspace that arms itself is read, since the apply window
+        holds recovery back while an update applies. A workspace too new for this build is asked for its status
+        and nothing else: its kernel is not probed either, which for some machines is a command inside it.
+        """
+        is_arming_itself = kind is _UpdateSweepKind.ARMS_ITSELF
+        self.store.leave_to_front_end(agent_id, is_run_kept=is_arming_itself)
+        version = self._cached_or_fresh(
+            self._cached_read_by_agent, agent_id, host_state, lambda: self._read_status_version(agent_id)
+        )
+        self.store.record_detection(
+            agent_id,
+            detection=derive_update_detection(version, supported_version or None, channel=channel),
+            current_version=version or "",
+            supported_version=supported_version,
+            is_readable=False,
+        )
+        if not is_arming_itself:
+            return
+        is_host_readable = is_workspace_readable(host_state)
+        if is_host_readable and is_workspace_too_new(self.workspace_routes, agent_id):
+            return
+        self._detect_kernel(agent_id, host_state)
+        if not is_host_readable:
+            return
+        call = call_workspace_route(
+            self.workspace_routes, agent_id, READ_UPDATE, None, _RUN_RECORD_READ_TIMEOUT_SECONDS
+        )
+        record = call.answer.run_record if call.answer is not None else None
+        run_status = parse_update_run_record(record) if record is not None else None
+        if run_status is not None:
+            self.store.observe_run_record(agent_id, run_status)
+
+    def _read_status_version(self, agent_id: AgentId) -> str | None:
+        """The version the workspace's status names, asked afresh; None when it names none or did not answer."""
+        if self.workspace_routes is None:
+            return None
+        status = self.workspace_routes.read_status(agent_id, is_fresh=True)
+        return status.status.template_ref or None if status.status is not None else None
 
     def _detect_kernel(self, agent_id: AgentId, host_state: HostState | None) -> None:
         """Read the machine's kernel the way the version is read, for the machines the app holds root on."""
@@ -1300,9 +1629,26 @@ class WorkspaceUpdateDetector(MutableModel):
             self._cached_read_by_agent,
             agent_id,
             host_state,
-            lambda: read_workspace_current_version(
-                agent_address=build_agent_address(agent_id, self.backend_resolver), mngr_caller=self.mngr_caller
-            ),
+            lambda: self._read_current_version(agent_id),
+        )
+
+    def _read_current_version(self, agent_id: AgentId) -> str | None:
+        """The version the workspace's status route names, else the one its git reports.
+
+        The status is asked afresh: one kept from before an update would name the version it left.
+        The git read stays for a workspace that serves no status, and for one whose status names
+        no version. A workspace that status says is too new for this build is asked nothing more.
+        """
+        if self.workspace_routes is not None:
+            status = self.workspace_routes.read_status(agent_id, is_fresh=True)
+            if status.reach is WorkspaceRouteReach.NOT_REACHED or self.workspace_routes.is_status_too_new(
+                agent_id, status
+            ):
+                return None
+            if status.status is not None and status.status.template_ref:
+                return status.status.template_ref
+        return read_workspace_current_version(
+            agent_address=build_agent_address(agent_id, self.backend_resolver), mngr_caller=self.mngr_caller
         )
 
     def _cached_or_fresh(

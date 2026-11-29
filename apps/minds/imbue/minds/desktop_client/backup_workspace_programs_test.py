@@ -10,6 +10,7 @@ The restore-program tests additionally run against a real local restic repo.
 import inspect
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1305,6 +1306,13 @@ def _restore_args(
     ) + extra
 
 
+def _kept_env_paths(code: Path) -> list[Path]:
+    """Every copy of restic.env kept aside in the workspace, the pending one left out."""
+    return sorted(
+        path for path in (code / "data" / ".secrets").glob("restic.env.*") if path.name != "restic.env.pending"
+    )
+
+
 def _supervisorctl_calls(call_log: Path) -> list[str]:
     if not call_log.exists():
         return []
@@ -1363,6 +1371,166 @@ def test_restore_script_rewinds_host_dir_in_place_and_takes_a_safety_snapshot(tm
     assert ("restored-from:" + source_time) in (restored[0].get("tags") or [])
     # It sits on top of the timeline: newer than the pre-restore safety backup.
     assert restored[0]["time"] > safety[0]["time"]
+
+
+@pytest.mark.timeout(120)
+def test_restore_script_clears_a_backup_setup_the_snapshot_caught_unfinished(tmp_path: Path) -> None:
+    host, code, restic_repo = _make_restore_workspace(tmp_path)
+    # The snapshot was taken in the middle of a change of destination: the workspace's own setup had been
+    # asked for another repository, and held the storage offered for it.
+    setup_state_path = code / "data" / ".state" / "backup_setup" / "state.json"
+    setup_state_path.parent.mkdir(parents=True)
+    setup_state_path.write_text('{"destination": "OWN_STORAGE", "state": "INITIALIZING"}\n')
+    pending_env_path = code / "data" / ".secrets" / "restic.env.pending"
+    pending_env_path.write_text("RESTIC_REPOSITORY=s3:https://s3.example/elsewhere\n")
+    _restic_for_test(restic_repo, "backup", str(host))
+    snapshot_id = _snapshot_entries(restic_repo)[0]["id"]
+    # Since then that setup finished or was dropped: the workspace holds neither file now.
+    setup_state_path.unlink()
+    pending_env_path.unlink()
+    env_path = code / "data" / ".secrets" / "restic.env"
+    current_env = env_path.read_text()
+
+    run = _run_program(
+        code,
+        backup_restore,
+        _restore_args(restic_repo, snapshot_id),
+        extra_path=_stub_bin_with_restic(tmp_path),
+        env_overrides={"MNGR_HOST_DIR": str(host)},
+    )
+
+    payload = extract_marker_json(run["stdout"], RESTORE_RESULT_MARKER)
+    assert payload is not None, run
+    assert payload["status"] == "ok", payload
+    # The restore brought both files back with the rest of the snapshot, and dropped them: the workspace
+    # must not take that change of destination up again.
+    assert not setup_state_path.exists()
+    assert not pending_env_path.exists()
+    assert env_path.read_text() == current_env
+    # Storage offered without a password opens nothing, so none of it is kept.
+    assert _kept_env_paths(code) == []
+
+
+@pytest.mark.timeout(120)
+def test_restore_script_keeps_aside_the_password_of_a_backup_setup_the_snapshot_caught_unfinished(
+    tmp_path: Path,
+) -> None:
+    host, code, restic_repo = _make_restore_workspace(tmp_path)
+    # The snapshot was taken after the workspace's own setup made the password of the repository it had been
+    # asked for, and before it installed it: the repository may be initialised with that password already.
+    setup_state_path = code / "data" / ".state" / "backup_setup" / "state.json"
+    setup_state_path.parent.mkdir(parents=True)
+    setup_state_path.write_text('{"destination": "OWN_STORAGE", "state": "INITIALIZING"}\n')
+    secrets_dir = code / "data" / ".secrets"
+    pending_env_path = secrets_dir / "restic.env.pending"
+    pending_env_text = (
+        "# backup-setup request 7d0f\n"
+        "RESTIC_REPOSITORY=s3:https://s3.example/elsewhere\n"
+        "RESTIC_PASSWORD=made-by-the-workspace\n"
+    )
+    pending_env_path.write_text(pending_env_text)
+    pending_env_path.chmod(0o644)
+    _restic_for_test(restic_repo, "backup", str(host))
+    snapshot_id = _snapshot_entries(restic_repo)[0]["id"]
+    setup_state_path.unlink()
+    pending_env_path.unlink()
+
+    run = _run_program(
+        code,
+        backup_restore,
+        _restore_args(restic_repo, snapshot_id),
+        extra_path=_stub_bin_with_restic(tmp_path),
+        env_overrides={"MNGR_HOST_DIR": str(host)},
+    )
+
+    payload = extract_marker_json(run["stdout"], RESTORE_RESULT_MARKER)
+    assert payload is not None, run
+    assert payload["status"] == "ok", payload
+    assert not setup_state_path.exists()
+    assert not pending_env_path.exists()
+    # The one kept copy carries the name the workspace's setup reads its kept copies by.
+    (kept_env_path,) = _kept_env_paths(code)
+    assert re.fullmatch(r"restic\.env\.\d{8}T\d{6}Z", kept_env_path.name)
+    assert kept_env_path.read_text() == pending_env_text
+    assert kept_env_path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.timeout(120)
+def test_restore_script_keeps_aside_the_password_of_a_backup_setup_the_workspace_has_not_finished(
+    tmp_path: Path,
+) -> None:
+    host, code, restic_repo = _make_restore_workspace(tmp_path)
+    _restic_for_test(restic_repo, "backup", str(host))
+    snapshot_id = _snapshot_entries(restic_repo)[0]["id"]
+    # Since the snapshot the workspace was asked for another repository, made its password, and failed before
+    # it installed it: the repository may be initialised with that password already.
+    setup_state_path = code / "data" / ".state" / "backup_setup" / "state.json"
+    setup_state_path.parent.mkdir(parents=True)
+    setup_state_path.write_text('{"destination": "OWN_STORAGE", "state": "FAILED"}\n')
+    pending_env_path = code / "data" / ".secrets" / "restic.env.pending"
+    pending_env_text = (
+        "RESTIC_REPOSITORY=s3:https://s3.example/asked-since-the-snapshot\nRESTIC_PASSWORD=made-since-the-snapshot\n"
+    )
+    pending_env_path.write_text(pending_env_text)
+    pending_env_path.chmod(0o644)
+
+    run = _run_program(
+        code,
+        backup_restore,
+        _restore_args(restic_repo, snapshot_id),
+        extra_path=_stub_bin_with_restic(tmp_path),
+        env_overrides={"MNGR_HOST_DIR": str(host)},
+    )
+
+    payload = extract_marker_json(run["stdout"], RESTORE_RESULT_MARKER)
+    assert payload is not None, run
+    assert payload["status"] == "ok", payload
+    # The snapshot has neither file, and the restore deletes what the snapshot lacks.
+    assert not setup_state_path.exists()
+    assert not pending_env_path.exists()
+    (kept_env_path,) = _kept_env_paths(code)
+    assert re.fullmatch(r"restic\.env\.\d{8}T\d{6}Z", kept_env_path.name)
+    assert kept_env_path.read_text() == pending_env_text
+    assert kept_env_path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.timeout(120)
+def test_restore_script_keeps_the_credentials_the_workspace_kept_aside_since_the_snapshot(tmp_path: Path) -> None:
+    host, code, restic_repo = _make_restore_workspace(tmp_path)
+    secrets_dir = code / "data" / ".secrets"
+    kept_before_the_snapshot = secrets_dir / "restic.env.20250101T000000Z"
+    kept_before_the_snapshot.write_text("RESTIC_REPOSITORY=rest:https://store.example/first\nRESTIC_PASSWORD=first\n")
+    _restic_for_test(restic_repo, "backup", str(host))
+    snapshot_id = _snapshot_entries(restic_repo)[0]["id"]
+    # Since the snapshot the workspace changed destination twice within one second, keeping each env it replaced.
+    kept_since_the_snapshot = {
+        secrets_dir / "restic.env.20260101T000000Z": "RESTIC_REPOSITORY=s3:https://s3.example/second\n"
+        "RESTIC_PASSWORD=second\n",
+        secrets_dir / "restic.env.20260101T000000Z-1": "RESTIC_REPOSITORY=s3:https://s3.example/third\n"
+        "RESTIC_PASSWORD=third\n",
+    }
+    for kept_path, kept_text in kept_since_the_snapshot.items():
+        kept_path.write_text(kept_text)
+        kept_path.chmod(0o600)
+    (secrets_dir / "notes.txt").write_text("not a kept env\n")
+
+    run = _run_program(
+        code,
+        backup_restore,
+        _restore_args(restic_repo, snapshot_id),
+        extra_path=_stub_bin_with_restic(tmp_path),
+        env_overrides={"MNGR_HOST_DIR": str(host)},
+    )
+
+    payload = extract_marker_json(run["stdout"], RESTORE_RESULT_MARKER)
+    assert payload is not None, run
+    assert payload["status"] == "ok", payload
+    # The snapshot lacks the two newer copies, and the restore deletes what the snapshot lacks.
+    assert not (secrets_dir / "notes.txt").exists()
+    for kept_path, kept_text in kept_since_the_snapshot.items():
+        assert kept_path.read_text() == kept_text
+        assert kept_path.stat().st_mode & 0o777 == 0o600
+    assert kept_before_the_snapshot.read_text().endswith("RESTIC_PASSWORD=first\n")
 
 
 @pytest.mark.timeout(120)
@@ -1887,6 +2055,56 @@ def test_restore_script_resumes_services_when_the_restic_restore_fails(tmp_path:
     assert calls.index("stop all") < calls.index("reload")
     # Nothing was mutated: the injected failure fired before restic wrote.
     assert (code / "file.txt").read_text() == "version 2\n"
+
+
+@pytest.mark.timeout(120)
+def test_restore_script_keeps_the_current_backup_state_when_the_restore_fails_after_rewriting_the_tree(
+    tmp_path: Path,
+) -> None:
+    host, code, restic_repo = _make_restore_workspace(tmp_path)
+    env_path = code / "data" / ".secrets" / "restic.env"
+    current_env = env_path.read_text()
+    # The snapshot was taken while the workspace backed up elsewhere and was in the middle of a change of
+    # destination. Its repository is this same one, so the restore step can read it with either file.
+    setup_state_path = code / "data" / ".state" / "backup_setup" / "state.json"
+    setup_state_path.parent.mkdir(parents=True)
+    setup_state_path.write_text('{"destination": "OWN_STORAGE", "state": "INITIALIZING"}\n')
+    pending_env_path = code / "data" / ".secrets" / "restic.env.pending"
+    pending_env_path.write_text("RESTIC_REPOSITORY=s3:https://s3.example/elsewhere\n")
+    env_path.write_text(current_env + "SNAPSHOT_ONLY_VARIABLE=1\n")
+    env_path.chmod(0o644)
+    _restic_for_test(restic_repo, "backup", str(host))
+    snapshot_id = _snapshot_entries(restic_repo)[0]["id"]
+    setup_state_path.unlink()
+    pending_env_path.unlink()
+    env_path.write_text(current_env)
+    call_log = tmp_path / "supervisorctl-calls.log"
+    # The restore step rewrites the tree and then reports a failure, as one that failed part of the way does.
+    restore_that_fails_late = (
+        "#!/bin/bash\n"
+        f'if [ "$1" = "restore" ]; then "{_real_restic_path()}" "$@"; echo "injected late failure" >&2; exit 1; fi\n'
+        f'exec "{_real_restic_path()}" "$@"\n'
+    )
+
+    run = _run_program(
+        code,
+        backup_restore,
+        _restore_args(restic_repo, snapshot_id),
+        extra_path=_stub_bin_with_restic(
+            tmp_path, supervisorctl_call_log=call_log, restic_script=restore_that_fails_late
+        ),
+        env_overrides={"MNGR_HOST_DIR": str(host)},
+    )
+
+    payload = extract_marker_json(run["stdout"], RESTORE_RESULT_MARKER)
+    assert payload is not None, run
+    assert payload["status"] == "failed", payload
+    assert payload["services_restarted"] is True
+    # The services come back on the credentials the workspace had, and on no setup the snapshot held.
+    assert env_path.read_text() == current_env
+    assert env_path.stat().st_mode & 0o777 == 0o600
+    assert not setup_state_path.exists()
+    assert not pending_env_path.exists()
 
 
 @pytest.mark.timeout(120)

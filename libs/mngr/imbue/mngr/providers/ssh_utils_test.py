@@ -65,7 +65,7 @@ from imbue.mngr.utils.testing import allow_warnings
 
 
 def test_generate_ssh_keypair_produces_ed25519_openssh_format() -> None:
-    """Client keypairs are Ed25519 (owner-exec envelope auth accepts only Ed25519)."""
+    """Client keypairs are Ed25519, in OpenSSH form."""
     private_pem, public_openssh = generate_ssh_keypair()
     private_key = load_ssh_private_key(private_pem.encode("utf-8"), password=None)
     assert isinstance(private_key, ed25519.Ed25519PrivateKey)

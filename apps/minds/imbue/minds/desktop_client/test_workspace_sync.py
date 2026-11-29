@@ -9,16 +9,24 @@ tests.
 """
 
 import json
+import os
+from base64 import b64decode
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from pydantic import SecretStr
 
 from imbue.imbue_common.model_update import to_update
+from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
+from imbue.minds.desktop_client.backup_env_store import archive_canonical_env
+from imbue.minds.desktop_client.backup_env_store import canonical_env_path
+from imbue.minds.desktop_client.backup_env_store import list_archived_envs
 from imbue.minds.desktop_client.backup_env_store import read_canonical_env
 from imbue.minds.desktop_client.backup_env_store import write_canonical_env
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
@@ -27,6 +35,8 @@ from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_profiled_device_for_test
 from imbue.minds.desktop_client.conftest import make_profiled_device_with_connections_for_test
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
+from imbue.minds.desktop_client.conftest import rewrite_record_secrets_as_another_client
+from imbue.minds.desktop_client.conftest import write_replica_as_an_earlier_build
 from imbue.minds.desktop_client.connections.data_types import ConnectionAvailability
 from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
@@ -42,9 +52,10 @@ from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.sync_scheduler import WorkspaceSyncScheduler
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.testing import generate_test_ssh_private_key
+from imbue.minds.desktop_client.workspace_record_changes import RecordSecretsActionKind
+from imbue.minds.desktop_client.workspace_record_changes import SUPPORTED_PAYLOAD_FORMAT
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
-from imbue.minds.desktop_client.workspace_record_store import SUPPORTED_PAYLOAD_FORMAT
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.desktop_client.workspace_record_store import encode_encrypted_secrets
 from imbue.mngr.primitives import AgentId
@@ -56,6 +67,8 @@ from imbue.mngr.providers.host_key_store import load_current_host_key_pins
 from imbue.mngr.providers.host_key_store import load_host_key_record
 from imbue.mngr.providers.host_key_store import parse_known_hosts_address
 from imbue.mngr.providers.host_key_store import pin_host_key
+from imbue.mngr_imbue_cloud.providers.adoption import BoundEndpoints
+from imbue.mngr_imbue_cloud.providers.adoption import record_bound_endpoints
 
 _USER_ID = "11111111-2222-3333-4444-555555555555"
 _EMAIL = "sync-user@example.com"
@@ -613,7 +626,7 @@ def test_sweep_leaves_a_device_hosted_connection_rows_key_dir_alone_when_its_row
     assert (modal_paths.per_host_dir / "modal_ssh_key").is_file()
 
 
-def test_producer_repushes_secrets_when_the_material_changes(tmp_path: Path) -> None:
+def test_a_change_of_backup_destination_told_to_the_store_reaches_the_record(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     cli.add_account(user_id=_USER_ID, email=_EMAIL)
     paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
@@ -632,10 +645,14 @@ def test_producer_repushes_secrets_when_the_material_changes(tmp_path: Path) -> 
     store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
     assert int(str(cli.sync_records_by_email[_EMAIL][str(agent_id)]["revision"])) == revision_before
 
-    # The backup env rotates; the next reconcile re-pushes the secrets.
+    # The backups move to another repository, and whatever moved them tells the store.
     write_canonical_env(paths_a, agent_id, "RESTIC_REPOSITORY=s3:v2-rotated\n")
-    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    session_a.set_backup_credentials_in_record(str(agent_id))
     assert int(str(cli.sync_records_by_email[_EMAIL][str(agent_id)]["revision"])) > revision_before
+    secrets = _server_secrets(paths_a, cli, agent_id)
+    assert secrets["restic_env"] == "RESTIC_REPOSITORY=s3:v2-rotated\n"
+    # The first repository's credentials hold the only password that opens it, so they are kept.
+    assert secrets["restic_env_archived"] == {"s3:v1": "RESTIC_REPOSITORY=s3:v1\n"}
 
     # A fresh install decrypts the rotated env.
     paths_b, store_b, _, _ = make_profiled_device_for_test(tmp_path, "desktop", cli)
@@ -648,36 +665,233 @@ def test_producer_repushes_secrets_when_the_material_changes(tmp_path: Path) -> 
     assert payload.restic_env == "RESTIC_REPOSITORY=s3:v2-rotated\n"
 
 
-def test_non_contributor_never_clobbers_anothers_secrets_with_partial_material(tmp_path: Path) -> None:
+def _server_secrets(paths: InstallationPaths, cli: FakeImbueCloudCli, agent_id: AgentId) -> dict[str, object]:
+    """The encrypted part of the record the fake connector holds, decrypted with this device's key."""
+    dek = load_dek(paths, _USER_ID)
+    assert dek is not None
+    blob = cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"]
+    assert isinstance(blob, str)
+    return json.loads(decrypt_secrets(dek, b64decode(blob)))
+
+
+def _rewrite_server_secrets(
+    paths: InstallationPaths, cli: FakeImbueCloudCli, agent_id: AgentId, secrets: Mapping[str, object]
+) -> None:
+    """Have another client store ``secrets`` as the encrypted part of the record the fake connector holds."""
+    dek = load_dek(paths, _USER_ID)
+    assert dek is not None
+    rewrite_record_secrets_as_another_client(cli, _EMAIL, agent_id, dek, secrets)
+
+
+def test_a_device_with_partial_material_fills_what_the_record_lacks_and_replaces_nothing(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     cli.add_account(user_id=_USER_ID, email=_EMAIL)
     agent_id, host_id, _, _ = _provision_cloud_workspace_on_device_a(tmp_path, cli)
-    blob_before = cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"]
 
     # Device B is unlocked, sees the cloud workspace in its own discovery, and
-    # holds only PARTIAL local material (a backup env, no SSH key). Its
-    # reconcile must not replace the record's full secrets with that view.
+    # holds only PARTIAL local material: a backup env the record lacks, and no
+    # SSH key. Its reconcile adds the env and leaves the record's key material.
     paths_b, store_b, _, _ = make_profiled_device_for_test(tmp_path, "desktop", cli)
     store_b.reconcile({_USER_ID: _EMAIL}, make_resolver_with_data(agents_json=json.dumps({"agents": []})))
     assert store_b.unlock_account(_USER_ID, _EMAIL, SecretStr(_PASSWORD)) is True
+    secrets_before = _server_secrets(paths_b, cli, agent_id)
+    assert secrets_before.get("restic_env") is None
     write_canonical_env(paths_b, agent_id, "RESTIC_REPOSITORY=s3:partial-view\n")
 
     resolver_b = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
     store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
 
-    assert cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"] == blob_before
+    assert _server_secrets(paths_b, cli, agent_id) == {
+        **secrets_before,
+        "restic_env": "RESTIC_REPOSITORY=s3:partial-view\n",
+    }
 
 
-def test_desktop_push_in_a_cas_window_rebases_once_and_converges(tmp_path: Path) -> None:
+def test_a_device_without_a_backup_env_never_blanks_the_one_another_client_stored(tmp_path: Path) -> None:
+    """The web client sets up a workspace's backups. A desktop that holds no env for it, and whose own
+    key material then changes, writes that change and leaves the backup credentials in the record."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+
+    # Another client stores backup credentials in the record's encrypted part.
+    web_env = "RESTIC_REPOSITORY=rest:https://backups.example/u/w/\nRESTIC_PASSWORD=from-the-web\n"
+    _rewrite_server_secrets(paths_a, cli, agent_id, {**_server_secrets(paths_a, cli, agent_id), "restic_env": web_env})
+
+    # Before the desktop has read that write, its host's key is rotated on this device.
+    rotated_pin = f"[198.51.100.7]:22001 ssh-ed25519 AAAAROTATED{uuid4().hex}"
+    (_cloud_host_key_dir(profile_a, host_id) / "known_hosts").write_text(rotated_pin + "\n")
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+
+    secrets_after = _server_secrets(paths_a, cli, agent_id)
+    assert secrets_after["restic_env"] == web_env
+    assert rotated_pin in str(secrets_after["ssh_known_hosts"])
+
+    # And the desktop's own copy of the env is rebuilt from the record.
+    store_a.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    assert read_canonical_env(paths_a, agent_id) == web_env
+
+
+def test_a_key_rotation_an_earlier_build_never_wrote_is_kept_and_written_after_the_update(tmp_path: Path) -> None:
+    """An earlier build kept a rotation of a host's keys as a rebuilt encrypted part in its dirty row. The
+    first pass after the update leaves the rotated files as they are, where the record's older material
+    would lock this device out of the host, and the next pass writes them to the record."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    record_before_the_rotation = dict(cli.sync_records_by_email[_EMAIL][str(agent_id)])
+    known_hosts_path = _cloud_host_key_dir(profile_a, host_id) / "known_hosts"
+    rotated_pin = f"[198.51.100.7]:22001 ssh-ed25519 AAAAROTATED{uuid4().hex}"
+    known_hosts_path.write_text(rotated_pin + "\n")
+    # What that build's row held: the encrypted part rebuilt from the rotated files, at the revision it
+    # last read, with no word of what it owed. The connector never got it.
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    (row_after_the_rotation,) = store_a.list_records(_USER_ID)
+    cli.sync_records_by_email[_EMAIL][str(agent_id)] = record_before_the_rotation
+    write_replica_as_an_earlier_build(
+        paths_a,
+        _USER_ID,
+        row_after_the_rotation.model_copy_update(
+            to_update(row_after_the_rotation.field_ref().revision, int(str(record_before_the_rotation["revision"]))),
+            to_update(row_after_the_rotation.field_ref().is_dirty, True),
+        ),
+    )
+    updated_store = WorkspaceRecordStore(
+        paths=paths_a,
+        mngr_host_dir=store_a.mngr_host_dir,
+        cli=cli,
+        device_id=store_a.device_id,
+        device_label=store_a.device_label,
+        connection_store=store_a.connection_store,
+    )
+
+    updated_store.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    updated_store.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+
+    assert rotated_pin in known_hosts_path.read_text()
+    assert updated_store.list_records(_USER_ID)[0].pending_secrets_actions == (
+        RecordSecretsActionKind.SET_HOST_ACCESS,
+    )
+
+    updated_store.reconcile({_USER_ID: _EMAIL}, resolver_a)
+
+    assert rotated_pin in str(_server_secrets(paths_a, cli, agent_id)["ssh_known_hosts"])
+    assert updated_store.list_records(_USER_ID)[0].pending_secrets_actions == ()
+
+
+def test_turning_backups_off_archives_the_credentials_in_the_record_and_on_other_devices(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    env = "RESTIC_REPOSITORY=s3:v1\nRESTIC_PASSWORD=one\n"
+    write_canonical_env(paths_a, agent_id, env)
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    paths_b, store_b, session_b, _ = make_profiled_device_for_test(tmp_path, "desktop", cli)
+    resolver_b = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    assert store_b.unlock_account(_USER_ID, _EMAIL, SecretStr(_PASSWORD)) is True
+    store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    assert read_canonical_env(paths_b, agent_id) == env
+
+    # Device A turns backups off: its env is archived, and the store is told.
+    archive_canonical_env(paths_a, agent_id, now=datetime.now(timezone.utc))
+    session_a.archive_backup_credentials_in_record(str(agent_id))
+
+    # The record keeps the credentials, which hold the repository's only password, and none is in use.
+    archived_secrets = _server_secrets(paths_a, cli, agent_id)
+    assert "restic_env" not in archived_secrets
+    assert archived_secrets["restic_env_archived"] == {"s3:v1": env}
+    # A's own sync does not put the env back from the record.
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    store_a.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    assert read_canonical_env(paths_a, agent_id) is None
+    # B still holds the env when it reads the record. Its sync does not put the env back in use from
+    # its file, and it archives its own copy.
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    assert _server_secrets(paths_a, cli, agent_id) == archived_secrets
+    store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    assert _server_secrets(paths_a, cli, agent_id) == archived_secrets
+    assert read_canonical_env(paths_b, agent_id) is None
+    assert [archive.path.read_text() for archive in list_archived_envs(paths_b, agent_id)] == [env]
+
+    # An env that turns up on B again is not read as backups turned on: nobody told the store.
+    write_canonical_env(paths_b, agent_id, env)
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    assert _server_secrets(paths_a, cli, agent_id) == archived_secrets
+
+    # Turning them on again on B, for the same repository, is told, and puts the credentials back in use.
+    session_b.set_backup_credentials_in_record(str(agent_id))
+    assert _server_secrets(paths_a, cli, agent_id) == {**archived_secrets, "restic_env": env}
+
+
+def test_an_env_put_back_while_backups_were_being_turned_off_does_not_turn_them_on_again(tmp_path: Path) -> None:
+    """Turning backups off archives the env, then takes seconds to reach the workspace before the record
+    is told. A backup status request in between writes the env back from the record."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    env = "RESTIC_REPOSITORY=s3:v1\nRESTIC_PASSWORD=one\n"
+    write_canonical_env(paths_a, agent_id, env)
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+
+    archive_canonical_env(paths_a, agent_id, now=datetime.now(timezone.utc))
+    assert store_a.materialize_env_from_record(str(agent_id)) is True
+    session_a.archive_backup_credentials_in_record(str(agent_id))
+
+    assert read_canonical_env(paths_a, agent_id) is None
+    assert [archive.path.read_text() for archive in list_archived_envs(paths_a, agent_id)] == [env, env]
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    store_a.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    assert "restic_env" not in _server_secrets(paths_a, cli, agent_id)
+    assert read_canonical_env(paths_a, agent_id) is None
+
+
+def test_a_payload_of_a_newer_format_that_shows_no_backup_env_does_not_archive_this_devices(tmp_path: Path) -> None:
+    """A newer app may keep the backup credentials under a key this one does not read, so their absence
+    from such a payload is not another device turning backups off."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    env = "RESTIC_REPOSITORY=s3:v1\nRESTIC_PASSWORD=one\n"
+    write_canonical_env(paths_a, agent_id, env)
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    store_a.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+
+    newer_payload = {
+        **{name: value for name, value in _server_secrets(paths_a, cli, agent_id).items() if name != "restic_env"},
+        "payload_format": SUPPORTED_PAYLOAD_FORMAT + 1,
+        "backup": {"restic_env": env},
+    }
+    _rewrite_server_secrets(paths_a, cli, agent_id, newer_payload)
+
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    store_a.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+
+    assert read_canonical_env(paths_a, agent_id) == env
+    assert _server_secrets(paths_a, cli, agent_id) == newer_payload
+
+
+def test_desktop_push_in_a_cas_window_is_rebuilt_on_the_stored_record_and_keeps_both_edits(tmp_path: Path) -> None:
     """Desktop and web editing one record inside one CAS window converges.
 
     The web client edited the record (bumping the server revision) between the
-    desktop's read and its push. The desktop's push conflicts, rebases once
-    onto the stored revision, and lands -- last actor wins outright for the
-    desktop (the documented ``_push_record`` semantics: its pushes come from
-    synchronous user actions), so the desktop's field values replace the
-    web's, and the replica converges on the server revision with no dirty row
-    left behind.
+    desktop's read and its push. The desktop's push is refused and built again
+    on the record the refusal answered, naming the one field the desktop
+    changed, so the web's edit of another field stands. The replica converges
+    on the stored record with no dirty row left behind.
     """
     cli = make_fake_imbue_cloud_cli()
     cli.add_account(user_id=_USER_ID, email=_EMAIL)
@@ -690,7 +904,7 @@ def test_desktop_push_in_a_cas_window_rebases_once_and_converges(tmp_path: Path)
     server_rows = cli.sync_records_by_email[_EMAIL]
     assert int(str(server_rows[str(agent_id)]["revision"])) == 1
 
-    # The web chrome edits the record concurrently: revision 2 with a color
+    # The web client edits the record concurrently: revision 2 with a color
     # the desktop's replica has never seen.
     server_rows[str(agent_id)] = {
         **server_rows[str(agent_id)],
@@ -700,7 +914,7 @@ def test_desktop_push_in_a_cas_window_rebases_once_and_converges(tmp_path: Path)
     }
 
     # The desktop renames from its stale replica (still at revision 1): the
-    # push conflicts, rebases onto the stored revision, and wins.
+    # push is refused, and the rename is applied to the stored record.
     stale_record = next(record for record in store_a.list_records(_USER_ID) if record.host_id == str(host_id))
     assert stale_record.revision == 1
     renamed = stale_record.model_copy_update(
@@ -710,16 +924,16 @@ def test_desktop_push_in_a_cas_window_rebases_once_and_converges(tmp_path: Path)
 
     stored_row = server_rows[str(agent_id)]
     assert int(str(stored_row["revision"])) == 3
+    # Both clients named the name, so the later write has it. Only the web
+    # named the color, so it is the web's.
     assert stored_row["display_name"] == "desktop-name"
-    # Last-actor-wins is deliberate: the desktop's full local content replaced
-    # the web's edit (its color went with it). The web side is the merging
-    # side -- pushRecordWithCas re-applies its edit over the stored row.
-    assert stored_row["color"] is None
+    assert stored_row["color"] == "#ff0000"
 
-    # The replica converged: server revision acknowledged, nothing dirty.
+    # The replica converged on the stored record: nothing dirty, and the web's color with it.
     converged = next(record for record in store_a.list_records(_USER_ID) if record.host_id == str(host_id))
     assert converged.revision == 3
     assert converged.is_dirty is False
+    assert converged.color == "#ff0000"
 
 
 def test_import_applies_synced_pins_as_user_origin_through_the_store(tmp_path: Path) -> None:
@@ -806,11 +1020,12 @@ def test_a_metadata_only_revision_advance_does_not_clobber_a_local_rotation(tmp_
     assert old_line not in content
 
 
-def test_a_drifted_local_env_is_converged_to_the_record_and_never_pushed(tmp_path: Path) -> None:
+def test_a_drifted_local_env_is_converged_to_the_record_and_kept_as_an_archive(tmp_path: Path) -> None:
     """A device holding an env that differs from the record's converges to the
-    record on its first gated apply (record-wins for material this device did
-    not produce), and its reconcile pushes nothing -- the stale view can
-    neither linger locally nor clobber the record."""
+    record on its first gated apply (record-wins for credentials nobody told
+    the store of). The env it held opens another repository and may hold that
+    repository's only password, so it is kept as an archive, on the device and
+    in the record, and is never put in use."""
     cli = make_fake_imbue_cloud_cli()
     cli.add_account(user_id=_USER_ID, email=_EMAIL)
 
@@ -827,27 +1042,65 @@ def test_a_drifted_local_env_is_converged_to_the_record_and_never_pushed(tmp_pat
     resolver_b = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
     store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
     assert store_b.unlock_account(_USER_ID, _EMAIL, SecretStr(_PASSWORD)) is True
-    write_canonical_env(paths_b, agent_id, "RESTIC_REPOSITORY=s3:elsewhere\nRESTIC_PASSWORD=drifted\n")
+    drifted_env = "RESTIC_REPOSITORY=s3:elsewhere\nRESTIC_PASSWORD=drifted\n"
+    write_canonical_env(paths_b, agent_id, drifted_env)
     assert store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL) is True
 
-    # B's drifted env was replaced by the record's.
+    # B's drifted env was replaced by the record's, and kept aside.
     assert read_canonical_env(paths_b, agent_id) == record_env
+    assert [archive.path.read_text() for archive in list_archived_envs(paths_b, agent_id)] == [drifted_env]
 
-    # And B's reconcile pushes nothing: local now equals the record.
+    # B's reconcile fills the record's archive with it, and leaves the credentials in use alone.
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    secrets = _server_secrets(paths_b, cli, agent_id)
+    assert secrets["restic_env"] == record_env
+    assert secrets["restic_env_archived"] == {"s3:elsewhere": drifted_env}
+
+    # Nothing is left to write after that.
     revision_before = int(str(cli.sync_records_by_email[_EMAIL][str(agent_id)]["revision"]))
     store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
     assert int(str(cli.sync_records_by_email[_EMAIL][str(agent_id)]["revision"])) == revision_before
-    synced = next(record for record in store_b.list_records(_USER_ID) if record.host_id == str(host_id))
-    payload = store_b.decrypt_record_secrets(_USER_ID, synced)
-    assert payload is not None
-    assert payload.restic_env == record_env
+    assert len(list_archived_envs(paths_b, agent_id)) == 1
+
+
+def test_a_backup_env_that_cannot_be_converged_is_left_for_the_next_pass(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root creates a file in a directory whatever its mode, so no failed write can be staged")
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    record_env = "RESTIC_REPOSITORY=s3:https://r2.example/bucket\nRESTIC_PASSWORD=record-pass\n"
+    write_canonical_env(paths_a, agent_id, record_env)
+    store_a.reconcile({_USER_ID: _EMAIL}, _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws"))
+    paths_b, store_b, _, _ = make_profiled_device_for_test(tmp_path, "desktop", cli)
+    store_b.reconcile({_USER_ID: _EMAIL}, make_resolver_with_data(agents_json=json.dumps({"agents": []})))
+    assert store_b.unlock_account(_USER_ID, _EMAIL, SecretStr(_PASSWORD)) is True
+    drifted_env = "RESTIC_REPOSITORY=s3:elsewhere\nRESTIC_PASSWORD=drifted\n"
+    write_canonical_env(paths_b, agent_id, drifted_env)
+    # A directory nothing can be created in makes every write beside the env fail.
+    env_dir = canonical_env_path(paths_b, agent_id).parent
+    env_dir.chmod(0o500)
+    try:
+        store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    finally:
+        env_dir.chmod(0o700)
+
+    assert read_canonical_env(paths_b, agent_id) == drifted_env
+    assert store_b.list_records(_USER_ID)[0].last_applied_secrets_revision is None
+
+    store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    assert read_canonical_env(paths_b, agent_id) == record_env
 
 
 def test_a_locally_newer_env_is_never_clobbered_and_propagates_outward(tmp_path: Path) -> None:
     """The env producer's protection: after a device re-provisions backups
-    locally, the (older) record payload matches its parity stamp, so the gate
-    stays closed and materialization cannot overwrite the fresh env -- and the
-    device's next reconcile pushes it, converging the OTHER devices instead."""
+    locally and tells the store, the change is owed to the record, so
+    materialization cannot overwrite the fresh env with the record's older
+    one -- and the device's next write delivers it, converging the OTHER
+    devices instead."""
     cli = make_fake_imbue_cloud_cli()
     cli.add_account(user_id=_USER_ID, email=_EMAIL)
 
@@ -857,24 +1110,52 @@ def test_a_locally_newer_env_is_never_clobbered_and_propagates_outward(tmp_path:
     resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
     write_canonical_env(paths_a, agent_id, "RESTIC_REPOSITORY=s3:v1\nRESTIC_PASSWORD=one\n")
     store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
-    paths_b, store_b, _, _ = make_profiled_device_for_test(tmp_path, "desktop", cli)
+    paths_b, store_b, session_b, _ = make_profiled_device_for_test(tmp_path, "desktop", cli)
     resolver_b = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
     store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
     assert store_b.unlock_account(_USER_ID, _EMAIL, SecretStr(_PASSWORD)) is True
     assert store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL) is True
 
-    # B re-provisions backups locally (env v2). A materialize pass running
-    # before any reconcile must not clobber it with the record's v1.
+    # B re-provisions backups locally (env v2) while the connector cannot be
+    # reached. A materialize pass running before the change reaches the record
+    # must not clobber it with the record's v1.
     new_env = "RESTIC_REPOSITORY=s3:v2-reprovisioned\nRESTIC_PASSWORD=two\n"
     write_canonical_env(paths_b, agent_id, new_env)
+    cli.is_sync_offline = True
+    session_b.set_backup_credentials_in_record(str(agent_id))
     store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
     assert read_canonical_env(paths_b, agent_id) == new_env
+    cli.is_sync_offline = False
 
-    # B's reconcile re-pushes the record; A converges on its next pass.
+    # B's reconcile writes the owed change; A converges on its next pass, and keeps the env it replaces.
     store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
     store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
     store_a.materialize_account_synced_secrets(_USER_ID, _EMAIL)
     assert read_canonical_env(paths_a, agent_id) == new_env
+    assert [archive.path.read_text() for archive in list_archived_envs(paths_a, agent_id)] == [
+        "RESTIC_REPOSITORY=s3:v1\nRESTIC_PASSWORD=one\n"
+    ]
+
+
+def test_an_env_change_nobody_told_the_store_of_is_never_written_to_the_record(tmp_path: Path) -> None:
+    """Nothing about a workspace's backup credentials is read from the env files: a differing env on a
+    device says nothing of what the workspace uses, so the record keeps the credentials it holds."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    record_env = "RESTIC_REPOSITORY=s3:v1\nRESTIC_PASSWORD=one\n"
+    write_canonical_env(paths_a, agent_id, record_env)
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    store_a.materialize_account_synced_secrets(_USER_ID, _EMAIL)
+    secrets_before = _server_secrets(paths_a, cli, agent_id)
+
+    write_canonical_env(paths_a, agent_id, "RESTIC_REPOSITORY=s3:v2\nRESTIC_PASSWORD=two\n")
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+
+    assert _server_secrets(paths_a, cli, agent_id) == secrets_before
 
 
 def test_env_convergence_covers_rows_hosted_on_another_device(tmp_path: Path) -> None:
@@ -903,10 +1184,10 @@ def test_env_convergence_covers_rows_hosted_on_another_device(tmp_path: Path) ->
     store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
     assert read_canonical_env(paths_b, agent_id) is not None
 
-    # A rotates the backup env and re-pushes; B converges on its next pass.
+    # A moves the backups to another repository and tells the store; B converges on its next pass.
     rotated_env = "RESTIC_REPOSITORY=s3:v2-rotated\nRESTIC_PASSWORD=two\n"
     write_canonical_env(paths_a, agent_id, rotated_env)
-    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    session_a.set_backup_credentials_in_record(str(agent_id))
     store_b.reconcile({_USER_ID: _EMAIL}, empty_resolver)
     store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL)
     assert read_canonical_env(paths_b, agent_id) == rotated_env
@@ -1169,10 +1450,8 @@ def test_a_format_1_imbue_cloud_payload_still_materializes_after_the_format_bump
     private_key = generate_test_ssh_private_key()
     known_hosts_line = f"[198.51.100.7]:22001 ssh-ed25519 AAAATESTPIN{uuid4().hex}"
     legacy_payload = {"payload_format": 1, "ssh_private_key": private_key, "ssh_known_hosts": known_hosts_line + "\n"}
-    store_a.upsert_local_record(
-        _USER_ID,
-        _EMAIL,
-        ReplicaRecord(
+    cli.sync_records_by_email[_EMAIL] = {
+        str(agent_id): ReplicaRecord(
             host_id=str(host_id),
             agent_id=str(agent_id),
             display_name="old-client-ws",
@@ -1180,8 +1459,8 @@ def test_a_format_1_imbue_cloud_payload_still_materializes_after_the_format_bump
             hosting_device_id=None,
             state=RECORD_STATE_ACTIVE,
             encrypted_secrets=encode_encrypted_secrets(dek, json.dumps(legacy_payload).encode("utf-8")),
-        ),
-    )
+        ).to_wire(1)
+    }
 
     _, store_b, _, profile_b = make_profiled_device_for_test(tmp_path, "desktop", cli)
     store_b.reconcile({_USER_ID: _EMAIL}, make_resolver_with_data(agents_json=json.dumps({"agents": []})))
@@ -1347,3 +1626,304 @@ def test_a_device_holding_a_mirror_the_server_lacks_uploads_it(tmp_path: Path) -
     WorkspaceSyncScheduler(record_store=store_a, session_store=session_a, resolver=empty_resolver).run_one_pass()
 
     assert cli.sync_bundle_by_email[_EMAIL] == bundle
+
+
+# The key a workspace's doorway signs its answers with (specs/web-desktop-consolidation/phase_9_signed_path.md, 4.9)
+
+_CLOUD_MACHINE_ADDRESS = "198.51.100.7"
+_CLOUD_MACHINE_PORT = 22001
+_CLOUD_CONTAINER_PORT = 22002
+_CONTAINER_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContainerHostKey6630"
+
+
+def _key_of_known_hosts_line(known_hosts_line: str) -> str:
+    """The key a known_hosts line pins, as the record names an answer key: its type and its base64, no comment."""
+    _address, key_type, key_base64 = known_hosts_line.split()[:3]
+    return f"{key_type} {key_base64}"
+
+
+def _record_where_the_cloud_machines_pins_sit(key_dir: Path, host_id: HostId) -> None:
+    """What the provider leaves beside a leased host's pins: which endpoint is the machine's, and the container's pin."""
+    record_bound_endpoints(
+        key_dir,
+        BoundEndpoints(
+            vps_address=_CLOUD_MACHINE_ADDRESS,
+            ssh_port=_CLOUD_MACHINE_PORT,
+            container_ssh_port=_CLOUD_CONTAINER_PORT,
+        ),
+    )
+    pin_host_key(
+        key_dir / "known_hosts",
+        _CLOUD_MACHINE_ADDRESS,
+        _CLOUD_CONTAINER_PORT,
+        _CONTAINER_HOST_KEY,
+        host_id,
+        HostKeyOrigin.BOOTSTRAP,
+    )
+
+
+def _server_revision(cli: FakeImbueCloudCli, agent_id: AgentId) -> int:
+    return int(str(cli.sync_records_by_email[_EMAIL][str(agent_id)]["revision"]))
+
+
+def test_the_record_of_a_cloud_workspace_names_its_machines_host_key_before_and_after_adoption(
+    tmp_path: Path,
+) -> None:
+    """The machine's doorway signs with the machine's SSH host key, which adopting the machine rotates."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, bake_time_line = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    key_dir_a = _cloud_host_key_dir(profile_a, host_id)
+    _record_where_the_cloud_machines_pins_sit(key_dir_a, host_id)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    key_before_adoption = _server_secrets(paths_a, cli, agent_id)["doorway_answer_key"]
+    revision_before_adoption = _server_revision(cli, agent_id)
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    revision_after_a_quiet_pass = _server_revision(cli, agent_id)
+
+    rotated_key = f"ssh-ed25519 AAAAROTATEDMACHINEKEY{uuid4().hex}"
+    pin_host_key(
+        key_dir_a / "known_hosts",
+        _CLOUD_MACHINE_ADDRESS,
+        _CLOUD_MACHINE_PORT,
+        f"{rotated_key} root@machine",
+        host_id,
+        HostKeyOrigin.USER,
+    )
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    secrets_after_adoption = _server_secrets(paths_a, cli, agent_id)
+
+    # Never the container's key, which the same store pins at another port of the same address.
+    assert key_before_adoption == _key_of_known_hosts_line(bake_time_line)
+    assert revision_after_a_quiet_pass == revision_before_adoption
+    assert secrets_after_adoption["doorway_answer_key"] == rotated_key
+    # The field is one more member of the encrypted part: the payload format is the one host access needs.
+    assert secrets_after_adoption["payload_format"] == SUPPORTED_PAYLOAD_FORMAT
+
+
+def test_a_device_whose_pins_are_behind_the_record_does_not_put_back_the_key_a_rotation_replaced(
+    tmp_path: Path,
+) -> None:
+    """Another device adopted the machine. Until this one applies the record's pins, its own name the retired key."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    agent_id, host_id, _, _ = _provision_cloud_workspace(paths_a, session_a, profile_a, cli)
+    key_dir_a = _cloud_host_key_dir(profile_a, host_id)
+    _record_where_the_cloud_machines_pins_sit(key_dir_a, host_id)
+    resolver_a = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+
+    # Device B holds the same material, with the machine's endpoint on record as the provider leaves it.
+    _, store_b, _, profile_b = make_profiled_device_for_test(tmp_path, "desktop", cli)
+    resolver_b = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    assert store_b.unlock_account(_USER_ID, _EMAIL, SecretStr(_PASSWORD)) is True
+    assert store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL) is True
+    key_dir_b = _cloud_host_key_dir(profile_b, host_id)
+    record_bound_endpoints(
+        key_dir_b,
+        BoundEndpoints(
+            vps_address=_CLOUD_MACHINE_ADDRESS, ssh_port=_CLOUD_MACHINE_PORT, container_ssh_port=_CLOUD_CONTAINER_PORT
+        ),
+    )
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+
+    rotated_key = f"ssh-ed25519 AAAAROTATEDMACHINEKEY{uuid4().hex}"
+    pin_host_key(
+        key_dir_a / "known_hosts",
+        _CLOUD_MACHINE_ADDRESS,
+        _CLOUD_MACHINE_PORT,
+        rotated_key,
+        host_id,
+        HostKeyOrigin.USER,
+    )
+    store_a.reconcile({_USER_ID: _EMAIL}, resolver_a)
+    revision_after_the_rotation = _server_revision(cli, agent_id)
+
+    # B's pass pulls the rotated record before it has applied the record's pins to its own store.
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    key_after_the_pass_of_the_device_behind = _server_secrets(paths_a, cli, agent_id)["doorway_answer_key"]
+    assert store_b.materialize_account_synced_secrets(_USER_ID, _EMAIL) is True
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+
+    assert key_after_the_pass_of_the_device_behind == rotated_key
+    assert _server_secrets(paths_a, cli, agent_id)["doorway_answer_key"] == rotated_key
+    assert _server_revision(cli, agent_id) == revision_after_the_rotation
+
+
+def test_the_record_of_a_workspace_on_a_vps_names_the_host_key_pinned_for_the_vps(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths, store, session, _, profile = make_profiled_device_with_connections_for_test(tmp_path, "laptop", cli)
+    bundle = set_master_password_for_account(paths, _USER_ID, SecretStr(_PASSWORD))
+    assert bundle is not None
+    cli.sync_bundle_push(_EMAIL, bundle)
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    vps_paths = host_access_paths(profile, "vultr", host_id)
+    assert vps_paths is not None
+    vps_paths.per_host_dir.mkdir(parents=True)
+    (vps_paths.per_host_dir / "vps_ssh_key").write_text(generate_test_ssh_private_key())
+    vps_host_key = f"ssh-ed25519 AAAAVPSHOSTKEY{uuid4().hex}"
+    pin_host_key(
+        vps_paths.pin_store_by_name["vps_known_hosts"], "203.0.113.20", 22, vps_host_key, host_id, HostKeyOrigin.USER
+    )
+    pin_host_key(
+        vps_paths.pin_store_by_name["container_known_hosts"],
+        "203.0.113.20",
+        2222,
+        _CONTAINER_HOST_KEY,
+        host_id,
+        HostKeyOrigin.USER,
+    )
+    resolver = _resolver_with_workspace_on("vultr", agent_id, host_id, "vps-ws")
+    session.associate_workspace(_USER_ID, str(agent_id), resolver)
+
+    store.reconcile({_USER_ID: _EMAIL}, resolver)
+
+    assert _server_secrets(paths, cli, agent_id)["doorway_answer_key"] == vps_host_key
+
+
+def test_the_record_of_a_local_workspace_names_this_computers_doorway_key_once_it_has_web_access(
+    tmp_path: Path,
+) -> None:
+    """A workspace with no machine of its own is served by the doorway of the computer that runs it."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths, store, session, _, profile = make_profiled_device_with_connections_for_test(tmp_path, "laptop", cli)
+    bundle = set_master_password_for_account(paths, _USER_ID, SecretStr(_PASSWORD))
+    assert bundle is not None
+    cli.sync_bundle_push(_EMAIL, bundle)
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    docker_paths = host_access_paths(profile, "docker", host_id)
+    assert docker_paths is not None
+    docker_paths.per_host_dir.mkdir(parents=True)
+    (docker_paths.per_host_dir / "docker_ssh_key").write_text(generate_test_ssh_private_key())
+    # The container's own host key is pinned here too, and is never the doorway's.
+    pin_host_key(
+        docker_paths.pin_store_by_name["known_hosts"],
+        "127.0.0.1",
+        2222,
+        _CONTAINER_HOST_KEY,
+        host_id,
+        HostKeyOrigin.USER,
+    )
+    doorway_key_by_shared_agent_id: dict[str, str] = {}
+    store.local_doorway_answer_key_for = doorway_key_by_shared_agent_id.get
+    resolver = _resolver_with_workspace_on("docker", agent_id, host_id, "docker-ws")
+    session.associate_workspace(_USER_ID, str(agent_id), resolver)
+
+    store.reconcile({_USER_ID: _EMAIL}, resolver)
+    secrets_without_web_access = _server_secrets(paths, cli, agent_id)
+    first_key = f"ssh-ed25519 AAAADOORWAYKEY{uuid4().hex}"
+    doorway_key_by_shared_agent_id[str(agent_id)] = first_key
+    store.reconcile({_USER_ID: _EMAIL}, resolver)
+    key_with_web_access = _server_secrets(paths, cli, agent_id)["doorway_answer_key"]
+    # The doorway lost its key file and made another.
+    second_key = f"ssh-ed25519 AAAADOORWAYKEY{uuid4().hex}"
+    doorway_key_by_shared_agent_id[str(agent_id)] = second_key
+    store.reconcile({_USER_ID: _EMAIL}, resolver)
+    key_after_the_doorway_made_another = _server_secrets(paths, cli, agent_id)["doorway_answer_key"]
+    # Unpublished: nothing takes the key out of the record, which no client reads for a workspace off the web.
+    del doorway_key_by_shared_agent_id[str(agent_id)]
+    store.reconcile({_USER_ID: _EMAIL}, resolver)
+
+    assert "doorway_answer_key" not in secrets_without_web_access
+    assert key_with_web_access == first_key
+    assert key_after_the_doorway_made_another == second_key
+    assert _server_secrets(paths, cli, agent_id)["doorway_answer_key"] == second_key
+
+
+def test_a_workspace_given_web_access_has_its_record_told_the_doorways_key_at_once(tmp_path: Path) -> None:
+    """A publish tells the record without waiting for a sync pass."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths, store, session, _, _profile = make_profiled_device_with_connections_for_test(tmp_path, "laptop", cli)
+    bundle = set_master_password_for_account(paths, _USER_ID, SecretStr(_PASSWORD))
+    assert bundle is not None
+    cli.sync_bundle_push(_EMAIL, bundle)
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    write_canonical_env(paths, agent_id, "RESTIC_REPOSITORY=s3:local-ws\n")
+    session.associate_workspace(
+        _USER_ID, str(agent_id), _resolver_with_workspace_on("lima", agent_id, host_id, "lima-ws")
+    )
+    doorway_key = f"ssh-ed25519 AAAADOORWAYKEY{uuid4().hex}"
+    store.local_doorway_answer_key_for = lambda _agent_id: doorway_key
+    revision_before = _server_revision(cli, agent_id)
+
+    session.set_doorway_answer_key_in_record(str(agent_id))
+    session.set_doorway_answer_key_in_record(str(agent_id))
+
+    assert _server_secrets(paths, cli, agent_id) == {
+        "payload_format": 1,
+        "restic_env": "RESTIC_REPOSITORY=s3:local-ws\n",
+        "doorway_answer_key": doorway_key,
+    }
+    # The second telling found the record naming the key already, and wrote nothing.
+    assert _server_revision(cli, agent_id) == revision_before + 1
+    (row,) = store.list_records(_USER_ID)
+    assert (row.is_dirty, row.pending_secrets_actions) == (False, ())
+
+
+def test_a_write_by_a_client_from_before_the_answer_key_keeps_the_one_the_record_names(tmp_path: Path) -> None:
+    """The web names the key when it creates a workspace. A desktop that knows no such field sets nothing in its place."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    agent_id, host_id, _, _ = _provision_cloud_workspace_on_device_a(tmp_path, cli)
+    paths_b, store_b, _, _ = make_profiled_device_for_test(tmp_path, "desktop", cli)
+    resolver_b = _cloud_resolver_with_workspace(agent_id, host_id, "cloud-ws")
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+    assert store_b.unlock_account(_USER_ID, _EMAIL, SecretStr(_PASSWORD)) is True
+    web_named_key = f"ssh-ed25519 AAAAWEBNAMEDKEY{uuid4().hex}"
+    _rewrite_server_secrets(
+        paths_b, cli, agent_id, {**_server_secrets(paths_b, cli, agent_id), "doorway_answer_key": web_named_key}
+    )
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+
+    # What a desktop of any build does to the encrypted part: set the backup credentials, and fill what it holds.
+    write_canonical_env(paths_b, agent_id, "RESTIC_REPOSITORY=s3:from-the-desktop\n")
+    store_b.set_backup_credentials(str(agent_id), _EMAIL)
+    store_b.set_display_name(str(agent_id), _EMAIL, "renamed")
+    store_b.reconcile({_USER_ID: _EMAIL}, resolver_b)
+
+    secrets = _server_secrets(paths_b, cli, agent_id)
+    assert secrets["restic_env"] == "RESTIC_REPOSITORY=s3:from-the-desktop\n"
+    assert secrets["doorway_answer_key"] == web_named_key
+    assert cli.sync_records_by_email[_EMAIL][str(agent_id)]["display_name"] == "renamed"
+
+
+def test_create_path_seed_of_a_cloud_machine_names_the_host_key_pinned_at_the_lease(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    paths_a, _store_a, session_a, profile_a = make_profiled_device_for_test(tmp_path, "laptop", cli)
+    bundle = set_master_password_for_account(paths_a, _USER_ID, SecretStr(_PASSWORD))
+    assert bundle is not None
+    cli.sync_bundle_push(_EMAIL, bundle)
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    key_dir = _cloud_host_key_dir(profile_a, host_id)
+    key_dir.mkdir(parents=True)
+    (key_dir / "ssh_key").write_text(generate_test_ssh_private_key())
+    machine_key = f"ssh-ed25519 AAAAMACHINEKEY{uuid4().hex}"
+    pin_host_key(
+        key_dir / "known_hosts",
+        _CLOUD_MACHINE_ADDRESS,
+        _CLOUD_MACHINE_PORT,
+        machine_key,
+        host_id,
+        HostKeyOrigin.BOOTSTRAP,
+    )
+    _record_where_the_cloud_machines_pins_sit(key_dir, host_id)
+
+    session_a.associate_created_workspace(
+        user_id=_USER_ID,
+        agent_id=str(agent_id),
+        host_id=str(host_id),
+        display_name="fresh",
+        color=None,
+        is_cloud_row=True,
+    )
+
+    assert _server_secrets(paths_a, cli, agent_id)["doorway_answer_key"] == machine_key

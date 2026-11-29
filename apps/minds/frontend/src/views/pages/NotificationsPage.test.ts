@@ -2,7 +2,7 @@ import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import type { AppContext } from "../../app-context";
-import type { UiNotificationEntry } from "../../channel/messages";
+import type { UiNotificationEntry } from "../../platform/feed/messages";
 import type { AnyVnode } from "../../testing";
 import {
   allText,

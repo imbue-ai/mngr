@@ -3,7 +3,7 @@
 Imbue Studio exposes a small cross-workspace management API
 (``/api/v1/workspaces/...``) that an agent in one workspace can call to act on
 *other* workspaces -- listing them, reading detail, creating, destroying,
-starting/stopping, exporting and managing backups, establishing SSH access,
+starting/stopping, exporting backups, updating the backup service, establishing SSH access,
 updating settings, saving account keybindings, and recovering (health check /
 restart). Those calls
 are reached through the gateway's bundled ``minds-api-proxy`` extension (so the

@@ -1,0 +1,14 @@
+Package: imbue-doorway
+Version: {{ package_version }}
+Section: net
+Priority: optional
+Architecture: all
+Maintainer: Imbue <support@imbue.com>
+Depends: {{ debian_depends }}
+Conflicts: mngr-latchkey
+Replaces: mngr-latchkey
+Description: The doorway, the one service of a workspace's machine
+ Runs the latchkey gateway inside one process, on the machine's docker bridge
+ address, with the machine's owner side on a socket only root can open; keeps
+ the gateway's port on that bridge with an nftables policy. Takes the place of
+ the mngr-latchkey package, and reads and writes the files that package did.

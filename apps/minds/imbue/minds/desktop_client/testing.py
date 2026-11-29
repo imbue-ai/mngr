@@ -37,8 +37,10 @@ from flask import Flask
 from itsdangerous import TimestampSigner
 from itsdangerous import URLSafeTimedSerializer
 from loguru import logger as loguru_logger
+from pydantic import AnyUrl
 from pydantic import Field
 from pydantic import PrivateAttr
+from pydantic import SkipValidation
 from simple_websocket import Client as SimpleWebsocketClient
 from werkzeug.test import TestResponse
 
@@ -47,6 +49,7 @@ from imbue.concurrency_group.event_utils import ReadOnlyEvent
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.profiling import get_profiler
+from imbue.minds.config.data_types import ClientEnvConfig
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.config.data_types import MNGR_BINARY
 from imbue.minds.desktop_client.auth import FileAuthStore
@@ -54,6 +57,12 @@ from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import ParsedAgentsResult
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_BACKUP_LEASE_PROGRAM_SOURCE
+from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_EXEC_LOG_NAME
+from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_HELD_ANSWERS_NAME
+from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_LEASE_ADDRESS_ENV
+from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_LEASE_FILE_NAME
+from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_REAL_COMMAND_NAME
 from imbue.minds.desktop_client.chat_app import EXIT_SENTINEL
 from imbue.minds.desktop_client.chat_app import FALLBACK_BEGIN_SENTINEL
 from imbue.minds.desktop_client.chat_app import FALLBACK_EXIT_SENTINEL
@@ -89,6 +98,8 @@ from imbue.minds.desktop_client.latchkey.gateway_client import REQUEST_TYPE_WORK
 from imbue.minds.desktop_client.latchkey.gateway_client import RemoteExecutionRequestPayload
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
 from imbue.minds.desktop_client.latchkey.gateway_client import WorkspaceRequestPayload
+from imbue.minds.desktop_client.latchkey.machine_requests import HeldRequest
+from imbue.minds.desktop_client.latchkey.pending_requests import PendingRequestWithHolder
 from imbue.minds.desktop_client.latchkey.pending_requests import PendingRequestsInterface
 from imbue.minds.desktop_client.latchkey.response_events import RequestResponseEvent
 from imbue.minds.desktop_client.minds_config import MindsConfig
@@ -107,6 +118,9 @@ from imbue.minds.desktop_client.skill_chat import skill_sentinel
 from imbue.minds.desktop_client.state import DesktopClientState
 from imbue.minds.desktop_client.state import set_state
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
+from imbue.minds.desktop_client.ui_api_passthrough import PASSTHROUGH_UPSTREAM_HEADER
+from imbue.minds.desktop_client.ui_api_passthrough import PassthroughErrorCode
+from imbue.minds.desktop_client.ui_auth import PASSTHROUGH_REQUEST_HEADER
 from imbue.minds.desktop_client.ui_channel import UiChannelBroadcaster
 from imbue.minds.desktop_client.ui_models import UiAccountsMessage
 from imbue.minds.desktop_client.ui_models import UiClientStateMessage
@@ -117,7 +131,7 @@ from imbue.minds.desktop_client.ui_models import UiHealthMessage
 from imbue.minds.desktop_client.ui_models import UiNotificationsMessage
 from imbue.minds.desktop_client.ui_models import UiProvidersMessage
 from imbue.minds.desktop_client.ui_models import UiRequestsMessage
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspacesMessage
 from imbue.minds.desktop_client.ui_publisher import DEFAULT_MIN_SECONDS_BETWEEN_UI_PASSES
 from imbue.minds.desktop_client.ui_publisher import UiStatePublisher
@@ -133,10 +147,17 @@ from imbue.minds.desktop_client.update_program_stubs_testing import STUB_MNGR_SO
 from imbue.minds.desktop_client.update_program_stubs_testing import STUB_TOOL_SOURCE
 from imbue.minds.desktop_client.update_status import UpdateRunStatus
 from imbue.minds.desktop_client.update_status import UpdateVerdict
-from imbue.minds.desktop_client.welcome_chat import ChatAppForwardRoute
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.desktop_client.workspace_program_command import build_workspace_program_archive
 from imbue.minds.desktop_client.workspace_program_command import extract_marker_json
+from imbue.minds.desktop_client.workspace_routes import SUPPORTED_WORKSPACE_COMPATIBILITY
+from imbue.minds.desktop_client.workspace_routes import UPDATE_SETTINGS_OPERATION_NAME
+from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_PATH
+from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_SCHEMA
+from imbue.minds.desktop_client.workspace_routes import WorkspaceOperation
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import workspace_operation_name
+from imbue.minds.desktop_client.workspace_service_route import WorkspaceServiceForwardRoute
 from imbue.minds.desktop_client.workspace_template_cache import WorkspaceTemplateCache
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
 from imbue.minds.primitives import CookieSigningKey
@@ -155,6 +176,7 @@ from imbue.mngr.api.discovery_events import DiscoveredProvider
 from imbue.mngr.api.discovery_events import DiscoveryError
 from imbue.mngr.api.discovery_events import PersistedProviderInstanceConfig
 from imbue.mngr.api.exec import COMMAND_EXECUTION_FAILURE_PREFIX
+from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import DiscoveredAgent
@@ -169,9 +191,27 @@ from imbue.mngr_forward.testing import make_in_memory_test_ca
 from imbue.mngr_forward.tls import LocalCertificateAuthority
 from imbue.mngr_forward.tls import build_server_ssl_context
 from imbue.mngr_forward.tls import generate_server_credentials
+from imbue.mngr_imbue_cloud.config import get_active_profile_dir
+from imbue.mngr_imbue_cloud.config import get_sessions_dir
+from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStore
+from imbue.mngr_imbue_cloud.connector.session_store import make_session_from_tokens
+from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
+from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.custom_services import Scheme
 from imbue.mngr_latchkey.file_sharing import FileSharingAccess
+from imbue.mngr_latchkey.forward_supervisor import LatchkeyForwardSupervisor
+
+
+class OneMachineProvider(MutableModel):
+    """A provider whose every host is one given outer machine."""
+
+    outer: SkipValidation[OuterHostInterface] = Field(description="The outer machine of every host.")
+
+    @contextmanager
+    def outer_host_for(self, host_id: HostId) -> Generator[OuterHostInterface | None, None, None]:
+        del host_id
+        yield self.outer
 
 
 def device_id_for_test(name: str) -> DeviceId:
@@ -605,7 +645,7 @@ def build_ui_state_publisher_for_test(
         derive_environment=lambda: UiEnvironmentMessage(state=EnvironmentCondition.NONE),
         derive_device_resources=lambda: UiDeviceResourcesMessage(view=None),
         derive_health_states=derive_health_states,
-        derive_workspace_updates=lambda: UiWorkspaceUpdatesMessage(updates={}, update_window="2:00 AM-5:00 AM"),
+        derive_workspace_updates=lambda: UiWorkspaceUpdateFactsMessage(facts={}, update_window="2:00 AM-5:00 AM"),
         derive_account_update_settings=lambda _account_id: ((2, 5), False),
         resolve_workspace_account_id=resolve_workspace_account_id,
         min_seconds_between_passes=min_seconds_between_passes,
@@ -872,6 +912,91 @@ def install_stub_on_path(bin_dir: Path, monkeypatch: pytest.MonkeyPatch, name: s
 def install_stub_mngr_on_path(bin_dir: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> str:
     """Install an executable ``mngr`` stub in ``bin_dir``, first on ``PATH``, and return its path."""
     return install_stub_on_path(bin_dir, monkeypatch, MNGR_BINARY, body)
+
+
+class FakeLeasingWorkspace(FrozenModel):
+    """A directory standing in for a workspace's checkout, which a stub ``mngr exec`` runs lease commands in."""
+
+    root: Path = Field(description="The checkout: the directory every exec'd command runs in")
+
+    def exec_log(self) -> list[str]:
+        """Every exec the workspace was sent, in order: ``lease <arguments>`` for one that ran the lease
+        program (a held command shown as ``-- <command>``, a bare renewal as ``-- true``), ``absent`` for a
+        lease command sent to a checkout with no lease program, ``exec`` for any other."""
+        log_path = self.root / FAKE_EXEC_LOG_NAME
+        return log_path.read_text().splitlines() if log_path.exists() else []
+
+    def lease_holder(self) -> str | None:
+        """Who holds a backup lease now, in any workspace reached; None when nobody does."""
+        lease_paths = sorted(self.root.glob("fake-backup-lease*.json"))
+        return json.loads(lease_paths[0].read_text())["holder"] if lease_paths else None
+
+    def hold_lease_as(self, holder: str, *, taken_seconds_ago: float = 0.0) -> None:
+        """Have ``holder`` hold the lease, as the workspace's own setup or another program would.
+
+        A lease a program held until now is gone, as one that ran out before ``holder`` took it.
+        """
+        for lease_path in self.root.glob("fake-backup-lease*.json"):
+            lease_path.unlink()
+        now = datetime.now(timezone.utc).timestamp()
+        (self.root / FAKE_LEASE_FILE_NAME).write_text(
+            json.dumps({"holder": holder, "taken_at": now - taken_seconds_ago, "expires_at": now + 600.0})
+        )
+
+    def answer_held_commands(self, *answers: str) -> None:
+        """Queue one line of output for each command next run under the lease, printed in the command's place."""
+        (self.root / FAKE_HELD_ANSWERS_NAME).write_text("\n".join(answers))
+
+    def run_for_real(self, command_str: str) -> None:
+        """Have ``command_str`` run in the checkout when it is sent as it is, under no lease."""
+        (self.root / FAKE_REAL_COMMAND_NAME).write_text(command_str)
+
+    def remove_lease_program(self) -> None:
+        """Take the lease program out of the checkout, as a restore of an older template's snapshot does."""
+        (self.root / "system" / "scripts" / "backup_lease.py").unlink()
+
+    def break_lease_program(self, complaint: str) -> None:
+        """Leave a lease program that cannot run: it writes ``complaint`` to stderr and exits 1."""
+        (self.root / "system" / "scripts" / "backup_lease.py").write_text(
+            f"import sys\nsys.stderr.write({complaint!r})\nraise SystemExit(1)\n"
+        )
+
+
+def install_fake_leasing_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    is_lease_program_present: bool = True,
+    is_take_answer_lost: bool = False,
+) -> FakeLeasingWorkspace:
+    """Put a stub ``mngr`` on ``PATH`` whose ``exec`` reaches a fake workspace with a backup lease of its own.
+
+    A command that names the lease program is run for real in the workspace's checkout, against a stand-in
+    for the template's program. Any other command is logged and answered with nothing, as a command that
+    succeeded quietly, unless ``run_for_real`` named it. ``is_lease_program_present=False`` is a workspace on a template from before the lease.
+    ``is_take_answer_lost=True`` runs a take of the lease and prints none of its output, as an exec whose
+    connection dropped before the answer came back.
+    """
+    root = tmp_path / "leasing-workspace"
+    scripts_dir = root / "system" / "scripts"
+    scripts_dir.mkdir(parents=True)
+    if is_lease_program_present:
+        (scripts_dir / "backup_lease.py").write_text(FAKE_BACKUP_LEASE_PROGRAM_SOURCE)
+    quoted_root = shlex.quote(str(root))
+    install_stub_mngr_on_path(
+        tmp_path / "leasing-bin",
+        monkeypatch,
+        f'[ "$1" = exec ] || exit 0\ncd {quoted_root} || exit 1\nexport {FAKE_LEASE_ADDRESS_ENV}="$2"\n'
+        'case "$3" in\n'
+        + ('*"backup_lease.py take "*) sh -c "$3" > /dev/null ;;\n' if is_take_answer_lost else "")
+        + "*system/scripts/backup_lease.py*)\n"
+        + f"[ -f system/scripts/backup_lease.py ] || echo absent >> {FAKE_EXEC_LOG_NAME}\n"
+        + 'exec sh -c "$3" ;;\n'
+        f"*) echo exec >> {FAKE_EXEC_LOG_NAME}\n"
+        f'if [ -f {FAKE_REAL_COMMAND_NAME} ] && [ "$3" = "$(cat {FAKE_REAL_COMMAND_NAME})" ]; then exec sh -c "$3"; fi ;;\n'
+        "esac",
+    )
+    return FakeLeasingWorkspace(root=root)
 
 
 def vault_kv_stub_body(keys: Sequence[str], value: str) -> str:
@@ -1729,6 +1854,11 @@ def create_accounts_permission_request(
     )
 
 
+def request_detail_route(permission_request: StreamedPermissionRequest) -> str:
+    """The route that answers one pending request and the content of its dialog."""
+    return f"/ui/api/workspaces/{permission_request.agent_id}/machine/requests/{permission_request.request_id}"
+
+
 def create_remote_execution_permission_request(
     agent_id: str,
     rationale: str,
@@ -1788,6 +1918,9 @@ class StaticPendingRequests(MutableModel, PendingRequestsInterface):
     recorded: list[RequestResponseEvent] = Field(
         default_factory=list, description="Verdicts recorded through the view, for assertions"
     )
+    held: tuple[HeldRequest, ...] = Field(
+        default=(), description="The pending requests a machine keeps, as that machine answers them"
+    )
 
     _responses_by_request_id: dict[str, RequestResponseEvent] = PrivateAttr(default_factory=dict)
 
@@ -1803,6 +1936,12 @@ class StaticPendingRequests(MutableModel, PendingRequestsInterface):
     def get_pending(self, request_id: str) -> StreamedPermissionRequest | None:
         return next((req for req in self.list_pending() if req.request_id == request_id), None)
 
+    def get_pending_with_holder(self, request_id: str) -> PendingRequestWithHolder | None:
+        request = self.get_pending(request_id)
+        if request is None:
+            return None
+        return PendingRequestWithHolder(request=request, held=self.held_by_machine(request_id))
+
     def is_resolved(self, request_id: str) -> bool:
         return request_id in self._responses_by_request_id
 
@@ -1812,6 +1951,19 @@ class StaticPendingRequests(MutableModel, PendingRequestsInterface):
 
     def responses(self) -> tuple[RequestResponseEvent, ...]:
         return tuple(self._responses_by_request_id.values())
+
+    def held_by_machine(self, request_id: str) -> HeldRequest | None:
+        return next((held for held in self.held if held.request.request_id == request_id), None)
+
+
+class ListCountingPendingRequests(StaticPendingRequests):
+    """Counts reads of the pending set, each of which is a gateway round-trip in production."""
+
+    list_pending_call_count: int = Field(default=0, description="How many times list_pending ran")
+
+    def list_pending(self) -> tuple[StreamedPermissionRequest, ...]:
+        self.list_pending_call_count += 1
+        return super().list_pending()
 
 
 @contextmanager
@@ -2266,13 +2418,227 @@ def answering_forward(*answers: httpx2.Response | Exception) -> tuple[list[httpx
     return requests, handler
 
 
-def make_fake_chat_app_forward_route(handler: ForwardHandler, window_seconds: float = 30.0) -> ChatAppForwardRoute:
-    """The route to a workspace's chat app with ``handler`` standing in for the proxy; its retries do not wait."""
-    return ChatAppForwardRoute(
+def make_fake_workspace_service_forward_route(handler: ForwardHandler) -> WorkspaceServiceForwardRoute:
+    """The route to a workspace's services with ``handler`` standing in for the proxy."""
+    return WorkspaceServiceForwardRoute(
         forward_port=FAKE_FORWARD_PORT,
         make_client=lambda: httpx2.Client(transport=httpx2.MockTransport(handler), follow_redirects=False),
-        window_seconds=window_seconds,
-        retry_interval_seconds=0.0,
+    )
+
+
+def workspace_status_response(
+    operations: Sequence[WorkspaceOperation] | None = None,
+    template_ref: str = "",
+    # None leaves the field out, as a template from before the compatibility number does.
+    compatibility: int | None = None,
+    # Whether the workspace holds its own update settings, and so names the operation that says it does.
+    is_holding_update_settings: bool = False,
+    # How the workspace's initial data stands; None leaves the member out, as a template from before it does.
+    initial_data: Mapping[str, object] | None = None,
+) -> httpx2.Response:
+    """A workspace's answer to its status route, naming ``operations`` (every one this app knows, by default)."""
+    served = list(WorkspaceOperation) if operations is None else list(operations)
+    document: dict[str, object] = {
+        "schema": WORKSPACE_STATUS_SCHEMA,
+        "template_ref": template_ref,
+        "operations": [
+            *(workspace_operation_name(operation) for operation in served),
+            *([UPDATE_SETTINGS_OPERATION_NAME] if is_holding_update_settings else []),
+        ],
+    }
+    if compatibility is not None:
+        document["compatibility"] = compatibility
+    if initial_data is not None:
+        document["initial_data"] = dict(initial_data)
+    return httpx2.Response(200, json=document)
+
+
+def applied_initial_data_status() -> dict[str, object]:
+    """The ``initial_data`` member of a workspace whose boot applied the document it was handed."""
+    return {"state": "APPLIED", "detail": "", "applied_at": 1_790_000_000.0}
+
+
+def workspace_backup_state_body(destination: str, setup_state: str) -> dict[str, object]:
+    """A workspace's backup state as ``GET /api/workspace/backups`` answers it, with ``destination`` standing as
+    ``setup_state`` says and nothing installed."""
+    return {
+        "destination": destination,
+        "setup": {"state": setup_state, "detail": "", "started_at": None, "finished_at": None, "retry_at": None},
+        "is_configured": False,
+        "is_verification_enabled": False,
+        "repository": "",
+        "credentials_digest": "",
+        "lease": None,
+    }
+
+
+def workspace_update_run_body(
+    chat_agent_name: str, *, chat_id: str = "", started_at: float | None = None, is_chat_gone: bool = False
+) -> dict[str, object]:
+    """The run a workspace's update state shows under ``chat_agent_name``, with no verdict and no hold."""
+    return {
+        "started_at": started_at,
+        "chat_agent_name": chat_agent_name,
+        "chat_id": chat_id,
+        "is_chat_gone": is_chat_gone,
+        "started_by": None,
+        "target_ref": "",
+        "override_ref": "",
+        "is_holding": False,
+        "hold_detail": "",
+        "verdict": None,
+        "verdict_detail": "",
+        "in_place_compatible_ref": "",
+        "updated_to": "",
+    }
+
+
+def workspace_update_state_body(
+    activity: str = "IDLE",
+    *,
+    run: Mapping[str, object] | None = None,
+    run_record: Mapping[str, object] | None = None,
+    last_start: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """A workspace's updates as ``GET /api/workspace/update`` answers them: nothing armed, no settings held, and
+    ``run`` doing ``activity``."""
+    return {
+        "as_of": 1_795_000_000.0,
+        "installed_version": "minds-v0.11.0",
+        "settings": None,
+        "channel_version": None,
+        "activity": activity,
+        "run": dict(run) if run is not None else None,
+        "start_failure": None,
+        "schedule": None,
+        "needs_sign_in": False,
+        "is_update_skipped": False,
+        "will_self_arm": False,
+        "is_backup_configured": False,
+        "allowed_actions": [],
+        "run_record": dict(run_record) if run_record is not None else None,
+        "last_start": dict(last_start) if last_start is not None else None,
+    }
+
+
+def workspace_update_outcome_response(
+    status_code: int, outcome: str, state: Mapping[str, object] | None = None, **fields: object
+) -> httpx2.Response:
+    """A start's or an arm's answer, with the workspace's updates as the request left them."""
+    answer: dict[str, object] = {
+        "outcome": outcome,
+        "detail": "",
+        "attempt_id": "",
+        "state": dict(state) if state is not None else workspace_update_state_body(),
+    }
+    return httpx2.Response(status_code, json={**answer, **fields})
+
+
+def workspace_update_cancelled_response() -> httpx2.Response:
+    """A cancel's or a skip's answer that there was a schedule to cancel, with the workspace's updates as the
+    request left them."""
+    return httpx2.Response(200, json={"is_cancelled": True, "state": workspace_update_state_body()})
+
+
+def too_new_workspace_status_response() -> httpx2.Response:
+    """The status of a workspace whose compatibility number is one higher than this build knows."""
+    return workspace_status_response(compatibility=SUPPORTED_WORKSPACE_COMPATIBILITY + 1)
+
+
+def too_new_workspace_forward() -> tuple[list[httpx2.Request], ForwardHandler]:
+    """A forward standing in for the shell of a workspace that is too new for this build, and what it was sent."""
+    return routing_workspace_forward({}, status=too_new_workspace_status_response())
+
+
+ForwardAnswer = httpx2.Response | Exception
+
+# What a shell from before the workspace routes answers its status route with (minds-v0.7.0 on; an older one
+# answers the workspace's page).
+WORKSPACE_STATUS_NOT_FOUND: Final[httpx2.Response] = httpx2.Response(404, json={"detail": "Not found"})
+
+
+def routing_workspace_forward(
+    answers_by_route: Mapping[tuple[str, str], ForwardAnswer | Sequence[ForwardAnswer]],
+    status: ForwardAnswer | None = None,
+) -> tuple[list[httpx2.Request], ForwardHandler]:
+    """A forward standing in for one workspace's shell, and every request it was sent.
+
+    Its status route names every operation this app knows unless ``status`` says otherwise. Each
+    ``(method, path)`` answers what ``answers_by_route`` holds for it (a sequence is answered in order, its
+    last answer repeating), and any other route answers a 404, as a shell without it would.
+    """
+    requests: list[httpx2.Request] = []
+    served_count_by_route: dict[tuple[str, str], int] = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        route = (request.method, request.url.path)
+        if route == ("GET", WORKSPACE_STATUS_PATH):
+            answer: ForwardAnswer = status if status is not None else workspace_status_response()
+        elif route in answers_by_route:
+            held = answers_by_route[route]
+            sequence = [held] if isinstance(held, (httpx2.Response, Exception)) else list(held)
+            served_count = served_count_by_route.get(route, 0)
+            served_count_by_route[route] = served_count + 1
+            answer = sequence[min(served_count, len(sequence) - 1)]
+        else:
+            answer = WORKSPACE_STATUS_NOT_FOUND
+        if isinstance(answer, Exception):
+            raise answer
+        # A fresh copy: a response's body stream is consumed by the client that reads it.
+        return httpx2.Response(answer.status_code, headers=answer.headers, content=answer.content)
+
+    return requests, handler
+
+
+def make_fake_workspace_routes_client(handler: ForwardHandler) -> WorkspaceRoutesClient:
+    """A client for a workspace's routes with ``handler`` standing in for the proxy."""
+    return WorkspaceRoutesClient(route=make_fake_workspace_service_forward_route(handler))
+
+
+def too_new_workspace_routes_client() -> tuple[list[httpx2.Request], WorkspaceRoutesClient]:
+    """A client for the routes of a workspace that is too new for this build, and what its shell was sent."""
+    requests, handler = too_new_workspace_forward()
+    return requests, make_fake_workspace_routes_client(handler)
+
+
+READ_BACKUP_STATE_ROUTE: Final[tuple[str, str]] = ("GET", "/api/workspace/backups")
+WRITE_BACKUP_DESTINATION_ROUTE: Final[tuple[str, str]] = ("PUT", "/api/workspace/backups/destination")
+
+
+def workspace_route_requests(requests: Sequence[httpx2.Request]) -> list[tuple[str, str]]:
+    """The ``(method, path)`` of every request sent to a workspace's routes, the status reads left out."""
+    return [(request.method, request.url.path) for request in requests if request.url.path != WORKSPACE_STATUS_PATH]
+
+
+def make_fake_access_token(expires_at: datetime) -> str:
+    """An access token whose one readable claim is its expiry, which is all the plugin's session store decodes."""
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": int(expires_at.timestamp())}).encode()).decode().rstrip("=")
+    return f"eyJhbGciOiJIUzI1NiJ9.{payload}.sig"
+
+
+def save_plugin_session(
+    mngr_host_dir: Path, user_id: str, access_token: str, email: str = "alice@example.com"
+) -> None:
+    """Write an account's session to the plugin's session store, under the mngr host dir's active profile.
+
+    The first call makes a profile active under ``mngr_host_dir``; a later one writes to that profile, which
+    is how a test plays the plugin refreshing a token.
+    """
+    config_path = mngr_host_dir / "config.toml"
+    if not config_path.exists():
+        profile_id = uuid.uuid4().hex
+        (mngr_host_dir / "profiles" / profile_id).mkdir(parents=True)
+        config_path.write_text(f'profile = "{profile_id}"\n')
+    ImbueCloudSessionStore(sessions_dir=get_sessions_dir(get_active_profile_dir(mngr_host_dir))).save(
+        make_session_from_tokens(
+            user_id=SuperTokensUserId(user_id),
+            email=ImbueCloudAccount(email),
+            display_name=None,
+            access_token=access_token,
+            refresh_token=None,
+            profile_picture_url=None,
+        )
     )
 
 
@@ -2283,3 +2649,43 @@ FIXED_WELCOME_CHAT_SEED_BODY: Final[Mapping[str, object]] = {"title": "Welcome",
 def welcome_chat_seed_body_sent_through_mngr_exec(argv: Sequence[str]) -> dict[str, object]:
     """The seed body the template's script was handed, decoded from its ``mngr exec`` command line."""
     return json.loads(base64.b64decode(shlex.split(argv[3])[3]).decode("utf-8"))
+
+
+# An env on which a create may ask for its workspace's machine to run the doorway.
+DOORWAY_OFFERING_CLIENT_ENV_CONFIG: Final[ClientEnvConfig] = ClientEnvConfig(
+    connector_url=AnyUrl("https://connector.doorway.example"),
+    litellm_proxy_url=AnyUrl("https://llm.doorway.example"),
+    is_doorway_offered=True,
+)
+
+# An env on which a create runs its workspace's machine on the doorway unless it says otherwise.
+DOORWAY_DEFAULT_CLIENT_ENV_CONFIG: Final[ClientEnvConfig] = ClientEnvConfig(
+    connector_url=AnyUrl("https://connector.doorway.example"),
+    litellm_proxy_url=AnyUrl("https://llm.doorway.example"),
+    is_doorway_offered=True,
+    is_doorway_on_by_default=True,
+)
+
+
+def forward_supervisor_holding_the_doorway_package(tmp_path: Path) -> LatchkeyForwardSupervisor:
+    """The forward supervisor of an app that can install the doorway on a machine. Never started."""
+    return LatchkeyForwardSupervisor(
+        latchkey_directory=tmp_path / "forward-latchkey",
+        doorway_package_directory=tmp_path / "doorway-package",
+    )
+
+
+PASSTHROUGH_REQUEST_HEADERS: Final[Mapping[str, str]] = {PASSTHROUGH_REQUEST_HEADER: "1"}
+
+
+def passthrough_answer_json(response: TestResponse) -> dict[str, object]:
+    return json.loads(response.get_data(as_text=True))
+
+
+def assert_passthrough_own_answer(response: TestResponse, code: PassthroughErrorCode, status_code: int) -> None:
+    """The answer is the pass-through's own: its status, its code, an error sentence, and no upstream mark."""
+    assert response.status_code == status_code
+    body = passthrough_answer_json(response)
+    assert body["code"] == str(code)
+    assert isinstance(body["error"], str) and body["error"]
+    assert PASSTHROUGH_UPSTREAM_HEADER not in response.headers

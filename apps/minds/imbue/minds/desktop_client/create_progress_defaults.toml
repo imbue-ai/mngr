@@ -22,6 +22,7 @@ default_step_seconds = 10
 "modal.check" = 5
 
 ["create:AWS"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 2
 "bootstrap.initialize_main_branch" = 3
@@ -50,6 +51,7 @@ default_step_seconds = 10
 "wait_for_ready" = 90
 
 ["create:AZURE"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 2
 "bootstrap.initialize_main_branch" = 3
@@ -78,6 +80,7 @@ default_step_seconds = 10
 "wait_for_ready" = 45
 
 ["create:DOCKER"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 2
 "bootstrap.initialize_main_branch" = 3
@@ -152,6 +155,7 @@ default_step_seconds = 10
 "wait_for_ready" = 45
 
 ["create:GCP"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 2
 "bootstrap.initialize_main_branch" = 3
@@ -180,6 +184,7 @@ default_step_seconds = 10
 "wait_for_ready" = 90
 
 ["create:IMBUE_CLOUD"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 1
 "bootstrap.initialize_main_branch" = 1
@@ -209,6 +214,7 @@ default_step_seconds = 10
 "wait_for_ready" = 12
 
 ["create:LIMA"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 2
 "bootstrap.initialize_main_branch" = 3
@@ -233,6 +239,7 @@ default_step_seconds = 10
 "wait_for_ready" = 90
 
 ["create:MODAL"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 2
 "bootstrap.initialize_main_branch" = 3
@@ -256,6 +263,7 @@ default_step_seconds = 10
 "wait_for_ready" = 60
 
 ["create:VULTR"]
+"bootstrap.apply_initial_data" = 1
 "bootstrap.configure_git" = 1
 "bootstrap.converge_environment" = 2
 "bootstrap.initialize_main_branch" = 3

@@ -31,6 +31,7 @@ from pydantic import AnyUrl
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import SecretStr
+from pydantic import ValidationError
 from tenacity import RetryCallState
 from tenacity import Retrying
 from tenacity import retry_if_exception
@@ -95,6 +96,7 @@ from imbue.mngr_imbue_cloud.errors import WorkspaceHasNoStopError
 from imbue.mngr_imbue_cloud.errors import WorkspaceStopKindRouteUnavailableError
 from imbue.mngr_imbue_cloud.errors import WorkspacesEndpointUnavailableError
 from imbue.mngr_imbue_cloud.primitives import MAX_SUPPORTED_BOX_GENERATION
+from imbue.mngr_imbue_cloud.wire import describe_problems_without_values
 from imbue.mngr_imbue_cloud.wire import parse_wire_entries
 from imbue.mngr_imbue_cloud.wire import validate_wire
 from imbue.mngr_imbue_cloud.wire_types import AccountInfo
@@ -1049,9 +1051,11 @@ class ImbueCloudConnectorClient(MutableModel):
         """Record a machine resize (applied at the machine's next start); returns the recorded sizes.
 
         The response is the connector's recorded state: current/target units
-        and disk. Raises the structured quota error on a 403, and a plain
-        connector error naming the refusal (allowed-size set, disk shrink,
-        ``starting`` state) on a 400/409.
+        and disk. Raises the structured quota error on a 403, and on a 400/409
+        a connector error whose message is the connector's own sentence for the
+        refusal (the allowed-size set, a disk shrink, the ``starting`` state):
+        the connector alone knows which sizes it offers, so its words are what
+        a caller shows.
         """
         body: dict[str, Any] = {}
         if target_memory_units is not None:
@@ -1073,6 +1077,8 @@ class ImbueCloudConnectorClient(MutableModel):
                 "(Imbue-internal: `minds-admin env deploy`)."
             )
         self._raise_if_quota_exceeded(response)
+        if response.status_code in (400, 409):
+            raise ImbueCloudConnectorError(_detail_from_response(response))
         return self._check(response, ImbueCloudConnectorError)
 
     def admin_release_workspace(self, admin_key: SecretStr, host_db_id: str) -> str:
@@ -1663,10 +1669,11 @@ class ImbueCloudConnectorClient(MutableModel):
                 return {}
             try:
                 return response.json()
-            except ValueError as exc:
+            except ValueError:
+                # The answer may be a repository's credentials cut short, so none of it is quoted.
                 raise ImbueCloudBackupRepositoryError(
-                    f"Connector returned non-JSON response: {response.text[:200]}"
-                ) from exc
+                    f"Connector returned a non-JSON response ({len(response.content)} bytes)"
+                ) from None
         if response.status_code in (401, 403):
             raise ImbueCloudAuthError(f"Unauthenticated ({response.status_code}): {response.text[:300]}")
         detail = _detail_from_response(response)
@@ -1694,7 +1701,7 @@ class ImbueCloudConnectorClient(MutableModel):
             json={"workspace_id": workspace_id},
             timeout=KEY_OP_TIMEOUT_SECONDS,
         )
-        return validate_wire(BackupRepositoryCredentials, self._check_backup_repository(response))
+        return _parse_backup_repository_credentials(self._check_backup_repository(response))
 
     def list_backup_repositories(self, access_token: SecretStr) -> list[BackupRepositoryInfo]:
         response = self._send(
@@ -1718,7 +1725,7 @@ class ImbueCloudConnectorClient(MutableModel):
             headers=self._bearer(access_token),
             timeout=KEY_OP_TIMEOUT_SECONDS,
         )
-        return validate_wire(BackupRepositoryCredentials, self._check_backup_repository(response))
+        return _parse_backup_repository_credentials(self._check_backup_repository(response))
 
     def destroy_backup_repository(
         self,
@@ -2357,6 +2364,9 @@ class ImbueCloudConnectorClient(MutableModel):
     def put_sync_record(self, access_token: SecretStr, record: SyncWorkspaceRecord) -> SyncWorkspaceRecord:
         """Push one record (CAS on revision); returns the stored row after the write.
 
+        Only the fields ``record`` was given are sent, so the connector keeps
+        its stored value for every other one (a field given as null is cleared).
+
         A 409 raises one of two typed errors: the structured
         ``record_format_too_new`` refusal raises
         :class:`ImbueCloudRecordFormatTooNewError` (terminal -- the stored row
@@ -2365,12 +2375,13 @@ class ImbueCloudConnectorClient(MutableModel):
         :class:`ImbueCloudSyncConflictError`, carrying the server's current
         row for a revision conflict so the caller can merge and retry.
         """
+        body_json = record.model_dump(mode="json", exclude_unset=True)
         response = self._send(
             "PUT",
             self._url(f"/sync/records/by-workspace/{record.agent_id}"),
             exc_cls=ImbueCloudSyncError,
             headers=self._bearer(access_token),
-            json=record.model_dump(mode="json"),
+            json=body_json,
             timeout=self.timeout_seconds,
         )
         if response.status_code == 404:
@@ -2382,7 +2393,7 @@ class ImbueCloudConnectorClient(MutableModel):
                 self._url(f"/sync/records/{record.host_id}"),
                 exc_cls=ImbueCloudSyncError,
                 headers=self._bearer(access_token),
-                json=record.model_dump(mode="json"),
+                json=body_json,
                 timeout=self.timeout_seconds,
             )
         if response.status_code == 409:
@@ -2714,6 +2725,20 @@ def _is_route_not_served(response: httpx2.Response) -> bool:
 
 def _wait_between_destroy_calls(seconds: float) -> None:
     threading.Event().wait(timeout=seconds)
+
+
+def _parse_backup_repository_credentials(body: object) -> BackupRepositoryCredentials:
+    """Parse a repository's credentials, raising an error that quotes nothing of an answer it cannot read.
+
+    The answer holds the repository's token, and pydantic's own error quotes what it was given.
+    """
+    try:
+        return validate_wire(BackupRepositoryCredentials, body)
+    except ValidationError as e:
+        raise ImbueCloudBackupRepositoryError(
+            "Connector answered no backup repository credentials this client can read: "
+            f"{describe_problems_without_values(e)}"
+        ) from None
 
 
 def _detail_from_response(response: httpx2.Response) -> str:

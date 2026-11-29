@@ -107,6 +107,40 @@ def require_api_or_cookie_auth(view: Callable[_ViewParams, Response]) -> Callabl
     return wrapper
 
 
+# CLEANUP: remove the two constants and the decorator below with the three routes the decorator guards
+# (``_handle_backup_service_configure`` in api_v1.py says when).
+WINDOW_ONLY_CODE = "WINDOW_ONLY"
+
+BACKUPS_CHANGED_IN_WINDOW_MESSAGE = (
+    "A workspace's backups are changed in Imbue Studio's window: turning them on or off, choosing where they "
+    "go, and backup verification are done there by the workspace's owner, and are not available to an agent. "
+    "Updating the backup service is."
+)
+
+
+def require_window_auth_for_backup_changes(view: Callable[_ViewParams, Response]) -> Callable[_ViewParams, Response]:
+    """Allow the session cookie (the window) alone, and tell an agent that backups are changed in the window.
+
+    For the backup operations the front end composes while a window is open,
+    whose routes stay only for a workspace on a template the front end cannot
+    compose them for and, for the verification flag, one the window could not
+    reach. An agent, through the gateway or over the local socket,
+    is answered 409 and not 403: it is authenticated and may hold a
+    permission whose path matches the route, and the operation is one this
+    API performs for the window alone.
+    """
+
+    @wraps(view)
+    def wrapper(*args: _ViewParams.args, **kwargs: _ViewParams.kwargs) -> Response:
+        if _is_cookie_authenticated():
+            return view(*args, **kwargs)
+        if is_local_trusted_environ(request.environ) or _is_bearer_authenticated():
+            return json_error(BACKUPS_CHANGED_IN_WINDOW_MESSAGE, 409, code=WINDOW_ONLY_CODE)
+        return json_error("Not authenticated", 401)
+
+    return wrapper
+
+
 AGENTS_ONLY_CODE = "agents_only"
 
 

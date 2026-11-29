@@ -92,6 +92,9 @@ def pull_records(account: str | None, connector_url: str | None) -> None:
 def push_record(account: str | None, connector_url: str | None, input_file: str | None) -> None:
     """Push one workspace record (JSON on stdin or --input-file, CAS on revision). Emits the stored record.
 
+    Only the fields the document gives are sent. The connector keeps its
+    stored value for an optional field left out, and clears one given as null.
+
     On a revision conflict the JSON error body carries the server's current
     row under ``stored`` so the caller can merge and retry.
     """

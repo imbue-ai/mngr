@@ -19,9 +19,6 @@ from imbue.mngr_imbue_cloud.cli._common import make_session_store
 from imbue.mngr_imbue_cloud.cli._common import resolve_account_or_active
 from imbue.mngr_imbue_cloud.connector.auth_helper import get_active_token
 from imbue.mngr_imbue_cloud.primitives import MachineUnits
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.sizing import MACHINE_UNITS_STEP
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.sizing import MAX_MACHINE_UNITS
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.sizing import is_allowed_machine_units
 from imbue.mngr_imbue_cloud.wire_types import WorkspaceInfo
 
 
@@ -85,7 +82,7 @@ def show_machines(machine_ref: str | None, account: str | None, connector_url: s
     default=None,
     help=(
         "Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). "
-        f"Any multiple of {MACHINE_UNITS_STEP} from {MACHINE_UNITS_STEP} to {MAX_MACHINE_UNITS}; up or down."
+        "Up or down; Imbue Cloud refuses a size it does not offer and names the ones it does."
     ),
 )
 @click.option(
@@ -114,17 +111,10 @@ def resize_machine(
     """
     if units is None and disk_gb is None:
         fail_with_json("Nothing to resize: pass --units and/or --disk-gb", error_class="UsageError")
-    validated_units: MachineUnits | None = None
-    if units is not None:
-        # Client-side validation of the allowed-size set so a typo fails fast
-        # with the rule spelled out (the connector re-validates regardless).
-        if not is_allowed_machine_units(units):
-            fail_with_json(
-                f"--units must be a multiple of {MACHINE_UNITS_STEP} between {MACHINE_UNITS_STEP} and "
-                f"{MAX_MACHINE_UNITS}, got {units}",
-                error_class="UsageError",
-            )
-        validated_units = MachineUnits(units)
+    if units is not None and units <= 0:
+        fail_with_json(f"--units must be positive, got {units}", error_class="UsageError")
+    # Which sizes are allowed is the connector's to say: its refusal names them.
+    validated_units = MachineUnits(units) if units is not None else None
     if disk_gb is not None and disk_gb <= 0:
         fail_with_json(f"--disk-gb must be positive, got {disk_gb}", error_class="UsageError")
     client = make_connector_client(connector_url)

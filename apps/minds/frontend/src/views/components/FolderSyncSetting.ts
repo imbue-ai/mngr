@@ -8,7 +8,7 @@
 // it will submit with Approve.
 
 import m from "mithril";
-import type { FileSharingAccess, FolderSyncConflict } from "../../generated/ui";
+import type { FileSharingAccess, FolderSyncConflict } from "../../machine/views";
 import {
   FOLDER_SYNC_CONFLICTS,
   folderSyncConflictLabel,

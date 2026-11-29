@@ -7,6 +7,7 @@ import {
   allText,
   attrsOf,
   collectVnodes,
+  forwardedResponse,
   jsonResponse,
   renderDeep,
   withMindsNative,
@@ -67,6 +68,7 @@ describe("AiKeysPage on a workspace with no Imbue account", () => {
     const { render } = await mountWithContext("host-bb22", {
       workspace_id: "host-bb22",
       workspace_display_name: "",
+      account_id: "",
       account_email: "",
       error_message:
         "This workspace has no associated Imbue account. Associate an account on the workspace's settings page, then come back here.",
@@ -95,6 +97,7 @@ describe("AiKeysPage on a workspace with no Imbue account", () => {
     const { render } = await mountWithContext("", {
       workspace_id: "",
       workspace_display_name: "",
+      account_id: "",
       account_email: "",
       error_message:
         "This page needs to be opened from a workspace: use the Sign in with Imbue option in the workspace's Claude sign-in dialog.",
@@ -113,6 +116,7 @@ describe("AiKeysPage's Create key beside a failed mint", () => {
   const linkedContext: AiKeysContext = {
     workspace_id: "host-bb22",
     workspace_display_name: "my-workspace",
+    account_id: "user-owner",
     account_email: "owner@example.com",
     error_message: "",
   };
@@ -135,7 +139,12 @@ describe("AiKeysPage's Create key beside a failed mint", () => {
       expect(createKeyVariant(view)).toBe("primary");
 
       vi.stubGlobal("fetch", () =>
-        Promise.resolve(jsonResponse({ error: "Not authenticated" }, 403)),
+        Promise.resolve(
+          jsonResponse(
+            { error: "Not authenticated", code: "NOT_AUTHENTICATED" },
+            401,
+          ),
+        ),
       );
       press(render(), "Create key & copy credentials");
       await vi.waitFor(() =>
@@ -145,14 +154,7 @@ describe("AiKeysPage's Create key beside a failed mint", () => {
 
       vi.stubGlobal("fetch", () =>
         Promise.resolve(
-          jsonResponse(
-            {
-              error:
-                "Couldn't create a key for this workspace. Try again. If this persists, report a bug.",
-              detail: "LiteLLM answered 500",
-            },
-            502,
-          ),
+          forwardedResponse({ detail: "LiteLLM answered 500" }, 502),
         ),
       );
       press(render(), "Create key & copy credentials");

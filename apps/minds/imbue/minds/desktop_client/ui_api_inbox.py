@@ -1,14 +1,14 @@
-"""/ui/api routes owned by tranche T5 (inbox/latchkey/help).
+"""What the app's surfaces read of a pending permission request, and the route that answers recorded verdicts.
 
-The SPA inbox reads a typed card list + per-kind typed detail payloads and
-submits grants/denies to the ``/requests/<id>/grant|deny`` routes in
-``app.py``.
+The titlebar badge, the notification feed and the routes that answer requests
+all read the pending set through the functions here, so they always agree on
+which requests can be shown and which workspace each belongs to.
 """
 
 from collections.abc import Iterable
+from collections.abc import Mapping
 from enum import auto
 from typing import Final
-from typing import Literal
 
 from flask import Blueprint
 from flask import Response
@@ -21,57 +21,29 @@ from imbue.imbue_common.ids import InvalidRandomIdError
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import CHAT_ID_LABEL
 from imbue.minds.desktop_client.data_types import NotificationDestination
-from imbue.minds.desktop_client.latchkey.failure_copy import build_failure_notice
+from imbue.minds.desktop_client.latchkey.gateway_client import CustomServiceRequestPayload
 from imbue.minds.desktop_client.latchkey.gateway_client import PredefinedRequestPayload
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
-from imbue.minds.desktop_client.latchkey.handlers.predefined import LatchkeyPermissionGrantHandler
 from imbue.minds.desktop_client.latchkey.machine_access import MACHINE_NEWER_FAILURE
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
+from imbue.minds.desktop_client.latchkey.machine_requests import HeldRequest
 from imbue.minds.desktop_client.latchkey.pending_requests import PendingRequestsInterface
+from imbue.minds.desktop_client.latchkey.permission_overview import resolve_workspace_host_id
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.notification_feed import AgentMessageCard
 from imbue.minds.desktop_client.notification_feed import PendingNotificationCard
-from imbue.minds.desktop_client.request_handler import RequestDetailPayload
 from imbue.minds.desktop_client.request_handler import RequestEventHandler
 from imbue.minds.desktop_client.request_handler import find_handler_for_event
+from imbue.minds.desktop_client.responses import build_failure_notice
 from imbue.minds.desktop_client.responses import make_json_error_response
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
 from imbue.minds.desktop_client.ui_models import UiFailureNotice
 from imbue.minds.desktop_client.workspace_color import DEFAULT_WORKSPACE_COLOR
 from imbue.mngr.primitives import AgentId
-
-
-class UiInboxCard(FrozenModel):
-    """One pending-request row in the SPA inbox's left list."""
-
-    id: str = Field(description="Request event id (selection + grant/deny routes key on it)")
-    kind_label: str = Field(description="Short lower-case request-kind label (e.g. 'permission')")
-    ws_name: str = Field(description="Workspace display name the request came from")
-    display_name: str = Field(description="Secondary label (e.g. the friendly service name)")
-    accent: str = Field(description="Workspace accent hex for the card's selection edge")
-    workspace_agent_id: str = Field(
-        description=(
-            "Agent id of the WORKSPACE the request belongs to -- the primary agent whose tile the user "
-            "sees, resolved by workspace name. This is deliberately not the request's own ``agent_id``: "
-            "latchkey requests are filed by the workspace's system-services sibling agent, so the two "
-            "never match. Empty when the workspace could not be resolved."
-        )
-    )
-    refusal_notice: UiFailureNotice | None = Field(
-        default=None,
-        description=(
-            "Why this computer cannot answer the request, when it cannot: approving or denying it here is "
-            "refused, so the dialog shows this in place of sending either. None for a request it can answer."
-        ),
-    )
-
-
-class UiInboxListResponse(FrozenModel):
-    """The SPA inbox's card list (most-recent-first, displayable requests only)."""
-
-    cards: tuple[UiInboxCard, ...] = Field(description="Pending request cards in display order")
-
+from imbue.mngr.primitives import HostId
+from imbue.mngr_latchkey.custom_services import custom_service_label
+from imbue.mngr_latchkey.services_catalog import ServicesCatalog
 
 # Newest verdicts returned per lookup; mirrors
 # MAX_PERMISSION_RESOLUTION_ENTRIES in static/embed_contract.js (the result is
@@ -105,19 +77,6 @@ class UiPermissionResolutionsResponse(FrozenModel):
     """The workspace's recorded verdicts, newest last, capped at _MAX_RESOLUTION_ENTRIES."""
 
     resolutions: tuple[UiPermissionResolution, ...] = Field(description="Answered requests, oldest first")
-
-
-class UiInboxUnavailableDetail(FrozenModel):
-    """Detail payload for a request that can no longer be acted on."""
-
-    kind: Literal["unavailable"] = "unavailable"
-    message: str = Field(description="Supporting copy explaining why (may be empty)")
-
-
-class UiInboxDetailResponse(FrozenModel):
-    """Envelope for the right-pane detail payload (discriminated by ``detail.kind``)."""
-
-    detail: RequestDetailPayload | UiInboxUnavailableDetail = Field(description="The per-kind detail payload")
 
 
 def _json_response(payload: FrozenModel, status_code: int = 200) -> Response:
@@ -169,42 +128,6 @@ def workspace_name_for_request(req: StreamedPermissionRequest, backend_resolver:
     return info.agent_name if info else req.agent_id[:16]
 
 
-def _build_inbox_card(
-    req: StreamedPermissionRequest,
-    handler: RequestEventHandler | None,
-    backend_resolver: BackendResolverInterface,
-    primary_agent_id_by_ws_name: dict[str, str],
-    machine_operator: MachineOperator | None,
-) -> UiInboxCard:
-    if handler is not None:
-        kind_label = handler.kind_label()
-        display_name = handler.display_name_for_event(req)
-    else:
-        # Unknown request type: still surfaced so the user sees something is
-        # wrong (it cannot be rendered or resolved without a handler).
-        kind_label = "request"
-        display_name = ""
-    ws_name = workspace_name_for_request(req, backend_resolver)
-    # Accent follows the homepage tile for the workspace: requests are filed
-    # by the system-services sibling agent, so resolve through the
-    # user-facing agent that shares the workspace name.
-    primary_agent_id_str = primary_agent_id_by_ws_name.get(ws_name)
-    accent = (
-        _resolved_workspace_accent(backend_resolver, AgentId(primary_agent_id_str))
-        if primary_agent_id_str is not None
-        else DEFAULT_WORKSPACE_COLOR
-    )
-    return UiInboxCard(
-        id=req.request_id,
-        kind_label=kind_label,
-        ws_name=ws_name,
-        display_name=display_name,
-        accent=accent,
-        workspace_agent_id=primary_agent_id_str or "",
-        refusal_notice=refusal_notice_for_request(req, machine_operator),
-    )
-
-
 def refusal_notice_for_request(
     req: StreamedPermissionRequest, machine_operator: MachineOperator | None
 ) -> UiFailureNotice | None:
@@ -239,6 +162,60 @@ def primary_agent_ids_by_workspace_name(backend_resolver: BackendResolverInterfa
     return primary_agent_id_by_ws_name
 
 
+def primary_agent_ids_by_host_id(backend_resolver: BackendResolverInterface) -> dict[HostId, str]:
+    """The primary agent of the workspace on each host.
+
+    A workspace's name is the user's to choose and is unique per provider
+    only, so what has to reach one workspace and no other -- the operations
+    that answer a request -- finds it by the host its agents run on. A
+    workspace on a destroyed host is named too, so that a request it left
+    behind is still its own and never another workspace's.
+    """
+    primary_agent_id_by_host_id: dict[HostId, str] = {}
+    workspace_ids = (*backend_resolver.list_active_workspace_ids(), *backend_resolver.list_known_workspace_ids())
+    for aid in dict.fromkeys(workspace_ids):
+        host_id = resolve_workspace_host_id(backend_resolver, str(aid))
+        if host_id is not None:
+            primary_agent_id_by_host_id.setdefault(host_id, str(aid))
+    return primary_agent_id_by_host_id
+
+
+def host_of_request(
+    # The request as its machine keeps it, or None for one this computer's gateway keeps.
+    held: HeldRequest | None,
+    filing_agent_id: str,
+    backend_resolver: BackendResolverInterface,
+) -> HostId | None:
+    """The host a request belongs to: the one whose machine keeps it, else the one its agent runs on.
+
+    None when this app cannot name the host.
+    """
+    if held is not None:
+        return held.host_id
+    return resolve_workspace_host_id(backend_resolver, filing_agent_id)
+
+
+def primary_agent_id_of_request_workspace(
+    req: StreamedPermissionRequest,
+    # The request as its machine keeps it, or None for one this computer's gateway keeps.
+    held: HeldRequest | None,
+    backend_resolver: BackendResolverInterface,
+    primary_agent_id_by_host_id: Mapping[HostId, str],
+    primary_agent_id_by_ws_name: Mapping[str, str],
+) -> str | None:
+    """The primary agent of the workspace a pending request is read and answered through, or None when none is known.
+
+    The routes that answer a request hold it to its host, so the workspace is
+    the one on that host: one found by its name could be another that shares
+    it. Only a request whose host this app cannot name is placed by its
+    workspace's name.
+    """
+    host_id = host_of_request(held, req.agent_id, backend_resolver)
+    if host_id is None:
+        return primary_agent_id_by_ws_name.get(workspace_name_for_request(req, backend_resolver))
+    return primary_agent_id_by_host_id.get(host_id)
+
+
 def workspace_agent_id_for_request(req: StreamedPermissionRequest, backend_resolver: BackendResolverInterface) -> str:
     """The primary agent id of the workspace a request belongs to.
 
@@ -265,47 +242,61 @@ def workspace_agent_id_for_agent(agent_id: str, backend_resolver: BackendResolve
     return primary_agent_ids_by_workspace_name(backend_resolver).get(ws_name, agent_id)
 
 
-def _request_service_name(req: StreamedPermissionRequest, handler: RequestEventHandler | None) -> str:
-    """The catalog service name for the brand mark; '' for kinds that have none.
+def describe_request_for_notification(
+    req: StreamedPermissionRequest,
+    handlers: tuple[RequestEventHandler, ...],
+    services_catalog: ServicesCatalog | None,
+    # (the row's headline, the catalog service whose brand mark leads it or '' for none)
+) -> tuple[str, str]:
+    """What a feed row says a pending request is for.
 
-    Mirrors the ``service_name`` derivation of the Permissions pane's
-    "Waiting on you" rows: only predefined-permission requests resolve to a
-    catalog service.
+    A request for a third-party service is headed by the service: its name for
+    one the catalog ships, and the origin for one the request would register.
+    A request for a computer's own feature is headed by its handler.
     """
-    if not isinstance(req.payload, PredefinedRequestPayload):
-        return ""
-    if not isinstance(handler, LatchkeyPermissionGrantHandler):
-        return ""
-    info = handler.services_catalog.get_by_scope(req.payload.scope)
-    return info.name if info is not None else ""
+    payload = req.payload
+    if isinstance(payload, PredefinedRequestPayload):
+        info = services_catalog.get_by_scope(payload.scope) if services_catalog is not None else None
+        return (payload.scope, "") if info is None else (info.display_name, info.name)
+    if isinstance(payload, CustomServiceRequestPayload):
+        return custom_service_label(payload.domain, payload.scheme), ""
+    handler = find_handler_for_event(handlers, req)
+    if handler is None:
+        return "request", ""
+    return handler.display_name_for_event(req) or handler.kind_label(), ""
+
+
+def workspace_accent_for_workspace(
+    # The workspace's primary agent, or the empty string for a workspace that is not known.
+    workspace_agent_id: str,
+    backend_resolver: BackendResolverInterface,
+) -> str:
+    """The accent of a workspace's tile; the default accent for a workspace that is not known."""
+    if not workspace_agent_id:
+        return DEFAULT_WORKSPACE_COLOR
+    return _resolved_workspace_accent(backend_resolver, AgentId(workspace_agent_id))
 
 
 def build_notification_card(
     req: StreamedPermissionRequest,
     handlers: tuple[RequestEventHandler, ...],
+    services_catalog: ServicesCatalog | None,
     backend_resolver: BackendResolverInterface,
-    primary_agent_id_by_ws_name: dict[str, str],
+    # The primary agent of the workspace the request is read and answered through, or the empty string when
+    # none is known.
+    workspace_agent_id: str,
 ) -> PendingNotificationCard:
-    """Feed-input display fields for one displayable pending request.
-
-    Composes the inbox-card derivation (title, workspace name, accent, agent
-    id) with the rationale and brand-mark service the feed rows additionally
-    render, so a notification entry always matches the inbox card it mirrors.
-    """
-    handler = find_handler_for_event(handlers, req)
-    # A feed row is not where a request is answered, so it carries no refusal notice.
-    card = _build_inbox_card(req, handler, backend_resolver, primary_agent_id_by_ws_name, machine_operator=None)
+    """Feed-input display fields for one displayable pending request."""
+    title, service_name = describe_request_for_notification(req, handlers, services_catalog)
     return PendingNotificationCard(
-        request_id=card.id,
+        request_id=req.request_id,
         requested_at=None if req.created_at is None else req.created_at.isoformat(),
-        # display_name is empty only for unknown request kinds; the kind label
-        # ("request") keeps those rows from rendering a blank headline.
-        title=card.display_name or card.kind_label,
+        title=title,
         body=req.rationale,
-        workspace_agent_id=card.workspace_agent_id,
-        workspace_name=card.ws_name,
-        workspace_accent=card.accent,
-        service_name=_request_service_name(req, handler),
+        workspace_agent_id=workspace_agent_id,
+        workspace_name=workspace_name_for_request(req, backend_resolver),
+        workspace_accent=workspace_accent_for_workspace(workspace_agent_id, backend_resolver),
+        service_name=service_name,
     )
 
 
@@ -365,27 +356,6 @@ def build_agent_message_card(
     )
 
 
-def _handle_inbox_list() -> Response:
-    if not is_ui_request_authenticated():
-        return make_json_error_response("Not authenticated", status_code=401)
-    state = get_state()
-    backend_resolver = state.backend_resolver
-    handlers: tuple[RequestEventHandler, ...] = state.request_event_handlers
-    pending = displayable_pending_requests(state.pending_requests, backend_resolver)
-    primary_agent_id_by_ws_name = primary_agent_ids_by_workspace_name(backend_resolver)
-    cards = tuple(
-        _build_inbox_card(
-            req,
-            find_handler_for_event(handlers, req),
-            backend_resolver,
-            primary_agent_id_by_ws_name,
-            state.machine_operator,
-        )
-        for req in pending
-    )
-    return _json_response(UiInboxListResponse(cards=cards))
-
-
 def _handle_inbox_resolutions() -> Response:
     """The verdicts of one workspace's permission requests, for its frame's cards.
 
@@ -431,38 +401,6 @@ def _handle_inbox_resolutions() -> Response:
     return _json_response(UiPermissionResolutionsResponse(resolutions=resolutions))
 
 
-def _handle_inbox_detail(request_id: str) -> Response:
-    if not is_ui_request_authenticated():
-        return make_json_error_response("Not authenticated", status_code=401)
-    state = get_state()
-    pending: PendingRequestsInterface | None = state.pending_requests
-    if pending is None:
-        return _json_response(UiInboxDetailResponse(detail=UiInboxUnavailableDetail(message="")))
-    if pending.is_resolved(request_id):
-        return _json_response(
-            UiInboxDetailResponse(detail=UiInboxUnavailableDetail(message="It has already been processed."))
-        )
-    permission_request = pending.get_pending(request_id)
-    if permission_request is None:
-        return _json_response(
-            UiInboxDetailResponse(
-                detail=UiInboxUnavailableDetail(message="It may have expired, or it was opened from an old link.")
-            )
-        )
-    handlers: tuple[RequestEventHandler, ...] = state.request_event_handlers
-    handler = find_handler_for_event(handlers, permission_request)
-    if handler is None:
-        return make_json_error_response(
-            f"No handler registered for request type {permission_request.request_type!r}", status_code=500
-        )
-    payload = handler.build_request_detail_payload(
-        permission_request=permission_request, backend_resolver=state.backend_resolver
-    )
-    return _json_response(UiInboxDetailResponse(detail=payload))
-
-
 def register_inbox_routes(blueprint: Blueprint) -> None:
     """Register this area's /ui/api routes on the shared /ui blueprint."""
-    blueprint.add_url_rule("/api/inbox", view_func=_handle_inbox_list, methods=["GET"])
     blueprint.add_url_rule("/api/inbox/resolutions", view_func=_handle_inbox_resolutions, methods=["GET"])
-    blueprint.add_url_rule("/api/inbox/<request_id>/detail", view_func=_handle_inbox_detail, methods=["GET"])

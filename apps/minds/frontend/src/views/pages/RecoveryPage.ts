@@ -30,6 +30,7 @@
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
+import { getPlatform } from "../../platform/current";
 import { PageContainer } from "../components/Layout";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import { richErrorText } from "../components/errorDesign";
@@ -81,14 +82,13 @@ function isMachineAnswering(model: RecoveryModel): boolean {
   return info !== null && info.health === "healthy" && !info.is_host_offline;
 }
 
-/** Follow a validated in-app return_to; /goto/ URLs enter the workspace
- * through the shell (routing a /goto path would dead-end on RouteError). */
+/** Follow a validated in-app return_to; a workspace's entry address enters
+ * the workspace through the shell (it is no route, so routing to it would
+ * dead-end on RouteError). */
 function followReturnTo(returnTo: string): void {
-  const gotoMatch = returnTo.match(
-    /^\/goto\/((?:agent|host)-[a-f0-9]+)(?:[/?]|$)/i,
-  );
-  if (gotoMatch) {
-    getAppContext().shell.enterWorkspace(gotoMatch[1]);
+  const workspaceId = getPlatform().workspace.addresses.workspaceIdOf(returnTo);
+  if (workspaceId !== null) {
+    getAppContext().shell.enterWorkspace(workspaceId);
     return;
   }
   m.route.set(returnTo);

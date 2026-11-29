@@ -6,7 +6,8 @@
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
-import type { UiAccountEntry } from "../../../channel/messages";
+import { getPlatform } from "../../../platform/current";
+import type { UiAccountEntry } from "../../../platform/feed/messages";
 import type {
   AccountReadFailure,
   AccountSection,
@@ -317,7 +318,10 @@ function planSection(
         ),
       ),
     ),
-    isTrimUnfinished
+    // Backups are trimmed from the user's computer, which holds what reads them.
+    !getPlatform().capabilities.hasComputer
+      ? null
+      : isTrimUnfinished
       ? m(ErrorNotice, {
           id: `trim-error-${account.user_id}`,
           error: { message: trim.detail, details: trim.error_detail },
@@ -346,7 +350,7 @@ function planSection(
               : null,
         ])
       : null,
-    view.is_over_storage_quota || view.is_at_bucket_quota
+    (view.is_over_storage_quota || view.is_at_bucket_quota) && getPlatform().capabilities.hasBackupBrowsing
       ? m(
           "div",
           { class: "mt-2" },
