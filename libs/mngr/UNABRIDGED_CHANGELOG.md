@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-29
+
+`test_a_connection_dropped_for_a_retry_releases_its_proxy_command_once_the_outer_host_reconnects` is marked flaky: it timed out at its 60 second limit once in CI on a branch that does not touch the code it tests, so the test runner now retries it.
+
 ## 2026-11-25
 
 mngr keeps the first pyinfra connector lookup a process makes, even one that finds nothing. A process whose first host build runs while pyinfra's metadata is missing or mid-rewrite now keeps failing its later host builds with `PyinfraConnectorUnavailableError` until it restarts; before, the next build looked again.

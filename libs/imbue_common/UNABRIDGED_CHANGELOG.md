@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-29
+
+`imbue-common` no longer installs its heavy dependencies by default. `boto3`, `sentry-sdk`, `traceback-with-variables`, and `urllib3` moved to the new `sentry` extra, which `imbue.imbue_common.sentry` needs, and `cryptography`, `argon2-cffi`, and `httpx2` moved to the new `crypto` extra, which `imbue.imbue_common.secret_wrapping` and `imbue.imbue_common.owner_exec_client` need. A project that imports one of those modules declares the extra (`imbue-common[sentry]`, `imbue-common[crypto]`); everything else in the package installs as before.
+
 ## 2026-11-25
 
 - Changed: The shared VM-side memory headroom publisher (`container_meminfo_publisher`) now publishes the cgroup limit minus usage plus the file cache on both LRU lists and the reclaimable slab, less a fixed 400 MiB reserve (`CONTAINER_MEMORY_HEADROOM_RESERVE_BYTES`). It counted only the inactive file cache, which on a kernel with the multi-generation LRU records when the kernel last reclaimed, not what is in use.

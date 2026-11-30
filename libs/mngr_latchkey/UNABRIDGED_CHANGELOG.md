@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-29
+
+Declares the `sentry` extra of `imbue-common`, which now carries the dependencies of the error-reporting module this plugin uses. Behaviour is unchanged.
+
 ## 2026-11-27
 
 - Every push of a host's policy to its machine is now conditional on the policy the machine holds. The machine's `read-state` and `apply-state` answer with a fingerprint of its policy (one SHA-256 over the policy file, the desktop egress rules file and the format stamp, computed on the machine). `MachineCredentials.refresh` and every push record it in `hosts/<host_id>/machine-policy-record.json`, and `set_permissions`, `set_permissions_and_desktop_egress_rules` and the grant pushes hand it back: `apply-state` installs nothing for a document whose `expected_policy_fingerprint` is not what the machine holds, and the push raises `MachinePolicyChangedError`. A push with nothing on record raises the same error without contacting the machine. The method signatures are unchanged.

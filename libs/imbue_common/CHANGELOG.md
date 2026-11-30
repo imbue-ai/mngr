@@ -23,6 +23,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The shared conftest hooks extend a test's `pytest-timeout` deadline from 10s to 60s the first time it starts a child program (subprocess, exec, spawn); an explicit `@pytest.mark.timeout` still wins.
 - Changed: `check_no_type_errors` runs `uv run --no-sync ty check`, type-checking the environment as it is instead of syncing it first; an out-of-date environment shows up as unresolved imports.
 - Changed: The async/await ratchet (`check_async_await`, via new `find_async_await_usages`) counts `async def` and `await` from the Python syntax tree instead of a keyword regex, so prose and JavaScript in strings no longer count.
+- Changed: Heavy dependencies are no longer installed by default: `boto3`, `sentry-sdk`, `traceback-with-variables` and `urllib3` move to a new `sentry` extra (needed by `imbue.imbue_common.sentry`), and `cryptography`, `argon2-cffi` and `httpx2` to a new `crypto` extra (needed by `secret_wrapping` and `owner_exec_client`).
 
 ### Fixed
 

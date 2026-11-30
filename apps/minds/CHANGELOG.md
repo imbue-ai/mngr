@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `imbue-studio://install?git_url=...&branch=...` app links open an install page that creates a new workspace with the app (installed as its own create step, so pre-baked hosts are still used) or adds it to a running workspace, then starts a chat that sets the app up.
+- Added: `POST /api/v1/workspaces` accepts optional `app_git_url` and `app_branch`, reporting the install as `app_install`; the `imbue-studio` skill documents it.
+
 ### Changed
 
 - Changed: On macOS, Imbue Studio runs only from an Applications folder; opened from its disk image or a translocated copy, it offers to move itself to Applications or quit, since such installs could never update.
@@ -16,6 +21,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The first-run welcome fades into the workspace on its own once it is ready instead of waiting for Continue.
 - Changed: A click outside the sign-in dialog no longer cancels the sign-in; Cancel or Escape still close it.
 - Changed: First-run styling: the loading screen uses the first run's cream, the sign-in dialog is a white card with black text, light-mode tooltips are black, main buttons are smaller, and the Share button has a new icon.
+- Changed: The workspace docs describe user apps: their self-contained directory, record under `system/config/apps/`, generated program files and skill links, the app SDK, and dev and published repositories.
 
 ### Fixed
 
