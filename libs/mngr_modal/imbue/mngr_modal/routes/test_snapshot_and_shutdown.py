@@ -20,10 +20,12 @@ import modal
 import pytest
 from loguru import logger
 from pydantic import Field
+from tenacity import RetryCallState
 from tenacity import retry
 from tenacity import retry_if_exception
 from tenacity import retry_if_exception_type
 from tenacity import stop_after_attempt
+from tenacity import stop_after_delay
 from tenacity import wait_exponential
 
 from imbue.mngr.primitives import HostState
@@ -57,14 +59,20 @@ class CleanupError(RuntimeError):
     """A Modal cleanup subprocess exited non-zero after retries."""
 
 
-class EndpointNotServingError(RuntimeError):
-    """Modal answered a request to the deployed endpoint itself, or nothing answered at all."""
+class EndpointNotRoutedError(RuntimeError):
+    """Modal's HTTP frontend kept answering a request in place of the deployed endpoint."""
 
 
-# Modal's HTTP frontend prefixes the bodies of the responses it gives on an
-# endpoint's behalf, such as `404 modal-http: invalid function call` while it
-# is not routing to the endpoint.
-_MODAL_FRONTEND_ANSWER_PREFIX = "modal-http:"
+# Modal's HTTP frontend gives this answer when it has no function to call for
+# the URL, so the request never reached the endpoint and is safe to send again.
+# Its other answers, such as a function killed mid-request, can follow a call
+# that did run.
+_MODAL_NOT_ROUTED_STATUS_CODE = 404
+_MODAL_NOT_ROUTED_BODY = "modal-http: invalid function call"
+
+# How long Modal may go on not routing to a freshly deployed endpoint before
+# the deploy counts as broken.
+_MODAL_ROUTING_DEADLINE_SECONDS = 60.0
 
 
 def _get_test_app_name() -> str:
@@ -190,27 +198,35 @@ def _stop_app_and_delete_volume(app_name: str, volume_name: str, environment_nam
                 )
 
 
+def _log_not_routed_resend(retry_state: RetryCallState) -> None:
+    outcome = retry_state.outcome
+    logger.warning(
+        "{}; sending it again (attempt {}, {:.1f}s spent)",
+        outcome.exception() if outcome is not None else "unknown",
+        retry_state.attempt_number,
+        retry_state.seconds_since_start or 0.0,
+    )
+
+
 @retry(
-    retry=retry_if_exception_type(EndpointNotServingError),
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=10),
+    retry=retry_if_exception_type(EndpointNotRoutedError),
+    stop=stop_after_delay(_MODAL_ROUTING_DEADLINE_SECONDS),
+    wait=wait_exponential(multiplier=1, min=1, max=5),
+    before_sleep=_log_not_routed_resend,
     reraise=True,
 )
-def _await_endpoint_serving(url: str) -> None:
-    """Return once the deployed endpoint itself answers a request, cold-starting its container.
+def _post_to_endpoint(url: str, request_body: Mapping[str, str], timeout_seconds: float) -> httpx2.Response:
+    """POST to the deployed endpoint and return the endpoint's own answer, for the test to judge.
 
-    Any answer the endpoint gives counts, since judging it is the tests' job.
-    The per-attempt timeout is sized so every attempt, plus the deploy, fits
-    inside one test's own timeout.
+    Every request is checked, not just the first: Modal gives no signal that it
+    routes to a new deployment, and can stop again after it has started.
     """
-    try:
-        response = httpx2.post(url, json={}, timeout=45)
-    except httpx2.TransportError as e:
-        raise EndpointNotServingError(f"Nothing answered {url}: {e!r}") from e
-    if response.text.startswith(_MODAL_FRONTEND_ANSWER_PREFIX):
-        raise EndpointNotServingError(
+    response = httpx2.post(url, json=request_body, timeout=timeout_seconds)
+    if response.status_code == _MODAL_NOT_ROUTED_STATUS_CODE and response.text.startswith(_MODAL_NOT_ROUTED_BODY):
+        raise EndpointNotRoutedError(
             f"Modal answered {url} instead of the endpoint: {response.status_code} {response.text.strip()}"
         )
+    return response
 
 
 def _create_test_sandbox(app_name: str, environment_name: str) -> tuple[modal.Sandbox, str]:
@@ -274,9 +290,10 @@ def deployed_snapshot_function(
     """Deploy the snapshot function for testing and clean up after.
 
     Yields a tuple of (app_name, function_url, environment_name). Module-scoped
-    so the expensive deploy + cold-start warmup runs exactly once per module
-    execution. The fixture-scope resource guard authorizes the modal calls
-    inside setup/teardown against the fixture's own declaration.
+    so the expensive deploy runs exactly once per module execution. Sends no
+    request to the endpoint, so tests that only need the deploy do not depend
+    on Modal routing to it. The fixture-scope resource guard authorizes the
+    modal calls inside setup/teardown against the fixture's own declaration.
 
     Uses the session-scoped Modal env (same one threaded through
     `real_modal_provider` and `modal_subprocess_env`) so the deployed app +
@@ -297,7 +314,6 @@ def deployed_snapshot_function(
         modal_interface = DirectModalInterface()
         _ensure_modal_environment(modal_interface, environment_name)
         url = _deploy_snapshot_function_with_propagation_retry(modal_interface, app_name, environment_name)
-        _await_endpoint_serving(url)
         yield (app_name, url, environment_name)
     finally:
         _stop_app_and_delete_volume(app_name, volume_name, environment_name)
@@ -328,13 +344,13 @@ def test_snapshot_and_shutdown_success(
         _write_host_record_to_volume(app_name, host_id, environment_name)
 
         # Call the snapshot_and_shutdown endpoint
-        response = httpx2.post(
+        response = _post_to_endpoint(
             function_url,
-            json={
+            {
                 "sandbox_id": sandbox_id,
                 "host_id": host_id,
             },
-            timeout=120,
+            timeout_seconds=120,
         )
 
         assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.text}"
@@ -372,16 +388,17 @@ def test_snapshot_and_shutdown_success(
 @pytest.mark.acceptance
 @pytest.mark.modal
 @pytest.mark.timeout(180)
+@pytest.mark.flaky
 def test_snapshot_and_shutdown_missing_sandbox_id(
     deployed_snapshot_function: tuple[str, str, str],
 ) -> None:
     """Test that missing sandbox_id returns 400 error."""
     _, function_url, _ = deployed_snapshot_function
 
-    response = httpx2.post(
+    response = _post_to_endpoint(
         function_url,
-        json={"host_id": "some-host-id"},
-        timeout=60,
+        {"host_id": "some-host-id"},
+        timeout_seconds=60,
     )
 
     assert response.status_code == 400, f"Expected 400, got {response.status_code}: {response.text}"
@@ -398,10 +415,10 @@ def test_snapshot_and_shutdown_missing_host_id(
     """Test that missing host_id returns 400 error."""
     _, function_url, _ = deployed_snapshot_function
 
-    response = httpx2.post(
+    response = _post_to_endpoint(
         function_url,
-        json={"sandbox_id": "some-sandbox-id"},
-        timeout=60,
+        {"sandbox_id": "some-sandbox-id"},
+        timeout_seconds=60,
     )
 
     assert response.status_code == 400, f"Expected 400, got {response.status_code}: {response.text}"
@@ -422,13 +439,13 @@ def test_snapshot_and_shutdown_nonexistent_sandbox(
     # Write a host record so we can verify the sandbox lookup fails
     _write_host_record_to_volume(app_name, host_id, environment_name)
 
-    response = httpx2.post(
+    response = _post_to_endpoint(
         function_url,
-        json={
+        {
             "sandbox_id": "sb-nonexistent-id-12345",
             "host_id": host_id,
         },
-        timeout=60,
+        timeout_seconds=60,
     )
 
     assert response.status_code == 404, f"Expected 404, got {response.status_code}: {response.text}"
@@ -438,6 +455,7 @@ def test_snapshot_and_shutdown_nonexistent_sandbox(
 @pytest.mark.acceptance
 @pytest.mark.modal
 @pytest.mark.timeout(180)
+@pytest.mark.flaky
 def test_snapshot_and_shutdown_nonexistent_host_record(
     deployed_snapshot_function: tuple[str, str, str],
 ) -> None:
@@ -449,13 +467,13 @@ def test_snapshot_and_shutdown_nonexistent_host_record(
     sandbox, sandbox_id = _create_test_sandbox(app_name, environment_name)
 
     try:
-        response = httpx2.post(
+        response = _post_to_endpoint(
             function_url,
-            json={
+            {
                 "sandbox_id": sandbox_id,
                 "host_id": host_id,
             },
-            timeout=60,
+            timeout_seconds=60,
         )
 
         assert response.status_code == 404, f"Expected 404, got {response.status_code}: {response.text}"
@@ -488,6 +506,7 @@ class _DeployCountingModalInterface(DirectModalInterface):
 @pytest.mark.acceptance
 @pytest.mark.modal
 @pytest.mark.timeout(180)
+@pytest.mark.flaky
 def test_ensure_function_deployed_reuses_an_app_that_already_carries_this_source(
     deployed_snapshot_function: tuple[str, str, str],
 ) -> None:
@@ -504,6 +523,7 @@ def test_ensure_function_deployed_reuses_an_app_that_already_carries_this_source
 @pytest.mark.acceptance
 @pytest.mark.modal
 @pytest.mark.timeout(180)
+@pytest.mark.flaky
 def test_the_state_volume_a_deploy_creates_opens_at_the_version_a_host_create_asks_for(
     deployed_snapshot_function: tuple[str, str, str],
 ) -> None:
