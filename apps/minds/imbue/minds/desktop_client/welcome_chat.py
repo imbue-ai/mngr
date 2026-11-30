@@ -1,15 +1,23 @@
 """Seed a new workspace's welcome chat, the chat its first run plays in.
 
-Every creation page asks for the same seed (``WELCOME_CHAT_SEED_BODY``): a chat named "Welcome"
-with no turns, flagged as a first-run arrival. This module posts it to the chat app's seed
-route (``POST /api/chats/seed``) and gets the chat's id back; the workspace then owes its owner
-the provider page and opens that chat on its first conversation.
+Every creation page asks for a seed, and for a workspace created without an app it is always
+the same one (``WELCOME_CHAT_SEED_BODY``): a chat named "Welcome" with no turns, flagged as a
+first-run arrival. This module posts it to the chat app's seed route (``POST /api/chats/seed``)
+and gets the chat's id back; the workspace then owes its owner the provider page and opens that
+chat on its first conversation.
 
 The page asks as soon as it loads, while the workspace is still being built, and the seed runs
 when the create attempt finishes (``WelcomeChatSeeder``), so a workspace the user enters some
 other way -- from the workspace list, after leaving the creation page -- still plays its
 arrival. A create whose creation page never asked (one made through the API alone) is not
-seeded.
+seeded, unless it was created with an app.
+
+A workspace created from an app adds two things to its seed (``WelcomeChatAppHandover``): one
+assistant turn saying what installing the app came to, and a first message, ``/install-app
+<url>``, which the chat app holds and sends when the chat's first agent launches. The install
+runs before the attempt is done, so its handover is held by then. A create with an app whose
+creation page never asked is seeded with the app's turn alone, and not as a first-run arrival,
+so the app is still handed to the workspace's install skill.
 
 The seed goes to the chat app's own origin through ``mngr forward`` (``ChatAppForwardRoute``),
 retried every quarter second while the forward cannot route it yet or the chat app is not ready
@@ -47,6 +55,7 @@ from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.agent_creator import MNGR_FORWARD_SCHEME
 from imbue.minds.desktop_client.agent_creator import make_workspace_probe_client
+from imbue.minds.desktop_client.app_install import WelcomeChatAppHandover
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.in_workspace_mngr import in_workspace_failure_detail
 from imbue.minds.errors import MindError
@@ -74,9 +83,38 @@ FORWARD_SEED_RETRY_INTERVAL_SECONDS: Final[float] = 0.25
 FORWARD_SEED_REQUEST_TIMEOUT_SECONDS: Final[float] = 10.0
 
 
-# What the chat app's seed route is sent for every workspace: an empty chat that the workspace
-# plays its first-run arrival in.
+# What the chat app's seed route is sent for a workspace created without an app: an empty chat
+# that the workspace plays its first-run arrival in.
 WELCOME_CHAT_SEED_BODY: Final[Mapping[str, object]] = {"title": "Welcome", "turns": (), "is_first_run": True}
+
+_TURNS_FIELD: Final[str] = "turns"
+# The side of a seeded chat's turn that the workspace's agent said, as the chat app's seed route names it.
+_ASSISTANT_TURN_ROLE: Final[str] = "assistant"
+_IS_FIRST_RUN_FIELD: Final[str] = "is_first_run"
+# The seed body's key for the first message, as the chat app's refusal of a field it does not know names it.
+_FIRST_MESSAGE_FIELD: Final[str] = "first_message"
+# What a 400 whose answer carried no detail of its own is reported as, by the seeding script
+# ("the chat app answered HTTP 400") and by the forward route alike.
+_BARE_BAD_REQUEST_DETAIL: Final[str] = "HTTP 400"
+
+
+@pure
+def build_welcome_chat_seed_body(app_handover: WelcomeChatAppHandover | None, is_first_run: bool) -> dict[str, object]:
+    """The seed body for a workspace: the fixed one, with the app's turn and first message when it has an app.
+
+    A key the chat app of an older template may not know is sent only when it carries
+    something, so a seed with no first message, or one that is no first-run arrival, is not
+    refused for naming it.
+    """
+    body = dict(WELCOME_CHAT_SEED_BODY)
+    if not is_first_run:
+        del body[_IS_FIRST_RUN_FIELD]
+    if app_handover is None:
+        return body
+    body[_TURNS_FIELD] = ({"role": _ASSISTANT_TURN_ROLE, "text": app_handover.turn_text},)
+    if app_handover.first_message:
+        body[_FIRST_MESSAGE_FIELD] = app_handover.first_message
+    return body
 
 
 class WelcomeChatOutcome(FrozenModel):
@@ -90,10 +128,9 @@ class WelcomeChatOutcome(FrozenModel):
         return self.chat_id != ""
 
 
-def build_seed_welcome_chat_args(workspace_address: str) -> list[str]:
+def build_seed_welcome_chat_args(workspace_address: str, seed_body: Mapping[str, object]) -> list[str]:
     """The ``mngr`` args that run the template's seeding script in the workspace with the seed body."""
-    body = json.dumps(WELCOME_CHAT_SEED_BODY)
-    encoded = base64.b64encode(body.encode("utf-8")).decode("ascii")
+    encoded = base64.b64encode(json.dumps(seed_body).encode("utf-8")).decode("ascii")
     command = shlex.join(["python3", SEED_SCRIPT_PATH, "--transcript-base64", encoded])
     # --no-start: the workspace was just created and is running; seeding must never boot one.
     return ["exec", "--agent", workspace_address, command, "--no-start"]
@@ -125,9 +162,23 @@ def _failure_detail(result: MngrCallResult) -> str:
     return detail if detail else f"the seeding script exited with code {result.returncode}"
 
 
-def seed_welcome_chat(mngr_caller: MngrCaller, workspace_address: str) -> WelcomeChatOutcome:
+def _is_first_message_refused(seed_body: Mapping[str, object], outcome: WelcomeChatOutcome) -> bool:
+    """Whether a failed seed is the chat app refusing the first message rather than failing to make the chat.
+
+    A chat app from before first messages forbids fields it does not know and answers 400. Both
+    delivery routes relay the chat app's own detail, which names the field, or the bare status
+    when the answer carried none; neither relays a status code beside a detail.
+    """
+    if outcome.is_seeded or _FIRST_MESSAGE_FIELD not in seed_body:
+        return False
+    return _FIRST_MESSAGE_FIELD in outcome.failure_detail or _BARE_BAD_REQUEST_DETAIL in outcome.failure_detail
+
+
+def seed_welcome_chat(
+    mngr_caller: MngrCaller, workspace_address: str, seed_body: Mapping[str, object]
+) -> WelcomeChatOutcome:
     """Seed the workspace's welcome chat through ``mngr exec``; the chat's id, or why there is none."""
-    result = mngr_caller.call(build_seed_welcome_chat_args(workspace_address), timeout=SEED_TIMEOUT_SECONDS)
+    result = mngr_caller.call(build_seed_welcome_chat_args(workspace_address, seed_body), timeout=SEED_TIMEOUT_SECONDS)
     if result.returncode == 0 and not result.is_timed_out:
         chat_id = _chat_id_from_stdout(result.stdout)
         if chat_id:
@@ -204,10 +255,10 @@ def describe_forward_transport_failure(error: httpx2.TransportError) -> str:
     return f"{type(error).__name__}: {message}" if message else type(error).__name__
 
 
-def _post_seed(client: httpx2.Client, url: str, host: str) -> httpx2.Response:
+def _post_seed(client: httpx2.Client, url: str, host: str, seed_body: Mapping[str, object]) -> httpx2.Response:
     """Post the seed once; raises ``_SeedNotDeliverableYetError`` for the failures that are safe to retry."""
     try:
-        response = client.post(url, headers={"Host": host}, json=WELCOME_CHAT_SEED_BODY)
+        response = client.post(url, headers={"Host": host}, json=seed_body)
     except (httpx2.ConnectError, httpx2.ConnectTimeout) as e:
         raise _SeedNotDeliverableYetError(describe_forward_transport_failure(e)) from e
     # Both the forward (no route to the chat app yet, or the app not listening) and the chat app (its
@@ -218,7 +269,7 @@ def _post_seed(client: httpx2.Client, url: str, host: str) -> httpx2.Response:
 
 
 def seed_welcome_chat_through_forward(
-    route: ChatAppForwardRoute, client: httpx2.Client, workspace_agent_id: AgentId
+    route: ChatAppForwardRoute, client: httpx2.Client, workspace_agent_id: AgentId, seed_body: Mapping[str, object]
 ) -> ForwardSeedAttempt:
     """Post the seed to the workspace's chat app through the forward, retrying while it cannot be delivered yet.
 
@@ -239,7 +290,7 @@ def seed_welcome_chat_through_forward(
             reraise=True,
         ):
             with attempt:
-                response = _post_seed(client, url, host)
+                response = _post_seed(client, url, host, seed_body)
     except _SeedNotDeliverableYetError as e:
         return ForwardSeedAttempt(unavailable_reason=f"not delivered within {route.window_seconds:g}s: {e}")
     except httpx2.TransportError as e:
@@ -263,14 +314,16 @@ def seed_welcome_chat_through_forward(
     return ForwardSeedAttempt(unavailable_reason=f"the forward answered {forward_answer_detail(response)}")
 
 
-def _seed_through_route(route: ChatAppForwardRoute, workspace_agent_id: AgentId) -> ForwardSeedAttempt:
+def _seed_through_route(
+    route: ChatAppForwardRoute, workspace_agent_id: AgentId, seed_body: Mapping[str, object]
+) -> ForwardSeedAttempt:
     try:
         client = route.make_client()
     except OSError as e:
         # The proxy's CA certificate could not be read.
         return ForwardSeedAttempt(unavailable_reason=f"its client could not be built: {e}")
     with client:
-        return seed_welcome_chat_through_forward(route, client, workspace_agent_id)
+        return seed_welcome_chat_through_forward(route, client, workspace_agent_id, seed_body)
 
 
 class WelcomeChatSeeder(MutableModel):
@@ -281,6 +334,10 @@ class WelcomeChatSeeder(MutableModel):
     still open at that moment asks for the seed itself (``seed``) and waits on the one already
     running instead of starting a second chat. A seed that failed is not kept, so the next ask
     runs it again.
+
+    The app installed into the attempt's workspace, when it was created from one, hands itself
+    over before the attempt is done (``hold_app_handover``), and every seed of that attempt
+    carries it. When the page never asked, the done hook seeds the app's handover alone.
     """
 
     model_config = {"arbitrary_types_allowed": True}
@@ -295,6 +352,7 @@ class WelcomeChatSeeder(MutableModel):
 
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _owed_attempts: set[CreateAttemptId] = PrivateAttr(default_factory=set)
+    _app_handover_by_attempt: dict[CreateAttemptId, WelcomeChatAppHandover] = PrivateAttr(default_factory=dict)
     _seed_by_attempt: dict[CreateAttemptId, Future[WelcomeChatOutcome]] = PrivateAttr(default_factory=dict)
 
     def owe(self, create_attempt_id: CreateAttemptId) -> None:
@@ -302,19 +360,36 @@ class WelcomeChatSeeder(MutableModel):
         with self._lock:
             self._owed_attempts.add(create_attempt_id)
 
-    def is_owed(self, create_attempt_id: CreateAttemptId) -> bool:
+    def hold_app_handover(self, create_attempt_id: CreateAttemptId, app_handover: WelcomeChatAppHandover) -> None:
+        """Keep what the attempt's app adds to its welcome chat, for whichever seed of the attempt runs."""
         with self._lock:
-            return create_attempt_id in self._owed_attempts
+            self._app_handover_by_attempt[create_attempt_id] = app_handover
 
     def seed_if_owed(self, create_attempt_id: CreateAttemptId, workspace_agent_id: AgentId) -> None:
-        """The agent creator's done hook: seed the workspace when its creation page asked for it."""
-        if self.is_owed(create_attempt_id):
-            self.seed(create_attempt_id, workspace_agent_id)
+        """The agent creator's done hook: seed the workspace when its creation page asked for it, or it has an app.
+
+        A workspace created with an app whose creation page never asked is seeded with the app's
+        handover alone.
+        """
+        with self._lock:
+            is_seed_owed = (
+                create_attempt_id in self._owed_attempts or create_attempt_id in self._app_handover_by_attempt
+            )
+        if is_seed_owed:
+            self._seed_once(create_attempt_id, workspace_agent_id)
 
     def seed(self, create_attempt_id: CreateAttemptId, workspace_agent_id: AgentId) -> WelcomeChatOutcome:
-        """Seed the finished attempt's workspace now, or wait for the seed already under way, and answer its outcome."""
+        """The creation page's ask for a finished attempt: seed its workspace now, or wait for the seed under way."""
+        self.owe(create_attempt_id)
+        return self._seed_once(create_attempt_id, workspace_agent_id)
+
+    def _seed_once(self, create_attempt_id: CreateAttemptId, workspace_agent_id: AgentId) -> WelcomeChatOutcome:
         own: Future[WelcomeChatOutcome] = Future()
         with self._lock:
+            seed_body = build_welcome_chat_seed_body(
+                self._app_handover_by_attempt.get(create_attempt_id),
+                is_first_run=create_attempt_id in self._owed_attempts,
+            )
             running = self._seed_by_attempt.get(create_attempt_id)
             if running is None:
                 self._seed_by_attempt[create_attempt_id] = own
@@ -323,7 +398,7 @@ class WelcomeChatSeeder(MutableModel):
         address = build_agent_address(workspace_agent_id, self.backend_resolver)
         # info_span rather than log_span: its timed close is at DEBUG, so the seed's duration reaches minds.log.
         with info_span("Seeding the welcome chat for create attempt {} in workspace {}", create_attempt_id, address):
-            outcome = self._deliver(workspace_agent_id, address)
+            outcome = self._deliver_keeping_the_chat(workspace_agent_id, address, seed_body)
         if outcome.is_seeded:
             logger.debug("Seeded welcome chat {} for create attempt {}", outcome.chat_id, create_attempt_id)
         else:
@@ -338,10 +413,30 @@ class WelcomeChatSeeder(MutableModel):
         own.set_result(outcome)
         return outcome
 
-    def _deliver(self, workspace_agent_id: AgentId, address: str) -> WelcomeChatOutcome:
+    def _deliver_keeping_the_chat(
+        self, workspace_agent_id: AgentId, address: str, seed_body: Mapping[str, object]
+    ) -> WelcomeChatOutcome:
+        """Deliver the seed; a first message the workspace's chat app refuses is given up rather than the chat."""
+        outcome = self._deliver(workspace_agent_id, address, seed_body)
+        if not _is_first_message_refused(seed_body, outcome):
+            return outcome
+        # CLEANUP: drop this second seed (with _is_first_message_refused and _BARE_BAD_REQUEST_DETAIL) once the
+        # template release whose chat app takes a first message has been the minimum updatable template for
+        # one release cycle: until then a workspace can carry the installer but an older chat app.
+        logger.warning(
+            "The chat app of workspace {} refused the welcome chat's first message ({}); seeding the chat without it",
+            address,
+            outcome.failure_detail,
+        )
+        without_first_message = {key: value for key, value in seed_body.items() if key != _FIRST_MESSAGE_FIELD}
+        return self._deliver(workspace_agent_id, address, without_first_message)
+
+    def _deliver(
+        self, workspace_agent_id: AgentId, address: str, seed_body: Mapping[str, object]
+    ) -> WelcomeChatOutcome:
         """Seed through the forward when it can deliver the seed, else through mngr exec."""
         if self.chat_app_route is not None:
-            attempt = _seed_through_route(self.chat_app_route, workspace_agent_id)
+            attempt = _seed_through_route(self.chat_app_route, workspace_agent_id, seed_body)
             if attempt.outcome is not None:
                 return attempt.outcome
             logger.info(
@@ -350,7 +445,7 @@ class WelcomeChatSeeder(MutableModel):
                 attempt.unavailable_reason,
             )
         try:
-            return seed_welcome_chat(self.mngr_caller, address)
+            return seed_welcome_chat(self.mngr_caller, address, seed_body)
         except OSError as e:
             # Whoever waits on this seed must get an answer, so a call that never ran is a failed seed.
             return WelcomeChatOutcome(failure_detail=f"mngr could not be run: {e}")

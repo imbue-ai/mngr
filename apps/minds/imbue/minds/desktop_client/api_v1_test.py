@@ -54,6 +54,9 @@ from imbue.minds.desktop_client.api_v1 import _list_previous_repositories_safely
 from imbue.minds.desktop_client.api_v1 import _stream_workspace_backup_summaries
 from imbue.minds.desktop_client.app import _BackupSetupFailureReporter
 from imbue.minds.desktop_client.app import create_desktop_client
+from imbue.minds.desktop_client.app_install import AppInstallOutcome
+from imbue.minds.desktop_client.app_install import AppInstallResult
+from imbue.minds.desktop_client.app_install import AppSource
 from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
@@ -240,6 +243,7 @@ class _RecordingAgentCreator(AgentCreator):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        app_source: AppSource | None = None,
     ) -> CreateAttemptId:
         self._last_call = {
             "repo_source": repo_source,
@@ -258,6 +262,7 @@ class _RecordingAgentCreator(AgentCreator):
             "docker_runtime": docker_runtime,
             "original_minds_version": original_minds_version,
             "account_id": account_id,
+            "app_source": app_source,
             "on_created": on_created,
             "backup_request": backup_request,
         }
@@ -1503,6 +1508,128 @@ def test_create_workspace_names_an_unnamed_create_after_the_configured_base(
     named = free_client.post("/api/v1/workspaces", headers=_auth_header(), json={**body, "host_name": "My Own"})
     assert named.status_code == 202
     assert str(free_creator.last_call["host_name"]) == "my-own"
+
+
+def test_create_workspace_with_an_app_hands_the_creator_the_app_beside_the_template(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """The workspace is still created from ``git_url``; the app's repository and ref ride as their own two fields."""
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={
+            "git_url": "https://example/template-repo",
+            "branch": "minds-v9.9.9",
+            "app_git_url": " https://github.com/example/todo-app-40117 ",
+            "app_branch": "v1.4.0",
+        },
+    )
+
+    assert response.status_code == 202
+    assert creator.last_call["repo_source"] == "https://example/template-repo"
+    assert creator.last_call["branch"] == "minds-v9.9.9"
+    assert creator.last_call["app_source"] == AppSource(
+        git_url="https://github.com/example/todo-app-40117", branch="v1.4.0"
+    )
+
+
+def test_create_workspace_without_an_app_hands_the_creator_none(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.post("/api/v1/workspaces", headers=_auth_header(), json={"git_url": "https://example/repo"})
+
+    assert response.status_code == 202
+    assert creator.last_call["app_source"] is None
+
+
+@pytest.mark.parametrize(
+    ("app_fields", "field"),
+    [
+        ({"app_git_url": "git@github.com:example/todo-app.git"}, "app_git_url"),
+        ({"app_git_url": "https://github.com/example/todo-app", "app_branch": "--upload-pack=x"}, "app_git_url"),
+        ({"app_branch": "v1.4.0"}, "app_branch"),
+    ],
+)
+def test_create_workspace_refuses_an_app_the_installer_may_not_be_handed(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, app_fields: dict[str, str], field: str
+) -> None:
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.post(
+        "/api/v1/workspaces", headers=_auth_header(), json={"git_url": "https://example/repo", **app_fields}
+    )
+
+    assert response.status_code == 400
+    assert json.loads(response.data)["field"] == field
+    assert creator._last_call is None
+
+
+def test_create_operation_status_reports_what_the_app_install_came_to(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """The workspace is done either way; the install's result rides beside it with a sentence and the installer's words."""
+    create_attempt_id = CreateAttemptId()
+    creator = _StatusReportingAgentCreator(
+        paths=InstallationPaths(data_dir=tmp_path / "minds"),
+        root_concurrency_group=root_concurrency_group,
+        system_interface_health_tracker=SystemInterfaceHealthTracker(),
+        fixed_info=AgentCreateAttemptInfo(
+            create_attempt_id=create_attempt_id,
+            status=AgentCreateAttemptStatus.DONE,
+            launch_mode=LaunchMode.DOCKER,
+            redirect_url="/goto/agent-0123456789abcdef0123456789abcdef/",
+            app_install=AppInstallOutcome(
+                result=AppInstallResult.COLLISION, detail="skill todo-triage is already in the workspace"
+            ),
+        ),
+    )
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.get(f"/api/v1/workspaces/operations/create/{create_attempt_id}", headers=_auth_header())
+
+    body = json.loads(response.data)
+    assert body["is_done"] is True
+    assert body["app_install"] == {
+        "result": "COLLISION",
+        "message": "The app wasn't installed: something in the workspace already uses a name it needs.",
+        "detail": "skill todo-triage is already in the workspace",
+    }
+
+
+def test_create_operation_status_names_the_install_step_while_it_runs(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    create_attempt_id = CreateAttemptId()
+    creator = _StatusReportingAgentCreator(
+        paths=InstallationPaths(data_dir=tmp_path / "minds"),
+        root_concurrency_group=root_concurrency_group,
+        system_interface_health_tracker=SystemInterfaceHealthTracker(),
+        fixed_info=AgentCreateAttemptInfo(
+            create_attempt_id=create_attempt_id,
+            status=AgentCreateAttemptStatus.INSTALLING_APP,
+            launch_mode=LaunchMode.IMBUE_CLOUD,
+        ),
+    )
+    client = _client_with_agent_creator(tmp_path, root_concurrency_group, agent_creator=creator)
+
+    response = client.get(f"/api/v1/workspaces/operations/create/{create_attempt_id}", headers=_auth_header())
+
+    body = json.loads(response.data)
+    assert body["status"] == "INSTALLING_APP"
+    assert body["status_text"] == "Installing the app"
+    assert body["is_done"] is False
+    assert body["app_install"] is None
 
 
 def test_create_operation_status_includes_status_text(
@@ -6876,6 +7003,7 @@ class _NameConflictAgentCreator(_RecordingAgentCreator):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        app_source: AppSource | None = None,
     ) -> CreateAttemptId:
         raise WorkspaceNameInUseError(
             "A machine named 'contended' is already being created. "

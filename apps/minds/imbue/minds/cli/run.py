@@ -61,6 +61,7 @@ from imbue.minds.config.loader import EnvConfigError
 from imbue.minds.config.loader import load_client_config
 from imbue.minds.config.loader import resolve_client_config_path
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
+from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.agent_creator import AgentCreator
 from imbue.minds.desktop_client.agent_creator import sweep_orphaned_scratch_clones
 from imbue.minds.desktop_client.api_key_store import generate_api_key
@@ -73,6 +74,10 @@ from imbue.minds.desktop_client.app import start_folder_syncs
 from imbue.minds.desktop_client.app import start_sleep_heartbeat_loop
 from imbue.minds.desktop_client.app import start_system_interface_health_probe_loop
 from imbue.minds.desktop_client.app import start_workspace_update_loops
+from imbue.minds.desktop_client.app_install import AppInstallOutcome
+from imbue.minds.desktop_client.app_install import AppSource
+from imbue.minds.desktop_client.app_install import build_welcome_chat_app_handover
+from imbue.minds.desktop_client.app_install import install_app_in_workspace
 from imbue.minds.desktop_client.app_record import app_record_path
 from imbue.minds.desktop_client.app_record import build_app_record
 from imbue.minds.desktop_client.app_record import parse_launch_command_from_environ
@@ -173,6 +178,7 @@ from imbue.minds.envs.docker_cleanup import start_active_env_state_container
 from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.primitives import OneTimeCode
 from imbue.minds.primitives import OutputFormat
+from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.mngr_caller import get_default_mngr_caller
 from imbue.minds.utils.output import emit_event
 from imbue.minds.utils.sentry.core import latchkey_forward_sentry_consent_path
@@ -962,6 +968,9 @@ def run(
         on_create_attempt_done=lambda create_attempt_id, workspace_agent_id: _finish_create_attempt(
             welcome_chat_seeder, workspace_profile_writer, create_attempt_id, workspace_agent_id
         ),
+        app_installer=lambda create_attempt_id, workspace_agent_id, app_source: _install_app_for_create_attempt(
+            mngr_caller, backend_resolver, welcome_chat_seeder, create_attempt_id, workspace_agent_id, app_source
+        ),
         backup_quota_evictor_factory=lambda account_email: _resolve_backup_quota_evictor(
             session_store, workspace_record_store, paths, imbue_cloud_cli, account_email
         ),
@@ -1314,6 +1323,26 @@ def _finish_create_attempt(
     """
     welcome_chat_seeder.seed_if_owed(create_attempt_id, workspace_agent_id)
     workspace_profile_writer.write_profile_for_create(workspace_agent_id, read_host_timezone())
+
+
+def _install_app_for_create_attempt(
+    mngr_caller: MngrCaller,
+    backend_resolver: BackendResolverInterface,
+    welcome_chat_seeder: WelcomeChatSeeder,
+    create_attempt_id: CreateAttemptId,
+    workspace_agent_id: AgentId,
+    app_source: AppSource,
+) -> AppInstallOutcome:
+    """The creator's app installer: install the app into the new workspace, and hand it to the welcome chat.
+
+    The handover is held before the attempt is done, so whichever seed of the attempt's welcome
+    chat runs (the creator's done hook, or the creation page's) carries it.
+    """
+    outcome = install_app_in_workspace(
+        mngr_caller, build_agent_address(workspace_agent_id, backend_resolver), app_source
+    )
+    welcome_chat_seeder.hold_app_handover(create_attempt_id, build_welcome_chat_app_handover(app_source, outcome))
+    return outcome
 
 
 def _clear_shares_retired_elsewhere(

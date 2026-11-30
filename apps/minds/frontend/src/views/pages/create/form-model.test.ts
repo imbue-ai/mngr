@@ -770,6 +770,45 @@ describe("CreateFormModel", () => {
     expect(model.backupProvider).toBe("API_KEY");
   });
 
+  it("carries the app a retried attempt was created with into the retry's create request", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults(
+      buildDefaults({
+        prefill: retryPrefill({
+          app_git_url: "https://github.com/example/todo-app-77302",
+          app_branch: "v1.4.0",
+        }),
+      }),
+    );
+
+    const body = model.submitBody();
+
+    expect(body.git_url).toBe("https://github.com/acme/widgets.git");
+    expect(body.app_git_url).toBe("https://github.com/example/todo-app-77302");
+    expect(body.app_branch).toBe("v1.4.0");
+  });
+
+  it("sends no app fields for a create without an app, as before apps existed", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults(buildDefaults({ prefill: retryPrefill() }));
+
+    const body = model.submitBody();
+
+    expect(body).not.toHaveProperty("app_git_url");
+    expect(body).not.toHaveProperty("app_branch");
+  });
+
+  it("sends an app with no version when its link named none", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults(buildDefaults());
+    model.appGitUrl = " https://github.com/example/todo-app-77302 ";
+
+    const body = model.submitBody();
+
+    expect(body.app_git_url).toBe("https://github.com/example/todo-app-77302");
+    expect(body).not.toHaveProperty("app_branch");
+  });
+
   it("keeps a retry prefill's this-device-only connection under the window's account", () => {
     const model = new CreateFormModel();
     model.applyDefaults(

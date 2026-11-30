@@ -4,8 +4,12 @@
 // as one screen.
 
 import m from "mithril";
+import type { AppInstallStatus } from "../../../models/create";
 
+/** The toggle under an app install that fell short, which opens the installer's own words. */
+export const APP_INSTALL_DETAILS_LABEL = "See details";
 export const WORKSPACE_READY_LINE = "Your workspace is ready!";
+export const CONTINUE_LABEL = "Continue";
 
 export interface FirstRunWelcomeAttrs {
   /** The element's id: the creation page's is `creating`. */
@@ -64,9 +68,60 @@ export function settingUpStatus(line: string, percent: number, extra: m.Children
   ]);
 }
 
-/** "Your workspace is ready!", standing for a beat before the welcome gives way to the workspace. */
-export function readyStatus(): m.Children {
-  return m("div", { class: "mt-10 flex flex-col items-center" }, [
+/** What installing the workspace's app came to, with the installer's own words behind a toggle when it gave any. */
+export function appInstallNote(
+  appInstall: AppInstallStatus,
+  isDetailOpen: boolean,
+  onToggleDetail: () => void,
+): m.Children {
+  return m("div", { class: "flex flex-col items-center gap-2" }, [
+    m("p", { id: "creating-app-install", class: "max-w-[720px] text-center text-[17px]" }, appInstall.message),
+    appInstall.detail === ""
+      ? null
+      : m(
+          "button",
+          {
+            id: "creating-app-install-details",
+            type: "button",
+            class: "first-run-link first-run-link--plain type-body",
+            "aria-expanded": String(isDetailOpen),
+            onclick: onToggleDetail,
+          },
+          APP_INSTALL_DETAILS_LABEL,
+        ),
+    appInstall.detail !== "" && isDetailOpen
+      ? m(
+          "pre",
+          {
+            id: "creating-app-install-details-panel",
+            class:
+              "w-[min(720px,90vw)] type-helper font-mono bg-fill-subtle rounded-md p-3 max-h-[22vh] " +
+              "overflow-y-auto whitespace-pre-wrap text-left",
+          },
+          appInstall.detail,
+        )
+      : null,
+  ]);
+}
+
+/** "Your workspace is ready!". Alone, it stands for a beat before the welcome gives way to the workspace. Under
+ * `note` (what installing the workspace's app came to) it stands with Continue, for the user to press once they
+ * have read the note. */
+export function readyStatus(note: m.Children = null, onContinue: (() => void) | null = null): m.Children {
+  return m("div", { class: "mt-10 flex flex-col items-center gap-4" }, [
+    note,
     m("p", { id: "creating-ready", class: "text-lg" }, WORKSPACE_READY_LINE),
+    onContinue === null
+      ? null
+      : m(
+          "button",
+          {
+            id: "creating-continue",
+            type: "button",
+            class: "first-run-button type-heading",
+            onclick: onContinue,
+          },
+          CONTINUE_LABEL,
+        ),
   ]);
 }

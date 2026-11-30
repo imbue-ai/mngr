@@ -13,6 +13,7 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.model_update import to_update
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.agent_creator import AgentCreator
+from imbue.minds.desktop_client.app_install import AppSource
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
@@ -507,6 +508,8 @@ def _record(
     cpu_count: int | None = None,
     memory_gb: int | None = None,
     disk_gb: int | None = None,
+    app_git_url: str = "",
+    app_branch: str = "",
 ) -> PendingCreateAttemptRecord:
     now = datetime.now(timezone.utc)
     return PendingCreateAttemptRecord(
@@ -532,6 +535,8 @@ def _record(
             cpu_count=cpu_count,
             memory_gb=memory_gb,
             disk_gb=disk_gb,
+            app_git_url=app_git_url,
+            app_branch=app_branch,
         ),
     )
 
@@ -615,6 +620,86 @@ def test_form_defaults_prefill_the_form_from_a_known_retry_record(
     assert "is_onboarding_driven_by_agent" not in prefill
     assert prefill["cloud_account"].startswith("gcp_")
     assert prefill["unavailable_reason"] == RETRY_CONNECTION_REMOVED_REASON
+
+
+def test_form_defaults_prefill_keeps_the_app_a_retried_attempt_was_created_with(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """A retry creates the same thing: the template the record names, with the same app installed into it."""
+    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group)
+    create_attempt_id = str(CreateAttemptId.generate())
+    store.write_record(
+        _record(
+            create_attempt_id,
+            PendingCreateAttemptState.FAILED,
+            error="boom",
+            app_git_url="https://github.com/example/todo-app-66190",
+            app_branch="v1.4.0",
+        )
+    )
+
+    response = client.get(f"/ui/api/create/form-defaults?retry={create_attempt_id}")
+
+    prefill = json.loads(response.get_data(as_text=True))["prefill"]
+    assert prefill["git_url"] == "https://example.com/some-repo.git"
+    assert prefill["app_git_url"] == "https://github.com/example/todo-app-66190"
+    assert prefill["app_branch"] == "v1.4.0"
+
+
+def test_form_defaults_prefill_of_an_attempt_without_an_app_names_none(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group)
+    create_attempt_id = str(CreateAttemptId.generate())
+    store.write_record(_record(create_attempt_id, PendingCreateAttemptState.FAILED, error="boom"))
+
+    response = client.get(f"/ui/api/create/form-defaults?retry={create_attempt_id}")
+
+    prefill = json.loads(response.get_data(as_text=True))["prefill"]
+    assert (prefill["app_git_url"], prefill["app_branch"]) == ("", "")
+
+
+def test_a_create_with_an_app_records_the_app_in_its_pending_attempt_and_restates_it(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """The record is what a retry and the creation page read, so the app must be in it from the moment the create starts."""
+    client, store, creator = _make_client_with_store(tmp_path, root_concurrency_group)
+
+    create_attempt_id = creator.start_create_attempt(
+        "file:///nonexistent-repo-for-app-record-test",
+        host_name="app-record-test-51872",
+        app_source=AppSource(git_url="https://github.com/example/todo-app-51872", branch="v2.0.1"),
+    )
+    # The nonexistent path fails the attempt at once; its record and its tracked info outlive that.
+    creator.wait_for_all()
+
+    record = store.read_record(str(create_attempt_id))
+    assert record is not None
+    assert record.request.repo_source == "file:///nonexistent-repo-for-app-record-test"
+    assert record.request.app_git_url == "https://github.com/example/todo-app-51872"
+    assert record.request.app_branch == "v2.0.1"
+    response = client.get(f"/ui/api/create/attempts/{create_attempt_id}")
+    payload = json.loads(response.get_data(as_text=True))
+    summary = (payload["live"] or payload["record"])["request"]
+    assert summary["repository"] == "file:///nonexistent-repo-for-app-record-test"
+    assert summary["app_repository"] == "https://github.com/example/todo-app-51872"
+    assert summary["app_branch"] == "v2.0.1"
+
+
+def test_a_pending_attempt_written_before_apps_reads_as_a_create_without_one(tmp_path: Path) -> None:
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+    create_attempt_id = str(CreateAttemptId.generate())
+    older = _record(create_attempt_id, PendingCreateAttemptState.IN_FLIGHT).model_dump(mode="json")
+    del older["request"]["app_git_url"]
+    del older["request"]["app_branch"]
+    store.records_dir.mkdir(parents=True)
+    (store.records_dir / f"{create_attempt_id}.json").write_text(json.dumps(older))
+
+    record = store.read_record(create_attempt_id)
+
+    assert record is not None
+    assert (record.request.app_git_url, record.request.app_branch) == ("", "")
 
 
 def test_form_defaults_prefill_is_retryable_while_its_connection_is_still_usable(
@@ -734,6 +819,8 @@ def test_create_attempt_detail_carries_the_request_summary_for_a_live_attempt(
         "disk_gb": None,
         "repository": "file:///nonexistent-repo-for-request-summary-test",
         "branch": "v9.9.9-summary",
+        "app_repository": "",
+        "app_branch": "",
     }
     assert live["account_id"] == ""
     assert live["is_first_workspace"] is True
@@ -774,6 +861,8 @@ def test_create_attempt_detail_carries_the_request_summary_for_a_record(
         "disk_gb": 100,
         "repository": "https://example.com/some-repo.git",
         "branch": "feature-branch-7",
+        "app_repository": "",
+        "app_branch": "",
     }
 
 

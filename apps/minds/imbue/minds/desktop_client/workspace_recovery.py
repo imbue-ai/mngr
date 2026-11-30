@@ -1008,7 +1008,6 @@ def _await_system_interface_ready(
     undiagnosable without knowing whether its probes were refused, timed out,
     or answered with something other than a 200.
     """
-    deadline = time.monotonic() + wait_seconds
     probe_log_gate = AgentFailureLogGate()
     last_outcome: WorkspaceProbeOutcome | None = None
     with make_workspace_probe_client(
@@ -1016,6 +1015,9 @@ def _await_system_interface_ready(
         probe_timeout_seconds=_WORKSPACE_PROBE_TIMEOUT_SECONDS,
         ca_cert_path=ca_cert_path,
     ) as probe_client:
+        # The budget is for the interface to answer, so it starts once there is a client to ask with: building
+        # the client loads the CA, and a budget that ran during that could end before the first probe.
+        deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline:
             if concurrency_group.is_shutting_down():
                 return RecoveryReadinessResult(outcome=RecoveryReadinessOutcome.ABANDONED, last_probe=last_outcome)

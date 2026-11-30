@@ -304,6 +304,16 @@ describe("the hub routes' account segment", () => {
     expect(accountHubRoute(USER)).toBe(`/account/${USER}/`);
     expect(accountHubRoute(USER, "/create/template")).toBe(`/account/${USER}/create/template`);
     expect(accountHubRoute("local", "/workspaces/destroyed")).toBe("/account/local/workspaces/destroyed");
+    expect(accountHubRoute(USER, "/install")).toBe(`/account/${USER}/install`);
+  });
+
+  it("classifies the install page of an App link as a page of the window's account, never as a workspace's modal", () => {
+    expect(classifyRoute(`/account/${USER}/install`, "git_url=https%3A%2F%2Fgithub.com%2Fa%2Fb")).toMatchObject({
+      kind: "page",
+      pageLabel: "Install an app",
+    });
+    expect(classifyRoute("/install", "workspace=agent-ab12").kind).toBe("page");
+    expect(overlayBehindWorkspaceId("/install", "workspace=agent-ab12")).toBeNull();
   });
 
   it("strips the account off a hub path so every account's pages classify alike", () => {
@@ -319,6 +329,7 @@ describe("the hub routes' account segment", () => {
     expect(isHubPage("/")).toBe(true);
     expect(isHubPage("/create")).toBe(true);
     expect(isHubPage("/workspaces/shared")).toBe(true);
+    expect(isHubPage("/install")).toBe(true);
     expect(isHubPage("/settings")).toBe(false);
     expect(isHubPage("/create/")).toBe(false);
   });

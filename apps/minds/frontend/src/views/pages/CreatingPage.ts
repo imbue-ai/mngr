@@ -10,11 +10,14 @@
 // The page asks the desktop client to seed the new workspace's first chat as soon as it knows the attempt is
 // live, so the workspace is seeded even if the page is left before it is ready. When the attempt is done the
 // workspace loads under the shell's cover (models/firstRunCover.ts), which carries this page's heading on and
-// says the workspace is ready, then lowers, once the workspace has its provider page, or its chat, on screen.
+// says the workspace is ready, then lowers, once the workspace has its provider page, or its chat, on screen. For a
+// workspace created with an app the cover also says what installing it came to and waits for Continue; the desktop
+// client adds that, and the message that finishes or retries the install, to the chat it seeds.
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
 import type {
+  AppInstallStatus,
   CreateAttemptDetail,
   CreateAttemptFailure,
   CreateAttemptOwner,
@@ -54,6 +57,8 @@ interface CreatingState {
   isFailed: boolean;
   /** Why a live attempt failed, once it has. */
   failure: CreateAttemptFailure | null;
+  /** What installing the attempt's app came to, for a workspace created with one, once that step has finished. */
+  appInstall: AppInstallStatus | null;
   /** The bar, fed by the status polls and extrapolated between them. */
   progress: ProgressDisplay;
   logLines: string[];
@@ -104,6 +109,7 @@ function freshState(createAttemptId: string): CreatingState {
     isDone: false,
     isFailed: false,
     failure: null,
+    appInstall: null,
     progress: new ProgressDisplay(),
     logLines: [],
     isLogOpen: false,
@@ -166,8 +172,9 @@ export const CreatingPage: m.ClosureComponent = () => {
 
   /**
    * The create is done: once the workspace has its seed (which is what tells it to play its arrival), load the
-   * workspace under the shell's cover, which carries this page's heading on and says it is ready, then lowers, only
-   * when the workspace has its provider page, or its chat, on screen.
+   * workspace under the shell's cover, which carries this page's heading on (and what installing the workspace's
+   * app came to, when it was created with one) and says it is ready only when the workspace has its provider
+   * page, or its chat, on screen.
    */
   function beginEntry(redirectUrl: string): void {
     const own = state;
@@ -176,7 +183,7 @@ export const CreatingPage: m.ClosureComponent = () => {
     const startedAtMs = Date.now();
     void seedWelcomeChat().then((chatId) => {
       if (state !== own || own.isStopped) return;
-      firstRunCover.raise(own.createAttemptId, headingFor(detail));
+      firstRunCover.raise(own.createAttemptId, headingFor(detail), own.appInstall);
       const workspaceId = workspaceIdFromRedirect(redirectUrl);
       if (chatId !== null && workspaceId !== null) {
         // Left alone, the chat's app only looks for the workspace's page every few seconds.
@@ -198,6 +205,9 @@ export const CreatingPage: m.ClosureComponent = () => {
 
   function startWatching(): void {
     state.watcher = new CreateAttemptWatcher(state.createAttemptId, {
+      onAppInstall(appInstall) {
+        state.appInstall = appInstall;
+      },
       onDone(redirectUrl) {
         state.isDone = true;
         beginEntry(redirectUrl);

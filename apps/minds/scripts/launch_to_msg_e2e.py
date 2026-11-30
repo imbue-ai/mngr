@@ -15,8 +15,8 @@ Flow:
   1. Launch Imbue Studio.app via Playwright Electron, UI auth via
      /authenticate?one_time_code=... (minted on disk)
   2. Workspace 1 (W1): click Create, fill form with HOST_NAME, wait for
-     agent DONE, go through the workspace's first run (Continue, then its
-     provider page), send first message ("pong"), wait for reply
+     agent DONE, go through the workspace's first run (the cover lowering
+     itself, then its provider page), send first message ("pong"), wait for reply
      (screenshots 03-06)
   2b. Reload the window showing W1 (Cmd-R surrogate), assert "pong"
      history still rendered -- catches session/event-stream re-attach

@@ -131,6 +131,61 @@ test('extra path segments after the action host are ignored', () => {
   assert.equal(deeplinkTargetPath('minds://create/extra?branch=main'), '/create?branch=main');
 });
 
+test('an install link parses to an install action and targets the install page', () => {
+  const url = 'imbue-studio://install?git_url=https%3A%2F%2Fgithub.com%2Fexample%2Ftodo-app&branch=v1.4.0';
+  assert.deepEqual(parseDeeplink(url), {
+    action: 'install',
+    gitUrl: 'https://github.com/example/todo-app',
+    branch: 'v1.4.0',
+  });
+  assert.equal(
+    deeplinkTargetPath(url),
+    '/install?git_url=https%3A%2F%2Fgithub.com%2Fexample%2Ftodo-app&branch=v1.4.0',
+  );
+});
+
+test('an install link without a branch leaves the version to the installer', () => {
+  const url = 'imbue-studio://install?git_url=https%3A%2F%2Fgithub.com%2Fexample%2Ftodo-app';
+  assert.deepEqual(parseDeeplink(url), {
+    action: 'install',
+    gitUrl: 'https://github.com/example/todo-app',
+    branch: '',
+  });
+  assert.equal(deeplinkTargetPath(url), '/install?git_url=https%3A%2F%2Fgithub.com%2Fexample%2Ftodo-app');
+});
+
+test('an install link parses the same on the previous scheme and in any case', () => {
+  const query = 'git_url=https%3A%2F%2Fgithub.com%2Fexample%2Ftodo-app&branch=main';
+  assert.deepEqual(parseDeeplink(`minds://install?${query}`), parseDeeplink(`imbue-studio://install?${query}`));
+  assert.equal(parseDeeplink(`IMBUE-STUDIO://INSTALL?${query}`).action, 'install');
+});
+
+test('an install link with nothing to install -> focus only', () => {
+  for (const url of ['imbue-studio://install', 'imbue-studio://install?branch=main', 'imbue-studio://install?git_url=%20']) {
+    assert.deepEqual(parseDeeplink(url), { action: 'focus' });
+    assert.equal(deeplinkTargetPath(url), null);
+  }
+});
+
+test('an install link never becomes a create: its repository is not handed over as a Template', () => {
+  const out = deeplinkTargetPath('imbue-studio://install?git_url=https%3A%2F%2Fgithub.com%2Fexample%2Ftodo-app');
+  assert.ok(!out.startsWith('/create'), `unexpected: ${out}`);
+});
+
+test('install target allowlist property: output is null or the fixed install path', () => {
+  const inputs = [
+    'imbue-studio://install?git_url=x&branch=y',
+    'imbue-studio://install?git_url=javascript%3Aalert(1)',
+    'imbue-studio://install/../../etc/passwd?git_url=x',
+    'imbue-studio://install?git_url=x&evil=1',
+  ];
+  for (const input of inputs) {
+    const out = deeplinkTargetPath(input);
+    assert.ok(out === null || out.startsWith('/install?git_url='), `unexpected: ${out}`);
+    assert.ok(out === null || !out.includes('evil'), `unexpected: ${out}`);
+  }
+});
+
 test('unknown hosts -> focus only', () => {
   assert.deepEqual(parseDeeplink('minds://open?page=create'), { action: 'focus' });
   assert.deepEqual(parseDeeplink('minds://nonsense?x=1'), { action: 'focus' });

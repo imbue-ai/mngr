@@ -169,6 +169,10 @@ class CreateRetryPrefill(FrozenModel):
     memory_gb: int | None = Field(default=None, description="Chosen memory in GB, for the modes sized by numbers")
     disk_gb: int | None = Field(default=None, description="Chosen data disk in GB, for the modes sized by numbers")
     color: str = Field(description="Accent color of the interrupted attempt")
+    app_git_url: str = Field(
+        default="", description="Repository of the app the attempt installs into its workspace; empty for none"
+    )
+    app_branch: str = Field(default="", description="Requested tag or branch of that app; empty for its latest")
     unavailable_reason: str = Field(
         description=(
             "Why the attempt cannot be retried as recorded (its connection was removed), shown instead of "
@@ -306,6 +310,10 @@ class CreateAttemptRequestSummary(FrozenModel):
     disk_gb: int | None = Field(default=None, description="Chosen data disk in GB, for the modes sized by numbers")
     repository: str = Field(description="Template repository URL or local path")
     branch: str = Field(description="Requested branch/tag, empty for the repo default")
+    app_repository: str = Field(
+        default="", description="Repository of the app installed into the workspace once it is ready; empty for none"
+    )
+    app_branch: str = Field(default="", description="Requested tag or branch of that app; empty for its latest")
 
 
 class LiveCreateAttemptDetail(FrozenModel):
@@ -466,6 +474,8 @@ def _read_retry_prefill(
         memory_gb=retry_request.memory_gb,
         disk_gb=retry_request.disk_gb,
         color=retry_request.color or DEFAULT_WORKSPACE_COLOR,
+        app_git_url=retry_request.app_git_url,
+        app_branch=retry_request.app_branch,
         unavailable_reason=_retry_unavailable_reason(retry_request.cloud_account, cloud_accounts),
     )
 
@@ -701,6 +711,8 @@ def _request_summary(request_record: PendingCreateAttemptRequest) -> CreateAttem
         disk_gb=request_record.disk_gb,
         repository=request_record.repo_source,
         branch=request_record.branch,
+        app_repository=request_record.app_git_url,
+        app_branch=request_record.app_branch,
     )
 
 
@@ -855,12 +867,13 @@ def _is_attempt_in_flight(create_attempt_id: str) -> bool:
 def _handle_seed_welcome_chat(create_attempt_id: str) -> Response:
     """Seed the attempt's workspace with its welcome chat.
 
-    The request takes no body; the seed is the same for every workspace. While the attempt is
-    still being built the seed is owed and runs the moment the attempt finishes, whether or not
-    the page is still open: 202. Once the attempt is done the workspace is seeded now, or the
-    seed already under way is waited on: 200 with the chat's id, or 502 with the script's own
-    words when the workspace refused or could not be reached. 409 for an attempt that is neither
-    (failed, gone, or unknown).
+    The request takes no body; the seed is the same for every workspace, with what the
+    attempt's app adds when it was created with one. While the attempt is still being built the
+    seed is owed and runs the moment the attempt finishes, whether or not the page is still
+    open: 202. Once the attempt is done the workspace is seeded now, or the seed already under
+    way is waited on: 200 with the chat's id, or 502 with the script's own words when the
+    workspace refused or could not be reached. 409 for an attempt that is neither (failed,
+    gone, or unknown).
     """
     if not is_ui_request_authenticated():
         return _unauthenticated_response()

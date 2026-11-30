@@ -11,10 +11,21 @@ from imbue.imbue_common.profiling import disable
 from imbue.imbue_common.profiling import get_profiler
 from imbue.minds.cli.run import _announce_bare_origin_sign_in
 from imbue.minds.cli.run import _enable_profile_writer
+from imbue.minds.cli.run import _install_app_for_create_attempt
 from imbue.minds.cli.run import run
+from imbue.minds.desktop_client.app_install import AppInstallResult
+from imbue.minds.desktop_client.app_install import AppSource
 from imbue.minds.desktop_client.auth import FileAuthStore
+from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
+from imbue.minds.desktop_client.testing import app_install_exec_result
+from imbue.minds.desktop_client.testing import welcome_chat_seed_body_sent_through_mngr_exec
+from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
+from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.primitives import OneTimeCode
 from imbue.minds.primitives import OutputFormat
+from imbue.minds.utils.mngr_caller import MngrCallResult
+from imbue.minds.utils.testing import ScriptedMngrCaller
+from imbue.mngr.primitives import AgentId
 
 
 def test_profile_option_reads_the_env_var_the_electron_shell_sets() -> None:
@@ -99,3 +110,39 @@ def test_backend_started_from_a_terminal_announces_a_one_time_login_url_and_no_p
     [code] = parse_qs(urlsplit(login_url).query)["one_time_code"]
     assert auth_store.validate_and_consume_code(code=OneTimeCode(code)) is True
     assert auth_store.validate_and_consume_code(code=OneTimeCode(code)) is False
+
+
+def test_the_app_a_workspace_is_created_with_is_installed_there_and_handed_to_its_welcome_chat() -> None:
+    """The install runs in the new workspace through ``mngr exec``, and the welcome chat seeded afterwards carries it."""
+    app_source = AppSource(git_url="https://github.com/example/todo-app-27745", branch="v1.4.0")
+    create_attempt_id = CreateAttemptId()
+    workspace_agent_id = AgentId()
+    caller = ScriptedMngrCaller(
+        results=(
+            app_install_exec_result({"result": "installed", "name": "todo", "problems": []}),
+            MngrCallResult(returncode=0, stdout='{"chat_id": "agent-seeded"}\n', is_mngr_output=True),
+        )
+    )
+    backend_resolver = MngrCliBackendResolver()
+    seeder = WelcomeChatSeeder(mngr_caller=caller, backend_resolver=backend_resolver)
+
+    outcome = _install_app_for_create_attempt(
+        caller, backend_resolver, seeder, create_attempt_id, workspace_agent_id, app_source
+    )
+    seeder.seed(create_attempt_id, workspace_agent_id)
+
+    assert outcome.result is AppInstallResult.INSTALLED
+    install_call, seed_call = caller.calls
+    assert install_call[:3] == ["exec", "--agent", str(workspace_agent_id)]
+    assert "app-install install https://github.com/example/todo-app-27745 --branch v1.4.0" in install_call[3]
+    assert welcome_chat_seed_body_sent_through_mngr_exec(seed_call) == {
+        "title": "Welcome",
+        "turns": [
+            {
+                "role": "assistant",
+                "text": "**todo** is installed in this workspace. Setting it up continues here once you sign in.",
+            }
+        ],
+        "is_first_run": True,
+        "first_message": "/install-app https://github.com/example/todo-app-27745",
+    }

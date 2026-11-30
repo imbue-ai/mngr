@@ -3525,7 +3525,8 @@ function handleDeeplink(rawUrl) {
   // A Template link always navigates to the SPA's Create from
   // Template page: it carries both legacy branches (create a new machine,
   // or add the Template to an existing one), so the old in-machine modal
-  // variant is gone.
+  // variant is gone. An App link (the `install` host) navigates to the SPA's
+  // install page the same way.
   const targetPath = deeplinkTargetPath(rawUrl);
   if (!mru) {
     // macOS hands a URL to an already-running app via application:openURLs:,

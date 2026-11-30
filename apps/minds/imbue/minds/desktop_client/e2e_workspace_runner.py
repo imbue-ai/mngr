@@ -2,8 +2,8 @@
 
 The flow encoded here is the same one the apps/minds Electron e2e test
 asserts on: launch the Electron app, drive its create form via Playwright
-over CDP, go through the first run the new workspace opens on (the cover's
-Continue, then the workspace's provider page), and wait until the workspace's
+over CDP, go through the first run the new workspace opens on (the cover
+lowering itself, then the workspace's provider page), and wait until the workspace's
 ``system_interface`` desktop renders through the desktop client's subdomain
 proxy.
 
@@ -1519,7 +1519,8 @@ def _describe_chat_frame(chat: Frame) -> str:
 
 # The cover the Studio shell keeps over a workspace it has just created (``views/shell/FirstRunCover.ts``), in the
 # chrome page. It says the workspace is ready and lowers by itself once the workspace reports its provider page on
-# screen, or once the shell has waited long enough for that report.
+# screen, or once the shell has waited long enough for that report. Over a workspace created with an app it waits
+# for its Continue instead, which nothing here presses.
 _STUDIO_COVER_SELECTOR: Final[str] = "#first-run-cover"
 # The template's own cover over the new workspace's desktop, in the workspace's frame: a frame of the chat app's
 # provider page (``FirstRunProvidersPage.ts``), which the system interface gives the same id the Studio cover has.
@@ -1549,7 +1550,7 @@ _FIRST_RUN_COVER_DOWN_TIMEOUT_MS: Final[float] = 60_000.0
 
 
 def wait_out_first_run_cover(page: Page) -> None:
-    """Wait for the cover the app keeps over a workspace it has just created to lower itself."""
+    """Wait for the cover the app keeps over a workspace it has just created, without an app, to lower itself."""
     page.wait_for_selector(_STUDIO_COVER_SELECTOR, state="detached", timeout=_STUDIO_COVER_DOWN_TIMEOUT_SECONDS * 1000)
     logger.info("The cover over the new workspace lowered itself")
 
@@ -1686,7 +1687,8 @@ def complete_first_run(page: Page, workspace: Frame, provider_choice: FirstRunPr
     """Go through the first run a just-created workspace opens on; return once its desktop has rendered.
 
     Every create that goes through the creation page loads its workspace under the app's cover, which lowers
-    itself; the workspace under it is itself covered by its provider page until its owner presses Skip, or
+    itself unless the workspace was created with an app (that cover waits for its Continue, which this does not
+    press); the workspace under it is itself covered by its provider page until its owner presses Skip, or
     connects a provider and presses Next. ``page`` is the chrome page the cover is on, and ``workspace`` the
     frame ``wait_for_workspace_ready_or_failure`` returned. Signing in here starts the main chat's agent as
     the page is left, so the chat the desktop opens on can be messaged at once.

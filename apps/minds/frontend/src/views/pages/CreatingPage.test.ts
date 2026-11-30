@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import type { AppContext } from "../../app-context";
 import { createEmptyStores } from "../../models/boot";
-import type { CreateAttemptDetail } from "../../models/create";
+import type { AppInstallStatus, CreateAttemptDetail } from "../../models/create";
 import type { ErrorAction, UserFacingError } from "../../models/errors";
 import { SETTING_UP_LINE, SETTING_UP_LONG_LINE } from "../../models/firstRun";
 import { firstRunCover } from "../../models/firstRunCover";
@@ -169,6 +169,8 @@ describe("CreatingPage", () => {
     createAttemptId: string,
     status: string,
     isFirstWorkspace = true,
+    // What the finished attempt's status says installing its app came to; null for a workspace created without one.
+    appInstall: AppInstallStatus | null = null,
   ): {
     page: m.Component;
     render: () => m.Vnode;
@@ -223,6 +225,7 @@ describe("CreatingPage", () => {
         jsonResponse({
           status,
           redirect_url: status === "DONE" ? "/goto/agent-0123abcd/" : "",
+          app_install: status === "DONE" ? appInstall : null,
         }),
       );
     });
@@ -324,6 +327,7 @@ describe("CreatingPage", () => {
     expect(firstRunCover.state).toEqual({
       createAttemptId: "create-attempt-d",
       heading: "Welcome, Gleb!",
+      appInstall: null,
       isReady: false,
     });
     (page.onremove as () => void).call(page);
@@ -336,6 +340,26 @@ describe("CreatingPage", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(firstRunCover.state?.isReady).toBe(true);
     expect(landings).toEqual([{ landing: "ON_SCREEN", waited_ms: expect.any(Number) }]);
+  });
+
+  it("hands what installing the workspace's app came to on to the cover, and asks for the seed with no body still", async () => {
+    const appInstall = {
+      result: "COLLISION",
+      message: "The app wasn't installed: something in the workspace already uses a name it needs.",
+      detail: "skill todo-triage",
+    };
+    const mounted = mountLiveAttempt("create-attempt-app", "DONE", true, appInstall);
+    await runToEntry(mounted);
+
+    // The install fell short and the workspace is entered all the same.
+    expect(firstRunCover.state).toEqual({
+      createAttemptId: "create-attempt-app",
+      heading: "Welcome, Gleb!",
+      appInstall,
+      isReady: false,
+    });
+    // The seed's body is the desktop client's: it adds the app's turn and first message itself.
+    expect(mounted.seedPosts.map((post) => post?.body)).toEqual([undefined, undefined]);
   });
 
   it("says it is ready at once when the seed definitively fails, and records why", async () => {

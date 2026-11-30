@@ -27,9 +27,11 @@ from uuid import uuid4
 
 import httpx2
 import pytest
+from pydantic import Field
 from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.config.data_types import MNGR_BINARY
 from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptInfo
@@ -72,6 +74,9 @@ from imbue.minds.desktop_client.agent_creator import resolve_template_version
 from imbue.minds.desktop_client.agent_creator import run_mngr_aws_prepare
 from imbue.minds.desktop_client.agent_creator import run_mngr_create
 from imbue.minds.desktop_client.agent_creator import sweep_orphaned_scratch_clones
+from imbue.minds.desktop_client.app_install import AppInstallOutcome
+from imbue.minds.desktop_client.app_install import AppInstallResult
+from imbue.minds.desktop_client.app_install import AppSource
 from imbue.minds.desktop_client.backend_resolver import NETWORK_RESTRICTED_LABEL
 from imbue.minds.desktop_client.backup_provisioning import BackupSetupRequest
 from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailure
@@ -80,6 +85,7 @@ from imbue.minds.desktop_client.conftest import FAKE_CONNECTOR_URL
 from imbue.minds.desktop_client.conftest import RecordingImbueCloudCli
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
 from imbue.minds.desktop_client.create_progress import OperationProgressTracker
+from imbue.minds.desktop_client.create_progress import ProgressStepStatus
 from imbue.minds.desktop_client.data_types import CreateAttemptQuotaRefusal
 from imbue.minds.desktop_client.data_types import MachineSizeSelection
 from imbue.minds.desktop_client.imbue_cloud_cli import EMAIL_NOT_VERIFIED_ERROR_CLASS
@@ -1715,6 +1721,7 @@ def _make_test_creator(
     on_create_attempt_done: Callable[[CreateAttemptId, AgentId], None] | None = None,
     template_clone_cache: TemplateCloneCacheInterface | None = None,
     latchkey: Latchkey | None = None,
+    app_installer: Callable[[CreateAttemptId, AgentId, AppSource], AppInstallOutcome] | None = None,
 ) -> AgentCreator:
     paths = InstallationPaths(data_dir=tmp_path)
     cg = ConcurrencyGroup(name="agent-creator-test")
@@ -1738,6 +1745,7 @@ def _make_test_creator(
         on_create_attempt_done=on_create_attempt_done,
         mngr_binary=mngr_binary if mngr_binary is not None else MNGR_BINARY,
         latchkey=latchkey,
+        app_installer=app_installer,
     )
 
 
@@ -2994,6 +3002,140 @@ def test_a_finished_create_attempt_runs_the_done_hook_with_its_workspace(tmp_pat
     assert finished == [(create_attempt_id, aid)]
     info = creator.get_create_attempt_info(create_attempt_id)
     assert info is not None and info.status is AgentCreateAttemptStatus.DONE
+
+
+_APP_SOURCE = AppSource(git_url="https://github.com/example/todo-app-71004", branch="v1.4.0")
+
+
+class _RecordingAppInstaller(MutableModel):
+    """An app installer that answers a canned outcome and records what the creator showed while it ran."""
+
+    model_config = {"arbitrary_types_allowed": True}
+
+    outcome: AppInstallOutcome = Field(description="What every install comes to")
+    creator_box: list[AgentCreator] = Field(default_factory=list, description="The creator under test, once built")
+    calls: list[tuple[CreateAttemptId, AgentId, AppSource]] = Field(default_factory=list)
+    statuses_while_installing: list[AgentCreateAttemptStatus] = Field(default_factory=list)
+    running_step_ids_while_installing: list[str] = Field(default_factory=list)
+
+    def __call__(
+        self, create_attempt_id: CreateAttemptId, agent_id: AgentId, app_source: AppSource
+    ) -> AppInstallOutcome:
+        self.calls.append((create_attempt_id, agent_id, app_source))
+        info = self.creator_box[0].get_create_attempt_info(create_attempt_id)
+        assert info is not None and info.progress is not None
+        self.statuses_while_installing.append(info.status)
+        self.running_step_ids_while_installing.extend(
+            step.step_id for step in info.progress.steps if step.status is ProgressStepStatus.RUNNING
+        )
+        return self.outcome
+
+
+def _run_create_to_done(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host_name: str,
+    installer: _RecordingAppInstaller | None,
+    app_source: AppSource | None,
+    store: PendingCreateAttemptStore | None = None,
+) -> tuple[AgentCreator, CreateAttemptId, AgentId]:
+    """Run one create against a stub ``mngr`` and a ready workspace until it is done; the creator, its attempt, its agent."""
+    aid = AgentId.generate()
+    install_stub_mngr_on_path(tmp_path / "fake-bin", monkeypatch, mngr_create_stub_body(aid, HostId.generate()))
+    with scripted_workspace_probe_server(ca_cert_path=_forward_ca_cert_path(tmp_path), not_ready_count=0) as port:
+        creator = _make_test_creator(
+            tmp_path,
+            mngr_forward_port=port,
+            preauth_cookie="any-preauth",
+            app_installer=installer,
+            pending_create_attempt_store=store,
+        )
+        if installer is not None:
+            installer.creator_box.append(creator)
+        create_attempt_id = creator.start_create_attempt(
+            str(_make_fake_repo(tmp_path)), host_name=host_name, app_source=app_source
+        )
+        _wait_until_finished(creator, create_attempt_id)
+        creator.wait_for_all()
+    return creator, create_attempt_id, aid
+
+
+def test_a_create_with_an_app_installs_it_as_a_step_of_its_own_before_it_is_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installer = _RecordingAppInstaller(outcome=AppInstallOutcome(result=AppInstallResult.INSTALLED, app_name="todo"))
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+
+    creator, create_attempt_id, aid = _run_create_to_done(
+        tmp_path, monkeypatch, "app-step-71004", installer, _APP_SOURCE, store
+    )
+
+    assert installer.calls == [(create_attempt_id, aid, _APP_SOURCE)]
+    assert installer.statuses_while_installing == [AgentCreateAttemptStatus.INSTALLING_APP]
+    assert installer.running_step_ids_while_installing == ["install_app"]
+    info = creator.get_create_attempt_info(create_attempt_id)
+    assert info is not None and info.status is AgentCreateAttemptStatus.DONE
+    assert info.app_install == AppInstallOutcome(result=AppInstallResult.INSTALLED, app_name="todo")
+    assert info.progress is not None
+    assert [step.step_id for step in info.progress.steps][-2:] == ["wait_for_ready", "install_app"]
+    record = store.read_record(str(create_attempt_id))
+    assert record is not None
+    assert (record.request.app_git_url, record.request.app_branch) == (_APP_SOURCE.git_url, _APP_SOURCE.branch)
+    log_sink = creator.get_log_sink(create_attempt_id)
+    assert log_sink is not None
+    assert "[Imbue Studio] todo is installed." in log_sink.tail_lines(50)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        AppInstallOutcome(result=AppInstallResult.NEEDS_GITHUB_ACCESS, detail="needs github-git-read"),
+        AppInstallOutcome(result=AppInstallResult.INSTALLER_MISSING),
+        AppInstallOutcome(result=AppInstallResult.COLLISION, detail="skill todo-triage"),
+    ],
+)
+def test_an_app_install_that_falls_short_leaves_the_workspace_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: AppInstallOutcome
+) -> None:
+    """The workspace exists and is usable, so the attempt is done; what the install came to rides beside it."""
+    installer = _RecordingAppInstaller(outcome=outcome)
+
+    creator, create_attempt_id, _aid = _run_create_to_done(
+        tmp_path, monkeypatch, "app-short-71005", installer, _APP_SOURCE
+    )
+
+    info = creator.get_create_attempt_info(create_attempt_id)
+    assert info is not None and info.status is AgentCreateAttemptStatus.DONE
+    assert info.redirect_url is not None
+    assert info.error is None
+    assert info.app_install == outcome
+
+
+def test_a_create_without_an_app_plans_no_install_step_and_installs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installer = _RecordingAppInstaller(outcome=AppInstallOutcome(result=AppInstallResult.INSTALLED, app_name="todo"))
+
+    creator, create_attempt_id, _aid = _run_create_to_done(tmp_path, monkeypatch, "no-app-71006", installer, None)
+
+    assert installer.calls == []
+    info = creator.get_create_attempt_info(create_attempt_id)
+    assert info is not None and info.status is AgentCreateAttemptStatus.DONE
+    assert info.app_install is None
+    assert info.progress is not None
+    assert "install_app" not in [step.step_id for step in info.progress.steps]
+
+
+def test_a_creator_with_no_installer_reports_the_app_as_not_installed_rather_than_failing_the_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creator, create_attempt_id, _aid = _run_create_to_done(
+        tmp_path, monkeypatch, "no-installer-71007", None, _APP_SOURCE
+    )
+
+    info = creator.get_create_attempt_info(create_attempt_id)
+    assert info is not None and info.status is AgentCreateAttemptStatus.DONE
+    assert info.app_install is not None and info.app_install.result is AppInstallResult.FAILED
 
 
 _CACHED_RELEASE_TAG = TemplateReleaseTag("minds-v7.3.1")

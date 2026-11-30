@@ -3424,10 +3424,13 @@ def create_desktop_client(
         "/account/<account_id>/",
         "/account/<account_id>/create",
         "/account/<account_id>/create/template",
+        "/account/<account_id>/install",
         "/account/<account_id>/workspaces/destroyed",
         "/account/<account_id>/workspaces/shared",
         "/create",
         "/create/template",
+        # The imbue-studio://install deep link's landing page: an app to create a workspace with, or to add to one.
+        "/install",
         "/creating/<agent_id>",
         "/settings",
         "/settings/ai-keys",

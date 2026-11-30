@@ -15,16 +15,26 @@
 // when ?workspace= is present (the add branch then targets THAT machine, and
 // "Create a new workspace" hands off to the full page -- creating is a bigger job
 // than a popup should host); otherwise it is the full page.
+//
+// The same stepper is the install page of an App link (/install?git_url=...,
+// InstallAppPage.ts), which differs where an app does:
+//   Create branch: the workspace is created from the default template at the
+//     version Imbue Studio pins, and the App rides the create request as its
+//     own two fields; the desktop client installs it once the workspace is ready.
+//   Add branch: (2) acknowledge trust and pick a running workspace, (3) the
+//     desktop client installs the App there and starts the chat that sets it
+//     up. Nothing is pasted, and it is always the full page.
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
+import { addAppToWorkspace } from "../../models/appInstall";
 import {
   fetchCreateFormDefaults,
   recoveryRoute,
   submitCreateRequest,
 } from "../../models/create";
 import type { LocalBackendPrerequisite } from "../../models/create";
-import type { ErrorAction } from "../../models/errors";
+import type { ErrorAction, UserFacingError } from "../../models/errors";
 import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { ownedWorkspaceEntries } from "../../models/sharedWithMe";
 import type { UiWorkspaceEntry } from "../../channel/messages";
@@ -34,6 +44,7 @@ import { ErrorNotice, restartAppActions } from "../components/ErrorDisplay";
 import { FormLabel, Select } from "../components/FormControls";
 import { PageNarrowContainer } from "../components/Layout";
 import { Icon16 } from "../components/Icon";
+import { Spinner } from "../components/Spinner";
 import { StatusBadge } from "../components/StatusBadge";
 import { variantBesideErrors } from "../components/variantBesideErrors";
 import { keyStateChipFor, livenessBadgeFor, rowClickActionFor } from "./landing-controls";
@@ -108,6 +119,47 @@ function animateRule(dom: Element): void {
   );
 }
 
+/** What a repository link names: a whole workspace to create from, or one app to install. */
+export type RepositoryLinkKind = "template" | "app";
+
+/** The words of the stepper that differ between a Template link and an App link. */
+interface LinkCopy {
+  heading: string;
+  createChoice: string;
+  addChoice: string;
+  sourceLabel: string;
+  trustLabel: string;
+  trustNote: string;
+  createButton: string;
+}
+
+const LINK_COPY: Record<RepositoryLinkKind, LinkCopy> = {
+  template: {
+    heading: "You've opened a Template",
+    createChoice: "Create a new workspace",
+    addChoice: "Add to an existing workspace",
+    sourceLabel: "Creating from",
+    trustLabel: "I trust this Template",
+    trustNote: "Templates are community content. This one has not been approved or verified by Imbue.",
+    createButton: "Create from Template",
+  },
+  app: {
+    heading: "You've opened an App",
+    createChoice: "Create a new workspace with this app",
+    addChoice: "Add to a workspace",
+    sourceLabel: "Creating a workspace with",
+    trustLabel: "I trust this App",
+    trustNote: "Apps are community content. This one has not been approved or verified by Imbue.",
+    createButton: "Create with this App",
+  },
+};
+
+/** Adding an App to a workspace the user has: under way, done with what to say, or refused. */
+type AppAdditionState =
+  | { phase: "installing"; workspaceId: string; workspaceName: string }
+  | { phase: "added"; workspaceId: string; workspaceName: string; message: string }
+  | { phase: "failed"; workspaceName: string; error: UserFacingError };
+
 interface StepSpec {
   number: number;
   title: string;
@@ -118,7 +170,9 @@ interface StepSpec {
   body: () => m.Children;
 }
 
-export const CreateTemplatePage: m.ClosureComponent = () => {
+/** The stepper a repository link lands on, for the kind of repository the link names. */
+export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
+  const copy = LINK_COPY[kind];
   const model = new CreateFormModel();
   // Route-derived (re-synced each render so the modal -> full page create hand-
   // off, which keeps this component instance, is picked up).
@@ -133,6 +187,8 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
   let isMessageCopied = false;
   let isTrusted = false;
   let submitError = "";
+  // The App link's add branch: the install running in (or done in, or refused by) the workspace picked.
+  let appAddition: AppAdditionState | null = null;
   // Set once the page is gone, so a create a sign-in enabled does not go out from it.
   let isRemoved = false;
   // Imbue Cloud asked for in a window with no signed-in account: the gate
@@ -178,6 +234,7 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
     isMessageCopied = false;
     isTrusted = false;
     submitError = "";
+    appAddition = null;
     model.selectedPreset = null;
   }
 
@@ -193,7 +250,8 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
     routeKey = key;
     gitUrl = nextGitUrl;
     branchName = m.route.param("branch") ?? "";
-    machineAnyId = ID_SEGMENT.test(workspaceParam) ? workspaceParam : null;
+    // An App link is always the full page: its add branch picks the workspace itself.
+    machineAnyId = kind === "template" && ID_SEGMENT.test(workspaceParam) ? workspaceParam : null;
     if (gitUrl === "") return false;
     resetFlow(start);
     return true;
@@ -211,6 +269,9 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
 
   function goBack(target: number): void {
     if (activeStep <= target || model.isSubmitting) return;
+    // An install under way finishes in the workspace whatever the page shows, so it is waited out here.
+    if (appAddition?.phase === "installing") return;
+    appAddition = null;
     activeStep = target;
   }
 
@@ -294,8 +355,14 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
   function submitCreate(event: Event): void {
     event.preventDefault();
     if (!isTrusted) return;
-    model.gitUrl = gitUrl;
-    model.branch = branchName;
+    if (kind === "app") {
+      // The workspace is created from the template and version the form's defaults name, as a plain create is.
+      model.appGitUrl = gitUrl;
+      model.appBranch = branchName;
+    } else {
+      model.gitUrl = gitUrl;
+      model.branch = branchName;
+    }
     if (model.unmetPrerequisiteForSubmit() !== null) return;
     if (model.imbueCloudNeedsAccount()) {
       signInGate.start();
@@ -388,7 +455,7 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
       m(
         Button,
         { variant: "secondary", block: true, onclick: () => chooseCreate() },
-        "Create a new workspace",
+        copy.createChoice,
       ),
       m(
         Button,
@@ -397,7 +464,7 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
           block: true,
           onclick: () => chooseBranch("add"),
         },
-        isModal() ? `Add to ${machineName()}` : "Add to an existing workspace",
+        isModal() ? `Add to ${machineName()}` : copy.addChoice,
       ),
     ]);
   }
@@ -515,6 +582,35 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
     return isSubmitErrorClearedByRestart(submitError) ? restartAppActions() : [];
   }
 
+  /** The acknowledgment both actions wait on: the link's content is someone else's, and unverified. */
+  function trustCheckbox(marginClass: string): m.Children {
+    return m("label", { class: `${marginClass} flex items-center gap-3 cursor-pointer` }, [
+      m("input", {
+        type: "checkbox",
+        class: "shrink-0",
+        checked: isTrusted,
+        // A create held on the emailed link goes out without asking again,
+        // so withdrawing trust from it has to go through Cancel.
+        disabled: model.isSubmitting,
+        onchange: (event: Event) => {
+          isTrusted = (event.target as HTMLInputElement).checked;
+        },
+      }),
+      m("span", [
+        m(
+          "span",
+          {
+            class:
+              "type-body font-semibold " +
+              (isTrusted ? "text-primary" : "text-important"),
+          },
+          copy.trustLabel,
+        ),
+        m("span", { class: "block type-helper text-primary" }, copy.trustNote),
+      ]),
+    ]);
+  }
+
   function createConfirmBody(): m.Children {
     const defaults = model.defaults;
     if (defaults === null) return m("p", { class: "type-helper text-tertiary" }, "Loading…");
@@ -531,7 +627,7 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
           )
         : null,
       m("div", { class: "mb-4" }, [
-        m("p", { class: "type-label" }, "Creating from"),
+        m("p", { class: "type-label" }, copy.sourceLabel),
         m("p", { class: "type-body text-primary font-mono mt-1 break-all" }, gitUrl),
         branchName ? m("p", { class: "type-helper text-tertiary mt-1" }, `Version: ${branchName}`) : null,
       ]),
@@ -544,35 +640,7 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
           model.selectedAccountEmail() || "No account (this device only)",
         ),
       ]),
-      m("label", { class: "mt-6 flex items-center gap-3 cursor-pointer" }, [
-        m("input", {
-          type: "checkbox",
-          class: "shrink-0",
-          checked: isTrusted,
-          // A create held on the emailed link goes out without asking again,
-          // so withdrawing trust from it has to go through Cancel.
-          disabled: model.isSubmitting,
-          onchange: (event: Event) => {
-            isTrusted = (event.target as HTMLInputElement).checked;
-          },
-        }),
-        m("span", [
-          m(
-            "span",
-            {
-              class:
-                "type-body font-semibold " +
-                (isTrusted ? "text-primary" : "text-important"),
-            },
-            "I trust this Template",
-          ),
-          m(
-            "span",
-            { class: "block type-helper text-primary" },
-            "Templates are community content. This one has not been approved or verified by Imbue.",
-          ),
-        ]),
-      ]),
+      trustCheckbox("mt-6"),
       m("div", { class: "mt-8" }, [
         m(
           "button",
@@ -650,7 +718,7 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
             block: true,
             disabled: !isTrusted || model.isSubmitting || model.unmetPrerequisiteForSubmit() !== null,
           },
-          model.isSubmitting ? "Creating..." : "Create from Template",
+          model.isSubmitting ? "Creating..." : copy.createButton,
         ),
       ),
     ]);
@@ -755,15 +823,123 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
     ]);
   }
 
+  /** Install the App in `entry`'s workspace and start the chat that sets it up; the last step shows how it goes. */
+  function startAppAddition(entry: UiWorkspaceEntry): void {
+    if (!isTrusted || appAddition?.phase === "installing") return;
+    const workspaceId = entry.id;
+    const workspaceName = entry.name;
+    appAddition = { phase: "installing", workspaceId, workspaceName };
+    activeStep = 3;
+    const agentId = getAppContext().stores.workspaces.toAgentScopedId(workspaceId);
+    void addAppToWorkspace(agentId, gitUrl, branchName).then((addition) => {
+      if (isRemoved) return;
+      appAddition = addition.isAdded
+        ? { phase: "added", workspaceId, workspaceName, message: addition.message }
+        : { phase: "failed", workspaceName, error: addition.error };
+      m.redraw();
+    });
+  }
+
+  /** A running workspace the App can be added to; pressable once the App is trusted. */
+  function appTargetRow(entry: UiWorkspaceEntry): m.Children {
+    return m(
+      Card,
+      {
+        layout: "row",
+        interactive: isTrusted,
+        extra: `accent-spine relative overflow-hidden ${isTrusted ? "cursor-pointer" : "cursor-default opacity-60"}`,
+        style: `--workspace-accent: ${entry.accent};`,
+        "data-app-target": entry.id,
+        onclick: isTrusted ? () => startAppAddition(entry) : undefined,
+      },
+      [
+        m("span", { class: "flex-1 min-w-0 truncate font-semibold text-primary pl-1" }, entry.name),
+        m("span", { class: "text-tertiary shrink-0" }, m(Icon16, { name: "chevron-right" })),
+      ],
+    );
+  }
+
+  function appAddPickBody(): m.Children {
+    // Adding an app is the owner's action, and the installer runs in the workspace, so only the account's
+    // own running workspaces that this device can reach are offered.
+    const machines = ownedWorkspaceEntries(getAppContext().stores.workspaces.workspaces).filter(
+      (entry) =>
+        !(entry.is_remote ?? false) &&
+        (entry.create_attempt_state ?? "") === "" &&
+        (entry.key_state ?? "") === "" &&
+        ((entry.liveness ?? "") === "" || entry.liveness === "RUNNING"),
+    );
+    return m("div", [
+      m(
+        "p",
+        { class: "type-body text-secondary" },
+        "Imbue Studio installs the app in the workspace you pick and starts a chat there to set it up with you.",
+      ),
+      trustCheckbox("mt-4 mb-4"),
+      machines.length > 0
+        ? m("div", { class: "flex flex-col gap-1.5" }, machines.map((entry) => appTargetRow(entry)))
+        : m("p", { class: "type-body text-secondary" }, [
+            "You don't have a running workspace. Start one, or ",
+            m(
+              "a",
+              {
+                href: "#",
+                class: "text-accent hover:underline",
+                onclick: (event: Event) => {
+                  event.preventDefault();
+                  chooseBranch("create");
+                },
+              },
+              "create a new one with this app",
+            ),
+            " instead.",
+          ]),
+    ]);
+  }
+
+  function appAddInstallBody(): m.Children {
+    const addition = appAddition;
+    if (addition === null) return null;
+    if (addition.phase === "installing") {
+      return m("p", { id: "app-add-installing", role: "status", class: "flex items-center gap-2 type-body text-secondary" }, [
+        m(Spinner, { size: "sm" }),
+        `Installing in ${addition.workspaceName}… This can take a few minutes.`,
+      ]);
+    }
+    if (addition.phase === "failed") {
+      return m(ErrorNotice, {
+        id: "app-add-error",
+        error: addition.error,
+        actions: [{ label: "Choose a workspace", onclick: () => goBack(2) }],
+      });
+    }
+    return m("div", [
+      m("p", { id: "app-add-result", class: "type-body text-secondary" }, addition.message),
+      m(
+        "div",
+        { class: "mt-4" },
+        m(
+          Button,
+          {
+            variant: "primary",
+            block: true,
+            onclick: () => getAppContext().shell.enterWorkspace(addition.workspaceId),
+          },
+          `Open ${addition.workspaceName}`,
+        ),
+      ),
+    ]);
+  }
+
   function buildSteps(): StepSpec[] {
     const steps: StepSpec[] = [];
     const branchSummary =
       branch === "create"
-        ? "Create a new workspace"
+        ? copy.createChoice
         : branch === "add"
           ? isModal()
             ? `Add to ${machineName()}`
-            : "Add to an existing workspace"
+            : copy.addChoice
           : "";
     steps.push({
       number: 1,
@@ -795,6 +971,27 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
           done: false,
           summary: "",
           body: createConfirmBody,
+        });
+    } else if (branch === "add" && kind === "app") {
+      if (activeStep >= 2)
+        steps.push({
+          number: 2,
+          title: "Select a workspace",
+          target: 2,
+          active: activeStep === 2,
+          done: activeStep > 2,
+          summary: appAddition === null ? "" : appAddition.workspaceName,
+          body: appAddPickBody,
+        });
+      if (activeStep >= 3)
+        steps.push({
+          number: 3,
+          title: "Install the app",
+          target: 3,
+          active: activeStep === 3,
+          done: false,
+          summary: "",
+          body: appAddInstallBody,
         });
     } else if (branch === "add") {
       if (activeStep >= 2)
@@ -904,14 +1101,16 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
     },
     view() {
       if (!syncRoute()) {
-        // No repo to inspire from -> the plain create form is the right surface.
-        getAppContext().shell.routeToHub("/create");
+        // No repo to inspire from -> the plain create form is the right surface; an App link with no
+        // app has nothing to install or create, so it lands on the account's home page.
+        if (kind === "app") getAppContext().shell.routeToHub();
+        else getAppContext().shell.routeToHub("/create");
         return null;
       }
       const steps = buildSteps();
       const body = [
         m("div", { id: "template-content-top", class: "text-center mb-8" }, [
-          m("h1", { class: "type-heading-lg text-primary" }, "You've opened a Template"),
+          m("h1", { class: "type-heading-lg text-primary" }, copy.heading),
           m("p", { class: "type-body text-secondary font-mono mt-2 break-all" }, gitUrl),
         ]),
         m(
@@ -926,4 +1125,6 @@ export const CreateTemplatePage: m.ClosureComponent = () => {
         : m(PageNarrowContainer, { padding: "form", maxWidth: "max-w-[720px]" }, body);
     },
   };
-};
+}
+
+export const CreateTemplatePage: m.ClosureComponent = () => repositoryLinkStepper("template");

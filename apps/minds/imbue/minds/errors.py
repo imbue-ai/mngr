@@ -546,3 +546,10 @@ class WorkspaceMessageTypeError(MindError, ValueError):
 
 class SharedLinkRowMissingError(MindError):
     """A share key names no row of the account: neither a listed share nor a pasted link (one just recorded included)."""
+
+
+class InvalidAppSourceError(MindError, ValueError):
+    """Raised when an app's repository URL or ref is not one the workspace's installer may be handed.
+
+    Its message is a sentence fit to show the user.
+    """

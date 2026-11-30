@@ -11,6 +11,7 @@ _STATUS_TEXT_DEFAULT: Final[dict[str, str]] = {
     "CHECKING_OUT_BRANCH": "Checking out branch...",
     "CREATING_WORKSPACE": "Creating workspace...",
     "WAITING_FOR_READY": "Waiting for workspace to be ready...",
+    "INSTALLING_APP": "Installing the app...",
     "DONE": "Done. Redirecting...",
 }
 
@@ -22,6 +23,7 @@ _STATUS_TEXT_IMBUE_CLOUD: Final[dict[str, str]] = {
     "CHECKING_OUT_BRANCH": "Building your workspace",
     "CREATING_WORKSPACE": "Installing your tools",
     "WAITING_FOR_READY": "Almost there",
+    "INSTALLING_APP": "Installing the app",
     "DONE": "Done. Redirecting...",
 }
 

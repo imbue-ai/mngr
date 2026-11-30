@@ -87,6 +87,12 @@ class PendingCreateAttemptRequest(FrozenModel):
     backup_api_key_env: str = Field(
         default="", description="User-supplied restic env block for API_KEY backups (local-only, like restic.env)"
     )
+    app_git_url: str = Field(
+        default="", description="Repository of the app installed into the workspace once it is ready, if any"
+    )
+    app_branch: str = Field(
+        default="", description="Requested tag or branch of that app, empty for its latest version or for no app"
+    )
 
 
 class PendingCreateAttemptRecord(FrozenModel):

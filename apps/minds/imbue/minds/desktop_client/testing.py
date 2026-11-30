@@ -49,6 +49,8 @@ from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.profiling import get_profiler
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.config.data_types import MNGR_BINARY
+from imbue.minds.desktop_client.app_install import INSTALLER_ABSENT_SENTINEL
+from imbue.minds.desktop_client.app_install import INSTALLER_PRESENT_SENTINEL
 from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
@@ -1371,6 +1373,28 @@ def skill_chat_launch_stdout(
         fallback_stderr=fallback_stderr,
     )
     return exec_result_stdout(f"{skill_sentinel(skill_name, 'PRESENT')}\n{chat_app_stdout}", chat_app_stderr)
+
+
+def app_install_exec_result(
+    verdict: Mapping[str, object] | None, *, chatter: str = "", inner_stderr: str = ""
+) -> MngrCallResult:
+    """One ``mngr exec`` of ``build_app_install_command`` in a workspace that has the installer.
+
+    ``verdict`` is the installer's one JSON line; None renders an installer that died without printing it.
+    """
+    verdict_line = "" if verdict is None else json.dumps(verdict) + "\n"
+    return MngrCallResult(
+        returncode=0,
+        stdout=exec_result_stdout(f"{INSTALLER_PRESENT_SENTINEL}\n{chatter}{verdict_line}", inner_stderr),
+        is_mngr_output=True,
+    )
+
+
+def app_installer_missing_exec_result() -> MngrCallResult:
+    """One ``mngr exec`` of ``build_app_install_command`` in a workspace whose template predates the installer."""
+    return MngrCallResult(
+        returncode=0, stdout=exec_result_stdout(f"{INSTALLER_ABSENT_SENTINEL}\n"), is_mngr_output=True
+    )
 
 
 def ready_machine_launch_stdout(

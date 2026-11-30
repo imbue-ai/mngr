@@ -19,6 +19,7 @@ import {
   fetchCreateFormDefaults,
   submitCreateRequest,
 } from "../../models/create";
+import { shortRepository } from "../../models/createFailureCopy";
 import type { ErrorAction } from "../../models/errors";
 import type { ConnectionOwnerOption } from "../../models/providers";
 import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
@@ -957,6 +958,14 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                 ),
                 advancedView(defaults, ownerOptions),
                 slowStartNotice("slow-start-notice", model.isSlowStartCompute()),
+                // A retry of a create made from an App link installs that app again; the form has no field for it.
+                model.appGitUrl !== ""
+                  ? m(
+                      "p",
+                      { id: "create-app-note", class: "mt-6 text-center type-helper text-tertiary" },
+                      `The app ${shortRepository(model.appGitUrl)} is installed once the workspace is ready.`,
+                    )
+                  : null,
                 m(
                   "div",
                   { class: "flex justify-center mt-16" },

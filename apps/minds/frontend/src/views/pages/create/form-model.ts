@@ -104,6 +104,9 @@ export interface CreateSubmitBody {
   region: string;
   instance_type: string;
   enable_web_access: boolean;
+  /** An app to install into the workspace once it is ready; sent only when the create has one. */
+  app_git_url?: string;
+  app_branch?: string;
   runtime?: string;
   cpu_count?: number;
   memory_gb?: number;
@@ -181,6 +184,9 @@ export class CreateFormModel {
 
   gitUrl = "";
   branch = "";
+  /** The app installed into the workspace once it is ready (the install page's create, or a retry of one); "" for none. */
+  appGitUrl = "";
+  appBranch = "";
   hostName = "";
   color = "";
   // The raw compute select value: a LaunchMode value or "CONNECTION:<instance>".
@@ -253,6 +259,8 @@ export class CreateFormModel {
       this.isBackupProviderTouched = true;
       this.backupApiKeyEnv = prefill.backup_api_key_env;
       this.runtime = prefill.docker_runtime;
+      this.appGitUrl = prefill.app_git_url ?? "";
+      this.appBranch = prefill.app_branch ?? "";
       this.launchValue =
         prefill.cloud_account !== ""
           ? `${CONNECTION_LAUNCH_PREFIX}${prefill.cloud_account}`
@@ -807,6 +815,11 @@ export class CreateFormModel {
       enable_web_access: this.enableWebAccess,
     };
     if (this.isRuntimeShown()) body.runtime = this.runtime;
+    const appGitUrl = this.appGitUrl.trim();
+    if (appGitUrl !== "") {
+      body.app_git_url = appGitUrl;
+      if (this.appBranch.trim() !== "") body.app_branch = this.appBranch.trim();
+    }
     const sizeDefaults = this.machineSizeDefaults();
     const sizeDraft = this.machineSizeDraft();
     if (sizeDefaults !== null && sizeDraft !== null) {

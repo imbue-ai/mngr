@@ -7,8 +7,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import httpx2
+import pytest
 from starlette.testclient import TestClient
 
+from imbue.minds.desktop_client.app_install import WelcomeChatAppHandover
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.testing import FAKE_FORWARD_PORT
 from imbue.minds.desktop_client.testing import FIXED_WELCOME_CHAT_SEED_BODY
@@ -20,9 +22,11 @@ from imbue.minds.desktop_client.welcome_chat import ChatAppForwardRoute
 from imbue.minds.desktop_client.welcome_chat import ForwardSeedAttempt
 from imbue.minds.desktop_client.welcome_chat import SEED_SCRIPT_PATH
 from imbue.minds.desktop_client.welcome_chat import SEED_TIMEOUT_SECONDS
+from imbue.minds.desktop_client.welcome_chat import WELCOME_CHAT_SEED_BODY
 from imbue.minds.desktop_client.welcome_chat import WelcomeChatOutcome
 from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
 from imbue.minds.desktop_client.welcome_chat import build_seed_welcome_chat_args
+from imbue.minds.desktop_client.welcome_chat import build_welcome_chat_seed_body
 from imbue.minds.desktop_client.welcome_chat import seed_welcome_chat
 from imbue.minds.desktop_client.welcome_chat import seed_welcome_chat_through_forward
 from imbue.minds.primitives import CreateAttemptId
@@ -48,7 +52,7 @@ _AGENT_ID = AgentId("agent-0123456789abcdef0123456789abcdef")
 
 def test_the_seed_runs_the_templates_script_in_the_workspace_with_the_fixed_body_as_base64() -> None:
     """``mngr exec`` carries no stdin, so the body rides argv encoded; the command must not start a workspace."""
-    argv = build_seed_welcome_chat_args(_AGENT_ID)
+    argv = build_seed_welcome_chat_args(_AGENT_ID, WELCOME_CHAT_SEED_BODY)
 
     assert argv[:3] == ["exec", "--agent", str(_AGENT_ID)]
     assert argv[-1] == "--no-start"
@@ -57,12 +61,37 @@ def test_the_seed_runs_the_templates_script_in_the_workspace_with_the_fixed_body
     assert welcome_chat_seed_body_sent_through_mngr_exec(argv) == FIXED_WELCOME_CHAT_SEED_BODY
 
 
+_APP_HANDOVER = WelcomeChatAppHandover(
+    turn_text="**todo** is installed in this workspace. Setting it up continues here once you sign in.",
+    first_message="/install-app https://github.com/example/todo-app-90412",
+)
+_APP_TURN = {"role": "assistant", "text": _APP_HANDOVER.turn_text}
+_APP_SEED_BODY = {
+    "title": "Welcome",
+    "turns": [_APP_TURN],
+    "is_first_run": True,
+    "first_message": _APP_HANDOVER.first_message,
+}
+
+
+def test_a_workspace_with_no_app_is_sent_the_fixed_seed() -> None:
+    assert build_welcome_chat_seed_body(None, is_first_run=True) == WELCOME_CHAT_SEED_BODY
+
+
+def test_an_apps_seed_carries_its_turn_and_first_message_beside_the_first_run_arrival() -> None:
+    """``first_message`` is the name the template's seed route takes; a seed that sends none carries no such key."""
+    body = build_welcome_chat_seed_body(_APP_HANDOVER, is_first_run=True)
+
+    assert json.loads(json.dumps(body)) == _APP_SEED_BODY
+    assert "first_message" not in WELCOME_CHAT_SEED_BODY
+
+
 def test_a_seeded_chat_reads_its_id_off_the_scripts_json_line() -> None:
     caller = RecordingMngrCaller(
         result=MngrCallResult(returncode=0, stdout='some chatter\n{"chat_id": "agent-seeded"}\n', is_mngr_output=True)
     )
 
-    outcome = seed_welcome_chat(caller, _AGENT_ID)
+    outcome = seed_welcome_chat(caller, _AGENT_ID, WELCOME_CHAT_SEED_BODY)
 
     assert outcome.is_seeded and outcome.chat_id == "agent-seeded"
     (recorded,) = caller.recorded_calls
@@ -83,7 +112,7 @@ def test_a_failed_seed_carries_the_scripts_verdict_rather_than_the_outer_execs()
         )
     )
 
-    outcome = seed_welcome_chat(caller, _AGENT_ID)
+    outcome = seed_welcome_chat(caller, _AGENT_ID, WELCOME_CHAT_SEED_BODY)
 
     assert not outcome.is_seeded
     assert outcome.failure_detail == "Could not seed the welcome chat: the chat app answered HTTP 400"
@@ -91,19 +120,28 @@ def test_a_failed_seed_carries_the_scripts_verdict_rather_than_the_outer_execs()
 
 def test_a_timed_out_or_silent_seed_is_a_failure_in_plain_words() -> None:
     timed_out = RecordingMngrCaller(result=MngrCallResult(returncode=1, is_timed_out=True))
-    assert seed_welcome_chat(timed_out, _AGENT_ID).failure_detail == "the workspace did not answer in time"
+    assert (
+        seed_welcome_chat(timed_out, _AGENT_ID, WELCOME_CHAT_SEED_BODY).failure_detail
+        == "the workspace did not answer in time"
+    )
 
     silent = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout="nothing useful\n", is_mngr_output=True))
-    assert seed_welcome_chat(silent, _AGENT_ID).failure_detail == "the seeding script printed no chat id"
+    assert (
+        seed_welcome_chat(silent, _AGENT_ID, WELCOME_CHAT_SEED_BODY).failure_detail
+        == "the seeding script printed no chat id"
+    )
 
     no_words = RecordingMngrCaller(result=MngrCallResult(returncode=3, is_mngr_output=True))
-    assert seed_welcome_chat(no_words, _AGENT_ID).failure_detail == "the seeding script exited with code 3"
+    assert (
+        seed_welcome_chat(no_words, _AGENT_ID, WELCOME_CHAT_SEED_BODY).failure_detail
+        == "the seeding script exited with code 3"
+    )
 
     # The caller's own account of a call that returned nothing is not a verdict of the workspace's.
     no_result = RecordingMngrCaller(
         result=MngrCallResult(returncode=1, stderr="mngr warm process exited without returning a result")
     )
-    assert seed_welcome_chat(no_result, _AGENT_ID).failure_detail == "mngr returned no result"
+    assert seed_welcome_chat(no_result, _AGENT_ID, WELCOME_CHAT_SEED_BODY).failure_detail == "mngr returned no result"
 
 
 _ATTEMPT_ID = CreateAttemptId("create-attempt-0123456789abcdef0123456789abcdef")
@@ -157,6 +195,129 @@ def test_a_workspace_is_seeded_once_however_often_its_page_asks() -> None:
     outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
 
     assert outcome == WelcomeChatOutcome(chat_id="agent-seeded")
+    assert len(caller.calls) == 1
+
+
+def test_a_workspace_created_from_an_app_is_seeded_with_the_apps_turn_and_its_first_message() -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    seeder = _seeder(caller)
+
+    seeder.owe(_ATTEMPT_ID)
+    seeder.hold_app_handover(_ATTEMPT_ID, _APP_HANDOVER)
+    seeder.seed_if_owed(_ATTEMPT_ID, _AGENT_ID)
+
+    (argv,) = caller.calls
+    assert welcome_chat_seed_body_sent_through_mngr_exec(argv) == _APP_SEED_BODY
+
+
+def test_the_creation_pages_own_seed_of_an_app_attempt_carries_the_app_too() -> None:
+    """The page knows nothing of the install; whichever seed runs, the app's handover rides it."""
+    caller = RecordingMngrCaller(result=_SEEDED)
+    seeder = _seeder(caller)
+    seeder.hold_app_handover(_ATTEMPT_ID, _APP_HANDOVER)
+
+    outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert outcome.is_seeded
+    (argv,) = caller.calls
+    assert welcome_chat_seed_body_sent_through_mngr_exec(argv) == _APP_SEED_BODY
+
+
+def test_an_app_handover_with_no_first_message_adds_its_turn_and_no_message() -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    seeder = _seeder(caller)
+    seeder.hold_app_handover(
+        _ATTEMPT_ID,
+        WelcomeChatAppHandover(
+            turn_text="This workspace must be updated before it can install apps.", first_message=""
+        ),
+    )
+
+    seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert welcome_chat_seed_body_sent_through_mngr_exec(caller.calls[0]) == {
+        "title": "Welcome",
+        "turns": [{"role": "assistant", "text": "This workspace must be updated before it can install apps."}],
+        "is_first_run": True,
+    }
+
+
+def test_an_app_whose_creation_page_never_asked_is_seeded_alone_and_not_as_a_first_run() -> None:
+    """A create made through the API has no creation page, and its app must reach the install skill all the same."""
+    caller = RecordingMngrCaller(result=_SEEDED)
+    seeder = _seeder(caller)
+
+    seeder.hold_app_handover(_ATTEMPT_ID, _APP_HANDOVER)
+    seeder.seed_if_owed(_ATTEMPT_ID, _AGENT_ID)
+
+    (argv,) = caller.calls
+    assert welcome_chat_seed_body_sent_through_mngr_exec(argv) == {
+        "title": "Welcome",
+        "turns": [_APP_TURN],
+        "first_message": _APP_HANDOVER.first_message,
+    }
+
+
+def test_a_page_asking_after_the_app_was_seeded_alone_is_answered_with_that_chat_instead_of_seeding_a_second() -> None:
+    caller = RecordingMngrCaller(result=_SEEDED)
+    seeder = _seeder(caller)
+    seeder.hold_app_handover(_ATTEMPT_ID, _APP_HANDOVER)
+    seeder.seed_if_owed(_ATTEMPT_ID, _AGENT_ID)
+
+    outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert outcome == WelcomeChatOutcome(chat_id="agent-seeded")
+    assert len(caller.calls) == 1
+
+
+def _refused_seed(detail: str) -> MngrCallResult:
+    return MngrCallResult(
+        returncode=1,
+        stderr=f"Could not seed the welcome chat: {detail}\nERROR: Command failed on agent {_AGENT_ID}\n",
+        is_mngr_output=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "refusal_detail",
+    ["field 'first_message': Extra inputs are not permitted", "the chat app answered HTTP 400"],
+)
+def test_a_first_message_an_older_chat_app_refuses_is_given_up_so_the_chat_is_still_seeded(
+    refusal_detail: str,
+) -> None:
+    """A chat app from before first messages answers 400 to the field; the welcome chat must exist all the same."""
+    caller = ScriptedMngrCaller(results=(_refused_seed(refusal_detail), _SEEDED))
+    seeder = _seeder(caller)
+    seeder.hold_app_handover(_ATTEMPT_ID, _APP_HANDOVER)
+
+    outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert outcome == WelcomeChatOutcome(chat_id="agent-seeded")
+    first, second = caller.calls
+    assert welcome_chat_seed_body_sent_through_mngr_exec(first) == _APP_SEED_BODY
+    assert welcome_chat_seed_body_sent_through_mngr_exec(second) == {
+        "title": "Welcome",
+        "turns": [_APP_TURN],
+        "is_first_run": True,
+    }
+
+
+def test_a_seed_refused_for_another_reason_is_not_tried_again_without_its_first_message() -> None:
+    caller = RecordingMngrCaller(result=_refused_seed("A chat named main already exists"))
+    seeder = _seeder(caller)
+    seeder.hold_app_handover(_ATTEMPT_ID, _APP_HANDOVER)
+
+    outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert not outcome.is_seeded
+    assert outcome.failure_detail == "Could not seed the welcome chat: A chat named main already exists"
+    assert len(caller.calls) == 1
+
+
+def test_a_refused_seed_that_carried_no_first_message_is_not_tried_again() -> None:
+    caller = RecordingMngrCaller(result=_refused_seed("the chat app answered HTTP 400"))
+
+    assert not _seeder(caller).seed(_ATTEMPT_ID, _AGENT_ID).is_seeded
     assert len(caller.calls) == 1
 
 
@@ -271,7 +432,7 @@ def _forward_seeder(caller: MngrCaller, route: ChatAppForwardRoute) -> WelcomeCh
 
 def _seed_over(route: ChatAppForwardRoute) -> ForwardSeedAttempt:
     with route.make_client() as client:
-        return seed_welcome_chat_through_forward(route, client, _AGENT_ID)
+        return seed_welcome_chat_through_forward(route, client, _AGENT_ID, WELCOME_CHAT_SEED_BODY)
 
 
 def test_the_seed_is_posted_to_the_chat_apps_origin_through_the_forward_without_running_mngr() -> None:
@@ -369,6 +530,28 @@ def test_the_chat_apps_refusal_is_the_seeds_outcome_rather_than_a_reason_to_run_
     assert caller.calls == []
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        httpx2.Response(400, json={"detail": "field 'first_message': Extra inputs are not permitted"}),
+        httpx2.Response(400, text="Bad Request"),
+    ],
+)
+def test_a_first_message_refused_over_the_forward_is_given_up_there_too(refusal: httpx2.Response) -> None:
+    requests, handler = answering_forward(refusal, _CREATED)
+    caller = RecordingMngrCaller(result=_SEEDED)
+    seeder = _forward_seeder(caller, make_fake_chat_app_forward_route(handler))
+    seeder.hold_app_handover(_ATTEMPT_ID, _APP_HANDOVER)
+
+    outcome = seeder.seed(_ATTEMPT_ID, _AGENT_ID)
+
+    assert outcome == WelcomeChatOutcome(chat_id="agent-over-forward")
+    first, second = requests
+    assert json.loads(first.content) == _APP_SEED_BODY
+    assert json.loads(second.content) == {"title": "Welcome", "turns": [_APP_TURN], "is_first_run": True}
+    assert caller.calls == []
+
+
 def test_a_created_answer_without_a_chat_id_is_a_failed_seed() -> None:
     _requests, handler = answering_forward(httpx2.Response(201, json={"name": "main"}))
 
@@ -433,7 +616,7 @@ def _seed_through_a_real_forward(
         route = ChatAppForwardRoute(
             forward_port=FAKE_FORWARD_PORT, make_client=lambda: client, window_seconds=5.0, retry_interval_seconds=0.01
         )
-        attempt = seed_welcome_chat_through_forward(route, client, _AGENT_ID)
+        attempt = seed_welcome_chat_through_forward(route, client, _AGENT_ID, WELCOME_CHAT_SEED_BODY)
     return attempt, backend_requests
 
 

@@ -394,6 +394,21 @@ describe("CreatePage's sign-in for Imbue Cloud", () => {
     expect(attrsOf(byId(view, "branch") as AnyVnode).value).toBe(prefill.branch);
     expect(attrsOf(byId(view, "host_name") as AnyVnode).value).toBe(prefill.host_name);
   });
+
+  it("names the app a retried attempt installs, which the form has no field for", async () => {
+    const withApp = await loadedPage(
+      { retryId: "create-attempt-w" },
+      createFormDefaults({
+        prefill: retryPrefill({ app_git_url: "https://github.com/example/todo-app-55120", app_branch: "v1.4.0" }),
+      }),
+    );
+    const withoutApp = await loadedPage({ retryId: "create-attempt-x" }, createFormDefaults({ prefill: retryPrefill() }));
+
+    const note = byId(withApp.page.view.call(withApp.page, withApp.vnode), "create-app-note") as AnyVnode;
+
+    expect(allText(note)).toBe("The app example/todo-app-55120 is installed once the workspace is ready.");
+    expect(byId(withoutApp.page.view.call(withoutApp.page, withoutApp.vnode), "create-app-note")).toBeUndefined();
+  });
 });
 
 describe("createFormModal", () => {

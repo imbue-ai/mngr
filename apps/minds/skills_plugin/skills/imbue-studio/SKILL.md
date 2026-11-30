@@ -139,6 +139,12 @@ Omitted, the new workspace takes the template's default branch, unreleased code;
 If the read fails, say so and create nothing.
 From any other repository, send a ref that repository has, or omit `branch` for its default branch.
 
+To create a workspace with a published app in it, keep `git_url` and `branch` as the workspace template and its release, and add `app_git_url`, the https URL of the app's repository (one with `app.toml` at its root), and optionally `app_branch`, a tag or branch of it (left out, the app's latest version).
+Never send an app's repository as `git_url`: it is not a template, and the create fails.
+The workspace is created first and the app is installed into it afterwards, so the poll goes through one more status, `INSTALLING_APP`, and when `is_done` its `app_install` says what the install came to: `result` (`INSTALLED`, or why not) with a `message` and the installer's own `detail`.
+The workspace exists whatever `app_install` says; tell the user its `message` when the result is not `INSTALLED`.
+Its welcome chat finishes or retries the install with the user once they sign in, so do not install the app a second time yourself.
+
 Where the workspace runs is the body's `launch_mode`.
 Left out, it is `DOCKER`: a container on the user's own computer, sized by `cpu_count` and `memory_gb`.
 The cloud modes (`AWS`, `GCP`, `AZURE`, `MODAL`) also need `cloud_account`, a connection's name.

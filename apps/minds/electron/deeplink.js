@@ -14,6 +14,13 @@
 //     Branch input accepts and stays blank when absent (create then resolves
 //     the repo's latest version). Without a git_url the plain create page is
 //     the target.
+//   imbue-studio://install?git_url=<repo>&branch=<ref>  -> an App link: main.js
+//     navigates to the SPA's install page, which offers a new workspace with
+//     the app in it, or the app added to a workspace the user already has.
+//     Its own host rather than a parameter of `create`: an app released
+//     before this host only comes to the front on it, where it would create
+//     a workspace from the app's repository if handed it as a Template.
+//     Without a git_url there is nothing to install, so it only focuses.
 //   imbue-studio://shared/<host-id>  -> a workspace shared with the user (the
 //     invitation email's "Open it in the app" link, specs/shared-with-me
 //     4.11): main.js navigates to the SPA's /shared/<host-id> route, which
@@ -36,6 +43,8 @@ const MAX_DEEPLINK_LENGTH = 2048;
  *
  * Returns one of:
  *   { action: 'create', gitUrl: string, branch: string }  (params default '')
+ *   { action: 'install', gitUrl: string, branch: string }  (gitUrl never '')
+ *   { action: 'shared', hostId: string }
  *   { action: 'focus' }
  *
  * Never throws. Anything that is not a well-formed URL on one of the
@@ -64,10 +73,11 @@ function parseDeeplink(rawUrl) {
     const match = parsed.pathname.match(/^\/(host-[a-f0-9]{32})\/?$/i);
     return match ? { action: 'shared', hostId: match[1].toLowerCase() } : FOCUS;
   }
-  if (action !== 'create') return FOCUS;
+  if (action !== 'create' && action !== 'install') return FOCUS;
   // Exactly these two params; extra params and path segments are ignored.
   const gitUrl = (parsed.searchParams.get('git_url') || '').trim();
   const branch = (parsed.searchParams.get('branch') || '').trim();
+  if (action === 'install') return gitUrl ? { action: 'install', gitUrl, branch } : FOCUS;
   return { action: 'create', gitUrl, branch };
 }
 
@@ -75,10 +85,11 @@ function parseDeeplink(rawUrl) {
  * Map a raw deeplink URL to the backend path the CONTENT VIEW should navigate
  * to, or null for focus-only. This is the allowlist boundary: the only possible
  * outputs are null or a string built from the fixed '/create' /
- * '/create/template' literals plus URLSearchParams re-encoding -- raw
- * deeplink text never reaches loadURL. A repo-carrying link is a Template
- * link and targets the Create from Template page; without a repo the plain
- * create page is the target (a branch alone is not a Template).
+ * '/create/template' / '/install' literals plus URLSearchParams re-encoding --
+ * raw deeplink text never reaches loadURL. A repo-carrying `create` link is a
+ * Template link and targets the Create from Template page; without a repo the
+ * plain create page is the target (a branch alone is not a Template). An
+ * `install` link targets the install page.
  */
 function deeplinkTargetPath(rawUrl) {
   const parsed = parseDeeplink(rawUrl);
@@ -86,11 +97,12 @@ function deeplinkTargetPath(rawUrl) {
   // was matched against the host-id shape, so only a fixed literal plus
   // 32 hex characters ever reaches loadURL.
   if (parsed.action === 'shared') return `/shared/${parsed.hostId}`;
-  if (parsed.action !== 'create') return null;
+  if (parsed.action !== 'create' && parsed.action !== 'install') return null;
   const params = new URLSearchParams();
   if (parsed.gitUrl) params.set('git_url', parsed.gitUrl);
   if (parsed.branch) params.set('branch', parsed.branch);
   const query = params.toString();
+  if (parsed.action === 'install') return `/install?${query}`;
   if (parsed.gitUrl) return `/create/template?${query}`;
   return query ? `/create?${query}` : '/create';
 }

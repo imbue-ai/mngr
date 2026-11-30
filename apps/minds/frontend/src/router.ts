@@ -28,6 +28,7 @@ import { DestroyedWorkspacesPage } from "./views/pages/DestroyedWorkspacesPage";
 import { DestroyingPage } from "./views/pages/DestroyingPage";
 import { HelpPage } from "./views/pages/HelpPage";
 import { InboxPage } from "./views/pages/InboxPage";
+import { InstallAppPage } from "./views/pages/InstallAppPage";
 import { LandingPage } from "./views/pages/LandingPage";
 import { PopoutPage } from "./views/pages/PopoutPage";
 import { RecoveryPage } from "./views/pages/RecoveryPage";
@@ -49,6 +50,7 @@ const HUB_PAGE_COMPONENTS: Record<HubPage, m.ComponentTypes> = {
   "/": LandingPage,
   "/create": CreatePage,
   "/create/template": CreateTemplatePage,
+  "/install": InstallAppPage,
   "/workspaces/destroyed": DestroyedWorkspacesPage,
   "/workspaces/shared": SharedWorkspacesPage,
 };

@@ -96,6 +96,20 @@ class OperationHandleResponse(FrozenModel):
     )
 
 
+class AppInstallStatus(FrozenModel):
+    """What installing an app into a workspace came to, as a create operation reports it."""
+
+    result: str = Field(
+        description=(
+            "INSTALLED, or why not: COLLISION, NOT_AN_APP, NEEDS_GITHUB_ACCESS, UNREACHABLE, REFUSED "
+            "(the installer's own refusals), INSTALLER_MISSING (the workspace's template predates apps), "
+            "WORKSPACE_UNREACHABLE, or FAILED"
+        )
+    )
+    message: str = Field(description="A sentence saying what the install came to")
+    detail: str = Field(description="The installer's own words on anything short of an install; empty when none")
+
+
 class CreateOperationStatusResponse(FrozenModel):
     """Status of a create operation (polled at /operations/create/<id>)."""
 
@@ -124,6 +138,13 @@ class CreateOperationStatusResponse(FrozenModel):
     progress: OperationProgressSnapshot | None = Field(
         default=None,
         description="The attempt's progress (percent, rate, remaining time, step list), once it is tracked",
+    )
+    app_install: AppInstallStatus | None = Field(
+        default=None,
+        description=(
+            "What installing the create's app came to, once that step has finished; null for a create "
+            "without an app. The workspace is created whatever it says."
+        ),
     )
 
 
@@ -410,6 +431,19 @@ class CreateWorkspaceRequest(ApiRequestModel):
             "imbue_cloud and local docker/lima alike -- runs the desktop publish flow, which "
             "grants nobody."
         ),
+    )
+    app_git_url: str | None = Field(
+        default=None,
+        description=(
+            "https URL of a published app's repository to install into the workspace once it is ready. "
+            "The workspace is still created from ``git_url`` (the workspace template), and the install is a "
+            "step of its own whose result the create operation reports as ``app_install``; an install that "
+            "fails leaves the workspace created."
+        ),
+    )
+    app_branch: str | None = Field(
+        default=None,
+        description="Tag or branch of the app to install; left out, its latest version. Needs ``app_git_url``.",
     )
 
 

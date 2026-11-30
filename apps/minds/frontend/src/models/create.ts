@@ -75,6 +75,9 @@ export interface CreateRetryPrefill {
   memory_gb: number | null;
   disk_gb: number | null;
   color: string;
+  /** The app the attempt installs into its workspace, which a retry installs again; empty or absent for none. */
+  app_git_url?: string;
+  app_branch?: string;
   /** Why the attempt cannot be retried as recorded (its connection was removed); empty when it can. */
   unavailable_reason: string;
 }
@@ -148,6 +151,9 @@ export interface CreateAttemptRequestSummary {
   disk_gb: number | null;
   repository: string;
   branch: string;
+  /** The app installed into the workspace once it is ready, and the version asked for; empty or absent for none. */
+  app_repository?: string;
+  app_branch?: string;
 }
 
 /** What the creation page's heading turns on, the same on a live attempt and on one read back from its record. */
@@ -419,6 +425,16 @@ export type LifecycleActionResult = { isOk: true } | { isOk: false; outcome: Req
 // SSE (live log lines only), port of creating.js. The op-log streams stay
 // SSE by decision; only the chrome events moved to the channel.
 
+/** What installing a create's app into its new workspace came to (AppInstallStatus in api_models.py). */
+export interface AppInstallStatus {
+  /** INSTALLED, or why not (an AppInstallResult value). */
+  result: string;
+  /** The server's sentence for the result. */
+  message: string;
+  /** The installer's own words on anything short of an install; "" when it gave none. */
+  detail: string;
+}
+
 export interface CreateOperationStatus {
   status?: string;
   redirect_url?: string;
@@ -427,9 +443,12 @@ export interface CreateOperationStatus {
   quota_refusal?: CreateAttemptQuotaRefusal | null;
   provider_remediation?: string | null;
   progress?: OperationProgress | null;
+  app_install?: AppInstallStatus | null;
 }
 
 export interface CreateAttemptWatcherHooks {
+  /** What installing the attempt's app came to, every poll that carries it, and ahead of that poll's onDone. */
+  onAppInstall?(appInstall: AppInstallStatus): void;
   onDone(redirectUrl: string): void;
   onFailed(failure: CreateAttemptFailure): void;
   onLogLines(lines: string[]): void;
@@ -440,8 +459,8 @@ export interface CreateAttemptWatcherHooks {
 /** How often an attempt's status is polled while it is being built. */
 export const STATUS_POLL_INTERVAL_MS = 2000;
 /**
- * How often it is polled while the new workspace boots: DONE comes the moment the boot does, and
- * the way into the workspace starts on the poll that sees it.
+ * How often it is polled while the new workspace boots or its app is installed: DONE comes the moment
+ * that ends, and the way into the workspace starts on the poll that sees it.
  */
 export const READY_WAIT_STATUS_POLL_INTERVAL_MS = 250;
 /** A status read that has not answered by now is dropped, so one hung request cannot end the polling. */
@@ -449,7 +468,9 @@ export const STATUS_POLL_TIMEOUT_MS = 10_000;
 
 /** How often the status is polled after a poll that answered `status`. */
 export function statusPollIntervalMs(status: string | undefined): number {
-  return status === "WAITING_FOR_READY" ? READY_WAIT_STATUS_POLL_INTERVAL_MS : STATUS_POLL_INTERVAL_MS;
+  return status === "WAITING_FOR_READY" || status === "INSTALLING_APP"
+    ? READY_WAIT_STATUS_POLL_INTERVAL_MS
+    : STATUS_POLL_INTERVAL_MS;
 }
 
 export class CreateAttemptWatcher {
@@ -507,6 +528,7 @@ export class CreateAttemptWatcher {
     if (this.isStopped || data === null) return;
     const progress = progressOf(data);
     if (progress !== null) this.hooks.onProgress(progress);
+    if (data.app_install) this.hooks.onAppInstall?.(data.app_install);
     if (data.status === "DONE" && data.redirect_url) {
       this.stopPolling();
       this.hooks.onDone(data.redirect_url);

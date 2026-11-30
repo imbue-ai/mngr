@@ -59,6 +59,10 @@ from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.config.data_types import MNGR_BINARY
+from imbue.minds.desktop_client.app_install import AppInstallOutcome
+from imbue.minds.desktop_client.app_install import AppInstallResult
+from imbue.minds.desktop_client.app_install import AppSource
+from imbue.minds.desktop_client.app_install import app_install_message
 from imbue.minds.desktop_client.backend_resolver import INSTANCE_TYPE_LABEL
 from imbue.minds.desktop_client.backend_resolver import LAUNCH_MODE_LABEL
 from imbue.minds.desktop_client.backend_resolver import NETWORK_RESTRICTED_LABEL
@@ -360,8 +364,9 @@ class AgentCreateAttemptStatus(UpperCaseStrEnum):
     status and emits a SSE event each time it changes so the UI spinner
     caption stays in sync with what the backend is actually doing.
     Conditional phases (``CHECKING_OUT_BRANCH`` only if a branch was
-    given) are skipped when they don't apply -- the status simply jumps to
-    the next applicable phase.
+    given, ``INSTALLING_APP`` only if the workspace is created with an app)
+    are skipped when they don't apply -- the status simply jumps to the next
+    applicable phase.
     """
 
     INITIALIZING = auto()
@@ -369,6 +374,7 @@ class AgentCreateAttemptStatus(UpperCaseStrEnum):
     CHECKING_OUT_BRANCH = auto()
     CREATING_WORKSPACE = auto()
     WAITING_FOR_READY = auto()
+    INSTALLING_APP = auto()
     DONE = auto()
     FAILED = auto()
 
@@ -504,6 +510,13 @@ class AgentCreateAttemptInfo(FrozenModel):
     )
     progress: OperationProgressSnapshot | None = Field(
         default=None, description="The attempt's progress as of this snapshot, once the attempt is tracked"
+    )
+    app_install: AppInstallOutcome | None = Field(
+        default=None,
+        description=(
+            "What installing the attempt's app into the new workspace came to; None for a create without an "
+            "app, and until the install step has finished"
+        ),
     )
 
 
@@ -1151,11 +1164,13 @@ _CLONE_STEP: Final[ProgressStepId] = ProgressStepId("clone_repo")
 _CHECKOUT_STEP: Final[ProgressStepId] = ProgressStepId("checkout_branch")
 _MNGR_CREATE_STEP: Final[ProgressStepId] = ProgressStepId("mngr_create")
 _READY_STEP: Final[ProgressStepId] = ProgressStepId("wait_for_ready")
+_APP_INSTALL_STEP: Final[ProgressStepId] = ProgressStepId("install_app")
 _DESKTOP_STEP_LABELS: Final[dict[ProgressStepId, str]] = {
     _CLONE_STEP: "Getting things ready",
     _CHECKOUT_STEP: "Building your workspace",
     _MNGR_CREATE_STEP: "Installing your tools",
     _READY_STEP: "Almost there",
+    _APP_INSTALL_STEP: "Installing the app",
 }
 # The desktop's own work inside the ``mngr create`` step, on either side of the steps mngr reports: until mngr's
 # first report (its process starting up, and what the desktop prepares before spawning it), and from its ``created``
@@ -2541,6 +2556,15 @@ class AgentCreator(MutableModel):
             "that page has since been left."
         ),
     )
+    app_installer: Callable[[CreateAttemptId, AgentId, AppSource], AppInstallOutcome] | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Installs a create attempt's app into its new workspace once the workspace is ready, and answers "
+            "what the install came to; it never raises for a failed install. None reports every such install "
+            "as failed, which is only appropriate for tests that create no workspace with an app."
+        ),
+    )
     mngr_binary: str = Field(
         default=MNGR_BINARY,
         frozen=True,
@@ -2574,6 +2598,7 @@ class AgentCreator(MutableModel):
     _account_ids: dict[str, str] = PrivateAttr(default_factory=dict)
     _log_sinks: dict[str, CreateAttemptLogSink] = PrivateAttr(default_factory=dict)
     _progress_trackers: dict[str, OperationProgressTracker] = PrivateAttr(default_factory=dict)
+    _app_install_outcomes: dict[str, AppInstallOutcome] = PrivateAttr(default_factory=dict)
     _progress_history: ProgressHistoryStore = PrivateAttr()
     _threads: list[threading.Thread] = PrivateAttr(default_factory=list)
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
@@ -2601,6 +2626,7 @@ class AgentCreator(MutableModel):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        app_source: AppSource | None = None,
     ) -> CreateAttemptId:
         """Start creating an agent from a git URL or local path in a background thread.
 
@@ -2626,6 +2652,11 @@ class AgentCreator(MutableModel):
         ``docker_runtime`` selects the container runtime for
         ``LaunchMode.DOCKER`` (runc vs gVisor's runsc); it is ignored by every
         other launch mode, which pin their own runtime.
+
+        ``app_source`` names an app to install into the workspace once it is
+        ready, as a step of its own before ``DONE``. The workspace is created
+        from ``repo_source`` exactly as without one, and an install that fails
+        does not fail the create: its result rides the attempt's info.
 
         For ``LaunchMode.IMBUE_CLOUD``, the agent runs on a leased pool host
         via the ``imbue_cloud_<user id>`` provider; the plugin's
@@ -2686,7 +2717,9 @@ class AgentCreator(MutableModel):
             logger.debug("Could not resolve a provider instance for create attempt {}: {}", create_attempt_id, e)
             provider_instance_name = ""
 
-        progress_tracker = self._new_create_progress_tracker(launch_mode, is_branch_checked_out=bool(effective_branch))
+        progress_tracker = self._new_create_progress_tracker(
+            launch_mode, is_branch_checked_out=bool(effective_branch), is_app_installed=app_source is not None
+        )
         with self._lock:
             # Check-and-register under one lock hold so two concurrent
             # same-name creates cannot both pass the guard.
@@ -2726,6 +2759,7 @@ class AgentCreator(MutableModel):
             docker_runtime=docker_runtime,
             original_minds_version=original_minds_version,
             backup_request=backup_request,
+            app_source=app_source,
         )
 
         thread = threading.Thread(
@@ -2750,6 +2784,7 @@ class AgentCreator(MutableModel):
                 docker_runtime,
                 original_minds_version,
                 account_id,
+                app_source,
             ),
             daemon=True,
             name="agent-creator-{}".format(create_attempt_id),
@@ -2862,6 +2897,7 @@ class AgentCreator(MutableModel):
         docker_runtime: DockerRuntime,
         original_minds_version: str,
         backup_request: BackupSetupRequest | None,
+        app_source: AppSource | None,
     ) -> None:
         """Write the IN_FLIGHT pending-create-attempt record, downgrading store errors to warnings.
 
@@ -2900,6 +2936,8 @@ class AgentCreator(MutableModel):
                     backup_request.backup_provider if backup_request is not None else BackupProvider.CONFIGURE_LATER
                 ),
                 backup_api_key_env=(backup_request.api_key_env_text if backup_request is not None else ""),
+                app_git_url=app_source.git_url if app_source is not None else "",
+                app_branch=app_source.branch if app_source is not None else "",
             ),
         )
         try:
@@ -2986,6 +3024,7 @@ class AgentCreator(MutableModel):
             quota_refusal=self._quota_refusals.get(cid_str),
             provider_remediation=self._provider_remediations.get(cid_str),
             progress=tracker.snapshot() if (tracker := self._progress_trackers.get(cid_str)) is not None else None,
+            app_install=self._app_install_outcomes.get(cid_str),
         )
 
     def list_create_attempt_infos(self) -> list[AgentCreateAttemptInfo]:
@@ -3020,6 +3059,7 @@ class AgentCreator(MutableModel):
                 self._account_ids,
                 self._log_sinks,
                 self._progress_trackers,
+                self._app_install_outcomes,
             ):
                 tracked.pop(cid_str, None)
         self._notify_create_attempts_changed()
@@ -3030,11 +3070,17 @@ class AgentCreator(MutableModel):
             self.on_create_attempts_changed()
 
     def _new_create_progress_tracker(
-        self, launch_mode: LaunchMode, *, is_branch_checked_out: bool
+        self, launch_mode: LaunchMode, *, is_branch_checked_out: bool, is_app_installed: bool
     ) -> OperationProgressTracker:
         """A tracker weighted by what creates on ``launch_mode`` have taken here, with the desktop's own steps planned."""
         tracker = self._progress_history.expected_durations(create_scope(launch_mode)).new_tracker()
-        planned = [_CLONE_STEP, *([_CHECKOUT_STEP] if is_branch_checked_out else []), _MNGR_CREATE_STEP, _READY_STEP]
+        planned = [
+            _CLONE_STEP,
+            *([_CHECKOUT_STEP] if is_branch_checked_out else []),
+            _MNGR_CREATE_STEP,
+            _READY_STEP,
+            *([_APP_INSTALL_STEP] if is_app_installed else []),
+        ]
         tracker.announce_plan(
             [ProgressStep(step_id=step_id, label=_DESKTOP_STEP_LABELS[step_id]) for step_id in planned], None
         )
@@ -3071,6 +3117,7 @@ class AgentCreator(MutableModel):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        app_source: AppSource | None = None,
     ) -> None:
         """Background thread that resolves the repo source and creates an mngr agent.
 
@@ -3460,6 +3507,14 @@ class AgentCreator(MutableModel):
                         canonical_id, ProbeGracePurpose.CREATE_ATTEMPT
                     )
 
+                if app_source is not None:
+                    with self._lock:
+                        self._statuses[cid_str] = AgentCreateAttemptStatus.INSTALLING_APP
+                    tracker.start_step(_APP_INSTALL_STEP, _DESKTOP_STEP_LABELS[_APP_INSTALL_STEP], None, None)
+                    app_install = self._install_app(create_attempt_id, canonical_id, app_source, log_sink)
+                    with self._lock:
+                        self._app_install_outcomes[cid_str] = app_install
+
                 # The redirect URL is *absolute* and points at the plugin's
                 # bare origin. The SPA creating page does
                 # ``window.location.href = data.redirect_url`` directly; a
@@ -3807,6 +3862,30 @@ class AgentCreator(MutableModel):
                         request=backup_request,
                     ),
                 )
+
+    def _install_app(
+        self,
+        create_attempt_id: CreateAttemptId,
+        agent_id: AgentId,
+        app_source: AppSource,
+        log_sink: CreateAttemptLogSink,
+    ) -> AppInstallOutcome:
+        """Install the attempt's app into its ready workspace and say what came of it in the create log.
+
+        The workspace is usable whatever the install comes to, so nothing here fails the create.
+        """
+        log_sink.put(
+            "[Imbue Studio] Installing the app from {}...".format(_redact_url_credentials(app_source.git_url))
+        )
+        if self.app_installer is None:
+            outcome = AppInstallOutcome(
+                result=AppInstallResult.FAILED, detail="Imbue Studio was started without a way to install apps"
+            )
+        else:
+            outcome = self.app_installer(create_attempt_id, agent_id, app_source)
+        detail = f" ({outcome.detail})" if outcome.detail else ""
+        log_sink.put(f"[Imbue Studio] {app_install_message(outcome)}{detail}")
+        return outcome
 
     def _build_redirect_url(self, agent_id: AgentId) -> str:
         """Build the absolute URL the UI should navigate to after the create attempt.

@@ -13,6 +13,7 @@ The template repository (e.g. [default-workspace-template](https://github.com/im
 - `.agents/skills/` -- skills available to the agent
 - `system/scripts/` -- utility scripts (forward_port.py, etc.)
 - `system/apps/` -- everything the user can open as a window on the desktop (system_interface, chat, terminal, files, browser, and user-built apps); `system/services/` -- background services with no window (app_watcher, share_gateway, host_backup, ...); `system/libs/` -- support libraries (bootstrap, workspace_layout -- whose `uv run --no-sync workspace-layout` command is how an agent reads and arranges the desktop, ...)
+- `system/config/apps/` -- one record per app the workspace's agent built or installed (`<name>.toml`), written by the template's `app-install` command; the template ships none
 - `data/` -- gitignored workspace data (documents, uploads, memories, per-app data, machine state, secrets)
 
 ## Key files
@@ -52,6 +53,12 @@ work owns:
 [include]
 files = supervisord.conf.d/*.conf
 ```
+
+The program file of an app the workspace's agent built or installed is generated, by the template's
+`app-install` command, from the app's manifest (`app.toml`) and its record: it begins with a comment
+saying so, registers the app through the same `forward_port.py --manifest ... --url` call, and passes
+the app's port in the program's environment. It is changed by changing the manifest and running
+`app-install regenerate`, never by hand.
 
 This config is also read from outside the workspace -- the evals evidence capture
 joins each registered app to the program that registered it by scanning these
@@ -109,6 +116,25 @@ Unlinking the workspace from its account removes all four files. Services
 learn who is asking from the
 `X-Imbue-Identity` header on each request (see the Imbue Studio design
 doc); nothing about the owner is written into the workspace as a file.
+
+## An app's repositories
+
+An app the workspace's agent built or installed is developed inside the workspace repository, in its one
+directory under `system/apps/`. It can also have up to two repositories of its own on GitHub, which serve
+different purposes:
+
+- The **dev repository**, `<name>-dev`, is private and holds the app's history. It is kept in step with
+  the app's directory automatically while GitHub sync is enabled. It has had no secret scan and carries the
+  app's real commit messages, so it is shared only by giving particular people access to it.
+- The **published repository**, named after the app, is public. It receives one filtered, scanned commit
+  per published version, and only when the user explicitly publishes. It is what another workspace installs
+  the app from.
+
+The app's record (`system/config/apps/<name>.toml`) names both. A published repository's URL is what an
+"Open in Imbue Studio" link carries (`imbue-studio://install?git_url=...`, see
+[the desktop app's deep links](../desktop-app.md#deeplinks-imbue-studio)): Imbue Studio then creates a new
+workspace from the default template and installs the app into it, or installs it into a workspace the user
+already has, by running `uv run --no-sync app-install install <url>` there.
 
 ## Sandboxed runtime on remote workspaces
 

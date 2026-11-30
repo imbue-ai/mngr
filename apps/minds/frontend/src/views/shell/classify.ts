@@ -53,6 +53,7 @@ export type HubPage =
   | "/"
   | "/create"
   | "/create/template"
+  | "/install"
   | "/workspaces/destroyed"
   | "/workspaces/shared";
 
@@ -60,6 +61,7 @@ export const HUB_PAGES: readonly HubPage[] = [
   "/",
   "/create",
   "/create/template",
+  "/install",
   "/workspaces/destroyed",
   "/workspaces/shared",
 ];
@@ -239,6 +241,7 @@ export function classifyRoute(routePath: string, search = ""): TitlebarContext {
   if (path === "/create" || path.startsWith("/creating/")) {
     return pageContext("New workspace");
   }
+  if (path === "/install") return pageContext("Install an app");
   if (isAppOverlayPath(path)) {
     // Settings, Get help, the request popup and the AI-keys mint dialog float
     // over the surface they were opened from; the titlebar keeps that

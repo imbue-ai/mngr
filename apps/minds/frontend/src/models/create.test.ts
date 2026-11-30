@@ -104,6 +104,8 @@ describe("CreateAttemptWatcher", () => {
     watcher: CreateAttemptWatcher;
     doneRedirects: string[];
     failures: string[];
+    /** What the watcher reported, in order: each app install result, and "done" for the attempt finishing. */
+    reports: string[];
   } {
     vi.useFakeTimers();
     vi.spyOn(m, "redraw").mockImplementation(() => undefined);
@@ -111,14 +113,19 @@ describe("CreateAttemptWatcher", () => {
     vi.stubGlobal("fetch", fetchStub);
     const doneRedirects: string[] = [];
     const failures: string[] = [];
+    const reports: string[] = [];
     const watcher = new CreateAttemptWatcher("create-attempt-0123abcd", {
-      onDone: (redirectUrl) => doneRedirects.push(redirectUrl),
+      onAppInstall: (appInstall) => reports.push(appInstall.result),
+      onDone: (redirectUrl) => {
+        reports.push("done");
+        doneRedirects.push(redirectUrl);
+      },
       onFailed: (failure) => failures.push(failure.error),
       onLogLines: () => undefined,
       onProgress: () => undefined,
     });
     watcher.start();
-    return { watcher, doneRedirects, failures };
+    return { watcher, doneRedirects, failures, reports };
   }
 
   /** A started watcher whose status polls answer `answer.current` at the time each poll is made
@@ -128,6 +135,7 @@ describe("CreateAttemptWatcher", () => {
     statusPollCount: () => number;
     doneRedirects: string[];
     failures: string[];
+    reports: string[];
   } {
     let polls = 0;
     const started = startWatcher(() => {
@@ -180,6 +188,37 @@ describe("CreateAttemptWatcher", () => {
     await vi.advanceTimersByTimeAsync(STATUS_POLL_INTERVAL_MS * 5);
     expect(statusPollCount()).toBe(pollsAtDone);
     expect(doneRedirects).toEqual(["/goto/agent-0123abcd/"]);
+    watcher.stop();
+  });
+
+  it("polls briskly while the app is installed, and reports what the install came to ahead of the attempt finishing", async () => {
+    const answer = { current: { status: "INSTALLING_APP" } as CreateOperationStatus };
+    const { watcher, statusPollCount, reports } = startWatching(answer);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusPollCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(READY_WAIT_STATUS_POLL_INTERVAL_MS * 3);
+    expect(statusPollCount()).toBe(4);
+    expect(reports).toEqual([]);
+
+    answer.current = {
+      status: "DONE",
+      redirect_url: "/goto/agent-0123abcd/",
+      app_install: { result: "NEEDS_GITHUB_ACCESS", message: "The app isn't installed yet.", detail: "" },
+    };
+    await vi.advanceTimersByTimeAsync(READY_WAIT_STATUS_POLL_INTERVAL_MS);
+
+    expect(reports).toEqual(["NEEDS_GITHUB_ACCESS", "done"]);
+    watcher.stop();
+  });
+
+  it("reports no app install for a workspace created without one", async () => {
+    const answer = {
+      current: { status: "DONE", redirect_url: "/goto/agent-0123abcd/", app_install: null } as CreateOperationStatus,
+    };
+    const { watcher, reports } = startWatching(answer);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reports).toEqual(["done"]);
     watcher.stop();
   });
 

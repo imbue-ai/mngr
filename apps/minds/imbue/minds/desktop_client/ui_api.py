@@ -32,6 +32,7 @@ from imbue.minds.desktop_client.session_store import get_owning_account_id_for_w
 from imbue.minds.desktop_client.state import DesktopClientState
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_account_scope import is_valid_account_id
+from imbue.minds.desktop_client.ui_api_app_install import register_app_install_routes
 from imbue.minds.desktop_client.ui_api_client_permissions import register_client_permission_routes
 from imbue.minds.desktop_client.ui_api_create import register_create_routes
 from imbue.minds.desktop_client.ui_api_device_resources import register_device_resource_routes
@@ -324,6 +325,7 @@ def create_ui_blueprint() -> Blueprint:
     # requests to this rule (they raise WebsocketMismatch -> 400 otherwise).
     blueprint.add_url_rule("/ws", view_func=_handle_ui_websocket, websocket=True)
     register_create_routes(blueprint)
+    register_app_install_routes(blueprint)
     register_settings_routes(blueprint)
     register_options_routes(blueprint)
     register_permissions_routes(blueprint)

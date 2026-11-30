@@ -101,6 +101,7 @@ from imbue.minds.desktop_client.api_models import AgentFolderSync
 from imbue.minds.desktop_client.api_models import AgentFolderSyncsResponse
 from imbue.minds.desktop_client.api_models import AgentNotificationReadRequest
 from imbue.minds.desktop_client.api_models import AgentNotificationRequest
+from imbue.minds.desktop_client.api_models import AppInstallStatus
 from imbue.minds.desktop_client.api_models import AppVersionResponse
 from imbue.minds.desktop_client.api_models import BackupRestoreRequest
 from imbue.minds.desktop_client.api_models import BackupServiceConfigureRequest
@@ -165,6 +166,9 @@ from imbue.minds.desktop_client.api_spec import API_SPEC
 from imbue.minds.desktop_client.api_spec import json_response_model
 from imbue.minds.desktop_client.api_transport import agent_label_from_environ
 from imbue.minds.desktop_client.api_transport import transport_for_environ
+from imbue.minds.desktop_client.app_install import AppSource
+from imbue.minds.desktop_client.app_install import app_install_message
+from imbue.minds.desktop_client.app_install import parse_app_source
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import INSTANCE_TYPE_LABEL
@@ -340,6 +344,7 @@ from imbue.minds.errors import ConnectionRemovedElsewhereError
 from imbue.minds.errors import ConnectionRequiresMasterPasswordError
 from imbue.minds.errors import ConnectionTooNewError
 from imbue.minds.errors import ConnectionUpdateInProgressError
+from imbue.minds.errors import InvalidAppSourceError
 from imbue.minds.errors import MngrCommandError
 from imbue.minds.errors import RemoteCommandRequestError
 from imbue.minds.errors import SettingsRecordTooNewError
@@ -1562,7 +1567,9 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
     Accepts a JSON body with ``git_url`` (required) and optional ``host_name``,
     ``branch``, ``color``, ``launch_mode`` (default ``DOCKER``), ``account_id``
     (selects the imbue_cloud account for compute/backups -- required when
-    ``launch_mode`` is ``IMBUE_CLOUD``), and ``region``. No AI-provider or
+    ``launch_mode`` is ``IMBUE_CLOUD``), ``region``, and ``app_git_url`` with
+    ``app_branch`` (a published app to install into the workspace once it is
+    ready; the workspace itself is still created from ``git_url``). No AI-provider or
     Anthropic-key fields exist anymore: workspaces boot unauthenticated and the
     in-workspace sign-in modal is the sole auth surface (a stale ``ai_provider``
     or ``is_onboarding_driven_by_agent`` field from an old client is silently
@@ -1618,6 +1625,16 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
     backup_api_key_env = str(body.get("backup_api_key_env", ""))
     account_id = str(body.get("account_id", "")).strip()
     is_web_access_enabled = bool(body.get("enable_web_access", False))
+    app_git_url = str(body.get("app_git_url") or "").strip()
+    app_branch = str(body.get("app_branch") or "").strip()
+    if app_branch and not app_git_url:
+        return _json_field_error("An app's version needs the app's repository address.", "app_branch")
+    app_source: AppSource | None = None
+    if app_git_url:
+        try:
+            app_source = parse_app_source(app_git_url, app_branch)
+        except InvalidAppSourceError as exc:
+            return _json_field_error(str(exc), "app_git_url")
     if is_web_access_enabled and not account_id:
         # A share is registered under the owning account, so without one there
         # is nothing to publish.
@@ -1820,6 +1837,7 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
             docker_runtime=docker_runtime,
             original_minds_version=(branch_or_tag or branch or FALLBACK_BRANCH),
             account_id=account_id,
+            app_source=app_source,
         )
     except WorkspaceNameInUseError as exc:
         # A live in-flight create attempt already holds this name on the same
@@ -2445,6 +2463,15 @@ def _handle_create_operation_status(operation_id: str) -> CreateOperationStatusR
         quota_refusal=info.quota_refusal,
         provider_remediation=info.provider_remediation,
         progress=info.progress,
+        app_install=(
+            AppInstallStatus(
+                result=str(info.app_install.result),
+                message=app_install_message(info.app_install),
+                detail=info.app_install.detail,
+            )
+            if info.app_install is not None
+            else None
+        ),
     )
 
 
