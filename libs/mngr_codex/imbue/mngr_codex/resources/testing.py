@@ -165,9 +165,27 @@ def rollout_command_execution(
     )
 
 
-def rollout_event_msg_user(text: str) -> dict[str, Any]:
-    """The display-duplicate event_msg codex also writes for each user message."""
-    return rollout_line("event_msg", {"type": "user_message", "message": text, "images": []})
+def rollout_event_msg_user(text: str, client_id: str | None = None) -> dict[str, Any]:
+    """The display-duplicate event_msg older codex builds also write for each user message."""
+    payload: dict[str, Any] = {"type": "user_message", "message": text, "images": []}
+    if client_id is not None:
+        payload["client_id"] = client_id
+    return rollout_line("event_msg", payload)
+
+
+def rollout_user_message_completed(text: str, client_id: str | None = None, turn_id: str = "turn-1") -> dict[str, Any]:
+    """The display copy of a user message newer codex builds write right after it.
+
+    ``client_id`` is the clientUserMessageId the app-server client sent the message with.
+    """
+    item: dict[str, Any] = {
+        "type": "UserMessage",
+        "id": "user-item-1",
+        "content": [{"type": "text", "text": text, "text_elements": []}],
+    }
+    if client_id is not None:
+        item["client_id"] = client_id
+    return rollout_line("event_msg", {"type": "item_completed", "turn_id": turn_id, "item": item})
 
 
 def rollout_session_meta(session_id: str, *, thread_id: str | None = None) -> dict[str, Any]:

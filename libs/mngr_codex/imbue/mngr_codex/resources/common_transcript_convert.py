@@ -44,6 +44,19 @@ an "<INSTRUCTIONS>" envelope) and codex's own "<user_instructions>" /
 their full text, so the session-configured instructions survive without being
 mistaken for user turns.
 
+A human user step carries, as extra.client_id, the clientUserMessageId its
+message was sent with through the app server (``mngr message`` sends one with
+every message), when there is one. codex writes a user message twice: the
+user-role response_item the model reads, which the step is built from, and right
+after it a display copy holding only what was sent, which is the one record that
+echoes the id as client_id. The display copy is an "event_msg" with payload.type
+== "item_completed" whose payload.item.type is "UserMessage"
+(payload.item.client_id), or, on older builds, an "event_msg" with payload.type ==
+"user_message" (payload.client_id). A message typed into the TUI or sent through
+``codex exec`` has a display copy without an id. Each display copy is paired with
+the latest human user step still awaiting one, and settles it whether or not it
+carries an id; an instruction injection has no display copy and awaits none.
+
 Besides "compacted", three rollout types outside "response_item" are read,
 because they are the only place codex reports which session and turn an
 inference belongs to, what it cost and which model ran it. None produces a
@@ -69,7 +82,8 @@ record of its own; they only decorate the agent steps around them.
   type "event_msg" with payload.type == "token_count"
                        -> the closing usage of one model response
                           (payload.info.last_token_usage), stamped as ATIF
-                          metrics. Every other event_msg but a CommandExecution's
+                          metrics. Every other event_msg but a user message's
+                          display copy (above) and a CommandExecution's
                           item_completed (below) stays ignored: the rest are
                           display duplicates of response_items.
 
@@ -112,6 +126,14 @@ turn's first inference, so that inference is not emitted before the session's
 first token_count. A rollout carrying neither holds nothing back: there is
 nothing to wait for. A build that wrote turn_context but no token_count would
 only see its trailing step delayed until the completing pass, never lost.
+
+The same holds for a user step's client id. A pass over an input that may still
+grow holds back the latest human user step while it awaits its display copy, and
+everything after it; whichever of the two hold-backs starts earlier wins. codex
+writes the display copy a millisecond after the message, so the step is released
+on the next pass. A pass told the input is complete emits it unstamped. Only a
+rollout carrying a turn_context holds a user step back: codex writes one before
+each turn's message, and the builds that write it also write the display copy.
 
 A rollout written in codex's paginated history mode (codex 0.154 writes them that
 way by default) also carries, for every shell command a tool call started, an
@@ -677,6 +699,12 @@ def _stamp_inference_context(
         step["extra"] = extra
 
 
+def _stamp_client_id(step: dict[str, Any], client_id: JsonValue) -> None:
+    """Record on a user step the id its sending client gave the message, when there is one."""
+    if isinstance(client_id, str) and client_id:
+        step["extra"] = {**step.get("extra", {}), "client_id": client_id}
+
+
 def _session_meta_id(payload: JsonValue) -> str:
     """The session id a session_meta payload names ("" when it names none)."""
     if not isinstance(payload, dict):
@@ -728,10 +756,10 @@ def convert(input_file: str, output_file: str, agent_id: str = "", is_input_comp
     passes the agent state directory's basename.
 
     Set ``is_input_complete`` only when the input is known to have stopped growing;
-    otherwise a trailing agent step whose ``token_count`` has not landed yet is held
-    back rather than emitted with its metrics missing for good. A complete input
-    still holds the step while a call in its window awaits output (see the module
-    docstring).
+    otherwise a trailing agent step whose ``token_count`` has not landed yet, or a
+    user step whose display copy has not, is held back rather than emitted with its
+    metrics or client id missing for good. A complete input still holds the agent
+    step while a call in its window awaits output (see the module docstring).
     """
     existing_ids = _load_existing_ids(output_file)
     if not os.path.isfile(input_file):
@@ -755,6 +783,9 @@ def convert(input_file: str, output_file: str, agent_id: str = "", is_input_comp
     # when there is none in the current window (see the pairing rule in the module
     # docstring).
     unmeasured_step_index: int | None = None
+    # Index in ``records`` of the human user step the next display copy settles, or None when
+    # no emitted user step awaits one.
+    awaiting_display_copy_step_index: int | None = None
     # Calls started in the current measurement window whose output has not landed. codex
     # writes the window's token_count only after these outputs, so while any is pending
     # the usage is still coming however long the rollout has been silent.
@@ -818,8 +849,8 @@ def convert(input_file: str, output_file: str, agent_id: str = "", is_input_comp
                 continue
 
             if raw_type == "event_msg":
-                # token_count and a CommandExecution's item_completed are the event_msgs that
-                # are not display duplicates of a response_item.
+                # token_count, a user message's display copy and a CommandExecution's item_completed
+                # are the event_msgs that are read.
                 if isinstance(payload, dict) and payload.get("type") == "token_count":
                     has_token_count = True
                     info = payload.get("info")
@@ -837,9 +868,17 @@ def convert(input_file: str, output_file: str, agent_id: str = "", is_input_comp
                     # belongs to a later one.
                     unmeasured_step_index = None
                     window_call_ids_awaiting_output.clear()
+                elif isinstance(payload, dict) and payload.get("type") == "user_message":
+                    if awaiting_display_copy_step_index is not None:
+                        _stamp_client_id(records[awaiting_display_copy_step_index], payload.get("client_id"))
+                    awaiting_display_copy_step_index = None
                 elif isinstance(payload, dict) and payload.get("type") == "item_completed":
                     item = payload.get("item")
-                    if isinstance(item, dict) and item.get("type") == "CommandExecution":
+                    if isinstance(item, dict) and item.get("type") == "UserMessage":
+                        if awaiting_display_copy_step_index is not None:
+                            _stamp_client_id(records[awaiting_display_copy_step_index], item.get("client_id"))
+                        awaiting_display_copy_step_index = None
+                    elif isinstance(item, dict) and item.get("type") == "CommandExecution":
                         command_record = _command_execution_record(
                             raw, payload, item, program_window_by_call_id, existing_ids, line_index
                         )
@@ -849,6 +888,10 @@ def convert(input_file: str, output_file: str, agent_id: str = "", is_input_comp
                                 records.append(command_record)
                             else:
                                 command_records_by_call_id.setdefault(owner_call_id, []).append(command_record)
+                    else:
+                        # Every other completed item (AgentMessage, Reasoning, ...) is a display
+                        # duplicate of a response_item.
+                        pass
                 else:
                     # Every other event_msg is a display duplicate of a response_item.
                     continue
@@ -894,8 +937,14 @@ def convert(input_file: str, output_file: str, agent_id: str = "", is_input_comp
                 window_call_ids_awaiting_output.clear()
                 event_id = _make_event_id(id_timestamp, text, kind)
                 if _is_already_converted(existing_ids, event_id, line_index, kind):
+                    # Already emitted, so out of reach of this pass's stamping: its display copy
+                    # must not fall back onto an earlier step.
+                    if kind == "user":
+                        awaiting_display_copy_step_index = None
                     continue
                 records.append(_step_record(event_id, timestamp, kind, text))
+                if kind == "user":
+                    awaiting_display_copy_step_index = len(records) - 1
 
             elif payload_type == "message" and payload.get("role") == "assistant":
                 text = _join_content_text(payload.get("content"), "output_text")
@@ -1037,8 +1086,15 @@ def convert(input_file: str, output_file: str, agent_id: str = "", is_input_comp
     # awaits output, which means the tool is still running and its usage will follow.
     is_usage_still_coming = not is_input_complete or bool(window_call_ids_awaiting_output)
     reports_usage = has_token_count or has_turn_context
+    held_back_from: list[int] = []
     if reports_usage and unmeasured_step_index is not None and is_usage_still_coming:
-        records = records[:unmeasured_step_index]
+        held_back_from.append(unmeasured_step_index)
+    # Likewise hold back the user step whose display copy, and with it the client id, has not
+    # landed yet; a complete input emits it unstamped.
+    if has_turn_context and awaiting_display_copy_step_index is not None and not is_input_complete:
+        held_back_from.append(awaiting_display_copy_step_index)
+    if held_back_from:
+        records = records[: min(held_back_from)]
 
     if not records:
         return 0

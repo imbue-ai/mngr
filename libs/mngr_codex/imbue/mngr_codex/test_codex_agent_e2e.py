@@ -368,6 +368,42 @@ def test_codex_agent_compaction_reaches_the_common_transcript_as_a_system_step(t
     assert is_step_from(compaction_steps[0], "system"), compaction_steps[0]
 
 
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="codex")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(900)
+def test_codex_agent_user_step_carries_the_client_id_it_was_sent_with(tmp_path: Path) -> None:
+    """A message sent through the app server with a clientUserMessageId reaches the common transcript stamped with it.
+
+    Pins the rollout's user message display copy (an ``item_completed`` UserMessage on current codex), the only place
+    codex writes the echoed ``client_id``.
+    """
+    profile = _CodexReleaseProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    ctx = profile.setup(tmp_path)
+    agent_name = f"codex-clientid-{get_short_random_string()}"
+    client_id = f"release-cid-{get_short_random_string()}"
+    with _created_codex_agent(profile, ctx, agent_name, *profile.create_extra_args(ctx)):
+        with _root_thread_client(profile, ctx) as client:
+            client.submit("Reply with just OK.", client_id=client_id)
+
+        common_records = wait_for_records(
+            ctx.host_dir,
+            profile.common_transcript_subdir,
+            lambda rs: any(is_step_from(r, "user") and step_message(r) == "Reply with just OK." for r in rs),
+            timeout=180,
+            description="the sent message never reached the common transcript as a user step",
+        )
+    user_steps = [r for r in common_records if is_step_from(r, "user") and step_message(r) == "Reply with just OK."]
+    assert [(r.get("extra") or {}).get("client_id") for r in user_steps] == [client_id], (
+        f"user steps {user_steps} do not carry client_id {client_id!r}; the rollout's user message display copy drifted "
+        "(consumer: common_transcript_convert's user_message / UserMessage item_completed branches)"
+    )
+
+
 def _is_compaction_step(record: Mapping[str, Any]) -> bool:
     context_management = (record.get("extra") or {}).get("context_management") or {}
     return record.get("type") == "step" and context_management.get("type") == "compaction"

@@ -24,6 +24,7 @@ from imbue.mngr_codex.resources.testing import rollout_command_execution as _com
 from imbue.mngr_codex.resources.testing import rollout_compacted as _compacted
 from imbue.mngr_codex.resources.testing import rollout_custom_tool_call as _custom_tool_call
 from imbue.mngr_codex.resources.testing import rollout_custom_tool_call_output as _custom_tool_call_output
+from imbue.mngr_codex.resources.testing import rollout_event_msg_user as _event_msg_user
 from imbue.mngr_codex.resources.testing import rollout_function_call as _function_call
 from imbue.mngr_codex.resources.testing import rollout_function_call_output as _function_call_output
 from imbue.mngr_codex.resources.testing import rollout_line as _line
@@ -33,6 +34,7 @@ from imbue.mngr_codex.resources.testing import rollout_timestamp_ms as _timestam
 from imbue.mngr_codex.resources.testing import rollout_token_count as _token_count
 from imbue.mngr_codex.resources.testing import rollout_turn_context as _turn_context
 from imbue.mngr_codex.resources.testing import rollout_user_message as _user
+from imbue.mngr_codex.resources.testing import rollout_user_message_completed as _user_completed
 
 # A verbatim rollout captured live from the patched codex 0.146.0 build: one turn
 # that ran `echo fixture-marker && cat /etc/hostname` through the unified exec
@@ -46,6 +48,12 @@ _REAL_0146_ROLLOUT = Path(__file__).parent / "test_fixtures" / "codex_0146_rollo
 # ALL_TOOLS, and a third yields a `sleep` that its wait collects and the turn's end then kills.
 # Paths are rewritten under /home/user.
 _REAL_0154_ROLLOUT = Path(__file__).parent / "test_fixtures" / "codex_0154_rollout_code_mode_commands.jsonl"
+
+# Trimmed from a rollout codex 0.172.0's app server wrote for two turn/start requests that sent
+# clientUserMessageId "probe-cid-aaa" and "probe-cid-bbb". Kept: the session_meta, the
+# environment-context injection, and each turn's context, user message, UserMessage display copy,
+# reply and token_count. Paths are rewritten under /home/user.
+_REAL_0172_ROLLOUT = Path(__file__).parent / "test_fixtures" / "codex_0172_rollout_client_ids.jsonl"
 
 
 def _write(input_file: Path, lines: list[Any]) -> None:
@@ -356,6 +364,129 @@ def test_real_0146_rollout_separates_the_user_turn_from_the_injection(tmp_path: 
     assert "IT IS CRITICAL TO FOLLOW ALL INSTRUCTIONS" in system_messages[0]
 
 
+def test_real_0172_rollout_stamps_each_user_step_with_its_client_id(tmp_path: Path) -> None:
+    output_file = tmp_path / "out.jsonl"
+    common_transcript_convert.convert(str(_REAL_0172_ROLLOUT), str(output_file))
+    steps = _steps(output_file)
+    assert [(s["message"], s.get("extra")) for s in steps if s["source"] == "user"] == [
+        ("Reply with just the word one.", {"client_id": "probe-cid-aaa"}),
+        ("Reply with just the word two.", {"client_id": "probe-cid-bbb"}),
+    ]
+    # The environment-context injection gets no display copy, so it carries no client id.
+    assert [s.get("extra") for s in steps if s["source"] == "system"] == [None]
+    # The stamp leaves the step's id as it was, so a re-pass appends nothing.
+    assert [s["event_id"] for s in steps if s["source"] == "user"] == [
+        common_transcript_convert._make_event_id("2026-12-01T20:13:47.498Z", "Reply with just the word one.", "user"),
+        common_transcript_convert._make_event_id("2026-12-01T20:14:11.776Z", "Reply with just the word two.", "user"),
+    ]
+    assert common_transcript_convert.convert(str(_REAL_0172_ROLLOUT), str(output_file), is_input_complete=True) == 0
+    _assert_all_conform(_records(output_file))
+
+
+@pytest.mark.parametrize(
+    "display_copy",
+    [
+        pytest.param(_user_completed("hi", client_id="cid-1"), id="item_completed_user_message"),
+        pytest.param(_event_msg_user("hi", client_id="cid-1"), id="older_user_message"),
+    ],
+)
+def test_a_user_step_carries_the_client_id_its_display_copy_echoes(
+    tmp_path: Path, display_copy: dict[str, Any]
+) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(input_file, [_turn_context("gpt-5.6-sol"), _user("hi"), display_copy])
+    common_transcript_convert.convert(str(input_file), str(output_file))
+    assert [(s["source"], s.get("extra")) for s in _steps(output_file)] == [("user", {"client_id": "cid-1"})]
+    _assert_all_conform(_records(output_file))
+
+
+@pytest.mark.parametrize(
+    "display_copy",
+    [
+        pytest.param(_user_completed("hi"), id="item_completed_without_client_id"),
+        pytest.param(_event_msg_user("hi"), id="user_message_without_client_id"),
+        pytest.param(_user_completed("hi", client_id=""), id="empty_client_id"),
+    ],
+)
+def test_a_display_copy_without_a_client_id_settles_the_step_unstamped(
+    tmp_path: Path, display_copy: dict[str, Any]
+) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(input_file, [_turn_context("gpt-5.6-sol"), _user("hi"), display_copy])
+    common_transcript_convert.convert(str(input_file), str(output_file))
+    assert [(s["source"], s.get("extra")) for s in _steps(output_file)] == [("user", None)]
+
+
+def test_real_0146_rollout_user_step_carries_no_client_id(tmp_path: Path) -> None:
+    # codex exec sends no client id, so its user_message display copy carries none.
+    output_file = tmp_path / "out.jsonl"
+    common_transcript_convert.convert(str(_REAL_0146_ROLLOUT), str(output_file))
+    assert [s.get("extra") for s in _steps(output_file) if s["source"] == "user"] == [None]
+
+
+def test_an_injected_instruction_never_takes_a_display_copy_client_id(tmp_path: Path) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(
+        input_file,
+        [
+            _turn_context("gpt-5.6-sol"),
+            _user("<environment_context>\ncwd: /tmp\n</environment_context>"),
+            _user_completed("stray", client_id="cid-stray"),
+            _user("hi"),
+            _user_completed("hi", client_id="cid-1"),
+        ],
+    )
+    common_transcript_convert.convert(str(input_file), str(output_file))
+    assert [(s["source"], s.get("extra")) for s in _steps(output_file)] == [
+        ("system", None),
+        ("user", {"client_id": "cid-1"}),
+    ]
+
+
+def test_a_user_step_is_held_back_until_its_display_copy_lands(tmp_path: Path) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    before_display_copy = [
+        _turn_context("gpt-5.6-sol"),
+        _assistant("earlier"),
+        _token_count(input_tokens=1, output_tokens=1),
+        _user("hi"),
+    ]
+    _write(input_file, before_display_copy)
+    common_transcript_convert.convert(str(input_file), str(output_file))
+    assert [s["message"] for s in _steps(output_file)] == ["earlier"]
+
+    _write(input_file, before_display_copy + [_user_completed("hi", client_id="cid-1")])
+    assert common_transcript_convert.convert(str(input_file), str(output_file)) == 1
+    assert _steps(output_file)[-1]["extra"] == {"client_id": "cid-1"}
+
+
+def test_a_held_user_step_holds_back_everything_after_it(tmp_path: Path) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(
+        input_file,
+        [
+            _turn_context("gpt-5.6-sol"),
+            _user("hi"),
+            _assistant("hello"),
+            _token_count(input_tokens=1, output_tokens=1),
+        ],
+    )
+    assert common_transcript_convert.convert(str(input_file), str(output_file)) == 0
+
+
+def test_a_complete_input_emits_a_user_step_whose_display_copy_never_landed_unstamped(tmp_path: Path) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(input_file, [_turn_context("gpt-5.6-sol"), _user("hi")])
+    common_transcript_convert.convert(str(input_file), str(output_file), is_input_complete=True)
+    assert [(s["message"], s.get("extra")) for s in _steps(output_file)] == [("hi", None)]
+
+
+def test_a_client_id_joins_whatever_extra_the_step_already_carries() -> None:
+    step = {"extra": {"harness_turn_id": "turn-1"}}
+    common_transcript_convert._stamp_client_id(step, "cid-1")
+    assert step == {"extra": {"harness_turn_id": "turn-1", "client_id": "cid-1"}}
+
+
 def test_agent_steps_carry_the_turns_model_and_reasoning_effort(tmp_path: Path) -> None:
     input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
     _write(
@@ -363,6 +494,7 @@ def test_agent_steps_carry_the_turns_model_and_reasoning_effort(tmp_path: Path) 
         [
             _turn_context("gpt-5.6-sol", effort="high"),
             _user("do it"),
+            _user_completed("do it"),
             _reasoning("thinking"),
             _assistant("done"),
             _token_count(input_tokens=100, output_tokens=10),
@@ -393,6 +525,7 @@ def test_agent_steps_carry_the_session_and_turn_ids(tmp_path: Path) -> None:
             _session_meta("session-a"),
             _turn_context("gpt-5.6-sol", turn_id="turn-a1"),
             _user("do it"),
+            _user_completed("do it", turn_id="turn-a1"),
             _reasoning("thinking"),
             _function_call("shell", "{}", "call-1"),
             _function_call_output("call-1", "ok"),
@@ -481,6 +614,7 @@ def test_token_count_measures_only_the_last_agent_step_of_its_inference(tmp_path
         [
             _turn_context("gpt-5.6-sol"),
             _user("list the files"),
+            _user_completed("list the files"),
             _reasoning("deciding"),
             _assistant("running ls"),
             _function_call("shell", '{"cmd":"ls"}', "call-1"),
@@ -762,7 +896,12 @@ def test_a_sessions_first_inference_is_held_before_any_token_count_landed(tmp_pa
     # inference's tool outputs. Its turn_context already says usage is coming, so a pass that
     # runs mid-inference must hold the call rather than emit it before its usage.
     input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
-    first_inference = [_turn_context("gpt-5.6-sol"), _user("run the tests"), _function_call("shell", "{}", "call-1")]
+    first_inference = [
+        _turn_context("gpt-5.6-sol"),
+        _user("run the tests"),
+        _user_completed("run the tests"),
+        _function_call("shell", "{}", "call-1"),
+    ]
     _write(input_file, first_inference)
     common_transcript_convert.convert(str(input_file), str(output_file))
     assert [s["source"] for s in _steps(output_file)] == ["user"]
