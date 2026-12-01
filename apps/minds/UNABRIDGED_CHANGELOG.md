@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-11-30
+
+Alpha moves to Imbue Studio 0.10.8 on mac and Linux: `[channels.alpha]` points at build `261201ke6sjatgd` (version 0.10.8, `fallback_branch` `minds-v0.10.8`, 100%, mac gated at `minimumSystemVersion` 22.0.0). 0.10.8 is a patch over 0.10.7 that fixes window layouts lost after an update and skips the "Workspace isn't responding" notification for connection failures. `[web_channels.alpha]` stays at `minds-v0.10.7` until a pool is baked at `minds-v0.10.8`. Beta and stable stay on 0.10.5.
+
+Web alpha moves to workspace template `minds-v0.10.8`: `[web_channels.alpha]` now points at `minds-v0.10.8`, so browser-created workspaces on alpha lease the pool baked at that tag (5 in US-EAST-VA and 7 in US-WEST-OR). Desktop alpha is on Imbue Studio 0.10.8, and beta and stable stay on 0.10.5.
+
 ## 2026-11-29
 
 Declares the `crypto` and `sentry` extras of `imbue-common`, which now carry the dependencies of the secret-wrapping and error-reporting modules the desktop app uses. Nothing a user sees changes.
