@@ -1,0 +1,1 @@
+Web alpha moves to workspace template `minds-v0.10.8`: `[web_channels.alpha]` now points at `minds-v0.10.8`, so browser-created workspaces on alpha lease the pool baked at that tag (5 in US-EAST-VA and 7 in US-WEST-OR). Desktop alpha is on Imbue Studio 0.10.8, and beta and stable stay on 0.10.5.

@@ -85,4 +85,4 @@ template_ref = "minds-v0.10.5"
 template_ref = "minds-v0.10.5"
 
 [web_channels.alpha]
-template_ref = "minds-v0.10.7"
+template_ref = "minds-v0.10.8"
