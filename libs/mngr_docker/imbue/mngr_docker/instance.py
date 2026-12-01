@@ -1,8 +1,10 @@
 import gc
+import itertools
 import json
 import os
 import shutil
 import tempfile
+import traceback
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator
@@ -19,6 +21,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 import docker
+import docker.api.client
 import docker.context
 import docker.errors
 import docker.models.containers
@@ -26,6 +29,8 @@ import docker.models.images
 import requests.exceptions
 from docker.transport import SSHHTTPAdapter
 from loguru import logger
+from paramiko import ProxyCommand
+from paramiko import SSHClient
 from paramiko import SSHException
 from pydantic import Field
 from pydantic import PrivateAttr
@@ -80,6 +85,7 @@ from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ImageReference
 from imbue.mngr.primitives import LogLevel
 from imbue.mngr.primitives import ProgressStepId
+from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import PublishedEndpoint
 from imbue.mngr.primitives import PublishedPortDeclaration
 from imbue.mngr.primitives import SnapshotId
@@ -365,10 +371,38 @@ def _close_docker_client_releasing_its_ssh_proxy_command(client: docker.DockerCl
     docker-py's own close only signals that child, leaving it and its pipes to a full
     garbage collection (see ``close_paramiko_client_releasing_its_proxy_command``).
     """
-    adapter = client.api.get_adapter(client.api.base_url)
-    if isinstance(adapter, SSHHTTPAdapter) and adapter.ssh_client is not None:
-        close_paramiko_client_releasing_its_proxy_command(adapter.ssh_client)
+    ssh_client = _ssh_client_of(client)
+    if ssh_client is not None:
+        close_paramiko_client_releasing_its_proxy_command(ssh_client)
     client.close()
+
+
+def _ssh_client_of(client: docker.DockerClient) -> SSHClient | None:
+    """The paramiko client a docker-py client talks to an ``ssh://`` daemon through, or None for any other daemon."""
+    adapter = client.api.get_adapter(client.api.base_url)
+    if isinstance(adapter, SSHHTTPAdapter):
+        return adapter.ssh_client
+    return None
+
+
+def _log_ssh_connection_state_before_close(provider_name: ProviderInstanceName, ssh_client: SSHClient) -> None:
+    """Log whether an ``ssh://`` Docker client's connection was still up when its provider started closing it.
+
+    An inactive or missing transport here means the connection ended before the
+    close, which is logged at info. A ProxyCommand transport whose child died can still read as
+    active: paramiko never sees the EOF on the child's stdout, so the transport only
+    stops once a write to the child fails. The child's own exit status is not read:
+    polling it would reap it while the transport thread can still signal its pid.
+    """
+    transport = ssh_client.get_transport()
+    is_active = transport is not None and transport.is_active()
+    logger.log(
+        "DEBUG" if is_active else "INFO",
+        "Closing Docker provider {}'s ssh:// client; SSH transport: {}; through a ProxyCommand: {}",
+        provider_name,
+        "none" if transport is None else ("active" if is_active else "inactive"),
+        transport is not None and isinstance(transport.sock, ProxyCommand),
+    )
 
 
 def _every_exception_in_chain(error: BaseException) -> Iterator[BaseException]:
@@ -396,6 +430,61 @@ def _release_ssh_connection_abandoned_by_failed_client_build(error: BaseExceptio
     for link in _every_exception_in_chain(error):
         link.__traceback__ = None
     gc.collect()
+
+
+# Read at import so that a docker-py upgrade renaming the method fails loudly here, not
+# inside the client-build error handler that consults it.
+_API_VERSION_NEGOTIATION_CODE: Final = docker.api.client.APIClient._retrieve_server_version.__code__
+
+_unreleased_failed_ssh_client_build_numbers: Iterator[int] = itertools.count(1)
+
+
+def _is_raised_during_api_version_negotiation(error: BaseException) -> bool:
+    """Whether docker-py raised the error while asking the daemon for its API version.
+
+    docker-py negotiates the version only after its adapter is built, which for an
+    ``ssh://`` daemon means after the SSH connect succeeded.
+    """
+    return any(
+        frame.f_code is _API_VERSION_NEGOTIATION_CODE
+        for link in _every_exception_in_chain(error)
+        for frame, _ in traceback.walk_tb(link.__traceback__)
+    )
+
+
+def _log_failed_ssh_client_build(
+    provider_name: ProviderInstanceName,
+    error: BaseException,
+    is_after_connect: bool,
+    is_connection_released: bool,
+    unreleased_build_numbers: Iterator[int],
+) -> None:
+    """Log a failed ``ssh://`` client build, numbering the ones that left a live connection unreleased.
+
+    Discovery rebuilds a provider whose build failed on every poll, so an unreleased
+    build is logged at info only the first time and at every doubling after that.
+    """
+    if not (is_after_connect and not is_connection_released):
+        logger.debug(
+            "Building Docker provider {}'s client for its ssh:// daemon raised {}; failed during API version "
+            "negotiation, after the SSH connect: {}; connection released: {}",
+            provider_name,
+            type(error).__name__,
+            is_after_connect,
+            is_connection_released,
+        )
+        return
+    build_number = next(unreleased_build_numbers)
+    is_power_of_two = build_number & (build_number - 1) == 0
+    logger.log(
+        "INFO" if is_power_of_two else "DEBUG",
+        "Building Docker provider {}'s client for its ssh:// daemon raised {} during API version negotiation, "
+        "after the SSH connect, leaving the connection unreleased; failed builds in this process that left "
+        "their connection unreleased: {}",
+        provider_name,
+        type(error).__name__,
+        build_number,
+    )
 
 
 @pure
@@ -537,8 +626,16 @@ class DockerProviderInstance(BaseProviderInstance):
                 return docker.DockerClient(base_url=self.config.host)
             return create_docker_client()
         except (docker.errors.DockerException, SSHException, OSError) as e:
-            if any(isinstance(link, SSHException) for link in _every_exception_in_chain(e)):
+            # Classified before the release below, which drops the tracebacks this reads.
+            is_after_connect = _is_raised_during_api_version_negotiation(e)
+            is_connection_released = any(isinstance(link, SSHException) for link in _every_exception_in_chain(e))
+            if is_connection_released:
                 _release_ssh_connection_abandoned_by_failed_client_build(e)
+            docker_host = self.config.host or os.environ.get("DOCKER_HOST") or _get_docker_context_host()
+            if docker_host is not None and urlparse(docker_host).scheme == "ssh":
+                _log_failed_ssh_client_build(
+                    self.name, e, is_after_connect, is_connection_released, _unreleased_failed_ssh_client_build_numbers
+                )
             raise self._daemon_unreachable_error(str(e)) from e
 
     @cached_property
@@ -2924,6 +3021,12 @@ kill -TERM 1
         """Clean up the Docker client connection."""
         if "_docker_client" in self.__dict__:
             try:
+                ssh_client = _ssh_client_of(self._docker_client)
+                if ssh_client is not None:
+                    _log_ssh_connection_state_before_close(self.name, ssh_client)
                 _close_docker_client_releasing_its_ssh_proxy_command(self._docker_client)
             except (OSError, docker.errors.DockerException) as e:
                 logger.warning("Ignored error closing Docker client: {}", e)
+            except SSHException as e:
+                logger.info("Closing Docker provider {}'s ssh:// client raised {}", self.name, type(e).__name__)
+                raise

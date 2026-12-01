@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 import shlex
 from collections.abc import Callable
@@ -63,6 +64,9 @@ from imbue.mngr_docker.instance import LABEL_PROVIDER
 from imbue.mngr_docker.instance import LABEL_TAGS
 from imbue.mngr_docker.instance import _get_docker_context_host
 from imbue.mngr_docker.instance import _is_gvisor_runtime_rootfs_ephemeral
+from imbue.mngr_docker.instance import _is_raised_during_api_version_negotiation
+from imbue.mngr_docker.instance import _log_failed_ssh_client_build
+from imbue.mngr_docker.instance import _log_ssh_connection_state_before_close
 from imbue.mngr_docker.instance import build_container_labels
 from imbue.mngr_docker.instance import build_ssh_publish_spec
 from imbue.mngr_docker.instance import parse_container_labels
@@ -1113,11 +1117,74 @@ def test_docker_client_raises_provider_unavailable_when_connecting_to_an_ssh_dae
         config=DockerProviderConfig(host="ssh://docker-daemon-host-30562", isolate_host_volumes=False),
     )
 
-    with pytest.raises(ProviderUnavailableError, match="not available") as excinfo:
+    with (
+        capture_loguru(level="DEBUG") as log_output,
+        pytest.raises(ProviderUnavailableError, match="not available") as excinfo,
+    ):
         _ = provider._docker_client
 
     assert isinstance(excinfo.value.__cause__, paramiko_error_class)
     assert excinfo.value.short_remediation == "start Docker on ssh://docker-daemon-host-30562"
+    assert (
+        f"Building Docker provider test-docker-ssh-connect-fails's client for its ssh:// daemon raised "
+        f"{type(excinfo.value.__cause__).__name__}; failed during API version negotiation, after the SSH connect: False; "
+        f"connection released: {paramiko_error_class is paramiko.SSHException}"
+    ) in log_output.getvalue()
+
+
+@pytest.mark.docker_sdk
+def test_docker_client_build_failing_to_reach_the_daemon_is_classified_as_failing_during_api_version_negotiation(
+    tmp_path: Path,
+) -> None:
+    """docker-py builds its adapter, then asks the daemon for its API version, so a stopped daemon fails in negotiation.
+
+    For an ``ssh://`` daemon that is the failure that comes after the SSH connect.
+    """
+    with pytest.raises(docker.errors.DockerException) as excinfo:
+        docker.DockerClient(base_url=f"unix://{tmp_path / 'missing-docker.sock'}")
+
+    assert _is_raised_during_api_version_negotiation(excinfo.value)
+
+
+def test_failed_ssh_client_builds_leaving_their_connection_unreleased_are_logged_at_info_at_each_doubling() -> None:
+    build_numbers = itertools.count(1)
+
+    with capture_loguru(level="INFO") as log_output:
+        for _ in range(5):
+            _log_failed_ssh_client_build(
+                ProviderInstanceName("test-docker-ssh-negotiation-fails"),
+                docker.errors.DockerException("Error while fetching server API version"),
+                is_after_connect=True,
+                is_connection_released=False,
+                unreleased_build_numbers=build_numbers,
+            )
+
+    info_lines = log_output.getvalue().splitlines()
+    assert [line.rsplit(": ", 1)[1] for line in info_lines] == ["1", "2", "4"]
+    assert info_lines[0] == (
+        "Building Docker provider test-docker-ssh-negotiation-fails's client for its ssh:// daemon raised "
+        "DockerException during API version negotiation, after the SSH connect, leaving the connection unreleased; "
+        "failed builds in this process that left their connection unreleased: 1"
+    )
+
+
+def test_closing_an_ssh_client_with_no_transport_is_logged_at_info() -> None:
+    with capture_loguru(level="INFO") as log_output:
+        _log_ssh_connection_state_before_close(
+            ProviderInstanceName("test-docker-ssh-no-transport"), paramiko.SSHClient()
+        )
+
+    assert log_output.getvalue() == (
+        "Closing Docker provider test-docker-ssh-no-transport's ssh:// client; SSH transport: none; "
+        "through a ProxyCommand: False\n"
+    )
+
+
+def test_docker_client_build_rejecting_its_url_is_not_classified_as_failing_during_api_version_negotiation() -> None:
+    with pytest.raises(docker.errors.DockerException) as excinfo:
+        docker.DockerClient(base_url="unsupported-scheme://daemon.example")
+
+    assert not _is_raised_during_api_version_negotiation(excinfo.value)
 
 
 @pytest.mark.docker_sdk

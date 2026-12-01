@@ -26,6 +26,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Generator
+from collections.abc import Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from datetime import timezone
@@ -522,6 +523,25 @@ def _close_paramiko_client_logging_errors(client: SSHClient) -> None:
         client.close()
     except (OSError, SSHException) as e:
         logger.debug("Ignored error closing a paramiko client: {}", e)
+
+
+class SshTransportCensus(FrozenModel):
+    """Counts of the paramiko transport threads among a given set of threads."""
+
+    running_count: int = Field(description="Transport threads still running")
+    proxied_count: int = Field(description="Running transports connected through a ProxyCommand child")
+    active_proxied_count: int = Field(description="Proxied transports whose session is still active")
+
+
+def take_ssh_transport_census(threads: Sequence[threading.Thread]) -> SshTransportCensus:
+    """Count the paramiko transports among ``threads`` (``threading.enumerate()`` for the whole process)."""
+    transports = [thread for thread in threads if isinstance(thread, Transport)]
+    proxied_transports = [transport for transport in transports if isinstance(transport.sock, ProxyCommand)]
+    return SshTransportCensus(
+        running_count=len(transports),
+        proxied_count=len(proxied_transports),
+        active_proxied_count=sum(1 for transport in proxied_transports if transport.is_active()),
+    )
 
 
 def close_paramiko_client_releasing_its_proxy_command(client: SSHClient) -> None:

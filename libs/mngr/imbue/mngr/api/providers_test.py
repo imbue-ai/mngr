@@ -31,6 +31,7 @@ from imbue.mngr.providers.mock_provider_test import MockProviderInstance
 from imbue.mngr.providers.registry import _backend_registry
 from imbue.mngr.providers.registry import get_backend
 from imbue.mngr.providers.registry import list_backends
+from imbue.mngr.utils.testing import capture_loguru
 
 
 def test_local_backend_is_registered() -> None:
@@ -611,3 +612,16 @@ def test_close_provider_instances_for_context_retires_only_that_contexts_instanc
     finally:
         del _backend_registry[_RETIRED_CONTEXT_BACKEND_NAME]
         del _provider_config_registry[_RETIRED_CONTEXT_BACKEND_NAME]
+
+
+def test_closing_all_provider_instances_logs_each_instance_and_how_many_closed(temp_mngr_ctx: MngrContext) -> None:
+    reset_provider_instances()
+    get_provider_instance(LOCAL_PROVIDER_NAME, temp_mngr_ctx)
+
+    with capture_loguru(level="DEBUG") as log_output:
+        reset_provider_instances()
+
+    logged = log_output.getvalue()
+    assert "Closing 1 cached provider instance(s): local (LocalProviderInstance)" in logged
+    assert "Closing provider instance local" in logged
+    assert "Closed 1 of 1 cached provider instance(s) without error" in logged

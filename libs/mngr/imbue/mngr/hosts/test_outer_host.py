@@ -3,6 +3,7 @@
 import os
 import resource
 import shlex
+import threading
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -18,6 +19,8 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import LocalFileDescriptorsExhaustedError
 from imbue.mngr.hosts.outer_host import OuterHost
+from imbue.mngr.hosts.outer_host import SshTransportCensus
+from imbue.mngr.hosts.outer_host import take_ssh_transport_census
 from imbue.mngr.interfaces.data_types import PyinfraConnector
 from imbue.mngr.primitives import HostId
 from imbue.mngr.utils.polling import poll_until
@@ -34,6 +37,9 @@ _RELEASE_SETTLE_TIMEOUT_SECONDS: Final[float] = 10.0
 _SELECT_DESCRIPTOR_LIMIT: Final[int] = 1024
 # Room above the limit for the descriptors a connect attempt opens.
 _DESCRIPTOR_HEADROOM: Final[int] = 64
+_EMPTY_SSH_TRANSPORT_CENSUS: Final[SshTransportCensus] = SshTransportCensus(
+    running_count=0, proxied_count=0, active_proxied_count=0
+)
 
 
 def _make_outer_host_from_ssh_config(
@@ -138,6 +144,32 @@ def test_a_connection_dropped_for_a_retry_releases_its_proxy_command_once_the_ou
             ),
             _PROXIED_SESSION_COUNT,
         )
+
+
+@pytest.mark.timeout(60)
+def test_ssh_transport_census_counts_a_proxy_command_transport_until_its_outer_host_disconnects(
+    temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    """The in-process sshd's own transport is counted as running too, but not as proxied."""
+    with _ssh_config_reaching_a_paramiko_sshd_through_a_proxy_command(tmp_path) as ssh_config_path:
+        threads_before_connecting = set(threading.enumerate())
+
+        def census_of_threads_started_since_connecting() -> SshTransportCensus:
+            return take_ssh_transport_census(
+                [thread for thread in threading.enumerate() if thread not in threads_before_connecting]
+            )
+
+        outer = _make_outer_host_from_ssh_config(ssh_config_path, tmp_path / "known_hosts", temp_mngr_ctx)
+        outer.connect()
+        census_while_connected = census_of_threads_started_since_connecting()
+        outer.disconnect()
+        is_census_empty_after_disconnect = poll_until(
+            lambda: census_of_threads_started_since_connecting() == _EMPTY_SSH_TRANSPORT_CENSUS,
+            timeout=_RELEASE_SETTLE_TIMEOUT_SECONDS,
+        )
+
+    assert census_while_connected == SshTransportCensus(running_count=2, proxied_count=1, active_proxied_count=1)
+    assert is_census_empty_after_disconnect
 
 
 @contextmanager

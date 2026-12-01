@@ -5,10 +5,12 @@ from loguru import logger
 from pydantic import Field
 
 from imbue.imbue_common.frozen_model import FrozenModel
+from imbue.imbue_common.logging import log_span
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import ProviderEmptyError
 from imbue.mngr.errors import ProviderUnavailableError
+from imbue.mngr.hosts.outer_host import take_ssh_transport_census
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import LOCAL_PROVIDER_NAME
@@ -40,14 +42,38 @@ def _close_all_provider_instances() -> None:
     with _instance_cache_lock:
         instances = list(_instance_cache.values())
         _instance_cache.clear()
+    if not instances:
+        return
+    logger.debug(
+        "Closing {} cached provider instance(s): {}",
+        len(instances),
+        ", ".join(f"{instance.name} ({type(instance).__name__})" for instance in instances),
+    )
     # Closed outside the lock: a close can block (an SSH teardown, a Modal app
     # context exit), and holding the lock through it would stall any provider
     # construction still in flight on another thread.
+    closed_count = 0
     for instance in instances:
         try:
-            instance.close()
+            with log_span("Closing provider instance {}", instance.name):
+                instance.close()
         except (MngrError, OSError) as e:
             logger.warning("Error closing provider instance {}: {}", instance.name, e)
+        else:
+            closed_count += 1
+    # A ProxyCommand transport still running here is one no provider close released: only the
+    # garbage collector's exit-time finalizers close it, after its proxy child may be gone.
+    census = take_ssh_transport_census(threading.enumerate())
+    logger.log(
+        "INFO" if census.proxied_count > 0 else "DEBUG",
+        "Closed {} of {} cached provider instance(s) without error; {} SSH transport(s) still running, "
+        "{} of them through a ProxyCommand ({} active)",
+        closed_count,
+        len(instances),
+        census.running_count,
+        census.proxied_count,
+        census.active_proxied_count,
+    )
 
 
 def _ensure_atexit_registered() -> None:

@@ -59,6 +59,7 @@ from imbue.minds.desktop_client.state import DesktopClientState
 from imbue.minds.desktop_client.ws_gateway import create_websocket_aware_wsgi_server
 from imbue.minds.utils.mngr_caller import get_default_mngr_caller
 from imbue.minds.utils.sentry.core import flush_sentry_on_shutdown
+from imbue.mngr.hosts.outer_host import take_ssh_transport_census
 
 # Hard timeout for the shared HTTP client used by the share-readiness probe
 # (mirrors the old FastAPI lifespan's httpx client timeout).
@@ -246,6 +247,7 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
                 "mngr latchkey forward is still winding down after {}s; its --parent-pid watch finishes the job",
                 _LATCHKEY_FORWARD_STOP_JOIN_TIMEOUT_SECONDS,
             )
+    _log_ssh_transports_still_running(threading.enumerate())
     # Flush Sentry and any pending S3 attachment uploads so errors captured
     # during the session (including any logged above during teardown) are sent
     # before the process exits. No-op when Sentry was never initialized.
@@ -253,6 +255,18 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
     # Last of all: close the trace file, so the array is terminated after every
     # step above has recorded its spans.
     disable()
+
+
+def _log_ssh_transports_still_running(threads: Sequence[threading.Thread]) -> None:
+    """Log the paramiko transports among ``threads``, which after the ordered shutdown only atexit hooks and finalizers close."""
+    census = take_ssh_transport_census(threads)
+    logger.info(
+        "Found {} SSH transport thread(s) still running after shutdown, {} of them through a ProxyCommand, "
+        "{} of those still active",
+        census.running_count,
+        census.proxied_count,
+        census.active_proxied_count,
+    )
 
 
 def _stop_servers(servers: Sequence[wsgi.Server]) -> None:
