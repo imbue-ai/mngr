@@ -1,0 +1,1 @@
+The release runbook says what a release cut from a branch gets on the public repository: no tag, so `install-linux.sh --version` cannot name it, and `--version latest` resolves the newest release that has one.
