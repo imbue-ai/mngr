@@ -1,23 +1,31 @@
 """Tests for the error-state reporters and the gate that dedupes them."""
 
+from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from pydantic import Field
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
 from imbue.minds.desktop_client.error_notifications import ACCOUNT_SIGNED_OUT_TITLE
 from imbue.minds.desktop_client.error_notifications import AccountSignedOutReporter
 from imbue.minds.desktop_client.error_notifications import ErrorNotificationGate
 from imbue.minds.desktop_client.error_notifications import WORKSPACE_RECOVERY_FAILED_TITLE
 from imbue.minds.desktop_client.error_notifications import WorkspaceRecoveryFailureReporter
+from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.system_interface_health import HostRecoveryKind
 from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCause
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.testing import RecordingNotificationDispatcher
+from imbue.minds.desktop_client.testing import bring_stub_network_back
+from imbue.minds.desktop_client.testing import build_stub_connectivity_detector
 from imbue.minds.desktop_client.testing import make_notification_feed_for_test
 from imbue.minds.desktop_client.ui_models import NotificationKind
 from imbue.mngr.primitives import AgentId
+from imbue.mngr_forward.ssh_tunnel import RemoteSSHInfo
 
 _COOLDOWN_SECONDS = 600.0
 
@@ -107,6 +115,8 @@ def _make_recovery_failure_setup(
         WorkspaceRecoveryFailureReporter(
             notification_feed=make_notification_feed_for_test(dispatcher=dispatcher, is_main_window_focused=False),
             backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+            tracker=tracker,
+            connectivity_detector=None,
             gate=_make_gate(clock),
         )
     )
@@ -159,3 +169,55 @@ def test_recovery_failure_reporter_notifies_a_new_outage_once_the_cooldown_has_p
     _fail_recovery(tracker, agent_id)
 
     assert len(dispatcher.dispatched) == 2
+
+
+@pytest.mark.parametrize(
+    ("is_internet_up", "is_ssh_up", "cause"),
+    [
+        pytest.param(True, True, RecoveryFailureCause.PROVIDER_UNREACHABLE, id="provider-unreachable"),
+        pytest.param(False, False, RecoveryFailureCause.STEP_FAILED, id="offline"),
+        pytest.param(True, False, RecoveryFailureCause.NOT_ANSWERING_AFTER_START, id="ssh-blocked"),
+    ],
+)
+def test_connection_failure_leaves_the_feed_quiet_and_a_later_workspace_failure_can_notify(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    is_internet_up: bool,
+    is_ssh_up: bool,
+    cause: RecoveryFailureCause,
+) -> None:
+    agent_id = AgentId()
+    local_id = AgentId()
+    tracker = SystemInterfaceHealthTracker()
+    detector, prober = build_stub_connectivity_detector(
+        root_concurrency_group, is_internet_up=is_internet_up, is_ssh_up=is_ssh_up
+    )
+    detector.probe_now()
+    dispatcher = RecordingNotificationDispatcher(is_electron=True)
+    _, app, _ = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=False,
+        backend_resolver=StaticBackendResolver(
+            url_by_agent_and_service={},
+            ssh_info_by_agent_id={
+                str(local_id): RemoteSSHInfo(host="127.0.0.1", port=2222, user="user", key_path=tmp_path / "key")
+            },
+        ),
+        system_interface_health_tracker=tracker,
+        connectivity_detector=detector,
+        notification_dispatcher=dispatcher,
+    )
+    with app.app_context():
+        feed = get_state().notification_feed
+    assert feed is not None
+    tracker.mark_recovering(agent_id, HostRecoveryKind.START)
+    tracker.mark_recovery_failed(agent_id, "Could not connect", cause)
+    assert tracker.get_last_recovery_failure_cause(agent_id) is cause
+    assert feed.reconcile((), {}).entries == ()
+    assert dispatcher.dispatched == []
+
+    _fail_recovery(tracker, local_id)
+    bring_stub_network_back(detector, prober)
+    _fail_recovery(tracker, agent_id)
+    assert {entry.workspace_agent_id for entry in feed.reconcile((), {}).entries} == {str(local_id), str(agent_id)}
+    assert [request.url for request in dispatcher.dispatched] == [f"/workspace/{local_id}", f"/workspace/{agent_id}"]

@@ -25,10 +25,15 @@ from pydantic import PrivateAttr
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
+from imbue.minds.desktop_client.environment_signals import ConnectivityDetector
+from imbue.minds.desktop_client.environment_signals import EnvironmentBlock
 from imbue.minds.desktop_client.notification_feed import NotificationFeed
 from imbue.minds.desktop_client.notification_feed import SystemEventCard
 from imbue.minds.desktop_client.system_interface_health import AgentHealth
+from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCause
+from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.workspace_color import DEFAULT_WORKSPACE_COLOR
+from imbue.minds.desktop_client.workspace_recovery import read_environment_block
 from imbue.mngr.primitives import AgentId
 
 # The shortest time between two entries about the same condition.
@@ -134,14 +139,16 @@ class AccountSignedOutReporter(FrozenModel):
 class WorkspaceRecoveryFailureReporter(FrozenModel):
     """Health-tracker on-change callback that reports a workspace whose recovery failed.
 
-    One entry per outage: the tracker re-fires RECOVERY_FAILED for every
-    further failed attempt, and only a return to HEALTHY ends the episode.
+    A suppressed connection failure leaves later failed attempts eligible to notify
+    in the same outage. Only a return to HEALTHY ends the episode.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True, extra="forbid")
 
     notification_feed: NotificationFeed = Field(frozen=True, description="The feed the entry is appended to")
     backend_resolver: BackendResolverInterface = Field(frozen=True, description="Resolves the workspace's display")
+    tracker: SystemInterfaceHealthTracker = Field(frozen=True, description="Supplies the cause of the failed recovery")
+    connectivity_detector: ConnectivityDetector | None = Field(frozen=True, description="This device's network status")
     gate: ErrorNotificationGate = Field(frozen=True, description="Dedupes repeated failures of one workspace")
 
     def __call__(self, agent_id: AgentId, health: AgentHealth) -> None:
@@ -152,6 +159,14 @@ class WorkspaceRecoveryFailureReporter(FrozenModel):
             case AgentHealth.STUCK | AgentHealth.RECOVERING:
                 pass
             case AgentHealth.RECOVERY_FAILED:
+                cause = self.tracker.get_last_recovery_failure_cause(agent_id)
+                if cause is None or cause is RecoveryFailureCause.PROVIDER_UNREACHABLE:
+                    return
+                if (
+                    read_environment_block(self.connectivity_detector, self.backend_resolver, agent_id)
+                    is not EnvironmentBlock.NONE
+                ):
+                    return
                 if self.gate.admit_episode_start(key):
                     self._report(agent_id)
             case _ as unreachable:

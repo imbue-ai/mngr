@@ -26,9 +26,19 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Fixed
 
 - Fixed: Imbue Studio no longer signs itself out after 30 days of running (its windows use a session value from the backend it starts instead of the one-time login code), and "Restart Imbue Studio" on the sign-in page signs the app back in; in a plain browser a session lasts as long as it is used at least once every 30 days.
-- Fixed: Workspaces no longer reopen with every window minimized after the 0.10.6 per-account partitions: the app keeps one client id per workspace shell (`shell-client-ids.json`) and recovers layouts saved on 0.10.5 and earlier.
 - Fixed: Intermittent 500s from the backup history and backup check routes right after unlocking, caused by concurrent `restic.env` writes sharing one temp file name.
 - Fixed: A permissions change pushed to a workspace's machine no longer overwrites one another computer made concurrently (once the machine's package supports conditional pushes); it is retried on a fresh read or fails with the usual "couldn't apply that change" message.
+
+## [minds-v0.10.8] - 2026-11-30
+
+Fixes windows losing their saved layout after an update. The workspace shell's client id moved to a new storage location in 0.10.6, so an existing desktop could register its windows as new clients. The app now keeps one client id per workspace shell and migrates the ids from the old location on first launch. Connection failures no longer raise a "Workspace isn't responding" notification.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.10.8/CHANGELOG.md
+
+### Not yet summarized
+
+Imbue Studio no longer reopens a workspace with every window on every desktop minimized. Since the per-account session partitions (0.10.6), the workspace shell read its client id from the partition's own empty storage, so the first launch after updating from 0.10.5, a window opened from a different account's page, or a pulled-out window could register as a new client with no saved layout. The desktop app now keeps one client id per workspace shell (`shell-client-ids.json` in the state directory) and hands it to the shell's frame before it boots, so every window, popout and partition of a workspace is the same client across relaunches. On the first launch with this change, the ids from before the partitions are read back from the default session's storage, so layouts arranged on 0.10.5 and earlier come back. The app's preload now runs in every frame of a window, but only the window's own page gets the `mindsNative` bridge.
+
+Studio skips the “Workspace isn't responding” notification when recovery cannot reach the workspace provider, or when the device is offline or its network blocks SSH to remote workspaces.
 
 ## [minds-v0.10.7] - 2026-11-23
 

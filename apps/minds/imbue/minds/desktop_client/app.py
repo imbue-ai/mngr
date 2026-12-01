@@ -3188,6 +3188,8 @@ def create_desktop_client(
             WorkspaceRecoveryFailureReporter(
                 notification_feed=notification_feed,
                 backend_resolver=backend_resolver,
+                tracker=system_interface_health_tracker,
+                connectivity_detector=connectivity_detector,
                 gate=ErrorNotificationGate(),
             )
         )
