@@ -20,6 +20,8 @@ from typing import Final
 
 from pydantic import JsonValue
 
+from imbue.imbue_common.model_update import to_update
+from imbue.imbue_common.pure import pure
 from imbue.mngr_latchkey.additional_services import additional_service_schemas
 from imbue.mngr_latchkey.devices import DEVICES_ROUTE
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
@@ -275,3 +277,24 @@ AGENT_BASELINE_PERMISSIONS: Final[LatchkeyPermissionsConfig] = LatchkeyPermissio
         **ADDITIONAL_SERVICE_SCHEMAS,
     },
 )
+
+
+@pure
+def has_per_agent_gate_rule(config: LatchkeyPermissionsConfig) -> bool:
+    return any(SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED in rule for rule in config.rules)
+
+
+@pure
+def with_per_agent_gate_rule(config: LatchkeyPermissionsConfig) -> LatchkeyPermissionsConfig:
+    """``config`` with the per-agent proxy gate rule inserted ahead of the gateway-self rule (or last, when it has none).
+
+    The gate rule carries no permissions, so it only narrows what the policy
+    allows. Callers check that the rule is absent first: this inserts it
+    unconditionally.
+    """
+    gateway_self_index = next(
+        (index for index, rule in enumerate(config.rules) if SCOPE_LATCHKEY_SELF in rule), len(config.rules)
+    )
+    gate_rule: dict[str, list[str]] = {SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED: []}
+    rules = (*config.rules[:gateway_self_index], gate_rule, *config.rules[gateway_self_index:])
+    return config.model_copy_update(to_update(config.field_ref().rules, rules))

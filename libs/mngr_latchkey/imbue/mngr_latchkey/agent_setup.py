@@ -59,6 +59,8 @@ from imbue.mngr_latchkey.baseline_permissions import AGENT_BASELINE_PERMISSIONS
 from imbue.mngr_latchkey.baseline_permissions import MINDS_API_PROXY_PER_AGENT_PATH_PREFIX
 from imbue.mngr_latchkey.baseline_permissions import SCOPE_LATCHKEY_SELF
 from imbue.mngr_latchkey.baseline_permissions import SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED
+from imbue.mngr_latchkey.baseline_permissions import has_per_agent_gate_rule
+from imbue.mngr_latchkey.baseline_permissions import with_per_agent_gate_rule
 from imbue.mngr_latchkey.core import AGENT_SIDE_LATCHKEY_PORT
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
@@ -233,7 +235,8 @@ def register_agent_for_host(
     baseline if it does not yet exist, or if it holds no rules: a rule-less
     file is the deny-all default a machine is seeded with before this computer
     has a policy for it, not a policy, and has no scope schema to list an agent
-    under anyway), brings any stale gateway-self grants up to
+    under anyway; a file holding rules but no per-agent proxy gate keeps its
+    rules and gets the gate back), brings any stale gateway-self grants up to
     the current baseline (:func:`reconcile_baseline_permissions`), extracts the
     current allowed-agent list out of the ``minds-api-proxy-unauthorized`` scope's
     ``not.anyOf`` block, appends a per-agent entry if ``agent_id`` is not already
@@ -283,7 +286,8 @@ def set_registered_agents_for_host(
     are added (after the ones kept, in id order), and a file whose list already
     is ``agent_ids`` is rewritten only when the baseline reconciliation found
     something to add. A host with no file, or one holding no policy, is given a
-    fresh baseline listing ``agent_ids``, as a registration would.
+    fresh baseline listing ``agent_ids``, and a file without the per-agent gate
+    gets the gate back listing them, as a registration would.
 
     This is how an embedder that watches a host keeps the list equal to the
     agents the host runs (Imbue Studio pins it from its discovery stream), and
@@ -333,6 +337,10 @@ def set_registered_agents_for_host(
 def list_registered_agent_ids_for_host(plugin_data_dir: Path, host_id: HostId) -> frozenset[AgentId]:
     """The agents registered for the host; none for a host with no permissions file or no policy in it.
 
+    A file holding rules but no per-agent proxy gate also registers none:
+    the next registration or :func:`set_registered_agents_for_host` restores
+    the gate.
+
     Raises:
         LatchkeyStoreError: when the file cannot be read, does not carry the
             registered-agent list in the shape this plugin writes, or lists an
@@ -340,7 +348,7 @@ def list_registered_agent_ids_for_host(plugin_data_dir: Path, host_id: HostId) -
     """
     path = permissions_path_for_host(plugin_data_dir, host_id)
     config = load_permissions(path) if path.is_file() else None
-    if config is None or not config.rules:
+    if config is None or not config.rules or SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED not in config.schemas:
         return frozenset()
     registered_ids = _read_registered_agents(config, path).agent_ids
     try:
@@ -452,7 +460,10 @@ class _EditableHostPolicy(FrozenModel):
         description="Whether the policy is a fresh baseline rather than the file as found; a write then stamps it."
     )
     is_baseline_changed: bool = Field(
-        description="Whether reconciling the baseline changed the policy, which alone is reason to write it back."
+        description=(
+            "Whether restoring a missing per-agent gate or reconciling the baseline changed the policy, "
+            "which alone is reason to write it back."
+        )
     )
 
 
@@ -464,6 +475,9 @@ def _load_host_policy_for_editing(plugin_data_dir: Path, host_id: HostId) -> _Ed
     policy, and without the scope schema to list an agent under), starts from
     the baseline, so the gateway-self rules and the Minds API proxy gate are
     present.
+
+    A file holding rules but no per-agent proxy gate gets the gate back
+    (:func:`_with_per_agent_gate_restored`), with its own rules kept.
 
     Raises:
         LatchkeyStoreError: when the file cannot be read, or does not carry the
@@ -477,7 +491,7 @@ def _load_host_policy_for_editing(plugin_data_dir: Path, host_id: HostId) -> _Ed
     else:
         is_host_file_fresh = False
         config = existing_config
-    reconciled = reconcile_baseline_permissions(config)
+    reconciled = reconcile_baseline_permissions(_with_per_agent_gate_restored(config, host_id))
     return _EditableHostPolicy(
         path=path,
         config=reconciled,
@@ -485,6 +499,38 @@ def _load_host_policy_for_editing(plugin_data_dir: Path, host_id: HostId) -> _Ed
         is_host_file_fresh=is_host_file_fresh,
         is_baseline_changed=reconciled != config,
     )
+
+
+def _with_per_agent_gate_restored(config: LatchkeyPermissionsConfig, host_id: HostId) -> LatchkeyPermissionsConfig:
+    """``config`` with the per-agent proxy gate added back when its scope schema is missing.
+
+    A host file can hold grants and nothing else: the gateway's rule-write
+    endpoint, granting into a host file that is missing or holds no rules,
+    writes just the granted rule and its schemas.
+
+    The gate comes back as the baseline seeds it, listing no agent, and placed
+    as :func:`with_per_agent_gate_rule` places it; every rule and schema the
+    file already holds is kept as found. The gate grants nothing, so restoring
+    it only narrows what the file allows: an agent the caller does not then
+    register is refused on the per-agent routes.
+    """
+    if SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED in config.schemas:
+        return config
+    logger.warning(
+        "Permissions file of host {} holds {} rule(s) but no per-agent proxy gate; restoring the gate",
+        host_id,
+        len(config.rules),
+    )
+    schemas: dict[str, JsonValue] = {
+        **config.schemas,
+        SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED: AGENT_BASELINE_PERMISSIONS.schemas[
+            SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED
+        ],
+    }
+    with_schema = config.model_copy_update(to_update(config.field_ref().schemas, schemas))
+    if has_per_agent_gate_rule(config):
+        return with_schema
+    return with_per_agent_gate_rule(with_schema)
 
 
 def _save_host_policy(

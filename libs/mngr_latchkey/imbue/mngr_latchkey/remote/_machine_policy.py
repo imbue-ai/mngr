@@ -36,8 +36,9 @@ do that.
 
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.pure import pure
-from imbue.mngr_latchkey.baseline_permissions import SCOPE_LATCHKEY_SELF
 from imbue.mngr_latchkey.baseline_permissions import SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED
+from imbue.mngr_latchkey.baseline_permissions import has_per_agent_gate_rule
+from imbue.mngr_latchkey.baseline_permissions import with_per_agent_gate_rule
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import dump_compact_permissions_text
@@ -67,19 +68,9 @@ def restore_policy_from_machine(permissions_json: str) -> str:
     config = _parsed(permissions_json)
     if config is None:
         return permissions_json
-    if _has_gate_rule(config) or SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED not in config.schemas:
+    if has_per_agent_gate_rule(config) or SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED not in config.schemas:
         return dump_permissions_text(config)
-    gateway_self_index = next(
-        (index for index, rule in enumerate(config.rules) if SCOPE_LATCHKEY_SELF in rule), len(config.rules)
-    )
-    gate_rule: dict[str, list[str]] = {SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED: []}
-    rules = (*config.rules[:gateway_self_index], gate_rule, *config.rules[gateway_self_index:])
-    return dump_permissions_text(config.model_copy_update(to_update(config.field_ref().rules, rules)))
-
-
-@pure
-def _has_gate_rule(config: LatchkeyPermissionsConfig) -> bool:
-    return any(SCOPE_MINDS_API_PROXY_PER_AGENT_UNAUTHORIZED in rule for rule in config.rules)
+    return dump_permissions_text(with_per_agent_gate_rule(config))
 
 
 @pure

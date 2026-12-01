@@ -10,6 +10,7 @@ deterministically.
 import json
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Final
 
 import pytest
 from pydantic import JsonValue
@@ -992,3 +993,77 @@ def test_recover_stamps_a_host_file_it_materializes_from_scratch(tmp_path: Path)
     assert did_recover is True
     assert permissions_format_version_path(fake.plugin_data_dir, host_id).is_file()
     assert read_permissions_format_version(fake.plugin_data_dir, host_id) == CURRENT_PERMISSIONS_FORMAT_VERSION
+
+
+_GRANT_SCHEMA: Final[JsonValue] = {"properties": {"domain": {"const": "api.example.com"}}, "required": ["domain"]}
+
+
+def _save_grant_only_host_file(tmp_path: Path, host_id: HostId, rules: tuple[dict[str, list[str]], ...]) -> None:
+    """Write the file the gateway's rule write leaves when it grants into a host with no policy: grants, no gate."""
+    save_permissions(
+        permissions_path_for_host(tmp_path, host_id),
+        LatchkeyPermissionsConfig(rules=rules, schemas={"example-scope": _GRANT_SCHEMA}),
+    )
+
+
+def test_register_agent_for_host_restores_a_missing_gate_and_keeps_the_grants(tmp_path: Path) -> None:
+    """A file holding grants but no per-agent gate gets the gate back, and keeps every grant, on registration."""
+    host_id = HostId.generate()
+    agent_id = AgentId.generate()
+    _save_grant_only_host_file(tmp_path, host_id, ({"example-scope": ["example-perm"]},))
+
+    assert register_agent_for_host(tmp_path, host_id, agent_id) is True
+
+    assert list_registered_agent_ids_for_host(tmp_path, host_id) == {agent_id}
+    healed = json.loads(permissions_path_for_host(tmp_path, host_id).read_text())
+    assert healed["rules"] == [{"example-scope": ["example-perm"]}, {"minds-api-proxy-per-agent-unauthorized": []}]
+    assert healed["schemas"]["example-scope"] == _GRANT_SCHEMA
+    # Healed for good: a second registration has nothing left to repair.
+    assert register_agent_for_host(tmp_path, host_id, agent_id) is False
+
+
+def test_restoring_a_missing_gate_places_it_ahead_of_the_gateway_self_rule(tmp_path: Path) -> None:
+    """Detent stops at the first matching scope, so the gate must come before the rule granting the per-agent routes."""
+    host_id = HostId.generate()
+    _save_grant_only_host_file(
+        tmp_path,
+        host_id,
+        ({"example-scope": ["example-perm"]}, {"latchkey-self": ["latchkey-self-read-self-permissions"]}),
+    )
+
+    register_agent_for_host(tmp_path, host_id, AgentId.generate())
+
+    healed = json.loads(permissions_path_for_host(tmp_path, host_id).read_text())
+    assert [next(iter(rule)) for rule in healed["rules"]] == [
+        "example-scope",
+        "minds-api-proxy-per-agent-unauthorized",
+        "latchkey-self",
+    ]
+
+
+def test_restoring_a_gate_whose_rule_survived_adds_back_only_its_schema(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    agent_id = AgentId.generate()
+    rules = ({"example-scope": ["example-perm"]}, {"minds-api-proxy-per-agent-unauthorized": []})
+    _save_grant_only_host_file(tmp_path, host_id, rules)
+
+    assert register_agent_for_host(tmp_path, host_id, agent_id) is True
+
+    assert list_registered_agent_ids_for_host(tmp_path, host_id) == {agent_id}
+    healed = json.loads(permissions_path_for_host(tmp_path, host_id).read_text())
+    assert healed["rules"] == [{"example-scope": ["example-perm"]}, {"minds-api-proxy-per-agent-unauthorized": []}]
+
+
+def test_set_restores_a_missing_gate(tmp_path: Path) -> None:
+    """The discovery-driven path heals a gate-less file too, rather than failing on it every snapshot."""
+    host_id = HostId.generate()
+    agent_a = AgentId.generate()
+    agent_b = AgentId.generate()
+    _save_grant_only_host_file(tmp_path, host_id, ({"example-scope": ["example-perm"]},))
+
+    # A caller pinning the list reads it first, so the read must not raise either.
+    assert list_registered_agent_ids_for_host(tmp_path, host_id) == frozenset()
+    assert set_registered_agents_for_host(tmp_path, host_id, {agent_a, agent_b}) is True
+
+    assert list_registered_agent_ids_for_host(tmp_path, host_id) == {agent_a, agent_b}
+    assert set_registered_agents_for_host(tmp_path, host_id, {agent_a, agent_b}) is False
