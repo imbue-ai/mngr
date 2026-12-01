@@ -8,6 +8,7 @@ via a restore -- possibly onto a different box, transparently).
 """
 
 from typing import Any
+from typing import Callable
 
 import click
 
@@ -40,7 +41,6 @@ def _find_machine_by_ref(workspaces: list[WorkspaceInfo], machine_ref: str) -> W
 
 def _machine_display_payload(entry: WorkspaceInfo) -> dict[str, Any]:
     """The show/list payload: identity, state, sizes, and the restart-to-apply flag."""
-    is_restart_pending = entry.target_memory_units is not None or entry.target_disk_gb is not None
     return {
         "host_db_id": str(entry.host_db_id),
         "host_id": entry.host_id,
@@ -51,8 +51,54 @@ def _machine_display_payload(entry: WorkspaceInfo) -> dict[str, Any]:
         "target_memory_units": entry.target_memory_units,
         "disk_gb": entry.disk_gb,
         "target_disk_gb": entry.target_disk_gb,
-        "is_restart_needed_to_apply": is_restart_pending,
+        "is_restart_needed_to_apply": is_resize_pending(entry.target_memory_units, entry.target_disk_gb),
     }
+
+
+def is_resize_pending(target_memory_units: int | None, target_disk_gb: int | None) -> bool:
+    """Whether a recorded resize target is waiting for the machine's next start."""
+    return target_memory_units is not None or target_disk_gb is not None
+
+
+def resize_target_options(func: Callable[..., None]) -> Callable[..., None]:
+    """Attach the ``--units`` / ``--disk-gb`` resize target options."""
+    func = click.option(
+        "--disk-gb",
+        "disk_gb",
+        type=int,
+        default=None,
+        help="Desired data-disk size in GB. Grow-only: a value below the current size is refused.",
+    )(func)
+    func = click.option(
+        "--units",
+        "units",
+        type=int,
+        default=None,
+        help=(
+            "Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). "
+            f"Any multiple of {MACHINE_UNITS_STEP} from {MACHINE_UNITS_STEP} to {MAX_MACHINE_UNITS}; up or down."
+        ),
+    )(func)
+    return func
+
+
+def validate_resize_targets(units: int | None, disk_gb: int | None) -> MachineUnits | None:
+    """Fail with a usage error unless the targets form a valid resize; returns the validated units.
+
+    Checked client-side so a typo fails fast with the rule spelled out (the
+    connector re-validates regardless).
+    """
+    if units is None and disk_gb is None:
+        fail_with_json("Nothing to resize: pass --units and/or --disk-gb", error_class="UsageError")
+    if units is not None and not is_allowed_machine_units(units):
+        fail_with_json(
+            f"--units must be a multiple of {MACHINE_UNITS_STEP} between {MACHINE_UNITS_STEP} and "
+            f"{MAX_MACHINE_UNITS}, got {units}",
+            error_class="UsageError",
+        )
+    if disk_gb is not None and disk_gb <= 0:
+        fail_with_json(f"--disk-gb must be positive, got {disk_gb}", error_class="UsageError")
+    return MachineUnits(units) if units is not None else None
 
 
 @machines.command(name="show")
@@ -78,23 +124,7 @@ def show_machines(machine_ref: str | None, account: str | None, connector_url: s
 
 @machines.command(name="resize")
 @click.argument("machine_ref")
-@click.option(
-    "--units",
-    "units",
-    type=int,
-    default=None,
-    help=(
-        "Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). "
-        f"Any multiple of {MACHINE_UNITS_STEP} from {MACHINE_UNITS_STEP} to {MAX_MACHINE_UNITS}; up or down."
-    ),
-)
-@click.option(
-    "--disk-gb",
-    "disk_gb",
-    type=int,
-    default=None,
-    help="Desired data-disk size in GB. Grow-only: a value below the current size is refused.",
-)
+@resize_target_options
 @click.option("--account", default=None, help="Account email (defaults to the active account)")
 @click.option("--connector-url", default=None, help="Override connector URL")
 @handle_imbue_cloud_errors
@@ -112,21 +142,7 @@ def resize_machine(
     applies the size in place when the machine's box has room, or restores it
     onto a box that does.
     """
-    if units is None and disk_gb is None:
-        fail_with_json("Nothing to resize: pass --units and/or --disk-gb", error_class="UsageError")
-    validated_units: MachineUnits | None = None
-    if units is not None:
-        # Client-side validation of the allowed-size set so a typo fails fast
-        # with the rule spelled out (the connector re-validates regardless).
-        if not is_allowed_machine_units(units):
-            fail_with_json(
-                f"--units must be a multiple of {MACHINE_UNITS_STEP} between {MACHINE_UNITS_STEP} and "
-                f"{MAX_MACHINE_UNITS}, got {units}",
-                error_class="UsageError",
-            )
-        validated_units = MachineUnits(units)
-    if disk_gb is not None and disk_gb <= 0:
-        fail_with_json(f"--disk-gb must be positive, got {disk_gb}", error_class="UsageError")
+    validated_units = validate_resize_targets(units, disk_gb)
     client = make_connector_client(connector_url)
     store = make_session_store()
     parsed_account = resolve_account_or_active(store, account)
@@ -138,7 +154,7 @@ def resize_machine(
     recorded = client.resize_machine(
         token, str(entry.host_db_id), target_memory_units=validated_units, target_disk_gb=disk_gb
     )
-    is_restart_pending = recorded.get("target_memory_units") is not None or recorded.get("target_disk_gb") is not None
+    is_restart_pending = is_resize_pending(recorded.get("target_memory_units"), recorded.get("target_disk_gb"))
     emit_json(
         {
             "host_db_id": str(entry.host_db_id),

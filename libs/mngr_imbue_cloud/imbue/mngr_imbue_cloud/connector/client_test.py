@@ -4110,3 +4110,52 @@ def test_push_share_grants_carries_the_refused_entries_of_a_grants_refused_answe
     assert excinfo.value.refusals == (
         {"scope": "workspace", "kind": "email_domain", "value": "acme.example", "message": "no"},
     )
+
+
+def test_admin_resize_machine_posts_only_the_given_targets_to_the_admin_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, str | None, dict]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append((request.url.path, request.headers.get("authorization"), _json.loads(request.content)))
+        return httpx2.Response(
+            200,
+            json={
+                "host_db_id": "00000000-0000-0000-0000-000000000042",
+                "status": "leased",
+                "memory_units": 8,
+                "target_memory_units": 16,
+                "disk_gb": 44,
+                "target_disk_gb": None,
+            },
+        )
+
+    client = _install_mock_httpx(monkeypatch, handler)
+    recorded = client.admin_resize_machine(
+        SecretStr("adminkey"), "00000000-0000-0000-0000-000000000042", target_memory_units=16, target_disk_gb=None
+    )
+    client.admin_resize_machine(
+        SecretStr("adminkey"), "00000000-0000-0000-0000-000000000042", target_memory_units=None, target_disk_gb=80
+    )
+
+    assert recorded["target_memory_units"] == 16
+    assert seen == [
+        (
+            "/admin/machines/00000000-0000-0000-0000-000000000042/resize",
+            "Bearer adminkey",
+            {"target_memory_units": 16},
+        ),
+        ("/admin/machines/00000000-0000-0000-0000-000000000042/resize", "Bearer adminkey", {"target_disk_gb": 80}),
+    ]
+
+
+def test_admin_resize_machine_names_a_connector_without_the_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(404, json={"detail": "Not Found"})
+
+    client = _install_mock_httpx(monkeypatch, handler)
+    with pytest.raises(ImbueCloudConnectorError, match="does not serve machine resizing"):
+        client.admin_resize_machine(
+            SecretStr("adminkey"), "00000000-0000-0000-0000-000000000042", target_memory_units=16, target_disk_gb=None
+        )

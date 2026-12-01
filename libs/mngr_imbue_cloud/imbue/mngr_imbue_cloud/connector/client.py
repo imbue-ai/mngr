@@ -43,6 +43,7 @@ from imbue.imbue_common.errors import SwitchError
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.profiling import get_profiler
 from imbue.imbue_common.profiling import render_traceparent
+from imbue.imbue_common.pure import pure
 from imbue.imbue_common.suspension import ClockReading
 from imbue.imbue_common.suspension import read_clocks
 from imbue.imbue_common.suspension import was_suspended_since
@@ -1053,17 +1054,12 @@ class ImbueCloudConnectorClient(MutableModel):
         connector error naming the refusal (allowed-size set, disk shrink,
         ``starting`` state) on a 400/409.
         """
-        body: dict[str, Any] = {}
-        if target_memory_units is not None:
-            body["target_memory_units"] = target_memory_units
-        if target_disk_gb is not None:
-            body["target_disk_gb"] = target_disk_gb
         response = self._send(
             "POST",
             self._url(f"/machines/{host_db_id}/resize"),
             exc_cls=ImbueCloudConnectorError,
             headers=self._bearer(access_token),
-            json=body,
+            json=_resize_request_body(target_memory_units, target_disk_gb),
             timeout=self.timeout_seconds,
         )
         # An old connector has no /machines routes.
@@ -2189,6 +2185,32 @@ class ImbueCloudConnectorClient(MutableModel):
         )
         return self._check(response, ImbueCloudConnectorError)
 
+    def admin_resize_machine(
+        self,
+        admin_api_key: SecretStr,
+        host_db_id: str,
+        target_memory_units: int | None,
+        target_disk_gb: int | None,
+    ) -> dict[str, Any]:
+        """Operator resize of any machine (applied at its next start); returns the recorded sizes.
+
+        The owner route's validation without its ownership and quota checks.
+        """
+        response = self._send(
+            "POST",
+            self._url(f"/admin/machines/{host_db_id}/resize"),
+            exc_cls=ImbueCloudConnectorError,
+            headers=self._bearer(admin_api_key),
+            json=_resize_request_body(target_memory_units, target_disk_gb),
+            timeout=self.timeout_seconds,
+        )
+        if _is_route_not_served(response):
+            raise ImbueCloudConnectorError(
+                "This connector does not serve machine resizing yet; redeploy it "
+                "(Imbue-internal: `minds-admin env deploy`)."
+            )
+        return self._check(response, ImbueCloudConnectorError)
+
     def admin_stop_workspace(
         self, admin_api_key: SecretStr, host_db_id: str, kind: WorkspaceStopKind
     ) -> dict[str, Any]:
@@ -2690,6 +2712,17 @@ def _raise_if_shared_with_me_unavailable(response: httpx2.Response) -> None:
         raise ImbueCloudShareRefusedError(
             SHARED_WITH_ME_UNAVAILABLE_CODE, "The connector does not list what is shared with the account yet"
         )
+
+
+@pure
+def _resize_request_body(target_memory_units: int | None, target_disk_gb: int | None) -> dict[str, int]:
+    """The resize body, holding only the dimensions being changed (an omitted one stays as it is)."""
+    body: dict[str, int] = {}
+    if target_memory_units is not None:
+        body["target_memory_units"] = target_memory_units
+    if target_disk_gb is not None:
+        body["target_disk_gb"] = target_disk_gb
+    return body
 
 
 def _is_route_not_served(response: httpx2.Response) -> bool:
