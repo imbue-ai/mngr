@@ -142,9 +142,12 @@ function makeHandlers(
   const externalLinks: string[] = [];
   const immersiveRequests: boolean[] = [];
   const highlights: (string | null)[] = [];
+  const helpOpens: [string, string | null][] = [];
   const handlers = buildEmbedHandlers({
     contract,
     navigate: (path, params) => navigations.push({ path, params }),
+    openHelp: (workspaceAgentId, errorDetails) =>
+      helpOpens.push([workspaceAgentId, errorDetails]),
     sendAck: (type, payload) => {
       acks.push(type);
       ackPayloads.push(payload);
@@ -210,6 +213,7 @@ function makeHandlers(
     popoutCalls,
     frontCount: () => frontCount,
     readyAnnouncements,
+    helpOpens,
     reportingAnswers,
     chatsOnScreen,
     chooserOnScreenCount: () => chooserOnScreenCount,
@@ -311,6 +315,7 @@ describe("buildEmbedHandlers", () => {
         opensWorkspaceSettings: true,
         showsCoachMarks: true,
         immersive: true,
+        opensHelp: true,
         washesFirstRunExit: true,
         declinesProviderRelay: false,
       },
@@ -326,6 +331,7 @@ describe("buildEmbedHandlers", () => {
         opensWorkspaceSettings: true,
         showsCoachMarks: true,
         immersive: true,
+        opensHelp: true,
         washesFirstRunExit: true,
         declinesProviderRelay: false,
       },
@@ -341,6 +347,7 @@ describe("buildEmbedHandlers", () => {
         opensWorkspaceSettings: true,
         showsCoachMarks: true,
         immersive: false,
+        opensHelp: true,
         washesFirstRunExit: true,
         declinesProviderRelay: false,
       },
@@ -358,6 +365,7 @@ describe("buildEmbedHandlers", () => {
         opensWorkspaceSettings: false,
         showsCoachMarks: false,
         immersive: true,
+        opensHelp: true,
         washesFirstRunExit: false,
         declinesProviderRelay: false,
       },
@@ -640,14 +648,27 @@ describe("buildEmbedHandlers", () => {
     expect(highlights).toEqual(["share", "help", null, null]);
   });
 
-  it("floats help over this workspace, without opening the popup", () => {
-    const { contract, handlers, navigations, popupOpens, frontCount } =
-      makeHandlers();
+  it("opens help for this workspace with the failure it attached, without opening the popup", () => {
+    const {
+      contract,
+      handlers,
+      helpOpens,
+      navigations,
+      popupOpens,
+      frontCount,
+    } = makeHandlers();
+    handlers[contract.OPEN_HELP]({
+      errorDetails: "Docs couldn't save.\n\nHTTP 500",
+    });
     handlers[contract.OPEN_HELP]({});
+    handlers[contract.OPEN_HELP]({ errorDetails: "" });
     handlers[contract.BRING_APP_TO_FRONT]({});
-    expect(navigations).toEqual([
-      { path: "/help", params: { workspace: WORKSPACE_AGENT_ID } },
+    expect(helpOpens).toEqual([
+      [WORKSPACE_AGENT_ID, "Docs couldn't save.\n\nHTTP 500"],
+      [WORKSPACE_AGENT_ID, null],
+      [WORKSPACE_AGENT_ID, null],
     ]);
+    expect(navigations).toEqual([]);
     expect(popupOpens).toEqual([]);
     expect(frontCount()).toBe(1);
   });

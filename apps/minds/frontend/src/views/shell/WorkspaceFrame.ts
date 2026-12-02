@@ -105,6 +105,9 @@ export function requestIdFromMessage(
 export interface EmbedHandlerDeps {
   contract: EmbedContractModule;
   navigate: (path: string, params?: Record<string, string>) => void;
+  /** Open Get help over the workspace, with the failure its "Report a bug"
+   * attached (null for none). */
+  openHelp: (workspaceAgentId: string, errorDetails: string | null) => void;
   sendAck: (type: string, payload?: Record<string, unknown>) => void;
   bringAppToFront: () => void;
   /** Arm the desktop relay for a sign-in of the mounted workspace; whether it is relaying, and why not. */
@@ -168,6 +171,7 @@ export function buildEmbedHandlers(
   const {
     contract,
     navigate,
+    openHelp,
     sendAck,
     bringAppToFront,
     armProviderRelay: armRelay,
@@ -193,11 +197,15 @@ export function buildEmbedHandlers(
       requestIdFromMessage(message, contract.REQUEST_ID_PATTERN),
     );
   };
-  handlers[contract.OPEN_HELP] = () => {
+  handlers[contract.OPEN_HELP] = (message) => {
     if (!capabilities.hasComputer) return;
-    // Float Get help over this machine (kept mounted), matching the titlebar
-    // bug button, rather than tearing the frame down to a page.
-    navigate("/help", { workspace: workspaceAgentId() });
+    const { errorDetails } = message;
+    openHelp(
+      workspaceAgentId(),
+      typeof errorDetails === "string" && errorDetails !== ""
+        ? errorDetails
+        : null,
+    );
   };
   handlers[contract.OPEN_AI_KEYS_PAGE] = (message) => {
     // A key is the owner's to mint; the workspace is still answered so it
@@ -206,8 +214,8 @@ export function buildEmbedHandlers(
       sendAck(contract.OPEN_AI_KEYS_ACK);
       return;
     }
-    // Float the AI-keys mint dialog over this workspace (kept mounted),
-    // matching OPEN_HELP above. The mint page keys on the workspace id
+    // Float the AI-keys mint dialog over this workspace (kept mounted), as
+    // Get help floats over it. The mint page keys on the workspace id
     // (ai_keys.py dual-accepts a legacy host id too, which is what workspaces
     // running pre-workspace-id template code still send in `hostId`): prefer
     // the coordinate the workspace sent, else this surface's workspace id.
@@ -277,8 +285,9 @@ export function buildEmbedHandlers(
       opensCustomSchemeLinks: message.opensCustomSchemeLinks === true,
     });
     // What this chrome can do, so the workspace's pull-out gesture turns on
-    // only where a desktop window can be made, and it hands over the
-    // external links it does not open itself only where main opens them.
+    // only where a desktop window can be made, it hands over the external
+    // links it does not open itself only where main opens them, and it
+    // offers Report a bug only where OPEN_HELP above is answered.
     // A chrome that can show a workspace's settings takes OPEN_LOCAL_FILES
     // and OPEN_WORKSPACE_SETTINGS and draws Sharing's coach marks. Someone
     // else's workspace (specs/shared-with-me, S12) gets none of them: its
@@ -291,6 +300,7 @@ export function buildEmbedHandlers(
       immersive: deps.immersive !== null,
       opensCustomSchemeLinks: deps.openExternalLink !== null,
       opensLocalFiles: !isShared && hasLocalFiles,
+      opensHelp: capabilities.hasComputer,
       washesFirstRunExit: !isShared,
       opensWorkspaceSettings: !isShared,
       showsCoachMarks: !isShared,
@@ -875,6 +885,8 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
             path,
             isAppOverlayPath(path) ? shell.overlayQuery(params ?? {}) : params,
           ),
+        openHelp: (workspaceAgentId, errorDetails) =>
+          shell.openHelpForWorkspace(workspaceAgentId, errorDetails),
         sendAck: (type, payload) => endpoint?.send(type, payload),
         bringAppToFront: () => electronBridge.bringAppToFront(),
         armProviderRelay: (flowId, url) =>
