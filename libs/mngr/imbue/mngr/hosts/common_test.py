@@ -33,6 +33,7 @@ from imbue.mngr.hosts.common import get_descendant_pids
 from imbue.mngr.hosts.common import get_descendant_process_names
 from imbue.mngr.hosts.common import get_ssh_known_hosts_file
 from imbue.mngr.hosts.common import parse_tmux_pane_listings
+from imbue.mngr.hosts.common import resolve_alternate_process_names
 from imbue.mngr.hosts.common import resolve_expected_process_name
 from imbue.mngr.hosts.common import symlink_on_host
 from imbue.mngr.hosts.common import timestamp_to_datetime
@@ -485,6 +486,333 @@ def test_pid_none_when_replaced() -> None:
     assert probe.pid is None
 
 
+# macOS ps, whose comm is argv[0]: the agent and its pane's shell are each listed by full path.
+_MACOS_PS_OUTPUT_WITH_THE_AGENT_LISTED_BY_FULL_PATH: Final[str] = (
+    "12434     1 tmux\n"
+    "12435 12434 /bin/zsh\n"
+    "12939 12435 bash\n"
+    "12950 12435 /Users/alice/.local/bin/claude\n"
+    "12964 12939 bash\n"
+    "13739 12939 sleep\n"
+    "14435 12964 sleep\n"
+    "14451 12950 /bin/zsh\n"
+    "84131 12950 caffeinate\n"
+)
+
+# The same macOS pane once the agent has exited: only mngr's in-pane helpers remain under the shell.
+_MACOS_PS_OUTPUT_AFTER_THE_AGENT_EXITED: Final[str] = (
+    "12434     1 tmux\n"
+    "12435 12434 /bin/zsh\n"
+    "12939 12435 bash\n"
+    "12964 12939 bash\n"
+    "13739 12939 sleep\n"
+    "14435 12964 sleep\n"
+)
+
+# Linux ps, whose comm is the executable's file name cut to 15 characters, for programs launched by full path:
+# /usr/local/bin/claude and /usr/local/bin/my-very-long-agent-name.
+_LINUX_PS_OUTPUT_WITH_PROGRAMS_LAUNCHED_BY_FULL_PATH: Final[str] = (
+    "      1       0 bash\n"
+    "      9       1 bash\n"
+    "     11       9 bash\n"
+    "     12       9 my-very-long-ag\n"
+    "     13       9 claude\n"
+    "     14      11 sleep\n"
+)
+
+
+def test_lifecycle_running_when_macos_ps_lists_the_agent_by_its_full_path() -> None:
+    probe = determine_lifecycle_probe_result(
+        "0|2.1.321|12435",
+        True,
+        is_blocked_on_dialog=False,
+        expected_process_name="claude",
+        ps_output=_MACOS_PS_OUTPUT_WITH_THE_AGENT_LISTED_BY_FULL_PATH,
+    )
+    assert probe.state == AgentLifecycleState.RUNNING
+    assert probe.pid == 12950
+
+
+@pytest.mark.parametrize(
+    ("expected_process_name", "expected_state", "expected_pid"),
+    [
+        ("claude", AgentLifecycleState.RUNNING, 13),
+        ("codex", AgentLifecycleState.REPLACED, None),
+    ],
+    ids=["the-agent", "another-program"],
+)
+def test_lifecycle_reads_linux_ps_names_of_programs_launched_by_full_path(
+    expected_process_name: str, expected_state: AgentLifecycleState, expected_pid: int | None
+) -> None:
+    probe = determine_lifecycle_probe_result(
+        "0|claude|9",
+        True,
+        is_blocked_on_dialog=False,
+        expected_process_name=expected_process_name,
+        ps_output=_LINUX_PS_OUTPUT_WITH_PROGRAMS_LAUNCHED_BY_FULL_PATH,
+    )
+    assert probe.state == expected_state
+    assert probe.pid == expected_pid
+
+
+@pytest.mark.parametrize(
+    "agent_comm",
+    [
+        "claude",
+        "/Users/alice/.local/bin/claude",
+        "/Volumes/Work Disk/bin/claude",
+        "./claude",
+    ],
+    ids=["plain-name", "full-path", "full-path-with-a-space", "relative-path"],
+)
+def test_lifecycle_waiting_when_the_agent_comm_is_its_name_or_a_path_to_it(agent_comm: str) -> None:
+    probe = determine_lifecycle_probe_result(
+        "0|2.1.321|123",
+        False,
+        is_blocked_on_dialog=False,
+        expected_process_name="claude",
+        ps_output=f"123 1 /bin/zsh\n456 123 {agent_comm}\n",
+    )
+    assert probe.state == AgentLifecycleState.WAITING
+    assert probe.pid == 456
+
+
+@pytest.mark.parametrize(
+    ("foreground_command", "other_program_comm"),
+    [
+        ("vim", "/usr/bin/vim"),
+        ("node", "/opt/claude/bin/node"),
+        ("node", "/Users/alice/claude code/bin/node"),
+        ("claude helper", "/Applications/Tools/claude helper"),
+        ("claude-wrapper", "/usr/local/bin/claude-wrapper"),
+    ],
+    ids=[
+        "full-path",
+        "directory-named-as-the-agent",
+        "directory-starting-with-the-agent-name-and-a-space",
+        "file-starting-with-the-agent-name-and-a-space",
+        "file-starting-with-the-agent-name",
+    ],
+)
+@pytest.mark.parametrize(
+    ("is_agent_type_known", "expected_state"),
+    [
+        (True, AgentLifecycleState.REPLACED),
+        (False, AgentLifecycleState.RUNNING_UNKNOWN_AGENT_TYPE),
+    ],
+    ids=["known-type", "unknown-type"],
+)
+def test_lifecycle_replaced_when_another_program_holds_the_pane_whatever_its_comm_looks_like(
+    foreground_command: str,
+    other_program_comm: str,
+    is_agent_type_known: bool,
+    expected_state: AgentLifecycleState,
+) -> None:
+    probe = determine_lifecycle_probe_result(
+        f"0|{foreground_command}|12435",
+        True,
+        is_blocked_on_dialog=False,
+        expected_process_name="claude",
+        ps_output=f"{_MACOS_PS_OUTPUT_AFTER_THE_AGENT_EXITED}12950 12435 {other_program_comm}\n",
+        is_agent_type_known=is_agent_type_known,
+    )
+    assert probe.state == expected_state
+    assert probe.pid is None
+
+
+def test_lifecycle_done_when_macos_pane_is_back_at_a_shell_listed_by_full_path() -> None:
+    probe = determine_lifecycle_probe_result(
+        "0|zsh|12435",
+        False,
+        is_blocked_on_dialog=False,
+        expected_process_name="claude",
+        ps_output=_MACOS_PS_OUTPUT_AFTER_THE_AGENT_EXITED,
+    )
+    assert probe.state == AgentLifecycleState.DONE
+    assert probe.pid is None
+
+
+@pytest.mark.parametrize(
+    ("tmux_info", "is_agent_type_known", "expected_state"),
+    [
+        ("0|2.1.321|12435", True, AgentLifecycleState.REPLACED),
+        ("0|zsh|12435", False, AgentLifecycleState.RUNNING_UNKNOWN_AGENT_TYPE),
+    ],
+    ids=["known-type-with-a-stale-foreground", "unknown-type"],
+)
+def test_lifecycle_does_not_count_a_shell_listed_by_full_path_as_a_shell(
+    tmux_info: str, is_agent_type_known: bool, expected_state: AgentLifecycleState
+) -> None:
+    probe = determine_lifecycle_probe_result(
+        tmux_info,
+        False,
+        is_blocked_on_dialog=False,
+        expected_process_name="claude",
+        ps_output="12435 12434 /bin/zsh\n14451 12435 /bin/zsh\n",
+        is_agent_type_known=is_agent_type_known,
+    )
+    assert probe.state == expected_state
+
+
+_NPM_CODEX_BINARY_PATH: Final[str] = (
+    "/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64"
+    "/vendor/aarch64-apple-darwin/bin/codex"
+)
+
+# macOS ps for a codex that its npm launcher runs as a child.
+_MACOS_PS_OUTPUT_WITH_CODEX_UNDER_ITS_NODE_LAUNCHER: Final[str] = (
+    "31445 29240 /bin/zsh\n"
+    "32042 31445 bash\n"
+    "32067 32042 bash\n"
+    "32837 31445 node\n"
+    f"32838 32837 {_NPM_CODEX_BINARY_PATH}\n"
+    "33806 32067 sleep\n"
+)
+
+# macOS ps for a codex that its npm launcher became in place.
+_MACOS_PS_OUTPUT_WITH_CODEX_IN_PLACE_OF_ITS_NODE_LAUNCHER: Final[str] = (
+    "28752 29240 /bin/zsh\n"
+    "29295 28752 bash\n"
+    "29323 29295 bash\n"
+    f"30730 28752 {_NPM_CODEX_BINARY_PATH}\n"
+    "33866 29323 sleep\n"
+)
+
+# macOS ps for an agy started by full path.
+_MACOS_PS_OUTPUT_WITH_AGY_STARTED_BY_FULL_PATH: Final[str] = (
+    "25872 24066 /bin/zsh\n26704 25872 bash\n26713 25872 /Users/alice/bin/agy\n"
+)
+
+# macOS ps for an agy started by name while its updater, a child it starts by full path, runs.
+_MACOS_PS_OUTPUT_WITH_AGY_AND_ITS_UPDATER_CHILD: Final[str] = (
+    "64514 64513 /bin/zsh\n65121 64514 bash\n65132 64514 agy\n65527 65132 /Users/alice/.local/bin/agy\n"
+)
+
+# macOS ps for a pi binary that a wrapper script started by full path.
+_MACOS_PS_OUTPUT_WITH_PI_UNDER_A_WRAPPER_SCRIPT: Final[str] = (
+    "44526  6721 /bin/zsh\n44590 44526 /bin/sh\n44592 44590 tee\n44643 44590 /opt/pi/pi\n"
+)
+
+# macOS ps for an opencode server and client that its launch script started by full path.
+_MACOS_PS_OUTPUT_WITH_OPENCODE_UNDER_ITS_LAUNCH_SCRIPT: Final[str] = (
+    " 3703     1 /bin/zsh\n"
+    " 4269  3703 bash\n"
+    " 4281  4269 /Users/alice/.opencode/bin/opencode\n"
+    " 4393  4269 bash\n"
+    " 4394  4269 /Users/alice/.opencode/bin/opencode\n"
+    " 9956  4393 sleep\n"
+)
+
+# macOS ps for a grok that re-executed itself by full path under its launch script.
+_MACOS_PS_OUTPUT_WITH_GROK_RE_EXECUTED_BY_FULL_PATH: Final[str] = (
+    "46273 25600 /bin/zsh\n"
+    "46888 46273 bash\n"
+    "46902 46888 bash\n"
+    "46927 46888 /Users/alice/.grok/bin/grok\n"
+    "46959 46902 python3\n"
+    "46984 46902 bash\n"
+    "47008 46902 sleep\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("tmux_info", "ps_output", "expected_process_name", "expected_pid"),
+    [
+        ("0|node|31445", _MACOS_PS_OUTPUT_WITH_CODEX_UNDER_ITS_NODE_LAUNCHER, "codex", 32838),
+        ("0|codex|28752", _MACOS_PS_OUTPUT_WITH_CODEX_IN_PLACE_OF_ITS_NODE_LAUNCHER, "codex", 30730),
+        ("0|zsh|25872", _MACOS_PS_OUTPUT_WITH_AGY_STARTED_BY_FULL_PATH, "agy", 26713),
+        ("0|agy|64514", _MACOS_PS_OUTPUT_WITH_AGY_AND_ITS_UPDATER_CHILD, "agy", 65132),
+        ("0|bash|44526", _MACOS_PS_OUTPUT_WITH_PI_UNDER_A_WRAPPER_SCRIPT, "pi", 44643),
+        ("0|bash|3703", _MACOS_PS_OUTPUT_WITH_OPENCODE_UNDER_ITS_LAUNCH_SCRIPT, "opencode", 4281),
+        ("0|bash|46273", _MACOS_PS_OUTPUT_WITH_GROK_RE_EXECUTED_BY_FULL_PATH, "grok", 46927),
+    ],
+    ids=[
+        "codex-under-its-node-launcher",
+        "codex-in-place-of-its-node-launcher",
+        "agy-suspended-under-its-shell",
+        "agy-with-its-updater-child",
+        "pi-under-a-wrapper-script",
+        "opencode-under-its-launch-script",
+        "grok-re-executed-under-its-launch-script",
+    ],
+)
+def test_lifecycle_waiting_under_the_pid_of_an_agent_as_macos_ps_lists_each_harness(
+    tmux_info: str, ps_output: str, expected_process_name: str, expected_pid: int
+) -> None:
+    probe = determine_lifecycle_probe_result(
+        tmux_info,
+        False,
+        is_blocked_on_dialog=False,
+        expected_process_name=expected_process_name,
+        ps_output=ps_output,
+    )
+    assert probe.state == AgentLifecycleState.WAITING
+    assert probe.pid == expected_pid
+
+
+# Linux ps for an npm-installed grok that re-executed itself: its comm is the name of the file it runs from.
+_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_NPM_FILE: Final[str] = (
+    "    371       1 tmux: server\n    372     371 bash\n    375     372 grok-native\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("ps_output", "alternate_process_names", "expected_state", "expected_pid"),
+    [
+        (_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_NPM_FILE, ("grok-native",), AgentLifecycleState.WAITING, 375),
+        (_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_NPM_FILE, (), AgentLifecycleState.DONE, None),
+        (
+            "372 371 bash\n375 372 /usr/local/lib/node_modules/@xai-official/grok/bin/grok-native\n",
+            ("grok-native",),
+            AgentLifecycleState.WAITING,
+            375,
+        ),
+        ("372 371 bash\n375 372 grok-native-helper\n", ("grok-native",), AgentLifecycleState.DONE, None),
+    ],
+    ids=["declared-name", "undeclared-name", "path-to-a-declared-name", "name-starting-with-a-declared-name"],
+)
+def test_lifecycle_takes_a_process_under_another_name_for_the_agent_only_when_that_name_is_an_alternate(
+    ps_output: str,
+    alternate_process_names: tuple[str, ...],
+    expected_state: AgentLifecycleState,
+    expected_pid: int | None,
+) -> None:
+    probe = determine_lifecycle_probe_result(
+        "0|bash|372",
+        False,
+        is_blocked_on_dialog=False,
+        expected_process_name="grok",
+        ps_output=ps_output,
+        alternate_process_names=alternate_process_names,
+    )
+    assert probe.state == expected_state
+    assert probe.pid == expected_pid
+
+
+@pytest.mark.parametrize(
+    ("ps_output", "expected_pid"),
+    [(None, None), ("4242 1 grok-native\n", 4242)],
+    ids=["without-a-process-table", "with-a-process-table"],
+)
+def test_lifecycle_waiting_when_tmux_reports_an_alternate_name_in_the_foreground(
+    ps_output: str | None, expected_pid: int | None
+) -> None:
+    probe = determine_lifecycle_probe_result(
+        "0|grok-native|4242",
+        False,
+        is_blocked_on_dialog=False,
+        expected_process_name="grok",
+        ps_output=ps_output,
+        alternate_process_names=("grok-native",),
+    )
+    assert probe == LifecycleProbeResult(state=AgentLifecycleState.WAITING, pid=expected_pid)
+
+
+def test_descendant_names_keep_a_path_whole_and_any_other_comm_as_its_first_word() -> None:
+    ps_output = "100 1 bash\n200 100 /Applications/Some App/tool\n300 100 tmux: server\n400 100 /bin/zsh\n"
+    assert get_descendant_process_names("100", ps_output) == ["/Applications/Some App/tool", "tmux:", "/bin/zsh"]
+
+
 def test_descendant_names_returns_empty_for_no_children() -> None:
     ps_output = "100 1 init\n200 1 sshd\n"
     result = get_descendant_process_names("999", ps_output)
@@ -554,6 +882,7 @@ class _FixedProcessNameAgent(AgentInterface):
     """An agent class that always runs as one process, whatever its launch command."""
 
     fixed_process_name: ClassVar[str | None] = "codex"
+    alternate_process_names: ClassVar[tuple[str, ...]] = ("codex-file",)
 
 
 @pytest.mark.parametrize(
@@ -579,6 +908,22 @@ def test_resolve_expected_process_name_reads_the_registered_class_fixed_name(
         reset_agent_class_registry()
 
     assert result == "codex"
+
+
+def test_resolve_alternate_process_names_reads_the_registered_class_of_a_custom_types_parent() -> None:
+    custom_config = AgentTypeConfig.model_construct(parent_type=AgentTypeName("codex"))
+    config = MngrConfig.model_construct(agent_types={AgentTypeName("my-codex"): custom_config})
+    try:
+        register_agent_class("codex", _FixedProcessNameAgent)
+        result = resolve_alternate_process_names("my-codex", config)
+    finally:
+        reset_agent_class_registry()
+
+    assert result == ("codex-file",)
+
+
+def test_resolve_alternate_process_names_is_empty_for_a_type_with_no_registered_class() -> None:
+    assert resolve_alternate_process_names("custom", MngrConfig.model_construct(agent_types={})) == ()
 
 
 def test_check_agent_type_known_for_registered_type() -> None:

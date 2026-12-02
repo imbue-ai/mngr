@@ -153,6 +153,8 @@ from imbue.mngr_grok.trust import prompt_user_to_trust_grok_folder
 _GROK_AGENT_TYPE_NAME: Final[str] = "grok"
 _GROK_BINARY_NAME: Final[str] = "grok"
 _GROK_NPM_PACKAGE: Final[str] = "@xai-official/grok"
+# The file _GROK_NPM_PACKAGE installs grok as, with a `grok` link to it.
+_GROK_NPM_BINARY_FILE_NAME: Final[str] = "grok-native"
 _GROK_DISABLE_AUTOUPDATER_ENV_VAR: Final[str] = "GROK_DISABLE_AUTOUPDATER"
 _GROK_BUILD_VERSION_LINE_RE: Final[re.Pattern[str]] = re.compile(GROK_BUILD_VERSION_LINE_PATTERN, re.MULTILINE)
 
@@ -808,6 +810,8 @@ class GrokAgent(
 
     # Launched through grok_launch.sh and the configured command, but the process is always grok.
     fixed_process_name: ClassVar[str | None] = _GROK_BINARY_NAME
+    # Linux lists a grok that re-executed itself by the name of the file it runs from.
+    alternate_process_names: ClassVar[tuple[str, ...]] = (_GROK_NPM_BINARY_FILE_NAME,)
 
     def get_tui_ready_indicator(self) -> Callable[[str], bool]:
         return is_ready_for_paste

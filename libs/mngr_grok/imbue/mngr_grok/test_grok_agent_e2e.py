@@ -9,6 +9,7 @@ version fails them. Elsewhere they skip unless the pinned grok is first on PATH.
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -28,7 +29,9 @@ from imbue.mngr.agents.agent_release_testing import agent_state_dir_by_name
 from imbue.mngr.agents.agent_release_testing import run_agent_release_lifecycle
 from imbue.mngr.agents.agent_release_testing import run_concurrent_message_delivery
 from imbue.mngr.agents.agent_release_testing import run_message_delivery_journey
+from imbue.mngr.hosts.tmux import TmuxWindowTarget
 from imbue.mngr.utils.polling import wait_for
+from imbue.mngr.utils.testing import capture_tmux_pane_contents
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import get_subprocess_test_env
 from imbue.mngr.utils.testing import init_git_repo
@@ -66,6 +69,11 @@ _CREATE_TIMEOUT_SECONDS: Final[float] = 600.0
 _MESSAGE_TIMEOUT_SECONDS: Final[float] = 180.0
 _LIFECYCLE_TIMEOUT_SECONDS: Final[float] = 150.0
 _RESPONSE_TIMEOUT_SECONDS: Final[float] = 120.0
+_TMUX_COMMAND_TIMEOUT_SECONDS: Final[float] = 10.0
+# Makes grok switch screen mode by re-executing itself in place.
+_SCREEN_MODE_SWITCH_BY_RE_EXECUTING: Final[str] = "GROK_SCREEN_MODE_SWITCH=exec"
+# Part of the status line grok draws once its minimal screen is up.
+_MINIMAL_MODE_STATUS_TEXT: Final[str] = "/fullscreen to go back"
 
 
 def _init_grok_source_repo(work_dir: Path) -> None:
@@ -521,6 +529,91 @@ def test_grok_clone_and_adoption_fork_the_session_into_their_own_buckets(
     assert len({source_session_id, clone_session_id, adopt_session_id}) == 3
     assert clone_session_dirs == sorted([source_session_id, clone_session_id])
     assert adopt_session_dirs == sorted([source_session_id, adopt_session_id])
+
+
+def _list_agent_state_and_pid(
+    profile: _GrokReleaseProfile, ctx: AgentReleaseContext, agent_name: str
+) -> tuple[str, int | None]:
+    """The agent's state and main process id, as ``mngr list`` reports them."""
+    listing = _run_mngr_expecting_success(
+        profile, ctx, "list", "--provider", "local", "--format", "json", timeout=_LIFECYCLE_TIMEOUT_SECONDS
+    )
+    (listed_agent,) = [agent for agent in json.loads(listing.stdout)["agents"] if agent["name"] == agent_name]
+    return listed_agent["state"], listed_agent["pid"]
+
+
+def _read_process_column(pid: int, column: str) -> str:
+    """The process's ``ps`` column, e.g. ``comm``; empty when the process is gone."""
+    listing = subprocess.run(["ps", "-o", f"{column}=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    return listing.stdout.strip()
+
+
+def _agent_pane_target(ctx: AgentReleaseContext, agent_name: str) -> TmuxWindowTarget:
+    """The tmux target of the agent's primary window."""
+    return TmuxWindowTarget(session_name=f"{ctx.env['MNGR_PREFIX']}{agent_name}")
+
+
+def _send_keys_to_agent_pane(ctx: AgentReleaseContext, agent_name: str, *key_args: str) -> None:
+    subprocess.run(
+        ["tmux", "send-keys", "-t", *shlex.split(_agent_pane_target(ctx, agent_name).as_shell_arg()), *key_args],
+        check=True,
+        timeout=_TMUX_COMMAND_TIMEOUT_SECONDS,
+    )
+
+
+def _switch_screen_mode(ctx: AgentReleaseContext, agent_name: str, pid: int, mode: str) -> None:
+    """Enter grok's ``/<mode>`` command in the agent's pane, then wait until process ``pid`` runs with ``--<mode>``."""
+    _send_keys_to_agent_pane(ctx, agent_name, "-l", f"/{mode}")
+    _send_keys_to_agent_pane(ctx, agent_name, "Enter")
+    wait_for(
+        lambda: f"--{mode}" in _read_process_column(pid, "args"),
+        timeout=_RESPONSE_TIMEOUT_SECONDS,
+        poll_interval=0.2,
+        error_message=f"grok never re-executed itself with --{mode} after /{mode}",
+    )
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(600)
+def test_grok_agent_keeps_its_state_and_pid_after_grok_re_executes_itself(
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
+) -> None:
+    stub_config = GrokStubServerConfig(slow_reply_seconds=PositiveFloat(30.0))
+
+    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, stub_config) as (profile, ctx):
+        agent_name = _new_agent_name("reexec")
+        create_args = [*profile.create_extra_args(ctx), "--env", _SCREEN_MODE_SWITCH_BY_RE_EXECUTING]
+        with _created_grok_agent(profile, ctx, agent_name, create_args) as state_dir:
+            state_before, pid_before = _list_agent_state_and_pid(profile, ctx, agent_name)
+            assert pid_before is not None, f"mngr list reported no pid for the new agent (state {state_before})"
+            _switch_screen_mode(ctx, agent_name, pid_before, "minimal")
+            wait_for(
+                lambda: _MINIMAL_MODE_STATUS_TEXT in capture_tmux_pane_contents(_agent_pane_target(ctx, agent_name)),
+                timeout=_RESPONSE_TIMEOUT_SECONDS,
+                poll_interval=0.2,
+                error_message="the re-executed grok never drew its minimal screen",
+            )
+            _switch_screen_mode(ctx, agent_name, pid_before, "fullscreen")
+            comm_after_re_executing = _read_process_column(pid_before, "comm")
+            listed_after_re_executing = _list_agent_state_and_pid(profile, ctx, agent_name)
+            assert listed_after_re_executing == ("WAITING", pid_before), (
+                f"ps lists grok {read_pinned_grok_version()} after it re-executed itself as {comm_after_re_executing!r}"
+            )
+            _send(profile, ctx, agent_name, f"{SLOW_REPLY_TRIGGER} keep busy {get_short_random_string()}")
+            wait_for(
+                lambda: (state_dir / ACTIVE_MARKER_FILENAME).exists(),
+                timeout=_RESPONSE_TIMEOUT_SECONDS,
+                error_message="the turn after grok re-executed itself never started",
+            )
+            listed_during_turn = _list_agent_state_and_pid(profile, ctx, agent_name)
+            _wait_for_idle(state_dir)
+            listed_after_turn = _list_agent_state_and_pid(profile, ctx, agent_name)
+
+    assert listed_during_turn == ("RUNNING", pid_before)
+    assert listed_after_turn == ("WAITING", pid_before)
 
 
 def _list_pids_running(script_path: Path) -> list[str]:

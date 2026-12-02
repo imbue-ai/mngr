@@ -11,6 +11,7 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from typing import Any
+from typing import ClassVar
 from typing import Final
 from uuid import uuid4
 
@@ -1577,6 +1578,33 @@ def test_probe_lifecycle_skips_migration_when_the_primary_window_is_named(
 
     assert probe == LifecycleProbeResult(state=AgentLifecycleState.WAITING, pid=12345)
     assert not any("rename-window" in command for command in stub.sent_commands)
+
+
+class _AgentListedUnderAnotherName(SendKeysAgent):
+    """An agent whose ``stub-agent`` process is also listed as ``stub-agent-file``."""
+
+    fixed_process_name: ClassVar[str | None] = "stub-agent"
+    alternate_process_names: ClassVar[tuple[str, ...]] = ("stub-agent-file",)
+
+
+def test_probe_lifecycle_finds_the_agent_process_under_an_alternate_name_of_its_class(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    primary_window_name = temp_mngr_ctx.config.tmux.primary_window_name
+    agent_session_name = temp_mngr_ctx.config.agent_session_name(AgentName("stub-agent"))
+    stub = _StubHost(
+        command_results=[
+            CommandResult(
+                success=True,
+                stdout=f"{agent_session_name}::MNGR::::MNGR::{primary_window_name}::MNGR::0|bash|12345\n",
+                stderr="",
+            ),
+            CommandResult(success=True, stdout="12345 1 bash\n12346 12345 stub-agent-file\n", stderr=""),
+        ]
+    )
+    agent = _create_agent_with_stub_host(temp_mngr_ctx, stub, _AgentListedUnderAnotherName)
+
+    assert agent.probe_lifecycle() == LifecycleProbeResult(state=AgentLifecycleState.WAITING, pid=12346)
 
 
 def test_probe_lifecycle_is_unknown_when_the_lifecycle_snapshot_cannot_be_read(

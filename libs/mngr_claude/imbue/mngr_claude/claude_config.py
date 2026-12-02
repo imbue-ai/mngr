@@ -775,14 +775,15 @@ _FOREIGN_PROJECT_GUARD: Final[str] = (
 # project guard) from touching the agent's state while the real main claude is
 # alive. The `ps` comm check keeps a recycled pid from masquerading as a live
 # main claude (claude sets its process *title* to its version string, but
-# `ps -o comm=` still reports the original executable name). Fails open: when
+# `ps -o comm=` still reports the executable, by name or by path). Fails open: when
 # CLAUDE_PID is unset (older claude), no claim exists, the recorded process is
 # dead, or the recorded pid is not a claude process, the hook proceeds.
 _FOREIGN_PROCESS_GUARD: Final[str] = (
     '_MNGR_MAIN_PID="$(cat "$MNGR_AGENT_STATE_DIR/claude_main_pid" 2>/dev/null)";'
     ' if [ -n "$CLAUDE_PID" ] && [ -n "$_MNGR_MAIN_PID" ] && [ "$_MNGR_MAIN_PID" != "$CLAUDE_PID" ]'
     ' && kill -0 "$_MNGR_MAIN_PID" 2>/dev/null'
-    ' && [ "$(ps -o comm= -p "$_MNGR_MAIN_PID" 2>/dev/null | tr -d "[:space:]")" = "claude" ]; then exit 0; fi; '
+    ' && [ "$(ps -o comm= -p "$_MNGR_MAIN_PID" 2>/dev/null | sed "s|.*/||" | tr -d "[:space:]")" = "claude" ];'
+    " then exit 0; fi; "
 )
 
 # The full guard for hooks that write agent state: main session id present,

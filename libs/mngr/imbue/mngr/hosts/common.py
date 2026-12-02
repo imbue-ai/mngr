@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import platform
 import shlex
+from collections.abc import Collection
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
@@ -211,6 +212,17 @@ def _resolve_effective_agent_type(agent_type: str, config: MngrConfig) -> str:
     return agent_type
 
 
+def _find_registered_agent_class(agent_type: str, config: MngrConfig) -> type[AgentInterface] | None:
+    """The agent class registered for the type (a custom type resolves through its parent_type), or None."""
+    effective_type = normalize_agent_type_name(
+        _resolve_effective_agent_type(normalize_agent_type_name(agent_type), config)
+    )
+    if not is_agent_class_registered(effective_type):
+        return None
+    agent_class = get_agent_class(effective_type)
+    return agent_class if issubclass(agent_class, AgentInterface) else None
+
+
 def resolve_expected_process_name(
     agent_type: str,
     command: CommandString,
@@ -222,15 +234,20 @@ def resolve_expected_process_name(
     parent_type), the same name a loaded agent of that class reports; otherwise the command's
     first word. Not marked @pure because it reads the global agent class registry.
     """
-    effective_type = normalize_agent_type_name(
-        _resolve_effective_agent_type(normalize_agent_type_name(agent_type), config)
-    )
-    if is_agent_class_registered(effective_type):
-        agent_class = get_agent_class(effective_type)
-        if issubclass(agent_class, AgentInterface) and agent_class.fixed_process_name is not None:
-            return agent_class.fixed_process_name
+    agent_class = _find_registered_agent_class(agent_type, config)
+    if agent_class is not None and agent_class.fixed_process_name is not None:
+        return agent_class.fixed_process_name
 
     return get_command_basename(command)
+
+
+def resolve_alternate_process_names(agent_type: str, config: MngrConfig) -> tuple[str, ...]:
+    """The registered agent class's ``alternate_process_names``, knowing only the agent's type.
+
+    Not marked @pure because it reads the global agent class registry.
+    """
+    agent_class = _find_registered_agent_class(agent_type, config)
+    return agent_class.alternate_process_names if agent_class is not None else ()
 
 
 @pure
@@ -306,19 +323,24 @@ def timestamp_to_datetime(timestamp: int | None) -> datetime | None:
 
 @pure
 def _parse_ps_output(ps_output: str) -> tuple[dict[str, list[str]], dict[str, str]]:
-    """Parse ps output into children-by-ppid and comm-by-pid mappings."""
+    """Parse ps output into children-by-ppid and comm-by-pid mappings.
+
+    A comm is the column's first word, or the whole column when that word begins a path
+    (e.g. ``/Applications/Some App/tool``).
+    """
     children_by_ppid: dict[str, list[str]] = {}
     comm_by_pid: dict[str, str] = {}
 
     for line in ps_output.strip().split("\n"):
-        line_parts = line.split()
-        if len(line_parts) >= 3:
-            pid, ppid, comm = line_parts[0], line_parts[1], line_parts[2]
+        line_parts = line.split(None, 2)
+        if len(line_parts) == 3:
+            pid, ppid, comm_column = line_parts
             # gVisor lists a process that exits mid-read with pid 0; taken as real, it would
             # hang the tree's root (pid 0's children) under that process's parent.
             if pid == "0":
                 continue
-            comm_by_pid[pid] = comm
+            first_word = comm_column.split()[0]
+            comm_by_pid[pid] = comm_column.strip() if "/" in first_word else first_word
             if ppid not in children_by_ppid:
                 children_by_ppid[ppid] = []
             children_by_ppid[ppid].append(pid)
@@ -370,13 +392,19 @@ def get_descendant_process_names(root_pid: str, ps_output: str) -> list[str]:
 
 
 @pure
+def _is_process_named(comm: str, process_names: Collection[str]) -> bool:
+    """Whether a comm is one of the names, or a path to a file of such a name (e.g. ``/usr/local/bin/claude``)."""
+    return comm.rsplit("/", 1)[-1] in process_names
+
+
+@pure
 def _find_process_pid_by_name(
     root_pid: str,
-    expected_process_name: str,
+    process_names: Collection[str],
     children_by_ppid: dict[str, list[str]],
     comm_by_pid: dict[str, str],
 ) -> str | None:
-    """PID of root_pid or its first matching descendant whose comm equals expected_process_name (BFS).
+    """PID of root_pid or its first descendant (BFS) whose comm names one of process_names.
 
     The root is included so an agent whose expected process is the pane's own top
     process (started directly, not under a shell) is still found, in addition to the
@@ -389,7 +417,7 @@ def _find_process_pid_by_name(
         if pid in visited_pids:
             continue
         visited_pids.add(pid)
-        if comm_by_pid.get(pid) == expected_process_name:
+        if pid in comm_by_pid and _is_process_named(comm_by_pid[pid], process_names):
             return pid
         queue.extend(children_by_ppid.get(pid, []))
     return None
@@ -515,12 +543,15 @@ def determine_lifecycle_probe_result(
     # None when the process table could not be read.
     ps_output: str | None,
     is_agent_type_known: bool = True,
+    # Other names the agent's process is listed under.
+    alternate_process_names: Sequence[str] = (),
 ) -> LifecycleProbeResult:
     """Determine agent lifecycle state and main process PID from tmux info and ps output.
 
     Works from pre-collected data and makes no host calls. The PID is that of the
-    running ``expected_process_name`` process when the agent is RUNNING or WAITING
-    (else None), drawn from the same already-parsed ps tree -- no extra probe.
+    running process named ``expected_process_name`` or one of ``alternate_process_names``
+    when the agent is RUNNING or WAITING (else None), drawn from the same already-parsed
+    ps tree -- no extra probe.
 
     With no process table, a pane whose foreground tmux reports as the expected
     process reads RUNNING or WAITING without a PID, and any other live pane reads
@@ -550,9 +581,11 @@ def determine_lifecycle_probe_result(
     is_working = is_active and not is_blocked_on_dialog
     running_state = AgentLifecycleState.RUNNING if is_working else AgentLifecycleState.WAITING
 
+    process_names = (expected_process_name, *alternate_process_names)
+
     # Without the process table, only tmux's own report of the pane's foreground can settle a live pane.
     if ps_output is None:
-        if current_command == expected_process_name:
+        if current_command in process_names:
             return LifecycleProbeResult(state=running_state)
         return LifecycleProbeResult(state=AgentLifecycleState.UNKNOWN)
 
@@ -560,20 +593,20 @@ def determine_lifecycle_probe_result(
     # authoritative source for process names because tmux's pane_current_command
     # can disagree with ps -- some programs modify their process title (e.g.,
     # Claude Code sets it to its version string like "2.1.73"), which tmux
-    # picks up while ps -o comm= still reports the original executable name.
+    # picks up while ps -o comm= still reports the executable, by name or by path.
     children_by_ppid, comm_by_pid = _parse_ps_output(ps_output)
-    pid_str = _find_process_pid_by_name(pane_pid, expected_process_name, children_by_ppid, comm_by_pid)
+    pid_str = _find_process_pid_by_name(pane_pid, process_names, children_by_ppid, comm_by_pid)
     pid = int(pid_str) if pid_str is not None else None
     running_result = LifecycleProbeResult(state=running_state, pid=pid)
 
     # Check tmux's report first (fast path for well-behaved processes)
-    if current_command == expected_process_name:
+    if current_command in process_names:
         return running_result
 
     # Check descendant processes via ps (authoritative for modified titles)
     descendant_names = _collect_descendant_names(pane_pid, children_by_ppid, comm_by_pid)
 
-    if expected_process_name in descendant_names:
+    if any(_is_process_named(comm, process_names) for comm in descendant_names):
         return running_result
 
     # When the agent type is unknown, we cannot distinguish between

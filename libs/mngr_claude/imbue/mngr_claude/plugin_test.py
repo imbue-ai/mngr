@@ -99,6 +99,7 @@ from imbue.mngr.utils.testing import make_local_host_of_class
 from imbue.mngr.utils.testing import make_mngr_ctx
 from imbue.mngr.utils.testing import poll_until_file_contains
 from imbue.mngr.utils.testing import put_fake_cli_reporting_version_on_path
+from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_claude.claude_config import ClaudeDirectoryNotTrustedError
 from imbue.mngr_claude.claude_config import ClaudeEffortCalloutNotDismissedError
 from imbue.mngr_claude.claude_config import MAIN_SESSION_ONLY_GUARD
@@ -1540,6 +1541,47 @@ def test_session_marker_hook_claims_and_respects_main_claude_pid(tmp_path: Path)
     _run_session_marker_hook(state_dir, work_dir, {**project_env, "CLAUDE_PID": "88888"})
     assert (state_dir / "claude_session_id").read_text().strip() == "new-sid"
     assert (state_dir / "claude_main_pid").read_text().strip() == "88888"
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required to run the SessionStart hook command")
+@pytest.mark.parametrize(
+    ("main_process_comm", "is_other_claude_rejected"),
+    [
+        ("claude", True),
+        ("/Users/alice/.local/bin/claude", True),
+        ("/Volumes/Work Disk/bin/claude", True),
+        ("/usr/bin/python3", False),
+        ("/opt/claude/bin/node", False),
+    ],
+    ids=["plain-name", "full-path", "full-path-with-a-space", "another-program", "directory-named-claude"],
+)
+def test_session_marker_hook_knows_the_main_claude_by_the_file_name_of_its_comm(
+    tmp_path: Path, main_process_comm: str, is_other_claude_rejected: bool
+) -> None:
+    """A live claimant blocks another claude when ps reports it as claude, by name or by path."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    fake_bin_dir = tmp_path / "fake_bin"
+    fake_bin_dir.mkdir()
+    write_executable_script(fake_bin_dir / "ps", f"#!/bin/sh\necho {shlex.quote(main_process_comm)}\n")
+    # This test process stands in for the live claimant; the fake ps supplies its comm.
+    (state_dir / "claude_main_pid").write_text(f"{os.getpid()}\n")
+    (state_dir / "claude_session_id").write_text("main-sid")
+
+    _run_session_marker_hook(
+        state_dir,
+        work_dir,
+        {
+            "CLAUDE_PROJECT_DIR": str(work_dir.resolve()),
+            "CLAUDE_PID": str(os.getpid() + 1),
+            "PATH": f"{fake_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        },
+    )
+
+    expected_session_id = "main-sid" if is_other_claude_rejected else "new-sid"
+    assert (state_dir / "claude_session_id").read_text().strip() == expected_session_id
 
 
 def test_build_credential_sync_hooks_config_structure() -> None:

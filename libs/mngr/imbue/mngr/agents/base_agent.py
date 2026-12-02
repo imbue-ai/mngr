@@ -347,6 +347,7 @@ class BaseAgent(AgentInterface[AgentConfigT]):
                 ps_output=readable_snapshot.ps_output,
                 reading=reading,
                 is_agent_type_known=is_type_known,
+                alternate_process_names=self.alternate_process_names,
             )
             logger.trace("Determined agent {} lifecycle state: {} (pid={})", self.name, probe.state, probe.pid)
             return probe

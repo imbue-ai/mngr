@@ -69,6 +69,7 @@ from imbue.mngr.errors import SnapshotsNotSupportedError
 from imbue.mngr.hosts.background_tasks import determine_agent_probe_result
 from imbue.mngr.hosts.common import check_agent_type_known
 from imbue.mngr.hosts.common import compute_idle_seconds
+from imbue.mngr.hosts.common import resolve_alternate_process_names
 from imbue.mngr.hosts.common import resolve_expected_process_name
 from imbue.mngr.hosts.common import timestamp_to_datetime
 from imbue.mngr.hosts.host import Host
@@ -1856,6 +1857,7 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
             expected_process_name=expected_process_name,
             ps_output=ps_output,
             is_agent_type_known=is_type_known,
+            alternate_process_names=resolve_alternate_process_names(agent_type, self.mngr_ctx.config),
         )
         idle_timeout_raw = agent_data.get("idle_timeout_seconds", 800)
         idle_mode_value = agent_data.get("idle_mode", "DISABLED")

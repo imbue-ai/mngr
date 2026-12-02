@@ -44,6 +44,7 @@ from imbue.mngr.errors import ConfigParseError
 from imbue.mngr.errors import InvalidUpgradeInputError
 from imbue.mngr.errors import SendFailureKind
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.common import resolve_alternate_process_names
 from imbue.mngr.hosts.common import resolve_expected_process_name
 from imbue.mngr.hosts.host import SHARED_SHELL_LIB_NAMES
 from imbue.mngr.hosts.host import write_shared_shell_libs
@@ -60,6 +61,8 @@ from imbue.mngr.interfaces.agent import HasVersionManagementMixin
 from imbue.mngr.interfaces.agent import UpgradableAgentMixin
 from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.data_types import FileType
+from imbue.mngr.interfaces.data_types import HostLifecycleSnapshot
+from imbue.mngr.interfaces.data_types import TmuxPaneListing
 from imbue.mngr.interfaces.data_types import VolumeFile
 from imbue.mngr.interfaces.host import AgentLabelOptions
 from imbue.mngr.interfaces.host import CreateAgentOptions
@@ -67,6 +70,7 @@ from imbue.mngr.interfaces.host import HostLocation
 from imbue.mngr.interfaces.host import NewHostOptions
 from imbue.mngr.plugins.hookspecs import OnBeforeCreateArgs
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import CommandString
@@ -431,6 +435,33 @@ def test_a_listing_that_knows_only_the_grok_type_expects_the_grok_process() -> N
         reset_agent_class_registry()
 
     assert result == "grok"
+
+
+def test_a_listing_that_knows_only_the_grok_type_also_expects_the_file_npm_installs_grok_as() -> None:
+    try:
+        register_agent_class("grok", GrokAgent)
+        result = resolve_alternate_process_names("grok", MngrConfig.model_construct(agent_types={}))
+    finally:
+        reset_agent_class_registry()
+
+    assert result == ("grok-native",)
+
+
+def test_a_grok_that_linux_lists_under_its_npm_file_reads_waiting_under_its_pid(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig())
+    pane = TmuxPaneListing(
+        session_name=agent.session_name,
+        session_agent_id=str(agent.id),
+        window_name=str(agent.tmux_target.window),
+        pane_info="0|bash|372",
+    )
+    lifecycle_snapshot = HostLifecycleSnapshot(panes=(pane,), ps_output="372 371 bash\n375 372 grok-native\n")
+
+    probe = agent.probe_lifecycle_from_snapshot(lifecycle_snapshot)
+
+    assert (probe.state, probe.pid) == (AgentLifecycleState.WAITING, 375)
 
 
 def test_ready_indicator_is_the_per_send_pane_predicate(local_provider: LocalProviderInstance, tmp_path: Path) -> None:
