@@ -74,8 +74,11 @@ _GROK_STUB_ACCESS_TOKEN_LIFETIME_SECONDS: Final[int] = 3600
 TOOL_CALL_TRIGGER: Final[str] = "TOOLTEST"
 SLOW_TOOL_TRIGGER: Final[str] = "SLOWTOOL"
 BACKGROUND_SHELL_TRIGGER: Final[str] = "BGTEST"
+# Starts the BACKGROUND_SHELL_TRIGGER command, then blocks the turn on TASK_OUTPUT_TOOL_NAME for it.
+AWAITED_TASK_TRIGGER: Final[str] = "AWAITTASK"
 FOREGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTFG"
 BACKGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTBG"
+# Streams the reply slowly; with a tool trigger, the reply after the tool.
 SLOW_REPLY_TRIGGER: Final[str] = "SLOWTEST"
 HELD_REPLY_TRIGGER: Final[str] = "HOLDTEST"
 EMPTY_REPLY_TRIGGER: Final[str] = "EMPTYREPLY"
@@ -84,6 +87,8 @@ SUBAGENT_PROMPT: Final[str] = "say hi from the subagent"
 TOOL_CALL_MARKER_FILENAME: Final[str] = "tool_ran.txt"
 TOOL_CALL_MARKER_TEXT: Final[str] = "stub-tool-ran"
 TOOL_CALL_COMMAND: Final[str] = f"echo {TOOL_CALL_MARKER_TEXT} > {TOOL_CALL_MARKER_FILENAME} && echo done"
+# What the BACKGROUND_SHELL_TRIGGER command writes in the work dir when it finishes.
+BACKGROUND_SHELL_DONE_FILENAME: Final[str] = "bg_done.txt"
 
 _SECRET_RE: Final[re.Pattern[str]] = re.compile(r"SECRET-[0-9A-Za-z]+")
 _BACKGROUND_TASK_WAKE_RE: Final[re.Pattern[str]] = re.compile(r'Background task "[^"]+" completed')
@@ -92,8 +97,16 @@ _BACKGROUND_SUBAGENT_WAKE_RE: Final[re.Pattern[str]] = re.compile(
 )
 _SYSTEM_REMINDER_TAG: Final[str] = "<system-reminder>"
 _USER_QUERY_TAG: Final[str] = "<user_query>"
+# Grok's compaction prompt asks for the summary in this block.
+_COMPACTION_PROMPT_MARKER: Final[str] = "<summary>...</summary>"
+# Grok rejects a summary shorter than 500 characters as degenerate and retries.
+_COMPACTION_SUMMARY_MIN_CHARS: Final[int] = 600
 _SHELL_TOOL_NAME: Final[str] = "run_terminal_command"
 _SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "spawn_subagent"
+TASK_OUTPUT_TOOL_NAME: Final[str] = "get_command_or_subagent_output"
+# The id in grok's result for a command it moved to the background: `<task-id>01a1f81f-9ccc-...</task-id>`.
+_TASK_ID_RE: Final[re.Pattern[str]] = re.compile(r"<task-id>(?P<task_id>[^<]+)</task-id>")
+_AWAITED_TASK_TIMEOUT_MS: Final[int] = 600_000
 
 # The k-th chat request reports 2**k prompt tokens up to this k, so a sum of prompt tokens names its requests.
 _MAX_DOUBLING_CHAT_REQUEST_INDEX: Final[int] = 15
@@ -129,6 +142,10 @@ class EmptyStubReplyError(GrokTestingError, RuntimeError):
     """Raised when the stub would send an empty assistant message that no scenario asked for."""
 
 
+class GrokStubTaskIdMissingError(GrokTestingError, RuntimeError):
+    """Raised when grok's result for the AWAITED_TASK_TRIGGER background command holds no task id to wait on."""
+
+
 class GrokStubReplyKind(UpperCaseStrEnum):
     """How the stub answered a chat-completions request."""
 
@@ -141,6 +158,7 @@ class GrokStubReplyKind(UpperCaseStrEnum):
     SLOW = auto()
     HELD = auto()
     EMPTY = auto()
+    COMPACTION = auto()
     REPLY = auto()
 
 
@@ -193,7 +211,8 @@ class GrokStubServerConfig(FrozenModel):
         default=PositiveInt(8), description="How long the SLOW_TOOL_TRIGGER foreground command sleeps"
     )
     background_shell_seconds: PositiveInt = Field(
-        default=PositiveInt(8), description="How long the BACKGROUND_SHELL_TRIGGER background command sleeps"
+        default=PositiveInt(8),
+        description="How long the BACKGROUND_SHELL_TRIGGER and AWAITED_TASK_TRIGGER background command sleeps",
     )
     tolerated_proxy_targets: frozenset[str] = Field(
         default=frozenset(), description="Proxy targets (`host:port`) the egress check accepts"
@@ -501,6 +520,14 @@ def _find_secret_in_history(messages: Sequence[Mapping[str, Any]]) -> str | None
 
 
 @pure
+def _build_compaction_summary(chat_request_index: int) -> str:
+    """A `<summary>` block long enough for grok to accept."""
+    body = f"STUB_COMPACTION_SUMMARY k={chat_request_index}: the user asked the assistant to stay busy."
+    padding_word_count = max(_COMPACTION_SUMMARY_MIN_CHARS - len(body), 0) // len(" filler") + 1
+    return f"<summary>\n{body}{' filler' * padding_word_count}\n</summary>"
+
+
+@pure
 def _build_slow_text(label: str, duration_seconds: float) -> str:
     """`label` padded with filler words, so that streaming it at the slow pace takes about `duration_seconds`."""
     # n words stream as n chunks, a usage chunk and [DONE], with a pause between each.
@@ -535,13 +562,14 @@ def _find_triggered_tool_call(
     user_text: str, offered_tool_names: Sequence[str], config: GrokStubServerConfig
 ) -> GrokStubToolCall | None:
     """The tool call a prompt's trigger word asks for, when grok offers that tool; the first trigger listed wins."""
+    background_shell_call = _build_shell_tool_call(
+        f"sleep {config.background_shell_seconds}; echo bg-done > {BACKGROUND_SHELL_DONE_FILENAME}",
+        "background sleep",
+        True,
+    )
     shell_calls = (
-        (
-            BACKGROUND_SHELL_TRIGGER,
-            _build_shell_tool_call(
-                f"sleep {config.background_shell_seconds}; echo bg-done > bg_done.txt", "background sleep", True
-            ),
-        ),
+        (BACKGROUND_SHELL_TRIGGER, background_shell_call),
+        (AWAITED_TASK_TRIGGER, background_shell_call),
         (TOOL_CALL_TRIGGER, _build_shell_tool_call(TOOL_CALL_COMMAND, "write marker file", False)),
         (
             SLOW_TOOL_TRIGGER,
@@ -574,9 +602,52 @@ class _StubTurnDecision(FrozenModel):
 
 
 @pure
+def _find_last_tool_call_name(messages: Sequence[Mapping[str, Any]]) -> str | None:
+    for message in reversed(messages):
+        tool_calls = message.get("tool_calls") if message.get("role") == "assistant" else None
+        if isinstance(tool_calls, list) and tool_calls and isinstance(tool_calls[0], Mapping):
+            function = tool_calls[0].get("function")
+            return function.get("name") if isinstance(function, Mapping) else None
+    return None
+
+
+@pure
+def _find_awaited_task_output_call(
+    messages: Sequence[Mapping[str, Any]], offered_tool_names: Sequence[str]
+) -> GrokStubToolCall | None:
+    """The wait on the background command an AWAITED_TASK_TRIGGER turn just started, when grok offers that tool."""
+    if AWAITED_TASK_TRIGGER not in find_last_user_text(messages) or TASK_OUTPUT_TOOL_NAME not in offered_tool_names:
+        return None
+    if _find_last_tool_call_name(messages) != _SHELL_TOOL_NAME:
+        return None
+    tool_result_text = extract_message_text(messages[-1])
+    task_id_match = _TASK_ID_RE.search(tool_result_text)
+    if task_id_match is None:
+        raise GrokStubTaskIdMissingError(
+            f"No task id in grok's result for the background command: {tool_result_text!r}"
+        )
+    return GrokStubToolCall(
+        tool_name=TASK_OUTPUT_TOOL_NAME,
+        arguments={"task_ids": [task_id_match.group("task_id")], "timeout_ms": _AWAITED_TASK_TIMEOUT_MS},
+    )
+
+
+@pure
 def _decide_after_tool_reply(
-    messages: Sequence[Mapping[str, Any]], config: GrokStubServerConfig, chat_request_index: int
+    messages: Sequence[Mapping[str, Any]],
+    offered_tool_names: Sequence[str],
+    config: GrokStubServerConfig,
+    chat_request_index: int,
 ) -> _StubTurnDecision:
+    awaited_task_output_call = _find_awaited_task_output_call(messages, offered_tool_names)
+    if awaited_task_output_call is not None:
+        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text="", tool_call=awaited_task_output_call)
+    if SLOW_REPLY_TRIGGER in find_last_user_text(messages):
+        return _StubTurnDecision(
+            kind=GrokStubReplyKind.SLOW,
+            text=_build_slow_text(f"STUB_SLOW_REPLY k={chat_request_index}: tool finished", config.slow_reply_seconds),
+            slow_duration_seconds=config.slow_reply_seconds,
+        )
     if SEED_TOOL_COMMAND in find_last_user_text(messages):
         return _StubTurnDecision(
             kind=GrokStubReplyKind.SLOW,
@@ -600,7 +671,9 @@ def _decide_user_turn_reply(
 ) -> _StubTurnDecision:
     user_text = find_last_user_text(messages)
     tool_call = _find_triggered_tool_call(user_text, offered_tool_names, config)
-    if _is_auto_wake_reminder(user_text):
+    if _COMPACTION_PROMPT_MARKER in user_text:
+        return _StubTurnDecision(kind=GrokStubReplyKind.COMPACTION, text=_build_compaction_summary(chat_request_index))
+    elif _is_auto_wake_reminder(user_text):
         return _StubTurnDecision(
             kind=GrokStubReplyKind.WAKE,
             text=f"STUB_WAKE_REPLY k={chat_request_index}: acknowledged background completion",
@@ -657,7 +730,7 @@ def _plan_chat_reply(
     if _SHELL_TOOL_NAME not in offered_tool_names:
         decision = _StubTurnDecision(kind=GrokStubReplyKind.SIDE_CALL, text=f"STUB_SIDE_REPLY k={chat_request_index}")
     elif last_role == "tool":
-        decision = _decide_after_tool_reply(messages, config, chat_request_index)
+        decision = _decide_after_tool_reply(messages, offered_tool_names, config, chat_request_index)
     elif last_role == "user":
         decision = _decide_user_turn_reply(
             messages=messages,

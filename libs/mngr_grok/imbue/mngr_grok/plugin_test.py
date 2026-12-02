@@ -176,6 +176,8 @@ _CONSENT_PANE: Final[str] = "gates_consent_notice_default_title_and_label.txt"
 _QUIT_ARMED_PANE: Final[str] = "int_5c_idle_ctrlc_01.txt"
 _BUSY_TYPED_PANE: Final[str] = "w170_f_busy_typed.txt"
 _SEND_NOW_PANE: Final[str] = "w170_g_busy_queued1.txt"
+_TASK_OUTPUT_WAIT_QUEUED_PANE: Final[str] = "wait_task_output_queued.txt"
+_TASK_OUTPUT_WAIT_TYPED_PANE: Final[str] = "wait_task_output_typed.txt"
 _ROOT_SESSION_ID: Final[str] = "01a156e0-c018-7ea0-8286-09c3b145c63a"
 _CANCELLED_PROMPT_ID: Final[str] = "7c1d9e52-4b3a-4f6e-9d8c-2e5f1a0b3c47"
 _CANCELLED_TURN: Final[GrokRootTurn] = GrokRootTurn(
@@ -1812,13 +1814,14 @@ def test_build_submission_evidence_probes_reads_the_pane_the_send_resolved_witho
     ("key", "pane_file_name", "is_cancellable_turn_in_flight", "refusal_fragment"),
     [
         ("C-o", _IDLE_PANE, False, "always-approve mode"),
-        ("C-Enter", _BUSY_PANE, True, "Ctrl+Enter"),
         ("BTab", _IDLE_PANE, False, "Shift+Tab cycles grok's permission mode"),
         ("S-Tab", _BUSY_PANE, True, "Shift+Tab cycles grok's permission mode"),
         ("C-q", _IDLE_PANE, False, "Ctrl+Q quits grok"),
-        ("Enter", _SEND_NOW_PANE, True, "Enter:send now"),
-        ("C-m", _SEND_NOW_PANE, True, "Enter:send now"),
+        ("Enter", _SEND_NOW_PANE, True, None),
+        ("C-Enter", _SEND_NOW_PANE, True, None),
         ("Enter", _BUSY_TYPED_PANE, True, None),
+        ("Enter", _TASK_OUTPUT_WAIT_QUEUED_PANE, True, None),
+        ("Enter", _TASK_OUTPUT_WAIT_TYPED_PANE, True, None),
         ("1", _PERMISSION_CARD_PANE, True, "always-approve for every tool"),
         ("KP1", _PERMISSION_CARD_PANE, True, "always-approve for every tool"),
         ("kp1", _PERMISSION_CARD_PANE, True, "always-approve for every tool"),

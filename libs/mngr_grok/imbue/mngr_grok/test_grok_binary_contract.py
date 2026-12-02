@@ -99,12 +99,15 @@ from imbue.mngr_grok.resources.grok_hook import HOOK_EVENT_HANDLERS
 from imbue.mngr_grok.resources.grok_hook import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SUBAGENT_WAKE_PROMPT_ID_PREFIX
 from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
+from imbue.mngr_grok.resources.grok_hook import TASK_WAKE_PROMPT_ID_PREFIX
 from imbue.mngr_grok.resources.grok_hook import TURN_DROPPED_FLAG
 from imbue.mngr_grok.resources.grok_hook import normalized_prompt_tail
 from imbue.mngr_grok.resources.grok_hook import snake_case_event_name
 from imbue.mngr_grok.resources.grok_statusline import MODEL_STATE_FILENAME
 from imbue.mngr_grok.resources.testing import read_common_transcript_records
 from imbue.mngr_grok.resources.testing import read_complete_jsonl_records
+from imbue.mngr_grok.testing import AWAITED_TASK_TRIGGER
+from imbue.mngr_grok.testing import BACKGROUND_SHELL_DONE_FILENAME
 from imbue.mngr_grok.testing import BACKGROUND_SHELL_TRIGGER
 from imbue.mngr_grok.testing import BACKGROUND_SUBAGENT_TRIGGER
 from imbue.mngr_grok.testing import EMPTY_REPLY_TRIGGER
@@ -118,6 +121,7 @@ from imbue.mngr_grok.testing import HELD_REPLY_TRIGGER
 from imbue.mngr_grok.testing import SLOW_REPLY_TRIGGER
 from imbue.mngr_grok.testing import SLOW_TOOL_TRIGGER
 from imbue.mngr_grok.testing import SUBAGENT_PROMPT
+from imbue.mngr_grok.testing import TASK_OUTPUT_TOOL_NAME
 from imbue.mngr_grok.testing import TOOL_CALL_COMMAND
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_FILENAME
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_TEXT
@@ -173,6 +177,7 @@ _FOREIGN_HOOKS_ENABLED_GROK_COMMAND: Final[CommandString] = CommandString(
 )
 _SECOND_STUB_MODEL_ALIAS: Final[str] = "stub2"
 _SECOND_STUB_MODEL_ID: Final[str] = "stub-model-two"
+_MESSAGE_EVENTS_RELATIVE_PATH: Final[Path] = Path("events", "messages", "events.jsonl")
 _STATUS_LINE_LOG_RELATIVE_PATH: Final[Path] = Path("logs", "grok_statusline.log")
 # The starts of the row grok shows for a status-line command it could not run or a `[ui.status_line]` it could not read.
 _STATUS_LINE_ERROR_ROW_PREFIXES: Final[tuple[str, ...]] = ("[status line:", "[ui.status_line]")
@@ -233,9 +238,19 @@ def _agent_session_id(agent: GrokAgent) -> str:
     return (_state_dir(agent) / SESSION_ID_RELATIVE_PATH).read_text().strip()
 
 
+def _read_recorded_root_prompt_id(agent: GrokAgent) -> str:
+    """The promptId mngr's handler records for the root session's turn, or "" when it records none."""
+    turn_path = _state_dir(agent) / ROOT_TURNS_RELATIVE_PATH / _agent_session_id(agent)
+    return turn_path.read_text().split("\n", 1)[0] if turn_path.is_file() else ""
+
+
 def _session_bucket_dir(agent: GrokAgent) -> Path:
     canonical_work_dir = os.path.realpath(agent.work_dir)
     return _state_dir(agent) / GROK_SESSIONS_RELATIVE_PATH / compute_session_bucket_name(canonical_work_dir)
+
+
+def _root_session_updates_path(agent: GrokAgent) -> Path:
+    return _session_bucket_dir(agent) / _agent_session_id(agent) / "updates.jsonl"
 
 
 def _list_session_dirs(sessions_dir: Path) -> list[Path]:
@@ -266,12 +281,28 @@ def _read_submissions(agent: GrokAgent) -> list[tuple[str, str]]:
     ]
 
 
+def _read_submitted_tails(agent: GrokAgent) -> list[str]:
+    """The tails mngr's handler recorded in submissions.log, in order."""
+    return [line_tail for _, line_tail in _read_submissions(agent)]
+
+
 def _find_submitted_prompt_id(agent: GrokAgent, message: str) -> str:
     """The promptId that mngr's handler recorded for `message` in submissions.log."""
     tail = normalized_prompt_tail(message)
     matching_prompt_ids = [prompt_id for prompt_id, line_tail in _read_submissions(agent) if line_tail == tail]
     assert len(matching_prompt_ids) == 1, f"expected one submission of {message!r}, found {matching_prompt_ids}"
     return matching_prompt_ids[0]
+
+
+def _wait_for_submission(agent: GrokAgent, message: str) -> str:
+    """Wait until mngr's handler records `message` as submitted, and return its promptId."""
+    tail = normalized_prompt_tail(message)
+    wait_for(
+        lambda: tail in _read_submitted_tails(agent),
+        timeout=_TURN_TIMEOUT_SECONDS,
+        error_message=f"{message!r} was never submitted",
+    )
+    return _find_submitted_prompt_id(agent, message)
 
 
 def _select_turn_completions(updates: Sequence[Mapping[str, Any]], prompt_id: str) -> list[Mapping[str, Any]]:
@@ -291,6 +322,10 @@ def _is_active(agent: GrokAgent) -> bool:
     return (_state_dir(agent) / ACTIVE_MARKER_FILENAME).exists()
 
 
+def _is_background_shell_done(agent: GrokAgent) -> bool:
+    return (agent.work_dir / BACKGROUND_SHELL_DONE_FILENAME).exists()
+
+
 def _is_busy_composer_shown(pane: str) -> bool:
     return is_ready_for_paste(pane) and has_cancel_hint(pane)
 
@@ -299,6 +334,14 @@ def _is_completed_tool_call_recorded(agent: GrokAgent) -> bool:
     return any(
         update.get("sessionUpdate") == "tool_call_update" and update.get("status") == "completed"
         for update in _read_all_session_updates(agent)
+    )
+
+
+def _wait_for_tool_call_start(agent: GrokAgent) -> None:
+    wait_for(
+        lambda: any(update.get("sessionUpdate") == "tool_call" for update in _read_all_session_updates(agent)),
+        timeout=_TURN_TIMEOUT_SECONDS,
+        error_message="the tool call never started",
     )
 
 
@@ -340,9 +383,14 @@ def _wait_for_completed_wake_turn(agent: GrokAgent, prompt_id_prefix: str) -> di
     return wake_completions[0]
 
 
+def _turn_completed_log_fragment(session_id: str, prompt_id: str) -> str:
+    """The start of the hook log line the handler writes for the streamer's turn_completed of a turn."""
+    return f"event=--turn-completed session={session_id} prompt={prompt_id} "
+
+
 def _turn_end_log_fragment(session_id: str, prompt_id: str) -> str:
     """The part of the hook log line the handler writes when the streamer's turn_completed ends that turn."""
-    return f"event=--turn-completed session={session_id} prompt={prompt_id} turn:end"
+    return f"{_turn_completed_log_fragment(session_id, prompt_id)}turn:end"
 
 
 def _turn_dropped_log_fragment(session_id: str, prompt_id: str) -> str:
@@ -1187,11 +1235,11 @@ def test_a_blocking_stop_hook_keeps_the_agent_active_through_its_continuation(
             error_message="grok never continued the turn its Stop hook blocked",
         )
         is_active_during_continuation = _is_active(agent)
-        turn_file_text = (_state_dir(agent) / ROOT_TURNS_RELATIVE_PATH / _agent_session_id(agent)).read_text()
+        recorded_prompt_id_during_continuation = _read_recorded_root_prompt_id(agent)
         _wait_for_idle_after_turn(agent, prompt_id)
 
     assert is_active_during_continuation
-    assert turn_file_text.split("\n", 1)[0] == prompt_id
+    assert recorded_prompt_id_during_continuation == prompt_id
     assert read_complete_jsonl_records(block_log_path) == [
         {"prompt_id": prompt_id, "stop_hook_active": False, "is_active": True},
         {"prompt_id": prompt_id, "stop_hook_active": True, "is_active": True},
@@ -1216,7 +1264,7 @@ def test_an_auto_wake_turn_writes_turn_completed_under_its_task_completed_prompt
             agent, f"{BACKGROUND_SHELL_TRIGGER} start the background job {get_short_random_string()}"
         )
         records_while_shell_runs = read_background_task_records_in(_state_dir(agent) / BACKGROUND_TASK_DIR_NAME)
-        wake_completion = _wait_for_completed_wake_turn(agent, "task-completed-")
+        wake_completion = _wait_for_completed_wake_turn(agent, TASK_WAKE_PROMPT_ID_PREFIX)
         wake_prompt_id = str(wake_completion["prompt_id"])
         submissions = (
             (_state_dir(agent) / GROK_PLUGIN_STATE_RELATIVE_PATH / SUBMISSIONS_LOG_FILENAME).read_text().splitlines()
@@ -1232,7 +1280,7 @@ def test_an_auto_wake_turn_writes_turn_completed_under_its_task_completed_prompt
         f"`shell` in the Stop's backgroundTasks; records seen: {records_while_shell_runs}"
     )
     assert wake_completion["stop_reason"] == "end_turn"
-    assert (agent.work_dir / "bg_done.txt").is_file()
+    assert _is_background_shell_done(agent)
     assert f"{wake_prompt_id} {AUTO_WAKE_TAIL_MARKER}" in submissions
     assert f"prompt={wake_prompt_id} turn:start-auto-wake" in hook_log
 
@@ -1317,11 +1365,7 @@ def test_ctrl_c_during_a_foreground_tool_cancels_the_turn_and_leaves_grok_runnin
     ) as agent:
         agent.send_message(message)
         prompt_id = _find_submitted_prompt_id(agent, message)
-        wait_for(
-            lambda: any(update.get("sessionUpdate") == "tool_call" for update in _read_all_session_updates(agent)),
-            timeout=_TURN_TIMEOUT_SECONDS,
-            error_message="the slow tool call never started",
-        )
+        _wait_for_tool_call_start(agent)
         agent.press_key_chord("C-c")
         _wait_for_idle_after_turn(agent, prompt_id)
         turn_ends = _select_turn_completions(_read_all_session_updates(agent), prompt_id)
@@ -1403,9 +1447,7 @@ def test_ctrl_c_during_a_stop_hook_ends_the_turn_cancelled_and_records_it_interr
         agent.press_key_chord("C-c")
         session_id = _agent_session_id(agent)
         _wait_for_hook_log_containing(agent, f"event=stop_cancelled session={session_id} prompt={prompt_id} ")
-        hook_log = _wait_for_hook_log_containing(
-            agent, f"event=--turn-completed session={session_id} prompt={prompt_id} "
-        )
+        hook_log = _wait_for_hook_log_containing(agent, _turn_completed_log_fragment(session_id, prompt_id))
         turn_ends = _select_turn_completions(_read_all_session_updates(agent), prompt_id)
         published_turn_end = agent.probe_lifecycle().turn_end
 
@@ -1786,13 +1828,8 @@ def test_a_send_without_ascii_letters_to_a_busy_grok_is_confirmed_by_its_queued_
         agent.send_message(f"{SLOW_REPLY_TRIGGER} keep busy {get_short_random_string()}")
         with capture_loguru(level="DEBUG") as send_log:
             agent.send_message(queued_message)
-        tails_after_send = [line_tail for _, line_tail in _read_submissions(agent)]
-        wait_for(
-            lambda: any(line_tail == queued_tail for _, line_tail in _read_submissions(agent)),
-            timeout=_TURN_TIMEOUT_SECONDS,
-            error_message="the queued message never ran",
-        )
-        _wait_for_idle_after_turn(agent, _find_submitted_prompt_id(agent, queued_message))
+        tails_after_send = _read_submitted_tails(agent)
+        _wait_for_idle_after_turn(agent, _wait_for_submission(agent, queued_message))
 
     assert "(confirmed by queued-row)" in send_log.getvalue()
     assert queued_tail not in tails_after_send
@@ -1893,7 +1930,6 @@ def test_a_tool_approved_on_its_permission_card_runs_as_running_and_takes_a_queu
     run_id = get_short_random_string()
     message = f"{SLOW_TOOL_TRIGGER} run the slow tool once approved {run_id}"
     queued_message = f"queued while the approved tool runs {run_id}"
-    queued_tail = normalized_prompt_tail(queued_message)
 
     with running_grok_stub_model_server(GrokStubServerConfig(slow_tool_seconds=PositiveInt(30))) as stub:
         grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
@@ -1931,12 +1967,7 @@ def test_a_tool_approved_on_its_permission_card_runs_as_running_and_takes_a_queu
             with capture_loguru(level="DEBUG") as send_log:
                 agent.send_message(queued_message)
             is_tool_running_after_send = not _is_completed_tool_call_recorded(agent)
-            wait_for(
-                lambda: any(line_tail == queued_tail for _, line_tail in _read_submissions(agent)),
-                timeout=_TURN_TIMEOUT_SECONDS,
-                error_message="the message queued while the approved tool ran never ran",
-            )
-            _wait_for_idle_after_turn(agent, _find_submitted_prompt_id(agent, queued_message))
+            _wait_for_idle_after_turn(agent, _wait_for_submission(agent, queued_message))
             is_approved_turn_completed = _is_turn_completed(agent, prompt_id)
 
     assert readings_on_card == (True, AgentLifecycleState.WAITING)
@@ -1944,3 +1975,304 @@ def test_a_tool_approved_on_its_permission_card_runs_as_running_and_takes_a_queu
     assert is_tool_running_after_send
     assert "(confirmed by queued-row)" in send_log.getvalue()
     assert is_approved_turn_completed
+
+
+def _find_tool_call_ids(updates: Sequence[Mapping[str, Any]], tool_name: str) -> list[str]:
+    return [
+        str(update["toolCallId"])
+        for update in updates
+        if update.get("sessionUpdate") == "tool_call" and update["_meta"]["x.ai/tool"]["name"] == tool_name
+    ]
+
+
+def _is_tool_call_completed(updates: Sequence[Mapping[str, Any]], tool_call_id: str) -> bool:
+    return any(
+        update.get("sessionUpdate") == "tool_call_update"
+        and update.get("toolCallId") == tool_call_id
+        and update.get("status") == "completed"
+        for update in updates
+    )
+
+
+def _is_waiting_on_task_output(agent: GrokAgent, stub: GrokStubModelServer) -> bool:
+    return len(_find_tool_call_ids(_read_all_session_updates(agent), TASK_OUTPUT_TOOL_NAME)) > 0
+
+
+def _select_subagent_finished_statuses(updates: Sequence[Mapping[str, Any]]) -> list[str]:
+    return [str(update["status"]) for update in updates if update.get("sessionUpdate") == "subagent_finished"]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_message_sent_while_the_turn_waits_on_a_foreground_subagent_queues_and_runs_after_that_turn(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    run_id = get_short_random_string()
+    delegate_message = f"{FOREGROUND_SUBAGENT_TRIGGER} delegate in the foreground {run_id}"
+    queued_message = f"queued while the foreground subagent runs {run_id}"
+    grok_stub_server.set_scenario(GrokStubScenario(is_child_reply_slow=True))
+
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
+        agent.send_message(delegate_message)
+        delegate_prompt_id = _find_submitted_prompt_id(agent, delegate_message)
+        wait_for(
+            lambda: any(
+                update.get("sessionUpdate") == "subagent_spawned" for update in _read_all_session_updates(agent)
+            ),
+            timeout=_TURN_TIMEOUT_SECONDS,
+            error_message="the foreground subagent never started",
+        )
+        with capture_loguru(level="DEBUG") as send_log:
+            agent.send_message(queued_message)
+        is_subagent_running_after_send = _select_subagent_finished_statuses(_read_all_session_updates(agent)) == []
+        tails_after_send = _read_submitted_tails(agent)
+        queued_prompt_id = _wait_for_submission(agent, queued_message)
+        _wait_for_idle_after_turn(agent, queued_prompt_id)
+        delegate_turn_ends = _select_turn_completions(_read_all_session_updates(agent), delegate_prompt_id)
+        root_updates = _read_updates(_root_session_updates_path(agent))
+        submitted_tails = _read_submitted_tails(agent)
+
+    queued_turn_start = next(
+        index for index, update in enumerate(root_updates) if update.get("prompt_id") == queued_prompt_id
+    )
+    assert "(confirmed by queued-row)" in send_log.getvalue()
+    assert is_subagent_running_after_send
+    assert normalized_prompt_tail(queued_message) not in tails_after_send
+    assert _select_subagent_finished_statuses(root_updates) == ["completed"]
+    assert _select_subagent_finished_statuses(root_updates[:queued_turn_start]) == ["completed"]
+    assert [turn_end["stop_reason"] for turn_end in delegate_turn_ends] == ["end_turn"]
+    assert submitted_tails == [normalized_prompt_tail(delegate_message), normalized_prompt_tail(queued_message)]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_message_sent_while_the_turn_waits_on_task_output_queues_and_runs_after_that_turn(
+    pinned_grok_binary: Path,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    run_id = get_short_random_string()
+    awaiting_message = f"{AWAITED_TASK_TRIGGER} wait for the background task {run_id}"
+    queued_message = f"queued while the turn waits on task output {run_id}"
+
+    with running_grok_stub_model_server(GrokStubServerConfig(background_shell_seconds=PositiveInt(30))) as stub:
+        grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
+        with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+            agent.send_message(awaiting_message)
+            awaiting_prompt_id = _find_submitted_prompt_id(agent, awaiting_message)
+            wait_for(
+                lambda: _is_waiting_on_task_output(agent, stub),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="the turn never started waiting on the background task's output",
+            )
+            with capture_loguru(level="DEBUG") as send_log:
+                agent.send_message(queued_message)
+            tails_after_send = _read_submitted_tails(agent)
+            is_command_running_after_send = not _is_background_shell_done(agent)
+            queued_prompt_id = _wait_for_submission(agent, queued_message)
+            is_command_done_at_queued_turn = _is_background_shell_done(agent)
+            _wait_for_idle_after_turn(agent, queued_prompt_id)
+            updates = _read_all_session_updates(agent)
+            submitted_tails = _read_submitted_tails(agent)
+
+    (wait_call_id,) = _find_tool_call_ids(updates, TASK_OUTPUT_TOOL_NAME)
+    assert "(confirmed by queued-row)" in send_log.getvalue()
+    assert normalized_prompt_tail(queued_message) not in tails_after_send
+    assert (is_command_running_after_send, is_command_done_at_queued_turn) == (True, True)
+    assert _is_tool_call_completed(updates, wait_call_id)
+    assert [turn_end["stop_reason"] for turn_end in _select_turn_completions(updates, awaiting_prompt_id)] == [
+        "end_turn"
+    ]
+    assert submitted_tails == [normalized_prompt_tail(awaiting_message), normalized_prompt_tail(queued_message)]
+
+
+def _is_reply_after_the_background_command_streaming(agent: GrokAgent, stub: GrokStubModelServer) -> bool:
+    return len(_stub_requests_with_reply_kind(stub, GrokStubReplyKind.SLOW)) > 0
+
+
+def _read_turn_stop_reasons_and_cancel_triggers(updates_path: Path, prompt_id: str) -> list[tuple[str, str]]:
+    """Each `turn_completed` of the turn `prompt_id` as `(stop_reason, cancelTrigger)`: `("cancelled", "send_now")`."""
+    return [
+        (str(params["update"]["stop_reason"]), str(params.get("_meta", {}).get("cancelTrigger", "")))
+        for params in (record.get("params", {}) for record in read_complete_jsonl_records(updates_path))
+        if params.get("update", {}).get("sessionUpdate") == "turn_completed"
+        and params["update"].get("prompt_id") == prompt_id
+    ]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+@pytest.mark.parametrize(
+    ("cut_turn_trigger", "is_ready_to_send_now"),
+    [
+        pytest.param(
+            f"{BACKGROUND_SHELL_TRIGGER} {SLOW_REPLY_TRIGGER}",
+            _is_reply_after_the_background_command_streaming,
+            id="streaming_reply",
+        ),
+        pytest.param(AWAITED_TASK_TRIGGER, _is_waiting_on_task_output, id="task_output_wait"),
+    ],
+)
+def test_enter_pressed_through_mngr_sends_a_queued_message_now_and_the_agent_s_state_follows_it(
+    cut_turn_trigger: str,
+    is_ready_to_send_now: Callable[[GrokAgent, GrokStubModelServer], bool],
+    pinned_grok_binary: Path,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    run_id = get_short_random_string()
+    cut_message = f"{cut_turn_trigger} start the background command {run_id}"
+    queued_message = f"{SLOW_REPLY_TRIGGER} queued then sent now {run_id}"
+
+    with running_grok_stub_model_server(GrokStubServerConfig(background_shell_seconds=PositiveInt(33))) as stub:
+        grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
+        with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+            agent.send_message(cut_message)
+            cut_prompt_id = _find_submitted_prompt_id(agent, cut_message)
+            wait_for(
+                lambda: is_ready_to_send_now(agent, stub),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="the turn never got past starting its background command",
+            )
+            with capture_loguru(level="DEBUG") as send_log:
+                agent.send_message(queued_message)
+            agent.press_key_chord("Enter")
+            queued_prompt_id = _wait_for_submission(agent, queued_message)
+            session_id = _agent_session_id(agent)
+            cut_turn_completed_log_fragment = _turn_completed_log_fragment(session_id, cut_prompt_id)
+            _wait_for_hook_log_containing(agent, cut_turn_completed_log_fragment)
+            probe_on_queued_turn = agent.probe_lifecycle()
+            recorded_prompt_id_on_queued_turn = _read_recorded_root_prompt_id(agent)
+            _wait_for_idle_after_turn(agent, queued_prompt_id)
+            probe_after_queued_turn = agent.probe_lifecycle()
+            is_command_running_after_queued_turn = not _is_background_shell_done(agent)
+            wake_completion = _wait_for_completed_wake_turn(agent, TASK_WAKE_PROMPT_ID_PREFIX)
+            is_command_done_after_wake_turn = _is_background_shell_done(agent)
+            probe_after_wake_turn = agent.probe_lifecycle()
+            root_updates_path = _root_session_updates_path(agent)
+            cut_turn_endings = _read_turn_stop_reasons_and_cancel_triggers(root_updates_path, cut_prompt_id)
+            queued_turn_endings = _read_turn_stop_reasons_and_cancel_triggers(root_updates_path, queued_prompt_id)
+            submitted_tails = _read_submitted_tails(agent)
+            hook_log = (_state_dir(agent) / _HOOK_LOG_RELATIVE_PATH).read_text()
+
+    task_id = str(wake_completion["prompt_id"]).removeprefix(TASK_WAKE_PROMPT_ID_PREFIX)
+    failure_context = f"pinned grok {read_pinned_grok_version()}. Hook log:\n{hook_log}"
+    assert "(confirmed by queued-row)" in send_log.getvalue()
+    assert cut_turn_endings == [("cancelled", "send_now")], failure_context
+    assert queued_turn_endings == [("end_turn", "")], failure_context
+    assert submitted_tails == [
+        normalized_prompt_tail(cut_message),
+        normalized_prompt_tail(queued_message),
+        AUTO_WAKE_TAIL_MARKER,
+    ]
+    assert f"{cut_turn_completed_log_fragment}ignored:not-the-current-turn" in hook_log, (
+        f"the cut turn's turn_completed reaches grok_hook.py after the queued message's turn starts; {failure_context}"
+    )
+    assert (probe_on_queued_turn.state, probe_on_queued_turn.turn_end, recorded_prompt_id_on_queued_turn) == (
+        AgentLifecycleState.RUNNING,
+        None,
+        queued_prompt_id,
+    ), f"grok_hook.py's _complete_turn keeps the queued message's turn at the cut turn's end; {failure_context}"
+    assert (is_command_running_after_queued_turn, is_command_done_after_wake_turn) == (True, True)
+    assert (
+        probe_after_queued_turn.state,
+        [(task.name, task.kind, task.native_type) for task in probe_after_queued_turn.background_tasks],
+        None
+        if probe_after_queued_turn.turn_end is None
+        else (probe_after_queued_turn.turn_end.kind, probe_after_queued_turn.turn_end.native_type),
+    ) == (
+        AgentLifecycleState.RUNNING_BACKGROUND,
+        [(BACKGROUND_TASK_NAME_PREFIX + task_id, BackgroundTaskKind.SHELL, "shell")],
+        (TurnEndKind.COMPLETED, "end_turn"),
+    ), f"grok_hook.py's _handle_stop records the queued turn's backgroundTasks; {failure_context}"
+    assert wake_completion["stop_reason"] == "end_turn"
+    assert (probe_after_wake_turn.state, probe_after_wake_turn.background_tasks) == (AgentLifecycleState.WAITING, ())
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_compact_sent_mid_turn_queues_and_compacts_once_the_turn_ends(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    busy_message = f"{SLOW_REPLY_TRIGGER} keep busy {get_short_random_string()}"
+
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
+        agent.send_message(busy_message)
+        busy_prompt_id = _find_submitted_prompt_id(agent, busy_message)
+        root_updates_path = _root_session_updates_path(agent)
+        with capture_loguru(level="DEBUG") as send_log:
+            agent.send_message("/compact")
+        is_active_after_send = _is_active(agent)
+        wait_for(
+            lambda: any(
+                update.get("sessionUpdate") == "compaction_checkpoint" for update in _read_updates(root_updates_path)
+            ),
+            timeout=_TURN_TIMEOUT_SECONDS,
+            error_message="grok never recorded the compaction",
+        )
+        root_updates = _read_updates(root_updates_path)
+
+    root_update_kinds = [update.get("sessionUpdate") for update in root_updates]
+    assert "(confirmed by queued-row)" in send_log.getvalue()
+    assert is_active_after_send
+    assert [turn_end["stop_reason"] for turn_end in _select_turn_completions(root_updates, busy_prompt_id)] == [
+        "end_turn"
+    ]
+    assert root_update_kinds.index("turn_completed") < root_update_kinds.index("compaction_checkpoint")
+    assert len(_stub_requests_with_reply_kind(grok_stub_server, GrokStubReplyKind.COMPACTION)) == 1
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_model_switch_sent_mid_turn_takes_effect_within_the_turn_and_is_confirmed_by_model_state(
+    pinned_grok_binary: Path,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    message = f"{SLOW_TOOL_TRIGGER} run the slow tool {get_short_random_string()}"
+
+    with running_grok_stub_model_server(GrokStubServerConfig(slow_tool_seconds=PositiveInt(25))) as stub:
+        grok_config = _build_two_model_stub_config(stub, build_hermetic_grok_agent_environment)
+        with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+            agent.send_message(message)
+            prompt_id = _find_submitted_prompt_id(agent, message)
+            _wait_for_tool_call_start(agent)
+            with capture_loguru(level="DEBUG") as send_log:
+                agent.send_message(f"/model {_SECOND_STUB_MODEL_ALIAS}")
+            is_tool_running_after_send = not _is_completed_tool_call_recorded(agent)
+            _wait_for_idle_after_turn(agent, prompt_id)
+            turn_ends = _select_turn_completions(_read_all_session_updates(agent), prompt_id)
+            message_events = read_complete_jsonl_records(_state_dir(agent) / _MESSAGE_EVENTS_RELATIVE_PATH)
+            submitted_tails = _read_submitted_tails(agent)
+        turn_reply_models = [
+            (record.chat_reply.kind, record.chat_reply.model)
+            for record in stub.get_request_records()
+            if record.chat_reply is not None
+            and record.chat_reply.kind in (GrokStubReplyKind.TOOL_CALL, GrokStubReplyKind.AFTER_TOOL)
+        ]
+
+    assert is_tool_running_after_send
+    assert turn_reply_models == [
+        (GrokStubReplyKind.TOOL_CALL, _read_default_model_id(grok_config)),
+        (GrokStubReplyKind.AFTER_TOOL, _SECOND_STUB_MODEL_ID),
+    ]
+    assert [turn_end["stop_reason"] for turn_end in turn_ends] == ["end_turn"]
+    assert submitted_tails == [normalized_prompt_tail(message)]
+    assert "(confirmed by model-state)" in send_log.getvalue()
+    assert message_events == []

@@ -106,6 +106,8 @@ captures = [
   { file = "w80_i_resume_04.txt", ready = true, idle = true, gate = "", text = false, cancel = false, again = false },
   { file = "w80_k_launch_03.txt", ready = false, idle = false, gate = "", text = false, cancel = false, again = false },
   { file = "w80_k_launch_05.txt", ready = true, idle = true, gate = "", text = false, cancel = false, again = false },
+  { file = "wait_task_output_queued.txt", ready = true, idle = false, gate = "", text = false, cancel = false, again = false },
+  { file = "wait_task_output_typed.txt", ready = true, idle = false, gate = "", text = true, cancel = false, again = false },
 ]
 
 # Queued rows (parse_queued_rows) and the messages a queued row matches (count_queued_rows_matching_message) or not.
@@ -197,3 +199,8 @@ not_queued_files = ["messages/four_line_paste.txt"]
 rows = ["LONGQUEUED start word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word1", "MULTIQ first line"]
 queued_files = ["messages/long_queued_single.txt", "messages/multi_queued_three.txt"]
 not_queued_files = ["messages/six_line_over_1024.txt"]
+
+[queued."wait_task_output_queued.txt"]
+rows = ["follow up while awaiting 5709ef3e"]
+queued = ["follow up while awaiting 5709ef3e"]
+not_queued = ["follow up while awaiting"]

@@ -33,8 +33,6 @@ _IDLE_COMPOSER_TEXT_FIRST_HINT: Final[str] = "Enter:send"
 # The first footer hint while the composer holds text, idle and busy.
 _COMPOSER_TEXT_FIRST_HINTS: Final[tuple[str, ...]] = (_IDLE_COMPOSER_TEXT_FIRST_HINT, "Enter:queue")
 _SUBMIT_FIRST_HINT_PREFIX: Final[str] = "Enter:"
-# The first footer hint while a turn runs with the composer empty and a message queued.
-_SEND_NOW_FIRST_HINT: Final[str] = "Enter:send now"
 
 # The composer's prompt row: `  │ ❯ typed text   │`.
 _COMPOSER_PROMPT_ROW_RE: Final[re.Pattern[str]] = re.compile(r"^\s*│ ❯")
@@ -350,13 +348,6 @@ def read_composer_text(pane: str) -> str:
 def has_cancel_hint(pane: str) -> bool:
     """Whether a footer hint ends in `:cancel`: a turn is running, or a permission card is up."""
     return any(hint.endswith(_CANCEL_HINT_SUFFIX) for hint in _get_last_line_hints(_split_pane_lines(pane)))
-
-
-@pure
-def has_send_now_hint(pane: str) -> bool:
-    """Whether the footer's first hint is `Enter:send now`: Enter cuts the running turn short to send the queued message."""
-    hints = _get_last_line_hints(_split_pane_lines(pane))
-    return len(hints) > 0 and hints[0] == _SEND_NOW_FIRST_HINT
 
 
 @pure

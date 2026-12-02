@@ -1,0 +1,50 @@
+
+  ~/project                                                                                                                                                              ◆ 1 │ 11 / 131K │ [Dashboard]
+
+     ▾ Tasks 1
+     ⋅ Task background sleep                                                                                                                                                             3.1s [↗][✗]
+
+
+     ❯ AWAITTASK wait on the task 5709ef3e                                                                                                                                                   0:00 PM
+
+
+     ◆ Task started: background sleep
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    ○ 1 command still running · send a message to interrupt
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯ follow up while awaiting 5709ef3e                                                                                                                                                              │
+  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub · always-approve ─╯
+
+  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts
+

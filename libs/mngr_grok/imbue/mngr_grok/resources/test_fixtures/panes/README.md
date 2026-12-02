@@ -97,4 +97,12 @@ first reply of a turn, which grok drops and whose prompt it puts back in the com
 | `drop_restored_pasted_six_lines` | idle, a restored 6-line pasted prompt as the chip `[Pasted: 6 lines]` under its preview box |
 | `drop_after_clearing_ctrlc` | 1 s after a second Ctrl+C cleared the restored chip (`Input cleared` toast): idle and empty |
 
+Captures from the mid-turn send check (200x50), while a turn waits on a background command's output
+(`get_command_or_subagent_output`):
+
+| Capture | Screen |
+|---|---|
+| `wait_task_output_typed` | text typed in the composer (`Enter:send`, no `Ctrl+c:cancel`) |
+| `wait_task_output_queued` | that text queued as `#1` above an empty composer; the footer has no `Enter:send now` |
+
 `messages/` holds the exact text of the long, multi-line and pasted messages whose queued rows the `p*` captures show.

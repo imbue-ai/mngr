@@ -127,7 +127,6 @@ from imbue.mngr_grok.grok_screen import composer_holds_text
 from imbue.mngr_grok.grok_screen import detect_gate_screen
 from imbue.mngr_grok.grok_screen import has_cancel_hint
 from imbue.mngr_grok.grok_screen import has_press_again_hint
-from imbue.mngr_grok.grok_screen import has_send_now_hint
 from imbue.mngr_grok.grok_screen import is_always_approve_option_selected
 from imbue.mngr_grok.grok_screen import is_idle_and_empty
 from imbue.mngr_grok.grok_screen import is_idle_holding_text
@@ -198,7 +197,6 @@ _CTRL_CHORD_RE: Final[re.Pattern[str]] = re.compile(r"\A(?:C-|\^)(?P<key>[^ ]+)\
 _INTERRUPT_CTRL_KEY: Final[str] = "c"
 _ALWAYS_APPROVE_TOGGLE_CTRL_KEY: Final[str] = "o"
 _QUIT_CTRL_KEY: Final[str] = "q"
-_SEND_NOW_CTRL_KEYS: Final[frozenset[str]] = frozenset({"enter", "kpenter"})
 # Shift+Tab as tmux names it (lowercased).
 _MODE_CYCLE_KEYS: Final[frozenset[str]] = frozenset({"btab", "s-tab"})
 # Keys that choose "always approve" on a permission card, as tmux names them (lowercased).
@@ -347,7 +345,7 @@ class GrokInputBlockedError(SendMessageError):
 
 
 class GrokKeyRefusedError(SendMessageError):
-    """Raised when a key press could change grok's settings, cut a turn short or quit grok."""
+    """Raised when a key press could change grok's settings or quit grok."""
 
     def __init__(self, agent_name: str, key: str, refusal_reason: str) -> None:
         self.key = key
@@ -577,14 +575,10 @@ def find_grok_key_refusal(key: str, pane_content: str, is_cancellable_turn_in_fl
         )
     if ctrl_key == _QUIT_CTRL_KEY:
         return "Ctrl+Q quits grok (at its second press); `mngr stop` stops the agent"
-    if ctrl_key in _SEND_NOW_CTRL_KEYS:
-        return "Ctrl+Enter cuts the running turn short to send a queued message"
     gate_screen = detect_gate_screen(pane_content)
     gate_refusal = None if gate_screen is None else _find_gate_screen_key_refusal(gate_screen, key, pane_content)
     if gate_refusal is not None:
         return gate_refusal
-    if key.lower() in _ENTER_KEYS and has_send_now_hint(pane_content):
-        return "grok's footer shows Enter:send now, where Enter cuts the running turn short to send a queued message"
     if ctrl_key == _INTERRUPT_CTRL_KEY:
         return _find_interrupt_refusal(pane_content, is_cancellable_turn_in_flight)
     return None
@@ -972,7 +966,7 @@ class GrokAgent(
                 assert_never(unreachable)
 
     def press_key_chord(self, key: str) -> None:
-        """Press one tmux key into grok, refusing keys that change settings, cut a turn short or quit grok.
+        """Press one tmux key into grok, refusing keys that change settings or quit grok.
 
         Ctrl+C is pressed only into a top-level turn that a fresh capture shows cancellable with an empty composer. When
         it is the only cancellable top-level turn mngr records, mngr waits for grok to end it, and ends in mngr's records

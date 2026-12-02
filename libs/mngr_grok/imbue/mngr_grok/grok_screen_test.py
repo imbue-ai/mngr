@@ -21,7 +21,6 @@ from imbue.mngr_grok.grok_screen import count_queued_rows_matching_message
 from imbue.mngr_grok.grok_screen import detect_gate_screen
 from imbue.mngr_grok.grok_screen import has_cancel_hint
 from imbue.mngr_grok.grok_screen import has_press_again_hint
-from imbue.mngr_grok.grok_screen import has_send_now_hint
 from imbue.mngr_grok.grok_screen import is_always_approve_option_selected
 from imbue.mngr_grok.grok_screen import is_idle_and_empty
 from imbue.mngr_grok.grok_screen import is_idle_holding_text
@@ -341,25 +340,6 @@ def test_always_approve_option_reads_selected_only_where_the_card_marks_it() -> 
         is_always_approve_option_selected(read_pane_fixture(capture.file)) for capture in _MANIFEST.captures
     )
     assert is_always_approve_option_selected(select_always_approve_option(permission_card))
-
-
-@pytest.mark.parametrize(
-    ("file_name", "is_send_now"),
-    (
-        ("w170_g_busy_queued1.txt", True),
-        ("w80_g_busy_queued2.txt", True),
-        ("p170_queued_paste_six.txt", True),
-        ("w170_f_busy_typed.txt", False),
-        ("w170_g_busy_queued1_typed.txt", False),
-        ("w170_e_busy_empty.txt", False),
-        ("w170_c_idle_after_turn.txt", False),
-        ("perm_card.txt", False),
-    ),
-)
-def test_has_send_now_hint_reads_the_footer_of_a_busy_empty_composer_with_a_message_queued(
-    file_name: str, is_send_now: bool
-) -> None:
-    assert has_send_now_hint(read_pane_fixture(file_name)) is is_send_now
 
 
 def test_spinner_row_alone_keeps_the_pane_from_reading_idle() -> None:

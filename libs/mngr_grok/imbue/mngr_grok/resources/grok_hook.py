@@ -69,7 +69,7 @@ NORMALIZED_PROBE_MAX_LENGTH: Final[int] = 60
 AUTO_WAKE_TAIL_MARKER: Final[str] = "<auto-wake>"
 PENDING_WAKE_PROMPT_ID_PREFIX: Final[str] = "pending-wake:"
 SUBAGENT_WAKE_PROMPT_ID_PREFIX: Final[str] = "subagent-completed-"
-_TASK_WAKE_PROMPT_ID_PREFIX: Final[str] = "task-completed-"
+TASK_WAKE_PROMPT_ID_PREFIX: Final[str] = "task-completed-"
 _BACKGROUND_SUBAGENT_MARK: Final[str] = "background"
 _TURN_COMPLETED_FLAG: Final[str] = "--turn-completed"
 TURN_DROPPED_FLAG: Final[str] = "--turn-dropped"
@@ -143,7 +143,7 @@ def normalized_prompt_tail(prompt: str) -> str:
 
 
 def _is_auto_wake_prompt_id(prompt_id: str) -> bool:
-    return prompt_id.startswith(_TASK_WAKE_PROMPT_ID_PREFIX) or prompt_id.startswith(SUBAGENT_WAKE_PROMPT_ID_PREFIX)
+    return prompt_id.startswith(TASK_WAKE_PROMPT_ID_PREFIX) or prompt_id.startswith(SUBAGENT_WAKE_PROMPT_ID_PREFIX)
 
 
 def _utc_timestamp(now: datetime) -> str:
