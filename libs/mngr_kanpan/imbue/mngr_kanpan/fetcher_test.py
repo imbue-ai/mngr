@@ -1,16 +1,36 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
+from threading import Barrier
+from threading import BrokenBarrierError
 from types import SimpleNamespace
 from typing import Any
+from typing import Final
 
 import pytest
+from pydantic import ConfigDict
+from pydantic import Field
 from pydantic import TypeAdapter
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.model_update import to_update
+from imbue.mngr.api.providers import _instance_cache
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.config.data_types import ProviderInstanceConfig
+from imbue.mngr.interfaces.data_types import CertifiedHostData
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import DiscoveredAgent
+from imbue.mngr.primitives import DiscoveredHost
+from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import ProviderBackendName
+from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import WaitingReason
+from imbue.mngr.providers.mock_provider_test import MockProviderInstance
+from imbue.mngr.providers.mock_provider_test import make_offline_host
 from imbue.mngr_kanpan.data_source import FIELD_PR
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSource
@@ -28,10 +48,12 @@ from imbue.mngr_kanpan.fetcher import _get_local_work_dir
 from imbue.mngr_kanpan.fetcher import _run_data_sources_parallel
 from imbue.mngr_kanpan.fetcher import _waiting_reason
 from imbue.mngr_kanpan.fetcher import collect_data_sources
+from imbue.mngr_kanpan.fetcher import fetch_board_snapshot
 from imbue.mngr_kanpan.fetcher import load_field_cache
 from imbue.mngr_kanpan.fetcher import save_field_cache
 from imbue.mngr_kanpan.plugin import _is_source_enabled
 from imbue.mngr_kanpan.plugin import kanpan_data_sources
+from imbue.mngr_kanpan.sections import default_board_sections
 from imbue.mngr_kanpan.testing import make_agent_details
 from imbue.mngr_kanpan.testing import make_mngr_ctx
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_config
@@ -220,6 +242,125 @@ def test_waiting_reason_reads_whichever_plugin_namespace_publishes_one(
     plugin: dict[str, Any], expected: WaitingReason | None
 ) -> None:
     assert _waiting_reason(make_agent_details(plugin=plugin)) == expected
+
+
+# fetch_board_snapshot
+
+# How long one discovery stays open for a second to join it.
+_OVERLAP_WAIT_SECONDS: Final[float] = 0.5
+
+
+def _context_listing_only(mngr_ctx: MngrContext, provider_name: ProviderInstanceName) -> MngrContext:
+    """A copy of the context whose listings read the named provider alone."""
+    backend_name = ProviderBackendName(f"{provider_name}-test-backend")
+    config = mngr_ctx.config.model_copy_update(
+        to_update(
+            mngr_ctx.config.field_ref().providers, {provider_name: ProviderInstanceConfig(backend=backend_name)}
+        ),
+        to_update(mngr_ctx.config.field_ref().enabled_backends, [backend_name]),
+    )
+    return mngr_ctx.model_copy_update(to_update(mngr_ctx.field_ref().config, config))
+
+
+class _ListingCachingProvider(MockProviderInstance):
+    """Answers discovery from the listing it first took until `reset_caches()`, as cloud providers do."""
+
+    live_agent_refs: list[DiscoveredAgent] = Field(default_factory=list)
+    cached_agent_refs: list[DiscoveredAgent] | None = Field(default=None)
+
+    def reset_caches(self) -> None:
+        self.cached_agent_refs = None
+
+    def discover_hosts_and_agents(
+        self,
+        cg: ConcurrencyGroup,
+        include_destroyed: bool = False,
+    ) -> dict[DiscoveredHost, list[DiscoveredAgent]]:
+        if self.cached_agent_refs is None:
+            self.cached_agent_refs = list(self.live_agent_refs)
+        (host,) = self.mock_hosts
+        host_ref = DiscoveredHost(host_id=host.id, host_name=host.get_name(), provider_name=self.name)
+        return {host_ref: list(self.cached_agent_refs)}
+
+
+def test_fetch_board_snapshot_sees_an_agent_that_appeared_after_an_earlier_fetch_on_the_same_context(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    provider_name = ProviderInstanceName("listing-caching")
+    board_ctx = _context_listing_only(temp_mngr_ctx, provider_name)
+    provider = _ListingCachingProvider(
+        name=provider_name, host_dir=board_ctx.config.default_host_dir, mngr_ctx=board_ctx
+    )
+    host_id = HostId.generate()
+    certified_data = CertifiedHostData(
+        host_id=str(host_id),
+        host_name="paused-host",
+        created_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        updated_at=datetime.now(timezone.utc),
+    )
+    provider.mock_hosts.append(make_offline_host(certified_data, provider, board_ctx))
+    _instance_cache[(provider_name, id(board_ctx))] = provider
+
+    assert fetch_board_snapshot(board_ctx, [], {}, default_board_sections()).snapshot.entries == ()
+
+    provider.live_agent_refs.append(
+        DiscoveredAgent(
+            host_id=host_id,
+            agent_id=AgentId.generate(),
+            agent_name=AgentName("late-agent"),
+            provider_name=provider_name,
+            certified_data={"type": "generic", "command": "sleep 1", "work_dir": "/tmp"},
+        )
+    )
+    entries = fetch_board_snapshot(board_ctx, [], {}, default_board_sections()).snapshot.entries
+    assert [entry.name for entry in entries] == [AgentName("late-agent")]
+
+
+class _OverlapRecordingProvider(MockProviderInstance):
+    """Holds each discovery open until a second one joins it, and records whether one did."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    second_discovery: Barrier
+    discovery_count: int = Field(default=0)
+    is_discovery_overlapped: bool = Field(default=False)
+
+    def discover_hosts_and_agents(
+        self,
+        cg: ConcurrencyGroup,
+        include_destroyed: bool = False,
+    ) -> dict[DiscoveredHost, list[DiscoveredAgent]]:
+        self.discovery_count += 1
+        try:
+            self.second_discovery.wait()
+        except BrokenBarrierError:
+            return {}
+        self.is_discovery_overlapped = True
+        return {}
+
+
+def test_fetch_board_snapshot_runs_two_listings_started_together_on_one_context_one_at_a_time(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    provider_name = ProviderInstanceName("overlap-recording")
+    board_ctx = _context_listing_only(temp_mngr_ctx, provider_name)
+    provider = _OverlapRecordingProvider(
+        name=provider_name,
+        host_dir=board_ctx.config.default_host_dir,
+        mngr_ctx=board_ctx,
+        second_discovery=Barrier(2, timeout=_OVERLAP_WAIT_SECONDS),
+    )
+    _instance_cache[(provider_name, id(board_ctx))] = provider
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(fetch_board_snapshot, board_ctx, [], {}, default_board_sections()) for _ in range(2)
+        ]
+    snapshots = [future.result().snapshot for future in futures]
+
+    assert not provider.is_discovery_overlapped
+    assert provider.discovery_count == 2
+    assert [snapshot.errors for snapshot in snapshots] == [(), ()]
 
 
 # collect_data_sources

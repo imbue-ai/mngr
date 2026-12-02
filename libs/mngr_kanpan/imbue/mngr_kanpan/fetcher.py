@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from typing import Final
 
@@ -43,6 +44,9 @@ from imbue.mngr_kanpan.sections import arrange_board_entries
 # Field an agent plugin publishes a WaitingReason under, in its own `plugin.<harness>` namespace.
 _WAITING_REASON_FIELD: Final[str] = "waiting_reason"
 
+# Serializes agent listings, each of which resets the provider caches a concurrent one reads through.
+_AGENT_LISTING_LOCK: Final[Lock] = Lock()
+
 
 class FetchResult(FrozenModel):
     """Result of a fetch operation, carrying both the snapshot and new cached fields."""
@@ -72,13 +76,16 @@ def fetch_board_snapshot(
     read_at = now_utc()
     errors: list[str] = []
 
-    result = list_agents(
-        mngr_ctx,
-        is_streaming=False,
-        error_behavior=ErrorBehavior.CONTINUE,
-        include_filters=include_filters,
-        exclude_filters=exclude_filters,
-    )
+    # Provider instances are cached per context for the life of the process, so the board re-reads every refresh.
+    with _AGENT_LISTING_LOCK:
+        result = list_agents(
+            mngr_ctx,
+            is_streaming=False,
+            error_behavior=ErrorBehavior.CONTINUE,
+            include_filters=include_filters,
+            exclude_filters=exclude_filters,
+            reset_caches=True,
+        )
     for error in result.errors:
         errors.append(f"{error.exception_type}: {error.message}")
 
