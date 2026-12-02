@@ -1,6 +1,7 @@
 import copy
 from collections.abc import Sequence
 from typing import Any
+from typing import TypeVar
 
 import celpy
 from celpy.celparser import CELParseError
@@ -215,7 +216,7 @@ def apply_compiled_cel_filters(
             if not result:
                 return False
         except (CELEvalError, TypeError) as e:
-            if not _is_tolerant_miss(e):
+            if not is_tolerant_miss(e):
                 logger.warning("Error evaluating include filter on {}: {}", error_context_description, e)
             return False
 
@@ -225,14 +226,14 @@ def apply_compiled_cel_filters(
             if result:
                 return False
         except (CELEvalError, TypeError) as e:
-            if not _is_tolerant_miss(e):
+            if not is_tolerant_miss(e):
                 logger.warning("Error evaluating exclude filter on {}: {}", error_context_description, e)
             continue
 
     return True
 
 
-def _is_tolerant_miss(exc: BaseException) -> bool:
+def is_tolerant_miss(exc: BaseException) -> bool:
     """Return True if `exc` is the CELEvalError raised by a TolerantMapType miss.
 
     Detected via the marker substring `_TOLERANT_MISS_MARKER` embedded in the
@@ -326,3 +327,57 @@ def evaluate_cel_sort_key(
     except CELEvalError as e:
         logger.trace("CEL sort key evaluation failed: {}", e)
         return None
+
+
+_SortedItemT = TypeVar("_SortedItemT")
+
+
+def _typed_cel_sort_key(value: Any) -> tuple[int, Any]:
+    """Return a ``(type_rank, comparable)`` key that orders ``value`` within its type.
+
+    The leading rank groups values by type so values of different types are never
+    compared to one another (which would raise). celpy's ``IntType`` / ``DoubleType``
+    / ``StringType`` are ``int`` / ``float`` / ``str`` subclasses, so CEL values
+    match the ``isinstance`` checks here.
+    """
+    if isinstance(value, (int, float)):
+        return (0, value)
+    if isinstance(value, str):
+        return (1, value)
+    return (2, str(value))
+
+
+class _CelSortKeyExtractor:
+    """Extracts a sort key from an (item, cel_context) pair for a single CEL expression."""
+
+    program: Any
+    is_descending: bool
+
+    def __call__(self, pair: tuple[Any, dict[str, Any]]) -> tuple[int, tuple[int, Any]]:
+        _, ctx = pair
+        value = evaluate_cel_sort_key(self.program, ctx)
+        if value is None:
+            # reverse=is_descending flips the whole key, so the leading none-rank
+            # is inverted to keep missing values at the end in both directions.
+            return (1, (2, "")) if not self.is_descending else (0, (2, ""))
+        return (0, _typed_cel_sort_key(value)) if not self.is_descending else (1, _typed_cel_sort_key(value))
+
+
+def sort_by_cel_keys(
+    items: Sequence[_SortedItemT],
+    # The CEL context of the item at the same index
+    cel_contexts: Sequence[dict[str, Any]],
+    compiled_sort_keys: Sequence[tuple[Any, bool]],
+) -> list[_SortedItemT]:
+    """Sort items by compiled CEL sort keys, as `mngr list --sort` does.
+
+    An item a key cannot be evaluated for goes last in either direction, and items the keys rank equal keep
+    their input order.
+    """
+    paired: list[tuple[_SortedItemT, dict[str, Any]]] = list(zip(items, cel_contexts, strict=True))
+    for program, is_descending in reversed(compiled_sort_keys):
+        extractor = _CelSortKeyExtractor()
+        extractor.program = program
+        extractor.is_descending = is_descending
+        paired.sort(key=extractor, reverse=is_descending)
+    return [item for item, _ in paired]

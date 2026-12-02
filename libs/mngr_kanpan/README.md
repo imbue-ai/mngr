@@ -93,7 +93,7 @@ kanpan checks both tables at startup, the default settings' merged with yours, b
 
 ## Default settings
 
-The defaults of kanpan's display settings, such as the `STATE` column's parts and colors, ship inside the package as a TOML file, written the way you write `[plugins.kanpan]` in your mngr settings. Print it with:
+The defaults of kanpan's display settings, such as the `STATE` column's parts and colors and the board's [default sections](#the-default-sections), ship inside the package as a TOML file, written the way you write `[plugins.kanpan]` in your mngr settings. Print it with:
 
 ```bash
 mngr kanpan --print-default-settings
@@ -104,6 +104,7 @@ kanpan reads the file on every launch, under your mngr settings from every scope
 - Your value replaces the file's, a list included: `state_cell_parts = ["age"]` shows the age and no other part.
 - A table merges key by key: set only `RUNNING` in `[plugins.kanpan.state_colors]` and the file's `WAITING` color still applies.
 - `""` as a color clears the file's color for that key, drawing it in the default text color.
+- `sections` and `section_order` go together: once you set `sections`, the file's `section_order` no longer applies (see [the default sections](#the-default-sections)).
 
 To change one color, set that key alone:
 
@@ -195,7 +196,7 @@ Each braced CEL expression renders as the number of agents it holds for; everyth
 header_status = 'Running: {state == "RUNNING"} · Red: {cells.ci.text == "failure"} · Ahead: {fields.commits_ahead.count > 0} · Merged: {section == "PR_MERGED"}'
 ```
 
-`cells.<column>.text` is the text a column shows, `fields.<column>` the structured value behind it, and `section` the board section. `{total}` counts every agent, though each section heading already carries its own count. Write `{{` and `}}` for literal braces.
+`cells.<column>.text` is the text a column shows, `fields.<column>` the structured value behind it, and `section` the id of the agent's [section](#sections). `{total}` counts every agent, though each section heading already carries its own count. Write `{{` and `}}` for literal braces.
 
 The values behind the [`STATE` column](#state-column) count the same way:
 
@@ -223,7 +224,7 @@ Pass `--format json` (or `--format jsonl`) to skip the TUI and print a single bo
 `--format json` emits one object with `columns`, `sections`, `errors`, and `fetch_time_seconds`:
 
 - `columns` lists the displayed columns in board order (mirroring `column_order`). Headers are the plain column titles.
-- `sections` groups agents the same way the board does, in `section_order`, omitting empty sections. Each entry carries both `cells` (the pre-rendered text/url/color shown on the board, plus `runs` for cells that link more than one thing) and `fields` (the structured underlying values -- e.g. the PR number as an integer -- so consumers don't have to parse display text).
+- `sections` groups agents the same way the board does, in display order and with each section's rows in [sort order](#sorting-the-rows), omitting empty sections. Each section carries its `section` id and its heading as `label` (`Done - PR merged`). Each entry carries both `cells` (the pre-rendered text/url/color shown on the board, plus `runs` for cells that link more than one thing) and `fields` (the structured underlying values -- e.g. the PR number as an integer -- so consumers don't have to parse display text).
 - Each entry also carries what its `STATE` cell is built from, as mngr published it: `turn_end` (`kind`, `native_type` and `ended_at`, or `null`), `waiting_reason`, `background_tasks` (each with `name`, `kind`, `native_type`, `started_at` and `last_seen_at`) and `host_state`. `turn_end` and `background_tasks` are printed as `mngr list --format json` prints them. The cell itself is `cells.state`, with the parts and colors you configured and its age counted to the moment it was printed.
 - Sections you exclude from a custom `section_order` are omitted from the output too, matching what the board shows.
 
@@ -255,6 +256,8 @@ enabled = true
 # unresolved = true
 ```
 
+The PR column displays clickable hyperlinks (OSC 8) in terminals that support them. When an agent has a PR, the column shows `#<number>` linked to the PR URL. When no PR exists but the branch is pushable, it shows `+PR` linked to the create-PR URL. Each PR number in the cell links separately.
+
 #### The PRS column
 
 The `pr` column lists the pull requests on every branch an agent's worktree has checked out. mngr records one branch per agent when it creates it, but a worktree is a checkout and can host any number of branches over its life -- stacked or follow-up work opens further PRs from the same worktree, and the board used to be blind to all of them.
@@ -273,9 +276,9 @@ Note what that does and does not claim. These are branches the worktree has *had
 
 The cell is never abridged, so an agent on six branches makes the column as wide as its six PR numbers -- and because a column is sized to its widest cell, that width applies to every row. The board clips at the terminal's right edge, so a wide board can push the columns after `PRS` out of view until the window is widened. Listing every PR is the point of the column; the alternative is a count you cannot open.
 
-Each PR number is its own clickable hyperlink. The cell leads with the branch mngr recorded -- the PR the row's section and its `CI`, `CONFLICTS` and `UNRESOLVED` columns all describe -- so nothing else about the row changes meaning; the rest follow in priority order. `dev-bundle` shows the shape when the recorded branch has no PR yet: `+PR` still opens the create-PR page, and `#110` came out of the same worktree.
+Each PR number is its own clickable hyperlink. The cell leads with the branch mngr recorded -- the PR that `fields.pr` holds for [section rules](#what-a-rule-reads) and that its `CI`, `CONFLICTS` and `UNRESOLVED` columns describe -- so nothing else about the row changes meaning; the rest follow in priority order. `dev-bundle` shows the shape when the recorded branch has no PR yet: `+PR` still opens the create-PR page, and `#110` came out of the same worktree.
 
-PRs are listed whatever their state, as the column has always done for a single PR. Only the entries after the first are colored, since the section heading already reports the leading PR's state: a merged PR takes the magenta of `Done` and a closed one the grey of `Cancelled`, so a finished PR listed away from its section still reads as finished. A muted or stale row still greys out whole.
+PRs are listed whatever their state, as the column has always done for a single PR. Only the entries after the first are colored, since the [default sections](#the-default-sections) already group rows by the leading PR's state: a merged PR is drawn in light magenta and a closed one in dark gray, so a finished PR listed away from its section still reads as finished. A muted or stale row still greys out whole.
 
 The branch list is the agent's recorded branch plus its worktree's HEAD reflog, in this priority order: the checked-out branch, the recorded branch, then the rest of the checkout history most recent first.
 
@@ -484,18 +487,154 @@ column_order = ["name", "state", "commits_ahead", "ci", "pr"]
 
 Built-in column names: `name`, `state`. Data source field keys: `commits_ahead`, `pr`, `ci`, `conflicts`, `unresolved`, `repo_path`. Shell command field keys match their config key (e.g. `slack_thread`).
 
-## Section order
+## Sections
 
-By default, sections are displayed in this order: Done (PR merged), Cancelled (PR closed), In review (PR pending), In progress (draft PR), In progress (no PR yet), In progress (PRs not loaded), Muted. To customize:
+The board groups agents into sections, each under a heading that counts its agents. You define the sections as rules; with none configured, the board uses the [default sections](#the-default-sections), which group agents by their PR.
+
+A section is a table under `[[plugins.kanpan.sections]]`:
+
+```toml
+[[plugins.kanpan.sections]]
+id = "WORKING"
+title = "Working"
+subtitle = "mid-turn or running background work"
+when = 'state in ["RUNNING", "RUNNING_BACKGROUND"]'
+color = "h40"
+```
+
+- **`id`** names the section in `section_order`, in header counts (`{section == "WORKING"}`) and in `--format json`.
+- **`title`** is the heading. **`subtitle`** (optional) follows it after a ` - `, so this heading reads `Working - mid-turn or running background work (3)`.
+- **`when`** is a CEL expression: an agent goes into the first section whose `when` holds for it.
+- **`color`** (optional) colors the title, in any of the forms the [STATE colors](#colors) take. A heading has no color unless you give it one.
+
+Setting `sections` replaces the [default sections](#the-default-sections). To keep some of them alongside your own, copy their tables from `mngr kanpan --print-default-settings`.
+
+### What a rule reads
+
+A rule reads what `mngr list --include` reads about an agent, under the same names: `state`, `labels.<key>` and its `project` shorthand, `host.provider`, `host.state`, `type`, `turn_end`, `background_tasks`, `plugin.<harness>.waiting_reason`, `age`, `idle` and the rest of [`mngr list`'s available fields](../mngr/docs/commands/primary/list.md#available-fields). On top of those it reads three things the board adds:
+
+- `fields.<column>`: the structured value behind a column, e.g. `fields.pr.state == "OPEN"` or `fields.commits_ahead.count > 0`.
+- `cells.<column>.text`: the text a data source's column shows, e.g. `cells.ci.text == "failure"`.
+- `is_muted`: whether you muted the agent with `m`.
+
+The `STATE` column's cell is not among the `cells`: it is drawn after the rules run, so a rule over `cells.state` matches no agent. Read the fields it is built from instead, such as `state` and `turn_end`.
+
+Use a single-quoted TOML string for `when`, since CEL strings take double quotes.
+
+An agent that has no value for a column or label a rule names does not match it. Guard a member that can be null or absent with `has()`, as `mngr list` does: `turn_end` is null while a turn is open, and `plugin.claude.waiting_reason` is absent unless the agent is waiting on something.
+
+```toml
+when = 'has(turn_end.kind) && turn_end.kind == "FAILED"'
+when = 'has(plugin.claude.waiting_reason) && plugin.claude.waiting_reason == "PERMISSIONS"'
+```
+
+A rule that cannot be evaluated for an agent, such as an unguarded `turn_end.kind == "FAILED"` on an agent mid-turn, does not hold for it. kanpan logs one warning per such rule, not one per agent, but the board shows nothing while it holds the terminal: run `mngr kanpan --format json`, which prints the warning to stderr, to check a new rule.
+
+`age` and `idle` are counted as of the board's last [refresh](#refresh-behavior), so a rule such as `idle > 3600.0` moves an agent when a refresh finds it past the hour.
+
+### Matching order and display order
+
+Sections have two orders:
+
+- **Matching order** is the order you write the `[[plugins.kanpan.sections]]` tables in. It only matters for an agent more than one rule holds for: the agent goes into the first.
+- **Display order** is where the sections sit on the board, top to bottom. `section_order` sets it as a list of ids; without it, the sections you set display in matching order.
+
+So a section can win an agent early and still display last. The defaults do exactly that with Muted.
+
+### Agents no rule matches
+
+An agent no rule holds for goes into the built-in `OTHER` section, headed `Other - no section matched`, so no agent drops off the board for want of a rule. To title those agents yourself, end your sections with a catch-all (`when = "true"`). `OTHER` displays last unless `section_order` lists it elsewhere, and `sections` cannot define it. `sections = []` puts every agent under Other.
+
+### Hiding a section
+
+`section_order` is the complete list of sections the board shows: a section left out of it is hidden, along with its agents. Omitting `MUTED` from the default order, for example, hides muted agents. `OTHER` is the exception: it shows whenever it has agents. Header counts and `--format json` cover only the sections the board shows.
+
+### Example: what needs you
 
 ```toml
 [plugins.kanpan]
-section_order = ["STILL_COOKING", "PR_DRAFT", "PR_BEING_REVIEWED", "PR_MERGED", "PR_CLOSED", "MUTED"]
+section_order = ["NEEDS_YOU", "WORKING", "IDLE", "MNGR"]
+
+[[plugins.kanpan.sections]]
+id = "NEEDS_YOU"
+title = "Needs you"
+when = 'state == "WAITING" || (has(turn_end.kind) && turn_end.kind == "FAILED")'
+color = "h220"
+
+[[plugins.kanpan.sections]]
+id = "WORKING"
+title = "Working"
+when = 'state in ["RUNNING", "RUNNING_BACKGROUND"]'
+color = "h40"
+
+[[plugins.kanpan.sections]]
+id = "MNGR"
+title = "mngr"
+subtitle = "everything else"
+when = 'labels.project == "mngr"'
+
+[[plugins.kanpan.sections]]
+id = "IDLE"
+title = "Idle"
+when = 'state in ["STOPPED", "DONE"]'
+color = "h244"
 ```
 
-Valid section names are: `PR_MERGED`, `PR_CLOSED`, `PR_BEING_REVIEWED`, `PR_DRAFT`, `STILL_COOKING`, `PRS_FAILED`, `MUTED`. Sections not listed in `section_order` are omitted.
+An agent waiting on you, or whose last turn failed, is under Needs you whatever its project, and one mid-turn is under Working. Of the rest, the `mngr` project's agents are under mngr, matched ahead of Idle but displayed after it, and other projects' stopped and finished agents are under Idle. An agent in none of these, such as a `REPLACED` one from another project, is under Other.
 
-The PR column displays clickable hyperlinks (OSC 8) in terminals that support them. When an agent has a PR, the column shows `#<number>` linked to the PR URL. When no PR exists but the branch is pushable, it shows `+PR` linked to the create-PR URL. Each PR number in the cell links separately.
+### Sorting the rows
+
+`sort` orders the agents in each section. It takes `mngr list --sort`'s syntax and gives the same order: comma-separated CEL expressions over [what a rule reads](#what-a-rule-reads), each optionally followed by `asc` (the default) or `desc`. The default is `create_time`, oldest first, as in `mngr list`.
+
+```toml
+[plugins.kanpan]
+sort = "idle desc, name"
+```
+
+This puts the agent idle longest at the top of each section. An agent a key has no value for, such as one with no recorded activity for `idle`, goes last in either direction. Agents the keys rank equal stay in name order, so rows keep their places from one refresh to the next.
+
+### The default sections
+
+The default sections group agents by their PR. They ship in the [default settings](#default-settings) as a `sections` list and a `section_order`, with the color of each heading; `mngr kanpan --print-default-settings` prints them all:
+
+```toml
+[plugins.kanpan]
+section_order = ["PR_MERGED", "PR_CLOSED", "PR_BEING_REVIEWED", "PR_DRAFT", "STILL_COOKING", "PRS_FAILED", "MUTED"]
+
+[[plugins.kanpan.sections]]
+id = "MUTED"
+title = "Muted"
+when = "is_muted"
+color = "dark gray"
+
+# ... then PRS_FAILED, PR_MERGED, PR_CLOSED, PR_DRAFT and PR_BEING_REVIEWED ...
+
+[[plugins.kanpan.sections]]
+id = "STILL_COOKING"
+title = "In progress"
+subtitle = "no PR yet"
+when = "true"
+color = "yellow"
+```
+
+Muted is matched first, so a muted agent is under Muted whatever its PR, and displayed last. `fields.pr` holds the PR on the branch mngr recorded for the agent (see [the PRS column](#the-prs-column)); an agent without one, or with only a `+PR` link, falls through to `STILL_COOKING`.
+
+Your `sections` and `section_order` are layered over these defaults as one unit:
+
+- **`section_order` alone** reorders or hides the default sections without redefining them:
+
+  ```toml
+  [plugins.kanpan]
+  section_order = ["STILL_COOKING", "PR_DRAFT", "PR_BEING_REVIEWED", "PR_MERGED", "PR_CLOSED", "MUTED"]
+  ```
+
+- **`sections`** replaces the default sections, and the default `section_order` goes with them: your sections display in the order you wrote them, or in your own `section_order` if you set one.
+
+`sections` is a list, so yours replaces the default list whole rather than merging into it. To recolor one default heading or change one rule, copy every `[[plugins.kanpan.sections]]` table from the printed file and edit the copy, and copy the `section_order` line with them to keep the default display order.
+
+### Configuration errors
+
+kanpan checks `sections`, `section_order` and `sort` at startup, before it takes over the terminal, and stops with a one-line `Error: ...` when a section is missing `id`, `title` or `when` or has an unknown key, two sections share an id, a section is named `OTHER`, a `when` is not valid CEL, a `color` is one urwid cannot draw, `section_order` names a section that does not exist or lists one twice, or `sort` is not a valid sort.
 
 ## Refresh behavior
 

@@ -1,4 +1,3 @@
-from collections.abc import Mapping
 from collections.abc import Sequence
 from typing import Annotated
 from typing import Any
@@ -12,23 +11,17 @@ from imbue.imbue_common.pure import pure
 from imbue.mngr.errors import MngrError
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.utils.cel_utils import apply_compiled_cel_filters
-from imbue.mngr.utils.cel_utils import build_cel_context
 from imbue.mngr.utils.cel_utils import compile_cel_filters
-from imbue.mngr.utils.cel_utils import with_tolerant_paths
-from imbue.mngr_kanpan.data_types import AgentBoardEntry
-from imbue.mngr_kanpan.data_types import BoardSection
 from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import entries_shown_on_board
+from imbue.mngr_kanpan.entry_cel import build_board_entry_cel_context
 from imbue.mngr_kanpan.errors import KanpanError
+from imbue.mngr_kanpan.primitives import SectionId
 
 # Braced name standing for the number of agents on the board.
 _TOTAL_TEMPLATE_NAME: Final[str] = "total"
 # Every agent matches, so `{total}` needs no counting rule of its own.
 _TOTAL_EXPRESSION: Final[str] = "true"
-
-# Board-entry keys holding one map per column: which columns exist depends on the
-# configured data sources, and a column's payload shape depends on its kind.
-_ENTRY_SCHEMALESS_ROOTS: Final[tuple[str, ...]] = ("fields", "cells")
 
 # CEL string literals may contain braces, so the scanner tracks quoting to find
 # the brace that actually closes an expression.
@@ -174,29 +167,6 @@ def compile_header_status(template: str | None) -> HeaderStatus | None:
     return HeaderStatus(segments=_parse_segments(template))
 
 
-@pure
-def _entry_tolerant_paths(cel_context: Mapping[str, Any]) -> tuple[tuple[str, ...], ...]:
-    """Paths in `cel_context` under which a missing key evaluates False rather than raising.
-
-    Each schemaless root and, beneath it, every column the entry carries, so that a
-    count naming a member the column's payload does not have -- `fields.pr.state` on
-    an agent whose PR fetch failed -- is not counted rather than warning per agent.
-    A root comes before its columns so the wrapped root is the one descended into.
-    """
-    return tuple(
-        path
-        for root in _ENTRY_SCHEMALESS_ROOTS
-        for path in ((root,), *((root, str(column)) for column in cel_context[root]))
-    )
-
-
-@pure
-def _entry_cel_context(entry: AgentBoardEntry) -> dict[str, Any]:
-    """CEL evaluation context for one board entry -- the shape `--format json` emits for it."""
-    cel_context = build_cel_context(entry.model_dump(mode="json"))
-    return with_tolerant_paths(cel_context, _entry_tolerant_paths(cel_context))
-
-
 def _is_counted(segment: _CountSegment, cel_context: dict[str, Any], agent_name: AgentName) -> bool:
     """Whether one count expression holds for an entry's CEL context."""
     return apply_compiled_cel_filters(
@@ -210,7 +180,7 @@ def _is_counted(segment: _CountSegment, cel_context: dict[str, Any], agent_name:
 def render_header_status(
     status: HeaderStatus | None,
     snapshot: BoardSnapshot | None,
-    section_order: Sequence[BoardSection],
+    section_order: Sequence[SectionId],
 ) -> str:
     """Header status text for `snapshot`, empty when unconfigured or before the first fetch.
 
@@ -223,7 +193,7 @@ def render_header_status(
     count_segments = tuple(segment for segment in status.segments if isinstance(segment, _CountSegment))
     tallies = [0] * len(count_segments)
     for entry in entries:
-        cel_context = _entry_cel_context(entry)
+        cel_context = build_board_entry_cel_context(entry)
         for index, segment in enumerate(count_segments):
             if _is_counted(segment, cel_context, entry.name):
                 tallies[index] += 1

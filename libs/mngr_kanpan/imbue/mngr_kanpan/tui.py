@@ -15,6 +15,7 @@ from typing import assert_never
 
 from loguru import logger
 from pydantic import ConfigDict
+from pydantic import Field
 from urwid.canvas import TextCanvas
 from urwid.display.common import BaseScreen
 from urwid.display.raw import Screen
@@ -62,7 +63,8 @@ from imbue.mngr_kanpan.data_source import now_utc
 from imbue.mngr_kanpan.data_types import ActionBuiltinCommand
 from imbue.mngr_kanpan.data_types import ActionBuiltinRole
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
-from imbue.mngr_kanpan.data_types import BoardSection
+from imbue.mngr_kanpan.data_types import BoardSectionConfig
+from imbue.mngr_kanpan.data_types import BoardSections
 from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import CustomCommand
 from imbue.mngr_kanpan.data_types import DEFAULT_LOCAL_REFRESH_INTERVAL_SECONDS
@@ -70,14 +72,11 @@ from imbue.mngr_kanpan.data_types import KanpanCommand
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.data_types import MarkableBuiltinCommand
 from imbue.mngr_kanpan.data_types import MarkableBuiltinRole
-from imbue.mngr_kanpan.data_types import SECTION_PREFIX
-from imbue.mngr_kanpan.data_types import SECTION_SUFFIX
 from imbue.mngr_kanpan.data_types import STALENESS_FRACTION_OF_REFRESH_INTERVAL
 from imbue.mngr_kanpan.data_types import group_entries_by_section
 from imbue.mngr_kanpan.default_settings import load_kanpan_plugin_config
 from imbue.mngr_kanpan.fetcher import FetchResult
 from imbue.mngr_kanpan.fetcher import collect_data_sources
-from imbue.mngr_kanpan.fetcher import compute_section
 from imbue.mngr_kanpan.fetcher import fetch_board_snapshot
 from imbue.mngr_kanpan.fetcher import fetch_local_snapshot
 from imbue.mngr_kanpan.fetcher import load_field_cache
@@ -86,6 +85,10 @@ from imbue.mngr_kanpan.fetcher import set_agent_mute
 from imbue.mngr_kanpan.header_status import HeaderStatus
 from imbue.mngr_kanpan.header_status import compile_header_status
 from imbue.mngr_kanpan.header_status import render_header_status
+from imbue.mngr_kanpan.primitives import SectionId
+from imbue.mngr_kanpan.sections import arrange_board_entries
+from imbue.mngr_kanpan.sections import default_board_sections
+from imbue.mngr_kanpan.sections import resolve_board_sections
 from imbue.mngr_kanpan.state_cell import STATE_COLUMN
 from imbue.mngr_kanpan.state_cell import with_state_cells
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
@@ -176,13 +179,6 @@ PALETTE = [
     # Key accent for default-background legends (the peek hint and the ? overlay).
     ("help_key", "dark cyan,bold", ""),
     ("reversed", "standout", ""),
-    # Section heading prefixes (the part before the " - ")
-    ("section_done", "light magenta", ""),
-    ("section_cancelled", "dark gray", ""),
-    ("section_in_review", "light cyan", ""),
-    ("section_in_progress", "yellow", ""),
-    ("section_draft", "light blue", ""),
-    ("section_prs_failed", "light red", ""),
     # CI checks (only failing and pending get color; passing is default)
     ("check_failing", "light red", ""),
     ("check_failing_focus", "light red,standout", ""),
@@ -192,7 +188,6 @@ PALETTE = [
     # Plain standout (not dark gray + standout): the focused row must be one
     # continuous highlight band; inverting dim gray would punch dark holes in it.
     ("muted_focus", "standout", ""),
-    ("section_muted", "dark gray", ""),
     # Stale: applied per-cell when a field's `created` is older than
     # `staleness_threshold_seconds`. Same color as muted so the visual
     # language is "this is de-emphasized."
@@ -209,29 +204,6 @@ PALETTE = [
     ("prompt_caption", "yellow,bold", ""),
     ("prompt_hint", "dark gray", ""),
 ]
-
-# Display order: most mature first (like Linear), muted always last
-BOARD_SECTION_ORDER: tuple[BoardSection, ...] = (
-    BoardSection.PR_MERGED,
-    BoardSection.PR_CLOSED,
-    BoardSection.PR_BEING_REVIEWED,
-    BoardSection.PR_DRAFT,
-    BoardSection.STILL_COOKING,
-    BoardSection.PRS_FAILED,
-    BoardSection.MUTED,
-)
-
-# Section heading prefix/suffix text lives in data_types (SECTION_PREFIX /
-# SECTION_SUFFIX). Only the urwid color attribute is display-specific and stays here.
-_SECTION_ATTR: dict[BoardSection, str] = {
-    BoardSection.PR_MERGED: "section_done",
-    BoardSection.PR_CLOSED: "section_cancelled",
-    BoardSection.PR_BEING_REVIEWED: "section_in_review",
-    BoardSection.PR_DRAFT: "section_draft",
-    BoardSection.STILL_COOKING: "section_in_progress",
-    BoardSection.PRS_FAILED: "section_prs_failed",
-    BoardSection.MUTED: "section_muted",
-}
 
 # Builtin commands. Users can override these by defining a command with the same key.
 # Setting enabled=false on a builtin key disables it.
@@ -521,8 +493,8 @@ class _KanpanState(MutableModel):
     mark_attr_names: tuple[str, ...] = ()
     # Column definitions (from data sources)
     column_defs: list["_ColumnDef"] = []
-    # Board section display order (from config or default BOARD_SECTION_ORDER)
-    section_order: tuple[BoardSection, ...] = BOARD_SECTION_ORDER
+    # Board sections: the rules that place agents, the order they display in, and the row sort
+    sections: BoardSections = Field(default_factory=default_board_sections)
     # Palette attr names for custom column colors
     col_attr_names: tuple[str, ...] = ()
     # Data sources collected from plugins
@@ -778,7 +750,7 @@ def _update_row_mark(state: _KanpanState, walker_idx: int, mark_key: str | None)
     if entry is None:
         return
     name_markup: str | tuple[Hashable, str] | list[str | tuple[Hashable, str]] = _get_name_cell_markup(entry, mark_key)
-    if entry.section == BoardSection.MUTED:
+    if entry.is_muted:
         name_markup = _flatten_markup_to_attr(name_markup, "muted")
     attr_map_widget = state.list_walker[walker_idx]
     row: _SelectableRow = attr_map_widget.original_widget
@@ -1199,17 +1171,12 @@ def _read_muted(fields: Mapping[str, FieldValue]) -> bool:
 
 @pure
 def _with_fields(entry: AgentBoardEntry, fields: dict[str, FieldValue]) -> AgentBoardEntry:
-    """Return an updated AgentBoardEntry carrying `fields`.
-
-    Rebuilds cells, section and is_muted from them, so everything the row derives from its
-    fields stays in step with them.
-    """
+    """Return an updated AgentBoardEntry carrying `fields`, with the cells and is_muted derived from them."""
     ref = entry.field_ref()
     return entry.model_copy_update(
         to_update(ref.is_muted, _read_muted(fields)),
         to_update(ref.fields, fields),
         to_update(ref.cells, {key: field.display() for key, field in fields.items()}),
-        to_update(ref.section, compute_section(fields)),
     )
 
 
@@ -1227,8 +1194,9 @@ def _update_snapshot_mute(state: _KanpanState, instance_key: AgentInstanceKey, i
         _apply_mute_to_entry(entry, is_muted) if entry.instance_key == instance_key else entry
         for entry in state.snapshot.entries
     )
-    state.snapshot = state.snapshot.model_copy_update(
-        to_update(state.snapshot.field_ref().entries, new_entries),
+    state.snapshot = arrange_board_entries(
+        state.snapshot.model_copy_update(to_update(state.snapshot.field_ref().entries, new_entries)),
+        state.sections,
     )
 
 
@@ -2588,7 +2556,7 @@ def _build_header(title: str) -> tuple[Pile, _FitOrHideText]:
 
 def _render_header_status(state: _KanpanState, shown_snapshot: BoardSnapshot | None) -> None:
     """Write the header's status widget from the snapshot the board shows. The sole writer of that widget."""
-    text = render_header_status(state.header_status, shown_snapshot, state.section_order)
+    text = render_header_status(state.header_status, shown_snapshot, state.sections.display_order)
     state.header_status_text.set_text(f"{_HEADER_STATUS_PAD}{text}{_HEADER_STATUS_PAD}" if text else "")
 
 
@@ -2756,6 +2724,7 @@ def _start_periodic_local_refresh(loop: MainLoop, state: _KanpanState) -> None:
         state.mngr_ctx,
         state.data_sources,
         state.cached_fields,
+        state.sections,
         state.include_filters,
         state.exclude_filters,
     )
@@ -2794,7 +2763,9 @@ def _poll_periodic_local_refresh(loop: MainLoop, state: _KanpanState | None) -> 
         # list stays the full refresh's too: this read did run sources that fill one, but
         # taking its list would drop what a remote source reported, and only that refresh
         # runs those sources and can put it back.
-        merged = _prefer_later_read(previous, _carry_forward_fields(previous, fresh), _LOCALLY_WRITTEN_FIELDS)
+        merged = _prefer_later_read(
+            previous, _carry_forward_fields(previous, fresh, state.sections), _LOCALLY_WRITTEN_FIELDS, state.sections
+        )
         state.snapshot = merged.model_copy_update(to_update(merged.field_ref().errors, previous.errors))
     _refresh_display(state)
     _prune_orphaned_marks(state)
@@ -2824,6 +2795,7 @@ def _start_local_refresh(loop: MainLoop, state: _KanpanState) -> None:
         state.mngr_ctx,
         state.data_sources,
         state.cached_fields,
+        state.sections,
         state.include_filters,
         state.exclude_filters,
     )
@@ -2852,6 +2824,7 @@ def _start_refresh(loop: MainLoop, state: _KanpanState) -> None:
         state.mngr_ctx,
         state.data_sources,
         state.cached_fields,
+        state.sections,
         state.include_filters,
         state.exclude_filters,
     )
@@ -2900,9 +2873,9 @@ def _finish_refresh(loop: MainLoop, state: _KanpanState) -> None:
             save_field_cache(state.mngr_ctx, state.cached_fields)
         # For local-only refreshes, carry forward fields from previous snapshot
         if was_local_only and state.snapshot is not None:
-            new_snapshot = _carry_forward_fields(state.snapshot, new_snapshot)
+            new_snapshot = _carry_forward_fields(state.snapshot, new_snapshot, state.sections)
         if state.snapshot is not None:
-            new_snapshot = _prefer_later_read(state.snapshot, new_snapshot, _LOCALLY_WRITTEN_FIELDS)
+            new_snapshot = _prefer_later_read(state.snapshot, new_snapshot, _LOCALLY_WRITTEN_FIELDS, state.sections)
         state.snapshot = new_snapshot
     except Exception as e:
         failed = True
@@ -2954,13 +2927,12 @@ def _finish_refresh(loop: MainLoop, state: _KanpanState) -> None:
         _start_local_refresh(loop, state)
 
 
-@pure
-def _carry_forward_fields(old: BoardSnapshot, new: BoardSnapshot) -> BoardSnapshot:
+def _carry_forward_fields(old: BoardSnapshot, new: BoardSnapshot, sections: BoardSections) -> BoardSnapshot:
     """Carry forward field data from a previous full snapshot for local-only refreshes.
 
     A local-only refresh runs every non-remote data source, so the fields those produce
     arrive fresh; the fields only remote sources produce (PR, CI, shell columns) are
-    carried forward from the previous snapshot.
+    carried forward from the previous snapshot, and the entries are placed in `sections` again.
     """
     old_by_instance = {entry.instance_key: entry for entry in old.entries}
     updated_entries: list[AgentBoardEntry] = []
@@ -2973,22 +2945,28 @@ def _carry_forward_fields(old: BoardSnapshot, new: BoardSnapshot) -> BoardSnapsh
             updated_entries.append(_with_fields(entry, merged_fields))
         else:
             updated_entries.append(entry)
-    return BoardSnapshot(
-        entries=tuple(updated_entries),
-        errors=new.errors,
-        fetch_time_seconds=new.fetch_time_seconds,
+    return arrange_board_entries(
+        BoardSnapshot(
+            entries=tuple(updated_entries),
+            errors=new.errors,
+            fetch_time_seconds=new.fetch_time_seconds,
+        ),
+        sections,
     )
 
 
-@pure
-def _prefer_later_read(old: BoardSnapshot, new: BoardSnapshot, field_keys: Sequence[str]) -> BoardSnapshot:
+def _prefer_later_read(
+    old: BoardSnapshot, new: BoardSnapshot, field_keys: Sequence[str], sections: BoardSections
+) -> BoardSnapshot:
     """Return `new` with `field_keys` taken from whichever snapshot read them later.
 
     A fetch reads its values as of its start, so one still running when the board writes one
-    of these holds an answer from before that write and would otherwise undo it.
+    of these holds an answer from before that write and would otherwise undo it. When that
+    changes an entry, the entries are placed in `sections` again.
     """
     old_by_instance = {entry.instance_key: entry for entry in old.entries}
     updated_entries: list[AgentBoardEntry] = []
+    is_any_changed = False
     for entry in new.entries:
         old_entry = old_by_instance.get(entry.instance_key)
         if old_entry is None:
@@ -3003,7 +2981,12 @@ def _prefer_later_read(old: BoardSnapshot, new: BoardSnapshot, field_keys: Seque
                 fields[key] = old_field
                 is_changed = True
         updated_entries.append(_with_fields(entry, fields) if is_changed else entry)
-    return new.model_copy_update(to_update(new.field_ref().entries, tuple(updated_entries)))
+        is_any_changed = is_any_changed or is_changed
+    if not is_any_changed:
+        return new
+    return arrange_board_entries(
+        new.model_copy_update(to_update(new.field_ref().entries, tuple(updated_entries))), sections
+    )
 
 
 def _get_name_cell_text(entry: AgentBoardEntry) -> str:
@@ -3167,35 +3150,32 @@ def _assemble_column_defs(
 
 
 @pure
-def _resolve_section_order(
-    config_order: list[BoardSection] | None,
-) -> tuple[BoardSection, ...]:
-    """Resolve the configured section order, falling back to the default."""
-    if config_order is None:
-        return BOARD_SECTION_ORDER
-    return tuple(config_order)
-
-
-@pure
 def resolve_board_layout(
     data_sources: Sequence[KanpanDataSource],
     plugin_config: KanpanPluginConfig,
-) -> tuple[tuple[tuple[str, str], ...], tuple[BoardSection, ...]]:
+) -> tuple[tuple[tuple[str, str], ...], BoardSections]:
     """Resolve the board's column and section layout for non-TUI consumers.
 
-    Returns ``(columns, section_order)`` where ``columns`` is an ordered tuple
+    Returns ``(columns, sections)`` where ``columns`` is an ordered tuple
     of ``(field_key, header)`` pairs (headers stripped of the display padding the
     TUI adds) in the same order the TUI would render them. Built from the same
     primitives ``run_kanpan`` uses (``_assemble_column_defs`` /
-    ``_resolve_section_order``) so the JSON layout matches the board; ``run_kanpan``
+    ``resolve_board_sections``) so the JSON layout matches the board; ``run_kanpan``
     keeps the full ``_ColumnDef`` objects (with render closures) it needs for urwid,
     so it does not call this wrapper directly.
     """
     source_col_defs = _build_data_source_column_defs(data_sources)
     column_defs = _assemble_column_defs(_BUILTIN_COLUMN_DEFS, source_col_defs, plugin_config.column_order)
     columns = tuple((defn.name, defn.header.strip()) for defn in column_defs)
-    section_order = _resolve_section_order(plugin_config.section_order)
-    return columns, section_order
+    return columns, resolve_board_sections(plugin_config)
+
+
+@pure
+def _foreground_palette_entry(attr: str, color: str) -> _PaletteEntry:
+    """Palette entry drawing `color` on the default background; a 256-color value is default text in 16 colors."""
+    if needs_256_colors(color):
+        return (attr, "", "", "", color, "")
+    return (attr, color, "")
 
 
 @pure
@@ -3204,8 +3184,8 @@ def _field_color_palette_entries(attr: str, color: str) -> tuple[_PaletteEntry, 
     focus_attr = f"{attr}_focus"
     focus_foreground = _focus_foreground(color)
     if needs_256_colors(color):
-        return (attr, "", "", "", color, ""), (focus_attr, "standout", "", "", focus_foreground, "")
-    return (attr, color, ""), (focus_attr, focus_foreground, "")
+        return _foreground_palette_entry(attr, color), (focus_attr, "standout", "", "", focus_foreground, "")
+    return _foreground_palette_entry(attr, color), (focus_attr, focus_foreground, "")
 
 
 @pure
@@ -3287,7 +3267,7 @@ def _build_agent_row(
     raw_markup[_NAME_COLUMN] = _get_name_cell_markup(entry, mark)
 
     # Muted agents: flatten all markup to gray
-    if entry.section == BoardSection.MUTED:
+    if entry.is_muted:
         cell_markup: dict[str, str | tuple[Hashable, str] | list[str | tuple[Hashable, str]]] = {
             k: _flatten_markup_to_attr(v, "muted") for k, v in raw_markup.items()
         }
@@ -3419,14 +3399,30 @@ def _build_multi_link_cell(
     return Columns(cols, dividechars=0)
 
 
-def _format_section_heading(section: BoardSection, count: int) -> list[str | tuple[Hashable, str]]:
-    """Build urwid text markup for a section heading."""
-    prefix = SECTION_PREFIX[section]
-    suffix = SECTION_SUFFIX[section]
-    attr = _SECTION_ATTR[section]
-    if suffix:
-        return [(attr, prefix), f" - {suffix} ({count})"]
-    return [(attr, prefix), f" ({count})"]
+@pure
+def _section_title_attr(section_id: SectionId) -> str:
+    """Palette attribute for a section heading's title, e.g. ``section_PR_MERGED``."""
+    return f"section_{section_id}"
+
+
+@pure
+def _build_section_palette(sections: BoardSections) -> list[_PaletteEntry]:
+    """Palette entries for the section titles that have a color."""
+    return [
+        _foreground_palette_entry(_section_title_attr(section.id), section.color)
+        for section in sections.section_by_id.values()
+        if section.color is not None
+    ]
+
+
+@pure
+def _format_section_heading(section: BoardSectionConfig, count: int) -> list[str | tuple[Hashable, str]]:
+    """Build urwid text markup for a section heading: its title, in its color if it has one, then the rest."""
+    title: str | tuple[Hashable, str] = (
+        section.title if section.color is None else (_section_title_attr(section.id), section.title)
+    )
+    rest = f" - {section.subtitle} ({count})" if section.subtitle else f" ({count})"
+    return [title, rest]
 
 
 @pure
@@ -3444,10 +3440,10 @@ def _build_focus_map(
 def _build_board_widgets(
     snapshot: BoardSnapshot | None,
     column_defs: list[_ColumnDef],
+    sections: BoardSections,
     marks: dict[AgentInstanceKey, str] | None = None,
     mark_attr_names: tuple[str, ...] = (),
     col_attr_names: tuple[str, ...] = (),
-    section_order: tuple[BoardSection, ...] = BOARD_SECTION_ORDER,
     staleness_threshold_seconds: float = DEFAULT_STALENESS_THRESHOLD_SECONDS,
     now: datetime | None = None,
     execute_errors: tuple[str, ...] = (),
@@ -3471,14 +3467,14 @@ def _build_board_widgets(
 
     has_content = False
 
-    for section, entries in group_entries_by_section(snapshot, section_order):
+    for section_id, entries in group_entries_by_section(snapshot, sections.display_order):
         # Add column header before the first section
         if not has_content:
             walker.append(_build_column_header(col_widths, column_defs))
         else:
             walker.append(Divider())
 
-        heading = _format_section_heading(section, len(entries))
+        heading = _format_section_heading(sections.section_by_id[section_id], len(entries))
         walker.append(Text(heading))
         has_content = True
 
@@ -3582,10 +3578,10 @@ def _refresh_display(state: _KanpanState) -> None:
     walker, state.index_to_entry = _build_board_widgets(
         shown_snapshot,
         state.column_defs,
+        state.sections,
         state.marks or None,
         state.mark_attr_names,
         state.col_attr_names,
-        state.section_order,
         staleness_threshold_seconds=state.staleness_threshold_seconds,
         now=now,
         execute_errors=state.execute_errors,
@@ -3729,6 +3725,7 @@ def run_kanpan(
     # on the terminal rather than under the board.
     header_status = compile_header_status(plugin_config.header_status)
     state_cell_config = compile_state_cell_config(plugin_config)
+    sections = resolve_board_sections(plugin_config)
     plugin_config.check_refresh_intervals()
 
     # Collect data sources and load cached fields from disk
@@ -3758,8 +3755,6 @@ def run_kanpan(
     source_col_defs = _build_data_source_column_defs(data_sources)
     column_defs = _assemble_column_defs(_BUILTIN_COLUMN_DEFS, source_col_defs, plugin_config.column_order)
 
-    section_order = _resolve_section_order(plugin_config.section_order)
-
     state = _KanpanState(
         mngr_ctx=mngr_ctx,
         state_cell_config=state_cell_config,
@@ -3779,7 +3774,7 @@ def run_kanpan(
         cached_fields=initial_cached_fields,
         include_filters=include_filters,
         exclude_filters=exclude_filters,
-        section_order=section_order,
+        sections=sections,
         legend_bindings=legend_bindings,
         header_status=header_status,
         header_status_text=header_status_text,
@@ -3800,7 +3795,7 @@ def run_kanpan(
             screen.set_terminal_properties(colors=HIGH_COLOR_COUNT)
         loop = MainLoop(
             frame,
-            palette=PALETTE + mark_palette_entries,
+            palette=PALETTE + _build_section_palette(sections) + mark_palette_entries,
             unhandled_input=input_handler,
             input_filter=_KanpanInputFilter(state=state),
             screen=screen,

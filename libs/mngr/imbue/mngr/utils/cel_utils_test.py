@@ -17,6 +17,7 @@ from imbue.mngr.utils.cel_utils import compile_cel_filters
 from imbue.mngr.utils.cel_utils import compile_cel_sort_keys
 from imbue.mngr.utils.cel_utils import evaluate_cel_sort_key
 from imbue.mngr.utils.cel_utils import parse_cel_sort_spec
+from imbue.mngr.utils.cel_utils import sort_by_cel_keys
 from imbue.mngr.utils.cel_utils import with_tolerant_paths
 from imbue.mngr.utils.testing import capture_loguru
 
@@ -187,11 +188,6 @@ def test_cel_nested_dict_dot_notation() -> None:
     assert result is True
 
 
-# =============================================================================
-# Tests for build_cel_context
-# =============================================================================
-
-
 def test_build_cel_context_converts_string_values() -> None:
     """build_cel_context should convert raw string values into CEL StringType values.
 
@@ -219,11 +215,6 @@ def test_build_cel_context_converts_nested_dicts() -> None:
     assert isinstance(host[celpy.json_to_cel("provider")], celpy.celtypes.StringType)
     assert host[celpy.json_to_cel("provider")] == celpy.celtypes.StringType("local")
     assert host[celpy.json_to_cel("name")] == celpy.celtypes.StringType("my-host")
-
-
-# =============================================================================
-# Tests for parse_cel_sort_spec
-# =============================================================================
 
 
 def test_parse_cel_sort_spec_simple_field() -> None:
@@ -268,11 +259,6 @@ def test_parse_cel_sort_spec_ignores_empty_parts() -> None:
     assert result == [("name", False)]
 
 
-# =============================================================================
-# Tests for compile_cel_sort_keys
-# =============================================================================
-
-
 def test_compile_cel_sort_keys_valid_expression() -> None:
     """compile_cel_sort_keys should compile a valid CEL field expression."""
     compiled = compile_cel_sort_keys("name")
@@ -295,11 +281,6 @@ def test_compile_cel_sort_keys_invalid_expression_raises() -> None:
         compile_cel_sort_keys("@#$invalid")
 
 
-# =============================================================================
-# Tests for evaluate_cel_sort_key
-# =============================================================================
-
-
 def test_evaluate_cel_sort_key_returns_value_for_existing_field() -> None:
     """evaluate_cel_sort_key should return the CEL value for a valid field."""
     compiled = compile_cel_sort_keys("name")
@@ -318,9 +299,23 @@ def test_evaluate_cel_sort_key_returns_none_for_missing_field() -> None:
     assert result is None
 
 
-# =============================================================================
-# Tests for TolerantMapType / with_tolerant_paths
-# =============================================================================
+def test_sort_by_cel_keys_orders_items_by_each_key_and_direction_keeping_ties_and_missing_values_last() -> None:
+    raw_contexts = {
+        "unranked": {"group": "b"},
+        "b-2": {"group": "b", "rank": 2},
+        "a-10": {"group": "a", "rank": 10},
+        "a-2-first": {"group": "a", "rank": 2},
+        "a-2-second": {"group": "a", "rank": 2},
+    }
+    items = list(raw_contexts)
+
+    ordered = sort_by_cel_keys(
+        items,
+        [build_cel_context(raw_contexts[item]) for item in items],
+        compile_cel_sort_keys("group desc, rank"),
+    )
+
+    assert ordered == ["b-2", "unranked", "a-2-first", "a-2-second", "a-10"]
 
 
 def test_tolerant_map_missing_key_does_not_warn_in_exclude() -> None:

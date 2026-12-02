@@ -3,6 +3,7 @@ from enum import auto
 from pathlib import Path
 from typing import Annotated
 from typing import Any
+from typing import Final
 from typing import Literal
 
 from pydantic import Field
@@ -12,6 +13,7 @@ from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.mngr.config.data_types import PluginConfig
+from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import AgentLifecycleState
@@ -25,6 +27,8 @@ from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.errors import KanpanError
+from imbue.mngr_kanpan.primitives import SectionId
+from imbue.mngr_kanpan.terminal_colors import TerminalColor
 
 
 class KanpanConfigError(KanpanError, ValueError):
@@ -33,51 +37,43 @@ class KanpanConfigError(KanpanError, ValueError):
     ...
 
 
-class BoardSection(UpperCaseStrEnum):
-    """Sections for grouping agents on the board, based on PR state."""
-
-    STILL_COOKING = auto()
-    PR_DRAFT = auto()
-    PRS_FAILED = auto()
-    PR_BEING_REVIEWED = auto()
-    PR_MERGED = auto()
-    PR_CLOSED = auto()
-    MUTED = auto()
+# The section an agent lands in when no configured section's rule holds for it.
+OTHER_SECTION_ID: Final[SectionId] = SectionId("OTHER")
 
 
-# Section labels split into a leading phrase and a clarifying suffix. The TUI
-# heading renderer colors the prefix; the JSON output path joins them into a
-# plain human label.
-SECTION_PREFIX: dict[BoardSection, str] = {
-    BoardSection.PR_MERGED: "Done",
-    BoardSection.PR_CLOSED: "Cancelled",
-    BoardSection.PR_BEING_REVIEWED: "In review",
-    BoardSection.PR_DRAFT: "In progress",
-    BoardSection.STILL_COOKING: "In progress",
-    BoardSection.PRS_FAILED: "In progress",
-    BoardSection.MUTED: "Muted",
-}
+class BoardSectionConfig(FrozenModel):
+    """A board section as configured: the rule that puts an agent in it and the heading it shows under."""
 
-SECTION_SUFFIX: dict[BoardSection, str] = {
-    BoardSection.PR_MERGED: "PR merged",
-    BoardSection.PR_CLOSED: "PR closed",
-    BoardSection.PR_BEING_REVIEWED: "PR pending",
-    BoardSection.PR_DRAFT: "draft PR",
-    BoardSection.STILL_COOKING: "no PR yet",
-    BoardSection.PRS_FAILED: "PRs not loaded",
-    BoardSection.MUTED: "",
-}
+    id: SectionId = Field(description="Name used by `section_order`, header counts and `--format json`")
+    title: str = Field(description="Heading text, drawn in `color`")
+    subtitle: str = Field(default="", description="Plain text after the title, e.g. `PR merged` in `Done - PR merged`")
+    when: str = Field(description="CEL expression over the agent that puts it in this section")
+    color: TerminalColor | None = Field(default=None, description="Color of the title; None draws it plain")
+
+    @property
+    def label(self) -> str:
+        """The heading text without its count, e.g. ``Done - PR merged``."""
+        return f"{self.title} - {self.subtitle}" if self.subtitle else self.title
 
 
-def section_label(section: BoardSection) -> str:
-    """Human-readable label for a board section, e.g. ``Done - PR merged``.
+class SectionRule(FrozenModel):
+    """A section's `when` expression, compiled."""
 
-    Mirrors the text the TUI heading shows (minus the agent count). Sections
-    with no suffix (e.g. MUTED) return just the prefix.
-    """
-    prefix = SECTION_PREFIX[section]
-    suffix = SECTION_SUFFIX[section]
-    return f"{prefix} - {suffix}" if suffix else prefix
+    section_id: SectionId = Field(description="Section an agent goes into when the rule holds for it")
+    program: Any = Field(description="The compiled CEL program")
+
+
+class BoardSections(FrozenModel):
+    """The board's sections resolved from config: how agents are placed in them, shown, and ordered within them."""
+
+    rules: tuple[SectionRule, ...] = Field(
+        description="Section rules in matching priority; an agent takes the first that holds"
+    )
+    display_order: tuple[SectionId, ...] = Field(description="Sections the board shows, top to bottom")
+    section_by_id: dict[SectionId, BoardSectionConfig] = Field(description="Every section, OTHER included")
+    sort_keys: tuple[tuple[Any, bool], ...] = Field(
+        description="Compiled CEL sort keys, each with whether it sorts descending, that order the rows in a section"
+    )
 
 
 class AgentBoardEntry(FrozenModel):
@@ -86,6 +82,10 @@ class AgentBoardEntry(FrozenModel):
     agent_id: AgentId = Field(description="Agent ID (unique per host, not globally)")
     host_id: HostId = Field(description="Host the agent runs on")
     name: AgentName = Field(description="Agent name")
+    agent: AgentDetails = Field(
+        exclude=True,
+        description="The agent as `mngr list` reads it, which section rules and the row sort are evaluated against",
+    )
     state: AgentLifecycleState = Field(description="Agent lifecycle state")
     turn_end: TurnEnd | None = Field(
         default=None,
@@ -105,7 +105,7 @@ class AgentBoardEntry(FrozenModel):
     provider_name: ProviderInstanceName = Field(description="Provider instance name")
     work_dir: Path | None = Field(default=None, description="Local work directory (None for remote agents)")
     branch: str | None = Field(default=None, description="Git branch for this agent")
-    is_muted: bool = Field(default=False, description="Whether the agent is muted (relegated to bottom)")
+    is_muted: bool = Field(default=False, description="Whether the agent is muted")
     fields: dict[str, SerializeAsAny[FieldValue]] = Field(
         default_factory=dict,
         description="Field values from data sources. SerializeAsAny so model_dump emits each "
@@ -117,9 +117,9 @@ class AgentBoardEntry(FrozenModel):
         description="Cell displays keyed by column: each field's `display()` under its field key, and the STATE "
         "cell under `state` on an entry the board shows or prints",
     )
-    section: BoardSection = Field(
-        default=BoardSection.STILL_COOKING,
-        description="Board section this agent belongs to",
+    section: SectionId = Field(
+        default=OTHER_SECTION_ID,
+        description="Board section this agent belongs to: the first section whose rule holds for it",
     )
 
     @property
@@ -144,15 +144,15 @@ class BoardSnapshot(FrozenModel):
 @pure
 def group_entries_by_section(
     snapshot: BoardSnapshot,
-    section_order: Sequence[BoardSection],
-) -> list[tuple[BoardSection, list[AgentBoardEntry]]]:
+    section_order: Sequence[SectionId],
+) -> list[tuple[SectionId, list[AgentBoardEntry]]]:
     """Group entries by section in display order.
 
     Sections are returned in ``section_order``; empty sections are omitted, and
     entries within a section keep their snapshot order. Entries whose section is
     not in ``section_order`` are dropped, so the result is what the board shows.
     """
-    by_section: dict[BoardSection, list[AgentBoardEntry]] = {}
+    by_section: dict[SectionId, list[AgentBoardEntry]] = {}
     for entry in snapshot.entries:
         by_section.setdefault(entry.section, []).append(entry)
     return [(section, by_section[section]) for section in section_order if by_section.get(section)]
@@ -161,7 +161,7 @@ def group_entries_by_section(
 @pure
 def entries_shown_on_board(
     snapshot: BoardSnapshot,
-    section_order: Sequence[BoardSection],
+    section_order: Sequence[SectionId],
 ) -> tuple[AgentBoardEntry, ...]:
     """The entries the board renders, in board order (by section, then snapshot order)."""
     return tuple(entry for _section, entries in group_entries_by_section(snapshot, section_order) for entry in entries)
@@ -304,12 +304,24 @@ class KanpanPluginConfig(PluginConfig):
         "Data source field keys: commits_ahead, pr, ci, conflicts, unresolved, repo_path. "
         "If None, uses the default column order plus any user-configured columns.",
     )
-    section_order: list[BoardSection] | None = Field(
+    sections: list[dict[str, Any]] | None = Field(
         default=None,
-        description="Display order for board sections. "
-        "Valid names: PR_MERGED, PR_CLOSED, PR_BEING_REVIEWED, STILL_COOKING, PRS_FAILED, MUTED. "
-        "If None, defaults to: PR_MERGED, PR_CLOSED, PR_BEING_REVIEWED, STILL_COOKING, PRS_FAILED, MUTED. "
-        "Sections not listed are omitted.",
+        description="Board sections, in matching priority: an agent goes into the first section whose `when` CEL "
+        "expression holds for it, and into OTHER when none does. Each entry has 'id', 'title' and 'when', and "
+        "optionally 'subtitle' and 'color'. If None, takes the list in kanpan's default settings.",
+    )
+    section_order: list[str] | None = Field(
+        default=None,
+        description="Display order for board sections, by id; independent of the matching priority `sections` "
+        "sets. Sections not listed are hidden, except OTHER, which shows last unless listed. If None, sections "
+        "display in the order `sections` lists them, or, when `sections` is unset too, in the order kanpan's "
+        "default settings list.",
+    )
+    sort: str | None = Field(
+        default=None,
+        description="Order of the rows in each section, as CEL sort keys with `mngr list --sort`'s syntax and "
+        "semantics, e.g. 'name asc, create_time desc'. Rows the keys rank equal stay in name order. "
+        "If None, sorts by create_time.",
     )
     header_status: str | None = Field(
         default=None,

@@ -94,12 +94,10 @@ class PrState(UpperCaseStrEnum):
 
     @property
     def color(self) -> str | None:
-        """Color for a PR in this state, matching the board's section headings.
+        """Color for a PR in this state, so a merged or closed PR reads as finished or abandoned.
 
         An open PR takes the default foreground: it is live work, and the
-        column's leading entry has never been colored. Merged and closed PRs
-        borrow the colors their sections already use, so a PR listed away from
-        its section still reads as finished or abandoned.
+        column's leading entry is never colored.
         """
         return {
             PrState.MERGED: "light magenta",
@@ -247,7 +245,7 @@ class PrFetchFailedField(PrColumnField):
     """Sentinel placed in the FIELD_PR slot when the PR fetch failed and no
     usable historical PR data is available to fall back to.
 
-    Routes the agent into BoardSection.PRS_FAILED. If a previous cycle
+    Routes the agent into the default PRS_FAILED section. If a previous cycle
     cached a PrField whose `head_branch` matches the agent's current
     branch, that cached PrField is used instead of emitting this sentinel
     (silent fallback). A cached PrField for a different branch is treated

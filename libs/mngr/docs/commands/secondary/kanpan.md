@@ -9,11 +9,12 @@
 mngr kanpan [--include CEL] [--exclude CEL] [--running] [--stopped] [--archived] [--active] [--local] [--remote] [--project PROJECT]
 ```
 
-TUI board showing agents grouped by lifecycle state with PR status.
+TUI board showing agents grouped into sections with PR status.
 
-Launches a terminal UI that displays all mngr agents organized by their
-lifecycle state (RUNNING, RUNNING_BACKGROUND, WAITING, STOPPED, DONE, REPLACED,
-RUNNING_UNKNOWN_AGENT_TYPE, UNKNOWN).
+Launches a terminal UI that displays all mngr agents grouped into sections.
+By default the sections follow each agent's PR (done, in review, in progress,
+muted); `plugins.kanpan.sections` replaces them with your own CEL rules, and
+`plugins.kanpan.sort` orders the agents within each section.
 
 Each agent shows its name, current state, and associated GitHub PR information
 including PR number, state (open/closed/merged), and CI check status.

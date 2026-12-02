@@ -29,21 +29,16 @@ from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import FIELD_MUTED
-from imbue.mngr_kanpan.data_source import FIELD_PR
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSource
-from imbue.mngr_kanpan.data_source import KanpanFieldTypeError
 from imbue.mngr_kanpan.data_source import PLUGIN_NAME
 from imbue.mngr_kanpan.data_source import deserialize_fields
 from imbue.mngr_kanpan.data_source import is_muted
 from imbue.mngr_kanpan.data_source import now_utc
-from imbue.mngr_kanpan.data_sources.github import CreatePrUrlField
-from imbue.mngr_kanpan.data_sources.github import PrFetchFailedField
-from imbue.mngr_kanpan.data_sources.github import PrField
-from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
-from imbue.mngr_kanpan.data_types import BoardSection
+from imbue.mngr_kanpan.data_types import BoardSections
 from imbue.mngr_kanpan.data_types import BoardSnapshot
+from imbue.mngr_kanpan.sections import arrange_board_entries
 
 # Field an agent plugin publishes a WaitingReason under, in its own `plugin.<harness>` namespace.
 _WAITING_REASON_FIELD: Final[str] = "waiting_reason"
@@ -62,10 +57,11 @@ def fetch_board_snapshot(
     mngr_ctx: MngrContext,
     data_sources: Sequence[KanpanDataSource],
     cached_fields: dict[AgentId, dict[str, FieldValue]],
+    sections: BoardSections,
     include_filters: tuple[str, ...] = (),
     exclude_filters: tuple[str, ...] = (),
 ) -> FetchResult:
-    """Full fetch: list agents, run data sources in parallel, build board entries.
+    """Full fetch: list agents, run data sources in parallel, build board entries placed in `sections`.
 
     Cached fields from the previous cycle are passed in-memory (not persisted to disk).
     Returns a FetchResult with the snapshot and updated cached fields for the next cycle.
@@ -110,7 +106,6 @@ def fetch_board_snapshot(
         agent_fields[FIELD_MUTED] = BoolField(value=is_agent_muted, created=read_at)
 
         cells = {key: field.display() for key, field in agent_fields.items()}
-        section = compute_section(agent_fields)
         work_dir = _get_local_work_dir(agent)
 
         entries.append(
@@ -118,6 +113,7 @@ def fetch_board_snapshot(
                 agent_id=agent.id,
                 host_id=agent.host.id,
                 name=agent.name,
+                agent=agent,
                 state=agent.state,
                 turn_end=agent.turn_end,
                 waiting_reason=_waiting_reason(agent),
@@ -129,7 +125,6 @@ def fetch_board_snapshot(
                 is_muted=is_agent_muted,
                 fields=agent_fields,
                 cells=cells,
-                section=section,
             )
         )
 
@@ -139,13 +134,14 @@ def fetch_board_snapshot(
         errors=tuple(errors),
         fetch_time_seconds=elapsed,
     )
-    return FetchResult(snapshot=snapshot, cached_fields=all_fields)
+    return FetchResult(snapshot=arrange_board_entries(snapshot, sections), cached_fields=all_fields)
 
 
 def fetch_local_snapshot(
     mngr_ctx: MngrContext,
     data_sources: Sequence[KanpanDataSource],
     cached_fields: dict[AgentId, dict[str, FieldValue]],
+    sections: BoardSections,
     include_filters: tuple[str, ...] = (),
     exclude_filters: tuple[str, ...] = (),
 ) -> FetchResult:
@@ -158,6 +154,7 @@ def fetch_local_snapshot(
         mngr_ctx,
         local_sources,
         cached_fields,
+        sections,
         include_filters=include_filters,
         exclude_filters=exclude_filters,
     )
@@ -207,41 +204,6 @@ def _run_data_sources_parallel(
                 logger.debug("Data source '{}' failed: {}", source_name, e)
 
     return results, all_errors
-
-
-@pure
-def compute_section(fields: dict[str, FieldValue]) -> BoardSection:
-    """Compute the board section for an agent based on its typed fields."""
-    muted = fields.get(FIELD_MUTED)
-    if muted is not None:
-        if not isinstance(muted, BoolField):
-            raise KanpanFieldTypeError(f"Expected BoolField for 'muted', got {type(muted).__name__}")
-        if muted.value:
-            return BoardSection.MUTED
-
-    pr = fields.get(FIELD_PR)
-    if pr is None:
-        return BoardSection.STILL_COOKING
-    if isinstance(pr, CreatePrUrlField):
-        # CreatePrUrlField in the pr slot means no real PR exists yet
-        return BoardSection.STILL_COOKING
-    if isinstance(pr, PrFetchFailedField):
-        # The repo's PR fetch failed and no cached PrField was available to
-        # fall back to, so we genuinely have no PR data for this agent.
-        return BoardSection.PRS_FAILED
-    if not isinstance(pr, PrField):
-        raise KanpanFieldTypeError(f"Expected PrField for 'pr', got {type(pr).__name__}")
-
-    match pr.state:
-        case PrState.MERGED:
-            return BoardSection.PR_MERGED
-        case PrState.CLOSED:
-            return BoardSection.PR_CLOSED
-        case PrState.OPEN:
-            if pr.is_draft:
-                return BoardSection.PR_DRAFT
-            return BoardSection.PR_BEING_REVIEWED
-    raise AssertionError(f"Unhandled PR state: {pr.state}")
 
 
 def set_agent_mute(

@@ -54,12 +54,15 @@ from imbue.mngr_kanpan.data_sources.git_info import GitInfoDataSource
 from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathField
 from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathsDataSource
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
-from imbue.mngr_kanpan.data_types import BoardSection
 from imbue.mngr_kanpan.data_types import BoardSnapshot
+from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.fetcher import FetchResult
 from imbue.mngr_kanpan.fetcher import fetch_board_snapshot
 from imbue.mngr_kanpan.fetcher import fetch_local_snapshot
 from imbue.mngr_kanpan.fetcher import set_agent_mute
+from imbue.mngr_kanpan.primitives import SectionId
+from imbue.mngr_kanpan.sections import default_board_sections
+from imbue.mngr_kanpan.sections import resolve_board_sections
 
 
 class _FakeRemoteDataSource:
@@ -192,7 +195,7 @@ def _ctx_with_failing_provider(mngr_ctx: MngrContext) -> MngrContext:
 @pytest.mark.acceptance
 def test_fetch_board_snapshot_with_no_agents(temp_mngr_ctx: MngrContext) -> None:
     """Board snapshot with no real agents returns an empty snapshot."""
-    result = fetch_board_snapshot(temp_mngr_ctx, [], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {}, default_board_sections())
     assert isinstance(result, FetchResult)
     assert isinstance(result.snapshot, BoardSnapshot)
     assert result.snapshot.entries == ()
@@ -208,7 +211,7 @@ def test_fetch_board_snapshot_real_agent_gets_entry(
 ) -> None:
     """A real agent created via local provider shows up in the board snapshot."""
     create_test_agent_state(local_host, work_dir, "snapshot-agent")
-    result = fetch_board_snapshot(temp_mngr_ctx, [], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {}, default_board_sections())
     assert isinstance(result.snapshot, BoardSnapshot)
     names = [e.name for e in result.snapshot.entries]
     assert AgentName("snapshot-agent") in names
@@ -223,7 +226,7 @@ def test_fetch_board_snapshot_entry_has_correct_fields(
 ) -> None:
     """Board entry for a real agent has expected field structure."""
     agent = create_test_agent_state(local_host, work_dir, "fields-agent")
-    result = fetch_board_snapshot(temp_mngr_ctx, [], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {}, default_board_sections())
     entries = {e.name: e for e in result.snapshot.entries}
     entry = entries[AgentName("fields-agent")]
     assert isinstance(entry, AgentBoardEntry)
@@ -233,7 +236,7 @@ def test_fetch_board_snapshot_entry_has_correct_fields(
     assert isinstance(muted_field, BoolField)
     assert muted_field.value is False
     assert entry.is_muted is False
-    assert entry.section == BoardSection.STILL_COOKING
+    assert entry.section == SectionId("STILL_COOKING")
 
 
 @pytest.mark.acceptance
@@ -250,7 +253,7 @@ def test_fetch_board_snapshot_entry_carries_the_state_signals_mngr_published(
     turn_end_path = get_agent_state_dir_path(local_host.host_dir, agent.id) / TURN_END_FILE_NAME
     turn_end_path.write_text(f"ended:{int(ended_at.timestamp())} kind:FAILED native_type:rate_limit\n")
 
-    result = fetch_board_snapshot(temp_mngr_ctx, [], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {}, default_board_sections())
 
     entry = {e.name: e for e in result.snapshot.entries}[AgentName("signals-agent")]
     assert entry.turn_end == TurnEnd(kind=TurnEndKind.FAILED, native_type="rate_limit", ended_at=ended_at)
@@ -269,7 +272,7 @@ def test_fetch_board_snapshot_with_repo_paths_source(
     """RepoPathsDataSource populates repo_path field from agent label."""
     agent = create_test_agent_state(local_host, work_dir, "repo-paths-agent")
     agent.set_labels({"remote": "git@github.com:org/myrepo.git"})
-    result = fetch_board_snapshot(temp_mngr_ctx, [RepoPathsDataSource()], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [RepoPathsDataSource()], {}, default_board_sections())
     entries = {e.name: e for e in result.snapshot.entries}
     entry = entries[AgentName("repo-paths-agent")]
     assert FIELD_REPO_PATH in entry.fields
@@ -287,7 +290,7 @@ def test_fetch_board_snapshot_with_git_info_source(
 ) -> None:
     """GitInfoDataSource populates commits_ahead field from agent work dir."""
     create_test_agent_state(local_host, temp_git_repo, "git-info-agent")
-    result = fetch_board_snapshot(temp_mngr_ctx, [GitInfoDataSource()], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [GitInfoDataSource()], {}, default_board_sections())
     entries = {e.name: e for e in result.snapshot.entries}
     entry = entries[AgentName("git-info-agent")]
     assert FIELD_COMMITS_AHEAD in entry.fields
@@ -304,7 +307,7 @@ def test_fetch_board_snapshot_work_dir_set_for_local_agent(
 ) -> None:
     """Local agent with an existing work_dir has it populated on the board entry."""
     create_test_agent_state(local_host, work_dir, "work-dir-agent")
-    result = fetch_board_snapshot(temp_mngr_ctx, [], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {}, default_board_sections())
     entries = {e.name: e for e in result.snapshot.entries}
     entry = entries[AgentName("work-dir-agent")]
     assert entry.work_dir == work_dir
@@ -320,8 +323,32 @@ def test_fetch_board_snapshot_cached_fields_updated(
     """cached_fields in the result includes fields for the real agent."""
     agent = create_test_agent_state(local_host, work_dir, "cache-agent")
     agent.set_labels({"remote": "git@github.com:org/repo.git"})
-    result = fetch_board_snapshot(temp_mngr_ctx, [RepoPathsDataSource()], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [RepoPathsDataSource()], {}, default_board_sections())
     assert agent.id in result.cached_fields
+
+
+@pytest.mark.acceptance
+@pytest.mark.tmux
+def test_fetch_board_snapshot_places_real_agents_by_a_rule_over_the_include_context_and_sorts_them(
+    local_host: Host,
+    work_dir: Path,
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    create_test_agent_state(local_host, work_dir, "rule-agent-b")
+    create_test_agent_state(local_host, work_dir, "rule-agent-a")
+    sections = resolve_board_sections(
+        KanpanPluginConfig(
+            sections=[{"id": "LOCAL", "title": "Local", "when": 'host.provider == "local" && age >= 0.0'}],
+            sort="name desc",
+        )
+    )
+
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {}, sections)
+
+    assert [(entry.name, entry.section) for entry in result.snapshot.entries] == [
+        (AgentName("rule-agent-b"), SectionId("LOCAL")),
+        (AgentName("rule-agent-a"), SectionId("LOCAL")),
+    ]
 
 
 # fetch_local_snapshot
@@ -344,6 +371,7 @@ def test_fetch_local_snapshot_skips_remote_sources(
         temp_mngr_ctx,
         [GitInfoDataSource(), _FakeRemoteDataSource()],
         {},
+        default_board_sections(),
     )
     entries = {e.name: e for e in result.snapshot.entries}
     entry = entries[AgentName("git-local-agent")]
@@ -424,7 +452,7 @@ def test_fetch_board_snapshot_stamps_mute_as_of_the_read_it_started(
     """
     create_test_agent_state(local_host, work_dir, "mute-stamp-agent")
     clock = _ClockRecordingDataSource()
-    result = fetch_board_snapshot(temp_mngr_ctx, [clock], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [clock], {}, default_board_sections())
     entries = {e.name: e for e in result.snapshot.entries}
     muted_field = entries[AgentName("mute-stamp-agent")].fields[FIELD_MUTED]
     assert isinstance(muted_field, BoolField)
@@ -442,11 +470,11 @@ def test_fetch_board_snapshot_muted_agent_in_muted_section(
     """A muted agent appears in the MUTED section of the board snapshot."""
     agent = create_test_agent_state(local_host, work_dir, "muted-section-agent")
     set_agent_mute(temp_mngr_ctx, agent.id, local_host.id, local_host.provider_instance.name, True)
-    result = fetch_board_snapshot(temp_mngr_ctx, [], {})
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {}, default_board_sections())
     entries = {e.name: e for e in result.snapshot.entries}
     entry = entries[AgentName("muted-section-agent")]
     assert entry.is_muted is True
-    assert entry.section == BoardSection.MUTED
+    assert entry.section == SectionId("MUTED")
     muted_field = entry.fields[FIELD_MUTED]
     assert isinstance(muted_field, BoolField)
     assert muted_field.value is True
@@ -473,7 +501,7 @@ def test_fetch_board_snapshot_muted_agent_stays_muted_when_a_provider_fails(
     set_agent_mute(temp_mngr_ctx, agent.id, local_host.id, local_host.provider_instance.name, True)
 
     failing_ctx = _ctx_with_failing_provider(temp_mngr_ctx)
-    result = fetch_board_snapshot(failing_ctx, [], {})
+    result = fetch_board_snapshot(failing_ctx, [], {}, default_board_sections())
 
     # Sanity-check that the failing provider was actually exercised, so this test
     # genuinely covers the provider-failure path rather than passing vacuously.
@@ -482,4 +510,4 @@ def test_fetch_board_snapshot_muted_agent_stays_muted_when_a_provider_fails(
     entries = {e.name: e for e in result.snapshot.entries}
     entry = entries[AgentName("muted-despite-failure-agent")]
     assert entry.is_muted is True
-    assert entry.section == BoardSection.MUTED
+    assert entry.section == SectionId("MUTED")

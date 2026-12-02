@@ -63,7 +63,8 @@ from imbue.mngr_kanpan.data_sources.labels import LabelsDataSource
 from imbue.mngr_kanpan.data_types import ActionBuiltinCommand
 from imbue.mngr_kanpan.data_types import ActionBuiltinRole
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
-from imbue.mngr_kanpan.data_types import BoardSection
+from imbue.mngr_kanpan.data_types import BoardSectionConfig
+from imbue.mngr_kanpan.data_types import BoardSections
 from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import CustomCommand
 from imbue.mngr_kanpan.data_types import DEFAULT_LOCAL_REFRESH_INTERVAL_SECONDS
@@ -71,8 +72,13 @@ from imbue.mngr_kanpan.data_types import KanpanCommand
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.data_types import MarkableBuiltinCommand
 from imbue.mngr_kanpan.data_types import MarkableBuiltinRole
+from imbue.mngr_kanpan.data_types import OTHER_SECTION_ID
+from imbue.mngr_kanpan.default_settings import layer_over_default_settings
 from imbue.mngr_kanpan.fetcher import FetchResult
 from imbue.mngr_kanpan.header_status import compile_header_status
+from imbue.mngr_kanpan.primitives import SectionId
+from imbue.mngr_kanpan.sections import arrange_board_entries
+from imbue.mngr_kanpan.sections import default_board_sections
 from imbue.mngr_kanpan.state_cell import with_state_cells
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
 from imbue.mngr_kanpan.state_cell_config import StateCellPart
@@ -83,13 +89,13 @@ from imbue.mngr_kanpan.testing import make_additional_pr
 from imbue.mngr_kanpan.testing import make_agent_details
 from imbue.mngr_kanpan.testing import make_background_tasks
 from imbue.mngr_kanpan.testing import make_board_entry
+from imbue.mngr_kanpan.testing import make_board_sections
 from imbue.mngr_kanpan.testing import make_board_snapshot
 from imbue.mngr_kanpan.testing import make_mngr_ctx
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_config
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_profile_dir
 from imbue.mngr_kanpan.testing import make_pr_field
 from imbue.mngr_kanpan.testing import make_state_cell_config
-from imbue.mngr_kanpan.tui import BOARD_SECTION_ORDER
 from imbue.mngr_kanpan.tui import HEADER_TITLE
 from imbue.mngr_kanpan.tui import PEEK_BODY_HEIGHT
 from imbue.mngr_kanpan.tui import _BUILTIN_COLUMN_DEFS
@@ -131,6 +137,7 @@ from imbue.mngr_kanpan.tui import _build_header
 from imbue.mngr_kanpan.tui import _build_legend_bindings
 from imbue.mngr_kanpan.tui import _build_mark_palette
 from imbue.mngr_kanpan.tui import _build_peek_panel
+from imbue.mngr_kanpan.tui import _build_section_palette
 from imbue.mngr_kanpan.tui import _cancel_peek_alarm
 from imbue.mngr_kanpan.tui import _carry_forward_fields
 from imbue.mngr_kanpan.tui import _clear_focus
@@ -200,7 +207,6 @@ from imbue.mngr_kanpan.tui import _refresh_stamp
 from imbue.mngr_kanpan.tui import _render_footer
 from imbue.mngr_kanpan.tui import _render_header_status
 from imbue.mngr_kanpan.tui import _report_after_refresh
-from imbue.mngr_kanpan.tui import _resolve_section_order
 from imbue.mngr_kanpan.tui import _run_destroy
 from imbue.mngr_kanpan.tui import _run_shell_command
 from imbue.mngr_kanpan.tui import _run_shell_command_sync
@@ -287,6 +293,7 @@ def _make_entry_from_fields(
 _UNCOLORED_STATE_CELL = StateCellConfig(
     parts=(StateCellPart.AGE, StateCellPart.WAITING_REASON, StateCellPart.TURN_END, StateCellPart.HOST_STATE)
 )
+_DEFAULT_SECTIONS: BoardSections = default_board_sections()
 
 
 def _make_state(
@@ -347,41 +354,59 @@ def test_get_name_cell_markup_with_mark() -> None:
     assert ("mark_d", "d") in markup
 
 
-def test_format_section_heading_with_suffix() -> None:
-    heading = _format_section_heading(BoardSection.PR_MERGED, 3)
-    assert len(heading) == 2
-    assert heading[0] == ("section_done", "Done")
-    assert "3" in heading[1]
+def test_format_section_heading_draws_a_section_without_a_color_plain() -> None:
+    heading = _format_section_heading(_DEFAULT_SECTIONS.section_by_id[OTHER_SECTION_ID], 3)
+    assert heading == ["Other", " - no section matched (3)"]
 
 
-def test_format_section_heading_muted_no_suffix() -> None:
-    heading = _format_section_heading(BoardSection.MUTED, 1)
-    assert heading[0] == ("section_muted", "Muted")
-    assert "(1)" in heading[1]
+def test_format_section_heading_without_subtitle() -> None:
+    heading = _format_section_heading(_DEFAULT_SECTIONS.section_by_id[SectionId("MUTED")], 1)
+    assert heading == [("section_MUTED", "Muted"), " (1)"]
+
+
+def test_format_section_heading_colors_only_the_title_of_a_section_with_a_color() -> None:
+    section = BoardSectionConfig(
+        id=SectionId("WORKING"), title="Working", subtitle="mid-turn", when="true", color="h40"
+    )
+    assert _format_section_heading(section, 2) == [("section_WORKING", "Working"), " - mid-turn (2)"]
+
+
+def test_build_section_palette_has_an_entry_per_colored_section_drawing_256_colors_only_where_supported() -> None:
+    sections = make_board_sections(
+        sections=[
+            {"id": "WORKING", "title": "Working", "when": "true", "color": "h40"},
+            {"id": "IDLE", "title": "Idle", "when": "true", "color": "dark gray"},
+            {"id": "PLAIN", "title": "Plain", "when": "true"},
+        ]
+    )
+    assert _build_section_palette(sections) == [
+        ("section_WORKING", "", "", "", "h40", ""),
+        ("section_IDLE", "dark gray", ""),
+    ]
 
 
 def test_build_board_widgets_none_snapshot() -> None:
-    walker, idx_map = _build_board_widgets(None, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(None, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     assert len(walker) == 1
     assert idx_map == {}
 
 
 def test_build_board_widgets_empty_entries() -> None:
     snapshot = make_board_snapshot(entries=())
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     assert idx_map == {}
 
 
 def test_build_board_widgets_one_entry() -> None:
-    entry = make_board_entry(section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(section=SectionId("STILL_COOKING"))
     snapshot = make_board_snapshot(entries=(entry,))
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     assert len(idx_map) == 1
 
 
 def test_build_board_widgets_errors_displayed() -> None:
     snapshot = make_board_snapshot(entries=(), errors=("Error 1",))
-    walker, _ = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, _ = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     texts = [w.text if hasattr(w, "text") else "" for w in walker]
     found_error = any("Error 1" in str(t) for t in texts)
     assert found_error
@@ -390,7 +415,7 @@ def test_build_board_widgets_errors_displayed() -> None:
 def test_build_board_widgets_execute_errors_displayed() -> None:
     snapshot = make_board_snapshot(entries=())
     walker, _ = _build_board_widgets(
-        snapshot, _BUILTIN_COLUMN_DEFS, execute_errors=("delete foo: timed out after 60s",)
+        snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS, execute_errors=("delete foo: timed out after 60s",)
     )
     texts = [str(w.text) if hasattr(w, "text") else "" for w in walker]
     assert any("delete foo: timed out after 60s" in t for t in texts)
@@ -398,7 +423,9 @@ def test_build_board_widgets_execute_errors_displayed() -> None:
 
 def test_build_board_widgets_execute_and_fetch_errors_share_one_block() -> None:
     snapshot = make_board_snapshot(entries=(), errors=("fetch boom",))
-    walker, _ = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, execute_errors=("delete bar: failed",))
+    walker, _ = _build_board_widgets(
+        snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS, execute_errors=("delete bar: failed",)
+    )
     texts = [str(w.text) if hasattr(w, "text") else "" for w in walker]
     # A single "Errors:" header covers both fetch and execution errors.
     assert sum(1 for t in texts if t.strip() == "Errors:") == 1
@@ -407,10 +434,10 @@ def test_build_board_widgets_execute_and_fetch_errors_share_one_block() -> None:
 
 
 def test_build_board_widgets_groups_by_section() -> None:
-    e1 = make_board_entry(name="a", section=BoardSection.STILL_COOKING)
-    e2 = make_board_entry(name="b", section=BoardSection.PR_MERGED)
+    e1 = make_board_entry(name="a", section=SectionId("STILL_COOKING"))
+    e2 = make_board_entry(name="b", section=SectionId("PR_MERGED"))
     snapshot = make_board_snapshot(entries=(e1, e2))
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     assert len(idx_map) == 2
 
 
@@ -835,7 +862,7 @@ def test_build_data_source_column_defs_deduplicates() -> None:
 
 
 def test_resolve_board_layout_default_order() -> None:
-    columns, section_order = resolve_board_layout([_MockDataSource()], KanpanPluginConfig())
+    columns, sections = resolve_board_layout([_MockDataSource()], layer_over_default_settings(KanpanPluginConfig()))
     keys = [key for key, _header in columns]
     # Builtins come first, then the data source's columns appended (default order).
     assert keys[:2] == ["name", "state"]
@@ -843,17 +870,17 @@ def test_resolve_board_layout_default_order() -> None:
     # Headers are stripped of the TUI's display padding.
     assert ("name", "NAME") in columns
     assert ("mock_field", "MOCK") in columns
-    assert section_order == BOARD_SECTION_ORDER
+    assert sections.display_order == _DEFAULT_SECTIONS.display_order
+    assert sections.section_by_id == _DEFAULT_SECTIONS.section_by_id
 
 
 def test_resolve_board_layout_respects_configured_order() -> None:
-    config = KanpanPluginConfig(
-        column_order=["state", "name", "mock_field"],
-        section_order=[BoardSection.MUTED, BoardSection.PR_MERGED],
+    config = layer_over_default_settings(
+        KanpanPluginConfig(column_order=["state", "name", "mock_field"], section_order=["MUTED", "PR_MERGED"])
     )
-    columns, section_order = resolve_board_layout([_MockDataSource()], config)
+    columns, sections = resolve_board_layout([_MockDataSource()], config)
     assert [key for key, _header in columns] == ["state", "name", "mock_field"]
-    assert section_order == (BoardSection.MUTED, BoardSection.PR_MERGED)
+    assert sections.display_order == (SectionId("MUTED"), SectionId("PR_MERGED"), OTHER_SECTION_ID)
 
 
 def test_build_field_color_palette_none_snapshot() -> None:
@@ -981,7 +1008,7 @@ def test_build_agent_row_stale_field_uses_stale_attr() -> None:
     now = datetime(2027, 1, 1, 0, 0, 4, tzinfo=timezone.utc)
     ci = CiField(status=CiStatus.FAILURE, created=now - timedelta(seconds=3600))
     entry = make_board_entry(
-        section=BoardSection.STILL_COOKING,
+        section=SectionId("STILL_COOKING"),
         fields={FIELD_CI: ci},
         cells={FIELD_CI: ci.display()},
     )
@@ -995,7 +1022,7 @@ def test_build_agent_row_fresh_field_keeps_color_attr() -> None:
     now = datetime(2027, 1, 1, 0, 0, 5, tzinfo=timezone.utc)
     ci = CiField(status=CiStatus.FAILURE, created=now - timedelta(seconds=60))
     entry = make_board_entry(
-        section=BoardSection.STILL_COOKING,
+        section=SectionId("STILL_COOKING"),
         fields={FIELD_CI: ci},
         cells={FIELD_CI: ci.display()},
     )
@@ -1010,7 +1037,8 @@ def test_build_agent_row_muted_section_overrides_stale() -> None:
     now = datetime(2027, 1, 1, 0, 0, 6, tzinfo=timezone.utc)
     ci = CiField(status=CiStatus.FAILURE, created=now - timedelta(seconds=3600))
     entry = make_board_entry(
-        section=BoardSection.MUTED,
+        is_muted=True,
+        section=SectionId("MUTED"),
         fields={FIELD_CI: ci},
         cells={FIELD_CI: ci.display()},
     )
@@ -1054,7 +1082,7 @@ def test_carry_forward_fields_merges() -> None:
     )
     old_snapshot = make_board_snapshot(entries=(old_entry,))
     new_snapshot = make_board_snapshot(entries=(new_entry,))
-    result = _carry_forward_fields(old_snapshot, new_snapshot)
+    result = _carry_forward_fields(old_snapshot, new_snapshot, _DEFAULT_SECTIONS)
     merged = result.entries[0]
     assert "pr" in merged.fields
     assert "commits_ahead" in merged.fields
@@ -1079,7 +1107,7 @@ def test_carry_forward_fields_blanks_a_cleared_label_cell() -> None:
     old_snapshot = make_board_snapshot(entries=(_make_entry_from_fields("a", tagged[agent_id], agent_id=agent_id),))
     new_snapshot = make_board_snapshot(entries=(_make_entry_from_fields("a", cleared[agent_id], agent_id=agent_id),))
     assert old_snapshot.entries[0].cells["tag"].text == "blocked"
-    merged = _carry_forward_fields(old_snapshot, new_snapshot).entries[0]
+    merged = _carry_forward_fields(old_snapshot, new_snapshot, _DEFAULT_SECTIONS).entries[0]
     assert merged.cells["tag"].text == ""
 
 
@@ -1087,9 +1115,58 @@ def test_carry_forward_fields_new_agent() -> None:
     new_entry = make_board_entry(name="new-agent")
     old_snapshot = make_board_snapshot(entries=())
     new_snapshot = make_board_snapshot(entries=(new_entry,))
-    result = _carry_forward_fields(old_snapshot, new_snapshot)
+    result = _carry_forward_fields(old_snapshot, new_snapshot, _DEFAULT_SECTIONS)
     assert len(result.entries) == 1
     assert result.entries[0].name == AgentName("new-agent")
+
+
+def test_carry_forward_fields_places_and_sorts_entries_by_the_fields_it_carries_forward() -> None:
+    # A local read has no PR column, so it places every agent in STILL_COOKING until the PRs
+    # carried forward from the full refresh place and order them again.
+    sections = make_board_sections(sort="fields.pr.number desc")
+    created = datetime(2027, 1, 1, 0, 0, 13, tzinfo=timezone.utc)
+    low_id, high_id, merged_id = AgentId.generate(), AgentId.generate(), AgentId.generate()
+    old_snapshot = make_board_snapshot(
+        entries=(
+            make_board_entry(agent_id=low_id, name="low", fields={FIELD_PR: make_pr_field(number=1, created=created)}),
+            make_board_entry(
+                agent_id=high_id, name="high", fields={FIELD_PR: make_pr_field(number=9, created=created)}
+            ),
+            make_board_entry(
+                agent_id=merged_id,
+                name="merged",
+                fields={FIELD_PR: make_pr_field(number=5, state=PrState.MERGED, created=created)},
+            ),
+        )
+    )
+    local_read = arrange_board_entries(
+        make_board_snapshot(
+            entries=(
+                make_board_entry(agent_id=low_id, name="low"),
+                make_board_entry(agent_id=high_id, name="high"),
+                make_board_entry(agent_id=merged_id, name="merged"),
+            )
+        ),
+        sections,
+    )
+    assert {entry.section for entry in local_read.entries} == {SectionId("STILL_COOKING")}
+
+    merged = _carry_forward_fields(old_snapshot, local_read, sections)
+
+    assert [(entry.name, entry.section) for entry in merged.entries] == [
+        ("high", SectionId("PR_BEING_REVIEWED")),
+        ("merged", SectionId("PR_MERGED")),
+        ("low", SectionId("PR_BEING_REVIEWED")),
+    ]
+
+
+def test_build_agent_row_greys_a_muted_agent_in_a_section_that_is_not_muted() -> None:
+    entry = make_board_entry(name="muted-elsewhere", is_muted=True, section=SectionId("WORKING"))
+    widths = _compute_board_column_widths((entry,), _BUILTIN_COLUMN_DEFS)
+    row = _build_agent_row(
+        entry, widths, _BUILTIN_COLUMN_DEFS, now=_HYPERLINK_CREATED, staleness_threshold_seconds=1800.0
+    )
+    assert {attr for attr, _charset, text in _rendered_segments(row, 60) if text.strip()} == {"muted"}
 
 
 def test_field_cell_text_fn_call() -> None:
@@ -1161,9 +1238,11 @@ def test_compute_board_column_widths_with_entries() -> None:
 
 
 def test_build_board_widgets_renders_a_mark_only_on_its_own_agent_instance() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     snapshot = make_board_snapshot(entries=(entry,))
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, marks={entry.instance_key: "d"})
+    walker, idx_map = _build_board_widgets(
+        snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS, marks={entry.instance_key: "d"}
+    )
     [idx] = idx_map
     marked_row: Any = walker[idx]
     # The mark indicator precedes the name in the name cell.
@@ -1172,25 +1251,27 @@ def test_build_board_widgets_renders_a_mark_only_on_its_own_agent_instance() -> 
     # row -- marks are matched by the (host, agent) instance, so the same id
     # mid-migration marks each host's row independently.
     same_id_other_host = AgentInstanceKey.build(entry.agent_id, HostId.generate())
-    other, other_idx = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, marks={same_id_other_host: "d"})
+    other, other_idx = _build_board_widgets(
+        snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS, marks={same_id_other_host: "d"}
+    )
     [other_row_idx] = other_idx
     unmarked_row: Any = other[other_row_idx]
     assert unmarked_row.original_widget.contents[0][0].text == "  agent-a"
 
 
 def test_build_board_widgets_muted_entry() -> None:
-    entry = make_board_entry(name="muted-agent", is_muted=True, section=BoardSection.MUTED)
+    entry = make_board_entry(name="muted-agent", is_muted=True, section=SectionId("MUTED"))
     snapshot = make_board_snapshot(entries=(entry,))
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     assert len(idx_map) == 1
 
 
 def test_build_board_widgets_multiple_sections() -> None:
-    e1 = make_board_entry(name="a", section=BoardSection.STILL_COOKING)
-    e2 = make_board_entry(name="b", section=BoardSection.PR_BEING_REVIEWED)
-    e3 = make_board_entry(name="c", section=BoardSection.PRS_FAILED)
+    e1 = make_board_entry(name="a", section=SectionId("STILL_COOKING"))
+    e2 = make_board_entry(name="b", section=SectionId("PR_BEING_REVIEWED"))
+    e3 = make_board_entry(name="c", section=SectionId("PRS_FAILED"))
     snapshot = make_board_snapshot(entries=(e1, e2, e3))
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     assert len(idx_map) == 3
 
 
@@ -1202,10 +1283,10 @@ def test_update_row_mark_no_walker() -> None:
 
 def test_update_row_mark_no_entry_at_index() -> None:
     state = _make_state()
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     snapshot = make_board_snapshot(entries=(entry,))
     state.snapshot = snapshot
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     state.list_walker = walker
     state.index_to_entry = idx_map
     # Index 0 is the header row, not an agent entry; should not raise
@@ -1220,14 +1301,16 @@ def _make_state_with_walker(entries: tuple[AgentBoardEntry, ...]) -> _KanpanStat
     }
     state = _make_state(snapshot=make_board_snapshot(entries=entries), commands=commands)
     state.mark_attr_names = ("mark_d", "mark_p")
-    walker, idx_map = _build_board_widgets(make_board_snapshot(entries=entries), _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(
+        make_board_snapshot(entries=entries), _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS
+    )
     state.list_walker = walker
     state.index_to_entry = idx_map
     return state
 
 
 def test_toggle_mark_adds_mark() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     # Find the index of the agent entry
     agent_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
@@ -1238,7 +1321,7 @@ def test_toggle_mark_adds_mark() -> None:
 
 
 def test_toggle_mark_removes_existing_mark() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.marks[entry.instance_key] = "d"
     agent_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
@@ -1270,7 +1353,7 @@ def test_toggle_mark_no_walker() -> None:
 
 
 def test_unmark_focused_removes_mark() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.marks[entry.instance_key] = "d"
     agent_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
@@ -1280,7 +1363,7 @@ def test_unmark_focused_removes_mark() -> None:
 
 
 def test_unmark_focused_no_mark_is_noop() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     agent_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
     state.list_walker.set_focus(agent_idx)
@@ -1288,7 +1371,7 @@ def test_unmark_focused_no_mark_is_noop() -> None:
 
 
 def test_unmark_all_clears_marks() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.marks[entry.instance_key] = "d"
     _unmark_all(state)
@@ -1344,7 +1427,7 @@ def test_prune_orphaned_marks_with_orphans() -> None:
 
 
 def test_dispatch_command_markable_key_toggles_mark() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     commands: dict[str, KanpanCommand] = {"d": CustomCommand(name="delete", markable="light red")}
     state = _make_state_with_walker((entry,))
     state.commands = commands
@@ -1356,7 +1439,7 @@ def test_dispatch_command_markable_key_toggles_mark() -> None:
 
 
 def test_dispatch_command_unmark_key_removes_mark() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.marks[entry.instance_key] = "d"
     agent_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
@@ -1408,7 +1491,7 @@ def test_dispatch_command_execute_user_override_of_delete_runs_shell(tmp_path: P
 
 
 def test_refresh_display_updates_walker() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     snapshot = make_board_snapshot(entries=(entry,))
     state = _make_state(snapshot=snapshot)
     _refresh_display(state)
@@ -1421,10 +1504,10 @@ def test_refresh_display_restores_focus_to_the_exact_agent_not_a_namesake() -> N
     # that was focused, by id -- not to the first row that happens to share the name (which
     # is what name-keyed restoration did, silently retargeting later keypresses).
     first = make_board_entry(
-        name="dup", provider_name="local", section=BoardSection.STILL_COOKING, host_id=HostId.generate()
+        name="dup", provider_name="local", section=SectionId("STILL_COOKING"), host_id=HostId.generate()
     )
     second = make_board_entry(
-        name="dup", provider_name="docker", section=BoardSection.STILL_COOKING, host_id=HostId.generate()
+        name="dup", provider_name="docker", section=SectionId("STILL_COOKING"), host_id=HostId.generate()
     )
     state = _make_state(snapshot=make_board_snapshot(entries=(first, second)))
     state.focused_instance_key = second.instance_key
@@ -1538,7 +1621,7 @@ def test_assemble_column_defs_empty_order_falls_back_to_builtins() -> None:
 
 
 def test_input_handler_U_key_clears_marks() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.marks = {entry.instance_key: "d"}
     handler = _KanpanInputHandler(state=state)
@@ -1548,7 +1631,7 @@ def test_input_handler_U_key_clears_marks() -> None:
 
 
 def test_input_handler_command_key_dispatches() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     agent_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
     state.list_walker.set_focus(agent_idx)
@@ -1559,8 +1642,8 @@ def test_input_handler_command_key_dispatches() -> None:
 
 
 def test_input_handler_up_key_not_first_passes_through() -> None:
-    entry1 = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
-    entry2 = make_board_entry(name="agent-b", section=BoardSection.STILL_COOKING)
+    entry1 = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
+    entry2 = make_board_entry(name="agent-b", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry1, entry2))
     b_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-b"))
     state.list_walker.set_focus(b_idx)
@@ -1570,7 +1653,7 @@ def test_input_handler_up_key_not_first_passes_through() -> None:
 
 
 def test_input_handler_up_key_on_first_clears_focus() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     a_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
     state.list_walker.set_focus(a_idx)
@@ -1598,7 +1681,7 @@ def test_is_focus_on_first_selectable_no_walker() -> None:
 
 
 def test_is_focus_on_first_selectable_at_first() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     a_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
     state.list_walker.set_focus(a_idx)
@@ -1606,8 +1689,8 @@ def test_is_focus_on_first_selectable_at_first() -> None:
 
 
 def test_is_focus_on_first_selectable_at_non_first() -> None:
-    entry1 = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
-    entry2 = make_board_entry(name="agent-b", section=BoardSection.STILL_COOKING)
+    entry1 = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
+    entry2 = make_board_entry(name="agent-b", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry1, entry2))
     b_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-b"))
     state.list_walker.set_focus(b_idx)
@@ -1620,7 +1703,7 @@ def test_get_focused_entry_no_walker() -> None:
 
 
 def test_get_focused_entry_with_focus() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     a_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
     state.list_walker.set_focus(a_idx)
@@ -1635,10 +1718,10 @@ def test_get_focused_entry_no_focus() -> None:
 
 
 def test_update_row_mark_muted_entry() -> None:
-    entry = make_board_entry(name="muted-agent", is_muted=True, section=BoardSection.MUTED)
+    entry = make_board_entry(name="muted-agent", is_muted=True, section=SectionId("MUTED"))
     snapshot = make_board_snapshot(entries=(entry,))
     state = _make_state(snapshot=snapshot)
-    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(snapshot, _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     state.list_walker = walker
     state.index_to_entry = idx_map
     agent_idx = next(k for k, v in idx_map.items() if v.name == AgentName("muted-agent"))
@@ -1646,13 +1729,15 @@ def test_update_row_mark_muted_entry() -> None:
 
 
 def test_toggle_mark_push_no_work_dir_shows_message() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     commands = {
         _BUILTIN_COMMAND_KEY_PUSH: CustomCommand(name="mark push", markable="yellow"),
     }
     state = _make_state(snapshot=make_board_snapshot(entries=(entry,)), commands=commands)
     state.mark_attr_names = ("mark_p",)
-    walker, idx_map = _build_board_widgets(make_board_snapshot(entries=(entry,)), _BUILTIN_COLUMN_DEFS)
+    walker, idx_map = _build_board_widgets(
+        make_board_snapshot(entries=(entry,)), _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS
+    )
     state.list_walker = walker
     state.index_to_entry = idx_map
     a_idx = next(k for k, v in idx_map.items() if v.name == AgentName("agent-a"))
@@ -1814,6 +1899,7 @@ def test_submit_batch_item_push_with_work_dir(tmp_path: Path) -> None:
         agent_id=AgentId.generate(),
         host_id=HostId.generate(),
         name=AgentName("agent-a"),
+        agent=make_agent_details(name="agent-a"),
         state=AgentLifecycleState.RUNNING,
         provider_name=ProviderInstanceName("local"),
         work_dir=tmp_path,
@@ -1942,7 +2028,7 @@ def test_execute_marks_skips_a_mark_whose_agent_is_no_longer_on_the_board() -> N
 
 
 def test_run_shell_command_submits_future() -> None:
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     a_idx = next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a"))
     state.list_walker.set_focus(a_idx)
@@ -1988,9 +2074,9 @@ def _extract_section_headings(walker: Any) -> list[str]:
 def test_build_board_widgets_default_section_order() -> None:
     entries = (
         make_board_entry(name="cooking"),
-        make_board_entry(name="merged", section=BoardSection.PR_MERGED),
+        make_board_entry(name="merged", section=SectionId("PR_MERGED")),
     )
-    walker, _ = _build_board_widgets(make_board_snapshot(entries=entries), _BUILTIN_COLUMN_DEFS)
+    walker, _ = _build_board_widgets(make_board_snapshot(entries=entries), _BUILTIN_COLUMN_DEFS, _DEFAULT_SECTIONS)
     headings = _extract_section_headings(walker)
     assert len(headings) == 2
     assert "Done" in headings[0]
@@ -2000,14 +2086,10 @@ def test_build_board_widgets_default_section_order() -> None:
 def test_build_board_widgets_custom_section_order_reverses() -> None:
     entries = (
         make_board_entry(name="cooking"),
-        make_board_entry(name="merged", section=BoardSection.PR_MERGED),
+        make_board_entry(name="merged", section=SectionId("PR_MERGED")),
     )
-    reversed_order = (BoardSection.STILL_COOKING, BoardSection.PR_MERGED)
-    walker, _ = _build_board_widgets(
-        make_board_snapshot(entries=entries),
-        _BUILTIN_COLUMN_DEFS,
-        section_order=reversed_order,
-    )
+    reversed_order = make_board_sections(section_order=["STILL_COOKING", "PR_MERGED"])
+    walker, _ = _build_board_widgets(make_board_snapshot(entries=entries), _BUILTIN_COLUMN_DEFS, reversed_order)
     headings = _extract_section_headings(walker)
     assert len(headings) == 2
     assert "In progress" in headings[0]
@@ -2017,28 +2099,16 @@ def test_build_board_widgets_custom_section_order_reverses() -> None:
 def test_build_board_widgets_section_order_omits_unlisted() -> None:
     entries = (
         make_board_entry(name="cooking"),
-        make_board_entry(name="merged", section=BoardSection.PR_MERGED),
+        make_board_entry(name="merged", section=SectionId("PR_MERGED")),
     )
-    only_merged = (BoardSection.PR_MERGED,)
+    only_merged = make_board_sections(section_order=["PR_MERGED"])
     walker, index_to_entry = _build_board_widgets(
-        make_board_snapshot(entries=entries),
-        _BUILTIN_COLUMN_DEFS,
-        section_order=only_merged,
+        make_board_snapshot(entries=entries), _BUILTIN_COLUMN_DEFS, only_merged
     )
     headings = _extract_section_headings(walker)
     assert len(headings) == 1
     assert "Done" in headings[0]
     assert len(index_to_entry) == 1
-
-
-def test_resolve_section_order_none_returns_default() -> None:
-    assert _resolve_section_order(None) == BOARD_SECTION_ORDER
-
-
-def test_resolve_section_order_custom_list() -> None:
-    custom = [BoardSection.STILL_COOKING, BoardSection.MUTED]
-    result = _resolve_section_order(custom)
-    assert result == (BoardSection.STILL_COOKING, BoardSection.MUTED)
 
 
 def test_last_nonempty_line_returns_last_meaningful_line() -> None:
@@ -2605,7 +2675,7 @@ def _make_prompt_state(
     agent_name: str = "agent-a",
 ) -> _KanpanState:
     """A state with one focused agent, `cmd` bound to `key`, and a loop to hold the overlay."""
-    entry = make_board_entry(name=agent_name, section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name=agent_name, section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.commands = {**state.commands, key: cmd}
     state.frame.footer = Text("keybinding-bar")
@@ -2860,8 +2930,8 @@ def test_open_prompt_captures_target_agent_against_later_focus_moves(tmp_path: P
     # still run against the agent that was focused when the prompt opened.
     marker = tmp_path / "captured-agent.txt"
     cmd = CustomCommand(name="tag", prompt="tag: ", command=_writes_input_to(marker))
-    entry_a = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
-    entry_b = make_board_entry(name="agent-b", section=BoardSection.STILL_COOKING)
+    entry_a = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
+    entry_b = make_board_entry(name="agent-b", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry_a, entry_b))
     state.commands = {**state.commands, "t": cmd}
     state.frame.footer = Text("keybinding-bar")
@@ -2987,8 +3057,8 @@ def test_open_prompt_refuses_to_stack_over_an_open_prompt() -> None:
 def _make_prompt_state_with_rows() -> _KanpanState:
     """Prompt state whose frame has a real ListBox body, so clicks can hit rows."""
     entries = (
-        make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING),
-        make_board_entry(name="agent-b", section=BoardSection.STILL_COOKING),
+        make_board_entry(name="agent-a", section=SectionId("STILL_COOKING")),
+        make_board_entry(name="agent-b", section=SectionId("STILL_COOKING")),
     )
     state = _make_state_with_walker(entries)
     state.frame.body = ListBox(state.list_walker)
@@ -3262,7 +3332,9 @@ def test_build_agent_row_muted_multi_link_cell_greys_every_run() -> None:
     so the row stays one continuous band of grey.
     """
     prs = _make_multi_pr_field(2482, (2392, PrState.MERGED))
-    entry = make_board_entry(section=BoardSection.MUTED, fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()})
+    entry = make_board_entry(
+        is_muted=True, section=SectionId("MUTED"), fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()}
+    )
     column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def()]
     widths = _compute_board_column_widths((entry,), column_defs)
 
@@ -3306,7 +3378,7 @@ def test_update_row_mark_with_a_multi_link_cell_ahead_of_the_name_column() -> No
     snapshot = make_board_snapshot(entries=(entry,))
     state = _make_state(snapshot=snapshot)
     column_defs = [_make_prs_def(), *_BUILTIN_COLUMN_DEFS]
-    walker, idx_map = _build_board_widgets(snapshot, column_defs)
+    walker, idx_map = _build_board_widgets(snapshot, column_defs, _DEFAULT_SECTIONS)
     state.list_walker = walker
     state.index_to_entry = idx_map
     agent_idx = next(k for k, v in idx_map.items() if v.name == AgentName("agent-a"))
@@ -3338,7 +3410,7 @@ def _make_search_state(entries: tuple[AgentBoardEntry, ...]) -> _KanpanState:
     snapshot = make_board_snapshot(entries=entries)
     state = _make_state(snapshot=snapshot)
     state.column_defs = column_defs
-    walker, idx_map = _build_board_widgets(snapshot, column_defs)
+    walker, idx_map = _build_board_widgets(snapshot, column_defs, _DEFAULT_SECTIONS)
     footer, footer_belt, footer_right = _build_footer(state.footer_left_attr)
     frame = _BoardFrame(body=ListBox(walker), footer=footer)
     frame.kanpan_state = state
@@ -3383,11 +3455,11 @@ def _highlighted_names(state: _KanpanState) -> list[str]:
 
 
 _SEARCH_ENTRIES = (
-    make_board_entry(name="lima-host-dir", section=BoardSection.PR_MERGED, cells={"pr": CellDisplay(text="#172")}),
-    make_board_entry(name="kanpan-peek", section=BoardSection.PR_MERGED, cells={"pr": CellDisplay(text="#140")}),
-    make_board_entry(name="kanpan-search", section=BoardSection.STILL_COOKING, cells={"pr": CellDisplay(text="")}),
+    make_board_entry(name="lima-host-dir", section=SectionId("PR_MERGED"), cells={"pr": CellDisplay(text="#172")}),
+    make_board_entry(name="kanpan-peek", section=SectionId("PR_MERGED"), cells={"pr": CellDisplay(text="#140")}),
+    make_board_entry(name="kanpan-search", section=SectionId("STILL_COOKING"), cells={"pr": CellDisplay(text="")}),
     make_board_entry(
-        name="release-candidate", section=BoardSection.STILL_COOKING, cells={"pr": CellDisplay(text="#118")}
+        name="release-candidate", section=SectionId("STILL_COOKING"), cells={"pr": CellDisplay(text="#118")}
     ),
 )
 
@@ -4855,7 +4927,7 @@ def _muted_snapshot_at(created: datetime, *, is_muted: bool, agent_id: AgentId |
             make_board_entry(
                 name="agent-a",
                 is_muted=is_muted,
-                section=BoardSection.MUTED if is_muted else BoardSection.STILL_COOKING,
+                section=SectionId("MUTED") if is_muted else SectionId("STILL_COOKING"),
                 fields=fields,
                 agent_id=agent_id,
             ),
@@ -4871,9 +4943,9 @@ def test_prefer_later_read_holds_the_row_against_a_fetch_that_read_it_earlier() 
     stale_fetch = _muted_snapshot_at(
         datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc), is_muted=False, agent_id=agent_id
     )
-    merged = _prefer_later_read(on_screen, stale_fetch, _LOCALLY_WRITTEN_FIELDS)
+    merged = _prefer_later_read(on_screen, stale_fetch, _LOCALLY_WRITTEN_FIELDS, _DEFAULT_SECTIONS)
     assert merged.entries[0].is_muted is True
-    assert merged.entries[0].section is BoardSection.MUTED
+    assert merged.entries[0].section == SectionId("MUTED")
 
 
 def test_prefer_later_read_yields_to_a_fetch_that_read_the_agent_afterwards() -> None:
@@ -4884,22 +4956,22 @@ def test_prefer_later_read_yields_to_a_fetch_that_read_the_agent_afterwards() ->
     later_fetch = _muted_snapshot_at(
         datetime(2027, 1, 1, 0, 5, tzinfo=timezone.utc), is_muted=False, agent_id=agent_id
     )
-    merged = _prefer_later_read(on_screen, later_fetch, _LOCALLY_WRITTEN_FIELDS)
+    merged = _prefer_later_read(on_screen, later_fetch, _LOCALLY_WRITTEN_FIELDS, _DEFAULT_SECTIONS)
     assert merged.entries[0].is_muted is False
-    assert merged.entries[0].section is BoardSection.STILL_COOKING
+    assert merged.entries[0].section == SectionId("STILL_COOKING")
 
 
 def test_prefer_later_read_leaves_an_agent_the_board_has_not_seen_before() -> None:
     on_screen = make_board_snapshot(entries=())
     fetch = _muted_snapshot_at(datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc), is_muted=True)
-    assert _prefer_later_read(on_screen, fetch, _LOCALLY_WRITTEN_FIELDS).entries[0].is_muted is True
+    assert _prefer_later_read(on_screen, fetch, _LOCALLY_WRITTEN_FIELDS, _DEFAULT_SECTIONS).entries[0].is_muted is True
 
 
 @pytest.mark.parametrize("is_local_only", (True, False), ids=("local", "full"))
 def test_a_refresh_that_predates_a_mute_no_longer_puts_the_row_back(is_local_only: bool, tmp_path: Path) -> None:
     # The whole flicker: `m` moves the row to MUTED, then a refresh already in flight lands
     # holding the value it read before the keypress and moves it back until the next read.
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.loop = _make_mock_loop()
     state.list_walker.set_focus(next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a")))
@@ -4926,14 +4998,14 @@ def test_a_refresh_that_predates_a_mute_no_longer_puts_the_row_back(is_local_onl
     _finish_refresh(state.loop, state)
 
     assert state.snapshot.entries[0].is_muted is True
-    assert state.snapshot.entries[0].section is BoardSection.MUTED
+    assert state.snapshot.entries[0].section == SectionId("MUTED")
     assert state.executor is not None
     state.executor.shutdown(wait=False, cancel_futures=True)
 
 
 def test_a_periodic_read_that_predates_a_mute_no_longer_puts_the_row_back() -> None:
     # Same race on the periodic tier, which runs often enough to be the likelier one to hit.
-    entry = make_board_entry(name="agent-a", section=BoardSection.STILL_COOKING)
+    entry = make_board_entry(name="agent-a", section=SectionId("STILL_COOKING"))
     state = _make_state_with_walker((entry,))
     state.loop = _make_mock_loop()
     state.list_walker.set_focus(next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a")))
@@ -4953,7 +5025,7 @@ def test_a_periodic_read_that_predates_a_mute_no_longer_puts_the_row_back() -> N
 
     assert state.snapshot is not None
     assert state.snapshot.entries[0].is_muted is True
-    assert state.snapshot.entries[0].section is BoardSection.MUTED
+    assert state.snapshot.entries[0].section == SectionId("MUTED")
     assert state.executor is not None
     state.executor.shutdown(wait=False, cancel_futures=True)
 
@@ -5230,19 +5302,77 @@ def _state_cell_segments_drawn(state: _KanpanState, *, is_focused: bool) -> list
     return cell_segments
 
 
-def _terminal_output_of_board_row(state: _KanpanState, *, is_256_color: bool, is_focused: bool) -> str:
-    """What a real 256- or 16-color terminal is sent to draw the one board row, with the board's palette."""
-    [index] = state.index_to_entry
-    canvas = state.list_walker[index].render((_TEST_SCREEN_COLS,), focus=is_focused)
+def _terminal_output_of_canvas(canvas: Any, palette: Sequence[Any], *, is_256_color: bool) -> str:
+    """What a real 256- or 16-color terminal is sent to draw `canvas` with `palette`."""
     output = io.StringIO()
     read_fd, write_fd = os.pipe()
     with os.fdopen(read_fd) as terminal_input, os.fdopen(write_fd, "w"):
         screen = Screen(input=terminal_input, output=output)
         screen.set_terminal_properties(colors=HIGH_COLOR_COUNT if is_256_color else 16)
-        screen.register_palette(state.loop.screen.registered_palette)
+        screen.register_palette(palette)
         with screen.start():
             screen.draw_screen((_TEST_SCREEN_COLS, canvas.rows()), canvas)
     return output.getvalue()
+
+
+def _terminal_output_of_board_row(state: _KanpanState, *, is_256_color: bool, is_focused: bool) -> str:
+    """What a real 256- or 16-color terminal is sent to draw the one board row, with the board's palette."""
+    [index] = state.index_to_entry
+    canvas = state.list_walker[index].render((_TEST_SCREEN_COLS,), focus=is_focused)
+    return _terminal_output_of_canvas(canvas, state.loop.screen.registered_palette, is_256_color=is_256_color)
+
+
+@pytest.mark.parametrize(
+    ("is_256_color", "drawn_title"),
+    [
+        pytest.param(True, "\x1b[0;38;5;40;49mWorking", id="256-color"),
+        pytest.param(False, "\x1b[0;39;49mWorking", id="16-color"),
+    ],
+)
+def test_a_section_title_is_drawn_in_its_256_color_where_the_terminal_supports_it(
+    is_256_color: bool, drawn_title: str
+) -> None:
+    sections = make_board_sections(sections=[{"id": "WORKING", "title": "Working", "when": "true", "color": "h40"}])
+    heading = Text(_format_section_heading(sections.section_by_id[SectionId("WORKING")], 2))
+
+    output = _terminal_output_of_canvas(
+        heading.render((_TEST_SCREEN_COLS,)), _build_section_palette(sections), is_256_color=is_256_color
+    )
+
+    assert drawn_title in output
+
+
+@pytest.mark.parametrize("is_256_color", [pytest.param(True, id="256-color"), pytest.param(False, id="16-color")])
+@pytest.mark.parametrize(
+    ("section_id", "heading_text", "title", "color"),
+    [
+        pytest.param("PR_MERGED", "Done - PR merged (2)", "Done", "light magenta", id="pr-merged"),
+        pytest.param("PR_CLOSED", "Cancelled - PR closed (2)", "Cancelled", "dark gray", id="pr-closed"),
+        pytest.param("PR_BEING_REVIEWED", "In review - PR pending (2)", "In review", "light cyan", id="pr-in-review"),
+        pytest.param("PR_DRAFT", "In progress - draft PR (2)", "In progress", "light blue", id="pr-draft"),
+        pytest.param("STILL_COOKING", "In progress - no PR yet (2)", "In progress", "yellow", id="still-cooking"),
+        pytest.param("PRS_FAILED", "In progress - PRs not loaded (2)", "In progress", "light red", id="prs-failed"),
+        pytest.param("MUTED", "Muted (2)", "Muted", "dark gray", id="muted"),
+    ],
+)
+def test_without_user_settings_each_section_heading_is_drawn_with_its_title_in_its_shipped_color(
+    section_id: str, heading_text: str, title: str, color: str, is_256_color: bool
+) -> None:
+    sections = make_board_sections()
+    heading = Text(_format_section_heading(sections.section_by_id[SectionId(section_id)], 2))
+    title_in_color = Text([("title", title), heading_text.removeprefix(title)])
+
+    drawn = _terminal_output_of_canvas(
+        heading.render((_TEST_SCREEN_COLS,)), _build_section_palette(sections), is_256_color=is_256_color
+    )
+
+    assert heading.get_text()[0] == heading_text
+    assert drawn == _terminal_output_of_canvas(
+        title_in_color.render((_TEST_SCREEN_COLS,)), [("title", color, "")], is_256_color=is_256_color
+    )
+    assert drawn != _terminal_output_of_canvas(
+        Text(heading_text).render((_TEST_SCREEN_COLS,)), [], is_256_color=is_256_color
+    )
 
 
 _STATE_CELL_COLOR_CASES = (
@@ -5405,7 +5535,7 @@ def test_refresh_display_flattens_a_muted_agents_state_cell_to_gray_whatever_its
         state=AgentLifecycleState.WAITING,
         turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 6, "rate_limit"),
         is_muted=True,
-        section=BoardSection.MUTED,
+        section=SectionId("MUTED"),
     )
     config = make_state_cell_config(state_colors=EXAMPLE_STATE_COLORS, state_age_colors=EXAMPLE_STATE_AGE_COLORS)
 

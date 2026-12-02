@@ -17,6 +17,10 @@ from imbue.mngr_kanpan.errors import KanpanError
 HIGH_COLOR_COUNT: Final[Literal[256]] = 256
 _HIGH_COLOR_TERM_MARKER: Final[str] = "256color"
 _TRUE_COLOR_COLORTERMS: Final[frozenset[str]] = frozenset({"truecolor", "24bit"})
+# The forms a configured color can take, for messages rejecting one.
+TERMINAL_COLOR_FORMS: Final[str] = (
+    "a 16-color name such as 'light red', 'h0' to 'h255', '#rgb', 'g0' to 'g100', or '' for the default text color"
+)
 
 
 class InvalidTerminalColorError(KanpanError, ValueError):

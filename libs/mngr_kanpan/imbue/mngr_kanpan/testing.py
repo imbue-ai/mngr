@@ -27,20 +27,27 @@ from imbue.mngr_kanpan.data_sources.github import AdditionalPrReference
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
-from imbue.mngr_kanpan.data_types import BoardSection
+from imbue.mngr_kanpan.data_types import BoardSections
 from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
-from imbue.mngr_kanpan.default_settings import load_kanpan_plugin_config
+from imbue.mngr_kanpan.default_settings import layer_over_default_settings
+from imbue.mngr_kanpan.primitives import SectionId
+from imbue.mngr_kanpan.sections import resolve_board_sections
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
 from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
 
 
-def make_host_details(provider_name: str = "local") -> HostDetails:
+def make_host_details(
+    provider_name: str = "local",
+    host_id: HostId | None = None,
+    host_state: HostState | None = None,
+) -> HostDetails:
     """Create a minimal HostDetails for testing."""
     return HostDetails(
-        id=HostId.generate(),
+        id=host_id or HostId.generate(),
         name="test-host",
         provider_name=ProviderInstanceName(provider_name),
+        state=host_state,
     )
 
 
@@ -53,6 +60,11 @@ def make_agent_details(
     labels: dict[str, str] | None = None,
     plugin: dict[str, Any] | None = None,
     agent_id: AgentId | None = None,
+    host_id: HostId | None = None,
+    host_state: HostState | None = None,
+    turn_end: TurnEnd | None = None,
+    background_tasks: Sequence[BackgroundTask] = (),
+    create_time: datetime | None = None,
 ) -> AgentDetails:
     """Create a minimal AgentDetails for testing."""
     return AgentDetails(
@@ -62,10 +74,12 @@ def make_agent_details(
         command=CommandString("claude"),
         work_dir=work_dir,
         initial_branch=initial_branch,
-        create_time=datetime.now(tz=timezone.utc),
+        create_time=create_time or datetime.now(tz=timezone.utc),
         start_on_boot=False,
         state=state,
-        host=make_host_details(provider_name),
+        turn_end=turn_end,
+        background_tasks=tuple(background_tasks),
+        host=make_host_details(provider_name, host_id=host_id, host_state=host_state),
         labels=labels or {},
         plugin=plugin or {},
     )
@@ -119,6 +133,7 @@ def make_additional_pr(number: int, state: PrState = PrState.OPEN) -> Additional
 
 
 TEST_BOARD_HOST_ID: HostId = HostId("host-" + "0" * 31 + "d")
+TEST_BOARD_SECTION_ID: SectionId = SectionId("STILL_COOKING")
 
 
 def make_background_tasks(*kinds: BackgroundTaskKind) -> tuple[BackgroundTask, ...]:
@@ -132,7 +147,7 @@ def make_board_entry(
     provider_name: str = "local",
     branch: str | None = None,
     is_muted: bool = False,
-    section: BoardSection = BoardSection.STILL_COOKING,
+    section: SectionId = TEST_BOARD_SECTION_ID,
     fields: Mapping[str, FieldValue] | None = None,
     cells: Mapping[str, CellDisplay] | None = None,
     agent_id: AgentId | None = None,
@@ -141,15 +156,34 @@ def make_board_entry(
     waiting_reason: WaitingReason | None = None,
     background_tasks: Sequence[BackgroundTask] = (),
     host_state: HostState | None = None,
+    labels: Mapping[str, str] | None = None,
+    create_time: datetime | None = None,
 ) -> AgentBoardEntry:
-    """Create an AgentBoardEntry for testing."""
+    """Create an AgentBoardEntry for testing, carrying an agent that agrees with it."""
+    effective_agent_id = agent_id or AgentId.generate()
+    # A fixed default host: tests that model "the same agent across two
+    # snapshots" pass the same agent_id and must land on the same instance
+    # key. Pass host_id explicitly to model agents on distinct hosts.
+    effective_host_id = host_id or TEST_BOARD_HOST_ID
+    agent = make_agent_details(
+        name=name,
+        state=state,
+        provider_name=provider_name,
+        initial_branch=branch,
+        labels=dict(labels or {}),
+        plugin={} if waiting_reason is None else {"claude": {"waiting_reason": str(waiting_reason)}},
+        agent_id=effective_agent_id,
+        host_id=effective_host_id,
+        host_state=host_state,
+        turn_end=turn_end,
+        background_tasks=background_tasks,
+        create_time=create_time,
+    )
     return AgentBoardEntry(
-        agent_id=agent_id or AgentId.generate(),
-        # A fixed default host: tests that model "the same agent across two
-        # snapshots" pass the same agent_id and must land on the same instance
-        # key. Pass host_id explicitly to model agents on distinct hosts.
-        host_id=host_id or TEST_BOARD_HOST_ID,
+        agent_id=effective_agent_id,
+        host_id=effective_host_id,
         name=AgentName(name),
+        agent=agent,
         state=state,
         turn_end=turn_end,
         waiting_reason=waiting_reason,
@@ -188,9 +222,16 @@ EXAMPLE_STATE_COLORS: Mapping[str, str] = {
 EXAMPLE_STATE_AGE_COLORS: Mapping[str, str] = {"1m": "h46", "1h": "h34", "1d": "h214", "7d": "h250", "older": "h240"}
 
 
+def _load_plugin_config(**raw_config: Any) -> KanpanPluginConfig:
+    """Raw TOML values over the default settings, as kanpan loads its plugin config at startup."""
+    return layer_over_default_settings(KanpanPluginConfig.model_construct(**raw_config))
+
+
 def make_state_cell_config(**raw_config: Any) -> StateCellConfig:
     """The STATE cell's config from raw TOML values over the default settings, as kanpan compiles it at startup."""
-    plugin_config = load_kanpan_plugin_config(
-        make_mngr_ctx_with_config(KanpanPluginConfig.model_construct(**raw_config))
-    )
-    return compile_state_cell_config(plugin_config)
+    return compile_state_cell_config(_load_plugin_config(**raw_config))
+
+
+def make_board_sections(**raw_config: Any) -> BoardSections:
+    """The board's sections from raw TOML values over the default settings, as kanpan resolves them at startup."""
+    return resolve_board_sections(_load_plugin_config(**raw_config))

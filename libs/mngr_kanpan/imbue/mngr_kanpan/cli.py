@@ -47,23 +47,24 @@ def _emit_board_data(
     plugin_config = load_kanpan_plugin_config(mngr_ctx)
     state_cell_config = compile_state_cell_config(plugin_config)
     data_sources = collect_data_sources(mngr_ctx)
+    columns, sections = resolve_board_layout(data_sources, plugin_config)
     cached_fields = load_field_cache(mngr_ctx, data_sources)
 
     fetch_result = fetch_board_snapshot(
         mngr_ctx,
         data_sources,
         cached_fields,
+        sections,
         include_filters=include_filters,
         exclude_filters=exclude_filters,
     )
     snapshot = with_state_cells(fetch_result.snapshot, now_utc(), state_cell_config)
-    columns, section_order = resolve_board_layout(data_sources, plugin_config)
 
     match output_format:
         case OutputFormat.JSON:
-            write_json_line(board_snapshot_to_json(snapshot, columns, section_order))
+            write_json_line(board_snapshot_to_json(snapshot, columns, sections))
         case OutputFormat.JSONL:
-            for entry_data in board_snapshot_to_jsonl_entries(snapshot, section_order):
+            for entry_data in board_snapshot_to_jsonl_entries(snapshot, sections.display_order):
                 write_json_line(entry_data)
             for error in snapshot.errors:
                 write_json_line({"event": "error", "message": error})
@@ -113,11 +114,12 @@ def kanpan(ctx: click.Context, **kwargs: Any) -> None:
 
 CommandHelpMetadata(
     key="kanpan",
-    one_line_description="TUI board showing agents grouped by lifecycle state with PR status",
+    one_line_description="TUI board showing agents grouped into sections with PR status",
     synopsis="mngr kanpan [--include CEL] [--exclude CEL] [--running] [--stopped] [--archived] [--active] [--local] [--remote] [--project PROJECT]",
-    description="""Launches a terminal UI that displays all mngr agents organized by their
-lifecycle state (RUNNING, RUNNING_BACKGROUND, WAITING, STOPPED, DONE, REPLACED,
-RUNNING_UNKNOWN_AGENT_TYPE, UNKNOWN).
+    description="""Launches a terminal UI that displays all mngr agents grouped into sections.
+By default the sections follow each agent's PR (done, in review, in progress,
+muted); `plugins.kanpan.sections` replaces them with your own CEL rules, and
+`plugins.kanpan.sort` orders the agents within each section.
 
 Each agent shows its name, current state, and associated GitHub PR information
 including PR number, state (open/closed/merged), and CI check status.

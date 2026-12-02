@@ -20,33 +20,29 @@ from imbue.mngr_kanpan.data_sources.github import CiStatus
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
-from imbue.mngr_kanpan.data_types import BoardSection
+from imbue.mngr_kanpan.data_types import BoardSectionConfig
 from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import CustomCommand
 from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
-from imbue.mngr_kanpan.data_types import section_label
+from imbue.mngr_kanpan.primitives import SectionId
 from imbue.mngr_kanpan.state_cell_config import KanpanStateCellConfigError
 from imbue.mngr_kanpan.state_cell_config import StateAgeBand
 from imbue.mngr_kanpan.state_cell_config import StateCellColors
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
 from imbue.mngr_kanpan.state_cell_config import StateCellPart
 from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
+from imbue.mngr_kanpan.testing import make_agent_details
+from imbue.mngr_kanpan.testing import make_board_entry
 
 
-def test_section_label_with_suffix() -> None:
-    assert section_label(BoardSection.PR_MERGED) == "Done - PR merged"
-    assert section_label(BoardSection.PR_BEING_REVIEWED) == "In review - PR pending"
+def test_section_label_joins_title_and_subtitle() -> None:
+    section = BoardSectionConfig(id=SectionId("PR_MERGED"), title="Done", subtitle="PR merged", when="true")
+    assert section.label == "Done - PR merged"
 
 
-def test_section_label_without_suffix() -> None:
-    assert section_label(BoardSection.MUTED) == "Muted"
-
-
-def test_section_label_covers_every_section() -> None:
-    # Every BoardSection must have prefix/suffix entries, or section_label raises KeyError.
-    for section in BoardSection:
-        assert section_label(section)
+def test_section_label_without_subtitle_is_the_title() -> None:
+    assert BoardSectionConfig(id=SectionId("MUTED"), title="Muted", when="is_muted").label == "Muted"
 
 
 def test_ci_status_color() -> None:
@@ -93,6 +89,7 @@ def test_agent_board_entry_construction() -> None:
         agent_id=AgentId.generate(),
         host_id=HostId.generate(),
         name=AgentName("my-agent"),
+        agent=make_agent_details(name="my-agent"),
         state=AgentLifecycleState.RUNNING,
         provider_name=ProviderInstanceName("local"),
     )
@@ -118,6 +115,7 @@ def test_agent_board_entry_with_fields() -> None:
         agent_id=AgentId.generate(),
         host_id=HostId.generate(),
         name=AgentName("my-agent"),
+        agent=make_agent_details(name="my-agent", state=AgentLifecycleState.DONE),
         state=AgentLifecycleState.DONE,
         provider_name=ProviderInstanceName("local"),
         branch="mngr/my-agent",
@@ -127,11 +125,18 @@ def test_agent_board_entry_with_fields() -> None:
     assert "pr" in entry.fields
 
 
+def test_agent_board_entry_dump_leaves_out_the_agent() -> None:
+    dumped = make_board_entry(name="dumped-agent", labels={"project": "mngr"}).model_dump(mode="json")
+    assert "agent" not in dumped
+    assert dumped["name"] == "dumped-agent"
+
+
 def test_board_snapshot_construction() -> None:
     entry = AgentBoardEntry(
         agent_id=AgentId.generate(),
         host_id=HostId.generate(),
         name=AgentName("agent-1"),
+        agent=make_agent_details(name="agent-1"),
         state=AgentLifecycleState.RUNNING,
         provider_name=ProviderInstanceName("local"),
     )

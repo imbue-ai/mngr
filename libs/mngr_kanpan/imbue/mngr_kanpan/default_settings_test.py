@@ -1,16 +1,19 @@
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from typing import Any
 
 import pytest
 
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import TurnEndKind
+from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.default_settings import KanpanDefaultSettingsError
 from imbue.mngr_kanpan.default_settings import _layer_setting
 from imbue.mngr_kanpan.default_settings import apply_default_settings
 from imbue.mngr_kanpan.default_settings import parse_default_settings
+from imbue.mngr_kanpan.sections import resolve_board_sections
 from imbue.mngr_kanpan.state_cell import compute_state_cell
 from imbue.mngr_kanpan.state_cell_config import StateAgeBand
 from imbue.mngr_kanpan.state_cell_config import StateCellColors
@@ -91,6 +94,59 @@ def test_any_setting_the_default_settings_set_is_layered_under_the_users(
 
     assert layered.header_status == expected_value
     assert layered.refresh_interval_seconds == 37.0
+
+
+_DEFAULT_DONE_SECTION: dict[str, Any] = {"id": "DONE", "title": "Done", "when": "true"}
+_USER_WORKING_SECTION: dict[str, Any] = {"id": "WORKING", "title": "Working", "when": 'state == "RUNNING"'}
+
+
+@pytest.mark.parametrize(
+    ("user_sections", "user_section_order", "expected_sections", "expected_section_order"),
+    (
+        pytest.param(None, None, [_DEFAULT_DONE_SECTION], ["DONE"], id="neither-set-takes-both-defaults"),
+        pytest.param([_USER_WORKING_SECTION], None, [_USER_WORKING_SECTION], None, id="sections-set-drops-the-order"),
+        pytest.param([], None, [], None, id="empty-sections-set-drops-the-order"),
+        pytest.param(
+            [_USER_WORKING_SECTION],
+            ["OTHER", "WORKING"],
+            [_USER_WORKING_SECTION],
+            ["OTHER", "WORKING"],
+            id="both-set-keeps-both",
+        ),
+        pytest.param(
+            None, ["OTHER", "DONE"], [_DEFAULT_DONE_SECTION], ["OTHER", "DONE"], id="order-set-keeps-sections"
+        ),
+    ),
+)
+def test_the_default_section_order_travels_with_the_default_sections(
+    user_sections: list[dict[str, Any]] | None,
+    user_section_order: list[str] | None,
+    expected_sections: list[dict[str, Any]],
+    expected_section_order: list[str] | None,
+) -> None:
+    user_config = KanpanPluginConfig.model_construct(sections=user_sections, section_order=user_section_order)
+
+    layered = apply_default_settings(user_config, {"sections": [_DEFAULT_DONE_SECTION], "section_order": ["DONE"]})
+
+    assert layered.sections == expected_sections
+    assert layered.section_order == expected_section_order
+
+
+def test_default_settings_whose_section_order_names_an_unknown_section_fail_with_a_one_line_error() -> None:
+    default_settings = parse_default_settings(
+        "[plugins.kanpan]\n"
+        'section_order = ["DONE", "DOEN"]\n'
+        "[[plugins.kanpan.sections]]\n"
+        'id = "DONE"\n'
+        'title = "Done"\n'
+        'when = "true"\n'
+    )
+
+    with pytest.raises(KanpanConfigError) as raised:
+        resolve_board_sections(apply_default_settings(KanpanPluginConfig(), default_settings))
+
+    assert str(raised.value).startswith("plugins.kanpan.section_order names 'DOEN', which is not a section")
+    assert "\n" not in str(raised.value)
 
 
 def test_tables_merge_key_by_key_at_every_depth() -> None:

@@ -27,7 +27,7 @@ class KanpanDataSourceError(KanpanError):
 
 
 class KanpanFieldTypeError(KanpanDataSourceError, TypeError):
-    """Raised when a field has an unexpected type during section classification."""
+    """Raised when a field slot holds a value of an unexpected type, e.g. a `muted` that is not a BoolField."""
 
     ...
 

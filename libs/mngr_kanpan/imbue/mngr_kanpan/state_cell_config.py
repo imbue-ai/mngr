@@ -16,6 +16,7 @@ from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.terminal_colors import InvalidTerminalColorError
+from imbue.mngr_kanpan.terminal_colors import TERMINAL_COLOR_FORMS
 from imbue.mngr_kanpan.terminal_colors import TerminalColor
 
 _STATE_CELL_PARTS_PATH: Final[str] = "plugins.kanpan.state_cell_parts"
@@ -29,9 +30,6 @@ _AGE_BOUND_UNITS: Final[Mapping[str, timedelta]] = {
     "h": timedelta(hours=1),
     "d": timedelta(days=1),
 }
-_COLOR_FORMS: Final[str] = (
-    "a 16-color name such as 'light red', 'h0' to 'h255', '#rgb', 'g0' to 'g100', or '' for the default text color"
-)
 
 
 class StateCellPart(LowerCaseStrEnum):
@@ -128,7 +126,7 @@ def _parse_color(value: str, location: str) -> TerminalColor:
         return TerminalColor(value)
     except InvalidTerminalColorError as e:
         raise KanpanStateCellConfigError(
-            f"{location} is {value!r}, which is not a color ({e}); use {_COLOR_FORMS}"
+            f"{location} is {value!r}, which is not a color ({e}); use {TERMINAL_COLOR_FORMS}"
         ) from e
 
 

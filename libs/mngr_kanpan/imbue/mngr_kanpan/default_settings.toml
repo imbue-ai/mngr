@@ -4,7 +4,61 @@
 
 [plugins.kanpan]
 state_cell_parts = ["age", "waiting_reason", "turn_end", "host_state"]
+# Where the sections at the end of this file sit on the board, top to bottom. It belongs to them:
+# once you set `sections` it no longer applies, so copy it along with them to keep this order.
+section_order = ["PR_MERGED", "PR_CLOSED", "PR_BEING_REVIEWED", "PR_DRAFT", "STILL_COOKING", "PRS_FAILED", "MUTED"]
 
 [plugins.kanpan.state_colors]
 RUNNING = "light green"
 WAITING = "light magenta"
+
+# The board's sections. An agent goes into the first one whose `when` holds for it.
+# `sections` is a list, so setting it replaces all of these: to change one, copy them all.
+
+[[plugins.kanpan.sections]]
+id = "MUTED"
+title = "Muted"
+when = "is_muted"
+color = "dark gray"
+
+[[plugins.kanpan.sections]]
+id = "PRS_FAILED"
+title = "In progress"
+subtitle = "PRs not loaded"
+when = 'fields.pr.kind == "pr_fetch_failed"'
+color = "light red"
+
+[[plugins.kanpan.sections]]
+id = "PR_MERGED"
+title = "Done"
+subtitle = "PR merged"
+when = 'fields.pr.state == "MERGED"'
+color = "light magenta"
+
+[[plugins.kanpan.sections]]
+id = "PR_CLOSED"
+title = "Cancelled"
+subtitle = "PR closed"
+when = 'fields.pr.state == "CLOSED"'
+color = "dark gray"
+
+[[plugins.kanpan.sections]]
+id = "PR_DRAFT"
+title = "In progress"
+subtitle = "draft PR"
+when = 'has(fields.pr.state) && fields.pr.state == "OPEN" && fields.pr.is_draft'
+color = "light blue"
+
+[[plugins.kanpan.sections]]
+id = "PR_BEING_REVIEWED"
+title = "In review"
+subtitle = "PR pending"
+when = 'fields.pr.state == "OPEN"'
+color = "light cyan"
+
+[[plugins.kanpan.sections]]
+id = "STILL_COOKING"
+title = "In progress"
+subtitle = "no PR yet"
+when = "true"
+color = "yellow"

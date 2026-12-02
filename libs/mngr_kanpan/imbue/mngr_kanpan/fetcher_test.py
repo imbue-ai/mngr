@@ -11,13 +11,9 @@ from pydantic import TypeAdapter
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import WaitingReason
-from imbue.mngr_kanpan.data_source import BoolField
-from imbue.mngr_kanpan.data_source import FIELD_CI
-from imbue.mngr_kanpan.data_source import FIELD_MUTED
 from imbue.mngr_kanpan.data_source import FIELD_PR
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSource
-from imbue.mngr_kanpan.data_source import KanpanFieldTypeError
 from imbue.mngr_kanpan.data_source import StringField
 from imbue.mngr_kanpan.data_sources.github import CiField
 from imbue.mngr_kanpan.data_sources.github import CiStatus
@@ -25,16 +21,13 @@ from imbue.mngr_kanpan.data_sources.github import CreatePrUrlField
 from imbue.mngr_kanpan.data_sources.github import GitHubDataSource
 from imbue.mngr_kanpan.data_sources.github import GitHubDataSourceConfig
 from imbue.mngr_kanpan.data_sources.github import PrFetchFailedField
-from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_sources.repo_paths import _parse_github_repo_path
 from imbue.mngr_kanpan.data_sources.repo_paths import repo_path_from_labels
-from imbue.mngr_kanpan.data_types import BoardSection
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.fetcher import _get_local_work_dir
 from imbue.mngr_kanpan.fetcher import _run_data_sources_parallel
 from imbue.mngr_kanpan.fetcher import _waiting_reason
 from imbue.mngr_kanpan.fetcher import collect_data_sources
-from imbue.mngr_kanpan.fetcher import compute_section
 from imbue.mngr_kanpan.fetcher import load_field_cache
 from imbue.mngr_kanpan.fetcher import save_field_cache
 from imbue.mngr_kanpan.plugin import _is_source_enabled
@@ -74,95 +67,6 @@ def test_repo_path_from_labels_with_remote() -> None:
 
 def test_repo_path_from_labels_without_remote() -> None:
     assert repo_path_from_labels({}) is None
-
-
-# compute_section
-
-
-def test_compute_section_muted() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_MUTED: BoolField(value=True, created=datetime(2026, 1, 1, 0, 0, 1, tzinfo=timezone.utc))
-    }
-    assert compute_section(fields) == BoardSection.MUTED
-
-
-def test_compute_section_muted_false() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_MUTED: BoolField(value=False, created=datetime(2026, 1, 1, 0, 0, 2, tzinfo=timezone.utc))
-    }
-    assert compute_section(fields) == BoardSection.STILL_COOKING
-
-
-def test_compute_section_no_pr() -> None:
-    fields: dict[str, FieldValue] = {}
-    assert compute_section(fields) == BoardSection.STILL_COOKING
-
-
-def test_compute_section_draft_pr() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_PR: make_pr_field(is_draft=True, created=datetime(2026, 1, 1, 0, 0, 3, tzinfo=timezone.utc))
-    }
-    assert compute_section(fields) == BoardSection.PR_DRAFT
-
-
-def test_compute_section_merged_pr() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_PR: make_pr_field(state=PrState.MERGED, created=datetime(2026, 1, 1, 0, 0, 4, tzinfo=timezone.utc))
-    }
-    assert compute_section(fields) == BoardSection.PR_MERGED
-
-
-def test_compute_section_closed_pr() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_PR: make_pr_field(state=PrState.CLOSED, created=datetime(2026, 1, 1, 0, 0, 5, tzinfo=timezone.utc))
-    }
-    assert compute_section(fields) == BoardSection.PR_CLOSED
-
-
-def test_compute_section_open_pr_no_ci() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_PR: make_pr_field(created=datetime(2026, 1, 1, 0, 0, 6, tzinfo=timezone.utc))
-    }
-    assert compute_section(fields) == BoardSection.PR_BEING_REVIEWED
-
-
-@pytest.mark.parametrize(
-    "ci_status",
-    [CiStatus.SUCCESS, CiStatus.FAILURE, CiStatus.PENDING, CiStatus.UNKNOWN],
-)
-def test_compute_section_open_pr_ignores_ci(ci_status: CiStatus) -> None:
-    # Regression: compute_section no longer dispatches on FIELD_CI for open PRs.
-    # An open, non-draft PR is always PR_BEING_REVIEWED regardless of CI status;
-    # PRS_FAILED is reserved for the "could not load PR data" case (see
-    # test_compute_section_pr_fetch_failed below).
-    fields: dict[str, FieldValue] = {
-        FIELD_PR: make_pr_field(created=datetime(2026, 1, 1, 0, 0, 7, tzinfo=timezone.utc)),
-        FIELD_CI: CiField(status=ci_status, created=datetime(2026, 1, 1, 0, 0, 8, tzinfo=timezone.utc)),
-    }
-    assert compute_section(fields) == BoardSection.PR_BEING_REVIEWED
-
-
-def test_compute_section_pr_fetch_failed() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_PR: PrFetchFailedField(repo="org/repo", created=datetime(2026, 1, 1, 0, 0, 9, tzinfo=timezone.utc))
-    }
-    assert compute_section(fields) == BoardSection.PRS_FAILED
-
-
-def test_compute_section_wrong_muted_type() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_MUTED: StringField(value="yes", created=datetime(2026, 1, 1, 0, 0, 10, tzinfo=timezone.utc))
-    }
-    with pytest.raises(KanpanFieldTypeError, match="Expected BoolField"):
-        compute_section(fields)
-
-
-def test_compute_section_wrong_pr_type() -> None:
-    fields: dict[str, FieldValue] = {
-        FIELD_PR: StringField(value="oops", created=datetime(2026, 1, 1, 0, 0, 11, tzinfo=timezone.utc))
-    }
-    with pytest.raises(KanpanFieldTypeError, match="Expected PrField"):
-        compute_section(fields)
 
 
 # _run_data_sources_parallel

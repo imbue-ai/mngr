@@ -13,6 +13,8 @@ from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 
 DEFAULT_SETTINGS_FILE_NAME: Final[str] = "default_settings.toml"
 _DEFAULT_SETTINGS_DESCRIPTION: Final[str] = f"kanpan's default settings ({DEFAULT_SETTINGS_FILE_NAME})"
+# Settings whose default belongs to another setting's default, and so is dropped once the user sets that other one.
+_DEFAULT_TRAVELS_WITH: Final[Mapping[str, str]] = {"section_order": "sections"}
 
 
 class KanpanDefaultSettingsError(KanpanConfigError):
@@ -70,6 +72,13 @@ def _layer_setting(default_value: Any, user_value: Any) -> Any:
 
 
 @pure
+def _is_default_dropped(key: str, user_value_by_key: Mapping[str, Any]) -> bool:
+    """Whether the user set the setting the default for `key` travels with."""
+    lead_key = _DEFAULT_TRAVELS_WITH.get(key)
+    return lead_key is not None and user_value_by_key[lead_key] is not None
+
+
+@pure
 def apply_default_settings(
     plugin_config: KanpanPluginConfig, default_settings: Mapping[str, Any]
 ) -> KanpanPluginConfig:
@@ -79,13 +88,16 @@ def apply_default_settings(
         *(
             (key, _layer_setting(default_value, user_value_by_key[key]))
             for key, default_value in default_settings.items()
+            if not _is_default_dropped(key, user_value_by_key)
         )
     )
 
 
+def layer_over_default_settings(plugin_config: KanpanPluginConfig) -> KanpanPluginConfig:
+    """`plugin_config` over the default settings file kanpan ships."""
+    return apply_default_settings(plugin_config, parse_default_settings(read_default_settings_text()))
+
+
 def load_kanpan_plugin_config(mngr_ctx: MngrContext) -> KanpanPluginConfig:
     """Kanpan's settings: the user's merged mngr settings over the default settings file kanpan ships."""
-    return apply_default_settings(
-        mngr_ctx.get_plugin_config(PLUGIN_NAME, KanpanPluginConfig),
-        parse_default_settings(read_default_settings_text()),
-    )
+    return layer_over_default_settings(mngr_ctx.get_plugin_config(PLUGIN_NAME, KanpanPluginConfig))

@@ -19,11 +19,12 @@ from imbue.mngr.utils.cel_utils import apply_compiled_cel_filters
 from imbue.mngr.utils.cel_utils import compile_cel_filters
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_sources.github import PrFetchFailedField
-from imbue.mngr_kanpan.data_types import BoardSection
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.header_status import KanpanHeaderStatusError
 from imbue.mngr_kanpan.header_status import compile_header_status
 from imbue.mngr_kanpan.header_status import render_header_status
+from imbue.mngr_kanpan.primitives import SectionId
+from imbue.mngr_kanpan.sections import default_board_sections
 from imbue.mngr_kanpan.testing import make_agent_details
 from imbue.mngr_kanpan.testing import make_background_tasks
 from imbue.mngr_kanpan.testing import make_board_entry
@@ -31,7 +32,7 @@ from imbue.mngr_kanpan.testing import make_board_snapshot
 from imbue.mngr_kanpan.testing import make_pr_field
 
 _RUNNING = '{state == "RUNNING"}'
-_ALL_SECTIONS: tuple[BoardSection, ...] = tuple(BoardSection)
+_ALL_SECTIONS: tuple[SectionId, ...] = default_board_sections().display_order
 
 
 # Compilation
@@ -116,8 +117,8 @@ def test_render_counts_by_state() -> None:
 def test_render_counts_by_section() -> None:
     snapshot = make_board_snapshot(
         entries=(
-            make_board_entry(name="a", section=BoardSection.PR_MERGED),
-            make_board_entry(name="b", section=BoardSection.STILL_COOKING),
+            make_board_entry(name="a", section=SectionId("PR_MERGED")),
+            make_board_entry(name="b", section=SectionId("STILL_COOKING")),
         )
     )
     status = compile_header_status('{section == "PR_MERGED"} merged')
@@ -274,12 +275,12 @@ def test_render_ignores_entries_in_sections_the_board_omits() -> None:
     """Counts follow a customized section order, as the board and `--format json` do."""
     snapshot = make_board_snapshot(
         entries=(
-            make_board_entry(name="a", section=BoardSection.STILL_COOKING),
-            make_board_entry(name="b", section=BoardSection.MUTED),
+            make_board_entry(name="a", section=SectionId("STILL_COOKING")),
+            make_board_entry(name="b", section=SectionId("MUTED")),
         )
     )
     status = compile_header_status(f"{_RUNNING} running / {{total}}")
-    assert render_header_status(status, snapshot, (BoardSection.STILL_COOKING,)) == "1 running / 1"
+    assert render_header_status(status, snapshot, (SectionId("STILL_COOKING"),)) == "1 running / 1"
 
 
 def test_render_several_counts() -> None:

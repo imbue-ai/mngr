@@ -60,7 +60,7 @@ from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.primitives import ErrorBehavior
 from imbue.mngr.primitives import OutputFormat
 from imbue.mngr.utils.cel_utils import compile_cel_sort_keys
-from imbue.mngr.utils.cel_utils import evaluate_cel_sort_key
+from imbue.mngr.utils.cel_utils import sort_by_cel_keys
 from imbue.mngr.utils.terminal import ANSI_DIM_GRAY
 from imbue.mngr.utils.terminal import ANSI_ERASE_LINE
 from imbue.mngr.utils.terminal import ANSI_RESET
@@ -1027,64 +1027,14 @@ def _format_value_as_string(value: Any) -> str:
 _BRACKET_PATTERN = re.compile(r"^([^\[]+)(?:\[([^\]]+)\])?$")
 
 
-def _typed_cel_sort_key(value: Any) -> tuple[int, Any]:
-    """Return a ``(type_rank, comparable)`` key that orders ``value`` within its type.
-
-    The leading rank groups values by type so values of different types are never
-    compared to one another (which would raise). celpy's ``IntType`` / ``DoubleType``
-    / ``StringType`` are ``int`` / ``float`` / ``str`` subclasses, so CEL values
-    match the ``isinstance`` checks here.
-    """
-    if isinstance(value, (int, float)):
-        return (0, value)
-    if isinstance(value, str):
-        return (1, value)
-    return (2, str(value))
-
-
-class _CelSortKeyExtractor:
-    """Extracts a sort key from an (agent, cel_context) pair for a single CEL expression."""
-
-    program: Any
-    is_descending: bool
-
-    def __call__(self, pair: tuple[AgentDetails, dict[str, Any]]) -> tuple[int, tuple[int, Any]]:
-        _, ctx = pair
-        value = evaluate_cel_sort_key(self.program, ctx)
-        if value is None:
-            # reverse=is_descending flips the whole key, so the leading none-rank
-            # is inverted to keep missing values at the end in both directions.
-            return (1, (2, "")) if not self.is_descending else (0, (2, ""))
-        return (0, _typed_cel_sort_key(value)) if not self.is_descending else (1, _typed_cel_sort_key(value))
-
-
 def _sort_agents_by_cel(
     agents: list[AgentDetails],
     compiled_sort_keys: Sequence[tuple[Any, bool]],
 ) -> list[AgentDetails]:
-    """Sort agents using compiled CEL sort key expressions.
-
-    Supports multiple sort keys with per-key direction (asc/desc).
-    Uses stable multi-pass sorting: sorts by each key in reverse order
-    of significance so the most significant key dominates.
-    """
+    """Sort agents by compiled CEL sort keys, each evaluated against the agent's `--include` context."""
     if not compiled_sort_keys or not agents:
         return agents
-
-    # Precompute CEL contexts once for all agents
-    cel_contexts = [build_agent_cel_context(agent) for agent in agents]
-
-    # Pair agents with their precomputed contexts for sorting
-    paired: list[tuple[AgentDetails, dict[str, Any]]] = list(zip(agents, cel_contexts, strict=True))
-
-    # Sort by each key in reverse order of significance (stable sort preserves earlier orderings)
-    for program, is_descending in reversed(compiled_sort_keys):
-        extractor = _CelSortKeyExtractor()
-        extractor.program = program
-        extractor.is_descending = is_descending
-        paired.sort(key=extractor, reverse=is_descending)
-
-    return [agent for agent, _ in paired]
+    return sort_by_cel_keys(agents, [build_agent_cel_context(agent) for agent in agents], compiled_sort_keys)
 
 
 def _reject_schema_conflicts(opts: ListCliOptions) -> None:
