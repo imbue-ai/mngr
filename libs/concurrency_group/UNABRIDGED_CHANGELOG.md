@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+New `get_frame_code_name` and `get_frame_stack_code_names` in `thread_utils` give a frame's `module.qualname`, or that of every frame on its stack, with no file paths or locals, so the result is safe to log. `RunningProcess.get_reader_thread_stack` now uses them; its output is unchanged.
+
 ## 2026-11-16
 
 Stopping a process now stops everything that process spawned, instead of only the process itself. `is_own_process_group`, which spawns a child as the leader of a session and process group of its own and signals that group on shutdown, is now on by default for `run_process_in_background`, `run_process_to_completion`, `run_background` and `run_local_command_modern_version`. The group is also SIGKILLed once the child has exited, whether on SIGTERM or on its own, so a wrapper that started work in the background and left does not leave that work running. Previously only the direct child was signalled by default: its descendants were reparented onto init and survived indefinitely, which is the shape behind a family of "a test starts a process that outlives it" CI failures (MIND-248, MIND-313, MIND-314).

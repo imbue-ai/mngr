@@ -22,6 +22,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: A click outside the sign-in dialog no longer cancels the sign-in; Cancel or Escape still close it.
 - Changed: First-run styling: the loading screen uses the first run's cream, the sign-in dialog is a white card with black text, light-mode tooltips are black, main buttons are smaller, and the Share button has a new icon.
 - Changed: The workspace docs describe user apps: their self-contained directory, record under `system/config/apps/`, generated program files and skill links, the app SDK, and dev and published repositories.
+- Changed: When stopping a warm mngr process times out, the error report carries a `live_thread_stacks` extra naming each live thread's code-name stack and any loguru handler it is inside, identifying the holder of a stuck logging lock; backend shutdown also logs how many paramiko SSH transports (and `ProxyCommand` ones) are still running.
 
 ### Fixed
 

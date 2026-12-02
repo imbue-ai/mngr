@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+Added `ImbueCloudConnectorClient.admin_resize_machine`, the admin-key client for the connector's operator machine-resize route, used by the new `minds-admin machines resize`.
+
 ## 2026-11-25
 
 - Fixed: A gen-2 workspace's earlyoom no longer sheds chats and backups while most of its memory cap is reclaimable file cache. The slice VM's published headroom (`/mngr-vol/.host-meminfo`) now counts the file cache on both LRU lists and the reclaimable slab, less a fixed 400 MiB reserve, in place of the inactive file cache alone. Existing slice VMs keep the old script until `minds-admin install-vm-guest-units --apply` replaces it.

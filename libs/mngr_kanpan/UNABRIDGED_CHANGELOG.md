@@ -4,6 +4,54 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+The board now tracks remote agents' state across refreshes. Each refresh re-reads every provider instead of answering from the listing taken when kanpan started, so an agent whose Modal (or other cloud) host was started after launch no longer shows `STOPPED` while it runs; refreshes list agents one at a time, so one started while another is listing waits for it.
+
+Added: the board's `PRS` column also lists the pull requests opened from other repositories an agent checked out inside its work dir. They follow the agent's own, written as `<repo name>#<number>` (e.g. `+PR, default-workspace-template#1264`), each with its own link and state color.
+
+- New `nested_repo_globs` names where those repositories live, as globs relative to an agent's work dir. Its default, `[".external_worktrees/*"]`, ships in the default settings file; your list replaces it and `[]` turns this off. A glob that is not a relative path inside the work dir, or that uses `**`, stops kanpan at startup with a one-line error.
+
+- Each matching directory that holds a `.git` entry (a clone or a linked worktree) is read like the agent's own worktree: its checked-out branch plus its reflog's branches, under the GitHub repository its `origin` names. Local agents only. The lookups ride the board's one search.
+
+- The cell's first entry, the row's section and the `CI`, `CONFLICTS` and `UNRESOLVED` columns still follow the agent's recorded branch.
+
+- `--format json`: each `additional_prs` entry gains `repo`, the nested repository as `owner/name` (`null` for a PR in the agent's own repository).
+
+- Repository names are matched case-insensitively, so a remote that spells its repository in another case than GitHub does still finds its PRs.
+
+Fixed: a cell wider than the terminal no longer makes its column, and every column after it, disappear from the board. When the columns together are wider than the terminal, the widest one gives up the difference, down to its header's width at the least: its longer cells are cut and end in `…`, and every other column keeps its text. The last column follows the same rule, so a long cell in it no longer wraps onto further lines. The layout follows terminal resizes, and the entries of a cut `PRS` cell that stay visible keep their links. On a terminal too narrow even for that, the columns that do not fit are not drawn, as before.
+
+Fixed: a column is sized by the terminal columns its widest cell occupies, so a cell holding wide characters (CJK, most emoji) is drawn on one line instead of wrapping to a second.
+
+Changed: the `PRS` cell names each nested repository once, ahead of its pull requests, instead of once per pull request: `#1036, #2742 · default-workspace-template #741, #597` and `+PR · default-workspace-template #970, #989`. Every `#N` keeps its own link and state color, and `--format json` carries the same text in `cells.pr.text`.
+
+Changed: the board's sections are rules you write. Each `[[plugins.kanpan.sections]]` table has an `id`, a `title`, an optional `subtitle` and `color`, and a CEL `when`; an agent goes into the first section whose `when` holds. `section_order` sets the display order apart from that matching order.
+
+- A rule reads what `mngr list --include` reads about an agent (`labels.project`, `host.provider`, `state`, `turn_end`, `background_tasks`, `plugin.<harness>.waiting_reason`, `idle`, ...) plus the board's `fields.<column>`, `cells.<column>` and `is_muted`.
+
+- An agent no rule matches goes into a built-in `Other - no section matched` section, so no agent drops off the board. A rule that cannot be evaluated for an agent does not hold for it and is logged once, not once per agent.
+
+- The seven PR sections ship as the `sections` and `section_order` of kanpan's default settings file (`mngr kanpan --print-default-settings`), with today's ids, order and heading colors, so a board with no section settings looks as it does today. `section_order` alone still reorders or hides them. Setting `sections` replaces them, and the default `section_order` with them.
+
+- New `sort` orders the rows in each section, with `mngr list --sort`'s syntax and semantics (default `create_time`). Rows it ranks equal stay in name order, so they keep their places across refreshes.
+
+- A muted row greys out whatever section it is in. Bad `sections`, `section_order` or `sort` stop kanpan at startup with a one-line error.
+
+Changed: the board's `STATE` column shows what mngr publishes about an agent, word for word, as `<state> [<age>] [· <reason>]`: e.g. `WAITING 2h`, `WAITING · PERMISSIONS`, `WAITING 6h · FAILED rate_limit`, `STOPPED · host PAUSED`.
+
+- The age is the time since the agent's last turn ended (`now`, then `5m`, `6h`, `2d`). `RUNNING` has none: mngr publishes no turn-start time.
+
+- New `state_cell_parts` picks which published fields the cell shows; `background_tasks` (kinds counted, e.g. `2 SHELL, 1 SUBAGENT`) is off by default.
+
+- New `[plugins.kanpan.state_colors]` colors the cell by a published value and `[plugins.kanpan.state_age_colors]` colors the age by how old it is; the README has an example palette. Board colors may be 256-color values such as `h40`, which kanpan uses when the terminal supports them.
+
+- Defaults ship as a TOML file in the package, which kanpan reads under your mngr settings on every launch: a setting you set replaces the file's, a table such as `state_colors` merges key by key, and `""` clears a color. `RUNNING` and `WAITING` keep today's colors. `mngr kanpan --print-default-settings` prints the file.
+
+- Bad settings stop kanpan at startup with a one-line error. Search matches the whole cell (`/FAILED`).
+
+- `--format json` entries carry `turn_end`, `waiting_reason`, `background_tasks` and `host_state` (the shapes `mngr list` uses) and the cell as `cells.state`; header counts can read them.
+
 ## 2026-11-09
 
 Test-only (MIND-182): `test_ratchets.py` declares `pytest.mark.ratchet_scan(_DIR)` in place of the unused `xdist_group` marker, so this project's ratchet tests load their file scan during pytest setup instead of inside the first ratchet test's 10s timeout.

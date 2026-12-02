@@ -1,1 +1,0 @@
-At the end of the desktop backend's shutdown, an info line records how many paramiko SSH transport threads are still running, how many of them run through a `ProxyCommand`, and how many of those are still active. Only atexit hooks and garbage-collection finalizers close these afterwards.

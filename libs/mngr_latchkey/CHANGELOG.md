@@ -47,6 +47,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: `mngr latchkey register-agent` adopts the remote machine's policy before registering and pushing, so grants made from another computer survive.
 - Fixed: A provider that cannot reach its backend while opening a remote host's outer host (e.g. a brief DNS failure) is treated as a transient wiring failure and retried, instead of reported as an error at once (or, in VPS gateway provisioning, escaping the worker thread).
 - Fixed: `mngr latchkey forward` no longer reports `InvalidConcurrencyGroupStateError` to Sentry when VPS gateway provisioning or a SIGHUP provider reload races with shutdown; it logs at debug instead.
+- Fixed: A host permissions file with grants but no per-agent Minds API gate is repaired on the next agent registration or agent-list sync, instead of every such edit failing with "is missing the 'minds-api-proxy-per-agent-unauthorized' scope schema"; existing grants are kept.
 
 ### Security
 

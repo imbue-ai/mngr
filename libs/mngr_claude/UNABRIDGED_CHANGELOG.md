@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+A claude agent with `auto_allow_permissions` reads RUNNING while a tool call that mngr's hook approved runs. It used to read WAITING with `waiting_reason` `PERMISSIONS` from the moment Claude asked until the tool finished, with no prompt on screen, in `mngr list` and everything else that reads the state, and `mngr message` refused to send to it for that long.
+
+A prompt Claude leaves on screen whatever a hook answers still reads `PERMISSIONS` on such an agent: a question (`AskUserQuestion`) or a plan approval (`ExitPlanMode`) at once, and any other, such as one for an MCP tool that requires your input, once Claude sends its `permission_prompt` notification a few seconds after the prompt appears. Agents without `auto_allow_permissions` get the same hooks as before, and an existing agent gets the new hooks from `mngr upgrade`.
+
+New `harness_internals(harness="claude")` release tests pin the Claude Code behaviour these hooks rely on. The README documents `waiting_reason`.
+
 ## 2026-11-25
 
 The release test that holds mngr's list of Claude Code background-task labels to the installed claude no longer fails when a newer Claude Code stops giving a label the Stop hook records as `OTHER` either way. Claude Code 2.1.329 dropped `memory import`, which turned the `test-claude-internals-latest` release job red and would have blocked the next mngr release. The test now fails when the installed claude gives a label mngr does not list, when the pinned claude does not give a label mngr lists, or when any other claude does not give a label the hook names; a missing `OTHER` label on a claude other than the pinned one is a pytest warning.

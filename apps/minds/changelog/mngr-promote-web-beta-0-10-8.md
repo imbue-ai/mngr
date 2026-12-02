@@ -1,1 +1,0 @@
-Web beta moves to workspace template `minds-v0.10.8`: `[web_channels.beta]` now points at `minds-v0.10.8`, so browser-created workspaces on beta lease the pool baked at that tag (27 in US-EAST-VA and 7 in US-WEST-OR). Desktop beta is on Imbue Studio 0.10.8, and stable stays on 0.10.5.

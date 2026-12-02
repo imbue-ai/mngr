@@ -20,6 +20,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `mngr list`, `mngr observe` and `AgentDetails` publish `turn_end` (`kind` `COMPLETED`/`FAILED`/`INTERRUPTED`, `native_type`, `ended_at`), recorded by each harness plugin (shell scripts use `mngr_turn_end_write`); null while a turn is open or when the harness records none.
 - Added: `mngr upgrade` rewrites mngr-generated files for existing agents, local or on remote hosts over SSH, to this mngr's versions without recreating them (`--dry-run`, `--force`, `--on-error abort`); agent types opt in via `UpgradableAgentMixin`, and exit code 9 (`EXIT_CODE_AGENTS_NOT_UPGRADED`) means an agent was skipped. It never starts a host: agents on a non-running or unreachable host are skipped as `NOT_IDLE`; remote agents are named `NAME@HOST.PROVIDER`, and JSON entries carry `host`.
 - Added: `InteractiveTuiAgent._on_message_taken_before_turn` hook (no-op by default), called when a strict send no probe confirmed is settled from the screen as taken.
+- Added: `imbue.mngr.utils.cel_utils.sort_by_cel_keys` (the sorting behind `mngr list --sort`) and `is_tolerant_miss` are public.
+- Added: The exit-time close of cached provider instances logs each instance it closes and a final count, including how many paramiko SSH transports (and `ProxyCommand` ones) remain, at info when a `ProxyCommand` transport is still running; new `outer_host.take_ssh_transport_census()` counts them.
 
 ### Changed
 

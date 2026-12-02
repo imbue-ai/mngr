@@ -1,1 +1,0 @@
-New `get_frame_code_name` and `get_frame_stack_code_names` in `thread_utils` give a frame's `module.qualname`, or that of every frame on its stack, with no file paths or locals, so the result is safe to log. `RunningProcess.get_reader_thread_stack` now uses them; its output is unchanged.

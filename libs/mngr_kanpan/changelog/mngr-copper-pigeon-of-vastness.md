@@ -1,1 +1,0 @@
-The board now tracks remote agents' state across refreshes. Each refresh re-reads every provider instead of answering from the listing taken when kanpan started, so an agent whose Modal (or other cloud) host was started after launch no longer shows `STOPPED` while it runs; refreshes list agents one at a time, so one started while another is listing waits for it.

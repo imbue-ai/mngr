@@ -12,6 +12,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: A provisioned host container runs the image's `/usr/local/bin/mngr-container-start-hook`, detached, after restarting sshd on every container (re)start.
 - Added: The provider's unreachable-daemon error names the fix ("start Docker", or "start Docker on <host>" for a remote daemon).
 - Added: `mngr upgrade` upgrades agents on Docker hosts over SSH, skipping those on a stopped Docker host (with the `mngr start` command) without starting it.
+- Added: Diagnostic logs for `ssh://` daemons: failed docker-py client builds (exception class, whether during API version negotiation, whether the SSH connection was released; repeated unreleased failures logged at info on a doubling schedule) and provider close (transport still active, via `ProxyCommand`). No hosts, addresses or `ProxyCommand` strings are logged.
 
 ### Fixed
 

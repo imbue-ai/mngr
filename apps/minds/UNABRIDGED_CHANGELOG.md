@@ -4,6 +4,26 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+The desktop app's dependency cooldown no longer exempts Electron 45.1.0 or zod 4.6.7, both now older than its 14-day window.
+
+The release runbook says what a release cut from a branch gets on the public repository: no tag, so `install-linux.sh --version` cannot name it, and `--version latest` resolves the newest release that has one.
+
+Beta moves to Imbue Studio 0.10.8 on mac and Linux: `[channels.beta]` points at build `261201ke6sjatgd` (version 0.10.8, `fallback_branch` `minds-v0.10.8`, 100%, mac gated at `minimumSystemVersion` 22.0.0). `[web_channels.beta]` stays at `minds-v0.10.5` until the pool is baked at `minds-v0.10.8` for beta's browser creates. Alpha is on 0.10.8 and stable stays on 0.10.5.
+
+Stable moves to Imbue Studio 0.10.8 on mac and Linux at 100%: `[channels.stable]` points at build `261201ke6sjatgd` (version 0.10.8, `fallback_branch` `minds-v0.10.8`, mac gated at `minimumSystemVersion` 22.0.0). `[web_channels.stable]` moves to `minds-v0.10.8` in a separate change, once the pool is baked at that tag.
+
+Web beta moves to workspace template `minds-v0.10.8`: `[web_channels.beta]` now points at `minds-v0.10.8`, so browser-created workspaces on beta lease the pool baked at that tag (27 in US-EAST-VA and 7 in US-WEST-OR). Desktop beta is on Imbue Studio 0.10.8, and stable stays on 0.10.5.
+
+Web stable moves to workspace template `minds-v0.10.8`: `[web_channels.stable]` now points at `minds-v0.10.8`, so browser-created workspaces on stable lease the pool baked at that tag (74 slices in total, 37 in each of US-EAST-VA and US-WEST-OR). Desktop stable is on Imbue Studio 0.10.8 at 100%, and beta is on 0.10.8.
+
+Records the minds-v0.10.8 patch release (tags, build, channel moves, production bake and merge-back) in the deploy history, and resets the next-deploy checklist to stable.
+
+At the end of the desktop backend's shutdown, an info line records how many paramiko SSH transport threads are still running, how many of them run through a `ProxyCommand`, and how many of those are still active. Only atexit hooks and garbage-collection finalizers close these afterwards.
+
+When stopping a warm mngr process times out (`Timed out stopping a warm mngr process`), the error report now carries a `live_thread_stacks` extra: one line per live thread with its name and code-name stack, and, for every thread inside a loguru handler, which handler (its sink) it is in. Threads inside a handler come first. When the stop's reader thread is stuck waiting for a logging lock, this names the thread holding that lock and where its write is stuck, which tells a blocked stderr pipe apart from a stalled JSONL log file.
+
 ## 2026-11-30
 
 Alpha moves to Imbue Studio 0.10.8 on mac and Linux: `[channels.alpha]` points at build `261201ke6sjatgd` (version 0.10.8, `fallback_branch` `minds-v0.10.8`, 100%, mac gated at `minimumSystemVersion` 22.0.0). 0.10.8 is a patch over 0.10.7 that fixes window layouts lost after an update and skips the "Workspace isn't responding" notification for connection failures. `[web_channels.alpha]` stays at `minds-v0.10.7` until a pool is baked at `minds-v0.10.8`. Beta and stable stay on 0.10.5.

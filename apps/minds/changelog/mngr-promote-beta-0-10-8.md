@@ -1,1 +1,0 @@
-Beta moves to Imbue Studio 0.10.8 on mac and Linux: `[channels.beta]` points at build `261201ke6sjatgd` (version 0.10.8, `fallback_branch` `minds-v0.10.8`, 100%, mac gated at `minimumSystemVersion` 22.0.0). `[web_channels.beta]` stays at `minds-v0.10.5` until the pool is baked at `minds-v0.10.8` for beta's browser creates. Alpha is on 0.10.8 and stable stays on 0.10.5.

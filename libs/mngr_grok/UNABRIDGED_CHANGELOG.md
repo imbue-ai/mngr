@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+grok agents no longer write `plugin/grok/background_tasks.json`, the copy of each root end-of-turn `Stop`'s `backgroundTasks` that nothing read. The `background_tasks/task-<id>` records that `mngr list` publishes as `background_tasks` are unchanged. An agent created before this change keeps writing the file until `mngr upgrade <name>` or `mngr create <name> --reuse --update`, and both leave the last copy in place.
+
 ## 2026-11-24
 
 `test_press_key_chord_returns_once_grok_reports_the_cancelled_turn_s_end_after_going_idle` no longer fails intermittently with `assert 'event=stop_cancelled' in ...`. Its scripted pane runs grok's StopCancelled hook in the background, and `press_key_chord` correctly returns once that hook removes the cancelled turn's record. The hook writes its log line only after that, so the test could read the log first. The test now waits for the background hook run to exit before it reads the hook log. Test-only change; the grok agent behaves as before.

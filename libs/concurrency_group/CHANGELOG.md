@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `thread_utils.get_frame_code_name` and `get_frame_stack_code_names` return a frame's (or its whole stack's) `module.qualname` with no file paths or locals, safe to log.
+
 ### Changed
 
 - Changed: Stopping a process now stops everything it spawned: a new `is_own_process_group` option, on by default for `ConcurrencyGroup.run_process_in_background`, `ConcurrencyGroup.run_process_to_completion`, `run_background` and `run_local_command_modern_version`, spawns the child as its own process-group leader and signals the whole group on shutdown or timeout, and SIGKILLs whatever is left in the group once the stopped child has exited. Pass `is_own_process_group=False` for a command that must prompt on the terminal (e.g. `sudo`).

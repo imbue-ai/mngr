@@ -32,6 +32,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Messages with no letters or digits (e.g. `?`, an emoji) are confirmed once Claude records them.
 - Fixed: A `settings_overrides` that assigns over a hook event or all of `hooks` no longer drops mngr's own hooks there (such as the Stop hook that marks the agent idle); mngr's groups follow the user's.
 - Fixed: A message sent while Claude's SessionStart hooks run leaves the agent RUNNING from the moment `mngr message` returns, so a restart of an apparently idle agent (e.g. `mngr upgrade`) no longer loses the message.
+- Fixed: A claude agent with `auto_allow_permissions` reads RUNNING while a hook-approved tool call runs, instead of WAITING with `waiting_reason` `PERMISSIONS` (which made `mngr message` refuse it); prompts still on screen (`AskUserQuestion`, `ExitPlanMode`, MCP input) still read `PERMISSIONS`. Existing agents need `mngr upgrade`.
 
 ## [v0.3.1] - 2026-10-28
 

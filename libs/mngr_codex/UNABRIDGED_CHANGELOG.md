@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+A codex agent's common transcript stamps each human user step with the `clientUserMessageId` its message was sent with through the app server, as `extra.client_id` (codex echoes the id into the rollout's display copy of the message as `client_id`). `mngr message` sends one with every message, so its user steps carry their `mngr-cid-...` id, and any client that names its messages by that id can join them to the transcript's user steps. A message sent without one, such as through `codex exec`, carries no `client_id`.
+
 ## 2026-11-25
 
 The codex common transcript records each context compaction as a system step, "Context compaction performed", with `extra.context_management.type` set to `compaction`, the same convention the Claude and Pi transcripts use, carrying codex's summary when it wrote one, so a trajectory built from a codex agent's transcript shows where its context was compacted.

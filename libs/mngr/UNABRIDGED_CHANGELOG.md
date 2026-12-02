@@ -4,6 +4,18 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+`mngr list --sort` orders agents through `sort_by_cel_keys` in `imbue.mngr.utils.cel_utils`, which other tools can call to sort with the same syntax and semantics; its behavior is unchanged. `is_tolerant_miss`, which tells a missing schemaless key apart from other CEL evaluation errors, is public in the same module.
+
+The `mngr kanpan` reference says the board groups agents into configurable sections and orders them with `plugins.kanpan.sort`.
+
+The `mngr kanpan` command reference lists its `--print-default-settings` flag.
+
+The exit-time close of cached provider instances now logs at debug how many instances it is closing (each one's name and class), each instance as it starts closing, and how many of them closed without error. A close that raises an exception the loop does not handle shows up as an instance that started closing with no final count after it. The final count also records how many paramiko SSH transports are still running afterwards and how many run through a `ProxyCommand`. When any `ProxyCommand` transport is still running, the line is at info: nothing but a garbage-collection finalizer closes such a transport after this point.
+
+`imbue.mngr.hosts.outer_host.take_ssh_transport_census()` counts the paramiko transport threads in a list of threads: how many are running, how many run through a `ProxyCommand`, and how many of those are still active.
+
 ## 2026-11-29
 
 `test_a_connection_dropped_for_a_retry_releases_its_proxy_command_once_the_outer_host_reconnects` is marked flaky: it timed out at its 60 second limit once in CI on a branch that does not touch the code it tests, so the test runner now retries it.

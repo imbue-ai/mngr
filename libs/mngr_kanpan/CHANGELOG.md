@@ -6,9 +6,20 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: The `PRS` column also lists PRs from repositories an agent checked out inside its work dir, grouped per repo (e.g. `+PR · default-workspace-template #970, #989`), each linked and state-colored; new `nested_repo_globs` setting (default `[".external_worktrees/*"]`, `[]` disables), local agents only, and `--format json` `additional_prs` entries gain `repo`.
+
 ### Changed
 
 - Changed: Board help and the README's working-agents filter include mngr's new `RUNNING_BACKGROUND` state.
+- Changed: Board sections are user-defined rules: each `[[plugins.kanpan.sections]]` has an `id`, `title`, optional `subtitle`/`color` and a CEL `when` over `mngr list` fields plus the board's `fields`/`cells`/`is_muted`; `section_order` sets display order, unmatched agents go to a built-in `Other` section, and the seven default PR sections ship in the default settings file. New `sort` orders rows within each section using `mngr list --sort` syntax.
+- Changed: The `STATE` column shows mngr's published state as `<state> [<age>] [· <reason>]` (e.g. `WAITING 6h · FAILED rate_limit`), configurable via `state_cell_parts`, `[plugins.kanpan.state_colors]` and `[plugins.kanpan.state_age_colors]` (256-color values like `h40` supported). Defaults ship as a packaged TOML file printed by `mngr kanpan --print-default-settings`; `--format json` gains `turn_end`, `waiting_reason`, `background_tasks`, `host_state` and `cells.state`.
+
+### Fixed
+
+- Fixed: Each refresh re-reads every provider, so a remote agent whose host started after kanpan launched no longer shows `STOPPED`.
+- Fixed: A cell wider than the terminal no longer hides its column and all later ones; the widest column is truncated with `…` instead, and cells with wide characters (CJK, emoji) no longer wrap.
 
 ## [v0.3.1] - 2026-10-28
 

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-01
+
+A host permissions file that holds grants but no per-agent Minds API gate is now repaired the next time an agent is registered for the host, or the host's agent list is synced, instead of failing every such edit with "is missing the 'minds-api-proxy-per-agent-unauthorized' scope schema". The gate comes back listing only the agents being registered, ahead of the gateway-self rule, and the file's existing grants are kept as they were.
+
 ## 2026-11-29
 
 Declares the `sentry` extra of `imbue-common`, which now carries the dependencies of the error-reporting module this plugin uses. Behaviour is unchanged.
