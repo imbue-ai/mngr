@@ -4,6 +4,7 @@
 
 [plugins.kanpan]
 state_cell_parts = ["age", "waiting_reason", "turn_end", "host_state"]
+nested_repo_globs = [".external_worktrees/*"]
 # Where the sections at the end of this file sit on the board, top to bottom. It belongs to them:
 # once you set `sections` it no longer applies, so copy it along with them to keep this order.
 section_order = ["PR_MERGED", "PR_CLOSED", "PR_BEING_REVIEWED", "PR_DRAFT", "STILL_COOKING", "PRS_FAILED", "MUTED"]

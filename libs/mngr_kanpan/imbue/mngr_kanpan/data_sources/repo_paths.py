@@ -27,7 +27,7 @@ class RepoPathField(FieldValue):
 
 
 @pure
-def _parse_github_repo_path(remote_url: str) -> str | None:
+def parse_github_repo_path(remote_url: str) -> str | None:
     """Extract owner/repo from a GitHub remote URL.
 
     Supports SSH (git@github.com:owner/repo.git) and
@@ -57,7 +57,7 @@ def repo_path_from_labels(labels: dict[str, str]) -> str | None:
     remote_url = labels.get("remote")
     if remote_url is None:
         return None
-    return _parse_github_repo_path(remote_url)
+    return parse_github_repo_path(remote_url)
 
 
 _REPO_PATH_ADAPTER: TypeAdapter[FieldValue] = TypeAdapter(RepoPathField)

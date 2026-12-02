@@ -2,6 +2,7 @@ import re
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
+from pathlib import PurePath
 from subprocess import TimeoutExpired
 from typing import Final
 
@@ -13,6 +14,7 @@ from imbue.concurrency_group.errors import ConcurrencyGroupError
 from imbue.concurrency_group.local_process import RunningProcess
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
+from imbue.mngr_kanpan.data_types import KanpanConfigError
 
 # Branches that never identify work an agent would open a pull request from.
 # `HEAD` is what `git rev-parse --abbrev-ref` prints for a detached checkout.
@@ -30,9 +32,11 @@ _HEAD_COMMAND: Final[tuple[str, ...]] = (
     "--git-common-dir",
 )
 _LOCAL_BRANCHES_COMMAND: Final[tuple[str, ...]] = ("git", "for-each-ref", "--format=%(refname:short)", "refs/heads")
+_ORIGIN_URL_COMMAND: Final[tuple[str, ...]] = ("git", "remote", "get-url", "origin")
+_NESTED_REPO_GLOBS_PATH: Final[str] = "plugins.kanpan.nested_repo_globs"
 
-# How many branches one agent contributes, so a worktree that has churned
-# through many of them is truncated to its highest-priority ones.
+# How many branches an agent's worktree, and each repository nested in it, contributes,
+# so one that has churned through many of them is truncated to its highest-priority ones.
 MAX_BRANCHES_PER_AGENT: Final[int] = 8
 
 
@@ -78,6 +82,32 @@ def select_agent_branches(candidate_refs: Sequence[str | None], max_branch_count
             continue
         selected.append(ref_name)
     return tuple(selected)
+
+
+@pure
+def compile_nested_repo_globs(raw_globs: Sequence[str] | None) -> tuple[str, ...]:
+    """The globs `nested_repo_globs` lists, checked to be non-recursive ones inside a work dir; none when unset."""
+    if raw_globs is None:
+        return ()
+    if not isinstance(raw_globs, Sequence) or isinstance(raw_globs, str):
+        raise KanpanConfigError(f"{_NESTED_REPO_GLOBS_PATH} must be a list, got {type(raw_globs).__name__}")
+    for raw_glob in raw_globs:
+        if not isinstance(raw_glob, str) or not PurePath(raw_glob).parts:
+            raise KanpanConfigError(
+                f"{_NESTED_REPO_GLOBS_PATH} lists {raw_glob!r}, which is not a glob; "
+                "use a relative path pattern such as '.external_worktrees/*'"
+            )
+        if PurePath(raw_glob).is_absolute() or ".." in PurePath(raw_glob).parts:
+            raise KanpanConfigError(
+                f"{_NESTED_REPO_GLOBS_PATH} lists {raw_glob!r}, which is not inside an agent's work dir; "
+                "use a relative path pattern without '..'"
+            )
+        if "**" in raw_glob:
+            raise KanpanConfigError(
+                f"{_NESTED_REPO_GLOBS_PATH} lists {raw_glob!r}, which searches directories recursively; "
+                "use '*' for each directory level"
+            )
+    return tuple(raw_globs)
 
 
 @pure
@@ -206,6 +236,32 @@ def read_worktree_branches(
             previously_checked_out_branches=_read_checkout_targets(head.git_dir, local_branches),
         )
     return branches_by_work_dir
+
+
+def _holds_git_entry(directory: Path) -> bool:
+    """Whether a directory holds a `.git` entry; one that cannot be looked into holds none."""
+    try:
+        return (directory / ".git").exists()
+    except OSError as exc:
+        logger.debug("Could not look for a .git entry in {}: {}", directory, exc)
+        return False
+
+
+def find_nested_repo_dirs(work_dir: Path, nested_repo_globs: Sequence[str]) -> tuple[Path, ...]:
+    """The directories under a work dir that match one of the globs and hold a `.git` entry."""
+    matches = {match for nested_repo_glob in nested_repo_globs for match in work_dir.glob(nested_repo_glob)}
+    return tuple(sorted(match for match in matches if _holds_git_entry(match)))
+
+
+def read_origin_urls(work_dirs: Sequence[Path], cg: ConcurrencyGroup) -> dict[Path, str]:
+    """The URL of each work dir's `origin` remote, omitting a work dir that has none."""
+    processes = [(work_dir, _launch_git(cg, _ORIGIN_URL_COMMAND, work_dir)) for work_dir in sorted(set(work_dirs))]
+    origin_url_by_work_dir: dict[Path, str] = {}
+    for work_dir, process in processes:
+        stdout = None if process is None else _read_git_stdout(process, work_dir)
+        if stdout is not None:
+            origin_url_by_work_dir[work_dir] = stdout.strip()
+    return origin_url_by_work_dir
 
 
 def _read_heads(work_dirs: Sequence[Path], cg: ConcurrencyGroup) -> dict[Path, _WorktreeHead]:

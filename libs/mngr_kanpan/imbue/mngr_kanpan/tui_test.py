@@ -3218,6 +3218,28 @@ def test_build_agent_row_links_each_open_pr_number_to_its_own_pr() -> None:
     assert b"\x1b\\, \x1b]8" in rendered
 
 
+def test_build_agent_row_links_a_nested_repo_pr_under_its_repo_name() -> None:
+    """A PR in a nested repository is one link over its whole `<repo name>#<number>`
+    text, and the column is as wide as that text.
+    """
+    prs = make_pr_field(
+        number=2392,
+        additional_prs=(make_additional_pr(1264, nested_repo="imbue-ai/default-workspace-template"),),
+        created=_HYPERLINK_CREATED,
+    )
+    entry = make_board_entry(fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()})
+    column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def()]
+    widths = _compute_board_column_widths((entry,), column_defs)
+
+    row = _build_agent_row(entry, widths, column_defs, now=_HYPERLINK_CREATED, staleness_threshold_seconds=1800.0)
+    rendered, visible = _render_row(row, 80)
+
+    assert widths[FIELD_PR] == len("#2392, default-workspace-template#1264")
+    nested_pr_url = "https://github.com/imbue-ai/default-workspace-template/pull/1264"
+    assert _osc8_link(nested_pr_url, "default-workspace-template#1264") in rendered
+    assert visible.decode().rstrip().endswith("#2392, default-workspace-template#1264")
+
+
 def test_build_agent_row_multi_link_column_width_ignores_the_escape_bytes() -> None:
     """The escape bytes an OSC 8 link injects are invisible, so the column must be
     sized -- and every later column aligned -- by the visible text alone.

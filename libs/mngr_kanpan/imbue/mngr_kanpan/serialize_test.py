@@ -2,6 +2,8 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 
+import pytest
+
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
@@ -15,6 +17,8 @@ from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import CellRun
+from imbue.mngr_kanpan.data_sources.github import CreatePrUrlField
+from imbue.mngr_kanpan.data_sources.github import PrColumnField
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
@@ -24,10 +28,12 @@ from imbue.mngr_kanpan.primitives import SectionId
 from imbue.mngr_kanpan.serialize import board_snapshot_to_json
 from imbue.mngr_kanpan.serialize import board_snapshot_to_jsonl_entries
 from imbue.mngr_kanpan.state_cell import with_state_cells
+from imbue.mngr_kanpan.testing import make_additional_pr
 from imbue.mngr_kanpan.testing import make_agent_details
 from imbue.mngr_kanpan.testing import make_board_entry
 from imbue.mngr_kanpan.testing import make_board_sections
 from imbue.mngr_kanpan.testing import make_board_snapshot
+from imbue.mngr_kanpan.testing import make_pr_field
 from imbue.mngr_kanpan.testing import make_state_cell_config
 
 _NOW = datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
@@ -224,6 +230,59 @@ def test_board_snapshot_to_json_serializes_full_field_payload() -> None:
     assert pr_field["number"] == 99
     assert pr_field["state"] == "MERGED"
     assert pr_field["created"] == "2025-01-01T00:00:00Z"
+
+
+_NESTED_REPO = "imbue-ai/default-workspace-template"
+_NESTED_REPO_PR_URL = "https://github.com/imbue-ai/default-workspace-template/pull/1264"
+
+
+@pytest.mark.parametrize(
+    ("pr_field", "expected_kind", "expected_cell_text"),
+    (
+        pytest.param(
+            make_pr_field(
+                number=2392,
+                additional_prs=(make_additional_pr(2482), make_additional_pr(1264, PrState.MERGED, _NESTED_REPO)),
+                created=_NOW,
+            ),
+            "pr",
+            "#2392, #2482, default-workspace-template#1264",
+            id="own-pr-then-nested-repo-pr",
+        ),
+        pytest.param(
+            CreatePrUrlField(
+                url="https://github.com/org/repo/compare/mngr/fresh?expand=1",
+                additional_prs=(make_additional_pr(2482), make_additional_pr(1264, PrState.MERGED, _NESTED_REPO)),
+                created=_NOW,
+            ),
+            "create_pr_url",
+            "+PR, #2482, default-workspace-template#1264",
+            id="create-link-then-nested-repo-pr",
+        ),
+    ),
+)
+def test_board_snapshot_to_json_names_the_repo_of_a_nested_repo_pr(
+    pr_field: PrColumnField, expected_kind: str, expected_cell_text: str
+) -> None:
+    """An additional PR in a repository nested in the agent's work dir names that
+    repository; one on the agent's own repository names none.
+    """
+    entry = make_board_entry(fields={"pr": pr_field}, cells={"pr": pr_field.display()})
+
+    result = board_snapshot_to_json(make_board_snapshot(entries=(entry,)), _COLUMNS, _SECTIONS)
+
+    dumped = result["sections"][0]["entries"][0]
+    assert dumped["fields"]["pr"]["kind"] == expected_kind
+    assert dumped["fields"]["pr"]["additional_prs"] == [
+        {"number": 2482, "url": "https://github.com/org/repo/pull/2482", "state": "OPEN", "repo": None},
+        {"number": 1264, "url": _NESTED_REPO_PR_URL, "state": "MERGED", "repo": _NESTED_REPO},
+    ]
+    assert dumped["cells"]["pr"]["text"] == expected_cell_text
+    assert dumped["cells"]["pr"]["runs"][-1] == {
+        "text": "default-workspace-template#1264",
+        "url": _NESTED_REPO_PR_URL,
+        "color": "light magenta",
+    }
 
 
 def _state_cell_snapshot() -> BoardSnapshot:

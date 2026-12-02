@@ -356,6 +356,12 @@ class KanpanPluginConfig(PluginConfig):
         "last bound. Colors take the forms state_colors does. Merges key by key over the table in kanpan's "
         "default settings; an age no key covers takes the rest of the cell's color.",
     )
+    nested_repo_globs: list[str] | None = Field(
+        default=None,
+        description="Glob patterns, relative to an agent's work dir, of the directories holding other repositories "
+        "the agent checked out there. The PRS column also lists the pull requests on those repositories' branches. "
+        "An empty list reads none. If None, takes the list in kanpan's default settings.",
+    )
     batch_concurrency: Annotated[int, Field(ge=1)] = Field(
         default=4,
         description="How many marked operations `x` runs at once. Marked agents are independent, so "

@@ -9,6 +9,8 @@ the unit level.
 
 from typing import Any
 
+import pytest
+
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import DiscoveredAgent
@@ -17,6 +19,7 @@ from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.utils.testing import make_test_agent_details
 from imbue.mngr_kanpan.data_source import FIELD_PR
 from imbue.mngr_kanpan.data_sources.github import GitHubDataSource
+from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.plugin import _muted_offline_field
 from imbue.mngr_kanpan.plugin import kanpan_data_sources
@@ -63,9 +66,6 @@ def test_muted_offline_field_none_when_no_muted_key() -> None:
     assert _muted_offline_field(ref, _HOST_DETAILS) is None
 
 
-# === data source config from settings ===
-
-
 def _github_source(kanpan_settings: dict[str, Any]) -> GitHubDataSource:
     """Build the GitHub data source the way a settings file would, and return it.
 
@@ -90,3 +90,28 @@ def test_github_data_source_settings_leave_the_other_fields_alone() -> None:
     assert source.config.pr is True
     assert source.config.ci is True
     assert source.config.conflicts is True
+
+
+def test_github_data_source_reads_nested_repos_where_the_shipped_settings_point() -> None:
+    assert _github_source({}).nested_repo_globs == (".external_worktrees/*",)
+
+
+@pytest.mark.parametrize(
+    ("nested_repo_globs", "expected_globs"),
+    (
+        pytest.param(["checkouts/*"], ("checkouts/*",), id="other-globs"),
+        pytest.param([], (), id="none"),
+    ),
+)
+def test_a_user_nested_repo_globs_list_replaces_the_shipped_list_whole(
+    nested_repo_globs: list[str], expected_globs: tuple[str, ...]
+) -> None:
+    assert _github_source({"nested_repo_globs": nested_repo_globs}).nested_repo_globs == expected_globs
+
+
+def test_a_bad_nested_repo_globs_setting_stops_kanpan_when_it_collects_its_data_sources() -> None:
+    """The check runs whether or not the GitHub source that reads the globs is enabled."""
+    config = KanpanPluginConfig(nested_repo_globs=["../siblings/*"], data_sources={"github": {"enabled": False}})
+
+    with pytest.raises(KanpanConfigError, match="plugins.kanpan.nested_repo_globs lists '../siblings/\\*'"):
+        kanpan_data_sources(mngr_ctx=make_mngr_ctx_with_config(config))

@@ -127,9 +127,16 @@ def make_pr_field(
     )
 
 
-def make_additional_pr(number: int, state: PrState = PrState.OPEN) -> AdditionalPrReference:
-    """Create a reference to a PR on one of an agent's other worktree branches."""
-    return AdditionalPrReference(number=number, url=f"https://github.com/org/repo/pull/{number}", state=state)
+def make_additional_pr(
+    number: int, state: PrState = PrState.OPEN, nested_repo: str | None = None
+) -> AdditionalPrReference:
+    """Create a reference to an additional PR: on another worktree branch, or in a nested repository."""
+    return AdditionalPrReference(
+        number=number,
+        url=f"https://github.com/{nested_repo or 'org/repo'}/pull/{number}",
+        state=state,
+        repo=nested_repo,
+    )
 
 
 TEST_BOARD_HOST_ID: HostId = HostId("host-" + "0" * 31 + "d")

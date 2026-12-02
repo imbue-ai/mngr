@@ -41,7 +41,7 @@ from imbue.mngr_kanpan.data_sources.github import CreatePrUrlField
 from imbue.mngr_kanpan.data_sources.github import GitHubDataSource
 from imbue.mngr_kanpan.data_sources.github import GitHubDataSourceConfig
 from imbue.mngr_kanpan.data_sources.github import PrFetchFailedField
-from imbue.mngr_kanpan.data_sources.repo_paths import _parse_github_repo_path
+from imbue.mngr_kanpan.data_sources.repo_paths import parse_github_repo_path
 from imbue.mngr_kanpan.data_sources.repo_paths import repo_path_from_labels
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.fetcher import _get_local_work_dir
@@ -64,23 +64,23 @@ from imbue.mngr_kanpan.testing import make_pr_field
 
 
 def test_parse_ssh_url() -> None:
-    assert _parse_github_repo_path("git@github.com:imbue-ai/mngr.git") == "imbue-ai/mngr"
+    assert parse_github_repo_path("git@github.com:imbue-ai/mngr.git") == "imbue-ai/mngr"
 
 
 def test_parse_ssh_url_without_git_suffix() -> None:
-    assert _parse_github_repo_path("git@github.com:imbue-ai/mngr") == "imbue-ai/mngr"
+    assert parse_github_repo_path("git@github.com:imbue-ai/mngr") == "imbue-ai/mngr"
 
 
 def test_parse_https_url() -> None:
-    assert _parse_github_repo_path("https://github.com/imbue-ai/mngr.git") == "imbue-ai/mngr"
+    assert parse_github_repo_path("https://github.com/imbue-ai/mngr.git") == "imbue-ai/mngr"
 
 
 def test_parse_https_url_without_git_suffix() -> None:
-    assert _parse_github_repo_path("https://github.com/imbue-ai/mngr") == "imbue-ai/mngr"
+    assert parse_github_repo_path("https://github.com/imbue-ai/mngr") == "imbue-ai/mngr"
 
 
 def test_parse_non_github_url() -> None:
-    assert _parse_github_repo_path("https://gitlab.com/org/repo.git") is None
+    assert parse_github_repo_path("https://gitlab.com/org/repo.git") is None
 
 
 def test_repo_path_from_labels_with_remote() -> None:

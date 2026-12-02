@@ -93,7 +93,7 @@ kanpan checks both tables at startup, the default settings' merged with yours, b
 
 ## Default settings
 
-The defaults of kanpan's display settings, such as the `STATE` column's parts and colors and the board's [default sections](#the-default-sections), ship inside the package as a TOML file, written the way you write `[plugins.kanpan]` in your mngr settings. Print it with:
+The defaults of some kanpan settings, such as the `STATE` column's parts and colors and the board's [default sections](#the-default-sections), ship inside the package as a TOML file, written the way you write `[plugins.kanpan]` in your mngr settings. Print it with:
 
 ```bash
 mngr kanpan --print-default-settings
@@ -291,6 +291,29 @@ Each branch is another clause in that one query, and GitHub refuses a query past
 That cap covers the query's length only. GitHub's search API separately returns at most its first 1000 results, and a wider query matches more PRs, so a very large board that already sits near that ceiling can be pushed over it. That truncates the fetch rather than failing it: the agents whose PR fell past the ceiling show `?`.
 
 The reflog infers rather than records which branches belong to an agent: a branch checked out once in passing shows up, and git expires reflog entries after 90 days by default, so a long-idle branch drops out. Branches are read against the repository's actual branch list, so a tag or an abbreviated commit checked out along the way cannot take a slot from a branch that has a PR, and a branch that never became a PR contributes nothing at all.
+
+#### Pull requests from nested repositories
+
+An agent can check out another repository inside its work dir and open pull requests from it. The `pr` column lists those after the agent's own, written as `<repo name>#<number>`:
+
+```
+  NAME        STATE    PRS                                            REPO
+  mngr-msg    STOPPED  #2392, #2482, default-workspace-template#1264  imbue-ai/mngr
+  dev-bundle  STOPPED  +PR, default-workspace-template#1270           imbue-ai/mngr-internal
+```
+
+`nested_repo_globs` names where those repositories live, as glob patterns relative to an agent's work dir. The [default settings](#default-settings) set it to:
+
+```toml
+[plugins.kanpan]
+nested_repo_globs = [".external_worktrees/*"]
+```
+
+- Each matching directory that holds a `.git` entry, so a clone or a linked worktree, is read the way the agent's own worktree is: its checked-out branch plus its reflog's branches, under the GitHub repository its `origin` remote names. A directory with no `origin` on GitHub is skipped. Only local agents are read.
+- The cell's first entry, the row's section and the `CI`, `CONFLICTS` and `UNRESOLVED` columns still describe the agent's recorded branch.
+- Your list replaces the default one, and `nested_repo_globs = []` turns this off. A glob that is not a relative path inside the work dir, or that uses `**`, stops kanpan at startup with a one-line `Error: ...`.
+- `--format json` gives each `fields.pr.additional_prs` entry a `repo`: the nested repository as `owner/name`, or `null` for a PR in the agent's own repository.
+- The lookups ride the board's one search. Reading a nested repository costs the git calls an agent's own work dir does, plus one `git remote get-url`.
 
 ### Shell command data sources
 

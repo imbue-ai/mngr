@@ -37,9 +37,12 @@ from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSourceError
 from imbue.mngr_kanpan.data_source import now_utc
 from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathField
+from imbue.mngr_kanpan.data_sources.repo_paths import parse_github_repo_path
 from imbue.mngr_kanpan.data_sources.repo_paths import repo_path_from_labels
 from imbue.mngr_kanpan.data_types import DataSourceConfig
 from imbue.mngr_kanpan.worktree_branches import MAX_BRANCHES_PER_AGENT
+from imbue.mngr_kanpan.worktree_branches import find_nested_repo_dirs
+from imbue.mngr_kanpan.worktree_branches import read_origin_urls
 from imbue.mngr_kanpan.worktree_branches import read_worktree_branches
 from imbue.mngr_kanpan.worktree_branches import select_agent_branches
 
@@ -60,6 +63,7 @@ _PAGE_RETRY_MAX_WAIT_SECONDS: Final[float] = 8.0
 _STDERR_EXCERPT_LENGTH: Final[int] = 200
 
 _SEARCH_CLAUSE_JOINER: Final[str] = " OR "
+_REPO_CLAUSE_PREFIX: Final[str] = "repo:"
 _BRANCH_CLAUSE_PREFIX: Final[str] = "head:"
 # GitHub answers a search query of roughly 19,000 characters with an empty
 # response body, and that failure costs the board every column this source
@@ -146,11 +150,16 @@ _PR_SEPARATOR: Final[str] = ", "
 
 
 class AdditionalPrReference(FrozenModel):
-    """A pull request on one of an agent's worktree branches other than its recorded one."""
+    """A pull request on a branch other than an agent's recorded one: its worktree's, or a nested repository's."""
 
     number: int = Field(description="PR number")
     url: str = Field(description="PR URL")
     state: PrState = Field(description="PR state (open/closed/merged)")
+    repo: str | None = Field(
+        default=None,
+        description="The PR's repository as owner/name when it is one nested in the agent's work dir "
+        "rather than the agent's own",
+    )
 
 
 class PrColumnField(FieldValue):
@@ -161,13 +170,14 @@ class PrColumnField(FieldValue):
     fetch-failure marker -- and then lists the pull requests found on the other
     branches that agent's worktree has hosted, each colored by its own state.
     Leading with the recorded branch keeps the cell's first entry the same PR
-    the board sections the row by.
+    the board sections the row by. A pull request in a repository nested in the
+    agent's work dir is drawn under its repo name, e.g. `default-workspace-template#1264`.
     """
 
     additional_prs: tuple[AdditionalPrReference, ...] = Field(
         default=(),
-        description="PRs on the agent's other worktree branches, highest priority first. "
-        "Empty when that agent has no other branch carrying one, which is the common case.",
+        description="PRs on the agent's other worktree branches, highest priority first, then its nested "
+        "repositories'. Empty when that agent has no other branch carrying one, which is the common case.",
     )
 
     def _cell_led_by(self, leading_run: CellRun) -> CellDisplay:
@@ -180,10 +190,11 @@ class PrColumnField(FieldValue):
             return CellDisplay(text=leading_run.text, url=leading_run.url, color=leading_run.color)
         runs = [leading_run]
         for additional_pr in self.additional_prs:
+            repo_name = "" if additional_pr.repo is None else additional_pr.repo.rpartition("/")[2]
             runs.append(CellRun(text=_PR_SEPARATOR))
             runs.append(
                 CellRun(
-                    text=f"#{additional_pr.number}",
+                    text=f"{repo_name}#{additional_pr.number}",
                     url=additional_pr.url,
                     color=additional_pr.state.color,
                 )
@@ -300,6 +311,7 @@ class PrInfo(FrozenModel):
     unresolved columns are not rendered.
     """
 
+    repo: str = Field(description="The PR's repository as owner/name, as GitHub spells it")
     number: int = Field(description="PR number")
     title: str = Field(description="PR title")
     state: PrState = Field(description="PR state (open/closed/merged)")
@@ -314,8 +326,16 @@ class PrInfo(FrozenModel):
 class FetchBoardResult(FrozenModel):
     """Result of one `fetch_board` call."""
 
-    prs: dict[tuple[str, str], PrInfo] = Field(description="Mapping from (repo_path, head_branch) to the matching PR.")
+    prs: dict[tuple[str, str], PrInfo] = Field(
+        description="The matching PR per (repo, branch), by `_repo_branch_key`."
+    )
     errors: tuple[str, ...] = Field(default=(), description="Per-repo or top-level errors surfaced from gh / GraphQL.")
+
+
+@pure
+def _repo_branch_key(repo: str, branch: str) -> tuple[str, str]:
+    """Identify a (repo, branch) however the repo is spelled; GitHub repository names are case-insensitive."""
+    return (repo.lower(), branch)
 
 
 class _BoardPage(FrozenModel):
@@ -463,7 +483,7 @@ def _build_search_query(repos: Sequence[str], branches: Sequence[str]) -> str:
     single `search()` cover every (repo, branch) pair without aliasing
     one subquery per pair.
     """
-    repo_clause = _SEARCH_CLAUSE_JOINER.join(f"repo:{repo}" for repo in sorted(set(repos)))
+    repo_clause = _SEARCH_CLAUSE_JOINER.join(f"{_REPO_CLAUSE_PREFIX}{repo}" for repo in sorted(set(repos)))
     branch_clause = _SEARCH_CLAUSE_JOINER.join(f"{_BRANCH_CLAUSE_PREFIX}{branch}" for branch in sorted(set(branches)))
     return f"type:pr author:@me ({repo_clause}) ({branch_clause})"
 
@@ -542,14 +562,14 @@ def _build_prs_from_nodes(
     unresolved_ignore_user: str | None,
 ) -> dict[tuple[str, str], PrInfo]:
     """Reduce the accumulated PullRequest nodes to one PrInfo per requested (repo, branch)."""
-    requested = set(repo_branches)
+    requested = {_repo_branch_key(repo, branch) for repo, branch in repo_branches}
     by_key: dict[tuple[str, str], list[PrInfo]] = {}
     for node in nodes:
         repo = (node.get("repository") or {}).get("nameWithOwner")
         branch = node.get("headRefName")
         if not isinstance(repo, str) or not isinstance(branch, str):
             continue
-        key = (repo, branch)
+        key = _repo_branch_key(repo, branch)
         if key not in requested:
             # Defensive: should be impossible given our query, but skip rather than misattribute.
             continue
@@ -564,6 +584,7 @@ def _build_prs_from_nodes(
 def _parse_pr_node(node: dict[str, Any], unresolved_ignore_user: str | None) -> PrInfo:
     """Parse one PullRequest node from the combined search response."""
     return PrInfo(
+        repo=node["repository"]["nameWithOwner"],
         number=node["number"],
         title=node["title"],
         state=_parse_pr_state(node["state"]),
@@ -674,6 +695,11 @@ class GitHubDataSource(FrozenModel):
     """
 
     config: GitHubDataSourceConfig = Field(default_factory=GitHubDataSourceConfig)
+    nested_repo_globs: tuple[str, ...] = Field(
+        default=(),
+        description="Glob patterns, relative to an agent's work dir, of the nested repositories "
+        "whose pull requests the PR column also lists",
+    )
 
     @property
     def name(self) -> str:
@@ -739,7 +765,7 @@ class GitHubDataSource(FrozenModel):
                 agent_created[agent.id] = cached_repo_field.created
 
         repo_branches, extra_branches_by_agent, lookup_errors = _plan_branch_lookup(
-            agents, agent_repos, self.config, cg
+            agents, agent_repos, self.config, self.nested_repo_globs, cg
         )
         errors.extend(lookup_errors)
 
@@ -785,8 +811,9 @@ def _plan_branch_lookup(
     agents: Sequence[AgentDetails],
     agent_repos: Mapping[AgentId, str],
     config: GitHubDataSourceConfig,
+    nested_repo_globs: Sequence[str],
     cg: ConcurrencyGroup,
-) -> tuple[list[tuple[str, str]], dict[AgentId, tuple[str, ...]], list[str]]:
+) -> tuple[list[tuple[str, str]], dict[AgentId, tuple[tuple[str, str], ...]], list[str]]:
     """Decide which (repo, branch) pairs one board refresh looks up.
 
     Returns the pairs to query, the extra branches backing each agent's PR
@@ -799,10 +826,13 @@ def _plan_branch_lookup(
     agent's PR cell and it is what the board sections the row by. The extra
     branches widen the lookup to the rest of the agent's worktree history,
     resolved inline rather than from a cached field so a newly checked-out
-    branch shows its PR on this refresh instead of the next one.
+    branch shows its PR on this refresh instead of the next one. Each extra
+    branch is a (repo, branch) pair: the agent's own repo's, or a nested repository's.
     """
     lookup_agents = [agent for agent in agents if agent.id in agent_repos and agent.initial_branch is not None]
-    worktree_branches = _resolve_worktree_branches(lookup_agents, cg) if config.pr else {}
+    worktree_branches = (
+        _resolve_worktree_branches(lookup_agents, agent_repos, nested_repo_globs, cg) if config.pr else {}
+    )
     required_pairs: list[tuple[str, str]] = [
         (agent_repos[agent.id], agent.initial_branch) for agent in lookup_agents if agent.initial_branch is not None
     ]
@@ -820,8 +850,7 @@ def _plan_branch_lookup(
 
     repo_branches: list[tuple[str, str]] = list(required_pairs)
     for agent in lookup_agents:
-        for branch in extra_branches.get(agent.id, ()):
-            repo_branches.append((agent_repos[agent.id], branch))
+        repo_branches.extend(extra_branches.get(agent.id, ()))
     return repo_branches, extra_branches, errors
 
 
@@ -830,7 +859,7 @@ def _compute_agent_fields(
     cached_fields: dict[AgentId, dict[str, FieldValue]],
     agent: AgentDetails,
     agent_repo: str,
-    extra_branches: Sequence[str],
+    extra_branches: Sequence[tuple[str, str]],
     this_created: datetime,
     config: GitHubDataSourceConfig,
     is_fetch_failed: bool,
@@ -850,7 +879,7 @@ def _compute_agent_fields(
         return agent_fields
 
     additional_prs = _resolve_additional_prs(board, agent_repo, branch, extra_branches)
-    pr_info = board.prs.get((agent_repo, branch))
+    pr_info = board.prs.get(_repo_branch_key(agent_repo, branch))
     if pr_info is not None:
         agent_fields.update(_compute_pr_fields(pr_info, additional_prs, this_created, config))
     elif not is_fetch_failed:
@@ -872,36 +901,45 @@ def _resolve_additional_prs(
     board: FetchBoardResult,
     agent_repo: str,
     recorded_branch: str,
-    extra_branches: Sequence[str],
+    extra_branches: Sequence[tuple[str, str]],
 ) -> tuple[AdditionalPrReference, ...]:
-    """Collect the PRs on an agent's worktree branches other than its recorded one.
+    """Collect the PRs on an agent's worktree branches other than its recorded one, each listed once.
 
     Ordered by branch priority. A branch that never became a PR contributes
     nothing, which is what keeps the reflog's over-broad branch list from
     filling the cell; a branch whose PR is merged or closed is kept, because
     what that worktree shipped or abandoned is exactly what the column is for.
     """
+    recorded_key = _repo_branch_key(agent_repo, recorded_branch)
+    listed_keys = {recorded_key}
     references: list[AdditionalPrReference] = []
-    for branch in extra_branches:
-        if branch == recorded_branch:
+    for repo, branch in extra_branches:
+        key = _repo_branch_key(repo, branch)
+        pr_info = board.prs.get(key)
+        if key in listed_keys or pr_info is None:
             continue
-        pr_info = board.prs.get((agent_repo, branch))
-        if pr_info is None:
-            continue
-        references.append(AdditionalPrReference(number=pr_info.number, url=pr_info.url, state=pr_info.state))
+        listed_keys.add(key)
+        nested_repo = None if key[0] == recorded_key[0] else pr_info.repo
+        references.append(
+            AdditionalPrReference(number=pr_info.number, url=pr_info.url, state=pr_info.state, repo=nested_repo)
+        )
     return tuple(references)
 
 
 def _resolve_worktree_branches(
     agents: Sequence[AgentDetails],
+    agent_repos: Mapping[AgentId, str],
+    nested_repo_globs: Sequence[str],
     cg: ConcurrencyGroup,
-) -> dict[AgentId, tuple[str, ...]]:
-    """Resolve, per agent, the branches whose PRs belong in that agent's PR cell.
+) -> dict[AgentId, tuple[tuple[str, str], ...]]:
+    """Resolve, per agent, the (repo, branch) pairs whose PRs belong in that agent's PR cell.
 
     Priority order is the checked-out branch, then the branch mngr recorded for
     the agent, then the rest of the worktree's checkout history most recent
     first. The recorded branch outranks the reflog because it is the one piece
-    of this that is recorded rather than inferred.
+    of this that is recorded rather than inferred. The branches of each
+    repository nested in the work dir follow, read the same way, under the
+    GitHub repo its `origin` remote names.
 
     Only a local work dir carries a readable branch history; every other agent
     falls back to its recorded branch alone.
@@ -911,9 +949,17 @@ def _resolve_worktree_branches(
         for agent in agents
         if agent.host.provider_name == LOCAL_PROVIDER_NAME and agent.work_dir.exists()
     }
-    worktrees_by_work_dir = read_worktree_branches(list(work_dir_by_agent.values()), cg)
+    nested_dirs_by_agent = {
+        agent_id: find_nested_repo_dirs(work_dir, nested_repo_globs)
+        for agent_id, work_dir in work_dir_by_agent.items()
+    }
+    nested_dirs = [nested_dir for agent_dirs in nested_dirs_by_agent.values() for nested_dir in agent_dirs]
+    worktrees_by_work_dir = read_worktree_branches([*work_dir_by_agent.values(), *nested_dirs], cg)
+    origin_url_by_nested_dir = read_origin_urls(
+        [nested_dir for nested_dir in nested_dirs if nested_dir in worktrees_by_work_dir], cg
+    )
 
-    branches_by_agent: dict[AgentId, tuple[str, ...]] = {}
+    branches_by_agent: dict[AgentId, tuple[tuple[str, str], ...]] = {}
     for agent in agents:
         work_dir = work_dir_by_agent.get(agent.id)
         worktree = worktrees_by_work_dir.get(work_dir) if work_dir is not None else None
@@ -921,9 +967,19 @@ def _resolve_worktree_branches(
         candidate_refs.append(agent.initial_branch)
         if worktree is not None:
             candidate_refs.extend(worktree.previously_checked_out_branches)
-        branches = select_agent_branches(candidate_refs, MAX_BRANCHES_PER_AGENT)
+        own_repo = agent_repos[agent.id]
+        branches = [(own_repo, branch) for branch in select_agent_branches(candidate_refs, MAX_BRANCHES_PER_AGENT)]
+        for nested_dir in nested_dirs_by_agent.get(agent.id, ()):
+            nested_worktree = worktrees_by_work_dir.get(nested_dir)
+            nested_repo = parse_github_repo_path(origin_url_by_nested_dir.get(nested_dir, ""))
+            if nested_worktree is None or nested_repo is None:
+                continue
+            nested_refs = [nested_worktree.current_branch, *nested_worktree.previously_checked_out_branches]
+            branches.extend(
+                (nested_repo, branch) for branch in select_agent_branches(nested_refs, MAX_BRANCHES_PER_AGENT)
+            )
         if branches:
-            branches_by_agent[agent.id] = branches
+            branches_by_agent[agent.id] = tuple(branches)
     return branches_by_agent
 
 
@@ -931,8 +987,8 @@ def _resolve_worktree_branches(
 def _select_branches_within_query_budget(
     repos: Sequence[str],
     required_branches: Sequence[str],
-    branches_by_agent: Mapping[AgentId, tuple[str, ...]],
-) -> tuple[dict[AgentId, tuple[str, ...]], int]:
+    branches_by_agent: Mapping[AgentId, tuple[tuple[str, str], ...]],
+) -> tuple[dict[AgentId, tuple[tuple[str, str], ...]], int]:
     """Trim each agent's worktree branches to what one search query can carry.
 
     Returns the trimmed mapping and how many distinct branches were dropped.
@@ -941,33 +997,37 @@ def _select_branches_within_query_budget(
     Worktree branches are then admitted round-robin by priority rank -- every
     agent's highest-priority branch before any agent's second -- so a board that
     overruns the budget loses breadth evenly instead of leaving the agents at the
-    end of the list with nothing.
+    end of the list with nothing. A worktree branch is a (repo, branch) pair, and
+    one in a repo the query does not carry yet costs that repo's clause too.
 
     A query GitHub refuses fails the whole board fetch, PR and CI columns
     included, so the budget is measured against the query the board will send.
     """
+    admitted_repos: set[str] = set(repos)
     admitted: set[str] = set(required_branches)
-    dropped: set[str] = set()
     query_length = len(_build_search_query(repos, sorted(admitted)))
     ranks = range(max((len(branches) for branches in branches_by_agent.values()), default=0))
     for rank in ranks:
         for branches in branches_by_agent.values():
             if rank >= len(branches):
                 continue
-            branch = branches[rank]
-            if branch in admitted:
-                continue
+            repo, branch = branches[rank]
+            clause_length = 0
+            if repo not in admitted_repos:
+                clause_length += len(_SEARCH_CLAUSE_JOINER) + len(_REPO_CLAUSE_PREFIX) + len(repo)
+            if branch not in admitted:
+                clause_length += len(_SEARCH_CLAUSE_JOINER) + len(_BRANCH_CLAUSE_PREFIX) + len(branch)
             # A shorter branch later in the walk can still fit after this one did not.
-            clause_length = len(_SEARCH_CLAUSE_JOINER) + len(_BRANCH_CLAUSE_PREFIX) + len(branch)
             if query_length + clause_length > _MAX_SEARCH_QUERY_LENGTH:
-                dropped.add(branch)
                 continue
+            admitted_repos.add(repo)
             admitted.add(branch)
             query_length += clause_length
     selected = {
-        agent_id: tuple(branch for branch in branches if branch in admitted)
+        agent_id: tuple(pair for pair in branches if pair[0] in admitted_repos and pair[1] in admitted)
         for agent_id, branches in branches_by_agent.items()
     }
+    dropped = {pair for branches in branches_by_agent.values() for pair in branches}.difference(*selected.values())
     return selected, len(dropped)
 
 

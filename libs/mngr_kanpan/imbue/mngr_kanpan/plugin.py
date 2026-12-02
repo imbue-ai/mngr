@@ -27,6 +27,7 @@ from imbue.mngr_kanpan.data_sources.shell import ShellCommandConfig
 from imbue.mngr_kanpan.data_sources.shell import ShellCommandDataSource
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.default_settings import load_kanpan_plugin_config
+from imbue.mngr_kanpan.worktree_branches import compile_nested_repo_globs
 
 register_plugin_config(PLUGIN_NAME, KanpanPluginConfig)
 
@@ -94,6 +95,7 @@ def kanpan_data_sources(mngr_ctx: MngrContext) -> Sequence[Any] | None:
     Each source checks its own enabled status from config before being included.
     """
     config = load_kanpan_plugin_config(mngr_ctx)
+    nested_repo_globs = compile_nested_repo_globs(config.nested_repo_globs)
 
     sources: list[Any] = []
 
@@ -105,7 +107,9 @@ def kanpan_data_sources(mngr_ctx: MngrContext) -> Sequence[Any] | None:
 
     if _is_source_enabled(config, "github"):
         github_raw = config.data_sources.get("github") or {}
-        sources.append(GitHubDataSource(config=GitHubDataSourceConfig(**github_raw)))
+        sources.append(
+            GitHubDataSource(config=GitHubDataSourceConfig(**github_raw), nested_repo_globs=nested_repo_globs)
+        )
 
     # Label-backed columns from config
     for field_key, col_config in config.columns.items():

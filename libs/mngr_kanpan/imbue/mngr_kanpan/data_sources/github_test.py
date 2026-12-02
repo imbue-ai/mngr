@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
 from tenacity import Retrying
 from tenacity import retry_if_exception_type
 from tenacity import stop_after_attempt
@@ -13,13 +14,16 @@ from tenacity import wait_none
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.errors import ProcessError
+from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr_kanpan.data_source import FIELD_CI
 from imbue.mngr_kanpan.data_source import FIELD_CONFLICTS
 from imbue.mngr_kanpan.data_source import FIELD_PR
 from imbue.mngr_kanpan.data_source import FIELD_UNRESOLVED
 from imbue.mngr_kanpan.data_source import FieldValue
+from imbue.mngr_kanpan.data_sources.github import AdditionalPrReference
 from imbue.mngr_kanpan.data_sources.github import CiField
 from imbue.mngr_kanpan.data_sources.github import CiStatus
 from imbue.mngr_kanpan.data_sources.github import ConflictsField
@@ -45,18 +49,25 @@ from imbue.mngr_kanpan.data_sources.github import _get_cached_repo_field
 from imbue.mngr_kanpan.data_sources.github import _parse_board_page
 from imbue.mngr_kanpan.data_sources.github import _parse_pr_node
 from imbue.mngr_kanpan.data_sources.github import _parse_pr_state
+from imbue.mngr_kanpan.data_sources.github import _resolve_worktree_branches
 from imbue.mngr_kanpan.data_sources.github import _select_branches_within_query_budget
 from imbue.mngr_kanpan.data_sources.github import _summarize_failed_response
 from imbue.mngr_kanpan.data_sources.github import fetch_board
 from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathField
+from imbue.mngr_kanpan.primitives import SectionId
+from imbue.mngr_kanpan.sections import arrange_board_entries
+from imbue.mngr_kanpan.sections import default_board_sections
 from imbue.mngr_kanpan.testing import make_additional_pr
 from imbue.mngr_kanpan.testing import make_agent_details
+from imbue.mngr_kanpan.testing import make_board_entry
+from imbue.mngr_kanpan.testing import make_board_snapshot
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_cg
 from imbue.mngr_kanpan.testing import make_pr_field
 
 _ADDITIONAL_PRS_CREATED = datetime(2028, 1, 1, 0, 0, 20, tzinfo=timezone.utc)
-
-# --- shared builders for the combined-query response shape ---
+_NESTED_REPO = "imbue-ai/default-workspace-template"
+_NESTED_REPO_ORIGIN = "git@github.com:imbue-ai/default-workspace-template.git"
+_NESTED_REPO_GLOBS = (".external_worktrees/*",)
 
 
 def _make_pr_node(
@@ -153,9 +164,6 @@ def _make_thread(*, resolved: bool = False, last_author: str | None = None) -> d
     return node
 
 
-# === GitHubDataSource properties ===
-
-
 def test_github_data_source_columns_default() -> None:
     ds = GitHubDataSource()
     cols = ds.columns
@@ -181,9 +189,6 @@ def test_github_data_source_field_types_disabled() -> None:
     assert "ci" not in types
 
 
-# === _get_cached_repo_field ===
-
-
 def test_get_cached_repo_field_found() -> None:
     agent_id = AgentId.generate()
     repo_field = RepoPathField(path="org/repo", created=datetime(2028, 1, 1, 0, 0, 1, tzinfo=timezone.utc))
@@ -203,15 +208,9 @@ def test_get_cached_repo_field_wrong_type() -> None:
     assert _get_cached_repo_field(cached, agent_id) is None
 
 
-# === _build_create_pr_url ===
-
-
 def test_build_create_pr_url() -> None:
     url = _build_create_pr_url("org/repo", "my-branch")
     assert url == "https://github.com/org/repo/compare/my-branch?expand=1"
-
-
-# === _parse_pr_state ===
 
 
 def test_parse_pr_state_open() -> None:
@@ -236,9 +235,6 @@ def test_parse_pr_state_unknown_defaults_to_open() -> None:
     assert _parse_pr_state("DRAFT") == PrState.OPEN
 
 
-# === CiStatus.from_rollup_state ===
-
-
 def test_from_rollup_state_none() -> None:
     assert CiStatus.from_rollup_state(None) == CiStatus.UNKNOWN
 
@@ -259,9 +255,6 @@ def test_from_rollup_state_unrecognized_is_unknown() -> None:
     # Future-proofing: any new enum value we don't know about should
     # render as UNKNOWN rather than crash.
     assert CiStatus.from_rollup_state("EXPECTED") == CiStatus.UNKNOWN
-
-
-# === _parse_pr_node ===
 
 
 def test_parse_pr_node_minimal() -> None:
@@ -293,9 +286,6 @@ def test_parse_pr_node_draft_merged() -> None:
     pr = _parse_pr_node(node, unresolved_ignore_user=None)
     assert pr.state == PrState.MERGED
     assert pr.is_draft is True
-
-
-# === _check_unresolved_threads ===
 
 
 def test_check_unresolved_threads_unresolved() -> None:
@@ -349,9 +339,6 @@ def test_check_unresolved_threads_pr_comment_not_checked_without_ignore_user() -
     assert _check_unresolved_threads(node, ignore_user=None) is False
 
 
-# === _build_board_graphql ===
-
-
 def test_build_board_graphql_includes_repos_and_branches() -> None:
     query = _build_board_graphql([("org/a", "feat-1"), ("org/b", "feat-2"), ("org/a", "feat-3")])
     # repos are deduped and OR'd
@@ -381,9 +368,6 @@ def test_build_board_graphql_with_after_includes_cursor() -> None:
     query = _build_board_graphql([("org/a", "feat-1")], after="CURSOR_ABC")
     assert "after:" in query
     assert "CURSOR_ABC" in query
-
-
-# === _parse_board_page ===
 
 
 def test_parse_board_page_extracts_nodes_and_cursor() -> None:
@@ -428,9 +412,6 @@ def test_parse_board_page_null_node_skipped() -> None:
     assert len(page.nodes) == 1
 
 
-# === _build_prs_from_nodes ===
-
-
 def test_build_prs_from_nodes_success() -> None:
     nodes = [
         _make_pr_node(number=1, head_branch="b1", repo="org/r"),
@@ -466,9 +447,6 @@ def test_build_prs_from_nodes_dedupes_across_pages() -> None:
     assert prs[("org/r", "b1")].number == 21
 
 
-# === _summarize_failed_response ===
-
-
 def test_summarize_failed_response_prefers_graphql_error_messages() -> None:
     response = {"data": None, "errors": [{"message": "API rate limit exceeded"}, {"message": "secondary thing"}]}
     assert _summarize_failed_response(response, stderr_excerpt="ignored") == "API rate limit exceeded; secondary thing"
@@ -490,9 +468,6 @@ def test_summarize_failed_response_no_information() -> None:
 def test_summarize_failed_response_non_dict() -> None:
     # A bare JSON array (or other non-object) still yields a usable reason.
     assert _summarize_failed_response([1, 2, 3], stderr_excerpt="gh: weird") == "stderr: gh: weird"
-
-
-# === fetch_board ===
 
 
 def test_fetch_board_empty_pairs() -> None:
@@ -626,9 +601,6 @@ def test_fetch_board_page_limit_surfaces_error() -> None:
     result = fetch_board(cg, repo_branches=[("org/r", f"b{i}") for i in range(_MAX_SEARCH_PAGES)])
     assert cg.run_process_in_background.call_count == _MAX_SEARCH_PAGES
     assert any("too many matching PRs" in e for e in result.errors)
-
-
-# === GitHubDataSource.compute ===
 
 
 def test_compute_no_agents() -> None:
@@ -879,11 +851,9 @@ def test_compute_query_contains_all_repo_branch_pairs() -> None:
     assert "head:b2" in query_arg
 
 
-# === PrInfo dataclass sanity ===
-
-
 def test_pr_info_construct() -> None:
     info = PrInfo(
+        repo="org/repo",
         number=1,
         title="t",
         state=PrState.OPEN,
@@ -896,9 +866,6 @@ def test_pr_info_construct() -> None:
     )
     assert info.number == 1
     assert info.state == PrState.OPEN
-
-
-# === the PR column's additional PRs ===
 
 
 def test_pr_field_display_links_each_pr_number_separately() -> None:
@@ -971,15 +938,52 @@ def test_create_pr_url_field_display_lists_additional_prs_after_the_create_link(
     ]
 
 
+def test_pr_field_display_draws_a_nested_repo_pr_with_its_repo_name() -> None:
+    """A PR in a repository nested in the agent's work dir is written the way GitHub
+    writes a cross-repository reference, so it cannot be read as one of the agent's own.
+    """
+    field = make_pr_field(
+        number=2392,
+        additional_prs=(
+            make_additional_pr(2482),
+            make_additional_pr(1264, PrState.MERGED, nested_repo=_NESTED_REPO),
+        ),
+        created=_ADDITIONAL_PRS_CREATED,
+    )
+    cell = field.display()
+    assert cell.text == "#2392, #2482, default-workspace-template#1264"
+    assert [(run.text, run.url, run.color) for run in cell.runs if run.url is not None] == [
+        ("#2392", "https://github.com/org/repo/pull/2392", None),
+        ("#2482", "https://github.com/org/repo/pull/2482", None),
+        (
+            "default-workspace-template#1264",
+            "https://github.com/imbue-ai/default-workspace-template/pull/1264",
+            "light magenta",
+        ),
+    ]
+
+
+def test_create_pr_url_field_display_keeps_the_create_link_ahead_of_a_nested_repo_pr() -> None:
+    field = CreatePrUrlField(
+        url="https://github.com/org/repo/compare/mngr/fresh?expand=1",
+        additional_prs=(make_additional_pr(1264, nested_repo=_NESTED_REPO),),
+        created=_ADDITIONAL_PRS_CREATED,
+    )
+    cell = field.display()
+    assert cell.text == "+PR, default-workspace-template#1264"
+    assert [(run.text, run.url) for run in cell.runs] == [
+        ("+PR", "https://github.com/org/repo/compare/mngr/fresh?expand=1"),
+        (", ", None),
+        ("default-workspace-template#1264", "https://github.com/imbue-ai/default-workspace-template/pull/1264"),
+    ]
+
+
 def test_pr_fetch_failed_field_display_keeps_its_marker_and_color() -> None:
     field = PrFetchFailedField(repo="org/repo", created=_ADDITIONAL_PRS_CREATED)
     cell = field.display()
     assert cell.text == "?"
     assert cell.color == "light red"
     assert cell.runs == ()
-
-
-# === GitHubDataSource PR column wiring ===
 
 
 def test_github_data_source_pr_column_is_the_prs_column() -> None:
@@ -994,9 +998,6 @@ def test_github_data_source_pr_column_is_the_prs_column() -> None:
 def test_github_data_source_has_no_pr_column_when_the_pr_field_is_off() -> None:
     ds = GitHubDataSource(config=GitHubDataSourceConfig(pr=False))
     assert FIELD_PR not in ds.columns
-
-
-# === GitHubDataSource.compute, additional PRs ===
 
 
 def _additional_prs_data_source() -> GitHubDataSource:
@@ -1278,25 +1279,359 @@ def test_compute_degrades_to_the_recorded_branch_when_the_work_dir_is_not_a_repo
     assert len(gh_argv_log.read_text().splitlines()) == 1
 
 
-# === _select_branches_within_query_budget ===
+def _nested_repos_data_source() -> GitHubDataSource:
+    """A data source that reads the repositories under `.external_worktrees/`, with the per-PR extra columns off."""
+    return GitHubDataSource(
+        config=GitHubDataSourceConfig(conflicts=False, unresolved=False), nested_repo_globs=_NESTED_REPO_GLOBS
+    )
+
+
+def _default_section_of(fields: dict[str, FieldValue]) -> SectionId:
+    """The section the default rules put an agent with these fields into."""
+    snapshot = make_board_snapshot(entries=(make_board_entry(fields=fields),))
+    return arrange_board_entries(snapshot, default_board_sections()).entries[0].section
+
+
+def _make_nested_clone(nested_dir: Path, origin_url: str | None, *branches: str) -> None:
+    """Create a repository of its own at a nested dir and check out each new branch in turn."""
+    init_git_repo(nested_dir)
+    if origin_url is not None:
+        run_git_command(nested_dir, "remote", "add", "origin", origin_url)
+    for branch in branches:
+        run_git_command(nested_dir, "checkout", "-b", branch)
+
+
+def _make_local_agent(main_repo: Path, work_dir: Path, branch: str, name: str = "a1") -> AgentDetails:
+    """A local agent on its own linked worktree of the checkout of `org/repo`."""
+    _make_agent_worktree(main_repo, work_dir, branch)
+    return make_agent_details(
+        name=name, initial_branch=branch, work_dir=work_dir, labels={"remote": "git@github.com:org/repo.git"}
+    )
+
+
+def test_resolve_worktree_branches_reads_a_nested_clone_and_a_nested_linked_worktree_under_their_own_origins(
+    temp_git_repo: Path, tmp_path: Path, test_cg: ConcurrencyGroup
+) -> None:
+    """Both shapes of nested repository contribute the branch they have checked out and
+    their checkout history, each under the GitHub repository its own `origin` names.
+    """
+    work_dir = tmp_path / "agent_worktree"
+    agent = _make_local_agent(temp_git_repo, work_dir, "mngr/agent-work")
+    _make_nested_clone(
+        work_dir / ".external_worktrees" / "default-workspace-template",
+        _NESTED_REPO_ORIGIN,
+        "mngr/dwt-first",
+        "mngr/dwt-second",
+    )
+    herdr_clone = tmp_path / "herdr_clone"
+    _make_nested_clone(herdr_clone, "https://github.com/herdrdev/herdr.git")
+    herdr_worktree = work_dir / ".external_worktrees" / "herdr"
+    run_git_command(herdr_clone, "worktree", "add", "-b", "mngr/herdr-first", str(herdr_worktree))
+    run_git_command(herdr_worktree, "checkout", "-b", "mngr/herdr-second")
+    run_git_command(herdr_worktree, "checkout", "mngr/herdr-first")
+
+    pairs_by_agent = _resolve_worktree_branches([agent], {agent.id: "org/repo"}, _NESTED_REPO_GLOBS, test_cg)
+
+    assert pairs_by_agent == {
+        agent.id: (
+            ("org/repo", "mngr/agent-work"),
+            (_NESTED_REPO, "mngr/dwt-second"),
+            (_NESTED_REPO, "mngr/dwt-first"),
+            ("herdrdev/herdr", "mngr/herdr-first"),
+            ("herdrdev/herdr", "mngr/herdr-second"),
+        )
+    }
+
+
+def test_resolve_worktree_branches_skips_a_nested_dir_that_names_no_github_repo(
+    temp_git_repo: Path, tmp_path: Path, test_cg: ConcurrencyGroup
+) -> None:
+    """A glob match that is not a repository, is a linked worktree whose clone is gone,
+    has no `origin`, or has one that is not on GitHub has no pull request to look up.
+    The plain directory sits inside a repository that does have a GitHub `origin`,
+    which git would answer for it.
+    """
+    run_git_command(temp_git_repo, "remote", "add", "origin", "git@github.com:org/enclosing.git")
+    work_dir = tmp_path / "agent_worktree"
+    agent = _make_local_agent(temp_git_repo, work_dir, "mngr/agent-work")
+    nested_root = work_dir / ".external_worktrees"
+    (nested_root / "not-a-repo").mkdir(parents=True)
+    (nested_root / "clone-gone").mkdir()
+    (nested_root / "clone-gone" / ".git").write_text(f"gitdir: {tmp_path}/gone/.git/worktrees/clone-gone\n")
+    _make_nested_clone(nested_root / "no-origin", None, "mngr/local-only")
+    _make_nested_clone(nested_root / "elsewhere", "git@gitlab.com:org/elsewhere.git", "mngr/on-gitlab")
+
+    pairs_by_agent = _resolve_worktree_branches([agent], {agent.id: "org/repo"}, _NESTED_REPO_GLOBS, test_cg)
+
+    assert pairs_by_agent == {agent.id: (("org/repo", "mngr/agent-work"),)}
+
+
+@pytest.mark.parametrize(
+    ("nested_repo_globs", "expected_nested_branches"),
+    (
+        pytest.param((), (), id="no-globs"),
+        pytest.param((".external_worktrees/*",), ("mngr/in-shipped-place",), id="shipped-glob"),
+        pytest.param(("checkouts/*/repo",), ("mngr/in-custom-place",), id="custom-glob"),
+        pytest.param(
+            (".external_worktrees/*", "checkouts/*/repo"),
+            ("mngr/in-shipped-place", "mngr/in-custom-place"),
+            id="both-globs",
+        ),
+    ),
+)
+def test_resolve_worktree_branches_reads_nested_repos_only_where_the_globs_point(
+    nested_repo_globs: tuple[str, ...],
+    expected_nested_branches: tuple[str, ...],
+    temp_git_repo: Path,
+    tmp_path: Path,
+    test_cg: ConcurrencyGroup,
+) -> None:
+    work_dir = tmp_path / "agent_worktree"
+    agent = _make_local_agent(temp_git_repo, work_dir, "mngr/agent-work")
+    _make_nested_clone(work_dir / ".external_worktrees" / "dwt", _NESTED_REPO_ORIGIN, "mngr/in-shipped-place")
+    _make_nested_clone(work_dir / "checkouts" / "team" / "repo", _NESTED_REPO_ORIGIN, "mngr/in-custom-place")
+
+    pairs_by_agent = _resolve_worktree_branches([agent], {agent.id: "org/repo"}, nested_repo_globs, test_cg)
+
+    assert pairs_by_agent == {
+        agent.id: (
+            ("org/repo", "mngr/agent-work"),
+            *((_NESTED_REPO, branch) for branch in expected_nested_branches),
+        )
+    }
+
+
+def test_compute_lists_a_nested_repo_pr_on_the_agent_that_holds_the_repo_and_no_other(
+    temp_git_repo: Path, tmp_path: Path, test_cg: ConcurrencyGroup, gh_response_path: Path, fake_gh_script: Path
+) -> None:
+    """A PR opened from a repository nested in one agent's work dir is found by the board's
+    one search and joins that agent's cell after its own PR. The row's other columns
+    still describe the agent's own PR.
+    """
+    holder_work_dir = tmp_path / "holder_worktree"
+    holder = _make_local_agent(temp_git_repo, holder_work_dir, "mngr/holder-work", name="holder")
+    other = _make_local_agent(temp_git_repo, tmp_path / "other_worktree", "mngr/other-work", name="other")
+    _make_nested_clone(
+        holder_work_dir / ".external_worktrees" / "default-workspace-template", _NESTED_REPO_ORIGIN, "mngr/dwt-change"
+    )
+    gh_response_path.write_text(
+        _make_board_response(
+            nodes=[
+                _make_pr_node(head_branch="mngr/holder-work", number=2392),
+                _make_pr_node(head_branch="mngr/other-work", number=2400),
+                _make_pr_node(
+                    head_branch="mngr/dwt-change",
+                    number=1264,
+                    repo=_NESTED_REPO,
+                    state="MERGED",
+                    rollup_state="FAILURE",
+                ),
+            ]
+        )
+    )
+    gh_argv_log = _log_gh_invocations(tmp_path, gh_response_path, fake_gh_script)
+
+    fields, errors = _nested_repos_data_source().compute(
+        agents=(holder, other), cached_fields={}, mngr_ctx=make_mngr_ctx_with_cg(test_cg)
+    )
+
+    assert errors == []
+    invocations = gh_argv_log.read_text().splitlines()
+    assert len(invocations) == 1
+    assert "repo:org/repo" in invocations[0]
+    assert f"repo:{_NESTED_REPO}" in invocations[0]
+    assert "head:mngr/dwt-change" in invocations[0]
+    holder_pr = fields[holder.id][FIELD_PR]
+    assert isinstance(holder_pr, PrField)
+    assert holder_pr.number == 2392
+    assert holder_pr.additional_prs == (
+        AdditionalPrReference(
+            number=1264, url=f"https://github.com/{_NESTED_REPO}/pull/1264", state=PrState.MERGED, repo=_NESTED_REPO
+        ),
+    )
+    assert [(run.text, run.url, run.color) for run in holder_pr.display().runs] == [
+        ("#2392", "https://github.com/org/repo/pull/2392", None),
+        (", ", None, None),
+        ("default-workspace-template#1264", f"https://github.com/{_NESTED_REPO}/pull/1264", "light magenta"),
+    ]
+    assert fields[holder.id][FIELD_CI] == CiField(status=CiStatus.SUCCESS, created=holder_pr.created)
+    assert _default_section_of(fields[holder.id]) == SectionId("PR_BEING_REVIEWED")
+    other_pr = fields[other.id][FIELD_PR]
+    assert isinstance(other_pr, PrField)
+    assert other_pr.number == 2400
+    assert other_pr.additional_prs == ()
+
+
+def test_compute_keeps_the_create_link_of_an_agent_whose_only_pr_is_in_a_nested_repo(
+    temp_git_repo: Path, tmp_path: Path, test_cg: ConcurrencyGroup, gh_response_path: Path
+) -> None:
+    """The recorded branch still leads the cell and sections the row, so an agent with
+    no PR of its own stays under "no PR yet" with its create link, followed by the PR
+    it opened from the nested repository.
+    """
+    work_dir = tmp_path / "agent_worktree"
+    agent = _make_local_agent(temp_git_repo, work_dir, "mngr/no-pr-yet")
+    _make_nested_clone(
+        work_dir / ".external_worktrees" / "default-workspace-template", _NESTED_REPO_ORIGIN, "mngr/dwt-change"
+    )
+    gh_response_path.write_text(
+        _make_board_response(nodes=[_make_pr_node(head_branch="mngr/dwt-change", number=1264, repo=_NESTED_REPO)])
+    )
+
+    fields, errors = _nested_repos_data_source().compute(
+        agents=(agent,), cached_fields={}, mngr_ctx=make_mngr_ctx_with_cg(test_cg)
+    )
+
+    assert errors == []
+    pr_field = fields[agent.id][FIELD_PR]
+    assert isinstance(pr_field, CreatePrUrlField)
+    assert [(run.text, run.url) for run in pr_field.display().runs] == [
+        ("+PR", "https://github.com/org/repo/compare/mngr/no-pr-yet?expand=1"),
+        (", ", None),
+        ("default-workspace-template#1264", f"https://github.com/{_NESTED_REPO}/pull/1264"),
+    ]
+    assert FIELD_CI not in fields[agent.id]
+    assert _default_section_of(fields[agent.id]) == SectionId("STILL_COOKING")
+
+
+def test_compute_lists_a_pr_reached_by_two_paths_once(
+    temp_git_repo: Path, tmp_path: Path, test_cg: ConcurrencyGroup, gh_response_path: Path
+) -> None:
+    """A second clone of the agent's own repository on branches its worktree also hosted,
+    and two clones of one nested repository on the same branch, each reach a PR twice.
+    """
+    work_dir = tmp_path / "agent_worktree"
+    agent = _make_local_agent(temp_git_repo, work_dir, "mngr/first-change")
+    run_git_command(work_dir, "checkout", "-b", "mngr/follow-up")
+    nested_root = work_dir / ".external_worktrees"
+    _make_nested_clone(nested_root / "repo", "https://github.com/org/repo.git", "mngr/first-change", "mngr/follow-up")
+    _make_nested_clone(nested_root / "dwt", _NESTED_REPO_ORIGIN, "mngr/dwt-change")
+    _make_nested_clone(nested_root / "dwt-second-clone", _NESTED_REPO_ORIGIN, "mngr/dwt-change")
+    gh_response_path.write_text(
+        _make_board_response(
+            nodes=[
+                _make_pr_node(head_branch="mngr/first-change", number=2392),
+                _make_pr_node(head_branch="mngr/follow-up", number=2482),
+                _make_pr_node(head_branch="mngr/dwt-change", number=1264, repo=_NESTED_REPO),
+            ]
+        )
+    )
+
+    fields, _errors = _nested_repos_data_source().compute(
+        agents=(agent,), cached_fields={}, mngr_ctx=make_mngr_ctx_with_cg(test_cg)
+    )
+
+    pr_field = fields[agent.id][FIELD_PR]
+    assert isinstance(pr_field, PrField)
+    assert pr_field.number == 2392
+    assert [(additional.number, additional.repo) for additional in pr_field.additional_prs] == [
+        (2482, None),
+        (1264, _NESTED_REPO),
+    ]
+    assert pr_field.display().text == "#2392, #2482, default-workspace-template#1264"
+
+
+def test_compute_matches_a_repo_whose_remote_spells_it_in_another_case(
+    temp_git_repo: Path, tmp_path: Path, test_cg: ConcurrencyGroup, gh_response_path: Path
+) -> None:
+    """GitHub repository names are case-insensitive and a clone URL is typed by hand, so a
+    remote need not spell a repository the way GitHub answers with it.
+    """
+    work_dir = tmp_path / "agent_worktree"
+    _make_agent_worktree(temp_git_repo, work_dir, "mngr/agent-work")
+    agent = make_agent_details(
+        name="a1",
+        initial_branch="mngr/agent-work",
+        work_dir=work_dir,
+        labels={"remote": "git@github.com:Org/Repo.git"},
+    )
+    _make_nested_clone(
+        work_dir / ".external_worktrees" / "dwt",
+        "https://github.com/Imbue-AI/Default-Workspace-Template.git",
+        "mngr/dwt-change",
+    )
+    gh_response_path.write_text(
+        _make_board_response(
+            nodes=[
+                _make_pr_node(head_branch="mngr/agent-work", number=7),
+                _make_pr_node(head_branch="mngr/dwt-change", number=1264, repo=_NESTED_REPO),
+            ]
+        )
+    )
+
+    fields, _errors = _nested_repos_data_source().compute(
+        agents=(agent,), cached_fields={}, mngr_ctx=make_mngr_ctx_with_cg(test_cg)
+    )
+
+    pr_field = fields[agent.id][FIELD_PR]
+    assert isinstance(pr_field, PrField)
+    assert pr_field.number == 7
+    assert pr_field.additional_prs == (
+        AdditionalPrReference(
+            number=1264, url=f"https://github.com/{_NESTED_REPO}/pull/1264", state=PrState.OPEN, repo=_NESTED_REPO
+        ),
+    )
+
+
+def test_compute_reads_no_nested_repo_for_an_agent_on_another_host(
+    tmp_path: Path, test_cg: ConcurrencyGroup, gh_response_path: Path, fake_gh_script: Path
+) -> None:
+    """A remote agent's work dir is a path on its own host, so a directory at that path
+    on this machine is not that agent's to read.
+    """
+    work_dir = tmp_path / "same_path_on_this_machine"
+    _make_nested_clone(work_dir / ".external_worktrees" / "dwt", _NESTED_REPO_ORIGIN, "mngr/dwt-change")
+    gh_response_path.write_text(
+        _make_board_response(
+            nodes=[
+                _make_pr_node(head_branch="mngr/remote-work", number=17),
+                _make_pr_node(head_branch="mngr/dwt-change", number=1264, repo=_NESTED_REPO),
+            ]
+        )
+    )
+    agent = make_agent_details(
+        name="a1",
+        initial_branch="mngr/remote-work",
+        provider_name="some-remote-provider",
+        work_dir=work_dir,
+        labels={"remote": "git@github.com:org/repo.git"},
+    )
+    gh_argv_log = _log_gh_invocations(tmp_path, gh_response_path, fake_gh_script)
+
+    fields, _errors = _nested_repos_data_source().compute(
+        agents=(agent,), cached_fields={}, mngr_ctx=make_mngr_ctx_with_cg(test_cg)
+    )
+
+    pr_field = fields[agent.id][FIELD_PR]
+    assert isinstance(pr_field, PrField)
+    assert pr_field.number == 17
+    assert pr_field.additional_prs == ()
+    assert pr_field.display().text == "#17"
+    assert _NESTED_REPO not in gh_argv_log.read_text()
+
 
 _BUDGET_REPO = "org/repo"
 
 
-def _make_budget_inputs(agent_count: int, branches_per_agent: int) -> tuple[list[str], dict[AgentId, tuple[str, ...]]]:
-    """Build one board's worth of recorded branches and worktree branches.
+def _make_budget_inputs(
+    agent_count: int, branches_per_agent: int
+) -> tuple[list[str], dict[AgentId, tuple[tuple[str, str], ...]]]:
+    """Build one board's worth of recorded branches and worktree (repo, branch) pairs.
 
-    Each agent's worktree branches lead with its own recorded branch, the way
+    Each agent's pairs lead with its own recorded branch, the way
     `_resolve_worktree_branches` orders them.
     """
     required_branches: list[str] = []
-    branches_by_agent: dict[AgentId, tuple[str, ...]] = {}
+    branches_by_agent: dict[AgentId, tuple[tuple[str, str], ...]] = {}
     for agent_index in range(agent_count):
         recorded = f"mngr/agent-{agent_index:04d}-recorded-work"
         required_branches.append(recorded)
         branches_by_agent[AgentId.generate()] = (
-            recorded,
-            *(f"mngr/agent-{agent_index:04d}-extra-{rank:02d}" for rank in range(branches_per_agent - 1)),
+            (_BUDGET_REPO, recorded),
+            *(
+                (_BUDGET_REPO, f"mngr/agent-{agent_index:04d}-extra-{rank:02d}")
+                for rank in range(branches_per_agent - 1)
+            ),
         )
     return required_branches, branches_by_agent
 
@@ -1324,7 +1659,7 @@ def test_select_branches_within_query_budget_never_drops_a_recorded_branch() -> 
     )
 
     assert dropped_branch_count > 0
-    kept = {branch for branches in selected.values() for branch in branches}
+    kept = {branch for branches in selected.values() for _repo, branch in branches}
     assert set(required_branches) <= kept
 
 
@@ -1355,7 +1690,7 @@ def test_select_branches_within_query_budget_keeps_the_query_short_enough_for_gi
     )
 
     assert dropped_branch_count > 0
-    queried_branches = [*required_branches, *(branch for branches in selected.values() for branch in branches)]
+    queried_branches = [*required_branches, *(branch for branches in selected.values() for _repo, branch in branches)]
     assert len(_build_search_query([_BUDGET_REPO], queried_branches)) <= _MAX_SEARCH_QUERY_LENGTH
 
 
@@ -1377,3 +1712,26 @@ def test_select_branches_within_query_budget_on_no_worktree_branches() -> None:
     required_branches, _branches_by_agent = _make_budget_inputs(agent_count=3, branches_per_agent=1)
 
     assert _select_branches_within_query_budget([_BUDGET_REPO], required_branches, {}) == ({}, 0)
+
+
+def test_select_branches_within_query_budget_counts_the_repo_clause_a_nested_repo_adds() -> None:
+    """A nested repository lengthens the query by its own `repo:` clause as well as by its
+    branches, and both count against the length GitHub accepts.
+    """
+    required_branches, own_pairs_by_agent = _make_budget_inputs(agent_count=100, branches_per_agent=3)
+    pairs_by_agent = {
+        agent_id: (*pairs, (f"some-org/nested-repository-{agent_index:04d}", f"mngr/nested-{agent_index:04d}"))
+        for agent_index, (agent_id, pairs) in enumerate(own_pairs_by_agent.items())
+    }
+
+    selected, dropped_branch_count = _select_branches_within_query_budget(
+        [_BUDGET_REPO], required_branches, pairs_by_agent
+    )
+
+    assert dropped_branch_count > 0
+    queried_pairs = [pair for pairs in selected.values() for pair in pairs]
+    assert any(repo != _BUDGET_REPO for repo, _branch in queried_pairs)
+    queried_query = _build_search_query(
+        [repo for repo, _branch in queried_pairs], [*required_branches, *(branch for _repo, branch in queried_pairs)]
+    )
+    assert len(queried_query) <= _MAX_SEARCH_QUERY_LENGTH
