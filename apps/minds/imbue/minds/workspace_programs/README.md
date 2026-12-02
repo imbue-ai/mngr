@@ -6,6 +6,48 @@ the rest of the app, except the two ratchets against bare `print` and direct
 `subprocess` calls: a program answers on stdout and runs the workspace's tools
 itself.
 
+## Where a workspace serves a route instead
+
+A workspace whose template has the workspace routes (`/api/workspace/...` on its
+shell) is not sent most of these programs. The backend asks the workspace's
+status which operations it serves (`desktop_client/workspace_routes.py`), and
+calls the route for an operation the status names: reading and arming the
+update schedule, starting, cancelling, skipping and dismissing an update, and
+reading whether a running update is alive. It runs the program for a workspace
+whose status does not name the operation, which is every workspace from before
+the routes. A route that answers a failure is reported, and the program is not
+run in its place.
+
+Whether a workspace's backups are verified is set by the window, through the
+workspace's route where the workspace serves it. The backend runs
+`backup_verification_flag.py --set` for a workspace from before the routes, and
+for a flag that was set while the workspace could not be reached.
+
+The update program therefore has a second home: the template's
+`system/libs/workspace_update_control` is a port of `update_workspace.py` and
+`update_dispatcher.py`. Both write the same files under
+`data/.state/update-apply/` and the same cron line, and whichever wrote the cron
+line last is the dispatcher that runs. Until no supported template lacks the
+routes, a fix to the dispatcher is made in both places, and the formats keep
+`UPDATE_PROGRAM_SCHEMA`.
+
+The backup programs that check, gate, apply an update and restore are not
+served by a route, and ship as before. In a workspace that has a backup lease
+(the template's `system/scripts/backup_lease.py`), the gate, the update and the
+restore run under it: the app wraps each in the lease program's `hold --keep`
+(`desktop_client/workspace_backup_lease.py`), so the workspace's own backup
+setup and the app's programs never run at once. The restore writes back the
+copies of `restic.env` the workspace kept aside since the snapshot
+(`data/.secrets/restic.env.<timestamp>`), which the snapshot lacks and the
+restore would otherwise delete. It also clears what
+the workspace's own backup setup had been asked and had not finished, while
+the services are stopped: it removes `data/.state/backup_setup/state.json`
+and `data/.secrets/restic.env.pending`. A pending file that names a
+repository and a password is not deleted for that. It is renamed to
+`restic.env.<timestamp>`, where the workspace finds the password again when
+the repository is named again, since the repository may already be
+initialised with it.
+
 ## Rules
 
 - **Standard library only.** A program runs under the workspace's own `python3`,
@@ -149,3 +191,6 @@ reads no chat as busy.
 - `imbue/minds/test_backup_excludes_alignment.py`, a release test, checks that
   `backup_restore`'s default snapshot excludes match the template backup
   service's.
+- `imbue/minds/test_workspace_routes_alignment.py`, a release test, holds the
+  backend's client for a workspace's routes to the template's description of
+  them: every path, operation name, request field and answer field.

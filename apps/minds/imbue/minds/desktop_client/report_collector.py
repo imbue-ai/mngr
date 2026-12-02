@@ -43,6 +43,8 @@ from imbue.minds.desktop_client.workspace_diagnostics import WorkspaceCollection
 from imbue.minds.desktop_client.workspace_diagnostics import collect_workspace_diagnostics
 from imbue.minds.desktop_client.workspace_diagnostics import make_staging_dir
 from imbue.minds.desktop_client.workspace_diagnostics import resolve_workspace_host_state
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.utils.sentry.core import submit_manual_bug_report
 from imbue.mngr.primitives import AgentId
 from imbue.mngr_latchkey.store import plugin_data_dir
@@ -587,9 +589,14 @@ def _collect_for_report(
 
     Nothing travels into the container -- the exec only names the flags for the
     resident collector -- and the ``mngr`` subprocesses inherit this process's
-    environment, exactly like every other desktop-client exec path.
+    environment, exactly like every other desktop-client exec path. A workspace
+    that is too new for this build has no collector run in it: the report goes
+    out with the note that says so.
     """
     agent_id = AgentId(workspace_agent_id)
+    if is_workspace_too_new(state.workspace_routes_client, agent_id):
+        logger.debug("Not collecting diagnostics from {}: {}", agent_id, NEWER_WORKSPACE_SENTENCE)
+        return WorkspaceCollectionResult(note=NEWER_WORKSPACE_SENTENCE)
     supervisor = state.latchkey_forward_supervisor
     concurrency_group = state.root_concurrency_group
     assert concurrency_group is not None, "collection is only planned when a root concurrency group exists"

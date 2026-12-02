@@ -1,38 +1,51 @@
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from filelock import ReadWriteLock
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.primitives import HostId
+from imbue.mngr.utils.polling import poll_until
 from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
 from imbue.mngr_latchkey.store import LatchkeyForwardOwner
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import _LOCK_ACQUIRE_TIMEOUT_SECONDS
+from imbue.mngr_latchkey.store import _host_policy_lock_waiting_at_most
 from imbue.mngr_latchkey.store import acquire_forward_lock
 from imbue.mngr_latchkey.store import admin_permissions_path
 from imbue.mngr_latchkey.store import default_permissions_path
 from imbue.mngr_latchkey.store import ensure_admin_permissions_file
+from imbue.mngr_latchkey.store import forget_newer_machine_permissions
 from imbue.mngr_latchkey.store import forward_events_log_path
 from imbue.mngr_latchkey.store import forward_lock_path
 from imbue.mngr_latchkey.store import forward_log_path
 from imbue.mngr_latchkey.store import forward_owner_path
+from imbue.mngr_latchkey.store import host_policy_lock
 from imbue.mngr_latchkey.store import link_opaque_permissions_to_host
 from imbue.mngr_latchkey.store import load_forward_owner
 from imbue.mngr_latchkey.store import load_permissions
 from imbue.mngr_latchkey.store import new_opaque_permissions_path
+from imbue.mngr_latchkey.store import newer_machine_permissions_format_version_path
+from imbue.mngr_latchkey.store import newer_machine_permissions_path
 from imbue.mngr_latchkey.store import opaque_permissions_dir
 from imbue.mngr_latchkey.store import permissions_format_version_path
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.store import point_opaque_handle_at_host
 from imbue.mngr_latchkey.store import probe_forward_lock
+from imbue.mngr_latchkey.store import read_newer_machine_permissions_format_version
 from imbue.mngr_latchkey.store import read_permissions_format_version
 from imbue.mngr_latchkey.store import save_permissions
 from imbue.mngr_latchkey.store import update_forward_owner_gateway_port
+from imbue.mngr_latchkey.store import write_newer_machine_permissions
 from imbue.mngr_latchkey.store import write_permissions_format_version
+from imbue.mngr_latchkey.testing import PROCESS_WAIT_TIMEOUT_SECONDS
 
 # The gateway's bound port is stamped onto the owner record beside the
 # ownership lock; the password is never persisted (callers derive it via
@@ -481,6 +494,136 @@ def test_a_malformed_permissions_format_version_is_an_error(tmp_path: Path, raw:
 
     with pytest.raises(LatchkeyStoreError, match="not a non-negative integer"):
         read_permissions_format_version(tmp_path, host_id)
+
+
+def test_a_machines_policy_in_a_newer_format_is_kept_apart_from_the_copy_here_and_its_stamp(tmp_path: Path) -> None:
+    host_id = HostId()
+    copy_path = permissions_path_for_host(tmp_path, host_id)
+    save_permissions(copy_path, LatchkeyPermissionsConfig(rules=({"slack-api": ["slack-read-all"]},)))
+    write_permissions_format_version(tmp_path, host_id, PermissionsFormatVersion(1))
+    copy_before = copy_path.read_bytes()
+    recorded_before = read_newer_machine_permissions_format_version(tmp_path, host_id)
+
+    write_newer_machine_permissions(tmp_path, host_id, '{"rules": [{"any": ["any"]}]}', PermissionsFormatVersion(7))
+    recorded = read_newer_machine_permissions_format_version(tmp_path, host_id)
+    kept = newer_machine_permissions_path(tmp_path, host_id).read_text()
+    forget_newer_machine_permissions(tmp_path, host_id)
+
+    assert recorded_before is None
+    assert recorded == 7
+    assert kept == '{"rules": [{"any": ["any"]}]}'
+    assert copy_path.read_bytes() == copy_before
+    assert read_permissions_format_version(tmp_path, host_id) == 1
+    assert read_newer_machine_permissions_format_version(tmp_path, host_id) is None
+    assert not newer_machine_permissions_path(tmp_path, host_id).exists()
+
+
+def test_forgetting_a_newer_machine_policy_that_was_never_kept_is_not_an_error(tmp_path: Path) -> None:
+    host_id = HostId()
+
+    forget_newer_machine_permissions(tmp_path, host_id)
+
+    assert read_newer_machine_permissions_format_version(tmp_path, host_id) is None
+
+
+def test_a_malformed_record_of_a_machines_newer_format_is_an_error(tmp_path: Path) -> None:
+    """Reading it as no record would report the stamp of a copy that is not the machine's policy."""
+    host_id = HostId()
+    record_path = newer_machine_permissions_format_version_path(tmp_path, host_id)
+    record_path.parent.mkdir(parents=True)
+    record_path.write_text("banana")
+
+    with pytest.raises(LatchkeyStoreError, match="not a non-negative integer"):
+        read_newer_machine_permissions_format_version(tmp_path, host_id)
+
+
+# The lock on a host's permissions file
+
+# How long a taker that is expected to be kept out waits before it gives up.
+_KEPT_OUT_WAIT_SECONDS = 0.05
+
+_HOLD_THE_LOCK_UNTIL_STDIN_CLOSES_SCRIPT = """
+import sys
+from pathlib import Path
+
+from imbue.mngr.primitives import HostId
+from imbue.mngr_latchkey.store import host_policy_lock
+
+with host_policy_lock(Path(sys.argv[1]), HostId(sys.argv[2])):
+    sys.stdin.read()
+"""
+
+
+def _note_whether_the_lock_can_be_taken(data_dir: Path, host_id: HostId, outcomes: list[str]) -> None:
+    try:
+        with _host_policy_lock_waiting_at_most(data_dir, host_id, _KEPT_OUT_WAIT_SECONDS):
+            outcomes.append("taken")
+    except LatchkeyStoreError as e:
+        outcomes.append(f"kept out: {e}")
+
+
+def _outcome_of_taking_the_lock_on_another_thread(data_dir: Path, host_id: HostId) -> str:
+    outcomes: list[str] = []
+    with ConcurrencyGroup(name=f"host-policy-lock-{uuid4().hex}") as group:
+        group.start_new_thread(
+            target=_note_whether_the_lock_can_be_taken, args=(data_dir, host_id, outcomes), name="another-writer"
+        ).join()
+    (outcome,) = outcomes
+    return outcome
+
+
+def test_the_lock_on_a_hosts_permissions_keeps_another_thread_out_until_it_is_released(tmp_path: Path) -> None:
+    host_id = HostId()
+
+    with host_policy_lock(tmp_path, host_id):
+        outcome_while_held = _outcome_of_taking_the_lock_on_another_thread(tmp_path, host_id)
+    outcome_once_released = _outcome_of_taking_the_lock_on_another_thread(tmp_path, host_id)
+
+    assert outcome_while_held.startswith("kept out: ")
+    assert f"The permissions of host {host_id} were still being changed by something else" in outcome_while_held
+    assert outcome_once_released == "taken"
+
+
+def test_the_thread_that_holds_the_lock_on_a_hosts_permissions_takes_it_again(tmp_path: Path) -> None:
+    """A change that holds the file may call another that takes it, and the inner one does not let go for both."""
+    host_id = HostId()
+
+    with host_policy_lock(tmp_path, host_id):
+        with _host_policy_lock_waiting_at_most(tmp_path, host_id, _KEPT_OUT_WAIT_SECONDS):
+            outcome_while_held_twice = _outcome_of_taking_the_lock_on_another_thread(tmp_path, host_id)
+        outcome_while_held_once = _outcome_of_taking_the_lock_on_another_thread(tmp_path, host_id)
+    outcome_once_released = _outcome_of_taking_the_lock_on_another_thread(tmp_path, host_id)
+
+    assert outcome_while_held_twice.startswith("kept out: ")
+    assert outcome_while_held_once.startswith("kept out: ")
+    assert outcome_once_released == "taken"
+
+
+def _is_kept_out_of_the_lock(data_dir: Path, host_id: HostId) -> bool:
+    outcomes: list[str] = []
+    _note_whether_the_lock_can_be_taken(data_dir, host_id, outcomes)
+    return outcomes[0].startswith("kept out: ")
+
+
+def test_the_lock_on_a_hosts_permissions_keeps_another_process_out_until_it_is_released(tmp_path: Path) -> None:
+    """``mngr latchkey register-agent`` writes the file from a process of its own."""
+    host_id = HostId()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_THE_LOCK_UNTIL_STDIN_CLOSES_SCRIPT, str(tmp_path), str(host_id)],
+        stdin=subprocess.PIPE,
+    )
+    try:
+        # The lock is free until the other process has started and taken it.
+        is_kept_out_while_held = poll_until(
+            lambda: _is_kept_out_of_the_lock(tmp_path, host_id), timeout=PROCESS_WAIT_TIMEOUT_SECONDS
+        )
+    finally:
+        if holder.stdin is not None:
+            holder.stdin.close()
+        holder.wait(timeout=PROCESS_WAIT_TIMEOUT_SECONDS)
+
+    assert is_kept_out_while_held
+    assert not _is_kept_out_of_the_lock(tmp_path, host_id)
 
 
 def test_link_opaque_permissions_says_whether_it_created_the_host_file(tmp_path: Path) -> None:

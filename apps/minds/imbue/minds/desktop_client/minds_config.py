@@ -219,6 +219,11 @@ def _recent_workspace_ids(data: dict[str, object], account_id: str) -> list[str]
     return _str_list(by_account.get(account_id)) if by_account is not None else []
 
 
+def _master_password_declined_account_ids(data: dict[str, object]) -> list[str]:
+    master_password = _as_str_keyed_dict(data.get("master_password"))
+    return _str_list(master_password.get("declined_for_local_backups")) if master_password is not None else []
+
+
 @pure
 def _moved_to_front(items: Sequence[str], item: str, max_count: int) -> list[str]:
     """``items`` with ``item`` first (added when absent), bounded to ``max_count``."""
@@ -537,6 +542,34 @@ class MindsConfig(MutableModel):
         """Record whether the installation has been taken past the first-run start flow."""
         self._set_bool("is_onboarding_complete", is_complete)
 
+    def get_is_master_password_declined_for_local_backups(self, account_id: str) -> bool:
+        """Return whether the account's owner answered "Not now" on this device. Default: False.
+
+        The question is whether to set a master password, asked when a
+        workspace that is not on Imbue Cloud is to be backed up under an
+        account that has none (``[master_password].declined_for_local_backups``,
+        the user ids that declined). It is asked once for an account on a
+        device, and an agent's create is refused until it is answered.
+        """
+        with self._lock:
+            return account_id in _master_password_declined_account_ids(self._read_raw())
+
+    def set_is_master_password_declined_for_local_backups(self, account_id: str, is_declined: bool) -> None:
+        """Record, or forget, the account's "Not now" on this device; the file is left alone when nothing changes."""
+        with self._lock:
+            data = self._read_raw()
+            declined_account_ids = _master_password_declined_account_ids(data)
+            if (account_id in declined_account_ids) == is_declined:
+                return
+            master_password = _as_str_keyed_dict(data.get("master_password")) or {}
+            master_password["declined_for_local_backups"] = (
+                [*declined_account_ids, account_id]
+                if is_declined
+                else [declined for declined in declined_account_ids if declined != account_id]
+            )
+            data["master_password"] = master_password
+            self._write_raw(data)
+
     def get_is_browser_import_offered(self) -> bool:
         """Return whether the one-time offer to import the user's Chrome sign-ins has been shown. Default: False.
 
@@ -583,6 +616,17 @@ class MindsConfig(MutableModel):
         return self._set_bool_if_version_matches(
             "report_unexpected_errors", True, expected_version, compute_version, enabled
         )
+
+    def get_use_local_doorway(self) -> bool | None:
+        """Return whether this computer's gateway is the doorway rather than ``latchkey gateway``, or None when unset.
+
+        An install that says nothing follows its env's default. Read once, when
+        the backend starts. Nothing on disk differs between the two, so the
+        setting can be turned on and off freely.
+        """
+        with self._lock:
+            value = self._read_raw().get("use_local_doorway")
+        return value if isinstance(value, bool) else None
 
     def get_allow_agent_command_execution(self) -> bool:
         """Return whether an approved workspace's agents may run commands on this device. Default: False.

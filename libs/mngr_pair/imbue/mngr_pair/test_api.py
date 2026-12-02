@@ -366,6 +366,52 @@ def test_unison_syncer_syncs_file_changes(tmp_path: Path, cg: ConcurrencyGroup) 
 
 
 @pytest.mark.unison
+def test_a_target_whose_deletions_are_blocked_keeps_what_the_source_deletes_or_moves(
+    tmp_path: Path, cg: ConcurrencyGroup
+) -> None:
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    (source / "docs").mkdir(parents=True)
+    (target / "docs").mkdir(parents=True)
+    for name in ("deleted.txt", "moved.txt", "removed-on-target.txt"):
+        (source / "docs" / name).write_text(name)
+
+    first_pass_settled = threading.Event()
+    syncer = UnisonSyncer(
+        source_root=UnisonRoot(path=source),
+        target_root=UnisonRoot(path=target),
+        sync_direction=SyncDirection.BOTH,
+        conflict_mode=ConflictMode.NEWER,
+        is_target_deletion_blocked=True,
+        # A restricted sync polls instead of watching, so the changes after the first pass
+        # cross without unison-fsmonitor, which the test image does not have.
+        include_patterns=("docs",),
+        on_transfer_change=lambda is_transferring, _progress: None if is_transferring else first_pass_settled.set(),
+        cg=cg,
+    )
+    try:
+        syncer.start()
+        # Changes made before unison has saved its archive would look like new files, not deletions.
+        wait_for(first_pass_settled.is_set, timeout=30.0, error_message="The first pass never settled")
+        assert (target / "docs" / "removed-on-target.txt").exists()
+
+        (source / "docs" / "deleted.txt").unlink()
+        (source / "docs" / "moved.txt").rename(source / "docs" / "renamed.txt")
+        (target / "docs" / "removed-on-target.txt").unlink()
+        wait_for(
+            lambda: (target / "docs" / "renamed.txt").exists()
+            and not (source / "docs" / "removed-on-target.txt").exists(),
+            timeout=30.0,
+            error_message="The changes after the first pass never crossed",
+        )
+
+        assert sorted(path.name for path in (target / "docs").iterdir()) == ["deleted.txt", "moved.txt", "renamed.txt"]
+        assert sorted(path.name for path in (source / "docs").iterdir()) == ["renamed.txt"]
+    finally:
+        syncer.stop()
+
+
+@pytest.mark.unison
 def test_unison_syncer_syncs_symlinks(tmp_path: Path, cg: ConcurrencyGroup) -> None:
     """Test that UnisonSyncer correctly syncs symlinks."""
     source = tmp_path / "source"

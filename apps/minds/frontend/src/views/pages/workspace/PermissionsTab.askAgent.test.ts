@@ -2,11 +2,18 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionsModel } from "../../../models/workspacePermissions";
-import { permissionsView } from "../../../models/workspacePermissions.testing";
-import { buttonLabelled, mountInBody, primaryButtonLabels, settle } from "../../../testing";
+import {
+  answerPaneRead,
+  paneRoutes,
+  permissionsView,
+  presentShownView,
+  snapshotShowing,
+} from "../../../models/workspacePermissions.testing";
+import { buttonLabelled, mountInBody, platformOverJson, primaryButtonLabels, settle } from "../../../testing";
 import { PermissionsTab } from "./PermissionsTab";
 
 const AGENT_ID = "agent-" + "d".repeat(8);
+const ROUTES = paneRoutes(AGENT_ID);
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -20,8 +27,8 @@ async function refuseAChangeThenTheAsk(): Promise<{
   assistBodies: { description: string; workspace_agent_id: string }[];
 }> {
   const model = new PermissionsModel(AGENT_ID, {
-    fetchJson: async (url: string) =>
-      url.endsWith("/connector-toggle")
+    platform: platformOverJson(async (url: string) =>
+      url === ROUTES.toggle
         ? {
             ok: false,
             status: 409,
@@ -31,8 +38,9 @@ async function refuseAChangeThenTheAsk(): Promise<{
               remedy: "ASK_AGENT",
             },
           }
-        : { ok: true, status: 200, body: permissionsView() },
+        : (answerPaneRead(url, AGENT_ID) ?? { ok: true, status: 200, body: snapshotShowing(permissionsView()) })),
     redraw: () => m.redraw(),
+    present: presentShownView,
   });
   const assistBodies: { description: string; workspace_agent_id: string }[] = [];
   vi.stubGlobal(

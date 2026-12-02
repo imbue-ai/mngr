@@ -1,20 +1,20 @@
-// Starting a seeded agent chat inside a workspace: POST /help/assist, which
-// opens a new chat there seeded with "/assist <description>" and brings its
-// window up in the workspace.
+// Starting a seeded agent chat inside a workspace: a new chat opens there
+// seeded with "/assist <description>", and its window comes up in the
+// workspace.
 
 import m from "mithril";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
 import {
   errorFromResponse,
   errorFromSentenceResponse,
   fallbackErrorSentence,
   isRequestFailureReportable,
-  readResponseBody,
   reasonFromBody,
   routeSentenceFromBody,
 } from "./errors";
 import type { RequestOutcome, RequestResult, UserFacingError } from "./errors";
-
-export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface AssistChatRequest {
   workspaceAgentId: string;
@@ -22,34 +22,15 @@ export interface AssistChatRequest {
   description: string;
 }
 
-export const defaultFetch: FetchLike = (url, init) =>
-  fetch(url, { credentials: "same-origin", ...init });
-
 /** Ask the workspace for the chat. Resolves (never rejects): status 0 when no
  * response arrived. */
-export async function startAssistChat(
+export function startAssistChat(
   request: AssistChatRequest,
-  fetcher: FetchLike = defaultFetch,
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<RequestResult> {
-  let response: Response;
-  try {
-    response = await fetcher("/help/assist", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        description: request.description,
-        workspace_agent_id: request.workspaceAgentId,
-      }),
-    });
-  } catch {
-    return { ok: false, status: 0, body: null };
-  }
-  if (response.ok) return { ok: true, status: response.status, body: null };
-  return {
-    ok: false,
-    status: response.status,
-    body: await readResponseBody(response),
-  };
+  return askComputer(platform, "hasComputer", (computer) =>
+    computer.help.assist(request.workspaceAgentId, request.description),
+  );
 }
 
 /** Why a start failed, as the route names it; null for a refusal that names
@@ -101,7 +82,7 @@ export function assistChatError(outcome: RequestOutcome): UserFacingError {
 }
 
 export interface AskAgentModelOptions {
-  fetcher?: FetchLike;
+  platform?: PlatformAdapter;
   redraw?: () => void;
   /** Runs once the chat exists; the button's owner decides where to go next. */
   onStarted: (workspaceAgentId: string) => void;
@@ -131,7 +112,7 @@ export class AskAgentModel {
     this.isRefused = false;
     this.isFailureReportable = false;
     this.redraw();
-    const outcome = await startAssistChat(request, this.options.fetcher);
+    const outcome = await startAssistChat(request, this.options.platform);
     this.isBusy = false;
     if (outcome.ok) {
       this.options.onStarted(request.workspaceAgentId);

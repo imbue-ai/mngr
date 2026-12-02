@@ -1,12 +1,14 @@
 // The notice drawn over a workspace frame while the frame holds one of the
-// workspace connection's own pages (see models/forwardPages.ts).
+// workspace connection's own pages, or has nothing to load at the workspace's
+// own address (see models/forwardPages.ts).
 
 import m from "mithril";
 import type {
   ForwardPageActionKind,
   ForwardPageNotice,
 } from "../../models/forwardPages";
-import { ErrorNotice } from "../components/ErrorDisplay";
+import { Button } from "../components/Button";
+import { ErrorNotice, errorButtonRow } from "../components/ErrorDisplay";
 import { Spinner } from "../components/Spinner";
 
 export interface ForwardPageOverlayAttrs {
@@ -56,6 +58,22 @@ export function ForwardPageOverlay(): m.Component<ForwardPageOverlayAttrs> {
                   isBugReportOffered: notice.isBugReportOffered,
                   workspaceAgentId,
                 }),
+            // A notice that reports no error still offers its ways on.
+            isSpinnerOnly || notice.error !== null
+              ? null
+              : errorButtonRow(
+                  notice.actions.map((action, index) =>
+                    m(
+                      Button,
+                      {
+                        size: "xs",
+                        variant: index === 0 ? "primary" : "secondary",
+                        onclick: () => onAction(action.kind),
+                      },
+                      action.label,
+                    ),
+                  ),
+                ),
           ],
         ),
       );

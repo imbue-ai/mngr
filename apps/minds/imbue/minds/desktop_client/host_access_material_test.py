@@ -10,10 +10,13 @@ from imbue.minds.desktop_client.host_access_material import HostAccessLayout
 from imbue.minds.desktop_client.host_access_material import HostAccessMaterial
 from imbue.minds.desktop_client.host_access_material import collect_host_access_material
 from imbue.minds.desktop_client.host_access_material import derive_openssh_public_key_line
+from imbue.minds.desktop_client.host_access_material import ed25519_public_key_line
 from imbue.minds.desktop_client.host_access_material import host_access_paths
 from imbue.minds.desktop_client.host_access_material import is_host_access_material_missing_locally
+from imbue.minds.desktop_client.host_access_material import is_provider_hosted_on_this_computer
 from imbue.minds.desktop_client.host_access_material import layout_for_provider_kind
 from imbue.minds.desktop_client.host_access_material import materialize_host_access_material
+from imbue.minds.desktop_client.host_access_material import read_per_host_client_public_key
 from imbue.minds.desktop_client.testing import generate_test_ssh_private_key
 from imbue.mngr.primitives import HostId
 from imbue.mngr.providers.host_key_store import HostKeyOrigin
@@ -260,3 +263,84 @@ def test_derive_openssh_public_key_line_roundtrips_mngrs_traditional_pem_rsa_key
 
 def test_derive_openssh_public_key_line_returns_none_for_garbage() -> None:
     assert derive_openssh_public_key_line("not a key at all") is None
+
+
+@pytest.mark.parametrize(
+    ("public_key", "expected"),
+    [
+        ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey"),
+        ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey root@machine\n", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey"),
+        ("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB", None),
+        ("ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY", None),
+        ("ssh-ed25519", None),
+        ("", None),
+    ],
+)
+def test_only_an_ed25519_key_is_given_as_a_line_and_without_its_comment(public_key: str, expected: str | None) -> None:
+    assert ed25519_public_key_line(public_key) == expected
+
+
+@pytest.mark.parametrize(
+    ("instance", "key_file_name"),
+    [("docker", "docker_ssh_key"), ("lima", "root_ssh_key"), (f"modal_{'4' * 32}", "modal_ssh_key")],
+)
+def test_a_hosts_own_client_key_is_read_as_its_public_half(tmp_path: Path, instance: str, key_file_name: str) -> None:
+    paths = host_access_paths(tmp_path, instance, HostId.generate())
+    assert paths is not None
+    paths.per_host_dir.mkdir(parents=True)
+    private_key_text = generate_test_ssh_private_key()
+    (paths.per_host_dir / key_file_name).write_text(private_key_text)
+
+    public_key = read_per_host_client_public_key(paths)
+
+    assert public_key == derive_openssh_public_key_line(private_key_text)
+    assert public_key is not None and public_key.startswith("ssh-ed25519 ") and len(public_key.split()) == 2
+
+
+def test_a_host_reached_with_its_providers_shared_key_has_no_client_key_of_its_own(tmp_path: Path) -> None:
+    """mngr_lima links a healed legacy host's key slot to the provider-wide key, which is no key of one host's owner."""
+    linked_paths = host_access_paths(tmp_path, "lima", HostId.generate())
+    keyless_paths = host_access_paths(tmp_path, "docker", HostId.generate())
+    assert linked_paths is not None and keyless_paths is not None
+    keys_dir = linked_paths.per_host_dir.parent.parent
+    linked_paths.per_host_dir.mkdir(parents=True)
+    (keys_dir / "root_ssh_key").write_text(generate_test_ssh_private_key())
+    (linked_paths.per_host_dir / "root_ssh_key").symlink_to(Path("..") / ".." / "root_ssh_key")
+
+    assert read_per_host_client_public_key(linked_paths) is None
+    assert read_per_host_client_public_key(keyless_paths) is None
+
+
+def test_a_client_key_that_is_not_ed25519_is_not_read(tmp_path: Path) -> None:
+    paths = host_access_paths(tmp_path, "docker", HostId.generate())
+    assert paths is not None
+    paths.per_host_dir.mkdir(parents=True)
+    rsa_private_text = (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        .private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        .decode("utf-8")
+    )
+    (paths.per_host_dir / "docker_ssh_key").write_text(rsa_private_text)
+
+    assert read_per_host_client_public_key(paths) is None
+
+
+@pytest.mark.parametrize(
+    ("provider_kind", "expected"),
+    [
+        ("docker", True),
+        ("lima", True),
+        (f"modal_{'5' * 32}", False),
+        (f"aws_{'6' * 32}", False),
+        ("vultr", False),
+        (f"imbue_cloud_{'7' * 32}", False),
+        ("local", False),
+        ("", False),
+    ],
+)
+def test_only_a_docker_or_lima_host_is_hosted_on_this_computer(provider_kind: str, expected: bool) -> None:
+    assert is_provider_hosted_on_this_computer(provider_kind) is expected

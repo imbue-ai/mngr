@@ -21,7 +21,7 @@
 # shared convert lock is held, so both the emit (read offset, append, write
 # offset) and the reconciliation that reads the pair run under it.
 #
-# Each cycle also clears the 'active' marker a terminal interrupt strands
+# Each pass also clears the 'active' marker a terminal interrupt strands
 # (see "Interrupt-stranded marker heal" below).
 #
 # Usage: stream_transcript.sh
@@ -39,6 +39,8 @@ SESSION_HISTORY="${MNGR_AGENT_STATE_DIR:?MNGR_AGENT_STATE_DIR must be set}/claud
 OUTPUT_FILE="$MNGR_AGENT_STATE_DIR/logs/claude_transcript/events.jsonl"
 OFFSET_DIR="$MNGR_AGENT_STATE_DIR/plugin/claude/.transcript_offsets"
 POLL_INTERVAL=1
+# Marked at the start of each daemon pass; see mngr_common_transcript_changed_since.
+PASS_STAMP_FILE="$OFFSET_DIR/.daemon_pass_stamp"
 
 mkdir -p "$(dirname "$OUTPUT_FILE")" "$OFFSET_DIR"
 touch "$OUTPUT_FILE"
@@ -72,6 +74,10 @@ _KNOWN_HISTORY_LINES=0        # lines of the history file already processed
 # grow with the length of its session history and never shrink.
 declare -A _LINES_BY_SID=()   # session_id -> line count observed this cycle
 _HISTORY_LINES_NOW=0          # line count of the history file observed this cycle
+
+# Whether the daemon's next cycle must run a pass whatever the stamp says: at
+# startup, and after a pass that deferred an emit for a held lock.
+_IS_PASS_FORCED=true
 
 # UUID lookup set, populated by mngr_transcript_build_id_set during
 # reconciliation and cleared once reconciliation finishes.
@@ -244,6 +250,7 @@ _emit_new_lines() {
 
     if ! mngr_common_transcript_acquire_lock; then
         log_warn "Could not acquire transcript lock for session $sid; deferring emit"
+        _IS_PASS_FORCED=true
         return
     fi
 
@@ -331,8 +338,9 @@ _initialize() {
 # activity event). Guarded by the marker's mtime so a turn submitted after the
 # interrupt is never un-marked, and by the prompt queue so a turn the interrupt
 # itself started is not either (see _is_interrupt_flushing_queued_prompt). It
-# runs every cycle, the Stop hook's single-pass flush included; a turn that
-# reached Stop did not end on an interrupt, so that pass never heals.
+# runs on every pass: the daemon's, which runs once something the heal reads is
+# written, and the Stop hook's single-pass flush; a turn that reached Stop did
+# not end on an interrupt, so that pass never heals.
 
 # Shared opening of both sentinel shapes ("[Request interrupted by user]" and
 # the mid-tool "[Request interrupted by user for tool use]" variant).
@@ -494,6 +502,31 @@ _run_one_cycle() {
     _heal_interrupt_stranded_marker
 }
 
+# Whether the daemon's cycle has anything to do: a forced pass, a session file
+# that has appeared, or a write since the last pass began to anything a pass
+# reads (the history, a session file, or the markers the heal reads).
+_is_daemon_pass_needed() {
+    [ "$_IS_PASS_FORCED" = true ] && return 0
+
+    local sid
+    local -a watched_files=("$SESSION_HISTORY" "$MNGR_AGENT_STATE_DIR/claude_session_id" "$MNGR_AGENT_STATE_DIR/active")
+    for sid in "${!_FILE_BY_SID[@]}"; do
+        if [ -n "${_FILE_BY_SID[$sid]}" ]; then
+            watched_files+=("${_FILE_BY_SID[$sid]}")
+        else
+            _find_session_jsonl "$sid"
+            [ -n "$_FOUND_SESSION_JSONL" ] && return 0
+        fi
+    done
+    mngr_common_transcript_changed_since "$PASS_STAMP_FILE" "${watched_files[@]}"
+}
+
+_run_daemon_pass() {
+    _IS_PASS_FORCED=false
+    mngr_common_transcript_mark_pass "$PASS_STAMP_FILE"
+    _run_one_cycle
+}
+
 # Main
 
 main() {
@@ -525,9 +558,12 @@ main() {
 
     log_info "Entering main loop"
 
+    mngr_common_transcript_open_poll_wait
     while true; do
-        _run_one_cycle
-        sleep "$POLL_INTERVAL"
+        if _is_daemon_pass_needed; then
+            _run_daemon_pass
+        fi
+        mngr_common_transcript_poll_wait "$POLL_INTERVAL"
     done
 }
 

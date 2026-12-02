@@ -12,10 +12,24 @@ export default defineConfig({
   // rooted there.
   base: "/_static/ui/",
   plugins: [tailwindcss()],
+  // The embed contract and the service marks are bundled from the directory the backend serves them from, which
+  // is outside this package; the tests load them through Vite's server, which serves nothing it was not told of.
+  server: {
+    fs: {
+      allow: [
+        __dirname,
+        path.resolve(__dirname, "../imbue/minds/desktop_client/static"),
+      ],
+    },
+  },
   build: {
     outDir: path.resolve(__dirname, "../imbue/minds/desktop_client/static/ui"),
     emptyOutDir: true,
     manifest: true,
+    // A service's mark is drawn as an <img>, and the page's policy names where images may come from, so a mark
+    // stays a file the app serves and is never inlined into the bundle as a data: address.
+    assetsInlineLimit: (filePath) =>
+      filePath.includes("/service_icons/") ? false : undefined,
     rollupOptions: {
       input: path.resolve(__dirname, "src/index.ts"),
     },

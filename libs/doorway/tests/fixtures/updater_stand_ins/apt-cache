@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stands in for apt-cache under the updater's tests: lists the versions the scenario's index holds.
+. "$(dirname "$0")/stand_in_lib.sh"
+record "apt-cache $*"
+
+# What follows the options is the one thing it is asked: to list a package's versions.
+while [ "$1" = -o ]; do
+  shift 2
+done
+if [ "$1" != madison ]; then
+  printf '%s\n' "the stand-in for apt-cache knows no $1" >&2
+  exit 64
+fi
+while read -r version; do
+  printf '%s\n' " $2 | $version | https://apt.imbuepackages.com/doorway/release stable/main amd64 Packages"
+done < "$scenario/index"

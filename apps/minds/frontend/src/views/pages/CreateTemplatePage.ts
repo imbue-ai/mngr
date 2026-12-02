@@ -11,6 +11,10 @@
 //     advances), (3) pick the machine to open (full page) -- or, in the modal,
 //     just paste it into the machine you are already in.
 //
+// A create that raises the question of setting a master password (a
+// workspace that is not on Imbue Cloud, with backups, under an account that
+// has none) asks it in a dialog first, as the create form does.
+//
 // One stepper, two shells: the Shell floats it as a modal over a live machine
 // when ?workspace= is present (the add branch then targets THAT machine, and
 // "Create a new workspace" hands off to the full page -- creating is a bigger job
@@ -35,9 +39,12 @@ import {
 } from "../../models/create";
 import type { LocalBackendPrerequisite } from "../../models/create";
 import type { ErrorAction, UserFacingError } from "../../models/errors";
+import { BackupsQuestionModel } from "../../models/masterPassword";
 import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { ownedWorkspaceEntries } from "../../models/sharedWithMe";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import { getPlatform } from "../../platform/current";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
+import { BackupsQuestionDialog } from "../components/BackupsQuestionDialog";
 import { Button, ButtonSubmit } from "../components/Button";
 import { Card } from "../components/Card";
 import { ErrorNotice, restartAppActions } from "../components/ErrorDisplay";
@@ -60,6 +67,7 @@ import {
   CreateFormModel,
   SIGNED_IN_ACCOUNT_NOT_READY,
   createSubmitRefusal,
+  isMasterPasswordRequiredRefusal,
   presetOpensAdvanced,
   regionChoiceLabel,
 } from "./create/form-model";
@@ -202,6 +210,7 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
       model.submitErrorField = "";
     },
   });
+  const backupsQuestion = new BackupsQuestionModel();
   const copyTimers: ReturnType<typeof setTimeout>[] = [];
   // Which step circles have already played their completion pop, so a redraw
   // does not replay it (cleared if the step reopens).
@@ -368,7 +377,23 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
       signInGate.start();
       return;
     }
+    if (model.isMasterPasswordQuestionRaised()) {
+      askAboutBackups();
+      return;
+    }
     postCreate();
+  }
+
+  /** Ask whether to set a master password, and send the create once the account has answered. */
+  function askAboutBackups(): void {
+    backupsQuestion.ask(
+      model.accountId,
+      (answer) => {
+        model.noteMasterPasswordAnswer(answer);
+        if (!isRemoved) postCreate();
+      },
+      () => model.noteMasterPasswordAnswer("SET"),
+    );
   }
 
   function postCreate(): void {
@@ -384,6 +409,13 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
         return;
       }
       model.isSubmitting = false;
+      if (isMasterPasswordRequiredRefusal(result)) {
+        // The account's answer moved since the form read it.
+        model.noteMasterPasswordUnanswered();
+        askAboutBackups();
+        m.redraw();
+        return;
+      }
       if (result.status === 0) {
         submitError = CREATE_NO_RESPONSE;
       } else {
@@ -423,7 +455,7 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
         onclick: isOpenable
           ? () => {
               if (action === "recover-start") {
-                const returnTo = `/goto/${entry.id}/`;
+                const returnTo = getPlatform().workspace.addresses.entryUrl(entry.id);
                 m.route.set(recoveryRoute(entry.id, returnTo, "start"));
               } else {
                 shell.enterWorkspace(entry.id);
@@ -1109,6 +1141,8 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
       }
       const steps = buildSteps();
       const body = [
+        // Beside the stepper's form and not in it: the dialog is a form of its own.
+        m(BackupsQuestionDialog, { model: backupsQuestion }),
         m("div", { id: "template-content-top", class: "text-center mb-8" }, [
           m("h1", { class: "type-heading-lg text-primary" }, copy.heading),
           m("p", { class: "type-body text-secondary font-mono mt-2 break-all" }, gitUrl),

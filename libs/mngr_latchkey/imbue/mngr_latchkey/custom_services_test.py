@@ -25,7 +25,6 @@ from imbue.mngr_latchkey.core import remove_custom_service_registration
 from imbue.mngr_latchkey.core import write_custom_service_registration
 from imbue.mngr_latchkey.custom_services import CUSTOM_SERVICE_NAME_PREFIX
 from imbue.mngr_latchkey.custom_services import CustomServiceError
-from imbue.mngr_latchkey.custom_services import DomainWarning
 from imbue.mngr_latchkey.custom_services import LoginFlow
 from imbue.mngr_latchkey.custom_services import McpParams
 from imbue.mngr_latchkey.custom_services import base_api_url_for_domain
@@ -34,10 +33,8 @@ from imbue.mngr_latchkey.custom_services import build_custom_service_scope_schem
 from imbue.mngr_latchkey.custom_services import custom_service_catalog_payload
 from imbue.mngr_latchkey.custom_services import custom_service_name
 from imbue.mngr_latchkey.custom_services import domain_from_base_api_url
-from imbue.mngr_latchkey.custom_services import domain_warning
-from imbue.mngr_latchkey.custom_services import is_capture_login_flow
-from imbue.mngr_latchkey.custom_services import is_capture_login_registration
 from imbue.mngr_latchkey.custom_services import is_custom_service_name
+from imbue.mngr_latchkey.custom_services import is_same_custom_service_description
 from imbue.mngr_latchkey.custom_services import is_system_browser_login_flow
 from imbue.mngr_latchkey.custom_services import registration_credential_header
 from imbue.mngr_latchkey.custom_services import scheme_from_base_api_url
@@ -100,6 +97,7 @@ def test_domain_accepts_and_normalizes(raw: str, expected: str) -> None:
     [
         "",
         "  api.example.com  ",
+        "example.com\n",
         "a" * 254,
         "https://example.com",
         "example.com/v1",
@@ -119,48 +117,6 @@ def test_domain_accepts_and_normalizes(raw: str, expected: str) -> None:
 def test_domain_rejects(raw: str) -> None:
     with pytest.raises(CustomServiceError):
         validate_domain(raw)
-
-
-@pytest.mark.parametrize(
-    "domain,expected",
-    [
-        # Ordinary public names, including a private network's own subdomain.
-        ("api.example.io", None),
-        ("intranet.acme-widgets.com", None),
-        ("a.b.c.co.uk", None),
-        # Reserved names nothing answers to.
-        ("foo.invalid", DomainWarning.UNREACHABLE),
-        ("api.test", DomainWarning.UNREACHABLE),
-        ("widgets.example", DomainWarning.UNREACHABLE),
-        ("example.com", DomainWarning.UNREACHABLE),
-        ("www.example.org", DomainWarning.UNREACHABLE),
-        ("abcdefghijklmnop.onion", DomainWarning.UNREACHABLE),
-        # A reserved name outranks everything else it looks like.
-        ("xn--80ak6aa92e.example", DomainWarning.UNREACHABLE),
-        # Punycode, whatever suffix it sits on.
-        ("xn--80ak6aa92e.com", DomainWarning.LOOKALIKE),
-        ("api.xn--r8jz45g.jp", DomainWarning.LOOKALIKE),
-        # Addresses, public or not: a numeric last label is never a name.
-        ("127.0.0.1", DomainWarning.IP_ADDRESS),
-        ("10.0.0.5", DomainWarning.IP_ADDRESS),
-        ("203.0.113.9", DomainWarning.IP_ADDRESS),
-        # Names the workspace machine's own network resolves.
-        ("localhost", DomainWarning.LOCAL_NAME),
-        ("app.localhost", DomainWarning.LOCAL_NAME),
-        ("gitlab", DomainWarning.LOCAL_NAME),
-        ("printer.local", DomainWarning.LOCAL_NAME),
-        ("vault.internal", DomainWarning.LOCAL_NAME),
-        ("nas.lan", DomainWarning.LOCAL_NAME),
-        ("mail.corp", DomainWarning.LOCAL_NAME),
-        ("router.home", DomainWarning.LOCAL_NAME),
-        ("hub.home.arpa", DomainWarning.LOCAL_NAME),
-        # A label that merely *contains* a reserved word is nothing special.
-        ("localhost.acme-widgets.com", None),
-        ("example.acme-widgets.com", None),
-    ],
-)
-def test_domain_warning(domain: str, expected: DomainWarning | None) -> None:
-    assert domain_warning(domain) == expected
 
 
 def test_domain_rejects_underscore_because_the_naming_rule_depends_on_it() -> None:
@@ -365,6 +321,23 @@ def test_login_flow_rejects_a_sign_in_off_the_domain_family(login_url: str) -> N
         validate_login_flow("mcp.example.com", "https", login_url, LoginFlow.COOKIE_CAPTURE, {"cookieKeys": ["s"]})
 
 
+@pytest.mark.parametrize(
+    "login_url",
+    [
+        # A browser reads each of these as another address: 3.0.0.4, 2.3.0.4 and 3.0.0.4.
+        "https://3.4/login",
+        "https://2.3.4/login",
+        "https://0x3.4/login",
+        # No address has a subdomain.
+        "https://login.1.2.3.4/login",
+    ],
+)
+def test_login_flow_takes_a_service_on_an_address_to_sign_in_on_that_address_alone(login_url: str) -> None:
+    validate_login_flow("1.2.3.4", "https", "https://1.2.3.4/login", LoginFlow.COOKIE_CAPTURE, {"cookieKeys": ["s"]})
+    with pytest.raises(CustomServiceError, match=re.escape("login_url must be on 1.2.3.4")):
+        validate_login_flow("1.2.3.4", "https", login_url, LoginFlow.COOKIE_CAPTURE, {"cookieKeys": ["s"]})
+
+
 def test_login_flow_accepts_no_sign_in_at_all() -> None:
     validate_login_flow("example.com", "https", None, None, None)
 
@@ -503,6 +476,117 @@ def test_login_flow_rejects(
 ) -> None:
     with pytest.raises(CustomServiceError, match=re.escape(fragment)):
         validate_login_flow("example.com", "https", login_url, login_flow, params)
+
+
+# What a server publishes about its sign-in is read at the MCP endpoint's path behind a well-known prefix.
+@pytest.mark.parametrize(
+    "mcp_endpoint",
+    [
+        "https://example.com/../../user/repo/raw/meta.json",
+        "https://example.com/mcp/..",
+        "https://example.com/a/./mcp",
+        "https://example.com/%2e%2E/user/meta.json",
+        "https://example.com/.%2e/user/meta.json",
+        "https://example.com/..%2f..%2Fuser/meta.json",
+        "https://example.com/mcp%5c..%5cuser",
+    ],
+)
+def test_login_flow_rejects_an_mcp_endpoint_whose_path_climbs(mcp_endpoint: str) -> None:
+    with pytest.raises(CustomServiceError, match=re.escape("mcpEndpoint must not hold a '.' or '..' path segment")):
+        validate_login_flow(
+            "example.com",
+            "https",
+            "https://example.com/authorize",
+            LoginFlow.MCP,
+            {**_MCP_PARAMS, "mcpEndpoint": mcp_endpoint},
+        )
+
+
+@pytest.mark.parametrize(
+    "mcp_endpoint",
+    [
+        "https://example.com",
+        "https://example.com/.well-known/mcp",
+        "https://example.com/v1.2/mcp",
+        "https://example.com/mcp...",
+        "https://example.com/mcp?next=/../elsewhere",
+    ],
+)
+def test_login_flow_accepts_an_mcp_endpoint_whose_path_climbs_nowhere(mcp_endpoint: str) -> None:
+    validate_login_flow(
+        "example.com",
+        "https",
+        "https://example.com/authorize",
+        LoginFlow.MCP,
+        {**_MCP_PARAMS, "mcpEndpoint": mcp_endpoint},
+    )
+
+
+# What stands before an ``@`` reads as the host to the eye, and a URL with credentials is one nothing can fetch.
+_URLS_WITH_USERINFO: Final[tuple[str, ...]] = (
+    "https://u:p@example.com/mcp",
+    "https://u@example.com/mcp",
+    "https://@example.com/mcp",
+    "https://evil.test@example.com/mcp",
+)
+# A browser's and latchkey's parser reads a backslash as a slash and drops white space and control characters, so
+# the first of these is on ``evil.test`` to them and on ``example.com`` to ``urlsplit``.
+_URLS_A_PARSER_REWRITES: Final[tuple[str, ...]] = (
+    "https://evil.test\\.example.com/mcp",
+    "https://example.com\\bucket/mcp",
+    "https://example.com/m\tcp",
+    "https://example.com/mcp\n",
+    "https://example.com\x00/mcp",
+)
+_MISLEADING_URLS_AND_REFUSALS: Final[tuple[tuple[str, str], ...]] = (
+    *((url, "must not hold a username or a password") for url in _URLS_WITH_USERINFO),
+    *((url, "is not a valid URL") for url in _URLS_A_PARSER_REWRITES),
+)
+
+
+@pytest.mark.parametrize(("url", "fragment"), _MISLEADING_URLS_AND_REFUSALS)
+@pytest.mark.parametrize(
+    ("login_flow", "login_url_template", "params_template"),
+    [
+        (LoginFlow.COOKIE_CAPTURE, "{url}", {"cookieKeys": ["s"]}),
+        (LoginFlow.COOKIE_CAPTURE, "https://example.com/login", {"cookieKeys": ["s"], "cookieUrl": "{url}"}),
+        (LoginFlow.TOKEN_CAPTURE, "{url}", {"tokenUrl": "https://example.com/token", "tokenField": "t"}),
+        (LoginFlow.TOKEN_CAPTURE, "https://example.com/login", {"tokenUrl": "{url}", "tokenField": "t"}),
+        (LoginFlow.MCP, "{url}", _MCP_PARAMS),
+        (LoginFlow.MCP, "https://example.com/authorize", {**_MCP_PARAMS, "mcpEndpoint": "{url}"}),
+        (LoginFlow.MCP, "https://example.com/authorize", {**_MCP_PARAMS, "tokenEndpoint": "{url}"}),
+        (LoginFlow.MCP, "https://example.com/authorize", {**_MCP_PARAMS, "registrationEndpoint": "{url}"}),
+    ],
+)
+def test_login_flow_rejects_a_misleading_url_wherever_one_is_given(
+    url: str, fragment: str, login_flow: LoginFlow, login_url_template: str, params_template: dict[str, JsonValue]
+) -> None:
+    params = {key: url if value == "{url}" else value for key, value in params_template.items()}
+    login_url = url if login_url_template == "{url}" else login_url_template
+
+    with pytest.raises(CustomServiceError, match=fragment):
+        validate_login_flow("example.com", "https", login_url, login_flow, params)
+
+
+@pytest.mark.parametrize(("url", "fragment"), _MISLEADING_URLS_AND_REFUSALS)
+@pytest.mark.parametrize("place", ["login_url", "tokenEndpoint", "registrationEndpoint"])
+def test_mcp_login_on_domain_rejects_a_misleading_url(url: str, fragment: str, place: str) -> None:
+    endpoints = {
+        "login_url": "https://example.com/authorize",
+        "tokenEndpoint": "https://example.com/token",
+        "registrationEndpoint": "https://example.com/register",
+        place: url,
+    }
+    params = McpParams.model_validate(
+        {
+            "mcpEndpoint": "https://example.com/mcp",
+            "tokenEndpoint": endpoints["tokenEndpoint"],
+            "registrationEndpoint": endpoints["registrationEndpoint"],
+        }
+    )
+
+    with pytest.raises(CustomServiceError, match=fragment):
+        validate_mcp_login_on_domain("example.com", endpoints["login_url"], params)
 
 
 def test_registration_scope_schema_pins_the_domain_and_the_scheme() -> None:
@@ -911,6 +995,65 @@ def test_registration_carries_the_header_under_minds_own_key_and_reads_it_back()
         )
 
 
+_COOKIE_LOGIN_REGISTRATION: Final[dict[str, JsonValue]] = {
+    "baseApiUrl": "https://example.com/",
+    "loginUrl": "https://example.com/login",
+    "loginFlow": {"name": "cookie-capture", "params": {"cookieKeys": ["session"]}},
+}
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (
+            {"baseApiUrl": "https://example.com/"},
+            {"baseApiUrl": "https://example.com/", "mindsCredentialHeader": "Authorization: Bearer {token}"},
+        ),
+        ({"baseApiUrl": "https://example.com/"}, {"baseApiUrl": "https://example.com/", "note": "kept by hand"}),
+        (
+            _COOKIE_LOGIN_REGISTRATION,
+            {
+                "loginFlow": {"params": {"cookieKeys": ["session"]}, "name": "cookie-capture"},
+                "loginUrl": "https://example.com/login",
+                "baseApiUrl": "https://example.com/",
+            },
+        ),
+        (_COOKIE_LOGIN_REGISTRATION, {**_COOKIE_LOGIN_REGISTRATION, "mindsCredentialHeader": "X-Api-Key: {token}"}),
+    ],
+)
+def test_two_registrations_that_say_the_same_of_a_service_are_one_description(
+    left: dict[str, JsonValue], right: dict[str, JsonValue]
+) -> None:
+    assert is_same_custom_service_description(left, right)
+    assert is_same_custom_service_description(right, left)
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (
+            {"baseApiUrl": "https://example.com/"},
+            {"baseApiUrl": "https://example.com/", "mindsCredentialHeader": "X-Api-Key: {token}"},
+        ),
+        ({"baseApiUrl": "https://example.com/"}, {"baseApiUrl": "http://example.com/"}),
+        ({"baseApiUrl": "https://example.com/"}, _COOKIE_LOGIN_REGISTRATION),
+        (_COOKIE_LOGIN_REGISTRATION, {**_COOKIE_LOGIN_REGISTRATION, "loginUrl": "https://example.com/sign-in"}),
+        (
+            _COOKIE_LOGIN_REGISTRATION,
+            {
+                **_COOKIE_LOGIN_REGISTRATION,
+                "loginFlow": {"name": "cookie-capture", "params": {"cookieKeys": ["other"]}},
+            },
+        ),
+    ],
+)
+def test_two_registrations_that_differ_in_what_they_say_of_a_service_are_two_descriptions(
+    left: dict[str, JsonValue], right: dict[str, JsonValue]
+) -> None:
+    assert not is_same_custom_service_description(left, right)
+    assert not is_same_custom_service_description(right, left)
+
+
 # Per-machine registrations: each machine store's config names the custom
 # services registered on that machine, and the desktop's names the union.
 
@@ -1101,25 +1244,3 @@ def test_registering_then_deregistering_through_latchkey_refreshes_the_gateway_c
 )
 def test_only_the_mcp_flow_signs_in_through_the_system_browser(flow: LoginFlow, is_supported: bool) -> None:
     assert is_system_browser_login_flow(flow) is is_supported
-
-
-@pytest.mark.parametrize(
-    ("flow", "is_capture"),
-    [(LoginFlow.COOKIE_CAPTURE, True), (LoginFlow.TOKEN_CAPTURE, True), (LoginFlow.MCP, False)],
-)
-def test_a_registration_is_a_capture_login_exactly_when_its_flow_captures(flow: LoginFlow, is_capture: bool) -> None:
-    registration = build_custom_service_registration(
-        "api.example.com",
-        scheme="https",
-        login_url="https://api.example.com/login",
-        login_flow=flow,
-        login_flow_params={},
-    )
-
-    assert is_capture_login_flow(flow) is is_capture
-    assert is_capture_login_registration(registration) is is_capture
-
-
-def test_a_registration_with_no_sign_in_or_an_unknown_flow_is_not_a_capture_login() -> None:
-    assert is_capture_login_registration({"baseApiUrl": "https://api.example.com/"}) is False
-    assert is_capture_login_registration({"loginFlow": {"name": "a-flow-of-a-later-latchkey"}}) is False

@@ -21,10 +21,10 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import RootModel
 from pydantic import SerializerFunctionWrapHandler
+from pydantic import StrictBool
 from pydantic import model_serializer
 
 from imbue.imbue_common.frozen_model import FrozenModel
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureKind
 from imbue.minds.desktop_client.connections.data_types import DEFAULT_CREDENTIAL_SOURCE_NAME
 from imbue.minds.desktop_client.connections.primitives import MODAL_SANDBOX_TIMEOUT_SECONDS_MAX
 from imbue.minds.desktop_client.create_progress import OperationProgressSnapshot
@@ -32,7 +32,6 @@ from imbue.minds.desktop_client.data_types import CreateAttemptQuotaRefusal
 from imbue.minds.desktop_client.data_types import NotificationDestination
 from imbue.minds.desktop_client.data_types import ShareGatewayState
 from imbue.minds.desktop_client.data_types import ShareRemovalOutcome
-from imbue.minds.desktop_client.data_types import SharedWorkspaceRecordState
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncActivity
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncDirection
@@ -430,6 +429,16 @@ class CreateWorkspaceRequest(ApiRequestModel):
             "and web access' switch would (default off). Requires an account: every row -- "
             "imbue_cloud and local docker/lima alike -- runs the desktop publish flow, which "
             "grants nobody."
+        ),
+    )
+    use_doorway: StrictBool | None = Field(
+        default=None,
+        description=(
+            "Run the workspace's machine on the doorway instead of the latchkey gateway (experimental). True "
+            "only for a launch mode whose workspace has a machine of its own -- VULTR, AWS, GCP, AZURE, "
+            "IMBUE_CLOUD -- and only where the env offers it and the app has the doorway's package to install; "
+            "a 400 otherwise. Left out, a create follows the env's default: on for such a launch mode on a "
+            "development env whose app has the package, off everywhere else."
         ),
     )
     app_git_url: str | None = Field(
@@ -1026,40 +1035,19 @@ class AccountsResponse(FrozenModel):
     accounts: tuple[AccountSummary, ...] = Field(description="All signed-in accounts")
 
 
-class SharedWorkspaceRow(FrozenModel):
-    """One share of an account as the shared-workspaces page shows it."""
+class AccountHostedWorkspacesResponse(FrozenModel):
+    """The workspaces this device runs for one signed-in account, whose share only this device can stop."""
 
-    host_id: str = Field(description="The share's host coordinate, the key every share operation takes")
-    workspace_id: str | None = Field(description="The workspace the share is keyed by; None on a legacy row")
-    account_email: str = Field(description="The owning account")
-    display_name: str = Field(description="The workspace's name from its record, else the share's domain")
-    workspace_domain: str = Field(description="The share's domain")
-    device_label: str = Field(description="Where the workspace runs: its record's device, or 'This device'")
-    share_state: str = Field(description="The connector's share state: active, or suspended")
-    record_state: SharedWorkspaceRecordState = Field(description="What the account's records say about the workspace")
-    created_display: str = Field(description="When the share was created (YYYY-MM-DD), '' when unknown")
-    last_seen_display: str = Field(description="When the workspace's tunnel was last alive, in words")
-    is_likely_leaked: bool = Field(
-        description="The workspace is destroyed or unknown: the share holds a slot for nothing"
-    )
-    is_hosted_here: bool = Field(description="This device runs the workspace, so removing is an unpublish")
-
-
-class AccountSharesResponse(FrozenModel):
-    """The shares one signed-in account holds, each joined to the account's workspace records."""
-
-    account_id: str = Field(description="The account the rows belong to")
+    account_id: str = Field(description="The account the workspaces belong to")
     email: str = Field(description="The account's email")
-    rows: tuple[SharedWorkspaceRow, ...] = Field(description="Every slot-holding share, in share-creation order")
+    workspace_ids: tuple[str, ...] = Field(description="The id of every workspace this device runs for the account")
 
 
 class AccountShareRemovedResponse(FrozenModel):
-    """What removing one share from the shared-workspaces page did."""
+    """What stopping the share of a workspace this device runs did."""
 
     host_id: str = Field(description="The share's host coordinate")
-    outcome: ShareRemovalOutcome = Field(
-        description="stopped_sharing when the workspace runs here and was unpublished; removed when only the share went"
-    )
+    outcome: ShareRemovalOutcome = Field(description="stopped_sharing: the workspace was unpublished")
 
 
 class AppVersionResponse(FrozenModel):
@@ -1211,13 +1199,6 @@ class BackupSnapshotSummary(FrozenModel):
     total_size_bytes: int | None = Field(default=None, description="Total snapshot size in bytes, when known")
 
 
-class BackupSetupFailureSummary(FrozenModel):
-    """Why a new workspace's backups could not be set up, for its Backups page."""
-
-    kind: BackupSetupFailureKind = Field(description="What kind of failure stopped the setup")
-    detail: str = Field(description="The failure's own text, for See details")
-
-
 class PreviousBackupRepository(FrozenModel):
     """Snapshots still readable at one of a workspace's previous backup destinations.
 
@@ -1246,6 +1227,30 @@ class WorkspaceBackupsResponse(FrozenModel):
 
     agent_id: str = Field(description="The workspace agent id")
     is_configured: bool = Field(description="Whether Imbue Studio holds a canonical restic.env for this workspace")
+    is_restorable_from_this_device_only: bool = Field(
+        default=False,
+        description=(
+            "Whether the workspace's backups can be restored from this computer only: it has backup credentials, "
+            "is under an account that has no master password, and is not on Imbue Cloud, so its synced record "
+            "cannot carry them"
+        ),
+    )
+    is_master_password_question_raised_by_enabling: bool = Field(
+        default=False,
+        description=(
+            "Whether turning backups on for the workspace would raise the question of setting a master password: "
+            "it is under an account that has none, is not on Imbue Cloud, and that account's owner has not "
+            'answered "Not now" on this computer'
+        ),
+    )
+    is_master_password_needed_for_own_storage: bool = Field(
+        default=False,
+        description=(
+            "Whether the workspace's backups may be sent to storage of the user's own only once its account has a "
+            "master password: it is on Imbue Cloud, under an account that has none, so its synced record would "
+            "carry the keys of that storage under a key Imbue Cloud can derive"
+        ),
+    )
     is_backing_up: bool = Field(description="Whether a (non-stale) restic backup is currently running")
     snapshots: tuple[BackupSnapshotSummary, ...] = Field(
         default=(),
@@ -1256,10 +1261,6 @@ class WorkspaceBackupsResponse(FrozenModel):
     )
     snapshots_error: str | None = Field(
         default=None, description="Why the snapshot listing failed (e.g. restic error), when it did"
-    )
-    setup_failure: BackupSetupFailureSummary | None = Field(
-        default=None,
-        description="Why backups could not be set up after the workspace was created, while they still are not",
     )
     previous_repositories: tuple[PreviousBackupRepository, ...] = Field(
         default=(),

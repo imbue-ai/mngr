@@ -7,11 +7,10 @@ into the shared in-memory fake connector; device B signs in fresh and pulls.
 import json
 import threading
 import time
-from datetime import datetime
-from datetime import timezone
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from pydantic import Field
 from pydantic import PrivateAttr
 
@@ -19,6 +18,7 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
 from imbue.minds.desktop_client.account_settings_store import SETTINGS_DOCUMENT_KIND
+from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import SHARED_TEST_HOST_ID
@@ -29,23 +29,31 @@ from imbue.minds.desktop_client.conftest import make_shared_share
 from imbue.minds.desktop_client.conftest import make_shared_with_me_store_for_test
 from imbue.minds.desktop_client.conftest import make_sync_test_device
 from imbue.minds.desktop_client.conftest import push_remote_workspace_record
+from imbue.minds.desktop_client.conftest import seed_shared_with_me_entry
 from imbue.minds.desktop_client.conftest import seed_shared_with_me_listing
 from imbue.minds.desktop_client.forward_identity import ForwardHeadersFile
 from imbue.minds.desktop_client.forward_identity import ForwardIdentityPublisher
 from imbue.minds.desktop_client.forward_identity import IDENTITY_HEADER
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
+from imbue.minds.desktop_client.latchkey.machine_operations import WebAccessOutcome
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.mock_agent_creator_test import InFlightAgentCreator
 from imbue.minds.desktop_client.mock_agent_creator_test import InFlightCreateAttempt
 from imbue.minds.desktop_client.mock_agent_creator_test import make_in_flight_agent_creator
-from imbue.minds.desktop_client.shared_with_me_store import SHARED_WITH_ME_DOCUMENT_KIND
+from imbue.minds.desktop_client.mock_machine_operator_test import RecordingMachineOperator
+from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
 from imbue.minds.desktop_client.shared_with_me_store import SharedAccessVerdict
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeStore
 from imbue.minds.desktop_client.sync_scheduler import InitialSyncState
 from imbue.minds.desktop_client.sync_scheduler import SyncLoopTiming
 from imbue.minds.desktop_client.sync_scheduler import WorkspaceSyncScheduler
 from imbue.minds.desktop_client.testing import decode_written_profile_snapshot
+from imbue.minds.desktop_client.testing import generate_test_ssh_public_key_line
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
 from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostState
 
 
 def test_note_account_signin_marks_pending_only_when_no_local_records(tmp_path: Path) -> None:
@@ -219,6 +227,99 @@ def test_pass_reports_the_shares_retired_elsewhere_to_its_hook(tmp_path: Path) -
     # Nothing changed since: the hook is not called for an unchanged set.
     scheduler.run_one_pass()
     assert len(reported) == 1
+
+
+def test_pass_hands_the_accounts_it_read_to_the_hook_that_makes_labels_follow_records(tmp_path: Path) -> None:
+    """The hook runs after the reconcile, so the records it reads are the ones just pulled."""
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=user_id, email=email)
+    push_remote_workspace_record(tmp_path, cli, user_id)
+    record_store, session_store = make_sync_test_device(tmp_path, f"labels-{uuid4().hex}", cli)
+    seen: list[tuple[tuple[str, ...], list[str]]] = []
+    scheduler = WorkspaceSyncScheduler(
+        record_store=record_store,
+        session_store=session_store,
+        resolver=make_resolver_with_data(agents_json=json.dumps({"agents": []})),
+    )
+    scheduler.write_records_to_labels = lambda user_ids: seen.append(
+        (tuple(user_ids), [record.agent_id for record in record_store.list_records(user_id)])
+    )
+
+    scheduler.run_one_pass()
+
+    assert seen == [((user_id,), list(cli.sync_records_by_email[email]))]
+
+
+def test_a_pass_mirrors_backup_credentials_once_it_has_pulled_the_records(tmp_path: Path) -> None:
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=user_id, email=email)
+    push_remote_workspace_record(tmp_path, cli, user_id)
+    record_store, session_store = make_sync_test_device(tmp_path, f"mirror-{uuid4().hex}", cli)
+    records_seen_by_each_mirror: list[list[str]] = []
+    scheduler = WorkspaceSyncScheduler(
+        record_store=record_store,
+        session_store=session_store,
+        resolver=make_resolver_with_data(agents_json=json.dumps({"agents": []})),
+    )
+    scheduler.mirror_backup_credentials = lambda: records_seen_by_each_mirror.append(
+        [record.agent_id for record in record_store.list_records(user_id)]
+    )
+
+    scheduler.run_one_pass()
+
+    # Once a pass, and after the pull: the mirror compares a workspace with its record as the connector holds it.
+    assert records_seen_by_each_mirror == [list(cli.sync_records_by_email[email])]
+
+
+def test_pass_hands_the_label_hook_no_account_whose_records_it_could_not_read(tmp_path: Path) -> None:
+    """A copy of a record that was not read in this pass may hold a name another desktop has since
+    replaced, and a label made to follow it would undo that rename in the machine."""
+    user_id = uuid4().hex
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=user_id, email=f"user-{uuid4().hex}@example.com")
+    push_remote_workspace_record(tmp_path, cli, user_id)
+    record_store, session_store = make_sync_test_device(tmp_path, f"labels-{uuid4().hex}", cli)
+    seen: list[tuple[str, ...]] = []
+    scheduler = WorkspaceSyncScheduler(
+        record_store=record_store,
+        session_store=session_store,
+        resolver=make_resolver_with_data(agents_json=json.dumps({"agents": []})),
+    )
+    scheduler.write_records_to_labels = lambda user_ids: seen.append(tuple(user_ids))
+    scheduler.run_one_pass()
+    assert seen == [(user_id,)]
+
+    cli.is_sync_offline = True
+    scheduler.run_one_pass_guarded()
+
+    assert seen == [(user_id,), ()]
+
+
+def test_a_pass_run_once_the_scheduler_was_stopped_ends_after_the_step_it_is_in(tmp_path: Path) -> None:
+    """A stop waits for the pass in flight, so the pass gives up its later steps, each a round of connector calls."""
+    user_id = uuid4().hex
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=user_id, email=f"user-{uuid4().hex}@example.com")
+    push_remote_workspace_record(tmp_path, cli, user_id)
+    record_store, session_store = make_sync_test_device(tmp_path, f"stopped-{uuid4().hex}", cli)
+    accounts_handed_to_the_label_hook: list[tuple[str, ...]] = []
+    scheduler = WorkspaceSyncScheduler(
+        record_store=record_store,
+        session_store=session_store,
+        resolver=make_resolver_with_data(agents_json=json.dumps({"agents": []})),
+    )
+    scheduler.write_records_to_labels = lambda user_ids: accounts_handed_to_the_label_hook.append(tuple(user_ids))
+
+    scheduler._stop_event.set()
+    scheduler.run_one_pass()
+
+    # The reconcile ran, and the step behind it did not.
+    assert [record.agent_id for record in record_store.list_records(user_id)] != []
+    assert accounts_handed_to_the_label_hook == []
 
 
 def test_stop_blocks_until_in_flight_pass_finishes(tmp_path: Path) -> None:
@@ -442,34 +543,28 @@ def test_a_failed_listing_fetch_keeps_the_cache_and_does_not_fail_the_pass(tmp_p
     assert [row.share_key for row in device.shared_store.list_rows(device.user_id)] == [SHARED_TEST_HOST_ID]
 
 
-def test_pass_pushes_a_recorded_verdict_and_pulls_one_another_device_recorded(tmp_path: Path) -> None:
+def test_pass_pulls_a_verdict_recorded_at_the_connector_and_its_clearing(tmp_path: Path) -> None:
     device = _make_shared_with_me_device(tmp_path)
     device.scheduler.run_one_pass()
     change_signals: list[bool] = []
     device.shared_store.on_change = lambda: change_signals.append(True)
-    # Another device opened the share and recorded what it learned.
-    pusher_store = make_shared_with_me_store_for_test(tmp_path / "pusher", device.cli)
-    pusher_store.refresh(device.user_id, device.email, datetime.now(timezone.utc))
-    pusher_store.record_verdict(
-        device.user_id, SHARED_TEST_HOST_ID, SharedAccessVerdict.REFUSED, datetime.now(timezone.utc)
-    )
-    pusher_store.documents.push_dirty(device.user_id, device.email)
+    # A window, here or on another device, opened the share and recorded what it learned.
+    verdict_entry = {"kind": "listed", "link": "", "last_verdict": "refused", "last_verdict_at": None, "label": ""}
+    seed_shared_with_me_entry(device.cli, device.email, SHARED_TEST_HOST_ID, verdict_entry)
 
     device.scheduler.run_one_pass()
-    row = device.shared_store.find_row(device.user_id, SHARED_TEST_HOST_ID)
-    assert row is not None and row.verdict is SharedAccessVerdict.REFUSED
-    # The pulled verdict reaches the home page like a local write would; the
-    # listing itself was not refetched (a quiet tick), so that is the one signal.
+    (row,) = device.shared_store.list_rows(device.user_id)
+    assert row.verdict is SharedAccessVerdict.REFUSED
+    # The pulled verdict reaches the home page; the listing itself was not
+    # refetched (a quiet tick), so that is the one signal.
     assert change_signals == [True]
 
-    # This device's retry clears it; the next pass pushes the cleared entry.
-    device.shared_store.clear_verdict(device.user_id, SHARED_TEST_HOST_ID)
+    # A retry clears it at the connector; the next pass pulls the cleared entry.
+    seed_shared_with_me_entry(device.cli, device.email, SHARED_TEST_HOST_ID, {**verdict_entry, "last_verdict": None})
     device.scheduler.run_one_pass()
-    pushed = device.cli.sync_documents_by_email[device.email][SHARED_WITH_ME_DOCUMENT_KIND][SHARED_TEST_HOST_ID][
-        "metadata"
-    ]
-    assert isinstance(pushed, dict)
-    assert pushed["last_verdict"] is None
+    (row,) = device.shared_store.list_rows(device.user_id)
+    assert row.verdict is None
+    assert change_signals == [True, True]
 
 
 def test_signed_out_account_loses_its_shared_with_me_cache(tmp_path: Path) -> None:
@@ -585,3 +680,249 @@ def test_periodic_pass_hold_ends_after_the_maximum_even_if_the_create_still_runs
             assert time.monotonic() - first_pass_at >= timing.max_create_hold_seconds
         finally:
             scheduler.stop()
+
+
+class _WebAccessSyncDevice(FrozenModel):
+    """A device whose sync pass asserts the web access of the workspaces its account's listing names as shared."""
+
+    scheduler: WorkspaceSyncScheduler
+    operator: RecordingMachineOperator
+    resolver: MngrCliBackendResolver
+    cli: FakeImbueCloudCli
+    email: str
+    agent_id_by_host_id: dict[str, str]
+
+
+def _make_web_access_sync_device(tmp_path: Path, host_count: int) -> _WebAccessSyncDevice:
+    """A device that discovers one workspace on each of ``host_count`` hosts, all listed as shared."""
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=user_id, email=email)
+    agent_id_by_host_id = {str(HostId.generate()): str(AgentId.generate()) for _ in range(host_count)}
+    agents = [
+        {"id": agent_id, "labels": {"is_primary": "true"}, "host": {"id": host_id, "name": f"ws-{agent_id[-4:]}"}}
+        for host_id, agent_id in agent_id_by_host_id.items()
+    ]
+    cli.shared_agent_ids_by_email[email] = set(agent_id_by_host_id.values())
+    record_store, session_store = make_sync_test_device(tmp_path, f"web-access-{uuid4().hex}", cli)
+    latchkey_directory = tmp_path / "latchkey"
+    latchkey_directory.mkdir()
+    resolver = make_resolver_with_data(agents_json=json.dumps({"agents": agents}))
+    operator = build_recording_machine_operator(
+        FakeAccountsLatchkey(latchkey_directory=latchkey_directory, latchkey_binary="/nonexistent"),
+        backend_resolver=resolver,
+    )
+    scheduler = WorkspaceSyncScheduler(
+        record_store=record_store, session_store=session_store, resolver=resolver, machine_operator=operator
+    )
+    return _WebAccessSyncDevice(
+        scheduler=scheduler,
+        operator=operator,
+        resolver=resolver,
+        cli=cli,
+        email=email,
+        agent_id_by_host_id=agent_id_by_host_id,
+    )
+
+
+def test_a_pass_asserts_web_access_once_for_the_host_of_each_shared_workspace(tmp_path: Path) -> None:
+    device = _make_web_access_sync_device(tmp_path, host_count=2)
+    shared_agent_id, unshared_agent_id = device.agent_id_by_host_id.values()
+    device.cli.shared_agent_ids_by_email[device.email] = {shared_agent_id}
+
+    device.scheduler.run_one_pass()
+    calls_after_the_first_pass = list(device.operator.web_access_calls)
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    # The workspace that is not shared is never told anything, and the shared one's doorway is told once.
+    assert calls_after_the_first_pass == [(shared_agent_id, True)]
+    assert device.operator.web_access_calls == [(shared_agent_id, True)]
+    assert unshared_agent_id not in [agent_id for agent_id, _ in device.operator.web_access_calls]
+
+
+def test_every_shared_workspaces_host_is_asserted_in_one_pass(tmp_path: Path) -> None:
+    device = _make_web_access_sync_device(tmp_path, host_count=3)
+
+    device.scheduler.run_one_pass()
+    calls_after_the_first_pass = sorted(device.operator.web_access_calls)
+    device.scheduler.run_one_pass()
+
+    assert calls_after_the_first_pass == sorted((agent_id, True) for agent_id in device.agent_id_by_host_id.values())
+    assert sorted(device.operator.web_access_calls) == calls_after_the_first_pass
+
+
+def test_web_access_that_could_not_be_asserted_is_asserted_again_on_each_pass_until_it_is(tmp_path: Path) -> None:
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+    device.operator.web_access_refusal = "the machine could not be reached"
+
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+    calls_while_failing = len(device.operator.web_access_calls)
+    device.operator.web_access_refusal = ""
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert calls_while_failing == 2
+    assert device.operator.web_access_calls == [(agent_id, True)] * 3
+
+
+def test_a_machine_that_comes_to_name_the_operation_is_asserted_on_the_pass_that_finds_it_so(tmp_path: Path) -> None:
+    """A machine provisioned, or given a newer doorway, after its workspace was published."""
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    device.operator.web_access_outcome = WebAccessOutcome.NOT_OFFERED
+
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+    calls_while_not_offered = len(device.operator.web_access_calls)
+    device.operator.web_access_outcome = WebAccessOutcome.APPLIED
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert calls_while_not_offered == 2
+    assert len(device.operator.web_access_calls) == 3
+
+
+def test_a_pass_sends_no_close_for_a_workspace_that_is_listed_no_more(tmp_path: Path) -> None:
+    """A share retired from another device: only an unpublish closes a listener, and a pass never does."""
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+
+    device.scheduler.run_one_pass()
+    device.cli.shared_agent_ids_by_email[device.email] = set()
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+    calls_while_unshared = list(device.operator.web_access_calls)
+    device.cli.shared_agent_ids_by_email[device.email] = {agent_id}
+    device.scheduler.run_one_pass()
+
+    assert calls_while_unshared == [(agent_id, True)]
+    # Nothing has closed the listener since, so the host is still asserted when it is listed again.
+    assert device.operator.web_access_calls == [(agent_id, True)]
+
+
+def test_a_listener_reopened_from_a_listing_older_than_its_unpublish_is_left_open(tmp_path: Path) -> None:
+    """An unpublish closes the listener and then deletes the share, and a pass may read the listing in between."""
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+
+    device.scheduler.run_one_pass()
+    device.operator.set_web_access(agent_id, False)
+    device.scheduler.run_one_pass()
+    device.cli.shared_agent_ids_by_email[device.email] = set()
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert device.operator.web_access_calls == [(agent_id, True), (agent_id, False), (agent_id, True)]
+
+
+def test_a_workspace_this_app_unpublished_is_told_nothing_more_once_it_is_listed_no_more(tmp_path: Path) -> None:
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+
+    device.scheduler.run_one_pass()
+    device.operator.set_web_access(agent_id, False)
+    device.cli.shared_agent_ids_by_email[device.email] = set()
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert device.operator.web_access_calls == [(agent_id, True), (agent_id, False)]
+
+
+def test_a_workspace_whose_listener_this_app_closed_is_asserted_again_while_it_stays_listed(tmp_path: Path) -> None:
+    """An unpublish closes the listener first, so one whose share the connector kept leaves a listed workspace closed."""
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+
+    device.scheduler.run_one_pass()
+    device.operator.set_web_access(agent_id, False)
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert device.operator.web_access_calls == [(agent_id, True), (agent_id, False), (agent_id, True)]
+
+
+def test_a_listener_a_publish_opened_is_not_opened_again(tmp_path: Path) -> None:
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+
+    # What a publish from this app does before it kicks a pass.
+    device.operator.set_web_access(agent_id, True)
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert device.operator.web_access_calls == [(agent_id, True)]
+
+
+def test_a_workspace_whose_listener_a_publish_could_not_open_is_asserted_again(tmp_path: Path) -> None:
+    """Closed and published again between two passes, with the publish's open failing: the listing never changed."""
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+
+    device.scheduler.run_one_pass()
+    device.operator.set_web_access(agent_id, False)
+    device.operator.web_access_refusal = "the machine could not be reached"
+    with pytest.raises(MachineOperationError):
+        device.operator.set_web_access(agent_id, True)
+    device.operator.web_access_refusal = ""
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert device.operator.web_access_calls == [
+        (agent_id, True),
+        (agent_id, False),
+        (agent_id, True),
+        (agent_id, True),
+    ]
+
+
+def test_a_machine_whose_reported_key_could_not_be_recorded_is_opened_again_on_each_pass_until_it_is(
+    tmp_path: Path,
+) -> None:
+    """The key is written as the doorway reports it and never from memory, so a write that failed asks again."""
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    (agent_id,) = device.agent_id_by_host_id.values()
+    device.operator.machine_answer_key = generate_test_ssh_public_key_line()
+    is_recorded_by_attempt = [False, False, True]
+    keys_handed_on: list[tuple[str, str]] = []
+
+    def record_on_the_third_attempt(recorded_agent_id: str, answer_key: str) -> bool:
+        keys_handed_on.append((recorded_agent_id, answer_key))
+        return is_recorded_by_attempt[len(keys_handed_on) - 1]
+
+    device.operator.record_machine_answer_key = record_on_the_third_attempt
+
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+    calls_while_not_recorded = len(device.operator.web_access_calls)
+    device.scheduler.run_one_pass()
+    device.scheduler.run_one_pass()
+
+    assert calls_while_not_recorded == 2
+    assert device.operator.web_access_calls == [(agent_id, True)] * 3
+    assert keys_handed_on == [(agent_id, device.operator.machine_answer_key)] * 3
+
+
+def test_a_host_that_is_down_is_asserted_once_it_is_up(tmp_path: Path) -> None:
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    ((host_id, agent_id),) = device.agent_id_by_host_id.items()
+    device.resolver.set_host_state_override(HostId(host_id), HostState.STOPPED)
+
+    device.scheduler.run_one_pass()
+    calls_while_down = list(device.operator.web_access_calls)
+    device.resolver.set_host_state_override(HostId(host_id), HostState.RUNNING)
+    device.scheduler.run_one_pass()
+
+    assert calls_while_down == []
+    assert device.operator.web_access_calls == [(agent_id, True)]
+
+
+def test_a_shared_workspace_this_device_does_not_discover_is_not_asserted(tmp_path: Path) -> None:
+    device = _make_web_access_sync_device(tmp_path, host_count=1)
+    device.cli.shared_agent_ids_by_email[device.email] = {str(AgentId.generate())}
+
+    device.scheduler.run_one_pass()
+
+    assert device.operator.web_access_calls == []

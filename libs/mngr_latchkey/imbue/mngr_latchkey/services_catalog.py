@@ -194,6 +194,12 @@ class ServicePermissionInfo(FrozenModel):
             "chosen: the protocol handshake a client cannot skip. Empty for most scopes."
         ),
     )
+    permission_names_in_catalog_order: tuple[str, ...] = Field(
+        description=(
+            "Every permission schema the catalog lists for this scope, the implicit ones among the choices, "
+            "in the catalog's order. The catch-all ``any`` is not among them."
+        ),
+    )
     description_by_permission_name: Mapping[str, str] = Field(
         default_factory=dict,
         description=(
@@ -276,6 +282,9 @@ def _service_info_from_entry(name: str, entry: _ServiceScopeEntry) -> ServicePer
         description=entry.description,
         permission_schemas=permission_schemas,
         implicit_permission_schemas=implicit_permission_schemas,
+        permission_names_in_catalog_order=tuple(
+            permission.name for permission in entry.permissions if permission.name != WILDCARD_PERMISSION_NAME
+        ),
         description_by_permission_name=description_by_permission_name,
         scope_schema=entry.scope_schema,
     )

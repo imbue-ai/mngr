@@ -8,6 +8,7 @@ import type {
 import {
   jsonResponse,
   pendingInstallUpdate,
+  platformOverFetch,
   settingsOverview,
   settle,
   withMindsNative,
@@ -49,7 +50,7 @@ describe("SettingsModel", () => {
 
   it("loads the overview payload and clears the failure flag", async () => {
     const model = new SettingsModel(
-      async () => jsonResponse(settingsOverview()),
+      platformOverFetch(async () => jsonResponse(settingsOverview())),
       () => {},
     );
 
@@ -62,7 +63,7 @@ describe("SettingsModel", () => {
   it("marks the load failed on a non-OK response, and asks for a restart only when the login lapsed", async () => {
     let status = 503;
     const model = new SettingsModel(
-      async () => new Response("nope", { status }),
+      platformOverFetch(async () => new Response("nope", { status })),
       () => {},
     );
 
@@ -83,65 +84,17 @@ describe("SettingsModel", () => {
     );
   });
 
-  it("keeps an account's reason behind the master password results and names the route's own refusals plainly", async () => {
-    const answers = [
-      jsonResponse({
-        ok: false,
-        results: [
-          { account: "a@b.com", is_ok: true, error: null },
-          { account: "c@d.com", is_ok: false, error: "locked on this device" },
-        ],
-      }),
-      jsonResponse(
-        {
-          error:
-            "Couldn't check which accounts are signed in. Try again in a moment.",
-          reason: "ACCOUNTS_UNREADABLE",
-        },
-        503,
-      ),
-      jsonResponse({ error: "Sync is unavailable in this configuration" }, 503),
-      jsonResponse({ error: "Not authenticated" }, 401),
-    ];
-    const model = new SettingsModel(
-      async () => answers.shift() as Response,
-      () => {},
-    );
-
-    await model.changeMasterPassword("p", "p");
-    expect(model.isMasterPasswordAllOk).toBe(false);
-    expect(model.masterPasswordResults?.[1]?.error).toBe(
-      "locked on this device",
-    );
-
-    await model.changeMasterPassword("p", "p");
-    expect(model.masterPasswordRefusal).toBe(
-      "Couldn't check which accounts are signed in. Try again in a moment.",
-    );
-    expect(model.masterPasswordFailure).toBeNull();
-
-    await model.changeMasterPassword("p", "p");
-    expect(model.masterPasswordRefusal).toBe("");
-    expect(model.masterPasswordFailure?.error.message).toBe(
-      "Couldn't change the master password. Try again. If this persists, report a bug.",
-    );
-
-    // A lapsed login is restarted, not reported.
-    await model.changeMasterPassword("p", "p");
-    expect(model.masterPasswordFailure?.isReconnectNeeded).toBe(true);
-  });
-
   it("applies the returned version after a successful error-reporting write", async () => {
     const requests: { url: string; ifMatch: string | null }[] = [];
     const model = new SettingsModel(
-      async (input, init) => {
+      platformOverFetch(async (input, init) => {
         const url = String(input);
         const headers = new Headers(init?.headers);
         requests.push({ url, ifMatch: headers.get("If-Match") });
         if (url.endsWith("/error-reporting"))
           return jsonResponse({ version: "v-two" });
         return jsonResponse(settingsOverview());
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -160,7 +113,7 @@ describe("SettingsModel", () => {
     const bodies: unknown[] = [];
     let isRefusing = false;
     const model = new SettingsModel(
-      async (input, init) => {
+      platformOverFetch(async (input, init) => {
         const url = String(input);
         if (url.endsWith("/sign-in-browser")) {
           bodies.push(JSON.parse(String(init?.body)));
@@ -175,7 +128,7 @@ describe("SettingsModel", () => {
             : jsonResponse({});
         }
         return jsonResponse(settingsOverview());
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -207,14 +160,14 @@ describe("SettingsModel", () => {
     const bodies: unknown[] = [];
     let isFailing = true;
     const model = new SettingsModel(
-      async (input, init) => {
+      platformOverFetch(async (input, init) => {
         const url = String(input);
         if (url.endsWith("/sign-in-browser")) {
           bodies.push(JSON.parse(String(init?.body)));
           return isFailing ? jsonResponse({ error: "Could not save the sign-in browser: disk full" }, 500) : jsonResponse({});
         }
         return jsonResponse(settingsOverview());
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -229,6 +182,7 @@ describe("SettingsModel", () => {
     isFailing = false;
     retry();
     await vi.waitFor(() => expect(model.signInBrowserFailure).toBeNull());
+    await settle();
 
     expect(model.overview?.sign_in_browser_id).toBe("/Applications/Firefox.app");
     expect(bodies).toEqual([
@@ -241,11 +195,11 @@ describe("SettingsModel", () => {
     const sentence =
       "These settings were saved by a newer version of Imbue Studio and can only be changed there.";
     const model = new SettingsModel(
-      async (input, init) => {
+      platformOverFetch(async (input, init) => {
         if (init?.method === "PUT")
           return jsonResponse({ error: sentence, reason: "SETTINGS_TOO_NEW" }, 409);
         return jsonResponse(settingsOverview());
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -260,12 +214,12 @@ describe("SettingsModel", () => {
 
   it("surfaces a refused error-reporting write with the server's reason", async () => {
     const model = new SettingsModel(
-      async (input) => {
+      platformOverFetch(async (input) => {
         const url = String(input);
         if (url.endsWith("/error-reporting"))
           return jsonResponse({ error: "consent has not been recorded" }, 428);
         return jsonResponse(settingsOverview());
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -280,14 +234,14 @@ describe("SettingsModel", () => {
   it("surfaces a network failure of the error-reporting write and clears it on success", async () => {
     let isServerUp = false;
     const model = new SettingsModel(
-      async (input) => {
+      platformOverFetch(async (input) => {
         const url = String(input);
         if (url.endsWith("/error-reporting")) {
           if (!isServerUp) throw new TypeError("Failed to fetch");
           return jsonResponse({ version: "v-two" });
         }
         return jsonResponse(settingsOverview());
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -303,7 +257,7 @@ describe("SettingsModel", () => {
 
   it("reads notification prefs as the defaults while the backend omits the field", async () => {
     const model = new SettingsModel(
-      async () => jsonResponse(BASE_OVERVIEW),
+      platformOverFetch(async () => jsonResponse(BASE_OVERVIEW)),
       () => {},
     );
     await model.load();
@@ -313,7 +267,7 @@ describe("SettingsModel", () => {
   it("writes notification prefs with the prefs' own If-Match token and applies the new version", async () => {
     const writes: { url: string; ifMatch: string | null; body: unknown }[] = [];
     const model = new SettingsModel(
-      async (input, init) => {
+      platformOverFetch(async (input, init) => {
         const url = String(input);
         if (url.endsWith("/settings/notifications")) {
           writes.push({
@@ -327,7 +281,7 @@ describe("SettingsModel", () => {
           ...BASE_OVERVIEW,
           notification_prefs: BASE_PREFS,
         });
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -356,12 +310,12 @@ describe("SettingsModel", () => {
   it("rebases notification prefs on a 412 conflict by reloading instead of clobbering", async () => {
     let served: NotificationPrefs = BASE_PREFS;
     const model = new SettingsModel(
-      async (input) => {
+      platformOverFetch(async (input) => {
         const url = String(input);
         if (url.endsWith("/settings/notifications"))
           return jsonResponse({ error: "stale" }, 412);
         return jsonResponse({ ...BASE_OVERVIEW, notification_prefs: served });
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -384,7 +338,7 @@ describe("SettingsModel", () => {
   it("surfaces a network failure of the notification-prefs write and clears it on success", async () => {
     let isServerUp = false;
     const model = new SettingsModel(
-      async (input) => {
+      platformOverFetch(async (input) => {
         const url = String(input);
         if (url.endsWith("/settings/notifications")) {
           if (!isServerUp) throw new TypeError("Failed to fetch");
@@ -394,7 +348,7 @@ describe("SettingsModel", () => {
           ...BASE_OVERVIEW,
           notification_prefs: BASE_PREFS,
         });
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -419,7 +373,7 @@ describe("SettingsModel", () => {
 
   it("surfaces a refused notification-prefs write and leaves the model standing", async () => {
     const model = new SettingsModel(
-      async (input) => {
+      platformOverFetch(async (input) => {
         const url = String(input);
         if (url.endsWith("/settings/notifications"))
           return jsonResponse(
@@ -430,7 +384,7 @@ describe("SettingsModel", () => {
           ...BASE_OVERVIEW,
           notification_prefs: BASE_PREFS,
         });
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -454,7 +408,7 @@ describe("SettingsModel", () => {
     let status = 200;
     let isElectron = true;
     const model = new SettingsModel(
-      async (input, init) => {
+      platformOverFetch(async (input, init) => {
         const url = String(input);
         if (url.endsWith("/settings/notifications/test")) {
           expect(init?.method).toBe("POST");
@@ -464,7 +418,7 @@ describe("SettingsModel", () => {
           ...BASE_OVERVIEW,
           notification_prefs: BASE_PREFS,
         });
-      },
+      }),
       () => {},
     );
     await model.load();
@@ -490,7 +444,7 @@ describe("SettingsModel", () => {
       },
     });
     const model = new SettingsModel(
-      async () => jsonResponse(BASE_OVERVIEW),
+      platformOverFetch(async () => jsonResponse(BASE_OVERVIEW)),
       () => {},
     );
     model.notificationOsSettingsOpenFailed = true;
@@ -508,29 +462,13 @@ describe("SettingsModel", () => {
       },
     });
     const model = new SettingsModel(
-      async () => jsonResponse(BASE_OVERVIEW),
+      platformOverFetch(async () => jsonResponse(BASE_OVERVIEW)),
       () => {},
     );
 
     await model.openNotificationOsSettings();
 
     expect(model.notificationOsSettingsOpenFailed).toBe(true);
-  });
-
-  it("surfaces a mismatch error without posting when master passwords differ", async () => {
-    let postCount = 0;
-    const model = new SettingsModel(
-      async () => {
-        postCount += 1;
-        return jsonResponse({});
-      },
-      () => {},
-    );
-
-    await model.changeMasterPassword("aaa", "bbb");
-
-    expect(model.masterPasswordRefusal).toContain("do not match");
-    expect(postCount).toBe(0);
   });
 });
 

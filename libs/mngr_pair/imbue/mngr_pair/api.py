@@ -166,6 +166,14 @@ class UnisonSyncer(MutableModel):
             "a relative one can point out of the replica, where neither side agrees what it reaches"
         ),
     )
+    is_target_deletion_blocked: bool = Field(
+        default=False,
+        frozen=True,
+        description=(
+            "Never delete anything in the target replica. A deletion on the source side is skipped "
+            "on every pass, so the target keeps the file and a move there leaves the old name behind"
+        ),
+    )
     ssh_wrapper: SshWrapper | None = Field(
         frozen=True,
         default=None,
@@ -244,6 +252,8 @@ class UnisonSyncer(MutableModel):
         # let it delete the other replica instead.
         if self.is_ignoring_archives:
             cmd.append("-ignorearchives")
+        if self.is_target_deletion_blocked:
+            cmd.extend(["-nodeletion", target_arg])
 
         # Reaching a remote replica needs both: -sshcmd decides how the connection is
         # made (the ssh:// root syntax has nowhere to put a port or a key), and
@@ -709,6 +719,7 @@ def pair_files(
     cg: ConcurrencyGroup,
     is_ignoring_archives: bool = False,
     is_syncing_links: bool = True,
+    is_local_deletion_blocked: bool = False,
     on_transfer_change: TransferCallback | None = None,
 ) -> Generator[UnisonSyncer, None, None]:
     """Start continuous file synchronization between an agent and a local directory.
@@ -805,6 +816,7 @@ def pair_files(
             target_root=UnisonRoot(path=local_path),
             is_ignoring_archives=is_ignoring_archives,
             is_syncing_links=is_syncing_links,
+            is_target_deletion_blocked=is_local_deletion_blocked,
             ssh_wrapper=ssh_wrapper,
             remote_unison_path=remote_unison_path,
             sync_direction=sync_direction,

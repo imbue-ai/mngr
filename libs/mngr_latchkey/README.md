@@ -18,6 +18,7 @@ mngr latchkey forward            # long-running supervisor: gateway + reverse tu
 mngr latchkey create-agent-env   # emit LATCHKEY_* env vars + opaque permissions handle as JSON
 mngr latchkey link-permissions   # swing the opaque handle's symlink to the canonical host path
 mngr latchkey register-agent     # register an agent so it can reach the Minds API proxy
+mngr latchkey set-machine-generation  # move a remote host's machine between the gateway package and the doorway
 mngr latchkey admin-jwt          # mint a wildcard permissions-override JWT for the gateway
 mngr latchkey gateway-info       # print the running gateway's URL + listen password as JSON
 ```
@@ -40,6 +41,32 @@ subprocess: if it dies mid-session it is respawned on its original
 port (so agent reverse tunnels and the published gateway port stay
 valid), rather than leaving agent traffic silently broken until the
 supervisor itself is restarted.
+
+An embedder can run the gateway itself, in which case the forward is told so
+with `--gateway-port <port>`. Imbue Studio does this when it runs the
+[doorway](../doorway/README.md) in the gateway's place. The forward then
+starts, watches and stops no gateway, migrates no policy and installs no
+plugin: it records the port and wires it into every discovered agent. Whoever
+runs the gateway prepares the latchkey directory for it first
+(`imbue.mngr_latchkey.gateway_preparation.prepare_desktop_gateway_directory`).
+
+`--signed-listener-port <port>` goes with `--gateway-port`, for a gateway that
+is a doorway: it names the loopback port of that doorway's signed listener,
+the one that serves the owner's operations to a client that signs its
+requests. Every agent the forward wires to the caller's gateway through a
+reverse tunnel then gets a second one beside it, from port 1990 of the agent's
+own loopback (`AGENT_SIDE_SIGNED_LISTENER_PORT`) to the port given. The second
+tunnel carries the agent's tag as the first does, so it is set up and removed
+with it: on a stop, on destruction, and when a cycle that wired an agent to
+this computer's gateway is followed by one that finds the agent's host has a
+machine of its own. A host with a machine of its own gets no such tunnel: its
+machine's doorway binds port 1990 itself. Without the flag nothing changes.
+
+`--doorway-package-directory <dir>` names the directory holding what installs
+the doorway on a machine, and `--doorway-repository <release|dev>` and
+`--doorway-channel <stable|beta|alpha>` name where a machine takes the doorway
+from when that directory holds no package for it (see
+[Machine generations](#machine-generations)).
 
 ### Wiring a new agent using the CLI interface
 
@@ -80,6 +107,9 @@ mngr latchkey link-permissions --host-id "$HOST_ID" --opaque-path "$OPAQUE_PATH"
 # gate rule itself, which only the desktop gateway runs (the machine forwards
 # every per-agent route there), and travels without whitespace: the whole
 # policy has to fit one remote command, and the list is most of it.
+# For a host whose machine keeps a policy of its own (see "A machine that
+# keeps a policy of its own"), the file here is this computer's own: the
+# agent is registered in it, and nothing is read from the machine or sent.
 mngr latchkey register-agent --host-id "$HOST_ID" --agent-id "$AGENT_ID"
 ```
 
@@ -373,10 +403,8 @@ like its copy of the host's permissions file:
 - A writer edits the copy here and its copy of the permissions file, then
   pushes snapshots of both with
   `MachineCredentials.set_permissions_and_desktop_egress_rules`, which costs
-  one remote command. A permission grant that also changes a route pushes the
-  granted account with them, still in one remote command
-  (`MachineCredentials.connect_service_with_permissions_and_desktop_egress_rules`).
-  An edit that is not pushed is discarded by the next refresh.
+  one remote command. An edit that is not pushed is discarded by the next
+  refresh.
 
 The rules file is the record of what the user chose. The rules in the
 permissions file that make a desktop accept a routed request follow from it,
@@ -460,9 +488,7 @@ allows.
 - `DesktopEgressRoute` is a route, and `build_desktop_egress_route` builds
   one from hops, refusing hops that do not form one with a
   `DesktopEgressError`. `desktop_egress_forwarders` gives the desktops a route
-  names, and `desktop_egress_mode_for_route` says what an on/off switch on one
-  computer can show for it (`DesktopEgressMode`): off for `["self"]`, on for
-  the route through that computer alone, custom for any other.
+  names.
 - `build_desktop_egress_grant` composes a rule (key, permissions, backing
   schema) for one desktop, and `list_desktop_egress_grants` reads rules back
   by inspecting the schema structure. As with per-account grants, the rule key
@@ -471,8 +497,7 @@ allows.
   read the rules file. Reading gives a `DesktopEgressRules`: the routes the
   file holds, and the services that a file written before routes turned on
   with a bare `true`, whose routes `desktop_egress_route_from_grants` derives
-  from the rules in the permissions file. `desktop_egress_route_for_service`
-  gives a service its route from the routes read.
+  from the rules in the permissions file.
 
 ## Remote gateway package
 
@@ -568,7 +593,8 @@ invocations its scripts make, only the service and account names travel in
   policy is written in, a fingerprint of those three (one SHA-256 over the
   files as they are on disk), whether it holds a reverse tunnel's keypair, when
   the document carries `container_host_id` the `--add-host` mappings that
-  host's container was created with, and, when it carries
+  host's container was created with, when the machine runs a doorway the
+  [owner operations](#operations-a-machine-names) it serves, and, when it carries
   `include_credential_store`, its credential store as it holds it, still
   encrypted under its own key. Nothing on the machine decrypts the store: the
   asking computer re-encrypts it for itself, so no key of that computer's
@@ -624,27 +650,104 @@ tail /var/log/mngr-latchkey/gateway.log
 
 ### Machine generations
 
-Every build installs its own build of the package on every machine it
-provisions, which is harmless while every build drives a machine the same way.
-A **generation** is what tells builds that do not apart: a whole number the
-installed package records in `/etc/mngr-machine/generation` (root's, readable
-by all, written as the last step of the `postinst`). The package described here
-is generation 1 (`MACHINE_GENERATION` in `remote/_machine.py`), and a machine
-without the file is generation 1 too. A generation changes only when a
-machine's software stops serving what a build of the generation before sends
-it, or can no longer be replaced by that build's package; a new build of the
-package is not a new generation. The path names no package, because whatever
-replaces this package keeps writing it, and no package removes the file, on
-removal or on purge.
+A machine runs one of two generations of software, and a build drives both. A
+**generation** is a whole number recorded in `/etc/mngr-machine/generation`
+(root's, readable by all). It says which software the machine runs, or is to
+run:
 
-A build leaves a machine of a newer generation alone. Every command it sends a
-machine starts with a few lines of shell that read the file
+- **Generation 1** is the `mngr-latchkey` package described above: a gateway
+  under supervisord, driven by five shell commands. A machine without the file
+  is generation 1 too.
+- **Generation 2** is the [doorway](../doorway/README.md), the `imbue-doorway`
+  package: one process that serves the machine's agents and answers the same
+  five documents itself, on a socket only root can open
+  (`/run/imbue-doorway/owner.sock`). It is a project of its own, which this
+  plugin neither builds nor looks inside.
+
+A generation changes only when a machine's software stops serving what a build
+of the generation before sends it, or can no longer be replaced by that build's
+package; a new build of a package is not a new generation. The path names no
+package, because every generation writes it, and no package removes the file,
+on removal or on purge.
+
+Each package's `postinst` writes its own generation there as its last step. A
+machine can also be marked ahead of an install
+(`machine_generation_write_command`), and that is what decides which software
+it gets: **a provisioning pass installs the package of the generation it finds,
+and never changes the generation.** The pass's first command reads it.
+
+- For generation 1 the pass builds and installs the `mngr-latchkey` package,
+  as described above.
+- For generation 2 it runs the doorway's own installer, read from the
+  directory the forward was given (`--doorway-package-directory`, see
+  [How generation 2 is installed](#how-generation-2-is-installed)). Installing
+  the doorway removes the `mngr-latchkey` package, which the doorway's
+  conflicts with. The installer
+  installs nothing on a machine whose policy is in a format its build's
+  doorway does not know, and the pass leaves such a machine alone as it
+  leaves one of a newer generation (`MachineNewerError`). The pass then
+  reads the machine and applies what it should hold with the same documents,
+  except that it looks at no container and wires no reverse tunnel: the
+  doorway has none. It sends no policy and no config to a doorway that keeps
+  them itself, which every doorway of this build does (see
+  [A machine that keeps a policy of its own](#a-machine-that-keeps-a-policy-of-its-own)
+  and the [doorway's README](../doorway/README.md)). A forward that was given no directory leaves such a
+  machine alone, as it leaves a machine of a newer generation.
+
+Every exchange with a machine is one remote command that reads the generation
+where it runs and hands the document to whichever software is there
+(`_remote_command`): `curl` against the doorway's socket for generation 2, the
+`mngr-latchkey` command for generation 1. So this computer keeps no record of
+a machine's generation, and a machine that is moved between the two is
+followed by the next command. A doorway answers with the same lines the
+scripts print, and reports a document it could not apply in the answer itself
+(`MNGR_LATCHKEY_OUTCOME=FAILED`, after a line that says why), which raises the
+same `MachineTransferError` a failed script does. Its answer to `read-state`
+carries one line the scripts' does not: the
+[owner operations](#operations-a-machine-names) it serves.
+
+`mngr latchkey set-machine-generation --host-id <host> --agent-id <agent>
+--generation <1|2>` moves one machine by hand: it marks the machine and runs a
+pass, which installs the doorway as every pass does (it takes
+`--doorway-package-directory`, `--doorway-repository` and `--doorway-channel`
+as the forward does). The move keeps the machine's key, its gateway's password and its
+credential store. A doorway rewrites the machine's policy as it starts, in
+format 2: the grants for the user's computers leave it for
+`device_grants_before_split.json`. A machine
+whose container reaches the gateway over the reverse tunnel is not moved to
+the doorway, and a machine whose doorway has rewritten its policy in format 2
+is not moved
+back: the package's side does not read that policy. A running forward that drives the machine follows it with its
+next command; one that left the machine alone for want of the doorway's
+package looks at it again when it is restarted or the host stops and starts.
+Imbue Studio marks a new workspace's machine for the doorway by
+having `mngr create` run the marking command on the outer machine
+(`--post-host-create-outer-command`), so the first pass installs the doorway
+and the `mngr-latchkey` package is never installed there.
+
+Whatever creates a machine before any of the user's computers reaches it can
+leave it running the doorway itself, with
+`install_doorway_on_new_machine(host, host_id, artifact_dir, package)` in
+`remote/provisioning.py`. It marks the machine as generation 2, uploads and
+installs the doorway's package (the step a pass runs), and sends the machine
+its docker bridge address as the address to bind. It sends no key and no
+gateway password: the doorway makes its key when
+it first starts, and serves its owner socket and no agent until the machine
+is handed a password. A machine of a newer generation is left as it is
+(`MachineNewerError`). The first provisioning pass that reaches the machine
+later finds generation 2 and goes on from there.
+
+A build leaves a machine of a newer generation than it drives alone. Every
+command it sends a machine starts with a few lines of shell that read the file
 (`machine_generation_check`): the provisioning pass's first command, the
-bootstrap script, and each of the five commands. On a newer machine the command
+`mngr-latchkey` package's bootstrap script, and each of the five commands. The
+doorway's installer reads the file itself, and stops the same way. On a newer machine the command
 runs nothing else, exits successfully and ends with
 `MNGR_LATCHKEY_OUTCOME=MACHINE_NEWER`, and the caller raises
 `MachineNewerError`. A file that does not hold a whole number reads as
-generation 1, so the next pass installs the package and rewrites it.
+generation 1, so the next pass installs the package and rewrites it. A build
+from before the doorway drives generation 1 alone, and leaves a machine that
+runs the doorway alone in the same way.
 
 Discovery handles that error apart from every failure of a wiring step,
 whether a provisioning pass or an announcement meets it (another of the user's
@@ -662,6 +765,76 @@ whether or not this computer ever provisioned it, so nothing about it is
 answered from this computer's own store. `mngr latchkey register-agent` for
 such a host registers the agent in the copy here and exits with an error that
 names the remedy: update mngr, or the app that runs it, on this computer.
+
+#### How generation 2 is installed
+
+The doorway is a Debian package, `imbue-doorway`, that carries everything it
+runs. Imbue publishes it in an apt repository it signs, at
+`https://apt.imbuepackages.com/doorway/<repository>/`, and a machine that runs
+the doorway updates it from there when its workspace's update asks (see the
+[doorway's README](../doorway/README.md)). This plugin's part is the first
+install.
+
+What installs the doorway is a directory the doorway's own build writes
+(`libs/doorway/dist-package`, which a packaged app ships as
+`resources/doorway/machine-package/`), which `load_doorway_machine_package`
+reads:
+
+- `manifest.json` names the installer, says which generation it installs, and
+  lists the packages built beside it, by Debian architecture:
+  `{"installer_filename": "install.sh", "machine_generation": 2,
+  "local_packages": {"amd64": {"filename": "imbue-doorway_<version>_amd64.deb",
+  "version": "<version>"}}}`. What a packaged app ships lists none. A manifest
+  that names a path, a file that is not there, or another generation is
+  refused (`DoorwayPackageError`), and so fails the pass of a machine that runs
+  the doorway, and of no other machine.
+- `install.sh` is the installer: a POSIX `sh` script sent as the text of one
+  remote command, after four lines that set the shell variables it reads
+  (`doorway_install_command`).
+  An install that was to come from the repository and could not read it ends
+  with `MNGR_LATCHKEY_OUTCOME=REPOSITORY_NOT_READ`, and the pass raises
+  `DoorwayRepositoryNotReadError`: a repository that is yet to be published,
+  or its outage, which the forward's next discovery cycle tries again as it
+  does a machine it could not reach.
+  An install that went on without the repository, on a machine the installer
+  could give no apt entry because the repository holds no index apt accepts,
+  prints `MNGR_LATCHKEY_NOTE=REPOSITORY_NOT_FOLLOWED`, and the pass logs a
+  warning: that machine can update its doorway from nowhere until a later
+  install finds the repository there.
+- A `.deb` for each architecture the manifest lists.
+
+| Variable | What the pass sets it to |
+|---|---|
+| `_dw_repository` | The repository the machine is to follow: `release` or `dev` (`--doorway-repository`) |
+| `_dw_channel` | The suite of it the machine is to follow: `stable`, `beta` or `alpha` (`--doorway-channel`) |
+| `_dw_local_package` | Where on the machine a package was uploaded to, or empty |
+| `_dw_local_package_version` | The version of that package, or empty, by which the installer tells, when the command is sent again after a lost connection and the upload is gone, an install it already made from one that failed |
+
+The installer holds each repository's address and public key, so whoever sends
+it names a repository and holds no key. It writes the machine's keyring and
+its apt sources entry, each only where the machine holds none, keeps an entry
+it wrote only where apt can read the repository through it, and then
+installs. What it installs depends on what
+the directory holds, and on the machine's architecture, which the pass's
+first command reads with `dpkg --print-architecture`, beside the docker bridge
+address and the generation:
+
+| The directory | What the pass does |
+|---|---|
+| Holds a package for the machine's architecture | Uploads it and runs the installer with it, on every pass, whatever version the machine runs |
+| Holds no package | Runs the installer with none: it installs the channel's version from the repository on a machine that holds no doorway able to update itself, and nothing on one that does |
+| Holds a package for other architectures alone | Fails the pass (`RemoteGatewayError`), and says which architecture no package was built for |
+
+So an app that ships no package installs the doorway on a machine once, and
+afterwards leaves the machine's version to its workspace's update. A checkout in which
+`just doorway-package` built a package keeps getting that build onto a machine
+with each pass. It is not replaced by the repository's version in the third
+case, because a build that holds a package is one whose package is meant to
+reach the machine.
+
+Whatever creates a machine installs the same way before any desktop reaches it
+(`install_doorway_on_new_machine`, which `minds-admin pool create` runs on each
+slice it bakes), and so does `mngr latchkey set-machine-generation`.
 
 ## Machine stores
 
@@ -781,8 +954,11 @@ machine's custom-service set, which read the machine's config first:
 again with its registration added, read from the machine store),
 `disconnect_account` (for a custom service's last account, with the config
 installed again without it), `set_permissions`,
-`connect_service_with_permissions`, `set_permissions_and_desktop_egress_rules`
-and `connect_service_with_permissions_and_desktop_egress_rules` push, and
+`connect_service_with_permissions` and
+`set_permissions_and_desktop_egress_rules` push,
+`register_service` and `deregister_service` install the config alone (the
+registration or deregistration of a custom service, with no credential and no
+policy in the same command), and
 `refresh` reads the machine's credentials, its policy, its [desktop egress
 rules](#the-rules-file) *and* its custom services back in one go. Nothing is
 queued: an exchange either succeeds before its caller returns or raises
@@ -825,12 +1001,12 @@ The machine's `read-state` and `apply-state` both answer with its fingerprint
 of the policy it holds, computed on the machine. A read and every push leave it
 in `<latchkey_directory>/mngr_latchkey/hosts/<host_id>/machine-policy-record.json`,
 beside the copies it is about, and `set_permissions`,
-`set_permissions_and_desktop_egress_rules` and the two grant pushes hand it
-back: the machine's `apply-state` compares it with what it holds and, when they
-differ, installs nothing and the push raises `MachinePolicyChangedError`. So
-does a push with nothing on record to hand back, which is not sent at all. The
-writer then reads the machine and makes its edit again. Callers never see a
-fingerprint.
+`set_permissions_and_desktop_egress_rules` and
+`connect_service_with_permissions` hand it back: the machine's `apply-state`
+compares it with what it holds and, when they differ, installs nothing and the
+push raises `MachinePolicyChangedError`. So does a push with nothing on record
+to hand back, which is not sent at all. The writer then reads the machine and
+makes its edit again. Callers never see a fingerprint.
 
 What stays the writer's is knowing that the copy it edits is the one the
 record is about. Reading first always makes it so. A writer that would rather
@@ -847,7 +1023,153 @@ reading before every write, as they always did.
 The one write `refresh` makes after adopting is the migration: a machine whose
 policy is in a format older than this build writes has it brought up to date here
 and handed back in a second command (see [Data-format
-changes](#data-format-changes)).
+changes](#data-format-changes)). `refresh(None)`, called without a migration
+context, migrates nothing and pushes nothing migrated. A machine's policy in
+an older format is adopted as it is, so the copy here stays in that older
+format. One stamped newer than this build reads is not adopted: the copy here
+and its stamp stay as they were, and the machine's policy is kept beside the
+copy. Either way the `FetchedMachineState` it returns says which format the
+machine's policy is in. It is the read for a caller that reports the format
+instead of changing it.
+
+### Operations a machine names
+
+A machine's doorway serves *owner operations*: requests to its owner socket
+that each make one change (`credentials.add`, `services.register`,
+`devices.announce`, and so on; the doorway's `OPERATION_NAMES` lists them). A
+doorway that serves any names them in its answer to `read-state`, in one more
+line: `MNGR_LATCHKEY_OPERATIONS=<base64 of a JSON list of the names>`. The
+`mngr-latchkey` package prints no such line, and a machine that prints none
+names no operation.
+
+Three reads of a machine's state record what it named, none included, in
+`<latchkey_directory>/mngr_latchkey/hosts/<host_id>/machine-operations-record.json`:
+`MachineCredentials.refresh`, the read of the config a custom-service push
+begins with, and a provisioning pass's read. The record is a file of its own,
+so it outlives the policy record beside it, which a refused push drops.
+`operations_named_by_machine(data_dir, host_id)` reads it: empty for a machine
+that named none or was never read, and a `LatchkeyStoreError` for a record
+that cannot be read.
+
+A change that an operation makes is the doorway's to make. An embedder sends
+such a machine the operation, and the methods of `MachineCredentials` that
+would push the same change raise `MachineOperationOwnedError`, naming the
+operation, before anything is sent:
+
+| A push of | by | is refused when the machine names |
+|---|---|---|
+| a credential | `connect_service`, `connect_service_with_permissions` | `credentials.add` |
+| a clearing | `disconnect_account` | `credentials.clear` |
+| a config that registers a custom service | the two connects, for a custom service, and `register_service` | `services.register` |
+| a config that deregisters one | `disconnect_account` with `is_service_deregistered`, and `deregister_service` | `services.remove` |
+
+One operation has no push for a twin: `machine.web-access`, which opens and
+closes the doorway's signed listener with its workspace's web access.
+`set_web_access_by_operation(host, host_id, is_open)` in
+`remote/doorway_owner.py` sends it (`POST doorway/v1/machine/web-access`, with
+`{"is_open", "host_id"}` as its body) and answers what the doorway then says
+of the listener. It raises `DoorwayOperationNotServedError` for a doorway that
+serves nothing at the path and `MachineHasNoDoorwayError` for a machine that
+runs none, so an embedder asks the record first and sends the operation only
+to a machine that named it.
+
+A push that begins with a read of the machine's config checks again after it,
+so a machine moved to a doorway since this computer last read it is found by
+that read. For a machine that does not name `policy.route` nothing else is
+refused. `set_permissions` and `set_permissions_and_desktop_egress_rules`, the
+seed and the migration that `refresh` makes, and everything a provisioning
+pass installs (the machine's key and listen password, the address its gateway
+binds, the bundled config, the tunnel) travel as described above: a push of
+the policy is conditional on the fingerprint, which an operation changes.
+
+#### A machine that keeps a policy of its own
+
+A machine that names `policy.route` keeps its policy, its routes and its
+permission requests itself, and takes none of them from a computer.
+`is_host_policy_this_computers_own(data_dir, host_id)` says so: from the
+record of what the machine named, and for good once this computer has taken
+the host's policy over (below), whatever the machine names afterwards. For
+such a machine:
+
+- `hosts/<host_id>/latchkey_permissions.json` here is this computer's own
+  policy for the host: what its gateway checks a request the machine forwards
+  against. It is never read from the machine and never sent to it.
+- `MachineCredentials.refresh` adopts the machine's credentials and custom
+  services, and neither its policy, its rules file nor its format stamp. It
+  seeds nothing, migrates nothing and records no fingerprint.
+- The machine's doorway answers the stamp and the fingerprint of its policy
+  in `read-state`, and not the policy. So `permissions_json` is `None` in
+  what a read of such a machine returns, though the machine holds a policy.
+- `set_permissions`, `set_permissions_and_desktop_egress_rules`, the seed and
+  `migrate_permissions_and_push` raise `MachineOperationOwnedError`, naming
+  `policy.route`. `connect_service_with_permissions` is refused before its
+  policy is looked at, for the credential it carries: it raises it naming
+  `credentials.add`, which a doorway that names `policy.route` names too.
+- A provisioning pass sends the address the gateway binds and the restart, and
+  the listen password and the key only to a machine that holds none. It sends
+  no policy and no config, adopts no policy, and migrates nothing.
+- `mngr latchkey register-agent` and `set_registered_agents_for_host` write
+  the file here and push nothing.
+- The file's baseline is `COMPUTER_BASELINE_PERMISSIONS`: the agent baseline
+  and one more permission, which allows `POST /permission-requests/changed`,
+  the route such a machine calls on each connected computer when its requests
+  change.
+
+The file here was a copy of the machine's whole policy until the machine
+stopped taking one. `imbue.mngr_latchkey.computer_policy` makes it the
+computer's own, once for each host:
+`take_over_computer_policy(data_dir, host_id, device_id, grants_before_split,
+embedder_api_permission_prefixes)`
+rewrites it as the baseline, the host's registered agents as the file listed
+them, and the computer's own grants, taken from the file and from the fragment
+the machine's snapshot answers as `grants_before_split`. A computer's own
+grants are the permissions that name its device id (a shared path, commands),
+the ones whose names start with a prefix the embedder passes for its own API
+(`embedder_api_permission_prefixes`),
+and the `desktop-egress:<device id>:<scope>` rules. Everything else the copy
+held is dropped. `hosts/<host_id>/computer-policy-record` records that it was
+done, so a grant turned off afterwards is not brought back, and so that the
+file stays this computer's own: a machine that named `policy.route` and no
+longer does has no policy adopted over it. For a host whose machine does not
+name `policy.route`, `take_over_computer_policy` raises
+`HostPolicyNotComputersOwnError` and writes nothing: that host's file is the
+only copy of its policy, or a copy of the one its machine takes whole.
+
+The takeover, the writers of a host's registered agents
+(`register_agent_for_host`, `set_registered_agents_for_host`) and a migration
+each hold `host_policy_lock(data_dir, host_id)` from their read of the file to
+their write. The lock excludes other threads and other processes, so no two of
+them start from the same read, and none holds it across an exchange with a
+machine. The gateway's own writes of the file are another process's and do
+not take it.
+
+A browser sign-in still runs on the computer the user sits at, and a machine
+that names `credentials.add` takes its result as a bundle: a credential store
+that holds the one account, encrypted under a key made for that delivery.
+`imbue.mngr_latchkey.remote.sign_in_store` is what an embedder builds one
+with. `materialize_sign_in_store` makes a latchkey directory for the one
+sign-in under `<latchkey_directory>/mngr_latchkey/sign_ins/`, which shares
+this computer's browser session, key and plugins by link and names the
+registered services it is given, so nothing of the machine's own store, and
+not the machine's key, is read. `export_account_bundle` answers the signed-in
+account encrypted under a key from `generate_delivery_key`, and
+`remove_sign_in_store` removes the directory with the credential it holds.
+
+The registered services such a directory names come from the machine's
+catalog, and `imbue.mngr_latchkey.catalog_registrations` is what turns one
+into an entry of latchkey's `config.json`.
+`registered_service_entry_from_catalog_registration` holds a machine's
+description of a service to what a registration could be: the name its origin
+gives, a sign-in that stays with that origin's domain, and a header that
+carries a credential nowhere else. `hold_mcp_sign_in_to_what_its_server_publishes`
+then holds the one sign-in that is about to run, when it is an MCP server's,
+to the OAuth endpoints the server publishes. Both raise `CustomServiceError`,
+and anything that runs a browser sign-in against a machine's word uses them:
+the desktop's backend, and the sandbox a sign-in from the web runs in.
+
+A `Latchkey` built with a `shutdown_event` ends the `latchkey auth` commands
+it runs when the event is set, which is how an embedder ends a sign-in its
+user abandoned.
 
 ## Latchkey plugins
 
@@ -1052,7 +1374,15 @@ that does not know a format cannot edit a policy in it without corrupting it. A
 refresh raises `PermissionsFormatNewerError` (the Permissions tab says so),
 while the provisioning pass and the forward's startup sweep log a warning and
 leave the policy as it is, since a gateway has to be wired whichever build wrote
-it. An older build's *edits* to such a policy are not guarded against: the
+it. A machine's policy stamped newer is not copied over this computer's copy
+either, by a refresh or by a pass: the copy and its stamp stay as they were,
+which is what this computer's gateway goes on enforcing, and nothing is pushed
+on top of the machine's policy. What the machine answered is kept beside the
+copy (`machine-permissions-in-newer-format.json`, with its format in
+`machine-permissions-format-version`) until a read finds the machine's policy
+in a format this build knows; `host_policy_path_to_show` and
+`read_host_policy_format_version` answer the file and the format a caller
+shows. An older build's *edits* to such a policy are not guarded against: the
 user's computers are assumed to run builds no further apart than one can
 migrate.
 
@@ -1065,8 +1395,14 @@ and embedders. Most callers only need the CLI above.
 
 ## Gateway HTTP extensions
 
-`mngr latchkey forward` drops three desktop-only `.mjs` extensions into
-`<latchkey-directory>/extensions/`. All expose plain HTTP endpoints
+`mngr latchkey forward` drops four desktop-only `.mjs` extensions into
+`<latchkey-directory>/extensions/` (the three below, and `device_list.mjs`,
+described under [Desktops](#desktops)). The [doorway](../doorway/README.md)
+carries its own copy of each, which a test here holds identical to this
+package's (`doorway_alignment_test.py`), so a change to one is made to both.
+Two of them read `services.json` and `workspace_permissions.json` from beside
+themselves, or from the directory `DOORWAY_EXTENSION_DATA_DIRECTORY` names when
+their host sets it. All expose plain HTTP endpoints
 on the gateway's listen port and authenticate the caller via two
 headers:
 
@@ -1263,8 +1599,11 @@ it minted for this host -- both of which *replace* whatever the caller sent,
 since the caller's password authenticates it to the VPS gateway and its
 override would let it choose the policy the desktop evaluates it against.
 Native VPS requests carry no override and are authorized by the machine's own
-`~/.latchkey/permissions.json` (seeded at provisioning, then rewritten by the
-full permission snapshot the desktop pushes on every edit). A
+`~/.latchkey/permissions.json`. On a machine that runs the `mngr-latchkey`
+package that file is seeded at provisioning, then rewritten by the full
+permission snapshot the desktop pushes on every edit; a machine that runs the
+doorway keeps and changes it itself (see [A machine that keeps a policy of its own](#a-machine-that-keeps-a-policy-of-its-own)
+and the [doorway's README](../doorway/README.md)). A
 `GET /permissions/self` that names no desktop is not forwarded: the VPS gateway
 answers it from that file, the policy in force for the caller, so reading it
 needs no desktop. Which desktop a request goes to is described under
@@ -1288,9 +1627,18 @@ Every one of the user's computers running `mngr latchkey forward` is a
 each of them, so two desktops running at once never contend for one. On every
 discovery cycle the forward supervisor asks the machine's sshd for a loopback
 port of this desktop's own (`setup_reverse_tunnel` with a dynamic remote port),
-and announces itself with `mngr-latchkey announce-device`: one record per
-desktop under the RAM-backed `/run/mngr-latchkey/devices/`, named
-`<device id>.json` and carrying
+and announces itself: with the doorway's `devices/announce` operation
+(`POST doorway/v1/devices/announce`, the record as its JSON body) to a machine
+whose last read [named `devices.announce`](#operations-a-machine-names), and
+with `mngr-latchkey announce-device` to any other. A machine that named the
+operation and has since been taken back to the `mngr-latchkey` package answers
+that it runs no doorway; the forward then records it as naming no operation
+and sends the document. A machine whose doorway has since been replaced by one
+that does not serve the operation answers 404 at its path; the forward then
+takes that one operation off the record, leaves the other names as they are,
+and sends the document. Either way the machine keeps one record per
+desktop in its RAM-backed devices directory (`/run/mngr-latchkey/devices/`
+under the `mngr-latchkey` package), named `<device id>.json` and carrying
 
 ```json
 {
@@ -1335,7 +1683,15 @@ The extension exposes the desktops it knows and lets a caller pick among them:
   (`latchkey-self-read-devices`), so a workspace can learn which desktops
   exist before it addresses one.
 * An `X-Latchkey-Device` header on a `/permissions`, `/permission-requests`
-  or `/minds-api-proxy` request names where it goes:
+  or `/minds-api-proxy` request names where it goes. That holds for all three
+  on a machine that runs the `mngr-latchkey` package. A machine that runs the
+  doorway answers what it serves under `/permission-requests` and
+  `/permissions` itself, from the requests and the policy it keeps, and
+  forwards one request of those two: a `GET /permissions/self` that names a
+  desktop (see
+  [A machine that keeps a policy of its own](#a-machine-that-keeps-a-policy-of-its-own)
+  and the [doorway's README](../doorway/README.md)). The header is read like
+  this:
   * absent: the most recently announced desktop, which is what every
     workspace built before the header did (503 when none has ever announced
     itself) -- except `GET /permissions/self`, which the VPS gateway answers
@@ -1375,6 +1731,13 @@ desktop it picks is said by the service's route in
 ids.
 
 ### Permission requests across desktops
+
+This section describes a machine that runs the `mngr-latchkey` package. A
+machine that runs the doorway keeps its agents' permission requests itself,
+takes the answer to each through its own operations, forwards none of them to
+a desktop, and tells each connected desktop when they change (see
+[A machine that keeps a policy of its own](#a-machine-that-keeps-a-policy-of-its-own)
+and the [doorway's README](../doorway/README.md)).
 
 A permission request outlives the desktops it was sent to: the user answers it
 on whichever desktop they are at, and a desktop that was offline when it was

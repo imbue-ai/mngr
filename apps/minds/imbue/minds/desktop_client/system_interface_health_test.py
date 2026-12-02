@@ -156,6 +156,20 @@ def test_sustained_probe_failures_transition_to_stuck() -> None:
     assert seen == [(aid, AgentHealth.STUCK)]
 
 
+def test_probe_failures_seen_once_the_backend_began_shutting_down_convict_nothing() -> None:
+    """The forward the probes go through is torn down by the shutdown, so its failures say nothing of the machine."""
+    tracker = SystemInterfaceHealthTracker(stuck_threshold_seconds=_FAST_THRESHOLD)
+    aid = AgentId.generate()
+    stuck_edges: list[AgentId] = []
+    tracker.add_on_stuck_edge_callback(stuck_edges.append)
+
+    tracker.note_backend_shutdown_began()
+    _drive_to_stuck(tracker, aid)
+
+    assert tracker.get_health(aid) == AgentHealth.HEALTHY
+    assert stuck_edges == []
+
+
 def test_failure_run_wall_onset_is_recorded_then_cleared() -> None:
     """The wall-clock outage onset is captured when the probe-failure run begins
     and cleared when the agent leaves the failing state.

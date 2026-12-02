@@ -11,7 +11,8 @@ import { getAppContext } from "../../app-context";
 import { Button } from "../components/Button";
 import { Notice } from "../components/Notice";
 import { electronBridge } from "../../electron-bridge";
-import { localPageNoticeFor } from "./notice-band";
+import { getPlatform } from "../../platform/current";
+import { localPageNoticeFor, platformNoticeFor } from "./notice-band";
 
 interface LocalPageNoticeAttrs {
   /** The page says this device's own condition itself (the recovery card). */
@@ -22,7 +23,10 @@ export function LocalPageNotice(): m.Component<LocalPageNoticeAttrs> {
   return {
     view(vnode) {
       const health = getAppContext().stores.health;
-      const payload = localPageNoticeFor(health.discoveryHealth, electronBridge.isDesktop, health.appEnvironmentCondition());
+      const platformNotices = getPlatform().notices.current();
+      const payload =
+        localPageNoticeFor(health.discoveryHealth, electronBridge.isDesktop, health.appEnvironmentCondition()) ??
+        platformNoticeFor(platformNotices);
       if (payload === null) return null;
       if (payload.key === "environment-blocked" && vnode.attrs.isDeviceConditionShown) return null;
       // Aligned to the page container rather than the full scroll width, so
@@ -41,9 +45,14 @@ export function LocalPageNotice(): m.Component<LocalPageNoticeAttrs> {
                 Button,
                 {
                   variant: "secondary",
-                  // The only action that fixes this condition, and it is
-                  // recoverable: every machine keeps running across it.
-                  onclick: () => electronBridge.restartApp(),
+                  // Restarting is the only action that fixes a condition of
+                  // the app's, and it is recoverable: every machine keeps
+                  // running across it. A notice of the platform's own names
+                  // what it offers.
+                  onclick: () => {
+                    if (action.kind === "platform") platformNotices[0]?.action?.run();
+                    else electronBridge.restartApp();
+                  },
                 },
                 action.label,
               ),

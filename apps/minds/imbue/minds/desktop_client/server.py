@@ -36,6 +36,7 @@ server inside it.
 import signal
 import ssl
 import threading
+import time
 from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -100,11 +101,17 @@ _SERVER_THREAD_POOL_SIZE: Final[int] = 50
 _LOCAL_SOCKET_THREAD_POOL_SIZE: Final[int] = 8
 _LOCAL_SOCKET_STOP_TIMEOUT_SECONDS: Final[float] = 5.0
 
-# How long the teardown waits for the latchkey forward to exit after everything
-# else is down. The Electron shell SIGKILLs the backend 5s after its SIGTERM,
-# so this must stay well inside that; a forward still winding down past it is
-# finished off by its own ``--parent-pid`` watch and the next start's restart.
-_LATCHKEY_FORWARD_STOP_JOIN_TIMEOUT_SECONDS: Final[float] = 2.0
+# How long the teardown gives the stops it runs alongside itself (``mngr
+# forward``, the latchkey forward, and the doorway when this process runs one),
+# counted from where they begin: one wait for all of them. The Electron shell
+# SIGKILLs the backend ``BACKEND_SHUTDOWN_GRACE_MS`` (``electron/backend.js``)
+# after its SIGTERM, so this must stay well inside that; a latchkey forward still winding down past it is finished off by its
+# own ``--parent-pid`` watch and the next start's restart. ``mngr forward`` and
+# the doorway are processes of the root group, whose exit has already waited
+# for them by then: for the forward no longer than the grace after which its
+# stop kills it, for the doorway no longer than the second after which one
+# still stopping is killed (``local_doorway.py``).
+_SIDE_STOP_JOIN_TIMEOUT_SECONDS: Final[float] = 2.0
 
 
 def _wake_sse_handlers(state: DesktopClientState) -> None:
@@ -177,10 +184,21 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
     state.ui_channel_broadcaster.shutdown()
     if not is_externally_managed_client and state.http_client is not None:
         state.http_client.close()
-    # SIGTERMs the mngr forward subprocess and closes its pipes so the reader
-    # threads exit their for-line loops.
+    # SIGTERMs the mngr forward subprocess, and kills it when it has not exited
+    # within its grace, so its pipes close and the reader threads leave their
+    # for-line loops. The grace is a good part of the shell's SIGKILL grace on
+    # its own, so it is spent alongside the rest of this sequence: the root
+    # group's exit below waits for those reader threads, and so for this stop.
+    # One deadline for every stop that runs alongside, counted from here, where
+    # they begin: counted from the end of the group's exit instead, a slow stop
+    # is given that exit's time and then its own.
+    side_stop_deadline = time.monotonic() + _SIDE_STOP_JOIN_TIMEOUT_SECONDS
+    mngr_forward_stop_thread: threading.Thread | None = None
     if state.envelope_stream_consumer is not None:
-        state.envelope_stream_consumer.terminate()
+        mngr_forward_stop_thread = threading.Thread(
+            target=state.envelope_stream_consumer.terminate, name="minds-mngr-forward-stop", daemon=True
+        )
+        mngr_forward_stop_thread.start()
     # Stop the latchkey forward supervisor (and with it the gateway, its
     # observe child, and every reverse tunnel): nothing this process started
     # outlives it. Its stop waits out the forward's own teardown, which can run
@@ -192,17 +210,31 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
             target=state.latchkey_forward_supervisor.stop, name="minds-latchkey-forward-stop", daemon=True
         )
         forward_stop_thread.start()
+    # The forward's own teardown needs nothing from the gateway, so the doorway
+    # is not kept for it. Its stop waits for the doorway to exit, so it runs
+    # alongside too.
+    doorway_stop_thread: threading.Thread | None = None
+    if state.local_doorway is not None:
+        doorway_stop_thread = threading.Thread(
+            target=state.local_doorway.stop, name="minds-local-doorway-stop", daemon=True
+        )
+        doorway_stop_thread.start()
     # Sets the consumer's stop event and closes the in-flight follow-stream so
     # its reader thread unblocks from its iter_lines read.
     if state.permission_requests_consumer is not None:
         state.permission_requests_consumer.stop()
     if state.machine_request_sync is not None:
         state.machine_request_sync.stop()
+    if state.machine_requests_reader is not None:
+        state.machine_requests_reader.stop()
     # Stop every folder sync, so no `mngr pair` (and no unison under it) keeps
     # writing to the user's folders after the app is gone.
     if state.folder_sync_manager is not None:
         state.folder_sync_manager.stop_all()
     state.provider_relay_registry.stop_all()
+    # End every browser sign-in, so no `latchkey auth browser` outlives the app and each request removes the
+    # directory its sign-in ran in.
+    state.sign_ins.cancel_all()
     # Tear down any hub-brokered cross-workspace SSH tunnels (paramiko reverse
     # forwards + their connections) so their threads don't outlive the app.
     state.ssh_tunnel_manager.cleanup()
@@ -240,12 +272,21 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
             # Strands reported failures or timed out during shutdown; log but
             # don't propagate so other cleanup can run.
             logger.warning("Root concurrency group exit reported errors: {}", exc)
+    if mngr_forward_stop_thread is not None:
+        mngr_forward_stop_thread.join(timeout=max(side_stop_deadline - time.monotonic(), 0.0))
     if forward_stop_thread is not None:
-        forward_stop_thread.join(timeout=_LATCHKEY_FORWARD_STOP_JOIN_TIMEOUT_SECONDS)
+        forward_stop_thread.join(timeout=max(side_stop_deadline - time.monotonic(), 0.0))
         if forward_stop_thread.is_alive():
             logger.warning(
                 "mngr latchkey forward is still winding down after {}s; its --parent-pid watch finishes the job",
-                _LATCHKEY_FORWARD_STOP_JOIN_TIMEOUT_SECONDS,
+                _SIDE_STOP_JOIN_TIMEOUT_SECONDS,
+            )
+    if doorway_stop_thread is not None:
+        doorway_stop_thread.join(timeout=max(side_stop_deadline - time.monotonic(), 0.0))
+        if doorway_stop_thread.is_alive():
+            logger.warning(
+                "The doorway of this computer is still stopping after {}s; its watch of this process finishes the job",
+                _SIDE_STOP_JOIN_TIMEOUT_SECONDS,
             )
     _log_ssh_transports_still_running(threading.enumerate())
     # Flush Sentry and any pending S3 attachment uploads so errors captured
@@ -267,6 +308,30 @@ def _log_ssh_transports_still_running(threads: Sequence[threading.Thread]) -> No
         census.proxied_count,
         census.active_proxied_count,
     )
+
+
+_EXIT_SIGNALS: Final[tuple[signal.Signals, ...]] = (signal.SIGINT, signal.SIGTERM)
+
+
+def _do_nothing_on_exit_signal(_signal_number: int, _frame: FrameType | None) -> None:
+    """Handle an exit signal that follows the one being handled."""
+
+
+def _ignore_further_exit_signals() -> None:
+    """Have the process ignore the exit signals that follow the one being handled.
+
+    A quit sends several within milliseconds (one to the app's process group,
+    one from the app to this backend). A handler runs inside the handler it
+    interrupts, on the same thread, so the second would wait forever on a lock
+    the first holds, with the first never reaching the stop: the servers go on
+    answering, and the next launch finds this one still there.
+
+    They are handled by doing nothing rather than set to ``SIG_IGN``: a child
+    inherits an ignored signal, so every process spawned while the servers
+    stop would ignore the signals meant to end it.
+    """
+    for exit_signal in _EXIT_SIGNALS:
+        signal.signal(exit_signal, _do_nothing_on_exit_signal)
 
 
 def _stop_servers(servers: Sequence[wsgi.Server]) -> None:
@@ -312,12 +377,16 @@ def serve_desktop_client(
     )
 
     def _handle_exit(signal_number: int, _frame: FrameType | None) -> None:
+        _ignore_further_exit_signals()
         logger.info("Received signal {}; beginning graceful shutdown", signal_number)
         # Before anything else: the `mngr forward` child shares this process's
         # group, so a group-wide signal can stop it before the teardown below
         # marks its exit intentional, and its exit report should say so.
         if state.envelope_stream_consumer is not None:
             state.envelope_stream_consumer.note_backend_shutdown_began(signal.Signals(signal_number).name)
+        # The probes go through the forward this shutdown is about to stop.
+        if state.system_interface_health_tracker is not None:
+            state.system_interface_health_tracker.note_backend_shutdown_began()
         # Flip the flag and wake the SSE loops BEFORE stopping the server so
         # their generators return cleanly instead of being cut off mid-stream.
         state.shutdown_event.set()
@@ -331,7 +400,7 @@ def serve_desktop_client(
         threading.Thread(target=_stop_servers, args=(servers,), name="minds-server-shutdown", daemon=True).start()
 
     previous_handler_by_signal = {
-        signal_number: signal.signal(signal_number, _handle_exit) for signal_number in (signal.SIGINT, signal.SIGTERM)
+        signal_number: signal.signal(signal_number, _handle_exit) for signal_number in _EXIT_SIGNALS
     }
     server.prepare()
     local_socket_thread: threading.Thread | None = None

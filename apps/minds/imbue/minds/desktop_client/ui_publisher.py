@@ -70,7 +70,7 @@ from imbue.minds.desktop_client.ui_models import UiRequestsMessage
 from imbue.minds.desktop_client.ui_models import UiSnapshot
 from imbue.minds.desktop_client.ui_models import UiWorkspaceRefreshMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspaceStoppedMessage
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspacesMessage
 from imbue.minds.errors import MindError
 from imbue.mngr.errors import MngrError
@@ -93,7 +93,7 @@ _UiDiffedMessage = (
     | UiRequestsMessage
     | UiNotificationsMessage
     | UiDiscoveryHealthMessage
-    | UiWorkspaceUpdatesMessage
+    | UiWorkspaceUpdateFactsMessage
     | UiEnvironmentMessage
 )
 
@@ -114,7 +114,7 @@ class _DerivedInstallState(FrozenModel):
     requests: UiRequestsMessage | None = Field(description="Every pending request")
     notifications: UiNotificationsMessage | None = Field(description="The whole feed")
     discovery_health: UiDiscoveryHealthMessage | None = Field(description="Discovery pipeline health")
-    workspace_updates: UiWorkspaceUpdatesMessage | None = Field(description="Every workspace's update state")
+    workspace_updates: UiWorkspaceUpdateFactsMessage | None = Field(description="Every workspace's update state")
     environment: UiEnvironmentMessage | None = Field(description="This device's condition")
 
 
@@ -147,13 +147,20 @@ class UiStatePublisher(MutableModel):
     derive_health_states: Callable[[], tuple[UiHealthMessage, ...]] = Field(
         frozen=True, description="Per-workspace health snapshot for connect-time state"
     )
-    derive_workspace_updates: Callable[[], UiWorkspaceUpdatesMessage] = Field(
+    derive_workspace_updates: Callable[[], UiWorkspaceUpdateFactsMessage] = Field(
         frozen=True, description="Current per-workspace update state"
     )
     derive_account_update_settings: Callable[[str], tuple[tuple[int, int], bool]] = Field(
         frozen=True,
         description=(
             "One account's resolved (update window, auto-update toggle), for the updates frame's account projection"
+        ),
+    )
+    derive_is_shared_listing_read: Callable[[str], bool] = Field(
+        frozen=True,
+        description=(
+            "Whether what is shared with one account has been listed at all, for the workspaces frame's "
+            "account projection"
         ),
     )
     resolve_workspace_account_id: Callable[[str], str] = Field(
@@ -227,7 +234,13 @@ class UiStatePublisher(MutableModel):
             device_resources=self.derive_device_resources(),
         )
         update_window, is_auto_update_enabled = self.derive_account_update_settings(account_id)
-        return project_snapshot(install_snapshot, account_id, update_window, is_auto_update_enabled)
+        return project_snapshot(
+            install_snapshot,
+            account_id,
+            update_window,
+            is_auto_update_enabled,
+            self.derive_is_shared_listing_read(account_id),
+        )
 
     def build_snapshot_frames(self, account_id: str) -> list[str]:
         """Serialize one account's connect sequence: hello, then one frame per snapshot type."""
@@ -274,7 +287,10 @@ class UiStatePublisher(MutableModel):
         if derived.workspaces is None:
             return
         scope = account_workspace_scope(derived.workspaces, account_id)
-        self._broadcast_if_changed(account_id, project_workspaces(derived.workspaces, account_id))
+        self._broadcast_if_changed(
+            account_id,
+            project_workspaces(derived.workspaces, account_id, self.derive_is_shared_listing_read(account_id)),
+        )
         if derived.requests is not None:
             self._broadcast_if_changed(account_id, project_requests(derived.requests, scope))
         if derived.notifications is not None:

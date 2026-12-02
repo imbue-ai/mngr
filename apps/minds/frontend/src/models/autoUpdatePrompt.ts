@@ -9,12 +9,18 @@
 
 import m from "mithril";
 import { electronBridge } from "../electron-bridge";
+import type { AutoUpdatePromptDecision } from "../generated/ui";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { jsonOf } from "../platform/answers";
+import { getPlatform } from "../platform/current";
 import { putAccountSettings } from "./accountSettings";
 import type { AccountSettingsWrite } from "./accountSettings";
+import type { RunningWorkspaceIds } from "./heldSettings";
 import type { SettingsOverview, SettingsRequestFailure } from "./settings";
-import { SETTINGS_TOO_NEW_REASON, outcomeOf, settingsRequestFailure } from "./settings";
+import { SETTINGS_TOO_NEW_REASON, settingsRequestFailure } from "./settings";
 
-export type AutoUpdatePromptDecision = "accepted" | "declined";
+export type { AutoUpdatePromptDecision };
 
 /** Why the prompt is up: the first launch into a new app version, or a
  * workspace reading as behind. */
@@ -39,8 +45,6 @@ export function autoUpdatePromptTriggerFor(
   if (inputs.hasOutOfDateWorkspace) return "out-of-date";
   return null;
 }
-
-type FetchLike = typeof fetch;
 
 const SAVE_ANSWER_FAILURE = "Couldn't save your answer";
 
@@ -72,19 +76,24 @@ export class AutoUpdatePromptModel {
    * load() so a failed read's retry stays on it. */
   private accountId = "local";
 
-  private readonly fetchImpl: FetchLike;
+  private readonly platform: PlatformAdapter;
   private readonly readIsFirstLaunchAfterAppUpdate: () => Promise<boolean>;
   private readonly redraw: () => void;
+  private readonly runningWorkspaceIds: RunningWorkspaceIds;
 
+  /** `runningWorkspaceIds` answers the workspaces an accepted offer's
+   * settings are written into; a model built without it writes into none. */
   constructor(
-    fetchImpl: FetchLike = (input, init) => fetch(input, init),
+    platform: PlatformAdapter = getPlatform(),
     readIsFirstLaunchAfterAppUpdate: () => Promise<boolean> = () =>
       electronBridge.isFirstLaunchAfterAppUpdate(),
     redraw: () => void = () => m.redraw(),
+    runningWorkspaceIds: RunningWorkspaceIds = () => [],
   ) {
-    this.fetchImpl = fetchImpl;
+    this.platform = platform;
     this.readIsFirstLaunchAfterAppUpdate = readIsFirstLaunchAfterAppUpdate;
     this.redraw = redraw;
+    this.runningWorkspaceIds = runningWorkspaceIds;
   }
 
   /** Read the recorded answer and whether this is a launch into a new app
@@ -124,19 +133,18 @@ export class AutoUpdatePromptModel {
     try {
       // The window's account's record: the answer is saved there, so the
       // read must resolve the same record or a saved answer would be re-asked.
-      const response = await this.fetchImpl(
-        `/ui/api/settings?account=${encodeURIComponent(this.accountId)}`,
-        {
-          credentials: "same-origin",
-        },
+      const result = await askComputer(this.platform, "hasComputer", (computer) =>
+        computer.appSettings.get(this.accountId),
       );
-      if (!response.ok) {
+      if (!result.ok) {
         console.warn(
-          `Could not read the auto-update prompt's answer: HTTP ${response.status}`,
+          result.status === 0
+            ? "Could not read the auto-update prompt's answer: no response"
+            : `Could not read the auto-update prompt's answer: HTTP ${result.status}`,
         );
         return undefined;
       }
-      const payload = (await response.json()) as Pick<
+      const payload = jsonOf(result.body) as Pick<
         SettingsOverview,
         | "auto_update_prompt_decision"
         | "update_window_start_hour"
@@ -196,27 +204,23 @@ export class AutoUpdatePromptModel {
     this.isBusy = true;
     this.failure = null;
     this.redraw();
-    try {
-      const write: AccountSettingsWrite =
-        decision === "accepted"
-          ? {
-              auto_update_prompt_decision: decision,
-              auto_update_workspaces: true,
-              update_window_start_hour: this.startHour,
-              update_window_end_hour: this.endHour,
-            }
-          : { auto_update_prompt_decision: decision };
-      const response = await putAccountSettings(this.fetchImpl, accountId, write);
-      if (response.ok) {
-        this.decision = decision;
-        this.shownTrigger = null;
-      } else {
-        this.failure = settingsRequestFailure(SAVE_ANSWER_FAILURE, await outcomeOf(response), {
-          explainedReasons: ["EMPTY_WINDOW", SETTINGS_TOO_NEW_REASON],
-        });
-      }
-    } catch {
-      this.failure = settingsRequestFailure(SAVE_ANSWER_FAILURE, { status: 0, body: null });
+    const write: AccountSettingsWrite =
+      decision === "accepted"
+        ? {
+            auto_update_prompt_decision: decision,
+            auto_update_workspaces: true,
+            update_window_start_hour: this.startHour,
+            update_window_end_hour: this.endHour,
+          }
+        : { auto_update_prompt_decision: decision };
+    const result = await putAccountSettings(this.platform, accountId, write, this.runningWorkspaceIds);
+    if (result.ok) {
+      this.decision = decision;
+      this.shownTrigger = null;
+    } else {
+      this.failure = settingsRequestFailure(SAVE_ANSWER_FAILURE, result, {
+        explainedReasons: ["EMPTY_WINDOW", SETTINGS_TOO_NEW_REASON],
+      });
     }
     this.isBusy = false;
     this.redraw();

@@ -57,10 +57,10 @@ _READ_MODE: Final[str] = "read"
 # ``now`` waits for the chat app to finish the create (its own ceiling is 300s), after a listing
 # of the workspace's agents; ``arm`` may ask an old template's account resolver under ``uv run``,
 # and so may a ``read`` that checks the sign-in.
-_NOW_TIMEOUT_SECONDS: Final[float] = 420.0
-_ARM_TIMEOUT_SECONDS: Final[float] = 150.0
-_READ_TIMEOUT_SECONDS: Final[float] = _ARM_TIMEOUT_SECONDS
-_CANCEL_TIMEOUT_SECONDS: Final[float] = 60.0
+NOW_TIMEOUT_SECONDS: Final[float] = 420.0
+ARM_TIMEOUT_SECONDS: Final[float] = 150.0
+READ_TIMEOUT_SECONDS: Final[float] = ARM_TIMEOUT_SECONDS
+CANCEL_TIMEOUT_SECONDS: Final[float] = 60.0
 
 
 class UtcUpdateWindow(FrozenModel):
@@ -317,7 +317,7 @@ def arm_update(
         workspace_address,
         _ARM_MODE,
         build_arm_arguments(settings, override_ref, is_auto_armed=is_auto_armed),
-        _ARM_TIMEOUT_SECONDS,
+        ARM_TIMEOUT_SECONDS,
     )
 
 
@@ -325,12 +325,12 @@ def start_update_now(
     mngr_caller: MngrCaller, workspace_address: str, settings: UpdateWorkspaceSettings, override_ref: str
 ) -> UpdateCommandCall:
     return run_update_workspace_command(
-        mngr_caller, workspace_address, _NOW_MODE, build_now_arguments(settings, override_ref), _NOW_TIMEOUT_SECONDS
+        mngr_caller, workspace_address, _NOW_MODE, build_now_arguments(settings, override_ref), NOW_TIMEOUT_SECONDS
     )
 
 
 def cancel_update_schedule(mngr_caller: MngrCaller, workspace_address: str) -> UpdateCommandCall:
-    return run_update_workspace_command(mngr_caller, workspace_address, _CANCEL_MODE, (), _CANCEL_TIMEOUT_SECONDS)
+    return run_update_workspace_command(mngr_caller, workspace_address, _CANCEL_MODE, (), CANCEL_TIMEOUT_SECONDS)
 
 
 def read_update_facts(
@@ -355,5 +355,5 @@ def read_update_facts(
         build_read_arguments(
             settings, is_sign_in_checked=is_sign_in_checked, fact_write_arguments=fact_write_arguments
         ),
-        _READ_TIMEOUT_SECONDS,
+        READ_TIMEOUT_SECONDS,
     )

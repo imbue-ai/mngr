@@ -8,6 +8,11 @@ so any device that unlocks the account can lay the same files down under its
 own copy of the provider instance and reach the host. Only per-host material
 is ever collected: a provider-wide client key would open every host of that
 provider on the device that minted it.
+
+One key is also read out of that material for the signed path to a
+workspace's doorway (``specs/web-desktop-consolidation/phase_9_signed_path.md``):
+the public half of a host's own client key, which is the key its owner signs
+requests with.
 """
 
 import stat
@@ -58,6 +63,7 @@ LIMA_PROVIDER_NAME: Final[str] = str(LIMA_BACKEND_NAME)
 VULTR_PROVIDER_NAME: Final[str] = "vultr"
 
 _PUBLIC_KEY_SUFFIX: Final[str] = ".pub"
+_ED25519_KEY_TYPE: Final[str] = "ssh-ed25519"
 
 
 class HostAccessLayout(LowerCaseStrEnum):
@@ -68,6 +74,16 @@ class HostAccessLayout(LowerCaseStrEnum):
     MODAL = auto()
     LIMA = auto()
     DOCKER = auto()
+
+
+# The layouts of the providers that give each host a machine of its own: the VM its container runs in.
+LAYOUTS_WITH_A_MACHINE_OF_THEIR_OWN: Final[frozenset[HostAccessLayout]] = frozenset(
+    {HostAccessLayout.IMBUE_CLOUD, HostAccessLayout.VPS}
+)
+# The layouts of the providers whose hosts run on the computer that discovers them, with no machine of their own.
+LAYOUTS_HOSTED_ON_THIS_COMPUTER: Final[frozenset[HostAccessLayout]] = frozenset(
+    {HostAccessLayout.DOCKER, HostAccessLayout.LIMA}
+)
 
 
 class HostAccessMaterial(FrozenModel):
@@ -134,6 +150,18 @@ def layout_for_provider_kind(provider_kind: str) -> HostAccessLayout | None:
 
 
 @pure
+def is_provider_hosted_on_this_computer(provider_kind: str) -> bool:
+    """Whether the hosts of a provider instance run on this computer: local Docker containers and Lima VMs do.
+
+    Such a host has no machine of its own, and this computer's doorway is the
+    one that serves its workspace to the web. A host with no machine of its
+    own that runs elsewhere (a Modal sandbox) is reached from every computer
+    of its account alike, so no computer's doorway serves it to the web.
+    """
+    return layout_for_provider_kind(provider_kind) in LAYOUTS_HOSTED_ON_THIS_COMPUTER
+
+
+@pure
 def _backend_name_for_provider_kind(provider_kind: str, layout: HostAccessLayout) -> str:
     """The backend segment of the provider's state dir."""
     match layout:
@@ -197,6 +225,34 @@ def derive_openssh_public_key_line(private_key_text: str) -> str | None:
         return public_bytes.decode("utf-8")
     logger.warning("Could not parse a synced SSH private key: {}", "; ".join(loader_errors))
     return None
+
+
+@pure
+def ed25519_public_key_line(public_key: str) -> str | None:
+    """An OpenSSH public key as an ``ssh-ed25519`` line with no comment, or None for a key of any other type."""
+    parts = public_key.split()
+    if len(parts) < 2 or parts[0] != _ED25519_KEY_TYPE:
+        return None
+    return f"{parts[0]} {parts[1]}"
+
+
+def read_per_host_client_public_key(paths: HostAccessPaths) -> str | None:
+    """The public half of the host's own client key, as an ``ssh-ed25519`` line with no comment.
+
+    None for a host that has no client key of its own, which is one reached
+    with a key its whole provider shares: a link to that key in the host's
+    own dir counts as none, as it does for a record
+    (:func:`collect_host_access_material`). None as well for a key that is
+    not Ed25519.
+    """
+    key_path = paths.per_host_dir / paths.agent_key_file_name
+    if key_path.is_symlink():
+        return None
+    private_key_text = read_optional_text(key_path)
+    if private_key_text is None:
+        return None
+    public_key_line = derive_openssh_public_key_line(private_key_text)
+    return ed25519_public_key_line(public_key_line) if public_key_line is not None else None
 
 
 def read_optional_text(path: Path) -> str | None:

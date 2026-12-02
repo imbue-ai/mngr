@@ -177,6 +177,10 @@ gateway enforces its own copy. A machine that cannot be read or will not
 take the file still gets the agent registered in the copy here, and the
 command fails saying so.
 
+A host whose machine keeps a policy of its own is the exception: the file
+here is this computer's own, so the agent is registered in it and nothing
+is read from the machine or sent to it.
+
 **Usage:**
 
 ```text
@@ -218,6 +222,91 @@ mngr latchkey register-agent [OPTIONS]
 $ mngr latchkey register-agent --host-id $HOST_ID --agent-id $AGENT_ID
 ```
 
+## mngr latchkey set-machine-generation
+
+Move a remote host's machine to another generation of its software.
+
+A remote host's machine runs one of two generations of
+software: the ``mngr-latchkey`` package (generation 1: a gateway under
+supervisord, driven by shell commands) or the doorway (generation 2: one
+process that serves agents and answers the same requests itself). The
+machine records which in ``/etc/mngr-machine/generation``, and every
+provisioning pass installs the software of the generation it finds there.
+
+This command marks the machine as the generation given and then provisions
+it, so the software changes with the command. The move keeps the machine's
+key, its gateway's password and its credential store. A doorway rewrites the
+machine's policy as it starts, in format 2: the grants for the user's
+computers leave it for ``device_grants_before_split.json``. A running ``mngr latchkey forward`` that drives the
+machine follows it without being told, because every command it sends reads
+the generation. One that left the machine alone, having no doorway package
+for a machine marked generation 2, looks at it again when it is restarted or
+the host stops and starts.
+
+A machine whose container reaches the gateway over the reverse tunnel is not
+moved to the doorway, which has no tunnel. Moving a machine to the doorway
+needs the doorway's installer (--doorway-package-directory), which installs
+the doorway as a provisioning pass does: a package built beside the installer
+when there is one, and otherwise the version --doorway-channel names in the
+apt repository --doorway-repository names.
+
+A machine is not moved back to the ``mngr-latchkey`` package once its doorway
+has rewritten its policy in the format a machine keeps from then on (format
+2), which that package's side does not read.
+
+This command is for moving one machine by hand.
+
+**Usage:**
+
+```text
+mngr latchkey set-machine-generation [OPTIONS]
+```
+**Options:**
+
+## Common
+
+| Name | Type | Description | Default |
+| ---- | ---- | ----------- | ------- |
+| `--format` | text | Output format (human, json, jsonl, FORMAT): Output format for results. When a template is provided, fields use standard python templating like 'name: {agent.name}' See below for available fields. | `human` |
+| `-q`, `--quiet` | boolean | Suppress all console output | `False` |
+| `-v`, `--verbose` | integer range | Increase verbosity (default: BUILD); -v for DEBUG, -vv for TRACE | `0` |
+| `--log-file` | path | Path to log file (overrides default ~/.mngr/events/logs/<timestamp>-<pid>.json) | None |
+| `--log-commands`, `--no-log-commands` | boolean | Log commands that were executed | None |
+| `--headless` | boolean | Disable all interactive behavior (prompts, TUI, editor). Also settable via MNGR_HEADLESS env var or 'headless' config key. | `False` |
+| `--safe` | boolean | Always query all providers during discovery (disable event-stream optimization). Use this when interfacing with mngr from multiple machines. | `False` |
+| `--plugin`, `--enable-plugin` | text | Enable a plugin [repeatable] | None |
+| `--disable-plugin` | text | Disable a plugin [repeatable] | None |
+| `-S`, `--setting` | text | Override a config setting for this invocation (KEY=VALUE, dot-separated paths; append __extend to the leaf key to extend list/dict/set fields) [repeatable] | None |
+| `-h`, `--help` | boolean | Show this message and exit. | `False` |
+
+## Other Options
+
+| Name | Type | Description | Default |
+| ---- | ---- | ----------- | ------- |
+| `--host-id` | text | Canonical mngr host id (``host-<32 hex>``) of the host whose machine is moved. | None |
+| `--agent-id` | text | Canonical mngr agent id (``agent-<32 hex>``) of an agent on that host, which names its provider. | None |
+| `--generation` | integer range | The generation of software the machine is to run: 1 for the ``mngr-latchkey`` package (a gateway driven by shell commands), 2 for the doorway. | None |
+| `--doorway-package-directory` | path | The directory holding the doorway's installer for a machine, and any package built beside it. Required to move a machine to generation 2. | None |
+| `--doorway-repository` | choice (`release` &#x7C; `dev`) | The apt repository a machine that runs the doorway is set to follow, and takes the doorway from when --doorway-package-directory holds no package: Imbue's releases, or its development builds. | `release` |
+| `--doorway-channel` | choice (`stable` &#x7C; `beta` &#x7C; `alpha`) | The release channel a machine that runs the doorway is set to follow in that repository: the suite its apt source names, which it installs from, and follows until its workspace's update names another. A machine that already holds an apt source for the doorway keeps it, and one whose repository apt cannot read is given none. | `stable` |
+| `--latchkey-binary` | text | Path to the upstream ``latchkey`` CLI. Falls back to $MNGR_LATCHKEY_BINARY, then ``[plugins.latchkey].latchkey_binary`` in settings.toml, then 'latchkey' on PATH. | None |
+| `--latchkey-directory` | path | Root directory for ``LATCHKEY_DIRECTORY`` and the plugin's ``mngr_latchkey/`` metadata subtree. Falls back to $MNGR_LATCHKEY_DIRECTORY, then ``[plugins.latchkey].directory`` in settings.toml, then '~/.mngr/latchkey'. | None |
+
+
+## Examples
+
+**Move a machine to the doorway**
+
+```bash
+$ mngr latchkey set-machine-generation --host-id $HOST_ID --agent-id $AGENT_ID --generation 2 --doorway-package-directory libs/doorway/dist-package
+```
+
+**Take a machine back to the mngr-latchkey package**
+
+```bash
+$ mngr latchkey set-machine-generation --host-id $HOST_ID --agent-id $AGENT_ID --generation 1
+```
+
 ## mngr latchkey forward
 
 Run the shared Latchkey gateway and wire a gateway into every discovered agent.
@@ -251,6 +340,16 @@ Long-running foreground process that:
 6. On SIGHUP, bounces only the ``mngr observe`` child (the gateway and
    every reverse tunnel stay up) so a provider-set change made by an
    embedder takes effect without a full restart.
+
+With ``--gateway-port`` the gateway is the caller's, which has prepared the
+latchkey directory for it: this command installs no plugin (step 1), spawns
+and supervises no gateway (step 2) and terminates none (step 5). It records
+the port it was given and wires that gateway into every discovered agent.
+
+With ``--signed-listener-port`` as well, that gateway is a doorway with a
+signed listener on the port given. Every agent that reaches the gateway
+through a reverse tunnel then gets a second one beside it, from port 1990 of
+its own loopback to that port, set up and removed with the first.
 
 No filtering flags: every discovered agent gets its gateway wired. The
 plugin emits stderr-only logs; stdout stays empty for the lifetime of
@@ -286,6 +385,11 @@ mngr latchkey forward [OPTIONS]
 | `--mngr-binary` | text | Path to the mngr binary used to spawn the underlying ``mngr observe`` subprocess. | `mngr` |
 | `--device-id` | text | The id this computer announces itself to remote hosts' machines under, so an agent can tell the user's desktops apart. Falls back to $MNGR_LATCHKEY_DEVICE_ID, then to the mngr local host id. | None |
 | `--parent-pid` | integer | Exit when this process is gone. An embedder that spawns the forward as a child passes its own pid, so a forward never outlives the app that started it. Without it the forward runs until signalled. | None |
+| `--gateway-port` | integer range | The loopback port of a gateway the caller runs over this latchkey directory, and has prepared the directory for. The forward then starts, watches and stops no gateway of its own, migrates nothing and installs no plugin: it records the port and wires it into every discovered agent. | None |
+| `--signed-listener-port` | integer range | The loopback port of the signed listener of the doorway the caller runs as the gateway of --gateway-port. The forward then keeps a second reverse tunnel in every agent that gateway serves, from port 1990 of the agent's loopback to this port. Without it no signed listener is wired into any agent. | None |
+| `--doorway-package-directory` | path | The directory holding what installs the doorway on a machine: the doorway's installer, a manifest, and a .deb for each architecture a package was built for. A remote host's machine that runs the doorway is installed from it: with the .deb for its architecture on every pass, or, when the directory holds no .deb, from the apt repository, once. Without it such a machine is left alone. | None |
+| `--doorway-repository` | choice (`release` &#x7C; `dev`) | The apt repository a machine that runs the doorway is set to follow, and takes the doorway from when --doorway-package-directory holds no package: Imbue's releases, or its development builds. | `release` |
+| `--doorway-channel` | choice (`stable` &#x7C; `beta` &#x7C; `alpha`) | The release channel a machine that runs the doorway is set to follow in that repository: the suite its apt source names, which it installs from, and follows until its workspace's update names another. A machine that already holds an apt source for the doorway keeps it, and one whose repository apt cannot read is given none. | `stable` |
 | `--latchkey-binary` | text | Path to the upstream ``latchkey`` CLI. Falls back to $MNGR_LATCHKEY_BINARY, then ``[plugins.latchkey].latchkey_binary`` in settings.toml, then 'latchkey' on PATH. | None |
 | `--latchkey-directory` | path | Root directory for ``LATCHKEY_DIRECTORY`` and the plugin's ``mngr_latchkey/`` metadata subtree. Falls back to $MNGR_LATCHKEY_DIRECTORY, then ``[plugins.latchkey].directory`` in settings.toml, then '~/.mngr/latchkey'. | None |
 

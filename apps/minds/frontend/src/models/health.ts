@@ -7,7 +7,7 @@
 // current state, and the UI surfaces it as a banner + manual actions instead
 // of navigating on the user's behalf.
 
-import type { UiDiscoveryHealthMessage, UiEnvironmentMessage, UiHealthMessage } from "../channel/messages";
+import type { UiDiscoveryHealthMessage, UiEnvironmentMessage, UiHealthMessage } from "../platform/feed/messages";
 import type { RecoveryFailureCause } from "../generated/ui";
 
 export type { RecoveryFailureCause };

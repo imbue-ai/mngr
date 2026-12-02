@@ -7,6 +7,7 @@
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
+import { getPlatform } from "../../../platform/current";
 import { AskAgentModel } from "../../../models/assistChat";
 import { recoveryRoute } from "../../../models/create";
 import type { ErrorAction, UserFacingError } from "../../../models/errors";
@@ -57,7 +58,7 @@ import { monogramLetters } from "../../../models/monogram";
 import { navEntryClass } from "../../components/SplitPane";
 import { QR_CODE_ROW_MIN_HEIGHT_CLASS, QrCode } from "../../components/QrCode";
 import { serviceMark } from "../../components/ServiceMark";
-import type { UiPermissionConnection } from "../../../generated/ui";
+import type { PermissionConnection } from "../../../machine/views";
 import { connectionSectionId } from "../../../models/workspacePermissions";
 import { workspaceSwatch } from "../../shell/trail";
 import { ownerSectionQuery } from "../settings/settings-route";
@@ -95,6 +96,8 @@ const WHOLE_SCOPE_LINE =
   "files, agent chats and terminal.";
 
 const SHARING_OFF_LINE = "Sharing is off for this workspace.";
+const SHARING_OFF_ELSEWHERE_LINE =
+  "Sharing is off for this workspace. It can be turned on from the Imbue Studio desktop app.";
 const NO_LINK_YET_TOOLTIP = "No link yet: this app gets one when it first starts.";
 const TURN_ON_SHARING_LABEL = "Turn on sharing…";
 const LINK_OFF_LINE = "The link appears here when sharing is on.";
@@ -203,7 +206,7 @@ export interface ShareTabAttrs {
   accent: string | null;
   /** The workspace's connections, which everyone invited reaches through what is shared; null while they are not
    * known (still loading, or unavailable), which leaves the reminder out. */
-  connections: readonly UiPermissionConnection[] | null;
+  connections: readonly PermissionConnection[] | null;
   /** Open a connection's own page (Permissions). */
   onOpenConnection: (sectionId: string) => void;
 }
@@ -276,9 +279,16 @@ export function ShareTab(): m.Component<ShareTabAttrs> {
   };
 }
 
-/** What the page says and offers while sharing is off: the one line, and the way to turn it on from here. */
+/** What the page says and offers while sharing is off: the one line, and the way to turn it on from here. Where
+ * web access cannot be given from here, the line says where it can. */
 function renderOffBanner(share: SharePanelModel, local: ShareTabLocalState): m.Children {
   if (!share.isPublicationKnown || share.isPublished) return null;
+  if (!getPlatform().capabilities.hasPublishing)
+    return m(
+      "div",
+      { id: "ws-share-off-notice", class: "mb-6 shrink-0" },
+      m(Notice, { variant: "warn" }, m("p", { class: "m-0" }, SHARING_OFF_ELSEWHERE_LINE)),
+    );
   return m(
     "div",
     { id: "ws-share-off-notice", class: "mb-6 shrink-0" },
@@ -445,7 +455,7 @@ function renderProvisioning(
           id: "ws-share-link-not-answering",
           error: { message: "This link still isn't answering.", details: "" },
           actions: [
-            republishAction(share, "Try again"),
+            ...republishActions(share, "Try again"),
             ...shareAskAgentActions(
               share,
               local,
@@ -489,7 +499,7 @@ function renderGatewayTrouble(share: SharePanelModel): m.Children {
         ),
         details: gatewayError,
       },
-      actions: [republishAction(share, "Try again")],
+      actions: republishActions(share, "Try again"),
       isBugReportOffered: true,
     });
   }
@@ -515,9 +525,11 @@ function renderGatewayTrouble(share: SharePanelModel): m.Children {
   });
 }
 
-/** Turn sharing off and on again, which brings a link up afresh. */
-function republishAction(share: SharePanelModel, label: string): ErrorAction {
-  return { label, onclick: () => void share.republish() };
+/** The button that turns sharing off and on again, which brings a link up afresh; none where web access cannot be
+ * given from here. */
+function republishActions(share: SharePanelModel, label: string): ErrorAction[] {
+  if (!getPlatform().capabilities.hasPublishing) return [];
+  return [{ label, onclick: () => void share.republish() }];
 }
 
 /** The buttons a share failure offers, in the order it names them. */
@@ -581,7 +593,7 @@ function shareRemedyActions(
         });
         break;
       case "restart_sharing":
-        actions.push(republishAction(share, "Restart sharing"));
+        actions.push(...republishActions(share, "Restart sharing"));
         break;
       case "review_shared_workspaces":
         if (remedyPath !== "")
@@ -869,7 +881,7 @@ function renderTargetPage(
     renderVisitingAgentsSection(share, local, target),
     connections === null ? null : [pageDivider(), connections],
     isWhole && share.perAppTargets.length > 0 ? [pageDivider(), renderAppGrid(share)] : null,
-    isWhole ? [pageDivider(), renderPublishWidget(share, local)] : null,
+    isWhole && getPlatform().capabilities.hasPublishing ? [pageDivider(), renderPublishWidget(share, local)] : null,
   ];
 }
 
@@ -902,7 +914,7 @@ function renderAccessList(share: SharePanelModel, local: ShareTabLocalState, nam
  * reaches all of them, and everyone invited to an app reaches whichever of them the app uses. Each opens its own
  * page under Permissions. Null while they are not known, or there are none. */
 function renderConnections(
-  connections: readonly UiPermissionConnection[] | null,
+  connections: readonly PermissionConnection[] | null,
   isWhole: boolean,
   onOpenConnection: (sectionId: string) => void,
 ): m.Children {
@@ -1392,6 +1404,9 @@ function grantDetailPieces(
   return pieces;
 }
 
+const COULD_NOT_INVITE_LABEL =
+  "Invite email failed: send the link to them yourself";
+
 /** Where the person's invitation stands, or null when the details have nothing
  * to say about it: none was asked for, a refusal is said in full on a line of
  * its own, and someone who joined is already said to have opened the
@@ -1422,7 +1437,7 @@ function renderInvitationStatus(state: InvitationStatusIndicator): m.Children {
       return m(
         "span",
         { "data-slot": "invitation", class: "text-warning" },
-        "Could not invite",
+        COULD_NOT_INVITE_LABEL,
       );
     case "none":
     case "refused":

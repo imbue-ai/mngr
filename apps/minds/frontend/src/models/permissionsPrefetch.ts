@@ -1,4 +1,4 @@
-// Warms a machine's permissions overview before its pane is opened.
+// Warms a machine's state before its Permissions pane is opened.
 //
 // The pane reads on its first mount, so the read started when the panel
 // opened and "Loading permissions..." was however long that read took.
@@ -11,10 +11,10 @@
 // machine is entered far more often than its permissions are read, and every
 // read costs that machine a command.
 
-import type { UiWorkspacePermissions } from "../generated/ui";
-import type { RequestResult } from "./errors";
-
-export type FetchJsonLike = (url: string) => Promise<RequestResult>;
+import type { PlatformAdapter } from "../platform/adapter";
+import type { ClientResult } from "../platform/result";
+import { readMachineState } from "./machineState";
+import type { MachineState } from "./machineState";
 
 /**
  * How long a warm may answer for. The gap it covers is pointing at the key and
@@ -25,26 +25,22 @@ export type FetchJsonLike = (url: string) => Promise<RequestResult>;
 const WARM_TTL_MS = 15_000;
 
 /** One machine's warm: a window shows one panel, so a second warm replaces it. */
-let warmed: { agentId: string; startedAt: number; pending: Promise<RequestResult> } | null = null;
+let warmed: { agentId: string; startedAt: number; pending: Promise<ClientResult<MachineState>> } | null = null;
 
-export function permissionsOverviewUrl(agentId: string): string {
-  return `/ui/api/workspaces/${encodeURIComponent(agentId)}/permissions`;
-}
-
-/** Start reading `agentId`'s overview unless a live warm already covers it. */
-export function warmPermissionsOverview(agentId: string, fetchJson: FetchJsonLike): void {
+/** Start reading `agentId`'s machine unless a live warm already covers it. */
+export function warmPermissionsOverview(agentId: string, platform: PlatformAdapter): void {
   if (warmed !== null && warmed.agentId === agentId && !isExpired(warmed.startedAt)) return;
   warmed = {
     agentId,
     startedAt: Date.now(),
     // A warm has no surface of its own: a failure is carried in the result and
     // reported by the pane that spends it, exactly as its own read would be.
-    pending: fetchJson(permissionsOverviewUrl(agentId)),
+    pending: readMachineState(platform.machine, agentId),
   };
 }
 
 /** The warm for `agentId`, or null when there is none live for it. */
-export function readWarmedPermissionsOverview(agentId: string): Promise<RequestResult> | null {
+export function readWarmedPermissionsOverview(agentId: string): Promise<ClientResult<MachineState>> | null {
   if (warmed === null || warmed.agentId !== agentId || isExpired(warmed.startedAt)) return null;
   return warmed.pending;
 }
@@ -57,6 +53,3 @@ export function forgetWarmedPermissionsOverview(): void {
 function isExpired(startedAt: number): boolean {
   return Date.now() - startedAt > WARM_TTL_MS;
 }
-
-/** The shape the pane expects back, named here so the warm and the pane agree. */
-export type WarmedPermissions = UiWorkspacePermissions;

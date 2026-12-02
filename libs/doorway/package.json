@@ -1,0 +1,35 @@
+{
+  "name": "imbue-doorway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The one service on a workspace's machine: the latchkey gateway and the machine's owner side in one process",
+  "type": "module",
+  "bin": {
+    "doorway": "bin/doorway.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/clean-staged-dist.mjs && tsc -p tsconfig.build.json && node scripts/copy-static-files.mjs && node scripts/swap-dist.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "package": "node package/build.mjs"
+  },
+  "dependencies": {
+    "@hpke/common": "1.13.0",
+    "@hpke/core": "1.10.1",
+    "@hpke/dhkem-x25519": "1.8.1",
+    "latchkey": "3.30.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.5.4",
+    "vitest": "~3.0.9"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

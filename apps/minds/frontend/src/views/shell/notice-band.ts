@@ -12,6 +12,7 @@
 // A workspace's update is not the band's: it is said by the titlebar's status
 // pill, which takes no height from the workspace.
 
+import type { PlatformNotice } from "../../platform/notices";
 import type { DiscoveryHealth, EnvironmentCondition, RecoveryKind, WorkspaceHealth } from "../../models/health";
 import {
   MAINTENANCE_MESSAGE,
@@ -24,7 +25,7 @@ import {
 
 /** What an action asks the shell to do. The views bind these; the decision
  * itself stays free of routing and IPC. */
-export type NoticeActionKind = "open-recovery" | "restart-app";
+export type NoticeActionKind = "open-recovery" | "restart-app" | "platform";
 
 export interface NoticeAction {
   label: string;
@@ -41,7 +42,8 @@ export interface NoticePayload {
     | "workspace-restart-failed"
     | "workspace-maintenance"
     | "workspace-retired"
-    | "workspace-suspended";
+    | "workspace-suspended"
+    | "platform";
   variant: "info" | "warn" | "error";
   message: string;
   /** The buttons beside the message, the first the main one; empty for none. */
@@ -306,5 +308,19 @@ export function localPageNoticeFor(
     variant: "warn",
     message: ENVIRONMENT_BLOCKED_MESSAGE[environment],
     actions: [],
+  };
+}
+
+/** What the platform itself has to say, as the strip and the hub pages show
+ * a condition: the first of its notices, which is the most pressing. Its
+ * action is the notice's own, which the views run. */
+export function platformNoticeFor(notices: readonly PlatformNotice[]): NoticePayload | null {
+  const notice = notices[0];
+  if (notice === undefined) return null;
+  return {
+    key: "platform",
+    variant: notice.variant,
+    message: notice.message,
+    actions: notice.action === null ? [] : [{ label: notice.action.label, kind: "platform" }],
   };
 }

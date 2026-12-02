@@ -2,7 +2,7 @@
 // with its connections, and the device providers. The pure row decisions the
 // panel and the add-connection modal make live here so they are testable.
 
-import type { UiProvidersMessage } from "../channel/messages";
+import type { UiProvidersMessage } from "../platform/feed/messages";
 import type {
   ConnectionPanelStatus,
   ProviderPanelStatus,
@@ -10,13 +10,14 @@ import type {
   UiConnectionEntry,
   UiProviderEntry,
 } from "../generated/ui";
+import { DEVICE_ACCOUNT_ID } from "../platform/deviceAccount";
 import type { ErrorDialogRequest } from "./errorDialog";
 import { titledError } from "./errorDialog";
 import type { ErrorAction, RequestOutcome, UserFacingError } from "./errors";
 import { asSentence, errorCodeFromBody, errorFromResponse, errorFromSentenceResponse } from "./errors";
 
 /** The owner the local profile's section reports (never synced). */
-export const LOCAL_PROFILE_USER_ID = "local";
+export const LOCAL_PROFILE_USER_ID = DEVICE_ACCOUNT_ID;
 
 export interface ConnectionOwnerOption {
   userId: string;

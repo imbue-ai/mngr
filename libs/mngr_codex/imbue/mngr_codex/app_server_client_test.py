@@ -592,6 +592,27 @@ def test_read_thread_status_seeds_active_turn_when_busy() -> None:
     assert transport.sent_of("thread/read")[0]["params"] == {"threadId": "thread-1", "includeTurns": True}
 
 
+def test_read_thread_activity_reads_the_status_without_the_turns() -> None:
+    """The status alone never asks for the turns, which the daemon rebuilds from the whole rollout."""
+    transport = ScriptedTransport()
+    client = _handshaken_client(transport)
+    client.active_turn_id = "turn-seeded-by-a-send"
+    transport.respond_result(
+        "thread/read",
+        {"thread": {"id": "thread-1", "status": {"type": "active", "activeFlags": ["waitingOnUserInput"]}}},
+    )
+
+    activity = client.read_thread_activity()
+
+    assert (activity.status_type, activity.active_flags, activity.is_blocked_on_input) == (
+        "active",
+        ("waitingOnUserInput",),
+        True,
+    )
+    assert transport.sent_of("thread/read")[0]["params"] == {"threadId": "thread-1", "includeTurns": False}
+    assert client.active_turn_id == "turn-seeded-by-a-send"
+
+
 def test_read_thread_status_when_idle_clears_active_turn() -> None:
     transport = ScriptedTransport()
     client = _handshaken_client(transport)

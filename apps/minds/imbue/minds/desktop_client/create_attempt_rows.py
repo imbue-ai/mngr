@@ -73,12 +73,12 @@ def derive_settling_create_owners(
 ) -> dict[str, CreateAttemptOwner]:
     """The owner of every workspace whose create has not failed, by canonical agent id.
 
-    From the moment ``mngr create`` returns until the create's completion
-    writes its account association, the workspace is in discovery (a live
-    row) with no association, so the row would read as the device's for the
-    whole boot wait. The create attempt's record names the account the row is
-    really for. A DONE attempt stays in the map: DONE is published before the
-    association is written, and once that lands the association is read first.
+    From the moment ``mngr create`` returns until the create writes its
+    account association, once the workspace has answered, the workspace is in
+    discovery (a live row) with no association, so the row would read as the
+    device's for the whole boot wait. The create attempt's record names the
+    account the row is really for. A DONE attempt stays in the map: the
+    association is written before DONE is published, and is read first.
     """
     record_by_create_attempt_id = {record.create_attempt_id: record for record in records}
     owners: dict[str, CreateAttemptOwner] = {}
@@ -130,6 +130,12 @@ def _row_from_record(record: PendingCreateAttemptRecord) -> CreateAttemptRow | N
         # The create finished (possibly in a previous session); the workspace
         # exists and the startup reconcile / discovery sweep own the record's
         # remaining lifecycle. No create attempt row.
+        return None
+    if record.state is PendingCreateAttemptState.FAILED and record.host_id is not None:
+        # The create failed once its machine was made, so it left a workspace,
+        # which is listed as any workspace is. One that is not listed may have
+        # been destroyed from another client, and a row here would offer to keep
+        # or remove a workspace that no longer exists.
         return None
     kind = (
         CreateAttemptRowKind.FAILED

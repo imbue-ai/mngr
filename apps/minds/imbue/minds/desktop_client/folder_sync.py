@@ -17,7 +17,8 @@ One ``mngr pair`` subprocess per sync, supervised here:
   side's git state -- no branch checkout, no fetch, no stash. A sync moves
   files and nothing else;
 * the user picks the direction and, for a two-way sync, which side wins a
-  conflict. Those map onto ``--sync-direction`` and ``--conflict``;
+  conflict and whether deletions may reach this computer at all. Those map
+  onto ``--sync-direction``, ``--conflict`` and ``--no-local-deletions``;
 * its ``--format jsonl`` stream is read line by line to drive the state one
   sync is shown in: STARTING until ``pair_syncing`` says unison is watching
   both replicas, then SYNCING until ``pair_transferring`` says its first pass
@@ -53,6 +54,8 @@ import shlex
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Final
 from typing import assert_never
@@ -70,6 +73,14 @@ from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.config.data_types import MNGR_BINARY
 from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
+from imbue.minds.desktop_client.folder_sync_census import CENSUS_MAX_FILES
+from imbue.minds.desktop_client.folder_sync_census import CENSUS_MAX_SECONDS
+from imbue.minds.desktop_client.folder_sync_census import EXCLUDED_GIT_ENTRY
+from imbue.minds.desktop_client.folder_sync_census import FolderCensus
+from imbue.minds.desktop_client.folder_sync_census import assess_folder_growth
+from imbue.minds.desktop_client.folder_sync_census import describe_folder_growth
+from imbue.minds.desktop_client.folder_sync_census import folder_census_slices
+from imbue.minds.desktop_client.folder_sync_census import take_folder_census
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncActivity
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncDirection
@@ -79,6 +90,9 @@ from imbue.minds.desktop_client.folder_sync_store import FolderSyncStore
 from imbue.minds.desktop_client.mngr_command import extract_exec_failure_detail
 from imbue.minds.desktop_client.mngr_command import extract_exec_stdout
 from imbue.minds.desktop_client.mngr_command import run_mngr_to_completion
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.errors import FolderSyncError
 from imbue.minds.errors import FolderSyncRecordMissingError
 from imbue.minds.errors import FolderSyncStoreError
@@ -87,6 +101,7 @@ from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostState
 from imbue.mngr.utils.polling import poll_for_value
+from imbue.mngr.utils.thread_cleanup import start_mngr_thread
 
 # How long ``stop`` waits for ``mngr pair`` to tear its unison down before
 # the process is killed outright. Generous because the teardown crosses the
@@ -146,6 +161,14 @@ _WORKSPACE_MKDIR_TIMEOUT_SECONDS: Final[float] = 60.0
 _RESTORE_HOST_WAIT_SECONDS: Final[float] = 120.0
 _RESTORE_HOST_POLL_SECONDS: Final[float] = 1.0
 
+_LIVE_STATES: Final[frozenset[FolderSyncState]] = frozenset(
+    {FolderSyncState.STARTING, FolderSyncState.RESTARTING, FolderSyncState.SYNCING, FolderSyncState.SYNCED}
+)
+
+_CENSUS_MIN_INTERVAL_SECONDS: Final[float] = 30.0
+
+_CENSUS_POLL_SECONDS: Final[float] = 5.0
+
 _WORKSPACE_NOT_RUNNING_MESSAGE: Final[str] = "This workspace is not running. Syncing starts again when it is."
 
 
@@ -167,6 +190,14 @@ class FolderSyncSpec(FrozenModel):
     )
     direction: FolderSyncDirection = Field(frozen=True, description="Which way changes move")
     conflict: FolderSyncConflict = Field(frozen=True, description="Which side wins a conflict (two-way syncs only)")
+    is_local_deletion_blocked: bool = Field(
+        default=False,
+        frozen=True,
+        description="Never delete files in the folder on this computer (two-way syncs only)",
+    )
+
+
+LargeGrowthCallback = Callable[[FolderSyncSpec, str], None]
 
 
 class _DesiredSync(FrozenModel):
@@ -218,6 +249,9 @@ class FolderSyncStatus(FrozenModel):
     message: str = Field(default="", description="Why it failed, when it did; empty otherwise")
     bytes_done: int = Field(default=0, description="Bytes carried across so far in the transfer running now")
     bytes_total: int = Field(default=0, description="Bytes that transfer set out to carry; 0 when none is running")
+    notice: str = Field(
+        default="", description="The last large addition this sync carried, as one sentence; empty when none"
+    )
 
 
 def _mngr_sync_direction(direction: FolderSyncDirection) -> str:
@@ -294,7 +328,7 @@ def _build_pair_argv(mngr_binary: str, spec: FolderSyncSpec, workspace_target: "
         # keep unison out of ``.git`` for its own reasons, but this sync does
         # not use that mode -- so it asks, rather than inheriting the answer.
         "--exclude",
-        ".git",
+        EXCLUDED_GIT_ENTRY,
         # A directory Imbue Studio just created has no shared history with this
         # folder, whatever an archive from an earlier pairing of the same two
         # paths says. Without this unison sees a replica that used to hold
@@ -306,6 +340,11 @@ def _build_pair_argv(mngr_binary: str, spec: FolderSyncSpec, workspace_target: "
         _mngr_sync_direction(spec.direction),
         "--conflict",
         _mngr_conflict_mode(spec.conflict),
+        *(
+            ("--no-local-deletions",)
+            if spec.is_local_deletion_blocked and spec.direction == FolderSyncDirection.BOTH
+            else ()
+        ),
         "--format",
         "jsonl",
     ]
@@ -442,6 +481,7 @@ def _build_folder_sync_spec(
     conflict: FolderSyncConflict,
     home_dir: Path,
     device_id: str,
+    is_local_deletion_blocked: bool = False,
 ) -> FolderSyncSpec:
     """Make the local side of a sync from a path, or raise :class:`FolderSyncError`.
 
@@ -482,6 +522,7 @@ def _build_folder_sync_spec(
         workspace_path=f"{device_id}/{local_path.lstrip('/')}",
         direction=direction,
         conflict=conflict,
+        is_local_deletion_blocked=is_local_deletion_blocked,
     )
 
 
@@ -502,7 +543,61 @@ class _PairEventSink(MutableModel):
     is_stop_requested: bool = Field(
         default=False, description="The user asked for this sync to stop, so its exit is not a failure"
     )
+    settle_count: int = Field(default=0, description="How many passes have settled, each leaving the two sides level")
+    notice: str = Field(default="", description="The last large addition this sync carried; empty when none")
     _left_starting: threading.Event = PrivateAttr(default_factory=threading.Event)
+    _settled: threading.Condition = PrivateAttr(default_factory=threading.Condition)
+
+    def is_live(self) -> bool:
+        """Whether this sync is starting, or up and running."""
+        return self.state in _LIVE_STATES
+
+    def wait_for_settle_after(self, seen_count: int, poll_seconds: float) -> int | None:
+        """Block until a pass beyond ``seen_count`` has settled, and return the new count.
+
+        None once the sync is no longer live. Ending through the sink wakes
+        the wait; not every state change does, so it also wakes every
+        ``poll_seconds`` to look.
+        """
+        with self._settled:
+            while self.is_live() and not self.is_stop_requested:
+                if self.state == FolderSyncState.SYNCED and self.settle_count > seen_count:
+                    return self.settle_count
+                self._settled.wait(timeout=poll_seconds)
+            return None
+
+    def is_settled_at(self, settle_count: int) -> bool:
+        """Whether a census begun at this settlement still measures the same idle pass."""
+        with self._settled:
+            return (
+                self.state == FolderSyncState.SYNCED
+                and self.settle_count == settle_count
+                and not self.is_stop_requested
+            )
+
+    def wait_at_settle(self, settle_count: int, seconds: float) -> bool:
+        """A paused census can resume only while the same transfer pass is still settled."""
+        with self._settled:
+            return not self._settled.wait_for(lambda: not self.is_settled_at(settle_count), timeout=seconds)
+
+    def wait_while_live(self, seconds: float, poll_seconds: float) -> bool:
+        """Sleep up to ``seconds`` while the sync stays live, and say whether it still is."""
+        deadline = time.monotonic() + seconds
+        with self._settled:
+            while self.is_live() and (remaining := deadline - time.monotonic()) > 0:
+                self._settled.wait(timeout=min(remaining, poll_seconds))
+        return self.is_live()
+
+    def _note_transfer(self, is_transferring: bool) -> None:
+        with self._settled:
+            self.state = FolderSyncState.SYNCING if is_transferring else FolderSyncState.SYNCED
+            if not is_transferring:
+                self.settle_count += 1
+                self._settled.notify_all()
+
+    def _wake_waiters(self) -> None:
+        with self._settled:
+            self._settled.notify_all()
 
     def wait_until_started(self, timeout: float) -> None:
         """Block until this sync stops being STARTING, or until ``timeout`` elapses."""
@@ -540,7 +635,9 @@ class _PairEventSink(MutableModel):
             FolderSyncState.SYNCING,
         ):
             is_transferring = event.get("is_transferring")
-            self.state = FolderSyncState.SYNCING if is_transferring is True else FolderSyncState.SYNCED
+            if not isinstance(is_transferring, bool):
+                return
+            self._note_transfer(is_transferring)
             # unison's own count of the transfer it is part-way through, which
             # rides along on the same event. Cleared when it settles, so a
             # finished sync never shows a half-finished number.
@@ -561,18 +658,21 @@ class _PairEventSink(MutableModel):
         self.state = FolderSyncState.FAILED
         self.message = _failure_message(exit_code, self.error_message, self.recent_output)
         self._left_starting.set()
+        self._wake_waiters()
 
     def on_failed(self, message: str) -> None:
         """Settle a sync that never got off the ground, with the reason."""
         self.state = FolderSyncState.FAILED
         self.message = message
         self._left_starting.set()
+        self._wake_waiters()
 
     def on_stopped(self) -> None:
         """Settle the state of a sync that ended because it was asked to."""
         self.state = FolderSyncState.STOPPED
         self.message = ""
         self._left_starting.set()
+        self._wake_waiters()
 
 
 class _FolderSyncRun(MutableModel):
@@ -637,12 +737,7 @@ class _FolderSyncRun(MutableModel):
 
     def is_live(self) -> bool:
         """Whether this sync still holds its path (starting, or up and running)."""
-        return self.sink.state in (
-            FolderSyncState.STARTING,
-            FolderSyncState.RESTARTING,
-            FolderSyncState.SYNCING,
-            FolderSyncState.SYNCED,
-        )
+        return self.sink.is_live()
 
     def to_status(self) -> FolderSyncStatus:
         return FolderSyncStatus(
@@ -651,6 +746,7 @@ class _FolderSyncRun(MutableModel):
             message=self.sink.message,
             bytes_done=self.sink.bytes_done,
             bytes_total=self.sink.bytes_total,
+            notice=self.sink.notice,
         )
 
 
@@ -758,6 +854,21 @@ class FolderSyncManager(MutableModel):
         frozen=True,
         description="Says which machine a workspace runs on, which is the side a sync pairs with",
     )
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Asked whether a workspace is too new for a sync's scripts; None runs them in every workspace",
+    )
+    on_large_growth: LargeGrowthCallback | None = Field(
+        default=None,
+        frozen=True,
+        description="Told when a running sync's folder grows a lot, with the sentence that says how much",
+    )
+    census_min_interval_seconds: float = Field(
+        default=_CENSUS_MIN_INTERVAL_SECONDS,
+        frozen=True,
+        description="The least time between two censuses of one synced folder; injected so a test need not wait",
+    )
 
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _runs_by_key: dict[_SyncKey, _FolderSyncRun] = PrivateAttr(default_factory=dict)
@@ -795,6 +906,7 @@ class FolderSyncManager(MutableModel):
         raw_local_path: str,
         direction: FolderSyncDirection,
         conflict: FolderSyncConflict,
+        is_local_deletion_blocked: bool = False,
     ) -> FolderSyncStatus:
         """Ask for ``local_path`` to be kept synced, and report where it is now.
 
@@ -806,7 +918,7 @@ class FolderSyncManager(MutableModel):
         Raises :class:`FolderSyncError` only for what can be judged
         immediately: a path that is refused, or a workspace Imbue Studio cannot place.
         """
-        spec = self._spec_for(agent_id, raw_local_path, direction, conflict)
+        spec = self._spec_for(agent_id, raw_local_path, direction, conflict, is_local_deletion_blocked)
         refusal = self._reason_to_refuse(spec.local_path, agent_id)
         if refusal is not None:
             raise FolderSyncError(refusal)
@@ -833,7 +945,9 @@ class FolderSyncManager(MutableModel):
         clash.
         """
         try:
-            spec = self._spec_for(agent_id, raw_local_path, FolderSyncDirection.TO_WORKSPACE, FolderSyncConflict.NEWER)
+            spec = self._spec_for(
+                agent_id, raw_local_path, FolderSyncDirection.TO_WORKSPACE, FolderSyncConflict.NEWER, False
+            )
         except FolderSyncError as e:
             return str(e)
         return self._reason_to_refuse(spec.local_path, agent_id) or ""
@@ -1233,7 +1347,7 @@ class FolderSyncManager(MutableModel):
     def _restart(self, spec: FolderSyncSpec) -> None:
         """One step: replace a running sync's process, leaving its directories alone.
 
-        What a change to direction or conflict needs. The copy on the machine is
+        What a change to direction, conflict or local deletions needs. The copy on the machine is
         already where a sync wants it, so stopping properly -- which would rename
         it out of the way and back again -- would be two round trips and two
         renames to change a command-line flag.
@@ -1285,7 +1399,12 @@ class FolderSyncManager(MutableModel):
             if run.sink.is_stop_requested:
                 run.sink.on_stopped()
                 return
-            run.process = self._spawn(run.spec, workspace_target, run.sink)
+            # Counted before unison runs, so a first pass that removes files
+            # here -- a workspace restored to an older copy, say -- is measured
+            # against what the folder held before it.
+            reference = take_folder_census(Path(run.spec.local_path), CENSUS_MAX_FILES, CENSUS_MAX_SECONDS)
+            if not self._spawn_unless_stopped(run, workspace_target):
+                return
         except FolderSyncError as e:
             logger.warning("Could not start the folder sync for {}: {}", run.spec.local_path, e)
             run.sink.on_failed(str(e))
@@ -1299,6 +1418,55 @@ class FolderSyncManager(MutableModel):
             daemon=True,
             is_checked=False,
         )
+        start_mngr_thread(
+            self.concurrency_group,
+            target=self._watch_for_large_growth,
+            args=(run, reference),
+            name=f"folder-sync-census-{run.spec.local_path}",
+            daemon=True,
+            is_checked=False,
+        )
+
+    def _watch_for_large_growth(
+        self, run: _FolderSyncRun, reference: FolderCensus | None, slice_seconds: float = CENSUS_MAX_SECONDS
+    ) -> None:
+        """Compare each settled pass with the last report and report a large addition."""
+        if reference is not None and not reference.is_complete:
+            if reference.file_count >= CENSUS_MAX_FILES:
+                return
+            reference = None
+        reference_at = datetime.now().astimezone()
+        seen_count = 0
+        while (settle_count := run.sink.wait_for_settle_after(seen_count, _CENSUS_POLL_SECONDS)) is not None:
+            seen_count = settle_count
+            census = self._take_settled_census(run, settle_count, slice_seconds)
+            if census is not None and run.sink.is_settled_at(settle_count):
+                if reference is None or census.root_id != reference.root_id:
+                    reference, reference_at = census, datetime.now().astimezone()
+                growth = assess_folder_growth(reference, census)
+                if growth is not None:
+                    now = datetime.now().astimezone()
+                    notice = describe_folder_growth(growth, since=reference_at, now=now)
+                    logger.info("Large addition to synced folder {}: {}", run.spec.local_path, notice)
+                    run.sink.notice = notice
+                    reference, reference_at = census, now
+                    if self.on_large_growth is not None:
+                        self.on_large_growth(run.spec, notice)
+                if not census.is_complete:
+                    return
+            if not run.sink.wait_while_live(self.census_min_interval_seconds, _CENSUS_POLL_SECONDS):
+                return
+
+    def _take_settled_census(
+        self, run: _FolderSyncRun, settle_count: int, slice_seconds: float
+    ) -> FolderCensus | None:
+        with closing(folder_census_slices(Path(run.spec.local_path), CENSUS_MAX_FILES, slice_seconds)) as slices:
+            for census in slices:
+                if census.is_complete or census.file_count >= CENSUS_MAX_FILES:
+                    return census
+                if not run.sink.wait_at_settle(settle_count, self.census_min_interval_seconds):
+                    break
+        return None
 
     def _set_copy_aside(self, spec: FolderSyncSpec) -> None:
         """One step: stop the sync if it runs, then move its copy out of the way."""
@@ -1345,7 +1513,12 @@ class FolderSyncManager(MutableModel):
             self._set_in_flight(_key_for(spec), None)
 
     def _spec_for(
-        self, agent_id: str, raw_local_path: str, direction: FolderSyncDirection, conflict: FolderSyncConflict
+        self,
+        agent_id: str,
+        raw_local_path: str,
+        direction: FolderSyncDirection,
+        conflict: FolderSyncConflict,
+        is_local_deletion_blocked: bool,
     ) -> FolderSyncSpec:
         """The spec one click describes, or the reason it cannot be built."""
         host_id = self._host_id_for(agent_id)
@@ -1362,6 +1535,7 @@ class FolderSyncManager(MutableModel):
             conflict=conflict,
             home_dir=self.home_dir,
             device_id=self.device_id,
+            is_local_deletion_blocked=is_local_deletion_blocked,
         )
 
     def restore_failure_for(self, agent_id: str, local_path: str) -> str:
@@ -1406,6 +1580,12 @@ class FolderSyncManager(MutableModel):
         with self._lock:
             desired = self._desired_by_key.get(_SyncKey(agent_id=agent_id, local_path=local_path))
         return FolderSyncConflict.NEWER if desired is None else desired.spec.conflict
+
+    def desired_local_deletion_blocked_for(self, agent_id: str, local_path: str) -> bool:
+        """Whether this sync was last asked to keep deletions off this computer, for a caller changing something else."""
+        with self._lock:
+            desired = self._desired_by_key.get(_SyncKey(agent_id=agent_id, local_path=local_path))
+        return desired is not None and desired.spec.is_local_deletion_blocked
 
     def desired_activity_for(self, agent_id: str, local_path: str) -> FolderSyncActivity | None:
         """Where the user last asked this sync to end up, or None when never asked."""
@@ -1468,6 +1648,7 @@ class FolderSyncManager(MutableModel):
             conflict=record.conflict,
             home_dir=self.home_dir,
             device_id=self.device_id,
+            is_local_deletion_blocked=record.is_local_deletion_blocked,
         )
 
     def _run_workspace_script(self, argv: list[str], spec: FolderSyncSpec, description: str) -> str:
@@ -1476,6 +1657,7 @@ class FolderSyncManager(MutableModel):
         Raises :class:`FolderSyncError` when the machine cannot be reached or
         the script failed, naming what was being attempted.
         """
+        self._refuse_workspace_too_new(spec)
         try:
             with log_span("Running a folder-sync script on the workspace for {}", spec.local_path):
                 stdout = run_mngr_to_completion(
@@ -1617,6 +1799,7 @@ class FolderSyncManager(MutableModel):
                     local_path=spec.local_path,
                     direction=spec.direction,
                     conflict=spec.conflict,
+                    is_local_deletion_blocked=spec.is_local_deletion_blocked,
                     device_id=self.device_id,
                     activity=activity,
                 )
@@ -1676,6 +1859,7 @@ class FolderSyncManager(MutableModel):
                     raw_local_path=record.local_path,
                     direction=record.direction,
                     conflict=record.conflict,
+                    is_local_deletion_blocked=record.is_local_deletion_blocked,
                 )
             except FolderSyncError as e:
                 logger.warning("Could not restore the sync of {}: {}", record.local_path, e)
@@ -1702,6 +1886,7 @@ class FolderSyncManager(MutableModel):
         runs first rather than leaving the user to go and make it. It comes back
         with the absolute path, which the caller hands to ``--source-path``.
         """
+        self._refuse_workspace_too_new(spec)
         argv = _build_workspace_prepare_argv(self.mngr_binary, self._agent_address_for(spec), spec)
         try:
             with log_span("Preparing {} in the workspace", spec.workspace_path):
@@ -1730,11 +1915,25 @@ class FolderSyncManager(MutableModel):
             is_resumed=is_resumed,
         )
 
+    def _refuse_workspace_too_new(self, spec: FolderSyncSpec) -> None:
+        """Raise in place of running a script, or a sync, inside a workspace too new for this build."""
+        if is_workspace_too_new(self.workspace_routes, AgentId(spec.agent_id)):
+            raise FolderSyncError(NEWER_WORKSPACE_SENTENCE)
+
     def _subprocess_env(self) -> dict[str, str]:
         """The environment every ``mngr`` this manager runs inherits."""
         env = dict(os.environ)
         env["MNGR_HOST_DIR"] = str(self.mngr_host_dir)
         return env
+
+    def _spawn_unless_stopped(self, run: _FolderSyncRun, workspace_target: _WorkspaceTarget) -> bool:
+        # Shutdown must either prevent the spawn or see the process it needs to stop.
+        with self._lock:
+            if self._is_stopped:
+                run.sink.on_stopped()
+                return False
+            run.process = self._spawn(run.spec, workspace_target, run.sink)
+            return True
 
     def _spawn(self, spec: FolderSyncSpec, workspace_target: _WorkspaceTarget, sink: _PairEventSink) -> RunningProcess:
         argv = _build_pair_argv(self.mngr_binary, spec, workspace_target)

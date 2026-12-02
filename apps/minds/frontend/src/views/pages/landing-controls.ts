@@ -9,7 +9,7 @@
 // offering actions computed from one -- an action taken on a frozen reading
 // is worse than no action offered.
 
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { BadgeTone } from "../components/HomeBadge";
 import type { RemoteTileState } from "../../generated/ui";
 import type { RefusalNotice, RequestOutcome, UserFacingError } from "../../models/errors";
@@ -34,6 +34,7 @@ import type {
 } from "../../models/health";
 import type { MindLiveness } from "../../models/create";
 import { MIND_LIVENESS_LABELS } from "../../models/create";
+import { BACKUPS_NOT_RUNNING_LABEL } from "../../models/backupState";
 
 export interface MindControls {
   isStartShown: boolean;
@@ -451,11 +452,6 @@ export function keyStateChipFor(keyState: string): KeyStateChip | null {
         label: "Syncing access…",
         tooltip: "This workspace's access key has not reached this device yet; it arrives with the next sync",
       };
-    case "unavailable":
-      return {
-        label: "No access from this device",
-        tooltip: "This workspace's access key was never synced: set a master password on the device that created it",
-      };
     case "rejected":
       return {
         label: "Access refused from this device",
@@ -465,6 +461,24 @@ export function keyStateChipFor(keyState: string): KeyStateChip | null {
     default:
       return null;
   }
+}
+
+export const RECORD_NOT_SYNCED_LABEL = "Not synced";
+
+export interface RecordSyncChip {
+  label: string;
+  tooltip: string;
+}
+
+/** The chip of a workspace whose owed change to its synced record this
+ * computer has been failing to write, or null while none is failing. `reason`
+ * is the backend's sentence for why, which the tooltip carries. */
+export function recordSyncChipFor(reason: string): RecordSyncChip | null {
+  if (reason === "") return null;
+  return {
+    label: RECORD_NOT_SYNCED_LABEL,
+    tooltip: `This workspace's changes aren't reaching your account from this computer. ${reason}`,
+  };
 }
 
 export interface BackupsControl {
@@ -485,12 +499,14 @@ const BACKUPS_HIDDEN: BackupsControl = {
  * The backups page runs restic from this device, so it needs no live
  * workspace: a remote row offers it whenever this device can read the
  * credentials, and explains itself (disabled) when it cannot -- locked behind
- * the master password, or never synced here. A live row offers it while the
- * machine is STOPPED, when the workspace's own settings (the other way in) are
- * unreachable.
+ * the master password, or never synced here. Only a workspace that is not on
+ * Imbue Cloud needs a master password for its credentials to sync at all, so
+ * only a row hosted by another device is told to set one. A live row offers
+ * it while the machine is STOPPED, when the workspace's own settings (the
+ * other way in) are unreachable.
  */
 export function backupsControlFor(
-  entry: Pick<UiWorkspaceEntry, "is_remote" | "backup_access">,
+  entry: Pick<UiWorkspaceEntry, "is_remote" | "backup_access" | "remote_kind">,
   liveness: string,
 ): BackupsControl {
   if (entry.is_remote ?? false) {
@@ -509,8 +525,13 @@ export function backupsControlFor(
           isShown: true,
           isEnabled: false,
           tooltip:
-            "Backups aren't reachable from this device. Set a master password on the device that created " +
-            "this workspace to access them from other devices.",
+            (entry.remote_kind ?? "") === "cloud"
+              ? "Backups aren't reachable from this device: this workspace has none set up, or their " +
+                "credentials have not reached your account."
+              : "Backups aren't reachable from this device: this workspace has none set up, or their " +
+                "credentials are only on the device that created this workspace. A workspace that isn't on " +
+                "Imbue Cloud syncs them only when your account has a master password, entered on that " +
+                "device: you set one under Settings > Accounts.",
         };
       default:
         return BACKUPS_HIDDEN;
@@ -528,7 +549,9 @@ export function backupsControlFor(
  * tile whose "Remove from this list" control drops its record mid-destroy. A
  * failed destroy whose host is gone is listed on its own row instead.
  */
-export function remoteTileEntries<Entry extends Pick<UiWorkspaceEntry, "id" | "is_remote">>(
+export function remoteTileEntries<
+  Entry extends Pick<UiWorkspaceEntry, "id" | "is_remote" | "create_attempt_state">,
+>(
   entries: readonly Entry[],
   orphanedFailedDestroyAgentIds: readonly string[],
   isDestroying: (agentId: string) => boolean,
@@ -536,6 +559,8 @@ export function remoteTileEntries<Entry extends Pick<UiWorkspaceEntry, "id" | "i
   return entries.filter(
     (entry) =>
       (entry.is_remote ?? false) &&
+      // A workspace that is being created elsewhere has its own card.
+      (entry.create_attempt_state ?? "") === "" &&
       !orphanedFailedDestroyAgentIds.includes(entry.id) &&
       !isDestroying(entry.id),
   );
@@ -552,7 +577,6 @@ const ALARM_LABELS: ReadonlySet<string> = new Set([
   "Couldn't reconnect",
   "Create failed",
   "Removal failed",
-  "No access from this device",
   "Access refused from this device",
   "No longer shared with you",
   "The owner's sharing is misconfigured",
@@ -565,6 +589,8 @@ const ALARM_LABELS: ReadonlySet<string> = new Set([
 ]);
 
 const WARN_LABELS: ReadonlySet<string> = new Set([
+  BACKUPS_NOT_RUNNING_LABEL,
+  RECORD_NOT_SYNCED_LABEL,
   "Interrupted",
   "Enter your master password to open",
   "Needs a newer app",

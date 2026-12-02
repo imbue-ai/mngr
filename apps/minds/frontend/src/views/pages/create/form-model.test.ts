@@ -7,6 +7,7 @@ import {
   CreateFormModel,
   DEFAULT_RESTIC_ENV,
   LOCAL_CONNECTION_SUFFIX,
+  isMasterPasswordRequiredRefusal,
   normalizeCreateApiError,
   regionChoiceLabel,
 } from "./form-model";
@@ -612,8 +613,8 @@ describe("CreateFormModel", () => {
     const model = new CreateFormModel();
     model.applyDefaults(buildDefaults());
     model.hostName = "taken-name";
-    const url = model.hostNameAvailabilityUrl();
-    model.applyAvailabilityVerdict(url, false);
+    const key = model.hostNameAvailabilityKey();
+    model.applyAvailabilityVerdict(key, false);
     expect(model.validateHostNameFormatForSubmit()).toBe(false);
     // Editing the name makes the verdict stale: submit falls through to the
     // server's own conflict check.
@@ -633,6 +634,48 @@ describe("CreateFormModel", () => {
     expect(body.runtime).toBeUndefined();
     model.launchValue = "DOCKER";
     expect(model.submitBody().runtime).toBe("RUNSC");
+  });
+
+  it("says whether the doorway is switched on, for a compute mode the env offers it for", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults({ ...buildDefaults(), doorway_launch_modes: ["IMBUE_CLOUD", "VULTR"] });
+    model.launchValue = "IMBUE_CLOUD";
+    expect(model.isDoorwayOffered()).toBe(true);
+    // Off is said too: a create that leaves it out follows the env's default.
+    expect(model.submitBody().use_doorway).toBe(false);
+
+    model.useDoorway = true;
+    expect(model.submitBody().use_doorway).toBe(true);
+
+    // The switch is left on, and a mode with no machine of its own does not send it.
+    model.launchValue = "DOCKER";
+    expect(model.isDoorwayOffered()).toBe(false);
+    expect(model.submitBody().use_doorway).toBeUndefined();
+  });
+
+  it("starts the doorway's switch where the env's default is", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults({
+      ...buildDefaults(),
+      doorway_launch_modes: ["IMBUE_CLOUD"],
+      is_doorway_on_by_default: true,
+    });
+    model.launchValue = "IMBUE_CLOUD";
+    expect(model.useDoorway).toBe(true);
+    expect(model.submitBody().use_doorway).toBe(true);
+
+    model.useDoorway = false;
+    expect(model.submitBody().use_doorway).toBe(false);
+  });
+
+  it("offers the doorway for no compute mode where the env names none", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults(buildDefaults());
+    model.launchValue = "IMBUE_CLOUD";
+    model.useDoorway = true;
+
+    expect(model.isDoorwayOffered()).toBe(false);
+    expect(model.submitBody().use_doorway).toBeUndefined();
   });
 
   it("turns sharing and Imbue backups on by default under an account, and off without one", () => {
@@ -1078,6 +1121,121 @@ describe("normalizeCreateApiError", () => {
         "Could not set up the connection.",
       ).message,
     ).toBe("bad key");
+  });
+});
+
+describe("CreateFormModel.isOwnStorageHeldForMasterPassword", () => {
+  function formUnder(isMasterPasswordSet: boolean): CreateFormModel {
+    const defaults = buildDefaults();
+    const model = new CreateFormModel();
+    model.applyDefaults({
+      ...defaults,
+      account: { ...defaults.account!, is_master_password_set: isMasterPasswordSet },
+    });
+    return model;
+  }
+
+  it("holds storage of the user's own back from a create on Imbue Cloud under an account with no master password", () => {
+    const model = formUnder(false);
+    model.applyPreset("remote");
+
+    expect(model.launchSelection().mode).toBe("IMBUE_CLOUD");
+    expect(model.isOwnStorageHeldForMasterPassword()).toBe(true);
+  });
+
+  it("holds it back from no create off Imbue Cloud, and from none under an account with a master password", () => {
+    const local = formUnder(false);
+    local.applyPreset("local");
+    expect(local.isOwnStorageHeldForMasterPassword()).toBe(false);
+
+    const protectedAccount = formUnder(true);
+    protectedAccount.applyPreset("remote");
+    expect(protectedAccount.isOwnStorageHeldForMasterPassword()).toBe(false);
+  });
+});
+
+describe("CreateFormModel.isMasterPasswordQuestionRaised", () => {
+  /** The form under an account as the backend describes its master password, on this computer with backups. */
+  function localFormUnder(isMasterPasswordSet: boolean, isDeclined: boolean): CreateFormModel {
+    const defaults = buildDefaults();
+    const model = new CreateFormModel();
+    model.applyDefaults({
+      ...defaults,
+      account: {
+        ...defaults.account!,
+        is_master_password_set: isMasterPasswordSet,
+        is_master_password_declined_for_local_backups: isDeclined,
+      },
+    });
+    model.applyPreset("local");
+    return model;
+  }
+
+  it("is raised by a create off Imbue Cloud, with backups, under an account with no master password that was not asked", () => {
+    const model = localFormUnder(false, false);
+    expect(model.backupProvider).toBe("IMBUE_CLOUD");
+    expect(model.isMasterPasswordQuestionRaised()).toBe(true);
+
+    for (const launchValue of ["DOCKER", "LIMA", "VULTR", `${CONNECTION_LAUNCH_PREFIX}aws_acct`]) {
+      model.launchValue = launchValue;
+      expect(model.isMasterPasswordQuestionRaised(), launchValue).toBe(true);
+    }
+    model.setBackupProvider("API_KEY");
+    expect(model.isMasterPasswordQuestionRaised()).toBe(true);
+  });
+
+  it("is not raised on Imbue Cloud, with backups off, with a master password, after Not now, or under no account", () => {
+    const onCloud = localFormUnder(false, false);
+    onCloud.applyPreset("remote");
+    expect(onCloud.isMasterPasswordQuestionRaised()).toBe(false);
+
+    const withoutBackups = localFormUnder(false, false);
+    withoutBackups.setBackupProvider("CONFIGURE_LATER");
+    expect(withoutBackups.isMasterPasswordQuestionRaised()).toBe(false);
+
+    expect(localFormUnder(true, false).isMasterPasswordQuestionRaised()).toBe(false);
+    expect(localFormUnder(false, true).isMasterPasswordQuestionRaised()).toBe(false);
+
+    const onTheDevice = new CreateFormModel();
+    onTheDevice.applyDefaults(buildDefaults({ account: null }));
+    onTheDevice.applyPreset("local");
+    onTheDevice.setBackupProvider("API_KEY");
+    expect(onTheDevice.isMasterPasswordQuestionRaised()).toBe(false);
+  });
+
+  it("is not raised on a platform that says nothing of the account's master password", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults(buildDefaults());
+    model.applyPreset("local");
+
+    expect(model.isMasterPasswordQuestionRaised()).toBe(false);
+  });
+
+  it("stops being raised once the account answered either way, and is raised again when the backend says it has not", () => {
+    const afterSet = localFormUnder(false, false);
+    afterSet.noteMasterPasswordAnswer("SET");
+    expect(afterSet.isMasterPasswordQuestionRaised()).toBe(false);
+    expect(afterSet.selectedAccount()?.is_master_password_set).toBe(true);
+
+    const afterNotNow = localFormUnder(false, false);
+    afterNotNow.noteMasterPasswordAnswer("DECLINED");
+    expect(afterNotNow.isMasterPasswordQuestionRaised()).toBe(false);
+    expect(afterNotNow.selectedAccount()?.is_master_password_set).toBe(false);
+
+    afterNotNow.noteMasterPasswordUnanswered();
+    expect(afterNotNow.isMasterPasswordQuestionRaised()).toBe(true);
+  });
+});
+
+describe("isMasterPasswordRequiredRefusal", () => {
+  it("is the create front door's 409 that carries the code, and no other refusal", () => {
+    expect(
+      isMasterPasswordRequiredRefusal({ status: 409, data: { error: "x", code: "master_password_required" } }),
+    ).toBe(true);
+    expect(isMasterPasswordRequiredRefusal({ status: 409, data: { error: "That name is taken.", field: "host_name" } })).toBe(
+      false,
+    );
+    expect(isMasterPasswordRequiredRefusal({ status: 400, data: { code: "master_password_required" } })).toBe(false);
   });
 });
 

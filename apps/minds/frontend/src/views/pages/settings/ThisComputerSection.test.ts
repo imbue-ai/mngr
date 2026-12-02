@@ -19,6 +19,7 @@ import {
   collectVnodes,
   deviceResourcesWireView,
   jsonResponse,
+  platformOverFetch,
   renderDeep,
   settingsOverview,
   settle,
@@ -47,7 +48,7 @@ function harness(isAllowed: boolean): Harness {
     requests.push({ url, init });
     return jsonResponse({ version: "v-two" });
   }) as unknown as typeof fetch;
-  const model = new SettingsModel(fetchImpl, () => {});
+  const model = new SettingsModel(platformOverFetch(fetchImpl), () => {});
   model.overview = settingsOverview({
     allow_agent_command_execution: isAllowed,
     remote_execution_version: "v-one",
@@ -57,7 +58,7 @@ function harness(isAllowed: boolean): Harness {
     model,
     requests,
     render: () =>
-      renderDeep(studioSettingsPanel(model, { newPassword: "", confirmPassword: "" })) as AnyVnode,
+      renderDeep(studioSettingsPanel(model)) as AnyVnode,
   };
 }
 
@@ -174,7 +175,7 @@ describe("the This computer panel", () => {
 
 describe("the This computer panel's resource warnings", () => {
   function renderWith(view: ReturnType<typeof deviceResourcesWireView>): AnyVnode {
-    const store = new DeviceResourcesStore(async () => jsonResponse(view));
+    const store = new DeviceResourcesStore(platformOverFetch(async () => jsonResponse(view)));
     store.applyMessage({ view });
     registerAppContext({ shell: { accountId: "user-7", stores: { deviceResources: store } } } as unknown as AppContext);
     return harness(false).render();

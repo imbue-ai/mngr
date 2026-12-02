@@ -1,0 +1,17 @@
+[Unit]
+Description=Take up the update of the doorway that this machine's last stop cut short
+ConditionPathExists={{ update_state_dir }}/unfinished
+# After the doorway's own start at the boot: a run that is taken up may only
+# have to wait for the doorway to say it is up, and waits for no longer than
+# it would have without the stop.
+After=network-online.target imbue-doorway.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile={{ update_state_dir }}/unfinished
+ExecStart={{ updater_path }} resume
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target

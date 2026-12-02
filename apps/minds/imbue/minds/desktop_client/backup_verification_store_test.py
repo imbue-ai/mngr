@@ -8,6 +8,8 @@ from imbue.minds.desktop_client.backup_verification_store import flush_pending_b
 from imbue.minds.desktop_client.backup_verification_store import is_backup_verification_enabled
 from imbue.minds.desktop_client.backup_verification_store import set_backup_verification_enabled
 from imbue.minds.desktop_client.testing import exec_result_stdout
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.testing import RecordingMngrCaller
@@ -70,6 +72,29 @@ def test_the_flush_writes_queued_flags_into_reachable_workspaces(tmp_path: Path)
     assert len(caller.calls) == 1
 
 
+def test_a_flag_the_workspace_took_since_leaves_the_older_queued_one_unwritten(tmp_path: Path) -> None:
+    cache = _cache(tmp_path)
+    agent_id = AgentId.generate()
+    # Queued while the workspace was stopped: nothing could write it through.
+    set_backup_verification_enabled(
+        cache,
+        agent_id,
+        False,
+        mngr_caller=None,
+        backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+    )
+    assert cache.read(agent_id).is_backup_verification_dirty is True
+    caller = RecordingMngrCaller(result=_flag_answer(is_disabled=True, is_set_applied=True))
+    resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
+
+    cache.record_written_backup_verification(agent_id, is_enabled=True)
+    flush_pending_backup_verification_writes(cache, mngr_caller=caller, backend_resolver=resolver)
+
+    assert caller.calls == []
+    assert is_backup_verification_enabled(cache, agent_id) is True
+    assert cache.read(agent_id).is_backup_verification_dirty is False
+
+
 def test_the_flush_leaves_a_clean_cache_alone(tmp_path: Path) -> None:
     cache = _cache(tmp_path)
     caller = RecordingMngrCaller()
@@ -78,3 +103,23 @@ def test_the_flush_leaves_a_clean_cache_alone(tmp_path: Path) -> None:
     flush_pending_backup_verification_writes(cache, mngr_caller=caller, backend_resolver=resolver)
 
     assert caller.calls == []
+
+
+def test_a_flag_for_a_workspace_that_is_too_new_stays_queued_and_no_command_is_run(tmp_path: Path) -> None:
+    cache = _cache(tmp_path)
+    agent_id = AgentId.generate()
+    caller = RecordingMngrCaller()
+    requests, too_new_routes = too_new_workspace_routes_client()
+
+    set_backup_verification_enabled(
+        cache,
+        agent_id,
+        False,
+        mngr_caller=caller,
+        backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        workspace_routes=too_new_routes,
+    )
+
+    assert caller.calls == []
+    assert workspace_route_requests(requests) == []
+    assert cache.read(agent_id).is_backup_verification_dirty is True

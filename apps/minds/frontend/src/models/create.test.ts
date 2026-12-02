@@ -1,17 +1,17 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { InertEventSource, jsonResponse } from "../testing";
-import type { CreateOperationStatus } from "./create";
+import { InertEventSource, jsonResponse, platformOverFetch } from "../testing";
+import { getPlatform } from "../platform/current";
+import type { CreateOperationStatus } from "../platform/desktop/lifecycle/createOperation";
 import {
-  CreateAttemptWatcher,
-  MindLivenessTracker,
   READY_WAIT_STATUS_POLL_INTERVAL_MS,
   STATUS_POLL_TIMEOUT_MS,
   STATUS_POLL_INTERVAL_MS,
-  hostNameFormatError,
   statusPollIntervalMs,
-  submitCreateRequest,
-} from "./create";
+} from "../platform/desktop/lifecycle/createOperation";
+import { endedOperation } from "../platform/desktop/lifecycle/watchedOperation";
+import type { StartStep } from "../platform/lifecycle/workspaces";
+import { CreateAttemptWatcher, MindLivenessTracker, hostNameFormatError, submitCreateRequest } from "./create";
 import { OnboardingProgress } from "./onboarding";
 
 describe("hostNameFormatError", () => {
@@ -33,6 +33,7 @@ describe("MindLivenessTracker", () => {
   afterEach(() => {
     // restoreAllMocks does NOT undo vi.stubGlobal; only this does.
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("shows the optimistic transient until the authoritative state reaches the target", async () => {
@@ -79,6 +80,22 @@ describe("MindLivenessTracker", () => {
     );
     const result = await tracker.start("agent-4");
     expect(result).toEqual({ isOk: false, outcome: { status: 502, body } });
+  });
+
+  it("drops the transient and reports the failure when a start that began does not finish", async () => {
+    // A platform whose start is accepted at once and carried out afterwards reports its failure as the operation's result.
+    const tracker = new MindLivenessTracker(() => undefined);
+    const body = { error: "The machine did not come up." };
+    vi.spyOn(getPlatform().lifecycle.workspaces, "start").mockResolvedValue({
+      ok: true,
+      status: 202,
+      body: endedOperation<StartStep, null>("agent-5", "failed", { ok: false, status: 504, body }),
+    });
+
+    const result = await tracker.start("agent-5");
+
+    expect(result).toEqual({ isOk: false, outcome: { status: 504, body } });
+    expect(tracker.displayedLiveness("agent-5", "STOPPED")).toBe("STOPPED");
   });
 });
 
@@ -263,6 +280,56 @@ describe("CreateAttemptWatcher", () => {
     await vi.advanceTimersByTimeAsync(STATUS_POLL_INTERVAL_MS * 5);
     expect(statusPollCount()).toBe(1);
   });
+
+  it("hands over each log line once, and the measured progress with the time it was read", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-15T12:00:00Z"));
+    vi.spyOn(m, "redraw").mockImplementation(() => undefined);
+    const sources: Array<{ onmessage: ((event: { data: string }) => void) | null }> = [];
+    vi.stubGlobal(
+      "EventSource",
+      class extends InertEventSource {
+        onmessage: ((event: { data: string }) => void) | null = null;
+        constructor() {
+          super();
+          sources.push(this);
+        }
+      },
+    );
+    const progress = {
+      percent: 10,
+      percent_cap: 50,
+      percent_per_second: 1,
+      remaining_text: "",
+      is_over_a_minute_left: false,
+      current_label: "",
+      steps: [],
+    };
+    vi.stubGlobal("fetch", () => Promise.resolve(jsonResponse({ status: "CREATING_WORKSPACE", progress })));
+    const lines: string[][] = [];
+    const readings: Array<{ percent: number; readAtMs: number }> = [];
+    const watcher = new CreateAttemptWatcher("create-attempt-0123abcd", {
+      onDone: () => undefined,
+      onFailed: () => undefined,
+      onLogLines: (fresh) => lines.push(fresh),
+      onProgress: (reading, readAtMs) => readings.push({ percent: reading.percent, readAtMs }),
+    });
+    watcher.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const firstReadAtMs = Date.now();
+    expect(readings.at(-1)).toEqual({ percent: 10, readAtMs: firstReadAtMs });
+
+    // A log line arriving between reads leaves the reading's time where the read put it.
+    await vi.advanceTimersByTimeAsync(500);
+    sources[0].onmessage?.({ data: JSON.stringify({ log: "cloning" }) });
+    sources[0].onmessage?.({ data: JSON.stringify({ log: "building" }) });
+    expect(lines).toEqual([["cloning"], ["building"]]);
+    expect(readings.at(-1)).toEqual({ percent: 10, readAtMs: firstReadAtMs });
+
+    await vi.advanceTimersByTimeAsync(STATUS_POLL_INTERVAL_MS - 500);
+    expect(readings.at(-1)).toEqual({ percent: 10, readAtMs: firstReadAtMs + STATUS_POLL_INTERVAL_MS });
+    watcher.stop();
+  });
 });
 
 describe("submitCreateRequest", () => {
@@ -277,10 +344,10 @@ describe("submitCreateRequest", () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     const result = await submitCreateRequest(
       { git_url: "https://example/repo" },
-      (url, init) => {
+      platformOverFetch((url, init) => {
         calls.push({ url, body: JSON.parse(String(init?.body)) });
         return Promise.resolve(jsonResponse({ operation_id: "create-attempt-1" }, 202));
-      },
+      }),
       progress,
     );
     expect(calls).toEqual([{ url: "/api/v1/workspaces", body: { git_url: "https://example/repo" } }]);
@@ -292,7 +359,7 @@ describe("submitCreateRequest", () => {
     const progress = progressSeededIncomplete();
     const result = await submitCreateRequest(
       {},
-      () => Promise.resolve(jsonResponse({ error: "no capacity" }, 409)),
+      platformOverFetch(() => Promise.resolve(jsonResponse({ error: "no capacity" }, 409))),
       progress,
     );
     expect(result.status).toBe(409);
@@ -301,7 +368,11 @@ describe("submitCreateRequest", () => {
 
   it("reports status 0 when the server cannot be reached", async () => {
     const progress = progressSeededIncomplete();
-    const result = await submitCreateRequest({}, () => Promise.reject(new Error("offline")), progress);
+    const result = await submitCreateRequest(
+      {},
+      platformOverFetch(() => Promise.reject(new Error("offline"))),
+      progress,
+    );
     expect(result).toEqual({ status: 0, data: {} });
     expect(progress.isComplete).toBe(false);
   });

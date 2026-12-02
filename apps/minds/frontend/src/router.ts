@@ -6,6 +6,8 @@
 
 import m from "mithril";
 import { consumeWebLoginParams, webLogin } from "./models/webLogin";
+import type { Capabilities } from "./platform/capabilities";
+import { getPlatform } from "./platform/current";
 import { Shell } from "./views/shell/Shell";
 import {
   HUB_PAGES,
@@ -43,6 +45,11 @@ import { RouteError } from "./views/pages/RouteError";
 interface RouteEntry {
   path: string;
   component: m.ComponentTypes;
+  /** The capability the page needs. On a platform without it the path is no
+   * route at all, and lands where any unknown path does. */
+  needs?: keyof Capabilities;
+  /** The hub page the route shows, for a route under an account. */
+  hubPage?: HubPage;
 }
 
 // The hub pages, each under an account: /account/<id>/ is that account's home.
@@ -55,10 +62,18 @@ const HUB_PAGE_COMPONENTS: Record<HubPage, m.ComponentTypes> = {
   "/workspaces/shared": SharedWorkspacesPage,
 };
 
+/** The hub pages a platform may lack, by the capability each needs. */
+const HUB_PAGE_NEEDS: Partial<Record<HubPage, keyof Capabilities>> = {
+  "/create/template": "hasTemplateChoice",
+  "/install": "hasTemplateChoice",
+};
+
 const ROUTE_ENTRIES: RouteEntry[] = [
   ...HUB_PAGES.map((page) => ({
     path: `/account/:accountId${page === "/" ? "" : page}`,
     component: HUB_PAGE_COMPONENTS[page],
+    needs: HUB_PAGE_NEEDS[page],
+    hubPage: page,
   })),
   { path: "/creating/:agentId", component: CreatingPage },
   { path: "/settings", component: SettingsPage },
@@ -73,23 +88,25 @@ const ROUTE_ENTRIES: RouteEntry[] = [
   { path: "/popout/:workspaceId/:windowId", component: PopoutPage },
   // The request-review popup: an app-overlay route the Shell floats as a
   // centered card, showing one request at a time and never a list.
-  { path: "/inbox", component: InboxPage },
+  { path: "/inbox", component: InboxPage, needs: "hasMachinePermissions" },
   { path: "/destroying/:agentId", component: DestroyingPage },
   { path: "/agents/:agentId/recovery", component: RecoveryPage },
-  { path: "/help", component: HelpPage },
+  { path: "/help", component: HelpPage, needs: "hasComputer" },
   // The invitation email's "Open it in the app" landing (specs/shared-with-me,
   // 4.11): refreshes every signed-in account's listing and lands on the tile.
   { path: "/shared/:hostId", component: SharedLinkPage },
   // The first-run start flow, landed on by Electron's startup router (and the
   // home page's own redirect in plain-browser mode) while onboarding is
   // incomplete and no workspace exists.
-  { path: "/start", component: StartPage },
-  { path: "/consent", component: ConsentPage },
+  { path: "/start", component: StartPage, needs: "hasComputer" },
+  { path: "/consent", component: ConsentPage, needs: "hasComputer" },
   { path: "/_dev/styleguide", component: DevStyleguide },
 ];
 
 export function mountRouter(root: Element, shell: ShellState): void {
   const resolvers: m.RouteDefs = {};
+  const capabilities = getPlatform().capabilities;
+  const isOffered = (needs: keyof Capabilities | undefined): boolean => needs === undefined || capabilities[needs];
 
   // The bare hub spellings (/, /create, ...) land on the window's account's
   // hub, query intact: existing deep links, Electron's home loads, and
@@ -97,6 +114,7 @@ export function mountRouter(root: Element, shell: ShellState): void {
   // account is the bootstrap's answer for the served URL (the most recently
   // used account for a bare one).
   for (const page of HUB_PAGES) {
+    if (!isOffered(HUB_PAGE_NEEDS[page])) continue;
     resolvers[page] = {
       onmatch(_args, requestedPath) {
         const query = requestedPath.split("?")[1];
@@ -179,14 +197,30 @@ export function mountRouter(root: Element, shell: ShellState): void {
     },
   });
 
+  // Where one account is all the page shows, a hub address that names another
+  // account (a link from someone else, the address a sign-out left behind) is
+  // the address of the same page of the account that is open.
+  const wrapHub = (component: m.ComponentTypes, page: HubPage): m.RouteResolver<{ accountId?: string }> => ({
+    render: wrap(component).render,
+    onmatch(args, requestedPath) {
+      if (capabilities.hasMultipleAccounts || String(args.accountId) === shell.accountId) return component;
+      const query = requestedPath.split("?")[1];
+      m.route.set(accountHubRoute(shell.accountId, page) + (query ? `?${query}` : ""), undefined, { replace: true });
+      return undefined;
+    },
+  });
+
   for (const entry of ROUTE_ENTRIES) {
-    resolvers[entry.path] = wrap(entry.component);
+    if (!isOffered(entry.needs)) continue;
+    resolvers[entry.path] =
+      entry.hubPage === undefined ? wrap(entry.component) : wrapHub(entry.component, entry.hubPage);
   }
   // Genuinely unknown in-app paths render the friendly RouteError surface
   // rather than dead-ending (the SPA twin of the legacy 404 page).
   resolvers["/:notFound..."] = wrap(RouteError);
 
-  m.route.prefix = "";
+  // Every route is under the path the platform's page is served at.
+  m.route.prefix = getPlatform().routePrefix;
   m.route(root as HTMLElement, accountHubRoute(shell.accountId), resolvers);
 }
 
@@ -251,8 +285,8 @@ export function navigateExternalUrl(shell: ShellState, url: string): void {
 /** The ``?review=`` or ``?chat=`` param to carry into the workspace route,
  * when `urlString` is a workspace-display deep link that names one; empty
  * otherwise. Scoped to the display shape on purpose: the other URL shapes
- * parseWorkspaceIdFromUrl accepts (workspace origins, /goto bridges) are not
- * SPA routes and such a param on them means nothing here. */
+ * parseWorkspaceIdFromUrl accepts (the platform's own addresses for a
+ * workspace) are not SPA routes and such a param on them means nothing here. */
 function deepLinkQueryOf(urlString: string): Record<string, string> {
   try {
     const base =
@@ -272,33 +306,18 @@ function deepLinkQueryOf(urlString: string): Record<string, string> {
   }
 }
 
+/** The workspace a URL arriving from outside the router names: one of the
+ * platform's own addresses for a workspace, or the app's workspace route. */
 export function parseWorkspaceIdFromUrl(urlString: string): string | null {
   if (!urlString) return null;
+  const addressed = getPlatform().workspace.addresses.workspaceIdOf(urlString);
+  if (addressed !== null) return addressed;
   try {
     const base =
       typeof window !== "undefined"
         ? window.location.origin
         : "http://localhost";
-    const parsed = new URL(urlString, base);
-    const hostMatch = parsed.hostname.match(
-      /^(?:[a-z0-9_-]+\.)*((?:agent|host)-[a-f0-9]+)\.localhost$/i,
-    );
-    if (hostMatch) return hostMatch[1];
-    const pathMatch = (parsed.pathname + parsed.search).match(
-      /^\/(?:goto|forward-bridge)(?:[/?]\S*?)?\/?((?:agent|host)-[a-f0-9]+)(?:\/|$|%2F)/i,
-    );
-    if (pathMatch) return pathMatch[1];
-    const plainGoto = parsed.pathname.match(
-      /^\/goto\/((?:agent|host)-[a-f0-9]+)(?:\/|$)/i,
-    );
-    if (plainGoto) return plainGoto[1];
-    const displayMatch = workspaceDisplayIdFromPath(parsed.pathname);
-    if (displayMatch !== null) return displayMatch;
-    // Stale persisted URLs from pre-SPA sessions still carry the old wrapper
-    // shape; accept them so restore never drops a window on upgrade.
-    const chromeMatch =
-      parsed.pathname === "/_chrome" ? parsed.searchParams.get("agent") : null;
-    return chromeMatch;
+    return workspaceDisplayIdFromPath(new URL(urlString, base).pathname);
   } catch {
     return null;
   }

@@ -94,10 +94,11 @@ running: a background terminal (a command still running after its turn ended, re
 `SUBAGENT`, native type its `threadSource`, e.g. `subagent`). The records under
 `background_tasks/task-<id>` are rewritten from the app-server on the agent's own host by
 codex's `Stop` and `Interrupt` hooks before the turn ends, and every 5 seconds by the agent's
-background supervisor, so work that ends while the agent is idle drops off up to 5 seconds
-late. The supervisor clears the records at each launch. The writer runs `python3` on the
-agent's host; on a host without it (e.g. a docker image with only mngr's required packages)
-the agent reads `WAITING` once its turn ends.
+background supervisor while a turn is open, once after it ends, and while a record remains,
+so work that ends while the agent is idle drops off up to 5 seconds late. The supervisor
+clears the records at each launch. The writer runs `python3` on the agent's host; on a host
+without it (e.g. a docker image with only mngr's required packages) the agent reads `WAITING`
+once its turn ends.
 
 `mngr list` shows a `waiting_reason` for each codex agent:
 

@@ -81,6 +81,8 @@ The recognized build args (`repo_url`, `repo_branch_or_tag`, `cpus`, `memory_gb`
 
 The slow path needs a usable build context: run `mngr create` from (or `--project` at) a default-workspace-template checkout whose `imbue_cloud` create template supplies the Dockerfile build args. The logs state which path was taken (`FAST PATH` vs `SLOW PATH`).
 
+The files a create names with `--upload-file LOCAL:REMOTE` (or `LOCAL:REMOTE:MODE`, to write one with a mode such as `0600`) reach the host on both paths, before the create starts the agent. The slow path uploads them with the rest of mngr's provisioning. The fast path skips that provisioning, since the pool host was provisioned when it was baked, and writes the create's own uploads itself while it adopts the pre-baked agent.
+
 If a step fails after a successful lease, the lease is released back to the pool before the error propagates. When the pool is empty, even the slow-path lease returns `ImbueCloudLeaseUnavailableError`.
 
 Imbue Studio drives this automatically: it tries `fast_mode=require` first and, on `FastPathUnavailableError`, retries with `fast_mode=prevent`.
@@ -98,7 +100,9 @@ across stop/start). A machine's size has two independent factors:
 
 - **Units** -- the single compute knob: 1 unit = 1GiB of machine RAM, with vCPUs and
   fair-share bandwidth scaling proportionally. Allowed sizes are any multiple of 8 units
-  from 8 to 128; every new workspace starts at the default 8 units.
+  from 8 to 128; every new workspace starts at the default 8 units. The connector is what
+  holds a resize to that set: `machines resize` sends the size as given and prints the
+  connector's own refusal for one it does not offer.
 - **Disk** -- grow-only: the data disk is sized once at creation (3.5GiB per unit, so
   28GB at the default size) and can be grown independently afterwards. It never shrinks.
 
@@ -277,24 +281,67 @@ Grants that actually reduce usage are unlimited; only grants that free nothing c
 
 ## Sync (transport for the minds app)
 
-`mngr imbue_cloud sync ...` is pure transport for the per-account sync features the minds desktop app builds on: workspace records, the password-wrapped key bundle, and per-account documents. The plugin never encrypts, decrypts, or interprets the payloads; every verb emits JSON on stdout (errors are a JSON body on stderr), and the push verbs read their document from stdin or `--input-file`.
+`mngr imbue_cloud sync ...` is pure transport for the per-account sync features the minds desktop app builds on: workspace records, the password-wrapped key bundle, per-account documents, and the account's data key. The plugin never encrypts, decrypts, or interprets the payloads; every verb emits JSON on stdout (errors are a JSON body on stderr), and the push verbs read their document from stdin or `--input-file`.
 
 ```bash
 # Workspace records: pull all, push one (CAS on revision), delete one, or
 # retire one (kept as a destroyed tombstone when it holds anything to recover).
+# A push sends the fields its document gives: the connector keeps its stored
+# value for a field left out, and clears one given as null.
 mngr imbue_cloud sync records pull
 mngr imbue_cloud sync records push --input-file record.json
 mngr imbue_cloud sync records delete agent-<hex>
 mngr imbue_cloud sync records retire agent-<hex>
 
-# The password-wrapped key bundle.
+# The password-wrapped key bundle. A push replaces the stored bundle outright,
+# or only under one of two conditions: --if-absent stores it only when the
+# account has none, and --if-wrapped-dek only while the stored bundle's
+# wrapped_dek is still the value given.
 mngr imbue_cloud sync bundle pull
 mngr imbue_cloud sync bundle push --input-file bundle.json
+mngr imbue_cloud sync bundle push --input-file bundle.json --if-absent
+mngr imbue_cloud sync bundle push --input-file bundle.json --if-wrapped-dek <base64>
 mngr imbue_cloud sync bundle delete
 
 # Strip every client-encrypted blob (records and documents) server-side.
 mngr imbue_cloud sync scrub-secrets
 ```
+
+### The account's data key
+
+An account's client-encrypted blobs (a record's `encrypted_secrets`, a document's `encrypted_payload`) are sealed under its data key: the key its bundle wraps, or its default key while it has no bundle and so no master password. See [`specs/master-password/spec.md`](../../specs/master-password/spec.md).
+
+```bash
+# {default_key: <base64 of 32 bytes>}: the key the connector derives for the
+# account, answered whether or not it has a bundle.
+mngr imbue_cloud sync default-key
+
+# {records: [{workspace_id, revision, provider_kind, encrypted_secrets}],
+#  documents: [{kind, doc_id, revision, encrypted_payload}]}: every row of the
+# account that holds a sealed blob, destroyed records included.
+mngr imbue_cloud sync sealed-blobs
+
+# Change the data key: the connector replaces the bundle and every listed blob
+# together, or changes nothing. Emits the rows it replaced at their new
+# revisions: {records: [{workspace_id, revision}], documents: [{kind, doc_id, revision}]}.
+mngr imbue_cloud sync rekey --input-file rekey.json
+```
+
+A rekey request is `{expected_wrapped_dek, bundle, records: [{workspace_id, revision, encrypted_secrets}], documents: [{kind, doc_id, revision, encrypted_payload}]}`, and each of those four members is required. `expected_wrapped_dek` is null when the account is expected to have no bundle, `bundle` is null to leave it with none, and an entry's blob is null when the stored one could not be opened, which leaves it as stored. The two lists are the rows `sync sealed-blobs` answers, each at the revision it was read at. A request may also carry `sealing_key_check`, the check value of the key its blobs are sealed under: it is sent with the request, and the connector refuses one that names a key other than the one the account is left with (the bundle's, or the account's default key when `bundle` is null). A request without the member is sent without it, and no key is compared.
+
+A bundle may carry `key_check`, the check value of the data key it wraps. `sync bundle pull` prints it when the stored bundle carries one and leaves the member out otherwise, and a bundle pushed without it is stored with none. A record or document push may carry `sealing_key_check`, the check value of the key its blob was sealed under: it is sent with the push and is no part of what the connector stores or answers.
+
+The connector's refusals over the data key are JSON errors that carry its `code` beside `error_class`:
+
+- `bundle_changed` (`ImbueCloudKeyBundleChangedError`): the stored bundle is not the one `--if-wrapped-dek` or a rekey's `expected_wrapped_dek` names.
+- `bundle_exists` (`ImbueCloudKeyBundleExistsError`): `--if-absent` found a bundle.
+- `blobs_changed` (`ImbueCloudSealedBlobsChangedError`): a rekey does not list the account's sealed blobs at their stored revisions.
+- `master_password_required` (`ImbueCloudMasterPasswordRequiredError`): the account has no bundle, or would be left with none, and the request concerns a blob only a master password may protect (a document's payload, or the encrypted part of a record that is not on Imbue Cloud).
+- `key_not_current` (`ImbueCloudKeyNotCurrentError`): a push's `sealing_key_check` names a key that is not the account's, or a rekey's names a key other than the one it leaves the account with.
+- `default_key_unavailable` (`ImbueCloudDefaultKeyUnavailableError`): the connector cannot derive the default key.
+- `rotation_not_in_progress` (`ImbueCloudDefaultKeyRotationNotInProgressError`): the operator's default-key rotation sweep was asked of a connector that is not between two secrets. No `sync` verb meets it, only `minds-admin sweep default-key-rotation`.
+
+The `blobs_changed` and `master_password_required` errors also carry `records` (`[{workspace_id}]`) and `documents` (`[{kind, doc_id}]`), naming the rows concerned. Both lists are empty when the refusal names none, as for a record or document push.
 
 ### Account documents
 
@@ -307,14 +354,15 @@ mngr imbue_cloud sync documents pull --kind connection
 # Push one document: revision 1 inserts, otherwise CAS on revision. Only the
 # fields present in the input are sent -- leave encrypted_payload out to keep
 # the stored payload, send it as null to clear it. A revision conflict is a
-# JSON error carrying the server's current row under "stored".
+# JSON error carrying the server's current row under "stored", and so is the
+# refusal of a push to a row of a newer format.
 mngr imbue_cloud sync documents push --input-file document.json
 
 # Tombstone one document (idempotent); emits the stored tombstone.
 mngr imbue_cloud sync documents delete connection conn-<hex>
 ```
 
-A document whose `document_format` is newer than this client's `SUPPORTED_DOCUMENT_FORMAT` should be treated as read-only by consumers; the connector refuses pushes below the stored format (`ImbueCloudRecordFormatTooNewError`) and inserts past the per-kind cap (`ImbueCloudDocumentLimitError`).
+A document whose `document_format` is newer than this client's `SUPPORTED_DOCUMENT_FORMAT` should be treated as read-only by consumers; the connector refuses pushes below the stored format (`ImbueCloudRecordFormatTooNewError`, whose JSON error carries the stored row under `stored`, for a record push as well) and inserts past the per-kind cap (`ImbueCloudDocumentLimitError`).
 
 ## Shared with me (the recipient's side of sharing)
 

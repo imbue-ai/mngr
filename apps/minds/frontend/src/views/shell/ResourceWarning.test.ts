@@ -7,6 +7,7 @@ import {
   classTokensOf,
   deviceResourcesWireView as wireView,
   jsonResponse,
+  platformOverFetch,
   renderDeep,
   renderedText,
 } from "../../testing";
@@ -16,7 +17,7 @@ const DISK_LOW = { resource: "disk", severity: "warning", headline: "Disk space 
 const MEMORY_FULL = { resource: "memory", severity: "warning", headline: "Memory is nearly full", detail: "" } as const;
 
 function storeWith(view: ReturnType<typeof wireView> | null): DeviceResourcesStore {
-  const store = new DeviceResourcesStore(async () => jsonResponse(view));
+  const store = new DeviceResourcesStore(platformOverFetch(async () => jsonResponse(view)));
   store.applyMessage({ view });
   return store;
 }

@@ -1,12 +1,10 @@
 import os
 import signal
-import threading
 from typing import Final
 
 from loguru import logger
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
-from imbue.concurrency_group.concurrency_group import ConcurrencyGroupState
 from imbue.mngr.utils.thread_cleanup import start_mngr_thread
 
 _PARENT_POLL_INTERVAL_SECONDS: Final[float] = 3.0
@@ -17,16 +15,10 @@ _PS_TIMEOUT_SECONDS: Final[float] = 5.0
 
 def _poll_parent_pid_until_changed(
     original_ppid: int,
-    stop_event: threading.Event,
     concurrency_group: ConcurrencyGroup,
 ) -> None:
     """Poll parent PID and send SIGTERM if it changes."""
-    while not stop_event.is_set():
-        stop_event.wait(timeout=_PARENT_POLL_INTERVAL_SECONDS)
-        if stop_event.is_set():
-            break
-        if concurrency_group.state != ConcurrencyGroupState.ACTIVE:
-            break
+    while not concurrency_group.wait_until_exiting(timeout=_PARENT_POLL_INTERVAL_SECONDS):
         current_ppid = os.getppid()
         if current_ppid != original_ppid:
             logger.info(
@@ -60,12 +52,10 @@ def start_parent_death_watcher(concurrency_group: ConcurrencyGroup) -> None:
         return
     logger.debug("Parent death watcher started (parent PID={})", original_ppid)
 
-    stop_event = threading.Event()
-
     start_mngr_thread(
         concurrency_group=concurrency_group,
         target=_poll_parent_pid_until_changed,
-        args=(original_ppid, stop_event, concurrency_group),
+        args=(original_ppid, concurrency_group),
         daemon=True,
         name="parent-death-watcher",
         is_checked=False,
@@ -160,16 +150,10 @@ def is_pid_alive(pid: int) -> bool:
 def _poll_pid_until_dead(
     watched_pid: int,
     watched_description: str,
-    stop_event: threading.Event,
     concurrency_group: ConcurrencyGroup,
 ) -> None:
     """Poll a PID and SIGTERM ourselves when it stops existing."""
-    while not stop_event.is_set():
-        stop_event.wait(timeout=_PARENT_POLL_INTERVAL_SECONDS)
-        if stop_event.is_set():
-            break
-        if concurrency_group.state != ConcurrencyGroupState.ACTIVE:
-            break
+    while not concurrency_group.wait_until_exiting(timeout=_PARENT_POLL_INTERVAL_SECONDS):
         if not is_pid_alive(watched_pid):
             logger.info(
                 "{} (PID {}) no longer exists, sending SIGTERM",
@@ -195,11 +179,10 @@ def start_pid_death_watcher(watched_pid: int, watched_description: str, concurre
         os.kill(os.getpid(), signal.SIGTERM)
         return
     logger.debug("{} death watcher started (PID={})", watched_description, watched_pid)
-    stop_event = threading.Event()
     start_mngr_thread(
         concurrency_group=concurrency_group,
         target=_poll_pid_until_dead,
-        args=(watched_pid, watched_description, stop_event, concurrency_group),
+        args=(watched_pid, watched_description, concurrency_group),
         daemon=True,
         name="pid-death-watcher",
         is_checked=False,
@@ -227,12 +210,10 @@ def start_grandparent_death_watcher(concurrency_group: ConcurrencyGroup) -> None
         return
     logger.debug("Grandparent death watcher started (grandparent PID={})", grandparent_pid)
 
-    stop_event = threading.Event()
-
     start_mngr_thread(
         concurrency_group=concurrency_group,
         target=_poll_pid_until_dead,
-        args=(grandparent_pid, "Grandparent process", stop_event, concurrency_group),
+        args=(grandparent_pid, "Grandparent process", concurrency_group),
         daemon=True,
         name="grandparent-death-watcher",
         is_checked=False,

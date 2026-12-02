@@ -575,3 +575,22 @@ def test_a_first_pass_that_moves_bytes_settles_once(tmp_path: Path, cg: Concurre
     syncer._on_output("Synchronization complete at 13:09:34  (3 items transferred, 0 skipped, 0 failed)", True)
 
     assert reports == [True, False]
+
+
+def test_unison_syncer_never_deletes_in_a_target_whose_deletions_are_blocked(
+    tmp_path: Path, cg: ConcurrencyGroup
+) -> None:
+    syncer = UnisonSyncer(
+        source_root=UnisonRoot(path=tmp_path / "source"),
+        target_root=UnisonRoot(path=tmp_path / "target"),
+        sync_direction=SyncDirection.BOTH,
+        conflict_mode=ConflictMode.NEWER,
+        is_target_deletion_blocked=True,
+        cg=cg,
+    )
+    cmd = syncer._build_unison_command()
+    assert cmd[cmd.index("-nodeletion") + 1] == syncer.target_root.as_root_arg()
+
+
+def test_unison_syncer_carries_deletions_by_default(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    assert "-nodeletion" not in _make_syncer(tmp_path, cg)._build_unison_command()

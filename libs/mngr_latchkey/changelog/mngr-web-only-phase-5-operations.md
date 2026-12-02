@@ -1,0 +1,1 @@
+The permission dialog describes `minds-workspaces-backups-manage` as updating a workspace's backup service and cancelling a waiting update or restore, which is all it still covers: configuring backups, turning them off and toggling their verification are done in Imbue Studio's window. The verb no longer admits `/backup-service/setup/retry`, a route Imbue Studio no longer has.

@@ -7,7 +7,7 @@ Imbue Studio cross-workspace management API (``/api/v1/workspaces/...``) -- list
 reading, creating, destroying, starting/stopping, exporting backups, and
 establishing SSH access against *other* workspaces.
 
-Unlike the :mod:`.predefined` (catalog-backed) sibling, a workspace grant is
+A workspace grant is
 *target-scoped*: the verbs that act on a single workspace (destroy / lifecycle /
 backups-export / ssh) are gated per target workspace id. The dialog lets the
 user pick which verbs to grant and -- when the request names a target workspace
@@ -27,7 +27,6 @@ broad schema. Denial drops the pending record via
 ``DELETE /permission-requests/<id>``.
 """
 
-import json
 from collections.abc import Callable
 from collections.abc import Sequence
 from pathlib import Path
@@ -46,10 +45,10 @@ from imbue.minds.desktop_client.latchkey.gateway_client import REQUEST_TYPE_WORK
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
 from imbue.minds.desktop_client.latchkey.gateway_client import WorkspaceRequestPayload
 from imbue.minds.desktop_client.latchkey.handlers.messaging import MngrMessageSender
+from imbue.minds.desktop_client.latchkey.handlers.resolution import answer_verdict
+from imbue.minds.desktop_client.latchkey.handlers.resolution import carry_grant_to_machine
+from imbue.minds.desktop_client.latchkey.handlers.resolution import deny_request
 from imbue.minds.desktop_client.latchkey.handlers.resolution import gateway_approval_failure_response
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_after_failed_push
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_request
-from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.request_handler import RequestDetailPayload
 from imbue.minds.desktop_client.request_handler import RequestEventHandler
@@ -57,7 +56,6 @@ from imbue.minds.desktop_client.request_handler import UiUnsupportedDetail
 from imbue.minds.desktop_client.request_handler import UiWorkspacePermissionDetail
 from imbue.minds.desktop_client.request_handler import UiWorkspaceVerbChoice
 from imbue.minds.desktop_client.responses import make_json_error_response
-from imbue.minds.desktop_client.responses import make_response
 from imbue.minds.desktop_client.state import get_state
 from imbue.mngr.primitives import AgentId
 from imbue.mngr_latchkey.core import Latchkey
@@ -136,8 +134,6 @@ class WorkspacePermissionGrantHandler(RequestEventHandler):
         ),
     )
 
-    # -- RequestEventHandler interface ---------------------------------------
-
     def handles_request_type(self) -> str:
         return REQUEST_TYPE_WORKSPACE
 
@@ -156,21 +152,19 @@ class WorkspacePermissionGrantHandler(RequestEventHandler):
         self,
         permission_request: StreamedPermissionRequest,
         backend_resolver: BackendResolverInterface,
+        workspace_agent_id: str,
+        workspace_name: str,
     ) -> RequestDetailPayload:
         payload = permission_request.payload
         if not isinstance(payload, WorkspaceRequestPayload):
             return UiUnsupportedDetail(message="Unsupported request type")
-        parsed_agent_id = AgentId(permission_request.agent_id)
-        ws_name = resolve_workspace_display_name(
-            backend_resolver, parsed_agent_id, fallback=permission_request.agent_id
-        )
         target_name = _resolve_target_name(backend_resolver, payload.target_workspace_id)
         requested = set(payload.permissions)
         checked = tuple(verb.permission for verb in WORKSPACE_VERBS if verb.permission in requested)
         return UiWorkspacePermissionDetail(
             request_id=permission_request.request_id,
             agent_id=permission_request.agent_id,
-            ws_name=ws_name,
+            ws_name=workspace_name,
             rationale=permission_request.rationale,
             verbs=tuple(
                 UiWorkspaceVerbChoice(
@@ -191,6 +185,8 @@ class WorkspacePermissionGrantHandler(RequestEventHandler):
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
+        workspace_agent_id: str,
     ) -> Response:
         payload = permission_request.payload
         if not isinstance(payload, WorkspaceRequestPayload):
@@ -205,7 +201,6 @@ class WorkspacePermissionGrantHandler(RequestEventHandler):
             )
 
         request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
         backend_resolver: BackendResolverInterface = get_state().backend_resolver
 
         # Resolve the target the targeted verbs apply to. "selected" pins the
@@ -229,18 +224,16 @@ class WorkspacePermissionGrantHandler(RequestEventHandler):
         except LatchkeyGatewayClientError as e:
             logger.warning("Could not approve minds-workspaces request {} via gateway: {}", request_event_id, e)
             return gateway_approval_failure_response(e)
-        # A remote workspace's machine enforces its own copy of the policy the
-        # gateway just spliced the grant into, so the edit is pushed to it
-        # before the grant is called done. The gateway has already consumed the
-        # pending record, so a machine that will not take it ends the request:
-        # the agent is told the approval did not reach it, never that it may do
-        # something it may not.
-        try:
-            self.push_permissions_to_machine(str(parsed_agent_id))
-        except MachineOperationError as e:
-            return resolve_after_failed_push(
-                self.mngr_message_sender, self.data_dir, request_event_id, parsed_agent_id, e
-            )
+        failure = carry_grant_to_machine(
+            self.push_permissions_to_machine,
+            self.mngr_message_sender,
+            self.data_dir,
+            permission_request,
+            is_kept_on_machine,
+            workspace_agent_id,
+        )
+        if failure is not None:
+            return failure
 
         target_label = (
             _resolve_target_name(backend_resolver, payload.target_workspace_id) or "the selected workspace"
@@ -248,51 +241,29 @@ class WorkspacePermissionGrantHandler(RequestEventHandler):
             else "all workspaces"
         )
         message = _format_granted_message(granted_permissions, target_label)
-        resolve_request(
+        return answer_verdict(
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.GRANTED,
-            message=message,
-        )
-        return make_response(
-            content=json.dumps({"outcome": "GRANTED", "message": message}),
-            media_type="application/json",
+            permission_request,
+            RequestStatus.GRANTED,
+            message,
+            is_kept_on_machine,
         )
 
     def apply_deny_request(
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
     ) -> Response:
         payload = permission_request.payload
         if not isinstance(payload, WorkspaceRequestPayload):
             return make_json_error_response("Unsupported request type", status_code=500)
-        request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
-        # DELETE tolerates 404 -- if the request is already gone we still want to
-        # write the response event and notify the agent.
-        try:
-            self.gateway_client.delete_permission_request(request_event_id)
-        except LatchkeyGatewayClientError as e:
-            logger.warning(
-                "Could not DELETE machine permission request {} from gateway; will rely on next-restart cleanup: {}",
-                request_event_id,
-                e,
-            )
-        message = _format_denied_message()
-        resolve_request(
+        return deny_request(
+            self.gateway_client,
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.DENIED,
-            message=message,
+            permission_request,
+            _format_denied_message(),
+            is_kept_on_machine,
         )
-        return make_response(
-            content=json.dumps({"outcome": "DENIED", "message": message}),
-            media_type="application/json",
-        )
-
-    # -- Internals -----------------------------------------------------------

@@ -24,18 +24,18 @@ import { electronBridge } from "../electron-bridge";
 import type {
   ClientPermissionDecision,
   UiClientPermissionRow,
-  UiClientPermissionWriteRequest,
   UiClientPermissions,
 } from "../generated/ui";
-import type { FetchJson } from "./workspaceOptions";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
 import { errorMessageFromBody } from "./errors";
-import { defaultFetchJson } from "./workspaceOptions";
 
 export type ClientPermissionsLoadStatus =
   "idle" | "loading" | "load_failed" | "ready";
 
 export interface ClientPermissionsModelOptions {
-  fetchJson?: FetchJson;
+  platform?: PlatformAdapter;
   redraw?: () => void;
 }
 
@@ -96,28 +96,17 @@ export function clientPermissionChoiceLabel(
   return clientPermissionDecisionLabel(choice);
 }
 
-function clientPermissionsUrl(agentId: string): string {
-  return `/ui/api/workspaces/${encodeURIComponent(agentId)}/client-permissions`;
-}
-
 /** Store one decision for a workspace, or with null make it defer to the
  * default again, answering the refreshed view. Rejects with the server's
  * reason when the write was refused. */
 export async function putClientPermission(
-  fetchJson: FetchJson,
+  platform: PlatformAdapter,
   agentId: string,
   permission: string,
   decision: ClientPermissionDecision | null,
 ): Promise<UiClientPermissions> {
-  const result = await fetchJson(
-    `${clientPermissionsUrl(agentId)}/${encodeURIComponent(permission)}`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        decision,
-      } satisfies UiClientPermissionWriteRequest),
-    },
+  const result = await askComputer(platform, "hasComputer", (computer) =>
+    computer.clientPermissions.put(agentId, permission, decision),
   );
   if (!result.ok)
     throw new Error(errorMessageFromBody(result.body, `HTTP ${result.status}`));
@@ -133,7 +122,7 @@ export class ClientPermissionsModel {
   /** The permission whose write is in flight, or null. One at a time: the
    * answer is the whole view, so two in flight would fight over the screen. */
   private busyPermission: string | null = null;
-  private readonly fetchJsonImpl: FetchJson;
+  private readonly platform: PlatformAdapter;
   private readonly redrawImpl: () => void;
 
   constructor(
@@ -141,7 +130,7 @@ export class ClientPermissionsModel {
     dependencies: ClientPermissionsModelOptions = {},
   ) {
     this.agentId = agentId;
-    this.fetchJsonImpl = dependencies.fetchJson ?? defaultFetchJson;
+    this.platform = dependencies.platform ?? getPlatform();
     this.redrawImpl = dependencies.redraw ?? m.redraw;
   }
 
@@ -156,7 +145,9 @@ export class ClientPermissionsModel {
     this.status = "loading";
     this.errorMessage = "";
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(clientPermissionsUrl(this.agentId));
+    const result = await askComputer(this.platform, "hasComputer", (computer) =>
+      computer.clientPermissions.get(this.agentId),
+    );
     if (!result.ok) {
       this.status = "load_failed";
       this.errorMessage = errorMessageFromBody(
@@ -199,7 +190,7 @@ export class ClientPermissionsModel {
     this.redrawImpl();
     try {
       this.data = await putClientPermission(
-        this.fetchJsonImpl,
+        this.platform,
         this.agentId,
         permission,
         decision,
@@ -220,7 +211,7 @@ export class ClientPermissionsModel {
 }
 
 export interface ClientPermissionPromptModelOptions {
-  fetchJson?: FetchJson;
+  platform?: PlatformAdapter;
   redraw?: () => void;
   /** How an answer reaches main: the bridge, unless a test listens itself. */
   answer?: (answer: ClientPermissionAnswer) => void;
@@ -246,12 +237,12 @@ export class ClientPermissionPromptModel {
    * reached main, as a one-time one. */
   errorMessage = "";
   private readonly waiting: ClientPermissionAsk[] = [];
-  private readonly fetchJsonImpl: FetchJson;
+  private readonly platform: PlatformAdapter;
   private readonly redrawImpl: () => void;
   private readonly answerImpl: (answer: ClientPermissionAnswer) => void;
 
   constructor(dependencies: ClientPermissionPromptModelOptions = {}) {
-    this.fetchJsonImpl = dependencies.fetchJson ?? defaultFetchJson;
+    this.platform = dependencies.platform ?? getPlatform();
     this.redrawImpl = dependencies.redraw ?? m.redraw;
     this.answerImpl =
       dependencies.answer ??
@@ -297,7 +288,7 @@ export class ClientPermissionPromptModel {
     this.redrawImpl();
     try {
       await putClientPermission(
-        this.fetchJsonImpl,
+        this.platform,
         ask.workspaceId,
         ask.permission,
         decision,

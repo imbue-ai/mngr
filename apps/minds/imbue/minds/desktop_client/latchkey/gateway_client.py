@@ -65,8 +65,8 @@ from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import forward_log_path
 
 # Header names baked into the upstream gateway's wire contract.
-_HEADER_PASSWORD: Final[str] = "X-Latchkey-Gateway-Password"
-_HEADER_PERMISSIONS_OVERRIDE: Final[str] = "X-Latchkey-Gateway-Permissions-Override"
+GATEWAY_PASSWORD_HEADER: Final[str] = "X-Latchkey-Gateway-Password"
+GATEWAY_PERMISSIONS_OVERRIDE_HEADER: Final[str] = "X-Latchkey-Gateway-Permissions-Override"
 
 # Per-line read timeout on the follow stream. Finite (not ``None``) so
 # the consumer thread can exit promptly on shutdown -- a read=None would
@@ -601,8 +601,8 @@ class LatchkeyGatewayClient(MutableModel):
         if self._password is None or self._admin_jwt is None:
             raise LatchkeyGatewayClientNotInitializedError("LatchkeyGatewayClient is not initialized yet.")
         return {
-            _HEADER_PASSWORD: self._password,
-            _HEADER_PERMISSIONS_OVERRIDE: self._admin_jwt,
+            GATEWAY_PASSWORD_HEADER: self._password,
+            GATEWAY_PERMISSIONS_OVERRIDE_HEADER: self._admin_jwt,
         }
 
     def _one_shot_client(self) -> httpx2.Client:
@@ -747,6 +747,12 @@ class LatchkeyGatewayClient(MutableModel):
         pattern over a percent-encoded WebDAV path, the verb set, the traversal
         and mount-root checks -- and a second copy of that in Python would be a
         security decision free to drift.
+
+        Raises:
+            PermissionRequestRefusedError: when the gateway refuses the body
+                (a 400), which is how it answers a path it does not share.
+            LatchkeyGatewayClientError: on any other failure, which says
+                nothing about the path.
         """
         body: dict[str, JsonValue] = {
             "agent_id": agent_id,
@@ -756,6 +762,10 @@ class LatchkeyGatewayClient(MutableModel):
             "target": str(target),
         }
         url, response = self._post_permission_request(body)
+        if response.status_code == _HTTP_STATUS_BAD_REQUEST:
+            raise PermissionRequestRefusedError(
+                f"POST {url} refused the file-sharing request with {response.status_code}: {response.text.strip()}"
+            )
         if response.status_code >= 400:
             raise LatchkeyGatewayClientError(
                 f"POST {url} returned {response.status_code}: {response.text.strip()}",
@@ -770,7 +780,7 @@ class LatchkeyGatewayClient(MutableModel):
         body: Mapping[str, JsonValue],
         request_id: str,
         target: Path,
-    ) -> None:
+    ) -> bool:
         """File on this gateway a request an agent filed with a remote host's machine, under the id the machine gave it.
 
         How a desktop that was offline when the request was filed comes to
@@ -781,6 +791,9 @@ class LatchkeyGatewayClient(MutableModel):
         judges the body as it would have live. A request already pending here
         under ``request_id`` is the one being filed, so a conflict is success.
 
+        Returns whether this call filed the request: ``False`` for one the
+        gateway already held, which is then not the caller's to take back.
+
         Raises:
             PermissionRequestRefusedError: when the gateway refuses the body
                 (a 400), so no desktop will ever take it.
@@ -790,7 +803,7 @@ class LatchkeyGatewayClient(MutableModel):
         url, response = self._post_permission_request({**body, "request_id": request_id, "target": str(target)})
         if response.status_code == _HTTP_STATUS_CONFLICT:
             logger.debug("Permission request {} is already pending on the gateway", request_id)
-            return
+            return False
         if response.status_code == _HTTP_STATUS_BAD_REQUEST:
             raise PermissionRequestRefusedError(
                 f"POST {url} refused permission request {request_id} with {response.status_code}: "
@@ -800,6 +813,7 @@ class LatchkeyGatewayClient(MutableModel):
             raise LatchkeyGatewayClientError(
                 f"POST {url} returned {response.status_code}: {response.text.strip()}",
             )
+        return True
 
     def _post_permission_request(self, body: Mapping[str, JsonValue]) -> tuple[str, httpx2.Response]:
         """``POST /permission-requests`` with ``body``, returning the URL posted to and the gateway's answer.

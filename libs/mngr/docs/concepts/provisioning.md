@@ -25,6 +25,12 @@ mngr create my-agent claude --upload-file ./config.json:/app/config.json
 
 These run after plugin defaults but before the agent starts.
 
+An upload can name the permissions its file is written with, as three or four octal digits after a second colon. A file that holds a credential is then never on the host readable by anyone but its owner, and digits there that are no such mode (`0800`, `0o600`) are refused:
+
+```bash
+mngr create my-agent claude --upload-file ./token.json:/app/token.json:0600
+```
+
 Provisioning is designed to be idempotent--the underlying tool ([pyinfra](https://pyinfra.com/)) [future] and built-in plugins can safely run multiple times without breaking anything. Currently pyinfra is only used as a transport layer, not for idempotent package/file management.
 
 ## Plugin provisioning implementation details

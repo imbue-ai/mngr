@@ -22,6 +22,10 @@ def test_spa_fixture_bootstrap_satisfies_the_wire_models() -> None:
     # The feed the bell reads, whose absence broke the harness outright.
     assert len(snapshot.notifications.entries) > 0
     assert snapshot.notifications.unresolved_count > 0
+    # Every fixture workspace's update row is composed by the page from a state handed over whole.
+    update_facts = snapshot.workspace_updates.facts
+    assert len(update_facts) > 0
+    assert all(facts.row_state is not None for facts in update_facts.values())
     # The form the index page actually inlines, so a field that serializes
     # differently than it validates is caught here too.
     assert "notifications" in bootstrap.model_dump_json()

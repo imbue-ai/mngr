@@ -444,7 +444,7 @@ mngr imbue_cloud machines resize [OPTIONS] MACHINE_REF
 
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
-| `--units` | integer | Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). Any multiple of 8 from 8 to 128; up or down. | None |
+| `--units` | integer | Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). Up or down; Imbue Cloud refuses a size it does not offer and names the ones it does. | None |
 | `--disk-gb` | integer | Desired data-disk size in GB. Grow-only: a value below the current size is refused. | None |
 | `--account` | text | Account email (defaults to the active account) | None |
 | `--connector-url` | text | Override connector URL | None |
@@ -1132,6 +1132,55 @@ mngr imbue_cloud sync scrub-secrets [OPTIONS]
 | `--account` | text | Account email (defaults to the active account) | None |
 | `--connector-url` | text | Override connector URL | None |
 
+## mngr imbue_cloud sync default-key
+
+**Usage:**
+
+```text
+mngr imbue_cloud sync default-key [OPTIONS]
+```
+**Options:**
+
+## Other Options
+
+| Name | Type | Description | Default |
+| ---- | ---- | ----------- | ------- |
+| `--account` | text | Account email (defaults to the active account) | None |
+| `--connector-url` | text | Override connector URL | None |
+
+## mngr imbue_cloud sync sealed-blobs
+
+**Usage:**
+
+```text
+mngr imbue_cloud sync sealed-blobs [OPTIONS]
+```
+**Options:**
+
+## Other Options
+
+| Name | Type | Description | Default |
+| ---- | ---- | ----------- | ------- |
+| `--account` | text | Account email (defaults to the active account) | None |
+| `--connector-url` | text | Override connector URL | None |
+
+## mngr imbue_cloud sync rekey
+
+**Usage:**
+
+```text
+mngr imbue_cloud sync rekey [OPTIONS]
+```
+**Options:**
+
+## Other Options
+
+| Name | Type | Description | Default |
+| ---- | ---- | ----------- | ------- |
+| `--account` | text | Account email (defaults to the active account) | None |
+| `--connector-url` | text | Override connector URL | None |
+| `--input-file` | text | Read the rekey request JSON from this file instead of stdin | None |
+
 ## mngr imbue_cloud sync bundle
 
 **Usage:**
@@ -1174,6 +1223,8 @@ mngr imbue_cloud sync bundle push [OPTIONS]
 | `--account` | text | Account email (defaults to the active account) | None |
 | `--connector-url` | text | Override connector URL | None |
 | `--input-file` | text | Read the bundle JSON from this file instead of stdin | None |
+| `--if-absent` | boolean | Store the bundle only when the account has none yet (fails with the code bundle_exists otherwise) | `False` |
+| `--if-wrapped-dek` | text | Replace the bundle only while the stored one's wrapped_dek is this base64 value (fails with the code bundle_changed otherwise, and when none is stored) | None |
 
 ## mngr imbue_cloud sync bundle delete
 

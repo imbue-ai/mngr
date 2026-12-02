@@ -37,11 +37,14 @@ from imbue.mngr_latchkey.agent_setup import register_agent_for_host
 from imbue.mngr_latchkey.agent_setup import set_registered_agents_for_host
 from imbue.mngr_latchkey.baseline_permissions import ADDITIONAL_SERVICE_SCHEMAS
 from imbue.mngr_latchkey.baseline_permissions import AGENT_BASELINE_PERMISSIONS
+from imbue.mngr_latchkey.baseline_permissions import PERM_PERMISSION_REQUESTS_CHANGED
+from imbue.mngr_latchkey.baseline_permissions import SCOPE_LATCHKEY_SELF
 from imbue.mngr_latchkey.core import AGENT_SIDE_LATCHKEY_PORT
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.core import LatchkeyJwtMintError
 from imbue.mngr_latchkey.migrations.runner import CURRENT_PERMISSIONS_FORMAT_VERSION
 from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import opaque_permissions_dir
@@ -852,7 +855,7 @@ def _stale_host_config(*allowed_agent_ids: str) -> LatchkeyPermissionsConfig:
 
 
 def test_reconcile_adds_missing_baseline_permissions_with_their_schemas() -> None:
-    reconciled = reconcile_baseline_permissions(_stale_host_config())
+    reconciled = reconcile_baseline_permissions(_stale_host_config(), AGENT_BASELINE_PERMISSIONS)
 
     gateway_self = next(rule for rule in reconciled.rules if "latchkey-self" in rule)["latchkey-self"]
     assert "minds-app-version-read" in gateway_self
@@ -872,8 +875,8 @@ def test_reconcile_adds_missing_baseline_permissions_with_their_schemas() -> Non
 
 
 def test_reconcile_is_a_noop_on_an_already_current_file() -> None:
-    current = reconcile_baseline_permissions(_stale_host_config())
-    assert reconcile_baseline_permissions(current) == current
+    current = reconcile_baseline_permissions(_stale_host_config(), AGENT_BASELINE_PERMISSIONS)
+    assert reconcile_baseline_permissions(current, AGENT_BASELINE_PERMISSIONS) == current
 
 
 def test_reconcile_does_not_invent_a_gateway_self_rule_but_still_heals_the_schemas() -> None:
@@ -885,7 +888,7 @@ def test_reconcile_does_not_invent_a_gateway_self_rule_but_still_heals_the_schem
     they are healed on every path.
     """
     config = LatchkeyPermissionsConfig(rules=({"slack-api": ["slack-read-all"]},), schemas={})
-    reconciled = reconcile_baseline_permissions(config)
+    reconciled = reconcile_baseline_permissions(config, AGENT_BASELINE_PERMISSIONS)
     assert reconciled.rules == config.rules
     assert reconciled.schemas == ADDITIONAL_SERVICE_SCHEMAS
 
@@ -1067,3 +1070,38 @@ def test_set_restores_a_missing_gate(tmp_path: Path) -> None:
 
     assert list_registered_agent_ids_for_host(tmp_path, host_id) == {agent_a, agent_b}
     assert set_registered_agents_for_host(tmp_path, host_id, {agent_a, agent_b}) is False
+
+
+def _self_permissions_of_host(tmp_path: Path, host_id: HostId) -> list[str]:
+    config = json.loads(permissions_path_for_host(tmp_path, host_id).read_text())
+    return [name for rule in config["rules"] for name in rule.get(SCOPE_LATCHKEY_SELF, [])]
+
+
+def test_the_policy_a_computer_keeps_of_its_own_lets_the_machine_say_its_requests_changed(tmp_path: Path) -> None:
+    """Only a machine that keeps its own requests calls that route, and only on a policy that is the computer's."""
+    own_policy_host_id, copied_policy_host_id = HostId.generate(), HostId.generate()
+    record_operations_named_by_machine(tmp_path, own_policy_host_id, frozenset({"snapshot", "policy.route"}))
+    record_operations_named_by_machine(tmp_path, copied_policy_host_id, frozenset({"snapshot", "policy.grant"}))
+
+    set_registered_agents_for_host(tmp_path, own_policy_host_id, {AgentId()})
+    set_registered_agents_for_host(tmp_path, copied_policy_host_id, {AgentId()})
+
+    assert PERM_PERMISSION_REQUESTS_CHANGED in _self_permissions_of_host(tmp_path, own_policy_host_id)
+    assert PERM_PERMISSION_REQUESTS_CHANGED not in _self_permissions_of_host(tmp_path, copied_policy_host_id)
+    own_policy = json.loads(permissions_path_for_host(tmp_path, own_policy_host_id).read_text())
+    assert own_policy["schemas"][PERM_PERMISSION_REQUESTS_CHANGED] == {
+        "properties": {"method": {"const": "POST"}, "path": {"const": "/permission-requests/changed"}},
+        "required": ["method", "path"],
+    }
+
+
+def test_a_file_that_becomes_the_computers_own_gains_the_route_when_its_agents_are_next_pinned(tmp_path: Path) -> None:
+    host_id, agent_id = HostId.generate(), AgentId()
+    register_agent_for_host(tmp_path, host_id, agent_id)
+    permissions_before = _self_permissions_of_host(tmp_path, host_id)
+    record_operations_named_by_machine(tmp_path, host_id, frozenset({"policy.route"}))
+
+    is_file_changed = set_registered_agents_for_host(tmp_path, host_id, {agent_id})
+
+    assert is_file_changed
+    assert _self_permissions_of_host(tmp_path, host_id) == [*permissions_before, PERM_PERMISSION_REQUESTS_CHANGED]

@@ -1,0 +1,217 @@
+{
+  "about": [
+    "The cases both makers of a new workspace's host name are tested against: the desktop's backend",
+    "(imbue/minds/desktop_client/host_names.py, resolve_create_host_name) and the web's lifecycle code",
+    "(src/platform/web/lifecycle/duplicateName.ts, createNameOf).",
+    "A case is the name a create was given, as the create hands it over (trimmed, and empty when the form",
+    "left it out), and the host names already in use. 'host_name' is the host name the create's machine",
+    "gets, or null when the name is refused, and 'refusal' is then the sentence the user reads, and null",
+    "otherwise. A typed name makes its host name whatever is in use, so those cases name nothing in use:",
+    "each client refuses a name that is taken in its own words. A name left empty is given the first",
+    "automatic name nothing has. Characters outside ASCII are written as escapes, and each case says",
+    "what they are."
+  ],
+  "slug_max_length": 32,
+  "cases": [
+    {
+      "name": "a_lower_case_word_is_its_own_host_name",
+      "about": "Nothing to change.",
+      "typed": "garden",
+      "host_names_in_use": [],
+      "host_name": "garden",
+      "refusal": null
+    },
+    {
+      "name": "capitals_are_lowered_and_a_space_is_a_dash",
+      "about": "The usual name of two words.",
+      "typed": "My Garden",
+      "host_names_in_use": [],
+      "host_name": "my-garden",
+      "refusal": null
+    },
+    {
+      "name": "a_run_of_punctuation_and_spaces_is_one_dash",
+      "about": "Every run of anything but a letter or a digit collapses to a single dash, and none is kept at the end.",
+      "typed": "Notes: 2026 / Q4!",
+      "host_names_in_use": [],
+      "host_name": "notes-2026-q4",
+      "refusal": null
+    },
+    {
+      "name": "an_underscore_and_a_dot_are_dashes",
+      "about": "A host name holds neither, though the connector takes an underscore.",
+      "typed": "my_project.v2",
+      "host_names_in_use": [],
+      "host_name": "my-project-v2",
+      "refusal": null
+    },
+    {
+      "name": "dashes_at_either_end_are_dropped",
+      "about": "A host name starts and ends on a letter or a digit.",
+      "typed": "--draft--",
+      "host_names_in_use": [],
+      "host_name": "draft",
+      "refusal": null
+    },
+    {
+      "name": "digits_alone_are_a_host_name",
+      "about": "One letter or digit is enough.",
+      "typed": "2026",
+      "host_names_in_use": [],
+      "host_name": "2026",
+      "refusal": null
+    },
+    {
+      "name": "an_accented_letter_is_a_dash",
+      "about": "'Cafe Munch' with e-acute and u-umlaut: only a to z and 0 to 9 are kept.",
+      "typed": "Caf\u00e9 M\u00fcnch",
+      "host_names_in_use": [],
+      "host_name": "caf-m-nch",
+      "refusal": null
+    },
+    {
+      "name": "letters_of_another_script_are_dropped_and_the_digits_kept",
+      "about": "'Tokyo' in kanji, a space, and a year.",
+      "typed": "\u6771\u4eac 2026",
+      "host_names_in_use": [],
+      "host_name": "2026",
+      "refusal": null
+    },
+    {
+      "name": "an_emoji_between_words_is_one_dash_with_its_spaces",
+      "about": "A seedling, which is two code units in UTF-16 and one code point.",
+      "typed": "plants \ud83c\udf31 notes",
+      "host_names_in_use": [],
+      "host_name": "plants-notes",
+      "refusal": null
+    },
+    {
+      "name": "a_kelvin_sign_lowers_to_the_letter_k",
+      "about": "U+212A, whose lower case is the ASCII letter, so it is kept.",
+      "typed": "\u212aelvin",
+      "host_names_in_use": [],
+      "host_name": "kelvin",
+      "refusal": null
+    },
+    {
+      "name": "a_dotted_capital_i_lowers_to_an_i_and_a_mark_that_is_a_dash",
+      "about": "U+0130, whose lower case is the letter i followed by a combining dot.",
+      "typed": "\u0130stanbul",
+      "host_names_in_use": [],
+      "host_name": "i-stanbul",
+      "refusal": null
+    },
+    {
+      "name": "a_name_as_long_as_the_cap_is_kept_whole",
+      "about": "32 letters.",
+      "typed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host_names_in_use": [],
+      "host_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refusal": null
+    },
+    {
+      "name": "a_longer_name_is_cut_at_the_cap",
+      "about": "40 letters, of which 32 are kept.",
+      "typed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "host_names_in_use": [],
+      "host_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refusal": null
+    },
+    {
+      "name": "a_cut_that_ends_on_a_dash_drops_the_dash",
+      "about": "31 letters, a space and a word: the cut falls right after the dash the space made.",
+      "typed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa tail",
+      "host_names_in_use": [],
+      "host_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "refusal": null
+    },
+    {
+      "name": "a_cut_inside_later_words_keeps_what_fits",
+      "about": "30 letters and three more words of one letter: the cut falls after the first of them.",
+      "typed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b c d",
+      "host_names_in_use": [],
+      "host_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-b",
+      "refusal": null
+    },
+    {
+      "name": "a_name_is_cut_after_its_runs_are_collapsed",
+      "about": "Two letters with 40 spaces between them: the spaces are one dash before anything is cut.",
+      "typed": "a                                        b",
+      "host_names_in_use": [],
+      "host_name": "a-b",
+      "refusal": null
+    },
+    {
+      "name": "punctuation_alone_is_refused",
+      "about": "Nothing a host name can hold.",
+      "typed": "!!!",
+      "host_names_in_use": [],
+      "host_name": null,
+      "refusal": "Workspace name must include at least one letter or number."
+    },
+    {
+      "name": "dashes_alone_are_refused",
+      "about": "A dash is kept only between letters or digits.",
+      "typed": "---",
+      "host_names_in_use": [],
+      "host_name": null,
+      "refusal": "Workspace name must include at least one letter or number."
+    },
+    {
+      "name": "an_emoji_alone_is_refused",
+      "about": "A seedling.",
+      "typed": "\ud83c\udf31",
+      "host_names_in_use": [],
+      "host_name": null,
+      "refusal": "Workspace name must include at least one letter or number."
+    },
+    {
+      "name": "letters_of_another_script_alone_are_refused",
+      "about": "'Tokyo' in kanji.",
+      "typed": "\u6771\u4eac",
+      "host_names_in_use": [],
+      "host_name": null,
+      "refusal": "Workspace name must include at least one letter or number."
+    },
+    {
+      "name": "spaces_alone_are_refused_when_they_were_not_trimmed_away",
+      "about": "A create trims the name it is given, so this is an empty name by then; handed over as it is, it is a name with no letter or digit.",
+      "typed": "   ",
+      "host_names_in_use": [],
+      "host_name": null,
+      "refusal": "Workspace name must include at least one letter or number."
+    },
+    {
+      "name": "an_empty_name_is_the_first_automatic_name",
+      "about": "The automatic name is always numbered.",
+      "typed": "",
+      "host_names_in_use": [],
+      "host_name": "workspace-1",
+      "refusal": null
+    },
+    {
+      "name": "an_empty_name_is_numbered_even_when_only_the_bare_base_is_in_use",
+      "about": "The bare base is nobody's automatic name, so it takes no number away.",
+      "typed": "",
+      "host_names_in_use": ["workspace"],
+      "host_name": "workspace-1",
+      "refusal": null
+    },
+    {
+      "name": "an_empty_name_takes_the_first_gap",
+      "about": "A number a destroyed workspace left is used before a higher one.",
+      "typed": "",
+      "host_names_in_use": ["workspace-1", "workspace-3", "garden"],
+      "host_name": "workspace-2",
+      "refusal": null
+    },
+    {
+      "name": "an_empty_name_takes_the_next_number_when_there_is_no_gap",
+      "about": "Three automatic names in use.",
+      "typed": "",
+      "host_names_in_use": ["workspace-1", "workspace-2", "workspace-3"],
+      "host_name": "workspace-4",
+      "refusal": null
+    }
+  ]
+}

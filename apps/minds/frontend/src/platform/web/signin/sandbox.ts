@@ -1,0 +1,246 @@
+// The service of one sign-in sandbox, as the tab calls it: the seven routes
+// of section 4.5 of
+// specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md.
+//
+// A sandbox answers at an address of its own, which is no origin of the
+// page's: a request names the whole address, carries the control token
+// unless it asks for the sandbox's health, never carries a cookie, and is
+// given up after a time of its own, so that nothing the tab does waits on a
+// sandbox that has gone.
+
+import type { CatalogRegistration } from "../../machine/operations";
+import { bodyFromText, jsonFromText } from "../../result";
+import type { ClientResult, RequestResult } from "../../result";
+
+/** How a request reaches an address that is not the page's own. */
+export type AddressFetcher = (
+  address: string,
+  init: RequestInit,
+) => Promise<Response>;
+
+/** A wait that can be called off. */
+export type CancellableSchedule = (
+  callback: () => void,
+  delayMs: number,
+) => () => void;
+
+/** What a sandbox needs before any service is named. */
+export interface SandboxSession {
+  /** The key the sandbox's store is under: 32 bytes, base64. */
+  readonly latchkey_key: string;
+  /** A `browser_state.json.enc` under that key, base64, or null for an empty browser. */
+  readonly browser_state: string | null;
+  readonly fingerprint_seed: string | null;
+  readonly timezone: string | null;
+}
+
+export interface SandboxSignInRequest {
+  readonly service: string;
+  readonly account: string | null;
+  readonly is_new_account: boolean;
+  /** How the machine registered the service, for one it registered itself. */
+  readonly registration: CatalogRegistration | null;
+}
+
+export const SANDBOX_SIGN_IN_STATES = [
+  "IDLE",
+  "RUNNING",
+  "SUCCEEDED",
+  "FAILED",
+  "CANCELLED",
+] as const;
+
+export type SandboxSignInState = (typeof SANDBOX_SIGN_IN_STATES)[number];
+
+export interface SandboxSignInStatus {
+  /** A word this build does not know is kept as it came. */
+  readonly state: SandboxSignInState | string;
+  /** The account the sign-in stored: "" is a service's unnamed default. */
+  readonly account: string | null;
+  /** Latchkey's reason for a sign-in that failed, where it gave one. */
+  readonly detail: string | null;
+}
+
+/** The one account a sign-in stored, and the store that holds it, under the
+ * session's key. */
+export interface SandboxResult {
+  readonly account: string;
+  readonly bundle: {
+    readonly store: string;
+    readonly data_format_version: string;
+  };
+}
+
+export interface SandboxBrowserState {
+  readonly browser_state: string | null;
+}
+
+export interface SandboxClient {
+  /** Whether the sandbox's service and its Screen are both up. */
+  health(): Promise<ClientResult<unknown>>;
+  /** Install the session, in place of one sent before. */
+  putSession(session: SandboxSession): Promise<ClientResult<unknown>>;
+  startSignIn(request: SandboxSignInRequest): Promise<ClientResult<unknown>>;
+  signInStatus(): Promise<ClientResult<SandboxSignInStatus>>;
+  cancelSignIn(): Promise<ClientResult<unknown>>;
+  result(): Promise<ClientResult<SandboxResult>>;
+  browserState(): Promise<ClientResult<SandboxBrowserState>>;
+}
+
+export interface SandboxClientDeps {
+  /** The bare origin the sandbox's service answers at. */
+  readonly controlUrl: string;
+  readonly controlToken: string;
+  readonly fetch: AddressFetcher;
+  readonly schedule: CancellableSchedule;
+}
+
+// How long each call may take. A session and a browser state are megabytes
+// over the person's own connection, and a cancel waits for the browser to end.
+const HEALTH_TIMEOUT_MS = 5_000;
+const STATUS_TIMEOUT_MS = 10_000;
+const START_TIMEOUT_MS = 30_000;
+const CANCEL_TIMEOUT_MS = 15_000;
+const RESULT_TIMEOUT_MS = 30_000;
+const SESSION_TIMEOUT_MS = 60_000;
+const BROWSER_STATE_TIMEOUT_MS = 60_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStringOrNull(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isSignInStatus(body: unknown): body is SandboxSignInStatus {
+  return (
+    isRecord(body) &&
+    typeof body["state"] === "string" &&
+    isStringOrNull(body["account"]) &&
+    isStringOrNull(body["detail"])
+  );
+}
+
+function isResult(body: unknown): body is SandboxResult {
+  if (!isRecord(body) || typeof body["account"] !== "string") return false;
+  const bundle = body["bundle"];
+  return (
+    isRecord(bundle) &&
+    typeof bundle["store"] === "string" &&
+    typeof bundle["data_format_version"] === "string"
+  );
+}
+
+function isBrowserState(body: unknown): body is SandboxBrowserState {
+  return isRecord(body) && isStringOrNull(body["browser_state"]);
+}
+
+const UNANSWERED: RequestResult = {
+  ok: false,
+  status: 0,
+  body: null,
+  answeredBy: "nobody",
+};
+
+function read<T>(
+  result: RequestResult,
+  isShaped: (body: unknown) => body is T,
+): ClientResult<T> {
+  if (!result.ok) return result;
+  if (!isShaped(result.body))
+    return {
+      ok: false,
+      status: 502,
+      body: { error: "The sandbox's answer could not be read." },
+      answeredBy: "upstream",
+    };
+  return { ok: true, status: result.status, body: result.body };
+}
+
+export function createSandboxClient(deps: SandboxClientDeps): SandboxClient {
+  async function answered(
+    path: string,
+    init: RequestInit,
+    isTokenSent: boolean,
+    signal: AbortSignal,
+  ): Promise<RequestResult> {
+    try {
+      const response = await deps.fetch(`${deps.controlUrl}${path}`, {
+        ...init,
+        headers: {
+          ...(init.body === undefined
+            ? {}
+            : { "Content-Type": "application/json" }),
+          ...(isTokenSent
+            ? { Authorization: `Bearer ${deps.controlToken}` }
+            : {}),
+        },
+        credentials: "omit",
+        signal,
+      });
+      const text = await response.text();
+      if (response.ok)
+        return {
+          ok: true,
+          status: response.status,
+          body: jsonFromText(text),
+        };
+      return {
+        ok: false,
+        status: response.status,
+        body: bodyFromText(text),
+        answeredBy: "upstream",
+      };
+    } catch {
+      return UNANSWERED;
+    }
+  }
+
+  /** One call, given up after `timeoutMs`: the request is ended, and the
+   * call reads as one nobody answered. */
+  function call(
+    path: string,
+    timeoutMs: number,
+    init: RequestInit = {},
+    isTokenSent = true,
+  ): Promise<RequestResult> {
+    const controller = new AbortController();
+    return new Promise<RequestResult>((resolve) => {
+      const callOff = deps.schedule(() => {
+        controller.abort();
+        resolve(UNANSWERED);
+      }, timeoutMs);
+      void answered(path, init, isTokenSent, controller.signal).then(
+        (result) => {
+          callOff();
+          resolve(result);
+        },
+      );
+    });
+  }
+
+  const sending = (method: string, body: unknown): RequestInit => ({
+    method,
+    body: JSON.stringify(body),
+  });
+
+  return {
+    health: () => call("/health", HEALTH_TIMEOUT_MS, {}, false),
+    putSession: (session) =>
+      call("/session", SESSION_TIMEOUT_MS, sending("PUT", session)),
+    startSignIn: (request) =>
+      call("/sign-in", START_TIMEOUT_MS, sending("POST", request)),
+    signInStatus: async () =>
+      read(await call("/sign-in", STATUS_TIMEOUT_MS), isSignInStatus),
+    cancelSignIn: () =>
+      call("/sign-in/cancel", CANCEL_TIMEOUT_MS, sending("POST", {})),
+    result: async () =>
+      read(await call("/result", RESULT_TIMEOUT_MS), isResult),
+    browserState: async () =>
+      read(
+        await call("/browser-state", BROWSER_STATE_TIMEOUT_MS),
+        isBrowserState,
+      ),
+  };
+}

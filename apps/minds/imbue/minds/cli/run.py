@@ -26,6 +26,7 @@ provisioned where the container reaches it over its docker bridge).
 import os
 import platform
 import secrets
+import socket
 import tempfile
 import threading
 import webbrowser
@@ -63,6 +64,7 @@ from imbue.minds.config.loader import resolve_client_config_path
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
 from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.agent_creator import AgentCreator
+from imbue.minds.desktop_client.agent_creator import sweep_orphaned_initial_data_copies
 from imbue.minds.desktop_client.agent_creator import sweep_orphaned_scratch_clones
 from imbue.minds.desktop_client.api_key_store import generate_api_key
 from imbue.minds.desktop_client.api_socket import ApiSocketError
@@ -76,7 +78,6 @@ from imbue.minds.desktop_client.app import start_system_interface_health_probe_l
 from imbue.minds.desktop_client.app import start_workspace_update_loops
 from imbue.minds.desktop_client.app_install import AppInstallOutcome
 from imbue.minds.desktop_client.app_install import AppSource
-from imbue.minds.desktop_client.app_install import build_welcome_chat_app_handover
 from imbue.minds.desktop_client.app_install import install_app_in_workspace
 from imbue.minds.desktop_client.app_record import app_record_path
 from imbue.minds.desktop_client.app_record import build_app_record
@@ -112,6 +113,7 @@ from imbue.minds.desktop_client.forward_identity import ForwardHeadersFile
 from imbue.minds.desktop_client.forward_identity import ForwardIdentityPublisher
 from imbue.minds.desktop_client.forward_identity import remove_legacy_forward_identity_file
 from imbue.minds.desktop_client.full_disk_access_probe import start_full_disk_access_probe
+from imbue.minds.desktop_client.host_access_material import ed25519_public_key_line
 from imbue.minds.desktop_client.host_names import read_configured_host_name_base
 from imbue.minds.desktop_client.host_timezone import read_host_timezone
 from imbue.minds.desktop_client.identity_records import IDENTITY_CACHE_FILENAME
@@ -121,16 +123,28 @@ from imbue.minds.desktop_client.laptop_agent_types_seed import seed_laptop_agent
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClient
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClientError
 from imbue.minds.desktop_client.latchkey.handlers.accounts import AccountsPermissionGrantHandler
-from imbue.minds.desktop_client.latchkey.handlers.custom_service import CustomServiceGrantHandler
 from imbue.minds.desktop_client.latchkey.handlers.file_sharing import FileSharingGrantHandler
 from imbue.minds.desktop_client.latchkey.handlers.messaging import MngrMessageSender
-from imbue.minds.desktop_client.latchkey.handlers.predefined import LatchkeyPermissionGrantHandler
 from imbue.minds.desktop_client.latchkey.handlers.remote_execution import RemoteExecutionGrantHandler
 from imbue.minds.desktop_client.latchkey.handlers.workspace import WorkspacePermissionGrantHandler
+from imbue.minds.desktop_client.latchkey.latchkey_access import LatchkeyAccess
+from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
+from imbue.minds.desktop_client.latchkey.local_doorway import choose_local_doorway_addresses
+from imbue.minds.desktop_client.latchkey.local_doorway import decide_is_local_doorway_enabled
+from imbue.minds.desktop_client.latchkey.local_doorway import desktop_gateway_directory_preparer
+from imbue.minds.desktop_client.latchkey.local_doorway import doorway_source_for_machines
+from imbue.minds.desktop_client.latchkey.local_doorway import resolve_doorway_binary
+from imbue.minds.desktop_client.latchkey.local_doorway import resolve_doorway_machine_package_directory
+from imbue.minds.desktop_client.latchkey.local_doorway import resolve_local_doorway_answer_key_path
+from imbue.minds.desktop_client.latchkey.local_doorway import resolve_local_doorway_setting
 from imbue.minds.desktop_client.latchkey.machine_access import MachineAccess
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_request_sync import MachineRequestSync
+from imbue.minds.desktop_client.latchkey.machine_requests import MachineHeldRequests
+from imbue.minds.desktop_client.latchkey.machine_requests import MachineRequestsReader
+from imbue.minds.desktop_client.latchkey.owner_operations import fetch_well_known_json
 from imbue.minds.desktop_client.latchkey.pending_requests import GatewayPendingRequests
+from imbue.minds.desktop_client.latchkey.pending_requests import MachineAwarePendingRequests
 from imbue.minds.desktop_client.latchkey.permission_requests_consumer import PermissionRequestsConsumer
 from imbue.minds.desktop_client.latchkey_auto_register import LatchkeyAutoRegister
 from imbue.minds.desktop_client.lima_image_prefetch import LimaImageCreateGate
@@ -158,24 +172,26 @@ from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHe
 from imbue.minds.desktop_client.turn_credentials import ConnectorTurnCredentialClient
 from imbue.minds.desktop_client.turn_credentials import TurnCredentialBroker
 from imbue.minds.desktop_client.ui_api_settings import apply_account_settings_change_side_effects
-from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
-from imbue.minds.desktop_client.welcome_chat import make_chat_app_forward_route
+from imbue.minds.desktop_client.update_channel import read_release_channel
 from imbue.minds.desktop_client.workspace_defaults import DEFAULT_WORKSPACE_TEMPLATE_GIT_URL
 from imbue.minds.desktop_client.workspace_defaults import FALLBACK_BRANCH
 from imbue.minds.desktop_client.workspace_defaults import is_local_workspace_defaults_opt_in
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.desktop_client.workspace_facts_migration import migrate_per_workspace_facts
+from imbue.minds.desktop_client.workspace_label_follow import write_records_to_labels
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.desktop_client.workspace_record_store import read_device_label
 from imbue.minds.desktop_client.workspace_recovery import ProviderErrorConnectivityTrigger
 from imbue.minds.desktop_client.workspace_recovery import WorkspaceSshEndpointSource
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_service_route import make_workspace_service_forward_route
 from imbue.minds.desktop_client.workspace_template_cache import TEMPLATE_CACHE_DIRNAME
 from imbue.minds.desktop_client.workspace_template_cache import make_workspace_template_cache
 from imbue.minds.desktop_client.workspace_template_cache import resolve_release_tag_commit
 from imbue.minds.envs.docker_cleanup import DockerCleanupError
 from imbue.minds.envs.docker_cleanup import start_active_env_state_container
-from imbue.minds.primitives import CreateAttemptId
+from imbue.minds.errors import LocalDoorwayError
 from imbue.minds.primitives import OneTimeCode
 from imbue.minds.primitives import OutputFormat
 from imbue.minds.utils.mngr_caller import MngrCaller
@@ -198,7 +214,9 @@ from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.device_metadata import build_device_metadata_env
 from imbue.mngr_latchkey.devices import DesktopDeviceId
+from imbue.mngr_latchkey.devices import DesktopDeviceIdentity
 from imbue.mngr_latchkey.forward_supervisor import LatchkeyForwardSupervisor
+from imbue.mngr_latchkey.remote.sign_in_store import remove_sign_in_stores_left_behind
 from imbue.mngr_latchkey.services_catalog import ServicesCatalog
 
 # How long `minds run` waits for the spawned `mngr forward` plugin to report
@@ -299,6 +317,8 @@ def run(
     # so macOS can exclude them from Time Machine and reclaim the cache.
     data_directory = minds_dir_for_role(MindsPathRole.STATE, root_name)
     minds_config = MindsConfig(data_dir=data_directory)
+    # Read before anything is started, so a value that cannot be read ends the run with nothing to undo.
+    local_doorway_setting = resolve_local_doorway_setting(os.environ, minds_config.get_use_local_doorway())
     paths = InstallationPaths(
         data_dir=data_directory,
         log_root=minds_dir_for_role(MindsPathRole.LOGS, root_name),
@@ -347,6 +367,9 @@ def run(
         mngr_cli_events_dir=get_default_cli_events_log_dir(mngr_host_dir),
     )
     client_env_config = load_client_config(client_config_path)
+    is_local_doorway_enabled = decide_is_local_doorway_enabled(
+        local_doorway_setting, client_env_config.is_doorway_on_by_default, resolve_doorway_binary(os.environ)
+    )
     connector_url_str = str(client_env_config.connector_url).rstrip("/")
     output_format: OutputFormat = ctx.obj.get("output_format", OutputFormat.HUMAN)
 
@@ -385,6 +408,10 @@ def run(
         raise click.ClickException(str(exc)) from exc
     if socket_location.is_fallback:
         logger.info("The canonical API socket path is too long for this platform; using {}", socket_location.path)
+
+    # No Imbue Studio of this tier is running a sign-in (the guard above), so a sign-in's directory found now
+    # was left by a run that ended in the middle of one.
+    remove_sign_in_stores_left_behind(latchkey.plugin_data_dir)
 
     # Mint a fresh central Imbue Studio API key for this process. The same
     # value is handed to the latchkey gateway's ``minds-api-proxy``
@@ -429,6 +456,50 @@ def run(
     # its very first session (a failure aborts startup).
     device_id = get_or_create_device_id(data_directory, mngr_host_dir)
 
+    # What the gateway's ``minds-api-proxy`` extension reads from the environment, whichever
+    # process is the gateway's parent.
+    minds_api_proxy_env = {
+        MINDS_API_PROXY_URL_ENV_VAR: f"http://127.0.0.1:{port}",
+        MINDS_API_PROXY_KEY_ENV_VAR: minds_api_key,
+    }
+
+    # With the setting on, this process runs the gateway itself, as the doorway,
+    # and the forward below is told its port instead of starting ``latchkey gateway``.
+    local_doorway: LocalDoorway | None = None
+    if is_local_doorway_enabled:
+        # The identity the forward gives the gateway it starts itself.
+        local_device = DesktopDeviceIdentity(device_id=DesktopDeviceId(str(device_id)), hostname=socket.gethostname())
+        local_doorway = LocalDoorway(
+            doorway_binary=resolve_doorway_binary(os.environ),
+            latchkey=latchkey,
+            device=local_device,
+            prepare_directory=desktop_gateway_directory_preparer(
+                latchkey, local_device.device_id, root_concurrency_group
+            ),
+            addresses=choose_local_doorway_addresses(latchkey.listen_host, data_directory, tier),
+            answer_key_path=resolve_local_doorway_answer_key_path(data_directory),
+            # The gateway inside the doorway reads the same two things from its environment that
+            # the gateway the forward starts does: where this app's API is, and this computer's
+            # device id, which a rule that should hold on this computer only gates on.
+            extra_env={**minds_api_proxy_env, **build_device_metadata_env(str(device_id))},
+            parent_pid=os.getpid(),
+            concurrency_group=root_concurrency_group,
+        )
+        logger.info(
+            "  Local doorway: on (agents {}, signed listener {}, owner side {})",
+            local_doorway.addresses.agent_port,
+            local_doorway.addresses.signed_port,
+            local_doorway.addresses.owner_socket_path,
+        )
+
+    doorway_package_directory = resolve_doorway_machine_package_directory(os.environ)
+    if client_env_config.is_doorway_on_by_default and doorway_package_directory is None:
+        logger.info(
+            "This env creates workspaces on the doorway by default, but this build has no doorway package to "
+            "install on a machine, so its creates use the latchkey gateway's package. Build it with "
+            "`just doorway-package` in a checkout."
+        )
+
     # Build the supervisor once and keep the handle: the startup restart runs on
     # the background thread below, and the same instance is held in the app state
     # so the provider-change request handlers can ``bounce()`` it mid-session
@@ -452,9 +523,23 @@ def run(
         # The forward exits on its own when this process is gone, so a crash
         # here never leaves a gateway and its tunnels running headless.
         parent_pid=os.getpid(),
+        gateway_port=None if local_doorway is None else local_doorway.addresses.agent_port,
+        # The doorway's signed listener reaches each workspace this computer serves through a second
+        # tunnel beside the gateway's.
+        signed_listener_port=None if local_doorway is None else local_doorway.addresses.signed_port,
+        # Named whether or not this computer runs the doorway: a machine runs
+        # whichever generation it was created for.
+        doorway_package_directory=doorway_package_directory,
+        # The channel is the one this install is on as the app starts: a machine follows it from the
+        # install on, and a switch made later reaches a forward once the app has been started again.
+        doorway_source=doorway_source_for_machines(
+            client_env_config.doorway_repository,
+            read_release_channel(
+                data_directory, is_update_feed_configured=client_env_config.update_feed_base_url is not None
+            ),
+        ),
         extra_env={
-            MINDS_API_PROXY_URL_ENV_VAR: f"http://127.0.0.1:{port}",
-            MINDS_API_PROXY_KEY_ENV_VAR: minds_api_key,
+            **minds_api_proxy_env,
             # A host's permissions file is shared with the user's other computers, so a rule
             # that should hold on this one only has to be able to gate on its device id.
             **build_device_metadata_env(str(device_id)),
@@ -562,24 +647,22 @@ def run(
             # operations also run on background threads (an auto-registration
             # push), where ``get_state()``'s ``current_app`` is unbound.
             backend_resolver=backend_resolver,
-        )
+        ),
+        local_owner_socket_path=None if local_doorway is None else local_doorway.addresses.owner_socket_path,
+        mngr_host_dir=mngr_host_dir,
     )
     # Loading the provider set imports every installed provider plugin, which is
     # seconds of work; started here so the first Permissions tab open finds it
     # done rather than paying for it under a spinner.
     machine_operator.access.warm()
     services_catalog = ServicesCatalog(latchkey_directory=latchkey.latchkey_directory, is_including_every_machine=True)
-    latchkey_permission_handler = LatchkeyPermissionGrantHandler(
+    latchkey_access = LatchkeyAccess(
         data_dir=data_directory,
         latchkey=latchkey,
         services_catalog=services_catalog,
-        mngr_message_sender=mngr_message_sender,
         gateway_client=gateway_client,
-        carry_grant_to_machine=machine_operator.connect_service_with_permissions,
-        carry_grant_and_desktop_egress_rules_to_machine=(
-            machine_operator.connect_service_with_permissions_and_desktop_egress_rules
-        ),
-        refresh_machine_copies=machine_operator.refresh,
+        mngr_message_sender=mngr_message_sender,
+        fetch_well_known_json=fetch_well_known_json,
     )
     push_permissions_to_machine = machine_operator.push_permissions
     file_sharing_handler = FileSharingGrantHandler(
@@ -602,18 +685,6 @@ def run(
         gateway_client=gateway_client,
         mngr_message_sender=mngr_message_sender,
         push_permissions_to_machine=push_permissions_to_machine,
-    )
-    custom_service_handler = CustomServiceGrantHandler(
-        data_dir=data_directory,
-        latchkey=latchkey,
-        gateway_client=gateway_client,
-        services_catalog=services_catalog,
-        mngr_message_sender=mngr_message_sender,
-        carry_grant_to_machine=machine_operator.connect_service_with_permissions,
-        carry_grant_and_desktop_egress_rules_to_machine=(
-            machine_operator.connect_service_with_permissions_and_desktop_egress_rules
-        ),
-        refresh_machine_copies=machine_operator.refresh,
     )
     remote_execution_handler = RemoteExecutionGrantHandler(
         data_dir=data_directory,
@@ -670,6 +741,7 @@ def run(
         device_label=read_device_label(),
         connection_store=connection_store,
     )
+    connection_store.check_account_key = workspace_record_store.reconcile_key_bundle
     session_store = MultiAccountSessionStore(
         data_dir=data_directory,
         cli=imbue_cloud_cli,
@@ -725,7 +797,7 @@ def run(
     # the observe producer it spawns reads the provider set once at startup.
     root_concurrency_group.start_new_thread(
         _restart_supervisor_then_prewarm_gateway_client,
-        args=(latchkey_forward_supervisor, gateway_client),
+        args=(latchkey_forward_supervisor, gateway_client, local_doorway),
         name="mngr-latchkey-supervisor-and-gateway-init",
     )
 
@@ -751,9 +823,24 @@ def run(
         on_shared_workspaces_changed=lambda: sync_scheduler.kick(),
     )
     forward_identity.rebuild()
+    # A workspace's record names the key the doorway that serves it signs its answers with. This computer's
+    # doorway's is asked for at each write, bound only now because the publisher of what is shared exists;
+    # a machine's doorway's is written as that doorway reports it.
+    workspace_record_store.local_doorway_answer_key_for = lambda agent_id: _local_doorway_answer_key_for_workspace(
+        machine_operator, local_doorway, forward_identity, agent_id
+    )
+    machine_operator.record_machine_answer_key = session_store.set_reported_doorway_answer_key_in_record
     # The one answer to "what permission requests are pending?": gateway-backed
-    # reads plus the verdict index seeded from the response event log.
-    pending_requests = GatewayPendingRequests.load(gateway_client=gateway_client, data_dir=data_directory)
+    # reads plus the verdict index seeded from the response event log, and what
+    # each machine that keeps its own requests was last read to hold.
+    own_pending_requests = GatewayPendingRequests.load(gateway_client=gateway_client, data_dir=data_directory)
+    machine_held_requests = MachineHeldRequests()
+    pending_requests = MachineAwarePendingRequests(
+        own_queue=own_pending_requests,
+        held_requests=machine_held_requests,
+        plugin_data_dir=latchkey.plugin_data_dir,
+        device_id=str(device_id),
+    )
 
     # Spawn the plugin and attach the envelope consumer that feeds the
     # surviving resolver from the plugin's stdout stream. We no longer
@@ -915,31 +1002,27 @@ def run(
     # Pending-create-attempt records: written before each ``mngr create`` spawns and
     # deleted only once discovery confirms the workspace, so a quit/crash
     # mid-create can no longer orphan a Lima/Docker VM silently. The sweep
-    # callback performs that discovery-confirmed deletion; the startup
-    # reconciler (started below) repairs whatever a previous session left.
+    # callback (registered once the creator exists) performs that
+    # discovery-confirmed deletion; the startup reconciler (started below)
+    # repairs whatever a previous session left.
     pending_create_attempt_store = PendingCreateAttemptStore(records_dir=paths.data_dir / "pending_create_attempts")
-    backend_resolver.add_on_change_callback(
-        PendingCreateAttemptDiscoverySweep(store=pending_create_attempt_store, backend_resolver=backend_resolver)
-    )
 
     # The proxy signs its TLS leaves with the local CA it keeps under this host
     # dir, which is the one it was spawned with; every probe of it pins that CA.
     forward_ca_cert_path = local_ca_cert_path(mngr_host_dir)
-    # Shared by the welcome chat's seed and the settings that live only in a workspace's chat app.
-    chat_app_route = make_chat_app_forward_route(mngr_forward_port, preauth_cookie, forward_ca_cert_path)
-    # Shared by the agent creator (it seeds a finished attempt's workspace when a seed is owed) and the
-    # creation page's route (it asks for the seed, and waits on it while the page is open).
-    welcome_chat_seeder = WelcomeChatSeeder(
-        mngr_caller=mngr_caller,
-        backend_resolver=backend_resolver,
-        chat_app_route=chat_app_route,
+    workspace_service_route = make_workspace_service_forward_route(
+        mngr_forward_port, preauth_cookie, forward_ca_cert_path
     )
-    # Materializes the workspace profile snapshot (spec section 8): on create (below, riding
-    # the creator's done hook right after the welcome chat is seeded, with the device's zone
-    # for the once-at-create timezone file), on each sync pass (the scheduler below), and on
-    # association change (the PATCH route marks the hash stale and kicks the scheduler).
+    # One client for every caller of a workspace's own routes, so they share what each workspace says it serves.
+    workspace_routes_client = WorkspaceRoutesClient(route=workspace_service_route)
+    # Materializes the workspace profile snapshot (spec section 8) into a workspace on a template
+    # from before the workspace routes, which the front end writes it through otherwise: on create
+    # (below, where the creator finishes a workspace whose template ignored its initial data, with
+    # the device's zone for the once-at-create timezone file), on each sync pass (the scheduler
+    # below), and on association change (the PATCH route marks the hash stale and kicks the scheduler).
     workspace_profile_writer = WorkspaceProfileWriter(
         mngr_caller=mngr_caller,
+        workspace_routes=workspace_routes_client,
         backend_resolver=backend_resolver,
         session_store=session_store,
         settings_store=account_settings_store,
@@ -949,6 +1032,7 @@ def run(
 
     agent_creator = AgentCreator(
         paths=paths,
+        workspace_routes=workspace_routes_client,
         server_port=port,
         imbue_cloud_cli=imbue_cloud_cli,
         latchkey=latchkey,
@@ -965,15 +1049,27 @@ def run(
         # workspace list re-renders its creating/interrupted/failed rows
         # without waiting for a discovery tick.
         on_create_attempts_changed=backend_resolver.notify_change,
-        on_create_attempt_done=lambda create_attempt_id, workspace_agent_id: _finish_create_attempt(
-            welcome_chat_seeder, workspace_profile_writer, create_attempt_id, workspace_agent_id
-        ),
-        app_installer=lambda create_attempt_id, workspace_agent_id, app_source: _install_app_for_create_attempt(
-            mngr_caller, backend_resolver, welcome_chat_seeder, create_attempt_id, workspace_agent_id, app_source
+        app_installer=lambda workspace_agent_id, app_source: _install_app_for_create_attempt(
+            mngr_caller, backend_resolver, workspace_agent_id, app_source
         ),
         backup_quota_evictor_factory=lambda account_email: _resolve_backup_quota_evictor(
             session_store, workspace_record_store, paths, imbue_cloud_cli, account_email
         ),
+        # CLEANUP: remove the two below, with the creator's fields they fill, once SECURITY_FLOOR_VERSION
+        # reaches the first template release in which a workspace applies its own initial data. Each is used
+        # only for a new workspace whose template ignored the initial data it was handed, as is
+        # ``report_backup_setup_failure``, which ``app.py`` binds.
+        write_profile_of_older_template=lambda agent_id: _write_profile_of_older_template(
+            workspace_profile_writer, agent_id
+        ),
+        note_backup_credentials_set=lambda agent_id: session_store.set_backup_credentials_in_record(str(agent_id)),
+    )
+    backend_resolver.add_on_change_callback(
+        PendingCreateAttemptDiscoverySweep(
+            store=pending_create_attempt_store,
+            backend_resolver=backend_resolver,
+            live_create_attempt_ids=agent_creator.live_in_flight_create_attempt_ids,
+        )
     )
 
     # The sync loop holds the agent creator (a create in flight defers an
@@ -985,7 +1081,7 @@ def run(
         resolver=backend_resolver,
         forward_identity=forward_identity,
         on_shares_retired_elsewhere=lambda no_longer_shared: _clear_shares_retired_elsewhere(
-            no_longer_shared, imbue_cloud_cli, session_store, backend_resolver
+            no_longer_shared, imbue_cloud_cli, session_store, backend_resolver, workspace_routes_client
         ),
         # Newly-materialized SSH material (a cloud workspace unlocked/synced
         # from another install) and a refreshed account session are picked up
@@ -997,9 +1093,13 @@ def run(
         connection_store=connection_store,
         settings_store=account_settings_store,
         shared_with_me_store=shared_with_me_store,
+        machine_operator=machine_operator,
         workspace_profile_writer=workspace_profile_writer,
         flush_workspace_fact_writes=lambda: flush_pending_backup_verification_writes(
-            workspace_facts_cache, mngr_caller=mngr_caller, backend_resolver=backend_resolver
+            workspace_facts_cache,
+            mngr_caller=mngr_caller,
+            backend_resolver=backend_resolver,
+            workspace_routes=workspace_routes_client,
         ),
         provider_materializer=provider_materializer,
         imbue_cloud_cli=imbue_cloud_cli,
@@ -1048,6 +1148,13 @@ def run(
     root_concurrency_group.start_new_thread(
         target=lambda: sweep_orphaned_scratch_clones(Path(tempfile.gettempdir())),
         name="startup-scratch-clone-sweep",
+        is_checked=False,
+    )
+    # The same exit leaves the copies of a create's initial data behind, which can hold the credentials of the
+    # user's own backup storage.
+    root_concurrency_group.start_new_thread(
+        target=lambda: sweep_orphaned_initial_data_copies(Path(tempfile.gettempdir())),
+        name="startup-initial-data-sweep",
         is_checked=False,
     )
 
@@ -1100,21 +1207,20 @@ def run(
         notification_dispatcher=notification_dispatcher,
         paths=paths,
         configured_host_name_base=configured_host_name_base,
-        welcome_chat_seeder=welcome_chat_seeder,
-        chat_app_route=chat_app_route,
+        workspace_service_route=workspace_service_route,
+        workspace_routes_client=workspace_routes_client,
         envelope_stream_consumer=consumer,
         session_store=session_store,
         minds_config=minds_config,
         client_env_config=client_env_config,
         pending_requests=pending_requests,
         request_event_handlers=(
-            latchkey_permission_handler,
             file_sharing_handler,
             workspace_permission_handler,
             accounts_permission_handler,
-            custom_service_handler,
             remote_execution_handler,
         ),
+        latchkey_access=latchkey_access,
         server_port=port,
         mngr_forward_port=mngr_forward_port,
         mngr_forward_preauth_cookie=preauth_cookie,
@@ -1127,6 +1233,7 @@ def run(
         minds_api_key=minds_api_key,
         session_preauth_cookie=session_preauth_cookie,
         latchkey_forward_supervisor=latchkey_forward_supervisor,
+        local_doorway=local_doorway,
         machine_operator=machine_operator,
         discovery_health_watchdog=discovery_health_watchdog,
         mngr_caller=mngr_caller,
@@ -1158,6 +1265,16 @@ def run(
     # local edit; bound only now because the surfaces it touches (the update
     # detector, the channel publisher) live on the app built above.
     sync_scheduler.on_account_settings_changed = lambda: apply_account_settings_change_side_effects(app)
+    # The slot a colour pick writes under lives on the app's state, so the pass
+    # that makes labels follow their records is bound once that exists.
+    sync_scheduler.write_records_to_labels = lambda user_ids: write_records_to_labels(
+        workspace_record_store,
+        user_ids,
+        mngr_caller=mngr_caller,
+        backend_resolver=backend_resolver,
+        color_writes=get_state(app).workspace_color_writes,
+        workspace_routes=workspace_routes_client,
+    )
 
     # Background loop driving the discovery-pipeline watchdog: polls snapshot
     # freshness, runs the producer bounce -> restart remediations on a stall, and
@@ -1214,13 +1331,27 @@ def run(
     machine_request_sync = MachineRequestSync(
         access=machine_operator.access,
         gateway_client=gateway_client,
-        pending_requests=pending_requests,
+        pending_requests=own_pending_requests,
         device_id=DesktopDeviceId(str(device_id)),
         concurrency_group=root_concurrency_group,
     )
     backend_resolver.add_on_change_callback(machine_request_sync.notice_topology_change)
     machine_request_sync.start()
     get_state(app).machine_request_sync = machine_request_sync
+    # A machine that keeps its own requests is read instead: as it appears in
+    # discovery, periodically, and whenever this computer's doorway says its
+    # requests changed.
+    machine_requests_reader = MachineRequestsReader(
+        held_requests=machine_held_requests,
+        machine_operator=machine_operator,
+        backend_resolver=backend_resolver,
+        local_owner_socket_path=None if local_doorway is None else local_doorway.addresses.owner_socket_path,
+        on_change=backend_resolver.notify_change,
+        concurrency_group=root_concurrency_group,
+    )
+    backend_resolver.add_on_change_callback(machine_requests_reader.notice_topology_change)
+    machine_requests_reader.start()
+    get_state(app).machine_requests_reader = machine_requests_reader
 
     if not no_browser:
         # Open the URL that carries the one-time code rather than the bare
@@ -1310,52 +1441,28 @@ def _enable_profile_writer(profile_path: Path, log_dir: Path) -> None:
     enable_writer(profile_path, process_name="minds run")
 
 
-def _finish_create_attempt(
-    welcome_chat_seeder: WelcomeChatSeeder,
-    workspace_profile_writer: WorkspaceProfileWriter,
-    create_attempt_id: CreateAttemptId,
-    workspace_agent_id: AgentId,
-) -> None:
-    """The creator's done hook: seed the welcome chat when it is owed, then materialize the profile snapshot.
-
-    The snapshot write rides right after the seed (spec section 8.2) and carries the device's
-    zone for the once-at-create timezone file (spec section 8.4).
-    """
-    welcome_chat_seeder.seed_if_owed(create_attempt_id, workspace_agent_id)
-    workspace_profile_writer.write_profile_for_create(workspace_agent_id, read_host_timezone())
+def _write_profile_of_older_template(workspace_profile_writer: WorkspaceProfileWriter, agent_id: AgentId) -> None:
+    """Write into a new workspace whose template ignored its initial data, by this app's command, whichever of
+    the profile snapshot and the once-at-create timezone file (spec section 8.4; the device's zone) the
+    workspace's status names no route for. A workspace that serves both routes is written by the front end when
+    it is opened."""
+    workspace_profile_writer.write_profile_for_create(agent_id, read_host_timezone())
 
 
 def _install_app_for_create_attempt(
     mngr_caller: MngrCaller,
     backend_resolver: BackendResolverInterface,
-    welcome_chat_seeder: WelcomeChatSeeder,
-    create_attempt_id: CreateAttemptId,
     workspace_agent_id: AgentId,
     app_source: AppSource,
 ) -> AppInstallOutcome:
-    """The creator's app installer: install the app into the new workspace, and hand it to the welcome chat.
-
-    The handover is held before the attempt is done, so whichever seed of the attempt's welcome
-    chat runs (the creator's done hook, or the creation page's) carries it.
-    """
-    outcome = install_app_in_workspace(
-        mngr_caller, build_agent_address(workspace_agent_id, backend_resolver), app_source
+    """The creator's app installer: install the app into the new workspace, where the installer hands it to
+    the workspace's first chat."""
+    return install_app_in_workspace(
+        mngr_caller,
+        build_agent_address(workspace_agent_id, backend_resolver),
+        app_source,
+        is_handed_over_to_first_chat=True,
     )
-    welcome_chat_seeder.hold_app_handover(create_attempt_id, build_welcome_chat_app_handover(app_source, outcome))
-    return outcome
-
-
-def _clear_shares_retired_elsewhere(
-    no_longer_shared_by_user_id: Mapping[str, Sequence[str]],
-    imbue_cloud_cli: ImbueCloudCli,
-    session_store: MultiAccountSessionStore,
-    backend_resolver: BackendResolverInterface,
-) -> None:
-    cleared = clear_materials_of_shares_retired_elsewhere(
-        no_longer_shared_by_user_id, imbue_cloud_cli, session_store, backend_resolver
-    )
-    if cleared:
-        logger.info("Cleared the share materials of {} workspace(s) whose share was retired elsewhere", len(cleared))
 
 
 def _resolve_backup_quota_evictor(
@@ -1380,6 +1487,44 @@ def _resolve_backup_quota_evictor(
         user_id=str(account.user_id),
         account_email=account_email,
     )
+
+
+def _local_doorway_answer_key_for_workspace(
+    machine_operator: MachineOperator,
+    local_doorway: LocalDoorway | None,
+    forward_identity: ForwardIdentityPublisher,
+    agent_id: str,
+) -> str | None:
+    """The key this computer's doorway signs its answers with, for a workspace that doorway serves to the web.
+
+    That is a workspace this computer hosts with no machine of its own, and
+    only while it is shared, which is when a web client has answers to
+    check. The doorway signs with the one key for every such workspace. None
+    for every other workspace: a machine's doorway serves it, with a key of
+    its own that is written as that doorway reports it, or no doorway does.
+    """
+    if (
+        local_doorway is None
+        or not forward_identity.is_marked_shared(agent_id)
+        or not machine_operator.is_hosted_on_this_computer(agent_id)
+    ):
+        return None
+    answer_key = local_doorway.read_answer_key()
+    return ed25519_public_key_line(answer_key) if answer_key is not None else None
+
+
+def _clear_shares_retired_elsewhere(
+    no_longer_shared_by_user_id: Mapping[str, Sequence[str]],
+    imbue_cloud_cli: ImbueCloudCli,
+    session_store: MultiAccountSessionStore,
+    backend_resolver: BackendResolverInterface,
+    workspace_routes: WorkspaceRoutesClient | None,
+) -> None:
+    cleared = clear_materials_of_shares_retired_elsewhere(
+        no_longer_shared_by_user_id, imbue_cloud_cli, session_store, backend_resolver, workspace_routes
+    )
+    if cleared:
+        logger.info("Cleared the share materials of {} workspace(s) whose share was retired elsewhere", len(cleared))
 
 
 def _build_latchkey(data_directory: Path) -> Latchkey:
@@ -1425,8 +1570,9 @@ def _sleep_then_open(url: str, delay: float = 1.0) -> None:
 def _restart_supervisor_then_prewarm_gateway_client(
     supervisor: LatchkeyForwardSupervisor,
     gateway_client: LatchkeyGatewayClient,
+    local_doorway: LocalDoorway | None,
 ) -> None:
-    """Restart the latchkey supervisor, then pre-warm the gateway client.
+    """Start the doorway when this process runs one, restart the latchkey supervisor, then pre-warm the gateway client.
 
     Order matters: the gateway client's ``ensure_initialized`` reads
     the bound port from the supervisor's on-disk record, so it must
@@ -1442,7 +1588,19 @@ def _restart_supervisor_then_prewarm_gateway_client(
     alongside as ``LATCHKEY_EXTENSION_MINDS_API_KEY`` so the proxy
     can inject ``Authorization: Bearer <key>`` on every forwarded
     request.
+
+    With a doorway to run, a forward an earlier run left behind is stopped
+    before the doorway starts: starting it prepares the latchkey directory,
+    which nothing else may be serving meanwhile. A doorway that does not come
+    up is logged and left to its own watch, which keeps trying; the forward is
+    started on its port all the same.
     """
+    if local_doorway is not None:
+        supervisor.stop()
+        try:
+            local_doorway.start()
+        except LocalDoorwayError as e:
+            logger.error("Could not start the doorway of this computer: {}", e)
     _restart_mngr_latchkey_forward_supervisor(supervisor)
     try:
         gateway_client.ensure_initialized()

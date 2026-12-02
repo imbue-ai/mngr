@@ -17,11 +17,14 @@
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
-import type { UiAccountEntry, UiWorkspaceEntry } from "../../channel/messages";
+import type { Capabilities } from "../../platform/capabilities";
+import { getPlatform } from "../../platform/current";
+import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messages";
 import { accountEmailLabelFor } from "../../models/accounts";
 import { AccountsDetailModel } from "../../models/accountsDetail";
 import type { ErrorAction } from "../../models/errors";
 import { errorFromException } from "../../models/errors";
+import { runningWorkspaceIdsOf } from "../../models/heldSettings";
 import type { SettingsSection } from "../../models/settings";
 import { findShareCoachMark } from "../../models/sharePanel";
 import { SettingsModel } from "../../models/settings";
@@ -37,7 +40,7 @@ import type { IconName } from "../components/icons";
 import { Spinner } from "../components/Spinner";
 import { navEntryClass, splitPane } from "../components/SplitPane";
 import { AccountCard } from "./settings/AccountCard";
-import type { MasterPasswordState } from "./settings/SettingsSections";
+import { newWorkspaceChannelSection } from "./settings/NewWorkspaceChannel";
 import { studioSettingsPanel } from "./settings/SettingsSections";
 import { SharedWorkspaceAbout } from "./settings/SharedWorkspaceAbout";
 import type { SettingsPlace, SettingsTab, WorkspaceSettingsGroup as WorkspaceGroupName } from "./settings/settings-route";
@@ -46,15 +49,22 @@ import { PermissionsTab, permissionsNav } from "./workspace/PermissionsTab";
 import { WorkspaceSettingsGroup, updatesNavDot } from "./workspace/SettingsGroups";
 import { ShareTab, sharingNav } from "./workspace/ShareTab";
 
-const TABS: readonly { id: SettingsTab; icon: IconName; label: string }[] = [
-  { id: "studio", icon: "globe", label: "Studio" },
+/** `needs` names the capability a tab or a page of one needs: a platform without it does not list it. */
+const TABS: readonly { id: SettingsTab; icon: IconName; label: string; needs?: keyof Capabilities }[] = [
+  // The app's own settings are kept on the user's computer.
+  { id: "studio", icon: "globe", label: "Studio", needs: "hasComputer" },
   { id: "accounts", icon: "user", label: "Accounts" },
   { id: "workspace", icon: "panels-top-left", label: "Workspace & apps" },
 ];
 
-const WORKSPACE_ENTRIES: readonly { id: WorkspaceGroupName; icon: IconName; label: string }[] = [
+const WORKSPACE_ENTRIES: readonly {
+  id: WorkspaceGroupName;
+  icon: IconName;
+  label: string;
+  needs?: keyof Capabilities;
+}[] = [
   { id: "general", icon: "info", label: "General" },
-  { id: "permissions", icon: "key", label: "Permissions" },
+  { id: "permissions", icon: "key", label: "Permissions", needs: "hasMachinePermissions" },
   { id: "sharing", icon: "share", label: "Sharing" },
   { id: "backup", icon: "cloud", label: "Backup" },
   { id: "updates", icon: "restart", label: "Updates" },
@@ -126,11 +136,17 @@ export function pickedRow(
   return rowFor(place.settingsWorkspace, place.app) ?? rowFor(place.behindWorkspace, null) ?? rows[0] ?? null;
 }
 
+function isOffered(needs: keyof Capabilities | undefined): boolean {
+  return needs === undefined || getPlatform().capabilities[needs];
+}
+
 /** The tab Settings shows: the one the URL asks for, else the workspace's when Settings was opened over one and
- * Studio's from Home. The Workspace & apps tab has nothing to show without a workspace to pick. */
+ * Studio's from Home. The Workspace & apps tab has nothing to show without a workspace to pick, and a platform
+ * that keeps no settings of the app's own opens on Accounts in Studio's place. */
 function shownTabFor(place: SettingsPlace, picked: PickableRow | null): SettingsTab {
-  const asked = place.tab ?? (place.behindWorkspace !== null ? "workspace" : "studio");
-  return asked === "workspace" && picked === null ? "studio" : asked;
+  const fallback: SettingsTab = getPlatform().capabilities.hasComputer ? "studio" : "accounts";
+  const asked = place.tab ?? (place.behindWorkspace !== null ? "workspace" : fallback);
+  return (asked === "workspace" && picked === null) || (asked === "studio" && fallback !== "studio") ? fallback : asked;
 }
 
 function navEntry(isSelected: boolean, onclick: () => void, children: m.Children, attrs: m.Attributes = {}): m.Children {
@@ -156,9 +172,10 @@ function loadingLine(text: string): m.Children {
 }
 
 export function SettingsPage(): m.Component {
-  const studio = new SettingsModel();
+  const studio = new SettingsModel(undefined, undefined, (accountId) =>
+    runningWorkspaceIdsOf(getAppContext().stores.workspaces.workspaces, accountId),
+  );
   const accountsDetail = new AccountsDetailModel();
-  const masterPasswordState: MasterPasswordState = { newPassword: "", confirmPassword: "" };
   // The workspace the Workspace & apps tab speaks for, and its two reads. Permissions has its own, so an
   // unreachable gateway cannot take General, Backup and Updates down (nor they it).
   let workspaceModel: WorkspaceOptionsModel | null = null;
@@ -192,7 +209,11 @@ export function SettingsPage(): m.Component {
     if (permissions === null) {
       // Constructed but not loaded: the Permissions page reads on its first mount, so opening General never
       // touches the gateway.
-      permissions = new PermissionsModel(agentId);
+      permissions = new PermissionsModel(agentId, {
+        // A grant that names another workspace is shown by that workspace's name.
+        workspaceNameOf: (workspaceId) =>
+          getAppContext().stores.workspaces.accentEntry(workspaceId)?.name || null,
+      });
       // The request popup answers a request; this is what shows the list it was in, so the popup reaches the list
       // through the shell.
       getAppContext().shell.registerWaitingRequestList(permissions);
@@ -249,7 +270,7 @@ export function SettingsPage(): m.Component {
       studio.activeSection !== "updates" &&
       studio.activeSection !== "display" &&
       studio.activeSection !== "keyboard-shortcuts";
-    if (studio.overview !== null || !isPayloadNeeded) return studioSettingsPanel(studio, masterPasswordState);
+    if (studio.overview !== null || !isPayloadNeeded) return studioSettingsPanel(studio);
     if (studio.loadFailure !== null) {
       return m(ErrorNotice, {
         id: "settings-load-error",
@@ -282,16 +303,18 @@ export function SettingsPage(): m.Component {
           { "data-settings-account": account.user_id },
         ),
       ),
-      m(
-        "button#settings-add-account",
-        {
-          type: "button",
-          class: navEntryClass(false) + " text-secondary",
-          disabled: webLogin.isOpen,
-          onclick: () => void webLogin.start("", { isClosedOnSignIn: true }),
-        },
-        [m(Icon16, { name: "plus", extra: "shrink-0" }), webLogin.isOpen ? "Opening browser…" : "Add account"],
-      ),
+      getPlatform().capabilities.hasMultipleAccounts
+        ? m(
+            "button#settings-add-account",
+            {
+              type: "button",
+              class: navEntryClass(false) + " text-secondary",
+              disabled: webLogin.isOpen,
+              onclick: () => void webLogin.start("", { isClosedOnSignIn: true }),
+            },
+            [m(Icon16, { name: "plus", extra: "shrink-0" }), webLogin.isOpen ? "Opening browser…" : "Add account"],
+          )
+        : null,
     ];
   }
 
@@ -313,6 +336,7 @@ export function SettingsPage(): m.Component {
           ? m("p#settings-no-accounts", { class: "text-secondary" }, "No accounts logged in.")
           : m("div", { key: selected.user_id }, m(AccountCard, { model: accountsDetail, account: selected })),
       ]),
+      newWorkspaceChannelSection(),
     ];
   }
 
@@ -359,7 +383,7 @@ export function SettingsPage(): m.Component {
   function ownedWorkspaceRail(agentId: string, group: WorkspaceGroupName, place: SettingsPlace): m.Children {
     const { stores } = getAppContext();
     const { model, permissions: currentPermissions } = modelsFor(agentId);
-    return WORKSPACE_ENTRIES.map((entry) => [
+    return WORKSPACE_ENTRIES.filter((entry) => isOffered(entry.needs)).map((entry) => [
       navEntry(
         entry.id === group,
         () => rememberSettingsPlace({ group: entry.id, focus: null }),
@@ -422,7 +446,8 @@ export function SettingsPage(): m.Component {
       // The connections everyone invited reaches. A reminder, so it is left out while they are not known rather
       // than holding the page for the read, and asked for only once the first sharing read has something to draw
       // or has failed: the read is a round trip into the workspace that would otherwise compete with it.
-      if (!model.share.isSharingDocumentLoading) currentPermissions.ensureLoaded();
+      if (getPlatform().capabilities.hasMachinePermissions && !model.share.isSharingDocumentLoading)
+        currentPermissions.ensureLoaded();
       const connections =
         currentPermissions.status === "ready" && currentPermissions.data !== null
           ? currentPermissions.data.connections
@@ -463,6 +488,7 @@ export function SettingsPage(): m.Component {
     oninit(): void {
       const { shell } = getAppContext();
       syncAccountsWhileShown();
+      if (!getPlatform().capabilities.hasComputer) return;
       void studio.load(shell.accountId);
       // Desktop-only, and independent of the /ui/api settings payload: the update state and the zoom live in the
       // Electron main process, not the backend.
@@ -485,7 +511,9 @@ export function SettingsPage(): m.Component {
       const rows = pickableRows(stores.workspaces.workspaces);
       const picked = pickedRow(rows, place, (anyId) => stores.workspaces.entryByAnyId(anyId));
       const tab = shownTabFor(place, picked);
-      const shownTabs = TABS.filter((entry) => entry.id !== "workspace" || picked !== null);
+      const shownTabs = TABS.filter(
+        (entry) => isOffered(entry.needs) && (entry.id !== "workspace" || picked !== null),
+      );
 
       let rail: m.Children = null;
       let content: m.Children = null;
@@ -518,7 +546,11 @@ export function SettingsPage(): m.Component {
           content = m("div", { key: `about:${picked.entry.id}` }, m(SharedWorkspaceAbout, { entry: picked.entry }));
         } else {
           const agentId = picked.entry.id;
-          const group = place.group ?? "general";
+          const askedGroup = place.group ?? "general";
+          // A page this platform does not list gives way to General.
+          const group = WORKSPACE_ENTRIES.some((entry) => entry.id === askedGroup && isOffered(entry.needs))
+            ? askedGroup
+            : "general";
           const { model, permissions: currentPermissions } = modelsFor(agentId);
           syncSharePlace(model, place);
           // Every channel `requests` frame redraws mithril, so reconciling here keeps the waiting list live without

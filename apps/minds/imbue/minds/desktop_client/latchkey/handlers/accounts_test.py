@@ -177,6 +177,8 @@ def test_build_request_detail_payload_carries_the_rationale(tmp_path: Path) -> N
     payload = handler.build_request_detail_payload(
         permission_request=event,
         backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        workspace_agent_id=event.agent_id,
+        workspace_name="asking-ws",
     )
 
     if not isinstance(payload, UiAccountsPermissionDetail):

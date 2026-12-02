@@ -31,6 +31,7 @@ from pydantic import AnyUrl
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import SecretStr
+from pydantic import ValidationError
 from tenacity import RetryCallState
 from tenacity import Retrying
 from tenacity import retry_if_exception
@@ -50,6 +51,7 @@ from imbue.imbue_common.suspension import was_suspended_since
 from imbue.mngr.primitives import PublishedPortDeclaration
 from imbue.mngr_imbue_cloud.connector.session_store import decode_jwt_exp
 from imbue.mngr_imbue_cloud.data_types import LeaseAttributes
+from imbue.mngr_imbue_cloud.data_types import SyncRekeyRequest
 from imbue.mngr_imbue_cloud.data_types import VerificationEmailSendResult
 from imbue.mngr_imbue_cloud.errors import CLIENT_TOO_OLD_FALLBACK_MESSAGE
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAccountDeletedError
@@ -68,18 +70,25 @@ from imbue.mngr_imbue_cloud.errors import ImbueCloudBucketNotFoundError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudCleanupGrantBudgetError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudClientTooOldError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudConnectorError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudDefaultKeyRotationNotInProgressError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudDefaultKeyUnavailableError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudDeviceCodeRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudDocumentLimitError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudDocumentNotFoundError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudEmailNotVerifiedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyBundleChangedError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyBundleExistsError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyNotCurrentError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudLeaseUnavailableError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudMasterPasswordRequiredError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudPaidListError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudPlanRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudQuotaExceededError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudRateLimitedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudRecordFormatTooNewError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSealedBlobsChangedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudShareError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudShareRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudSyncConflictError
@@ -96,6 +105,8 @@ from imbue.mngr_imbue_cloud.errors import WorkspaceHasNoStopError
 from imbue.mngr_imbue_cloud.errors import WorkspaceStopKindRouteUnavailableError
 from imbue.mngr_imbue_cloud.errors import WorkspacesEndpointUnavailableError
 from imbue.mngr_imbue_cloud.primitives import MAX_SUPPORTED_BOX_GENERATION
+from imbue.mngr_imbue_cloud.wire import WireModelT
+from imbue.mngr_imbue_cloud.wire import describe_problems_without_values
 from imbue.mngr_imbue_cloud.wire import parse_wire_entries
 from imbue.mngr_imbue_cloud.wire import validate_wire
 from imbue.mngr_imbue_cloud.wire_types import AccountInfo
@@ -106,6 +117,7 @@ from imbue.mngr_imbue_cloud.wire_types import BackupRepositoryInfo
 from imbue.mngr_imbue_cloud.wire_types import BackupStorageUsage
 from imbue.mngr_imbue_cloud.wire_types import BrowserSessionCode
 from imbue.mngr_imbue_cloud.wire_types import ContactEntry
+from imbue.mngr_imbue_cloud.wire_types import DefaultKeyRotationSweepBatch
 from imbue.mngr_imbue_cloud.wire_types import InvitationOutcomeEntry
 from imbue.mngr_imbue_cloud.wire_types import InvitationResult
 from imbue.mngr_imbue_cloud.wire_types import LeaseResult
@@ -136,9 +148,12 @@ from imbue.mngr_imbue_cloud.wire_types import SignupCodeCreated
 from imbue.mngr_imbue_cloud.wire_types import SignupCodeInfo
 from imbue.mngr_imbue_cloud.wire_types import StorageCleanupGrant
 from imbue.mngr_imbue_cloud.wire_types import StorageRecheckResult
+from imbue.mngr_imbue_cloud.wire_types import SyncDefaultKey
 from imbue.mngr_imbue_cloud.wire_types import SyncDocument
 from imbue.mngr_imbue_cloud.wire_types import SyncKeyBundle
 from imbue.mngr_imbue_cloud.wire_types import SyncRecordsListing
+from imbue.mngr_imbue_cloud.wire_types import SyncRekeyResult
+from imbue.mngr_imbue_cloud.wire_types import SyncSealedBlobs
 from imbue.mngr_imbue_cloud.wire_types import SyncWorkspaceRecord
 from imbue.mngr_imbue_cloud.wire_types import UserIdentity
 from imbue.mngr_imbue_cloud.wire_types import WorkspaceInfo
@@ -1050,9 +1065,11 @@ class ImbueCloudConnectorClient(MutableModel):
         """Record a machine resize (applied at the machine's next start); returns the recorded sizes.
 
         The response is the connector's recorded state: current/target units
-        and disk. Raises the structured quota error on a 403, and a plain
-        connector error naming the refusal (allowed-size set, disk shrink,
-        ``starting`` state) on a 400/409.
+        and disk. Raises the structured quota error on a 403, and on a 400/409
+        a connector error whose message is the connector's own sentence for the
+        refusal (the allowed-size set, a disk shrink, the ``starting`` state):
+        the connector alone knows which sizes it offers, so its words are what
+        a caller shows.
         """
         response = self._send(
             "POST",
@@ -1069,6 +1086,8 @@ class ImbueCloudConnectorClient(MutableModel):
                 "(Imbue-internal: `minds-admin env deploy`)."
             )
         self._raise_if_quota_exceeded(response)
+        if response.status_code in (400, 409):
+            raise ImbueCloudConnectorError(_detail_from_response(response))
         return self._check(response, ImbueCloudConnectorError)
 
     def admin_release_workspace(self, admin_key: SecretStr, host_db_id: str) -> str:
@@ -1659,10 +1678,11 @@ class ImbueCloudConnectorClient(MutableModel):
                 return {}
             try:
                 return response.json()
-            except ValueError as exc:
+            except ValueError:
+                # The answer may be a repository's credentials cut short, so none of it is quoted.
                 raise ImbueCloudBackupRepositoryError(
-                    f"Connector returned non-JSON response: {response.text[:200]}"
-                ) from exc
+                    f"Connector returned a non-JSON response ({len(response.content)} bytes)"
+                ) from None
         if response.status_code in (401, 403):
             raise ImbueCloudAuthError(f"Unauthenticated ({response.status_code}): {response.text[:300]}")
         detail = _detail_from_response(response)
@@ -1690,7 +1710,7 @@ class ImbueCloudConnectorClient(MutableModel):
             json={"workspace_id": workspace_id},
             timeout=KEY_OP_TIMEOUT_SECONDS,
         )
-        return validate_wire(BackupRepositoryCredentials, self._check_backup_repository(response))
+        return _parse_backup_repository_credentials(self._check_backup_repository(response))
 
     def list_backup_repositories(self, access_token: SecretStr) -> list[BackupRepositoryInfo]:
         response = self._send(
@@ -1714,7 +1734,7 @@ class ImbueCloudConnectorClient(MutableModel):
             headers=self._bearer(access_token),
             timeout=KEY_OP_TIMEOUT_SECONDS,
         )
-        return validate_wire(BackupRepositoryCredentials, self._check_backup_repository(response))
+        return _parse_backup_repository_credentials(self._check_backup_repository(response))
 
     def destroy_backup_repository(
         self,
@@ -2174,6 +2194,24 @@ class ImbueCloudConnectorClient(MutableModel):
         )
         return self._check_admin_account(response, email)
 
+    def admin_reset_master_password(self, admin_api_key: SecretStr, email: str) -> dict[str, Any]:
+        """Support's reset of a lost master password: delete the account's key bundle and strip its sealed blobs.
+
+        Answers what was discarded (``bundle_deleted``, ``records_stripped``,
+        ``documents_stripped``). A repeat answers zeros, so the request is
+        not sent again after a transport error that may have followed its
+        arrival: the retry's zeros would hide what the first attempt discarded.
+        """
+        response = self._send(
+            "POST",
+            self._url(f"{self._admin_account_path(email)}/reset-master-password"),
+            exc_cls=ImbueCloudAccountError,
+            idempotent=False,
+            headers=self._bearer(admin_api_key),
+            timeout=KEY_OP_TIMEOUT_SECONDS,
+        )
+        return self._check_admin_account(response, email)
+
     def admin_start_workspace(self, admin_api_key: SecretStr, host_db_id: str) -> dict[str, Any]:
         """Operator start of one stopped workspace (idempotent, like the owner start; no quota check)."""
         response = self._send(
@@ -2343,7 +2381,47 @@ class ImbueCloudConnectorClient(MutableModel):
         )
         return self._check(response, ImbueCloudAccountError)
 
-    # Workspace sync (records + account key bundle)
+    def admin_run_default_key_rotation_sweep(
+        self,
+        admin_api_key: SecretStr,
+        # The ``next_after_user_id`` of the batch before; None for the first batch.
+        after_user_id: str | None,
+        # How many accounts the batch takes up; None for the connector's default.
+        limit: int | None,
+    ) -> DefaultKeyRotationSweepBatch:
+        """Run one batch of the default-key rotation sweep (operator tool).
+
+        The connector seals again, under each account's current default key,
+        every record part that is under its previous one. A batch that is
+        repeated seals nothing again, so transport-level retries are safe.
+        Raises :class:`ImbueCloudDefaultKeyRotationNotInProgressError` when
+        the connector is not between two secrets.
+        """
+        params: dict[str, str] = {}
+        if after_user_id is not None:
+            params["after_user_id"] = after_user_id
+        if limit is not None:
+            params["limit"] = str(limit)
+        response = self._send(
+            "POST",
+            self._url("/admin/sweep/default-key-rotation"),
+            exc_cls=ImbueCloudSyncError,
+            headers=self._bearer(admin_api_key),
+            params=params or None,
+            timeout=ADMIN_SWEEP_TIMEOUT_SECONDS,
+        )
+        if _is_route_not_served(response):
+            raise ImbueCloudConnectorError(
+                "This connector does not serve the default-key rotation sweep yet; redeploy it "
+                "(Imbue-internal: `minds-admin env deploy`)."
+            )
+        if response.status_code == 409:
+            code, message, _detail = _structured_conflict_detail(response)
+            if code == ImbueCloudDefaultKeyRotationNotInProgressError.code:
+                raise ImbueCloudDefaultKeyRotationNotInProgressError(message)
+        return validate_wire(DefaultKeyRotationSweepBatch, self._check(response, ImbueCloudSyncError))
+
+    # Workspace sync (records + account key bundle + the account's data key)
 
     def list_sync_records(self, access_token: SecretStr) -> list[SyncWorkspaceRecord]:
         return list(self.list_sync_records_with_shares(access_token).records)
@@ -2379,20 +2457,30 @@ class ImbueCloudConnectorClient(MutableModel):
     def put_sync_record(self, access_token: SecretStr, record: SyncWorkspaceRecord) -> SyncWorkspaceRecord:
         """Push one record (CAS on revision); returns the stored row after the write.
 
-        A 409 raises one of two typed errors: the structured
-        ``record_format_too_new`` refusal raises
-        :class:`ImbueCloudRecordFormatTooNewError` (terminal -- the stored row
-        was written at a newer record format, so retrying cannot succeed until
-        the client updates); any other 409 raises
+        Only the fields ``record`` was given are sent, so the connector keeps
+        its stored value for every other one (a field given as null is cleared).
+
+        A :class:`SyncWorkspaceRecordPush` also sends the ``sealing_key_check``
+        it names.
+
+        A 409 raises a typed error: the structured ``record_format_too_new``
+        refusal raises :class:`ImbueCloudRecordFormatTooNewError` (terminal --
+        the stored row was written at a newer record format, so retrying
+        cannot succeed until the client updates), carrying the stored row;
+        ``key_not_current`` raises :class:`ImbueCloudKeyNotCurrentError` and
+        ``master_password_required`` raises
+        :class:`ImbueCloudMasterPasswordRequiredError` (the encrypted part
+        does not fit the account's data key); any other 409 raises
         :class:`ImbueCloudSyncConflictError`, carrying the server's current
         row for a revision conflict so the caller can merge and retry.
         """
+        body_json = record.model_dump(mode="json", exclude_unset=True)
         response = self._send(
             "PUT",
             self._url(f"/sync/records/by-workspace/{record.agent_id}"),
             exc_cls=ImbueCloudSyncError,
             headers=self._bearer(access_token),
-            json=record.model_dump(mode="json"),
+            json=body_json,
             timeout=self.timeout_seconds,
         )
         if response.status_code == 404:
@@ -2404,15 +2492,16 @@ class ImbueCloudConnectorClient(MutableModel):
                 self._url(f"/sync/records/{record.host_id}"),
                 exc_cls=ImbueCloudSyncError,
                 headers=self._bearer(access_token),
-                json=record.model_dump(mode="json"),
+                json=body_json,
                 timeout=self.timeout_seconds,
             )
         if response.status_code == 409:
+            _raise_if_data_key_refused(response)
             code, message, detail = _structured_conflict_detail(response)
+            stored_record = _stored_row_of(detail)
             if code == "record_format_too_new":
-                raise ImbueCloudRecordFormatTooNewError(message)
-            stored = detail.get("stored") if detail is not None else None
-            raise ImbueCloudSyncConflictError(message, stored if isinstance(stored, dict) else None)
+                raise ImbueCloudRecordFormatTooNewError(message, stored_record)
+            raise ImbueCloudSyncConflictError(message, stored_record)
         body = self._check(response, ImbueCloudSyncError)
         return validate_wire(SyncWorkspaceRecord, body)
 
@@ -2507,15 +2596,43 @@ class ImbueCloudConnectorClient(MutableModel):
         body = self._check(response, ImbueCloudSyncError)
         return validate_wire(SyncKeyBundle, body)
 
-    def put_key_bundle(self, access_token: SecretStr, bundle: SyncKeyBundle) -> None:
+    def put_key_bundle(
+        self,
+        access_token: SecretStr,
+        bundle: SyncKeyBundle,
+        # Store the bundle only when the account has none yet.
+        is_create_only: bool = False,
+        # Base64 of the wrapped key the stored bundle must still hold for this one to replace it.
+        expected_wrapped_dek: str | None = None,
+    ) -> None:
+        """Store the account's key bundle: replace it outright, or only under one of the two conditions.
+
+        ``is_create_only`` raises :class:`ImbueCloudKeyBundleExistsError` when
+        a bundle is already stored. ``expected_wrapped_dek`` raises
+        :class:`ImbueCloudKeyBundleChangedError` when the stored bundle wraps
+        another key, or none is stored. The connector refuses a request that
+        gives both conditions.
+
+        A conditional write is not sent again after a transport error that
+        may have followed its arrival: the retry would meet what its own first
+        attempt stored and be refused.
+        """
+        params: dict[str, str] = {}
+        if is_create_only:
+            params["if_absent"] = "true"
+        if expected_wrapped_dek is not None:
+            params["if_wrapped_dek"] = expected_wrapped_dek
         response = self._send(
             "PUT",
             self._url("/sync/bundle"),
             exc_cls=ImbueCloudSyncError,
+            idempotent=not params,
             headers=self._bearer(access_token),
+            params=params or None,
             json=bundle.model_dump(mode="json"),
             timeout=self.timeout_seconds,
         )
+        _raise_if_data_key_refused(response)
         self._check(response, ImbueCloudSyncError)
 
     def delete_key_bundle(self, access_token: SecretStr) -> None:
@@ -2527,6 +2644,78 @@ class ImbueCloudConnectorClient(MutableModel):
             timeout=self.timeout_seconds,
         )
         self._check(response, ImbueCloudSyncError)
+
+    def get_default_key(self, access_token: SecretStr) -> SyncDefaultKey:
+        """Fetch the account's default key: its data key while it has no master password.
+
+        The connector answers it whether or not the account has a key bundle.
+        Raises :class:`ImbueCloudDefaultKeyUnavailableError` when the
+        connector holds no secret to derive the key from.
+        """
+        response = self._send(
+            "GET",
+            self._url("/sync/default-key"),
+            exc_cls=ImbueCloudSyncError,
+            headers=self._bearer(access_token),
+            timeout=self.timeout_seconds,
+        )
+        if response.status_code == 503:
+            detail = _detail_dict_from_response(response)
+            if detail is not None and detail.get("code") == ImbueCloudDefaultKeyUnavailableError.code:
+                raise ImbueCloudDefaultKeyUnavailableError(
+                    str(detail.get("message", "The connector cannot derive the account's default key."))
+                )
+        body = self._check(response, ImbueCloudSyncError)
+        return _parse_sync_answer(SyncDefaultKey, body, "GET /sync/default-key")
+
+    def list_sealed_blobs(self, access_token: SecretStr) -> SyncSealedBlobs:
+        """Every record and every document of the account that holds a sealed blob, which is what a rekey must list."""
+        response = self._send(
+            "GET",
+            self._url("/sync/sealed-blobs"),
+            exc_cls=ImbueCloudSyncError,
+            headers=self._bearer(access_token),
+            timeout=self.timeout_seconds,
+        )
+        body = self._check(response, ImbueCloudSyncError)
+        return _parse_sync_answer(SyncSealedBlobs, body, "GET /sync/sealed-blobs")
+
+    def rekey_account(self, access_token: SecretStr, request: SyncRekeyRequest) -> SyncRekeyResult:
+        """Change the account's data key: replace its bundle and every sealed blob together, or change nothing.
+
+        Returns the rows whose blob was replaced, each at its new revision.
+        A 409 raises a typed error, in the order the connector judges them:
+        :class:`ImbueCloudKeyBundleChangedError` (the stored bundle is not the
+        one ``expected_wrapped_dek`` names),
+        :class:`ImbueCloudKeyNotCurrentError` (``sealing_key_check`` names a
+        key other than the one the request leaves the account with),
+        :class:`ImbueCloudSealedBlobsChangedError` (the request does not list
+        the account's sealed blobs at their stored revisions; it names the
+        rows that differ), and :class:`ImbueCloudMasterPasswordRequiredError`
+        (the request leaves the account with no bundle while it holds what
+        only a master password may protect; it names those rows).
+
+        ``sealing_key_check`` is sent only when the request names a key; the
+        connector compares nothing for a request that names none.
+
+        The request is not sent again after a transport error that may have
+        followed its arrival: the retry would meet what its own first attempt
+        stored and be refused as if another client had changed the key.
+        """
+        response = self._send(
+            "POST",
+            self._url("/sync/rekey"),
+            exc_cls=ImbueCloudSyncError,
+            idempotent=False,
+            headers=self._bearer(access_token),
+            json=request.model_dump(
+                mode="json", exclude={"sealing_key_check"} if request.sealing_key_check is None else None
+            ),
+            timeout=KEY_OP_TIMEOUT_SECONDS,
+        )
+        _raise_if_data_key_refused(response)
+        body = self._check(response, ImbueCloudSyncError)
+        return _parse_sync_answer(SyncRekeyResult, body, "POST /sync/rekey")
 
     # Account documents (per-account synced documents, e.g. connections)
 
@@ -2550,10 +2739,15 @@ class ImbueCloudConnectorClient(MutableModel):
         Only the fields explicitly set on ``document`` ride the request, so an
         ``encrypted_payload`` that was never set gets the server's
         preserve-on-absent behavior while an explicit ``None`` clears it. A
-        409 raises one of three typed errors: ``document_format_too_new``
+        :class:`SyncDocumentPush` also sends the ``sealing_key_check`` it
+        names. A 409 raises a typed error: ``document_format_too_new``
         raises :class:`ImbueCloudRecordFormatTooNewError` (terminal until the
-        client updates), ``document_limit_exceeded`` raises
-        :class:`ImbueCloudDocumentLimitError`, and a revision conflict raises
+        client updates), carrying the stored row; ``document_limit_exceeded``
+        raises :class:`ImbueCloudDocumentLimitError`; ``key_not_current``
+        raises :class:`ImbueCloudKeyNotCurrentError` and
+        ``master_password_required`` raises
+        :class:`ImbueCloudMasterPasswordRequiredError` (the payload does not
+        fit the account's data key); and a revision conflict raises
         :class:`ImbueCloudSyncConflictError` carrying the server's current row
         (``None`` when the push tried to insert at a revision other than 1).
         """
@@ -2566,14 +2760,15 @@ class ImbueCloudConnectorClient(MutableModel):
             timeout=self.timeout_seconds,
         )
         if response.status_code == 409:
+            _raise_if_data_key_refused(response)
             code, message, detail = _structured_conflict_detail(response)
+            stored_record = _stored_row_of(detail)
             if code == "document_format_too_new":
-                raise ImbueCloudRecordFormatTooNewError(message)
+                raise ImbueCloudRecordFormatTooNewError(message, stored_record)
             if code == "document_limit_exceeded":
                 limit = detail.get("limit") if detail is not None else None
                 raise ImbueCloudDocumentLimitError(message, limit=limit if isinstance(limit, int) else None)
-            stored = detail.get("stored") if detail is not None else None
-            raise ImbueCloudSyncConflictError(message, stored if isinstance(stored, dict) else None)
+            raise ImbueCloudSyncConflictError(message, stored_record)
         body = self._check(response, ImbueCloudSyncError)
         return validate_wire(SyncDocument, body)
 
@@ -2749,6 +2944,20 @@ def _wait_between_destroy_calls(seconds: float) -> None:
     threading.Event().wait(timeout=seconds)
 
 
+def _parse_backup_repository_credentials(body: object) -> BackupRepositoryCredentials:
+    """Parse a repository's credentials, raising an error that quotes nothing of an answer it cannot read.
+
+    The answer holds the repository's token, and pydantic's own error quotes what it was given.
+    """
+    try:
+        return validate_wire(BackupRepositoryCredentials, body)
+    except ValidationError as e:
+        raise ImbueCloudBackupRepositoryError(
+            "Connector answered no backup repository credentials this client can read: "
+            f"{describe_problems_without_values(e)}"
+        ) from None
+
+
 def _detail_from_response(response: httpx2.Response) -> str:
     """Extract the connector's ``detail`` error message, falling back to the raw body."""
     try:
@@ -2807,6 +3016,81 @@ def _structured_conflict_detail(response: httpx2.Response) -> tuple[str | None, 
     structured_message = detail.get("message") if detail is not None else None
     message = structured_message if isinstance(structured_message, str) else detail_message
     return (code if isinstance(code, str) else None), message, detail
+
+
+def _stored_row_of(detail: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The server's current row a sync push's 409 carries under ``stored``, or None when it carries none."""
+    stored = detail.get("stored") if detail is not None else None
+    return stored if isinstance(stored, dict) else None
+
+
+def _named_sealed_blobs_of(detail: Mapping[str, Any] | None) -> tuple[list[str], list[tuple[str, str]]]:
+    """The rows a sealed-blob refusal names: workspace ids under ``records``, ``(kind, doc_id)`` pairs under ``documents``.
+
+    A refusal of a record or document write names none and has neither
+    member. An entry of another shape is skipped with a warning.
+    """
+    raw_records = detail.get("records") if detail is not None else None
+    raw_documents = detail.get("documents") if detail is not None else None
+    workspace_ids: list[str] = []
+    for record_entry in raw_records if isinstance(raw_records, list) else []:
+        workspace_id = record_entry.get("workspace_id") if isinstance(record_entry, dict) else None
+        if isinstance(workspace_id, str):
+            workspace_ids.append(workspace_id)
+        else:
+            logger.warning("Skipped an unreadable record entry of a sealed-blob refusal: {!r}", record_entry)
+    document_keys: list[tuple[str, str]] = []
+    for document_entry in raw_documents if isinstance(raw_documents, list) else []:
+        kind = document_entry.get("kind") if isinstance(document_entry, dict) else None
+        doc_id = document_entry.get("doc_id") if isinstance(document_entry, dict) else None
+        if isinstance(kind, str) and isinstance(doc_id, str):
+            document_keys.append((kind, doc_id))
+        else:
+            logger.warning("Skipped an unreadable document entry of a sealed-blob refusal: {!r}", document_entry)
+    return workspace_ids, document_keys
+
+
+def _raise_if_data_key_refused(response: httpx2.Response) -> None:
+    """Raise the typed error of a 409 the connector answers over the account's data key; return for any other answer.
+
+    Shared by every sync write that can meet one: a record or document push
+    (``key_not_current``, ``master_password_required``), a conditional bundle
+    write (``bundle_exists``, ``bundle_changed``), and a rekey
+    (``bundle_changed``, ``key_not_current``, ``blobs_changed``,
+    ``master_password_required``).
+    """
+    if response.status_code != 409:
+        return
+    code, message, detail = _structured_conflict_detail(response)
+    match code:
+        case ImbueCloudKeyBundleChangedError.code:
+            raise ImbueCloudKeyBundleChangedError(message)
+        case ImbueCloudKeyBundleExistsError.code:
+            raise ImbueCloudKeyBundleExistsError(message)
+        case ImbueCloudKeyNotCurrentError.code:
+            raise ImbueCloudKeyNotCurrentError(message)
+        case ImbueCloudSealedBlobsChangedError.code:
+            workspace_ids, document_keys = _named_sealed_blobs_of(detail)
+            raise ImbueCloudSealedBlobsChangedError(message, workspace_ids, document_keys)
+        case ImbueCloudMasterPasswordRequiredError.code:
+            workspace_ids, document_keys = _named_sealed_blobs_of(detail)
+            raise ImbueCloudMasterPasswordRequiredError(message, workspace_ids, document_keys)
+        case _:
+            return
+
+
+def _parse_sync_answer(model_cls: type[WireModelT], body: object, route: str) -> WireModelT:
+    """Parse the answer of a sync route about the account's data key, quoting nothing of one it cannot read.
+
+    These answers hold a key or sealed blobs, and pydantic's own error quotes what it was given.
+    """
+    try:
+        return validate_wire(model_cls, body)
+    except ValidationError as e:
+        raise ImbueCloudSyncError(
+            f"{route}: the connector accepted the request, and answered what this client cannot read: "
+            f"{describe_problems_without_values(e)}"
+        ) from None
 
 
 def _parse_paid_list_entry(raw: dict[str, Any], value_key: str) -> PaidListEntry:

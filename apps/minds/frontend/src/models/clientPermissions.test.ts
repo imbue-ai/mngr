@@ -4,7 +4,7 @@ import type {
   ClientPermissionDecision,
   UiClientPermissions,
 } from "../generated/ui";
-import { settle } from "../testing";
+import { platformOverJson, settle } from "../testing";
 import type { RequestResult } from "./errors";
 import {
   CLIENT_PERMISSION_CHOICES,
@@ -71,7 +71,7 @@ describe("ClientPermissionsModel", () => {
   it("loads the workspace's view from its own endpoint", async () => {
     const log: EventLog = [];
     const model = new ClientPermissionsModel(AGENT_ID, {
-      fetchJson: backend(log),
+      platform: platformOverJson(backend(log)),
       redraw: () => undefined,
     });
     expect(model.status).toBe("idle");
@@ -86,7 +86,7 @@ describe("ClientPermissionsModel", () => {
   it("reads once however often the tab mounts", async () => {
     const log: EventLog = [];
     const model = new ClientPermissionsModel(AGENT_ID, {
-      fetchJson: backend(log),
+      platform: platformOverJson(backend(log)),
       redraw: () => undefined,
     });
     model.ensureLoaded();
@@ -98,12 +98,12 @@ describe("ClientPermissionsModel", () => {
 
   it("says why a read failed", async () => {
     const model = new ClientPermissionsModel(AGENT_ID, {
-      fetchJson: () =>
+      platform: platformOverJson(() =>
         Promise.resolve({
           ok: false,
           status: 500,
           body: { error: "store is unreadable" },
-        }),
+        })),
       redraw: () => undefined,
     });
     await model.load();
@@ -121,7 +121,7 @@ describe("ClientPermissionsModel", () => {
     async (choice, decision) => {
       const log: EventLog = [];
       const model = new ClientPermissionsModel(AGENT_ID, {
-        fetchJson: backend(log),
+        platform: platformOverJson(backend(log)),
         redraw: () => undefined,
       });
       await model.load();
@@ -145,12 +145,12 @@ describe("ClientPermissionsModel", () => {
     const log: EventLog = [];
     let release: (response: RequestResult) => void = () => undefined;
     const model = new ClientPermissionsModel(AGENT_ID, {
-      fetchJson: (url, init) => {
+      platform: platformOverJson((url, init) => {
         log.push(`${init?.method ?? "GET"} ${url}`);
         return new Promise((resolve) => {
           release = resolve;
         });
-      },
+      }),
       redraw: () => undefined,
     });
 
@@ -169,7 +169,7 @@ describe("ClientPermissionsModel", () => {
     const log: EventLog = [];
     let isRefusing = false;
     const model = new ClientPermissionsModel(AGENT_ID, {
-      fetchJson: recordingFetch(log, () =>
+      platform: platformOverJson(recordingFetch(log, () =>
         isRefusing
           ? {
               ok: false,
@@ -177,7 +177,7 @@ describe("ClientPermissionsModel", () => {
               body: { error: "saved by a newer version" },
             }
           : { ok: true, status: 200, body: clientPermissionsView() },
-      ),
+      )),
       redraw: () => undefined,
     });
     await model.load();
@@ -249,7 +249,7 @@ function promptModel(
   }),
 ): ClientPermissionPromptModel {
   return new ClientPermissionPromptModel({
-    fetchJson: recordingFetch(log, respond),
+    platform: platformOverJson(recordingFetch(log, respond)),
     redraw: () => undefined,
     answer: (answer: ClientPermissionAnswer) =>
       log.push(`answer ${JSON.stringify(answer)}`),
@@ -359,12 +359,12 @@ describe("ClientPermissionPromptModel", () => {
     const log: EventLog = [];
     let release: (response: RequestResult) => void = () => undefined;
     const model = new ClientPermissionPromptModel({
-      fetchJson: (url, init) => {
+      platform: platformOverJson((url, init) => {
         log.push(`${init?.method ?? "GET"} ${url}`);
         return new Promise((resolve) => {
           release = resolve;
         });
-      },
+      }),
       redraw: () => undefined,
       answer: (answer) => log.push(`answer ${answer.decision}`),
     });

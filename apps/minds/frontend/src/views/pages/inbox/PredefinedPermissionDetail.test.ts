@@ -2,7 +2,19 @@ import m from "mithril";
 import { describe, expect, it } from "vitest";
 import { InboxModel } from "../../../models/inbox";
 import type { PredefinedPermissionDetail } from "../../../models/inbox";
-import { DESKTOPS } from "../../../models/workspacePermissions.testing";
+import {
+  inboxBackend,
+  machineRoute,
+  slackRequest,
+  slackSnapshot,
+  writesOf,
+} from "../../../models/inbox.testing";
+import type { SentRequest } from "../../../models/inbox.testing";
+import type {
+  CredentialsCheckAnswer,
+  MachineSnapshot,
+  PermissionRequest,
+} from "../../../platform/machine/operations";
 import { panelIdFor } from "../../components/Collapsible";
 import {
   EXPERIMENTAL_CONNECTOR_RISK_ATTR,
@@ -20,9 +32,11 @@ import {
   collapsibleTrigger,
   collectText,
   collectVnodes,
+  jsonResponse,
   pressCollapsible,
   renderDeep,
   required,
+  settle,
   withAttr,
 } from "../../../testing";
 
@@ -175,6 +189,13 @@ function makeModel(detail: PredefinedPermissionDetail = DETAIL): InboxModel {
   model.checkedPermissions = new Set(detail.checked_permissions);
   model.selectedAccount = detail.selected_account_value;
   return model;
+}
+
+/** The dialog a model that read its request through the backend has on screen. */
+function shownDetail(model: InboxModel): PredefinedPermissionDetail {
+  const detail = model.detail;
+  if (detail === null || detail.kind !== "predefined") throw new Error("no predefined dialog is on screen");
+  return detail;
 }
 
 /** Run one closure component's view, so its own markup can be asserted on. */
@@ -614,32 +635,139 @@ describe("PredefinedPermissionDetailView editor", () => {
   });
 });
 
-describe("PredefinedPermissionDetailView proxy", () => {
-  const WITH_PROXY: PredefinedPermissionDetail = {
-    ...DETAIL,
-    proxy: { resulting_route: ["host-here", "self"], desktops: DESKTOPS },
-  };
-  const NEXT_WITH_PROXY: PredefinedPermissionDetail = { ...WITH_PROXY, request_id: "req-next" };
+describe("PredefinedPermissionDetailView account check", () => {
+  const CHECK_ROUTE = machineRoute("agent-alpha", "credentials/check");
+  const SPINNER_ID = "permissions-account-check";
 
-  /** A model that loaded the detail the way the popup does, so the switch
-   * starts where the model seeded it, and whose grant POSTs are recorded. */
-  async function openModel(
-    detail: PredefinedPermissionDetail,
-    others: PredefinedPermissionDetail[] = [],
-  ): Promise<{ model: InboxModel; grants: FormData[] }> {
-    const grants: FormData[] = [];
-    const model = new InboxModel({
-      fetcher: (url, init) => {
-        if (init?.method === "POST") {
-          grants.push(init.body as FormData);
-          return Promise.resolve(new Response(JSON.stringify({ outcome: "GRANTED", message: "" })));
-        }
-        const requested = others.find((other) => String(url).includes(`/${other.request_id}/`)) ?? detail;
-        return Promise.resolve(new Response(JSON.stringify({ detail: requested })));
-      },
+  /** A Slack request opened on a machine that stores Slack's default account,
+   * whose check of that account answers only when `answerCheck` is called. */
+  async function openWithCheckHeld(): Promise<{
+    model: InboxModel;
+    answerCheck: (answer: CredentialsCheckAnswer) => void;
+  }> {
+    let answerCheck: (answer: CredentialsCheckAnswer) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => {
+      answerCheck = (answer) => resolve(jsonResponse(answer));
     });
-    await model.select(detail.request_id);
-    return { model, grants };
+    const { platform } = inboxBackend({ requests: [slackRequest()] }, (request) =>
+      request.path === CHECK_ROUTE ? held : null,
+    );
+    const model = new InboxModel({ platform });
+    await model.loadList();
+    await model.select("evt-a");
+    return { model, answerCheck };
+  }
+
+  /** The whole dialog as a reader sees it, the shell's buttons included. */
+  function renderDialog(model: InboxModel): unknown {
+    return renderDeep(m(PredefinedPermissionDetailView, { model, detail: shownDetail(model) }));
+  }
+
+  function approveButton(dialog: unknown): AnyVnode {
+    return required(byId(dialog, "permissions-approve-btn"));
+  }
+
+  it("spins beside the account picker while the accounts are checked, with Approve held until they are", async () => {
+    const { model, answerCheck } = await openWithCheckHeld();
+
+    const checking = renderDialog(model);
+    const spinner = required(byId(byId(checking, "permissions-account"), SPINNER_ID));
+    expect(attrsOf(spinner)["aria-label"]).toBe("Checking this account");
+    // Nothing is known against the account yet, so it is offered as it is.
+    expect(optionsOf(checking)).toEqual([
+      { value: "", label: "Default account" },
+      { value: ":new-account", label: "Add account" },
+    ]);
+    expect(attrsOf(approveButton(checking)).disabled).toBe(true);
+    expect(collectText(approveButton(checking))).toEqual(["Approve"]);
+
+    answerCheck({ accounts: [{ account: "", status: "INVALID" }] });
+    await settle();
+
+    const checked = renderDialog(model);
+    expect(byId(checked, SPINNER_ID)).toBeUndefined();
+    expect(optionsOf(checked)).toEqual([
+      { value: "", label: "Default account (needs sign-in)" },
+      { value: ":new-account", label: "Add account" },
+    ]);
+    expect(attrsOf(approveButton(checked)).disabled).toBe(false);
+    expect(collectText(approveButton(checked))).toEqual(["Sign in & approve"]);
+  });
+
+  it("takes the spinner away, and keeps plain Approve, once the check says the account works", async () => {
+    const { model, answerCheck } = await openWithCheckHeld();
+    expect(byId(renderDialog(model), SPINNER_ID)).toBeDefined();
+
+    answerCheck({ accounts: [{ account: "", status: "VALID" }] });
+    await settle();
+
+    const checked = renderDialog(model);
+    expect(byId(checked, SPINNER_ID)).toBeUndefined();
+    expect(optionsOf(checked)[0]).toEqual({ value: "", label: "Default account" });
+    expect(collectText(approveButton(checked))).toEqual(["Approve"]);
+  });
+
+  it("checks nothing, and so spins nothing, before the first sign-in", async () => {
+    const { platform, sent } = inboxBackend({ requests: [slackRequest()], snapshot: slackSnapshot({ accounts: [] }) });
+    const model = new InboxModel({ platform });
+    await model.loadList();
+    await model.select("evt-a");
+    await settle();
+
+    expect(sent.filter((request) => request.path === CHECK_ROUTE)).toEqual([]);
+    const dialog = renderDialog(model);
+    expect(byId(dialog, SPINNER_ID)).toBeUndefined();
+    expect(collectText(approveButton(dialog))).toEqual(["Sign in & approve"]);
+  });
+});
+
+describe("PredefinedPermissionDetailView proxy", () => {
+  const WORKSPACE_ID = "agent-alpha";
+  const ROUTE_ROUTE = machineRoute(WORKSPACE_ID, "policy/route");
+  // A route through a desktop can be set only for a machine of the
+  // workspace's own, from a computer that knows its device id.
+  const OWN_MACHINE = slackSnapshot({ is_store_shared: false });
+  const ASKS_FOR_PROXY = slackRequest({
+    payload: { scope: "slack-api", permissions: ["slack-chat-write"], proxy: true },
+  });
+  const NEXT_ASKS_FOR_PROXY = slackRequest({ ...ASKS_FOR_PROXY, request_id: "req-next" });
+
+  /** A model that read `requests[0]` the way the popup does, so the switch
+   * starts where the model seeded it, over a backend that records what an
+   * approval sends. */
+  async function openModel(
+    requests: PermissionRequest[],
+    snapshot: MachineSnapshot = OWN_MACHINE,
+  ): Promise<{ model: InboxModel; sent: SentRequest[] }> {
+    const { platform, sent } = inboxBackend({
+      requests,
+      snapshot,
+      thisComputer: { device_id: "host-here" },
+    });
+    const model = new InboxModel({ platform });
+    await model.loadList();
+    await model.select(requests[0].request_id);
+    await settle();
+    return { model, sent };
+  }
+
+  function renderShown(model: InboxModel): m.Children {
+    return renderBody(model, shownDetail(model));
+  }
+
+  /** The routes an approval set, as the bodies it sent. */
+  function routesSet(sent: readonly SentRequest[]): unknown[] {
+    return writesOf(sent)
+      .filter((request) => request.path === ROUTE_ROUTE)
+      .map((request) => request.body);
+  }
+
+  /** What the agent is told of the verdict on `requestId`. */
+  function noticeFor(sent: readonly SentRequest[], requestId: string): string {
+    const resolved = required(
+      sent.find((request) => request.path === machineRoute(WORKSPACE_ID, `requests/${requestId}/resolve`)),
+    );
+    return (resolved.body as { notice: string }).notice;
   }
 
   function textOf(node: unknown): string {
@@ -652,26 +780,28 @@ describe("PredefinedPermissionDetailView proxy", () => {
     return switches[0];
   }
 
-  function flip(model: InboxModel, detail: PredefinedPermissionDetail): void {
-    (proxySwitch(renderBody(model, detail)).attrs?.onclick as () => void)();
+  function flip(model: InboxModel): void {
+    (proxySwitch(renderShown(model)).attrs?.onclick as () => void)();
   }
 
-  it("draws nothing about proxying for a request without one, and submits no proxy field", async () => {
-    const { model, grants } = await openModel(DETAIL);
-    const body = renderBody(model, DETAIL);
+  it("draws nothing about proxying for a request without one, and sets no route", async () => {
+    const { model, sent } = await openModel([slackRequest()]);
+    const body = renderShown(model);
     expect(findById(body, "permissions-proxy")).toBeUndefined();
     expect(collectVnodes(body).filter((vnode) => vnode.attrs?.role === "switch")).toHaveLength(0);
     expect(textOf(body)).not.toContain("Proxy through my desktop");
 
     await model.approve();
 
-    expect(grants).toHaveLength(1);
-    expect(grants[0].has("proxy")).toBe(false);
+    expect(writesOf(sent).map((request) => request.path)).toEqual([
+      machineRoute(WORKSPACE_ID, "policy/grant"),
+      machineRoute(WORKSPACE_ID, "requests/evt-a/resolve"),
+    ]);
   });
 
   it("starts with the switch on and says in words where requests will leave from", async () => {
-    const { model, grants } = await openModel(WITH_PROXY);
-    const section = findById(renderBody(model, WITH_PROXY), "permissions-proxy");
+    const { model, sent } = await openModel([ASKS_FOR_PROXY]);
+    const section = findById(renderShown(model), "permissions-proxy");
     expect(textOf(section)).toContain(
       "The agent asked for this workspace's requests to Slack to leave through this computer.",
     );
@@ -686,13 +816,12 @@ describe("PredefinedPermissionDetailView proxy", () => {
 
     await model.approve();
 
-    expect(grants).toHaveLength(1);
-    expect(grants[0].get("proxy")).toBe("true");
+    expect(routesSet(sent)).toEqual([{ service: "slack", route: ["host-here", "self"] }]);
   });
 
   it("draws only the switch: no editor or badge", async () => {
-    const { model } = await openModel(WITH_PROXY);
-    const section = findById(renderBody(model, WITH_PROXY), "permissions-proxy");
+    const { model } = await openModel([ASKS_FOR_PROXY]);
+    const section = findById(renderShown(model), "permissions-proxy");
     expect(withAttr(section, "data-desktop-egress-adjust")).toHaveLength(0);
     expect(withAttr(section, "data-desktop-egress-editor")).toHaveLength(0);
     expect(withAttr(section, "data-desktop-egress-custom")).toHaveLength(0);
@@ -700,12 +829,11 @@ describe("PredefinedPermissionDetailView proxy", () => {
   });
 
   it("shows another computer on the resulting route by its device id, as an identifier", async () => {
-    const viaOffice: PredefinedPermissionDetail = {
-      ...DETAIL,
-      proxy: { resulting_route: ["host-here", "host-office", "self"], desktops: DESKTOPS },
-    };
-    const { model } = await openModel(viaOffice);
-    const summary = findById(renderBody(model, viaOffice), "permissions-proxy-summary");
+    const { model } = await openModel(
+      [ASKS_FOR_PROXY],
+      slackSnapshot({ is_store_shared: false, routes: [{ service: "slack", route: ["host-office", "self"] }] }),
+    );
+    const summary = findById(renderShown(model), "permissions-proxy-summary");
     expect(textOf(summary)).toBe(
       "Requests will leave from this computer, then host-office, then the workspace's own machine.",
     );
@@ -713,45 +841,48 @@ describe("PredefinedPermissionDetailView proxy", () => {
     expect(identifiers.map(textOf)).toEqual(["host-office"]);
   });
 
-  it("says the route stays as it is once switched off, and submits that", async () => {
-    const { model, grants } = await openModel(WITH_PROXY);
-    flip(model, WITH_PROXY);
+  it("says the route stays as it is once switched off, and approves without setting one", async () => {
+    const { model, sent } = await openModel([ASKS_FOR_PROXY]);
+    flip(model);
 
-    const section = findById(renderBody(model, WITH_PROXY), "permissions-proxy");
+    const section = findById(renderShown(model), "permissions-proxy");
     expect(proxySwitch(section).attrs?.["aria-checked"]).toBe("false");
     expect(textOf(findById(section, "permissions-proxy-summary"))).toBe(
       "Requests will keep leaving from where they do now.",
     );
     await model.approve();
 
-    expect(grants).toHaveLength(1);
-    expect(grants[0].get("proxy")).toBe("false");
+    expect(routesSet(sent)).toEqual([]);
+    // The agent asked, so it is told what became of the ask.
+    expect(noticeFor(sent, "evt-a")).toContain("The proxy you asked for was not set up: the user turned it off.");
   });
 
   it("can be switched back on", async () => {
-    const { model, grants } = await openModel(WITH_PROXY);
-    flip(model, WITH_PROXY);
-    flip(model, WITH_PROXY);
+    const { model, sent } = await openModel([ASKS_FOR_PROXY]);
+    flip(model);
+    flip(model);
 
-    const section = findById(renderBody(model, WITH_PROXY), "permissions-proxy");
+    const section = findById(renderShown(model), "permissions-proxy");
     expect(proxySwitch(section).attrs?.["aria-checked"]).toBe("true");
     expect(textOf(findById(section, "permissions-proxy-summary"))).toContain("Requests will leave from this computer");
     await model.approve();
 
-    expect(grants[0].get("proxy")).toBe("true");
+    expect(routesSet(sent)).toEqual([{ service: "slack", route: ["host-here", "self"] }]);
   });
 
   it("starts the next request that asks with the switch on again", async () => {
-    const { model, grants } = await openModel(WITH_PROXY, [NEXT_WITH_PROXY]);
-    flip(model, WITH_PROXY);
-    expect(proxySwitch(renderBody(model, WITH_PROXY)).attrs?.["aria-checked"]).toBe("false");
+    const { model, sent } = await openModel([ASKS_FOR_PROXY, NEXT_ASKS_FOR_PROXY]);
+    flip(model);
+    expect(proxySwitch(renderShown(model)).attrs?.["aria-checked"]).toBe("false");
 
-    await model.select(NEXT_WITH_PROXY.request_id);
+    await model.select(NEXT_ASKS_FOR_PROXY.request_id);
+    await settle();
 
-    expect(proxySwitch(renderBody(model, NEXT_WITH_PROXY)).attrs?.["aria-checked"]).toBe("true");
+    expect(shownDetail(model).request_id).toBe("req-next");
+    expect(proxySwitch(renderShown(model)).attrs?.["aria-checked"]).toBe("true");
     await model.approve();
-    expect(grants).toHaveLength(1);
-    expect(grants[0].get("proxy")).toBe("true");
+    expect(routesSet(sent)).toEqual([{ service: "slack", route: ["host-here", "self"] }]);
+    expect(noticeFor(sent, "req-next")).toContain("Requests to Slack now leave from");
   });
 });
 

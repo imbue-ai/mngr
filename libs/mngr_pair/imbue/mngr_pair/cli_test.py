@@ -181,6 +181,7 @@ def _host_only_options(
         require_git=is_require_git,
         ignore_archives=False,
         links=True,
+        local_deletions=True,
         start=is_start,
         sync_direction="both",
         conflict="newer",

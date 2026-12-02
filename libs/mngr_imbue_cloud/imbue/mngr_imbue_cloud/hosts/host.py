@@ -32,7 +32,8 @@ Overrides:
   let mngr do a full create + provision. ``provision_agent`` cannot judge
   that from disk alone -- the pinned-id full create has by then written a
   ``data.json`` at the pre-baked id -- so ``create_agent_state`` records
-  which path it took on the host object.
+  which path it took on the host object. On either path the create's own
+  uploads reach the host before its agent starts.
 - ``lock_cooperatively``, ``read_file``, ``write_file``,
   ``_read_agent_data_files`` and ``start_agents`` keep the host env file and
   the pre-baked agent's ``data.json`` in memory on the host the fast path
@@ -60,6 +61,7 @@ from pydantic import PrivateAttr
 from imbue.mngr.config.agent_config_registry import resolve_agent_type
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.hosts.common import get_agent_state_dir_path
+from imbue.mngr.hosts.file_upload import upload_file_specs
 from imbue.mngr.hosts.host import DEFAULT_HOST_LOCK_TIMEOUT_SECONDS
 from imbue.mngr.hosts.host import Host
 from imbue.mngr.interfaces.agent import AgentInterface
@@ -68,6 +70,7 @@ from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.interfaces.host import CreateWorkDirResult
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.interfaces.host import OuterHostInterface
+from imbue.mngr.interfaces.host import UploadFileSpec
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import AgentTypeName
@@ -495,6 +498,11 @@ class ImbueCloudHost(Host):
         the flag it set, or a still-missing ``data.json``, sends this through
         mngr's standard ``provision_agent`` so packages/file transfers/agent-type
         provisioning run from scratch.
+
+        Either way the create's own uploads (``--upload-file``) are on the host
+        when this returns, which is before the create starts the agent: mngr's
+        provisioning makes them on the full path, and the minimal path writes
+        them itself.
         """
         if self._is_agent_created_without_baked_state or self._read_pre_baked_data() is None:
             super().provision_agent(agent, options, mngr_ctx)
@@ -509,6 +517,17 @@ class ImbueCloudHost(Host):
                 raise ClaudeConfigPatchError(
                     f"Failed to patch claude config on imbue_cloud host {self.id}: {result.stderr}"
                 )
+        self._write_create_uploads(options.provisioning.upload_files)
+
+    def _write_create_uploads(self, uploads: Sequence[UploadFileSpec]) -> None:
+        """Write the create's own uploads to a host whose provisioning the bake already ran.
+
+        The uploads an agent type declares were made when the pool host was baked, so only the ones this
+        create names are written.
+        """
+        if not uploads:
+            return
+        upload_file_specs(self, uploads, self._resolve_remote_home_for_uploads())
 
 
 def _build_patch_claude_config_command(litellm_key: str, agent_id: AgentId, host_dir: Path) -> str:

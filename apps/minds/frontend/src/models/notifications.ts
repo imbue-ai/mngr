@@ -8,7 +8,7 @@
 import type {
   UiNotificationEntry,
   UiNotificationsMessage,
-} from "../channel/messages";
+} from "../platform/feed/messages";
 
 export class NotificationsStore {
   entries: readonly UiNotificationEntry[] = [];

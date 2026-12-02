@@ -17,12 +17,14 @@ def _record(
     agent_id: str = _AGENT_ID,
     direction: FolderSyncDirection = FolderSyncDirection.BOTH,
     conflict: FolderSyncConflict = FolderSyncConflict.NEWER,
+    is_local_deletion_blocked: bool = False,
 ) -> FolderSyncRecord:
     return FolderSyncRecord(
         agent_id=agent_id,
         local_path=local_path,
         direction=direction,
         conflict=conflict,
+        is_local_deletion_blocked=is_local_deletion_blocked,
         device_id=_DEVICE_ID,
     )
 
@@ -111,3 +113,15 @@ def test_a_change_tells_whoever_is_watching(tmp_path: Path) -> None:
     store.remember(_record("/home/me/notes"))
     store.forget(_AGENT_ID, "/home/me/notes")
     assert len(changes) == 2
+
+
+def test_a_remembered_sync_keeps_whether_it_may_delete_files_here(tmp_path: Path) -> None:
+    FolderSyncStore(records_dir=tmp_path).remember(_record("/home/me/notes", is_local_deletion_blocked=True))
+    (reopened,) = FolderSyncStore(records_dir=tmp_path).list_all()
+    assert reopened.is_local_deletion_blocked
+
+
+def test_a_record_written_before_local_deletions_could_be_blocked_still_lets_them_through(tmp_path: Path) -> None:
+    FolderSyncStore(records_dir=tmp_path).remember(_record("/home/me/notes"))
+    (reopened,) = FolderSyncStore(records_dir=tmp_path).list_all()
+    assert not reopened.is_local_deletion_blocked

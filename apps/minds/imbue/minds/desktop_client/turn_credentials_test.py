@@ -1,4 +1,3 @@
-import base64
 import json
 from datetime import datetime
 from datetime import timedelta
@@ -13,6 +12,8 @@ from pydantic import AnyUrl
 from imbue.minds.desktop_client.mock_turn_credentials_test import ScriptedTurnCredentialClient
 from imbue.minds.desktop_client.mock_turn_credentials_test import make_test_credential
 from imbue.minds.desktop_client.testing import ManualClock
+from imbue.minds.desktop_client.testing import make_fake_access_token
+from imbue.minds.desktop_client.testing import save_plugin_session
 from imbue.minds.desktop_client.turn_credentials import ConnectorTurnCredentialClient
 from imbue.minds.desktop_client.turn_credentials import TURN_ICE_SERVERS_PATH
 from imbue.minds.desktop_client.turn_credentials import TurnCredential
@@ -21,12 +22,7 @@ from imbue.minds.desktop_client.turn_credentials import TurnCredentialRefusedErr
 from imbue.minds.desktop_client.turn_credentials import TurnCredentialUnavailableError
 from imbue.minds.desktop_client.turn_credentials import credential_from_connector_response
 from imbue.minds.desktop_client.turn_credentials import is_past_half_life
-from imbue.mngr_imbue_cloud.config import get_sessions_dir
 from imbue.mngr_imbue_cloud.connector.client import CLIENT_ID_HEADER
-from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStore
-from imbue.mngr_imbue_cloud.connector.session_store import make_session_from_tokens
-from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
-from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 
 _T0 = datetime(2026, 10, 17, 12, 0, 0, tzinfo=timezone.utc)
 _USER_A = "user-a-" + uuid4().hex
@@ -176,33 +172,15 @@ def test_broker_keeps_serving_a_cached_credential_through_a_failed_refresh_until
     assert client.minted_for() == [_USER_A, _USER_A, _USER_A]
 
 
-def _fake_jwt(expires_at: datetime) -> str:
-    payload = base64.urlsafe_b64encode(json.dumps({"exp": int(expires_at.timestamp())}).encode()).decode().rstrip("=")
-    return f"eyJhbGciOiJIUzI1NiJ9.{payload}.sig"
-
-
 def _profile_with_session(tmp_path: Path, user_id: str, access_token: str) -> Path:
     """An mngr host dir whose active profile's session store holds one signed-in account."""
     mngr_host_dir = tmp_path / "mngr"
-    profile_id = uuid4().hex
-    profile_dir = mngr_host_dir / "profiles" / profile_id
-    profile_dir.mkdir(parents=True)
-    (mngr_host_dir / "config.toml").write_text(f'profile = "{profile_id}"\n')
-    ImbueCloudSessionStore(sessions_dir=get_sessions_dir(profile_dir)).save(
-        make_session_from_tokens(
-            user_id=SuperTokensUserId(user_id),
-            email=ImbueCloudAccount("alice@example.com"),
-            display_name=None,
-            access_token=access_token,
-            refresh_token=None,
-            profile_picture_url=None,
-        )
-    )
+    save_plugin_session(mngr_host_dir, user_id, access_token)
     return mngr_host_dir
 
 
 def test_connector_client_mints_with_the_session_bearer_and_client_headers(tmp_path: Path) -> None:
-    token = _fake_jwt(datetime.now(timezone.utc) + timedelta(hours=6))
+    token = make_fake_access_token(datetime.now(timezone.utc) + timedelta(hours=6))
     mngr_host_dir = _profile_with_session(tmp_path, _USER_A, token)
     seen_requests: list[httpx2.Request] = []
 
@@ -233,7 +211,7 @@ def test_connector_client_mints_with_the_session_bearer_and_client_headers(tmp_p
 
 def test_connector_client_reports_no_session_and_an_unreachable_connector_as_unavailable(tmp_path: Path) -> None:
     mngr_host_dir = _profile_with_session(
-        tmp_path, _USER_A, _fake_jwt(datetime.now(timezone.utc) + timedelta(hours=6))
+        tmp_path, _USER_A, make_fake_access_token(datetime.now(timezone.utc) + timedelta(hours=6))
     )
 
     def unreachable(_request: httpx2.Request) -> httpx2.Response:

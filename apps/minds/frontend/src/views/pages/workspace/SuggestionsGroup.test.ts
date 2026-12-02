@@ -3,7 +3,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../../app-context";
 import { createEmptyStores } from "../../../models/boot";
 import type { AnyVnode } from "../../../testing";
-import { allText, attrsOf, byId, classesOf, jsonResponse, renderDeep, settle, withAttr } from "../../../testing";
+import {
+  allText,
+  attrsOf,
+  byId,
+  classesOf,
+  forwardedResponse,
+  isWorkspaceStatusRequest,
+  olderTemplateStatusResponse,
+  renderDeep,
+  settle,
+  withAttr,
+} from "../../../testing";
 import { ShellState } from "../../shell/shell-state";
 import { SUGGESTIONS_UNAVAILABLE_LINE, SuggestionsGroup } from "./SuggestionsGroup";
 
@@ -21,6 +32,22 @@ interface Sent {
   body: unknown;
 }
 
+/** Where the group's read of a workspace's switches is sent: its chat app's settings, through the workspace pass-through. */
+function settingsUrl(agentId: string): string {
+  return `/ui/api/passthrough/workspace/${agentId}/chat/api/settings`;
+}
+
+/** The chat app's settings carrying these switches. */
+function chatSettings(switches: Record<string, boolean>): Response {
+  return forwardedResponse({ settings: switches });
+}
+
+/** What a workspace that gives no switches answers: one that is failing, and one from before the switches. */
+const ANSWER_WITHOUT_SWITCHES: Record<string, () => Response> = {
+  UNREACHABLE: () => forwardedResponse({ detail: "the chat app is starting" }, 503),
+  UNSUPPORTED: () => forwardedResponse({ detail: "Not Found" }, 404),
+};
+
 interface Harness {
   /** Draw the group for one workspace against the same component instance, as a route change would. */
   draw: (agentId: string) => AnyVnode;
@@ -34,6 +61,8 @@ function harness(respond: (request: Sent) => Promise<Response>): Harness {
   vi.spyOn(m, "redraw").mockImplementation(() => undefined);
   const sent: Sent[] = [];
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    // Each workspace is on a template from before the workspace's own suggestion routes, so its chat app is asked.
+    if (isWorkspaceStatusRequest(url)) return Promise.resolve(olderTemplateStatusResponse());
     const request = {
       url,
       method: init?.method ?? "GET",
@@ -80,7 +109,7 @@ afterEach(() => {
 
 describe("SuggestionsGroup", () => {
   it("names the two switches, each with what it is, and says they are the whole workspace's", async () => {
-    const { draw } = harness(() => Promise.resolve(jsonResponse(ALL_ON)));
+    const { draw } = harness(() => Promise.resolve(chatSettings(ALL_ON)));
     draw(FIRST);
     await settle();
     const root = draw(FIRST);
@@ -103,7 +132,7 @@ describe("SuggestionsGroup", () => {
 
   it("stands a waiting placeholder where each switch will be until the workspace answers, then shows its values", async () => {
     const { draw, sent } = harness(() =>
-      Promise.resolve(jsonResponse({ ...ALL_ON, is_new_chat_suggestions_enabled: false })),
+      Promise.resolve(chatSettings({ ...ALL_ON, is_new_chat_suggestions_enabled: false })),
     );
 
     const loading = draw(FIRST);
@@ -116,9 +145,9 @@ describe("SuggestionsGroup", () => {
       expect(classesOf(placeholder)).toContain("is-checking");
     }
     expect(byId(loading, "suggestions-unavailable")).toBeUndefined();
-    expect(sent).toEqual([{ url: `/ui/api/workspaces/${FIRST}/suggestion-settings`, method: "GET", body: null }]);
 
     await settle();
+    expect(sent).toEqual([{ url: settingsUrl(FIRST), method: "GET", body: null }]);
     const ready = draw(FIRST);
     expect(attrsOf(ready)["data-status"]).toBe("ready");
     expect(SWITCH_IDS.map((id) => attrsOf(switchOf(ready, id))["aria-checked"])).toEqual(["true", "false"]);
@@ -128,7 +157,7 @@ describe("SuggestionsGroup", () => {
   it.each(["UNREACHABLE", "UNSUPPORTED"])(
     "says when the settings are available, with nothing to flip, for a workspace that gave none (%s)",
     async (code) => {
-      const { draw } = harness(() => Promise.resolve(jsonResponse({ error: "No.", code }, 502)));
+      const { draw } = harness(() => Promise.resolve(ANSWER_WITHOUT_SWITCHES[code]()));
       draw(FIRST);
       await settle();
       const root = draw(FIRST);
@@ -149,7 +178,7 @@ describe("SuggestionsGroup", () => {
     let settleWrite: (response: Response) => void = () => undefined;
     const { draw, sent } = harness((request) =>
       request.method === "GET"
-        ? Promise.resolve(jsonResponse(ALL_ON))
+        ? Promise.resolve(chatSettings(ALL_ON))
         : new Promise<Response>((resolve) => {
             settleWrite = resolve;
           }),
@@ -158,9 +187,11 @@ describe("SuggestionsGroup", () => {
     await settle();
 
     (attrsOf(switchOf(draw(FIRST), "suggestions-new-chat-switch")).onclick as () => void)();
+    // The write goes out once the workspace has said which routes it serves.
+    await settle();
 
     expect(sent.at(-1)).toEqual({
-      url: `/ui/api/workspaces/${FIRST}/suggestion-settings`,
+      url: `${settingsUrl(FIRST)}/suggestions`,
       method: "PUT",
       body: { is_new_chat_suggestions_enabled: false },
     });
@@ -171,7 +202,7 @@ describe("SuggestionsGroup", () => {
     expect(attrsOf(flipped).disabled).toBe(true);
     expect(attrsOf(switchOf(writing, "suggestions-next-step-switch")).disabled).toBe(false);
 
-    settleWrite(jsonResponse({ ...ALL_ON, is_new_chat_suggestions_enabled: false }));
+    settleWrite(chatSettings({ ...ALL_ON, is_new_chat_suggestions_enabled: false }));
     await settle();
     const written = switchOf(draw(FIRST), "suggestions-new-chat-switch");
     expect(attrsOf(written)["aria-checked"]).toBe("false");
@@ -183,11 +214,8 @@ describe("SuggestionsGroup", () => {
     const { draw } = harness((request) =>
       Promise.resolve(
         request.method === "GET"
-          ? jsonResponse(ALL_ON)
-          : jsonResponse(
-              { error: "Couldn't reach this workspace's suggestion settings. Make sure it's running, then try again.", code: "UNREACHABLE" },
-              502,
-            ),
+          ? chatSettings(ALL_ON)
+          : ANSWER_WITHOUT_SWITCHES.UNREACHABLE(),
       ),
     );
     draw(FIRST);
@@ -216,18 +244,17 @@ describe("SuggestionsGroup", () => {
     );
     draw(FIRST);
     draw(SECOND);
+    await settle();
     expect(sent.map((request) => request.url)).toEqual([
-      `/ui/api/workspaces/${FIRST}/suggestion-settings`,
-      `/ui/api/workspaces/${SECOND}/suggestion-settings`,
+      settingsUrl(FIRST),
+      settingsUrl(SECOND),
     ]);
 
-    answers.get(`/ui/api/workspaces/${FIRST}/suggestion-settings`)?.(jsonResponse(ALL_ON));
+    answers.get(settingsUrl(FIRST))?.(chatSettings(ALL_ON));
     await settle();
     expect(attrsOf(draw(SECOND))["data-status"]).toBe("loading");
 
-    answers.get(`/ui/api/workspaces/${SECOND}/suggestion-settings`)?.(
-      jsonResponse({ ...ALL_ON, is_next_step_suggestions_enabled: false }),
-    );
+    answers.get(settingsUrl(SECOND))?.(chatSettings({ ...ALL_ON, is_next_step_suggestions_enabled: false }));
     await settle();
     const root = draw(SECOND);
     expect(attrsOf(switchOf(root, "suggestions-next-step-switch"))["aria-checked"]).toBe("false");

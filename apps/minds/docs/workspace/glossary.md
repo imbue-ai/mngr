@@ -113,7 +113,7 @@ Key concepts in the Imbue Studio system:
   The code and older docs say "share" for this; the verb is "publish" from here on, and "share" survives only inside existing names such as share URL, share panel, and share-gateway.
 
 - **grant**: an entry in a workspace's grants document (`data/.secrets/share_grants.toml`) that admits a party to one app of the workspace while it is published.
-  The system interface is an app like the others, with one difference: a grant on it admits the entire workspace, every app included, which the Sharing pages call the full workspace. A grant on any other app admits that app alone, system apps included; an internal service (the terminal's pty, the exec channels) is never a grant's app and is reached only through the whole workspace.
+  The system interface is an app like the others, with one difference: a grant on it admits the entire workspace, every app included, which the Sharing pages call the full workspace. A grant on any other app admits that app alone, system apps included; an internal service (the terminal's pty, for one) is never a grant's app and is reached only through the whole workspace.
   The party is named by an account id, an email address, or a domain. The share-gateway re-reads the document on every request, so removing a grant takes effect immediately.
   A grant names who may enter and nothing more: it does not notify anyone, and it does not make someone a visitor until they visit.
 
@@ -219,10 +219,11 @@ Key concepts in the Imbue Studio system:
 - **local profile**: the pseudo-account (user id `local`) that owns a device's unsynced connections.
   Same document schema as an account's connections, stored plaintext under the minds data dir, never pushed.
   Its connections are device providers like docker and lima: available under every account and under none, so a workspace on one may be associated with an account and is recorded, like a docker workspace, as hosted by this device.
-  Clearing the master password moves the account's connections into it so their instances survive the server-side scrub.
+  An account that has no master password cannot own a connection, so the local profile is where its connections go; an account's master password cannot be removed while the account still owns one.
 
 - **account instance**: an imbue cloud account's own mngr provider instance, `imbue_cloud_<full user id>`, which exists while the account is signed in on the device.
-  Together with the account's connections it is an *account-owned provider*: a workspace on one is bound to that account (its record is what every device's remove-connection gate counts), and any device that unlocks the account can reach the workspace's machine because the record's encrypted secrets carry the machine's per-host access material in its backend's layout.
+  Together with the account's connections it is an *account-owned provider*: a workspace on one is bound to that account (its record is what every device's remove-connection gate counts), and any device that holds the account's key can reach the workspace's machine because the record's encrypted secrets carry the machine's per-host access material in its backend's layout.
+  A device holds that key once it is signed in, for an account with no master password, whose key the connector derives and under which only the account instance's records are sealed, and once the master password has been entered on it, for an account that has one.
 
 - **machine size**: the CPUs, memory, and disk a machine's provider allocated to it, chosen when the workspace is created and shown on the workspace's General settings for every provider that records one (the desktop reads it from discovery, as `mngr list` reports `host.resource`).
   The local docker and modal modes take CPUs and memory on the create form, and the local lima mode also the size of the data disk the workspace's data lives on; the aws, gcp, and azure connection modes take a named instance shape; Imbue Cloud sizes every new machine the same.
@@ -241,7 +242,9 @@ Key concepts in the Imbue Studio system:
 
 - **adoption**: the user's own device taking ownership of a leased imbue_cloud slice's SSH trust material.
   On lease -- and on the first connect for hosts leased earlier -- the client rotates both of the slice's sshd host keys to fresh user-generated keys (pinned user-origin in mngr's host-key store, which connector bake-time material can never displace) and installs an in-VM reconciler that re-asserts the owner's `authorized_keys` and host key on every boot (a slice's cloud-init runs exactly once, at first boot, so the adopted material persists across stop/start and restores on its own; the reconciler is being retired, see imbue-ai/mngr-internal#1327).
-  After adoption, host-key trust flows only through the user's synced workspace records; the connector is trusted exactly once, at lease handoff. The pins are bound to an address and port, and the machine changes ports on every restore (driven by this client, an operator, a rollback, or another device), so the client remembers the endpoints it last pinned and moves the pins to the connector's current endpoints before every connection, with no network round trip.
+  After adoption, host-key trust flows only through the user's synced workspace records; the connector is trusted exactly once, at lease handoff.
+  That holds for an account with a master password: with none, the records of its Imbue Cloud workspaces are sealed under a key the connector derives, so the connector could seal host keys of its choosing into one (see the 2026-11 addendum in [the security boundaries audit](../security-boundaries-audit.md)).
+  The pins are bound to an address and port, and the machine changes ports on every restore (driven by this client, an operator, a rollback, or another device), so the client remembers the endpoints it last pinned and moves the pins to the connector's current endpoints before every connection, with no network round trip.
   Idempotent and marker-driven; a served key that matches neither the pins nor an in-flight rotation is refused, never re-trusted.
   See `libs/mngr_imbue_cloud/README.md` ("Adoption and key rotation") and [the lost-device runbook](../deploy/reference/lost-device-runbook.md).
 

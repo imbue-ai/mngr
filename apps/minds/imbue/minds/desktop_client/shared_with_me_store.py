@@ -5,15 +5,21 @@ fetched per account (``<data_dir>/shared_with_me/<user_id>.json``): the
 rows the home page lists, refreshed by the sync pass when the listing's
 match set moved, when a pass was kicked, when the cache is absent, or when it is
 older than ten minutes (the match set does not move on liveness). The **account
-document** of kind ``shared_with_me`` holds what this side records per
-share and follows the account to every device: the last access verdict an
-open learned, and the links the user pasted by hand.
+document** of kind ``shared_with_me`` holds what the account records per
+share and follows it to every device: the last access verdict an open
+learned, and the links the user pasted by hand.
+
+The backend only reads both. The app's page records the account's responses
+and writes the entries at the connector itself
+(``frontend/src/platform/connector/sharedWithMe.ts``), then asks the backend
+to read again (``ui_api_shared_with_me.py``). The backend's copy is what the
+workspaces frame, ``GET /api/v1/workspaces`` and the trust gate
+(``shared_with_me_gate.py``) answer from, with no window open.
 
 Everything here is discovery: the workspace's own grants file decides whether
 an open is admitted, and the verdict is what that decision looked like.
 """
 
-import hashlib
 import threading
 from collections.abc import Callable
 from collections.abc import Mapping
@@ -31,12 +37,10 @@ from pydantic import PrivateAttr
 
 from imbue.imbue_common.enums import LowerCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
-from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.account_documents.data_types import AccountDocumentRecord
 from imbue.minds.desktop_client.account_documents.data_types import DOCUMENT_STATE_ACTIVE
-from imbue.minds.desktop_client.account_documents.data_types import DOCUMENT_STATE_DELETED
 from imbue.minds.desktop_client.account_documents.store import ACCOUNT_DOCUMENTS_DIRNAME
 from imbue.minds.desktop_client.account_documents.store import AccountDocumentStore
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
@@ -54,7 +58,6 @@ from imbue.minds.desktop_client.ui_models import UiSharedWorkspaceTarget
 from imbue.minds.desktop_client.ui_models import UiWorkspaceEntry
 from imbue.minds.errors import AccountDocumentRemovedElsewhereError
 from imbue.minds.errors import AccountDocumentTooNewError
-from imbue.minds.errors import SharedLinkRowMissingError
 from imbue.mngr.utils.file_utils import atomic_write
 from imbue.mngr_imbue_cloud.errors import SHARED_WITH_ME_UNAVAILABLE_CODE
 
@@ -102,15 +105,6 @@ class SharedWithMeEntry(FrozenModel):
     last_verdict_at: datetime | None = Field(description="When the verdict was recorded")
     label: str = Field(description="What the tile shows for a manual link; empty for a listed share")
 
-    def as_metadata(self) -> dict[str, object]:
-        return {
-            "kind": self.kind.value,
-            "link": self.link,
-            "last_verdict": self.last_verdict.value if self.last_verdict is not None else None,
-            "last_verdict_at": self.last_verdict_at.isoformat() if self.last_verdict_at is not None else None,
-            "label": self.label,
-        }
-
 
 class SharedWithMeCache(FrozenModel):
     """The connector's listing for one account as last fetched, with the match set it was built from."""
@@ -148,14 +142,6 @@ class SharedWorkspaceRow(FrozenModel):
                 return target.link
         return None
 
-    def link_for_app(self, app: str | None) -> str | None:
-        if app is None:
-            return self.shell_link
-        for target in self.targets:
-            if target.app == app:
-                return target.link
-        return None
-
 
 @pure
 def normalize_manual_link(raw: str) -> str | None:
@@ -180,17 +166,6 @@ def normalize_manual_link(raw: str) -> str | None:
         return None
     port_suffix = f":{port}" if port is not None and port != 443 else ""
     return f"https://{hostname}{port_suffix}/"
-
-
-@pure
-def manual_link_doc_id(link: str) -> str:
-    """The document id of a pasted link: the first 40 hex characters of the link's sha256 (spec 4.9).
-
-    A document id cannot carry a URL, and a bare hex prefix is what the SPA
-    can route: a key that is not an ``agent-``/``host-`` coordinate travels as
-    the ``shared-<key>`` route alias, whose id segment admits hex alone.
-    """
-    return hashlib.sha256(link.encode("utf-8")).hexdigest()[:40]
 
 
 @pure
@@ -297,7 +272,7 @@ def is_refresh_needed(
 
 
 class SharedWithMeDocumentStore(AccountDocumentStore[AccountDocumentRecord]):
-    """Owns the per-account replicas of the ``shared_with_me`` documents and their push/pull."""
+    """Owns the per-account replicas of the ``shared_with_me`` documents and their pull."""
 
     data_dir: Path = Field(frozen=True, description="Minds data dir (the replicas live under it)")
 
@@ -319,7 +294,7 @@ class SharedWithMeDocumentStore(AccountDocumentStore[AccountDocumentRecord]):
     def _removed_elsewhere_error(self) -> AccountDocumentRemovedElsewhereError:
         return AccountDocumentRemovedElsewhereError("The shared-workspace entry was removed on another device")
 
-    def _is_payload_included_on_push(self) -> bool:
+    def _is_payload_included_on_push(self, record: AccountDocumentRecord) -> bool:
         # The entries are plaintext metadata only (a verdict and a link).
         return False
 
@@ -336,34 +311,9 @@ class SharedWithMeDocumentStore(AccountDocumentStore[AccountDocumentRecord]):
             entries[record.doc_id] = entry
         return entries
 
-    def write_entry(self, user_id: str, doc_id: str, entry: SharedWithMeEntry) -> None:
-        """Replace the account's entry under ``doc_id`` and mark it for the next push."""
-        with self._lock:
-            self._write_metadata_unlocked(user_id, doc_id, entry.as_metadata())
-
-    def tombstone_entry(self, user_id: str, doc_id: str) -> None:
-        """Mark the account's entry deleted for the next push (a no-op when there is none).
-
-        Raises the kind's too-new error for an entry a newer app wrote, which this app must not rewrite.
-        """
-        with self._lock:
-            self._load_unlocked()
-            existing = self._records_by_user_id.get(user_id, {}).get(doc_id)
-            if existing is None:
-                return
-            if self._is_record_too_new(existing):
-                raise self._too_new_error()
-            self._set_record_unlocked(
-                user_id,
-                existing.model_copy_update(
-                    to_update(existing.field_ref().state, DOCUMENT_STATE_DELETED),
-                    to_update(existing.field_ref().is_dirty, True),
-                ),
-            )
-
 
 class SharedWithMeStore(MutableModel):
-    """The per-account listing cache plus the account documents, and every read the home page and routes make."""
+    """The per-account listing cache plus the account documents, and every read the home page, the API and the gate make."""
 
     data_dir: Path = Field(frozen=True, description="Minds data dir (the cache files live under it)")
     cli: ImbueCloudCli | None = Field(default=None, frozen=True, description="Transport; None disables fetches")
@@ -371,7 +321,7 @@ class SharedWithMeStore(MutableModel):
     on_change: Callable[[], None] | None = Field(
         default=None,
         description=(
-            "Invoked after every cache or entry write, so the channel publisher re-derives the workspace list; "
+            "Invoked after every change to the cache or the entries, so the channel publisher re-derives the workspace list; "
             "wired post-construction, once the publisher exists"
         ),
     )
@@ -380,6 +330,8 @@ class SharedWithMeStore(MutableModel):
     _loaded_user_ids: set[str] = PrivateAttr(default_factory=set)
     # The accounts a cache file exists for, read off the directory once; None until then.
     _cached_user_ids: set[str] | None = PrivateAttr(default=None)
+    # Held over a whole sync of the entries, so that one which read before another applied never applies after it.
+    _documents_sync_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     def _cache_path(self, user_id: str) -> Path:
         return self.data_dir / _CACHE_DIRNAME / f"{user_id}.json"
@@ -421,6 +373,10 @@ class SharedWithMeStore(MutableModel):
         with self._lock:
             return self._load_unlocked(user_id)
 
+    def is_listing_read(self, user_id: str) -> bool:
+        """Whether the account's listing has been fetched at all; a store that fetches nothing has none to wait for."""
+        return self.cli is None or self.read_cache(user_id) is not None
+
     def refresh(self, user_id: str, account_email: str, now: datetime) -> bool:
         """Fetch the account's listing and replace its cache; False (the cache kept) when the fetch failed.
 
@@ -457,10 +413,19 @@ class SharedWithMeStore(MutableModel):
         return True
 
     def sync_documents(self, user_id: str, account_email: str) -> None:
-        """Pull the account's entries and push the dirty ones; a pull that changed an entry wakes the publisher like a local write."""
-        outcome = self.documents.pull(user_id, account_email)
-        if outcome.is_reached:
-            self.documents.push_dirty(user_id, account_email)
+        """Pull the account's entries; a pull that changed one wakes the publisher.
+
+        The sync pass and the read a page asks for after its own write both come here, one at a time: a pull
+        applies everything it read, so one that read before the page's write must not apply after the other.
+        """
+        with self._documents_sync_lock:
+            outcome = self.documents.pull(user_id, account_email)
+            if outcome.is_reached:
+                # CLEANUP: a build from before the page wrote the entries itself kept its own changes
+                # here until its next pass, and a pull never replaces an entry that waits to be pushed.
+                # Remove this push, and ``_is_payload_included_on_push``, once no install can still hold
+                # an entry such a build left unpushed (the release after the one that ships this).
+                self.documents.push_dirty(user_id, account_email)
         if outcome.is_changed:
             self._notify_change()
 
@@ -477,43 +442,6 @@ class SharedWithMeStore(MutableModel):
             return False
         return self.refresh(user_id, account_email, now)
 
-    def apply_status(self, user_id: str, share_key: str, status: str) -> None:
-        """Set a cached listed share's status, for a response the connector took but the refetch could not confirm.
-
-        The match set is left as it was, so the next pass still refetches on the
-        connector's moved match set; until then the cache says what was recorded.
-        """
-        with self._lock:
-            cache = self._load_unlocked(user_id)
-            if cache is None:
-                return
-            shares = tuple(
-                share.model_copy_update(to_update(share.field_ref().status, status))
-                if share.share_key == share_key
-                else share
-                for share in cache.shares
-            )
-            if shares == cache.shares:
-                return
-            self._save_unlocked(user_id, cache.model_copy_update(to_update(cache.field_ref().shares, shares)))
-        self._notify_change()
-
-    def drop_share(self, user_id: str, share_key: str) -> None:
-        """Remove a cached listed share, for a report the connector took but the refetch could not confirm.
-
-        A reported share is never listed again; the match set is left as it was,
-        like ``apply_status``, so the next pass still refetches.
-        """
-        with self._lock:
-            cache = self._load_unlocked(user_id)
-            if cache is None:
-                return
-            shares = tuple(share for share in cache.shares if share.share_key != share_key)
-            if shares == cache.shares:
-                return
-            self._save_unlocked(user_id, cache.model_copy_update(to_update(cache.field_ref().shares, shares)))
-        self._notify_change()
-
     def forget_account(self, user_id: str) -> None:
         """Drop a signed-out account's cache (its documents are the record store's business)."""
         with self._lock:
@@ -529,12 +457,6 @@ class SharedWithMeStore(MutableModel):
 
     def list_rows(self, user_id: str) -> list[SharedWorkspaceRow]:
         return merge_shared_rows(self.read_cache(user_id), self.documents.read_entries(user_id))
-
-    def find_row(self, user_id: str, share_key: str) -> SharedWorkspaceRow | None:
-        for row in self.list_rows(user_id):
-            if row.share_key == share_key:
-                return row
-        return None
 
     def recipient_account_id_of(self, any_id: str) -> str | None:
         """The account whose rows list a workspace route id (a share key, host id, workspace id, or the ``shared-`` alias).
@@ -575,75 +497,6 @@ class SharedWithMeStore(MutableModel):
                 if share.workspace_id:
                     coordinates.add(share.workspace_id)
         return frozenset(coordinates)
-
-    def record_verdict(self, user_id: str, share_key: str, verdict: SharedAccessVerdict, now: datetime) -> None:
-        """Remember what an open learned, on the listed share's entry or the pasted link's.
-
-        The shell reports the frame document's status on every full
-        navigation inside the workspace, so a verdict the entry already holds
-        is not written again: the document (and its push to the connector)
-        changes only when the verdict does.
-        """
-        row = self.find_row(user_id, share_key)
-        if row is None:
-            raise SharedLinkRowMissingError(f"no listed share or pasted link of the account has the key {share_key}")
-        existing = self.documents.read_entries(user_id).get(share_key)
-        if existing is not None and existing.last_verdict is verdict:
-            return
-        entry = SharedWithMeEntry(
-            kind=existing.kind if existing is not None else SharedEntryKind.LISTED,
-            link=existing.link if existing is not None else (row.shell_link or ""),
-            last_verdict=verdict,
-            last_verdict_at=now,
-            label=existing.label if existing is not None else "",
-        )
-        self.documents.write_entry(user_id, share_key, entry)
-        self._notify_change()
-
-    def clear_verdict(self, user_id: str, share_key: str) -> None:
-        """Forget the last verdict (the retry), keeping a pasted link's entry otherwise intact."""
-        existing = self.documents.read_entries(user_id).get(share_key)
-        if existing is None:
-            return
-        self.documents.write_entry(
-            user_id,
-            share_key,
-            existing.model_copy_update(
-                to_update(existing.field_ref().last_verdict, None),
-                to_update(existing.field_ref().last_verdict_at, None),
-            ),
-        )
-        self._notify_change()
-
-    def add_manual_link(self, user_id: str, link: str, label: str) -> SharedWorkspaceRow:
-        """Record a pasted link (already normalized) and answer its row; a listed share's row when the link is under its domain."""
-        covering = next(
-            (row for row in self.list_rows(user_id) if _is_link_under(link, row.workspace_domain)),
-            None,
-        )
-        if covering is not None:
-            return covering
-        doc_id = manual_link_doc_id(link)
-        self.documents.write_entry(
-            user_id,
-            doc_id,
-            SharedWithMeEntry(
-                kind=SharedEntryKind.MANUAL, link=link, last_verdict=None, last_verdict_at=None, label=label
-            ),
-        )
-        self._notify_change()
-        row = self.find_row(user_id, doc_id)
-        if row is None:
-            raise SharedLinkRowMissingError(f"the pasted link {link} produced no row")
-        return row
-
-    def remove_manual_link(self, user_id: str, doc_id: str) -> bool:
-        """Tombstone a pasted link's entry; False when the account has none under that id."""
-        if doc_id not in self.documents.read_entries(user_id):
-            return False
-        self.documents.tombstone_entry(user_id, doc_id)
-        self._notify_change()
-        return True
 
 
 @pure

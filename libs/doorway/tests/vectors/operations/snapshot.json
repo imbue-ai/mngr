@@ -1,0 +1,2330 @@
+{
+  "cases": [
+    {
+      "name": "A machine with one account and one grant answers both, and nothing for a computer",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Accounts are answered by service and then by name, with the unnamed default account as the empty string",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "zoe@example.com"
+        },
+        {
+          "service": "slack",
+          "account": ""
+        },
+        {
+          "service": "github",
+          "account": "octocat"
+        },
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [
+          {
+            "service": "github",
+            "account": "octocat",
+            "credential_type": "rawCurl"
+          },
+          {
+            "service": "slack",
+            "account": "",
+            "credential_type": "rawCurl"
+          },
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          },
+          {
+            "service": "slack",
+            "account": "zoe@example.com",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "An account that has grants and no stored credential is answered among the grants alone",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "github-rest-api:octocat": [
+                "github-read-all",
+                "github-write-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "github-rest-api:octocat": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/github-rest-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "octocat"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "github",
+          "account": "octocat"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [
+          {
+            "service": "github",
+            "account": "octocat",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          },
+          {
+            "scope": "github-rest-api",
+            "account": "octocat",
+            "permissions": [
+              "github-read-all",
+              "github-write-all"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "github-rest-api:octocat": [
+                "github-read-all",
+                "github-write-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "github-rest-api:octocat": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/github-rest-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "octocat"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Permissions for a computer's own features are answered granted in the rule's order, then the ones only defined by name",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read",
+                "minds-file-server-write-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/projects",
+                "minds-workspaces-read",
+                "remote-execution-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+              ]
+            }
+          ],
+          "schemas": {
+            "minds-file-server-write-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/projects": {
+              "type": "object"
+            },
+            "minds-workspaces-read": {
+              "type": "object"
+            },
+            "remote-execution-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42": {
+              "type": "object"
+            },
+            "minds-file-server-read-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/notes": {
+              "type": "object"
+            },
+            "minds-workspaces-destroy-agent-00000000000000000000000000000000": {
+              "type": "object"
+            },
+            "minds-accounts-read": {
+              "type": "object"
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [],
+        "grants": [],
+        "own_permissions": [
+          {
+            "name": "minds-file-server-write-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/projects",
+            "is_granted": true,
+            "is_defined": true
+          },
+          {
+            "name": "minds-workspaces-read",
+            "is_granted": true,
+            "is_defined": true
+          },
+          {
+            "name": "remote-execution-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+            "is_granted": true,
+            "is_defined": true
+          },
+          {
+            "name": "minds-accounts-read",
+            "is_granted": false,
+            "is_defined": true
+          },
+          {
+            "name": "minds-file-server-read-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/notes",
+            "is_granted": false,
+            "is_defined": true
+          },
+          {
+            "name": "minds-workspaces-destroy-agent-00000000000000000000000000000000",
+            "is_granted": false,
+            "is_defined": true
+          }
+        ],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read",
+                "minds-file-server-write-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/projects",
+                "minds-workspaces-read",
+                "remote-execution-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+              ]
+            }
+          ],
+          "schemas": {
+            "minds-file-server-write-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/projects": {
+              "type": "object"
+            },
+            "minds-workspaces-read": {
+              "type": "object"
+            },
+            "remote-execution-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42": {
+              "type": "object"
+            },
+            "minds-file-server-read-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/notes": {
+              "type": "object"
+            },
+            "minds-workspaces-destroy-agent-00000000000000000000000000000000": {
+              "type": "object"
+            },
+            "minds-accounts-read": {
+              "type": "object"
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "A permission the rule grants and the policy no longer defines is answered as granted and not defined",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read",
+                "minds-file-server-read-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/notes"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [],
+        "grants": [],
+        "own_permissions": [
+          {
+            "name": "minds-file-server-read-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/notes",
+            "is_granted": true,
+            "is_defined": false
+          }
+        ],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read",
+                "minds-file-server-read-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/notes"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Each service's route is answered by service, and a route that is the machine alone is left out",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": [
+                "any"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "deviceId": {
+                          "const": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+                        },
+                        "account": {
+                          "type": "null"
+                        }
+                      },
+                      "required": [
+                        "deviceId"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": {
+          "slack": [
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+            "self"
+          ],
+          "linear": [
+            "host-77aa10b2c3d4e5f60718293a4b5c6d7e",
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+          ],
+          "github": [
+            "self"
+          ]
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [
+          {
+            "service": "linear",
+            "route": [
+              "host-77aa10b2c3d4e5f60718293a4b5c6d7e",
+              "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+            ]
+          },
+          {
+            "service": "slack",
+            "route": [
+              "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+              "self"
+            ]
+          }
+        ],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": [
+                "any"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "deviceId": {
+                          "const": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+                        },
+                        "account": {
+                          "type": "null"
+                        }
+                      },
+                      "required": [
+                        "deviceId"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": {
+          "slack": [
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42",
+            "self"
+          ],
+          "linear": [
+            "host-77aa10b2c3d4e5f60718293a4b5c6d7e",
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+          ],
+          "github": [
+            "self"
+          ]
+        }
+      }
+    },
+    {
+      "name": "A rules file from before routes is answered as the route its grants mean",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": [
+                "any"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "deviceId": {
+                          "const": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+                        },
+                        "account": {
+                          "type": "null"
+                        }
+                      },
+                      "required": [
+                        "deviceId"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": {
+          "slack": true,
+          "linear": true,
+          "github": false
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [
+          {
+            "service": "slack",
+            "route": [
+              "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+            ]
+          }
+        ],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": [
+                "any"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "desktop-egress:host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:slack-api": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "deviceId": {
+                          "const": "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+                        },
+                        "account": {
+                          "type": "null"
+                        }
+                      },
+                      "required": [
+                        "deviceId"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": {
+          "slack": true,
+          "linear": true,
+          "github": false
+        }
+      }
+    },
+    {
+      "name": "A policy stamped with an older format is answered as old, and left as it is",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "0",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "OLD",
+        "accounts": [
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "0",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "A policy with no stamp is answered as old",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "OLD",
+        "accounts": [
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": null,
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "A policy stamped with a newer format is answered as newer",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "99",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "NEWER",
+        "accounts": [
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "99",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "A stamp that ends with a newline, as a doorway writes one, is read as the format it names",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1\n"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [],
+        "grants": [],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "A grant under the scope of a registered service the machine no longer has is answered among the grants",
+      "operation": "snapshot",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "custom_https_api_example_com:": [
+                "any"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "custom_https_api_example_com:": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/custom_https_api_example_com"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": ""
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "custom_https_api_example_com": {
+              "properties": {
+                "domain": {
+                  "const": "api.example.com"
+                },
+                "protocol": {
+                  "const": "https"
+                }
+              },
+              "required": [
+                "domain",
+                "protocol"
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "catalog_version": "<any>",
+        "is_store_shared": false,
+        "policy_format": "CURRENT",
+        "accounts": [
+          {
+            "service": "slack",
+            "account": "hynek@imbue-ai",
+            "credential_type": "rawCurl"
+          }
+        ],
+        "grants": [
+          {
+            "scope": "slack-api",
+            "account": "hynek@imbue-ai",
+            "permissions": [
+              "slack-read-all"
+            ]
+          },
+          {
+            "scope": "custom_https_api_example_com",
+            "account": "",
+            "permissions": [
+              "any"
+            ]
+          }
+        ],
+        "own_permissions": [],
+        "routes": [],
+        "grants_before_split": null
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            },
+            {
+              "custom_https_api_example_com:": [
+                "any"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "custom_https_api_example_com:": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/custom_https_api_example_com"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": ""
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            },
+            "custom_https_api_example_com": {
+              "properties": {
+                "domain": {
+                  "const": "api.example.com"
+                },
+                "protocol": {
+                  "const": "https"
+                }
+              },
+              "required": [
+                "domain",
+                "protocol"
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": {
+          "registeredServices": {
+            "claude-ai": {
+              "baseApiUrl": "https://claude.ai/",
+              "loginUrl": "https://claude.ai/login",
+              "loginFlow": {
+                "name": "cookie-capture",
+                "params": {
+                  "cookieKeys": [
+                    "sessionKey"
+                  ],
+                  "cookieUrl": "https://claude.ai/"
+                }
+              }
+            }
+          },
+          "settings": {
+            "hideBuiltinServices": [
+              "notion"
+            ]
+          }
+        },
+        "proxyRules.json": null
+      }
+    }
+  ]
+}

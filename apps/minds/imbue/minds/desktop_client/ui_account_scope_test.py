@@ -31,11 +31,9 @@ from imbue.minds.desktop_client.ui_models import UiProvidersMessage
 from imbue.minds.desktop_client.ui_models import UiRequestsMessage
 from imbue.minds.desktop_client.ui_models import UiSnapshot
 from imbue.minds.desktop_client.ui_models import UiWorkspaceEntry
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdate
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFacts
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspacesMessage
-from imbue.minds.desktop_client.update_status import UpdateActivity
-from imbue.minds.desktop_client.update_status import UpdateAvailability
 
 ALICE = "user-alice"
 BOB = "user-bob"
@@ -77,13 +75,8 @@ def _section(user_id: str, state: AccountPanelState = AccountPanelState.SIGNED_I
     )
 
 
-def _update() -> UiWorkspaceUpdate:
-    return UiWorkspaceUpdate(
-        availability=UpdateAvailability.OUT_OF_DATE,
-        current_version="minds-v0.1.0",
-        supported_version="minds-v0.2.0",
-        activity=UpdateActivity.IDLE,
-    )
+def _update() -> UiWorkspaceUpdateFacts:
+    return UiWorkspaceUpdateFacts(row_state=None, is_backup_configured=True)
 
 
 def _install_snapshot() -> UiSnapshot:
@@ -126,8 +119,8 @@ def _install_snapshot() -> UiSnapshot:
             UiHealthMessage(agent_id="agent-b1", status=AgentHealth.STUCK),
         ),
         discovery_health=UiDiscoveryHealthMessage(state=DiscoveryHealth.HEALTHY),
-        workspace_updates=UiWorkspaceUpdatesMessage(
-            updates={"agent-a1": _update(), "agent-b1": _update()}, update_window="2:00 AM-5:00 AM"
+        workspace_updates=UiWorkspaceUpdateFactsMessage(
+            facts={"agent-a1": _update(), "agent-b1": _update()}, update_window="2:00 AM-5:00 AM"
         ),
         environment=UiEnvironmentMessage(state=EnvironmentCondition.NONE),
         device_resources=UiDeviceResourcesMessage(view=None),
@@ -141,7 +134,7 @@ def _install_snapshot() -> UiSnapshot:
     "Mithril LandingPage's (frontend/src/views/pages/LandingPage.test.ts)",
 )
 def test_project_snapshot_keeps_one_accounts_rows_and_what_is_about_them() -> None:
-    projected = project_snapshot(_install_snapshot(), ALICE, (2, 5), False)
+    projected = project_snapshot(_install_snapshot(), ALICE, (2, 5), False, True)
 
     assert projected.workspaces.account_id == ALICE
     assert [entry.id for entry in projected.workspaces.workspaces] == ["agent-a1"]
@@ -167,13 +160,13 @@ def test_project_snapshot_keeps_one_accounts_rows_and_what_is_about_them() -> No
     ]
     assert projected.notifications.unresolved_count == 4
     assert [message.agent_id for message in projected.health] == ["agent-a1"]
-    assert list(projected.workspace_updates.updates) == ["agent-a1"]
+    assert list(projected.workspace_updates.facts) == ["agent-a1"]
     assert projected.workspace_updates.update_window == "2:00 AM-5:00 AM"
 
 
 @pytest.mark.witnesses("account-windows.device-window-lists-unassociated")
 def test_project_snapshot_for_the_device_lists_the_unassociated_rows_and_the_device_section_alone() -> None:
-    projected = project_snapshot(_install_snapshot(), LOCAL_PROFILE_USER_ID, (2, 5), False)
+    projected = project_snapshot(_install_snapshot(), LOCAL_PROFILE_USER_ID, (2, 5), False, True)
 
     assert [entry.id for entry in projected.workspaces.workspaces] == ["agent-d1"]
     assert projected.workspaces.remote_workspace_states == {}
@@ -199,8 +192,8 @@ def test_a_row_shared_with_another_account_keeps_the_owners_windows_hearing_abou
         )
     )
 
-    alice = project_snapshot(snapshot, ALICE, (2, 5), False)
-    bob = project_snapshot(snapshot, BOB, (2, 5), False)
+    alice = project_snapshot(snapshot, ALICE, (2, 5), False, True)
+    bob = project_snapshot(snapshot, BOB, (2, 5), False, True)
 
     assert [message.agent_id for message in alice.health] == ["agent-a1"]
     assert alice.requests.workspace_agent_ids == ("agent-a1",)
@@ -210,14 +203,14 @@ def test_a_row_shared_with_another_account_keeps_the_owners_windows_hearing_abou
         "n-unclaimed",
         "n-install-wide",
     ]
-    assert list(alice.workspace_updates.updates) == ["agent-a1"]
+    assert list(alice.workspace_updates.facts) == ["agent-a1"]
     # Bob lists the shared row, but the frames about the workspace Alice hosts are hers alone.
     assert [(entry.id, entry.is_owned) for entry in bob.workspaces.workspaces] == [
         ("agent-b1", True),
         ("agent-a1", False),
     ]
     assert [message.agent_id for message in bob.health] == ["agent-b1"]
-    assert list(bob.workspace_updates.updates) == ["agent-b1"]
+    assert list(bob.workspace_updates.facts) == ["agent-b1"]
     # Someone else's workspace is not one of Bob's: the per-account counts, which offer a window with no rows the
     # accounts that have workspaces, leave the shared row out.
     assert bob.workspaces.workspace_count_by_account_id == {ALICE: 1, BOB: 1, LOCAL_PROFILE_USER_ID: 1}
@@ -225,16 +218,28 @@ def test_a_row_shared_with_another_account_keeps_the_owners_windows_hearing_abou
 
 def test_project_snapshot_puts_the_accounts_own_update_settings_on_the_updates_frame() -> None:
     """The install frame is built from the device's values; the projection must swap in the account's own."""
-    projected = project_snapshot(_install_snapshot(), ALICE, (23, 3), True)
+    projected = project_snapshot(_install_snapshot(), ALICE, (23, 3), True, True)
 
     assert projected.workspace_updates.update_window == "11:00 PM-3:00 AM"
     assert projected.workspace_updates.is_auto_update_enabled is True
     # The swap does not disturb the scope filter on the rows themselves.
-    assert list(projected.workspace_updates.updates) == ["agent-a1"]
+    assert list(projected.workspace_updates.facts) == ["agent-a1"]
+
+
+def test_project_snapshot_says_whether_the_accounts_shared_listing_has_been_read() -> None:
+    """The install-wide list says the listing is unread; only the projection knows the account it is for."""
+    install = _install_snapshot()
+
+    unread = project_snapshot(install, ALICE, (2, 5), False, False)
+    read = project_snapshot(install, ALICE, (2, 5), False, True)
+
+    assert install.workspaces.is_shared_listing_read is False
+    assert unread.workspaces.is_shared_listing_read is False
+    assert read.workspaces.is_shared_listing_read is True
 
 
 def test_project_snapshot_for_a_signed_out_account_with_no_section_synthesizes_an_empty_one() -> None:
-    projected = project_snapshot(_install_snapshot(), "user-gone", (2, 5), False)
+    projected = project_snapshot(_install_snapshot(), "user-gone", (2, 5), False, True)
 
     (own, device) = projected.providers.accounts
     assert (own.user_id, own.state, own.connections) == ("user-gone", AccountPanelState.SIGNED_OUT, ())

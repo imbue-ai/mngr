@@ -115,6 +115,7 @@ class ConcurrencyGroup(MutableModel, AbstractContextManager):
 
     _lock: Lock = PrivateAttr(default_factory=Lock)
     _children: list["ConcurrencyGroup"] = PrivateAttr(default_factory=list)
+    _exiting_event: Event = PrivateAttr(default_factory=Event)
     _exited_event: Event = PrivateAttr(default_factory=Event)
 
     # Did the concurrency group already exit with an exception?
@@ -140,6 +141,7 @@ class ConcurrencyGroup(MutableModel, AbstractContextManager):
         try:
             with self._lock:
                 self._state = ConcurrencyGroupState.EXITING
+            self._exiting_event.set()
             self._exit(exc_value)
         except BaseException as exit_exception:
             self._exit_exception = exit_exception
@@ -390,6 +392,15 @@ class ConcurrencyGroup(MutableModel, AbstractContextManager):
 
     def is_shutting_down(self) -> bool:
         return self.shutdown_event.is_set()
+
+    def wait_until_exiting(self, timeout: float | None = None) -> bool:
+        """Block until the group has begun to exit; False when ``timeout`` ran out first.
+
+        For a strand that runs for the life of the group and sleeps between
+        checks: the exit waits for every strand, so one that sleeps on anything
+        else holds the exit for the rest of its sleep.
+        """
+        return self._exiting_event.wait(timeout)
 
     def _maybe_get_closest_ancestor_exception(self) -> BaseException | None:
         """Check if any ancestor concurrency group failed and return its exception."""

@@ -43,6 +43,7 @@ from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_provider_materializer_for_test
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
+from imbue.minds.desktop_client.conftest import protect_account_for_test
 from imbue.minds.desktop_client.conftest import seed_provider_snapshots
 from imbue.minds.desktop_client.conftest import session_store_account_source
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
@@ -419,7 +420,7 @@ def test_signout_removes_the_accounts_instances_and_replica_but_keeps_the_dek(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     device = _signed_in_device(tmp_path, monkeypatch)
-    unlock_account_with_master_password_for_test(device.store.paths, _USER_ID)
+    protect_account_for_test(device.cli, device.store.paths, _USER_ID, _EMAIL)
     add_modal_connection_for_test(
         device.store, _USER_ID, "my modal", connection_id=_CONNECTION_ID, token_id="ak-1", token_secret="as-1"
     )
@@ -446,7 +447,7 @@ def test_signout_pushes_a_connection_removal_still_queued_from_offline(
 ) -> None:
     """Signout deletes the replica, so a removal queued while offline must reach the server first."""
     device = _signed_in_device(tmp_path, monkeypatch)
-    unlock_account_with_master_password_for_test(device.store.paths, _USER_ID)
+    protect_account_for_test(device.cli, device.store.paths, _USER_ID, _EMAIL)
     add_modal_connection_for_test(device.store, _USER_ID, "my modal", connection_id=_CONNECTION_ID)
     device.store.push_connection(_USER_ID, _EMAIL, str(_CONNECTION_ID))
     device.cli.is_sync_offline = True
@@ -472,7 +473,7 @@ def test_signout_leaves_the_account_alone_when_the_listing_fails(
     """A failed `auth list` reads like a signed-out account, but the account is still signed in: tearing the local
     half down on it would discard the replica (and any queued connection change) for nothing."""
     device = _signed_in_device(tmp_path, monkeypatch)
-    unlock_account_with_master_password_for_test(device.store.paths, _USER_ID)
+    protect_account_for_test(device.cli, device.store.paths, _USER_ID, _EMAIL)
     add_modal_connection_for_test(device.store, _USER_ID, "my modal", connection_id=_CONNECTION_ID)
     device.materializer.materialize()
     device.cli.is_auth_list_failing = True
@@ -643,17 +644,14 @@ def test_sync_pass_pulls_connections_and_materializes_when_a_row_changed(
     assert session_store.record_store is not None
     # Device A: add + push through its own store (sharing the fake connector).
     device_a = make_connection_store_for_test(tmp_path / "device-a", cli)
-    unlock_account_with_master_password_for_test(device_a.paths, _USER_ID)
+    protect_account_for_test(cli, device_a.paths, _USER_ID, _EMAIL)
     add_modal_connection_for_test(
         device_a, _USER_ID, "my modal", connection_id=_CONNECTION_ID, token_id="ak-1", token_secret="as-1"
     )
     device_a.push_connection(_USER_ID, _EMAIL, str(_CONNECTION_ID))
-    # Device B: same DEK (an unlocked account), no replica yet.
+    # Device B: the master password was entered here too, and it holds no replica yet.
     store, materializer = device.store, device.materializer
-    (device.data_dir / "keys").mkdir(parents=True, exist_ok=True)
-    (device.data_dir / "keys" / f"{_USER_ID}.dek").write_bytes(
-        (device_a.paths.data_dir / "keys" / f"{_USER_ID}.dek").read_bytes()
-    )
+    protect_account_for_test(cli, store.paths, _USER_ID, _EMAIL)
     scheduler = WorkspaceSyncScheduler(
         record_store=session_store.record_store,
         session_store=session_store,

@@ -20,6 +20,8 @@ export interface FirstRunAccount {
  * - `signing-in`: the browser sign-in is open; an account landing moves on.
  * - `landing`: signed in by a hand-off that did not say how many workspaces the account has, so the page asks.
  * - `creating`: the create request is on its way.
+ * - `asking`: the create raises the question of setting a master password (it runs on this computer, with
+ *   backups, under an account that has none), which the page asks before anything is created.
  * - `refused`: the create was refused; `message` says why, Try again resends it.
  */
 export type FirstRunStage =
@@ -27,6 +29,7 @@ export type FirstRunStage =
   | { kind: "signing-in" }
   | { kind: "landing"; account: FirstRunAccount }
   | { kind: "creating"; account: FirstRunAccount }
+  | { kind: "asking"; account: FirstRunAccount }
   | { kind: "refused"; account: FirstRunAccount; message: string };
 
 export const SIGN_IN_STAGE: FirstRunStage = { kind: "sign-in" };
@@ -70,6 +73,16 @@ export function landAccount(stage: FirstRunStage, account: FirstRunAccount, verd
 export function settleLanding(stage: FirstRunStage, hasWorkspaces: boolean): FirstRunStage {
   if (stage.kind !== "landing" || hasWorkspaces) return stage;
   return { kind: "creating", account: stage.account };
+}
+
+/** The create raises the question of setting a master password, so nothing is created until it is answered. */
+export function askAboutBackups(stage: FirstRunStage): FirstRunStage {
+  return stage.kind === "creating" ? { kind: "asking", account: stage.account } : stage;
+}
+
+/** The question was answered either way: on with the create. */
+export function answerBackupsQuestion(stage: FirstRunStage): FirstRunStage {
+  return stage.kind === "asking" ? { kind: "creating", account: stage.account } : stage;
 }
 
 export function refuseCreate(stage: FirstRunStage, message: string): FirstRunStage {

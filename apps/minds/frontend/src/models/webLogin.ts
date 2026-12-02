@@ -13,8 +13,12 @@
 
 import m from "mithril";
 import { electronBridge } from "../electron-bridge";
+import type { PlatformAdapter } from "../platform/adapter";
+import { noAnswerReasonOf } from "../platform/answers";
+import { getPlatform } from "../platform/current";
+import { outcomeOf } from "../platform/result";
 import type { UserFacingError } from "./errors";
-import { TextResponseBody, bodyFromText, fallbackErrorSentence, responseDetails } from "./errors";
+import { TextResponseBody, fallbackErrorSentence, responseDetails } from "./errors";
 
 export type WebLoginState = "idle" | "starting" | "waiting" | "finishing" | "done" | "error";
 
@@ -35,8 +39,6 @@ const SIGN_IN_NOT_STARTED = fallbackErrorSentence(
 );
 
 export const POLL_INTERVAL_MS = 1000;
-
-type FetchLike = typeof fetch;
 
 export interface WebLoginStartOptions {
   // Close the modal when the sign-in lands instead of showing "You're signed
@@ -60,7 +62,7 @@ export class WebLoginModel {
   error: UserFacingError | null = null;
   /** Signing in again can help; it can't when the sign-in went through but couldn't be saved here. */
   isRetryOffered = true;
-  private readonly fetchImpl: FetchLike;
+  private readonly platform: PlatformAdapter;
   private readonly redraw: () => void;
   private readonly bringAppToFront: () => void;
   private readonly openInBrowser: (url: string) => void;
@@ -75,15 +77,13 @@ export class WebLoginModel {
   private hasRaisedApp = false;
 
   constructor(
-    // A plain-call wrapper: passing the global `fetch` itself would invoke it
-    // with the model as its receiver ("Illegal invocation" in browsers).
-    fetchImpl: FetchLike = (input, init) => fetch(input, init),
+    platform: PlatformAdapter = getPlatform(),
     redraw: () => void = m.redraw,
     bringAppToFront: () => void = () => electronBridge.bringAppToFront(),
     // The Electron shell routes a new-window request for an external URL to the system browser.
     openInBrowser: (url: string) => void = (url) => void window.open(url, "_blank", "noopener"),
   ) {
-    this.fetchImpl = fetchImpl;
+    this.platform = platform;
     this.redraw = redraw;
     this.bringAppToFront = bringAppToFront;
     this.openInBrowser = openInBrowser;
@@ -112,30 +112,23 @@ export class WebLoginModel {
     this.hasRaisedApp = false;
     const generation = ++this.generation;
     this.redraw();
-    let status = 0;
-    let text: string;
-    try {
-      const response = await this.fetchImpl("/auth/api/web-login/start", { method: "POST", credentials: "same-origin" });
-      status = response.status;
-      text = await response.text();
-    } catch (thrown) {
-      text = thrown instanceof Error ? thrown.message : String(thrown);
-    }
+    const result = await this.platform.account.webLogin.start();
     // The user may have dismissed (or restarted) the flow while the start
     // request was in flight; a superseded continuation must not reopen the
     // modal or clobber the newer flow's state.
     if (generation !== this.generation) return;
-    const read = bodyFromText(text);
+    const { status, body: read } = outcomeOf(result);
     const body =
       read !== null && typeof read === "object" && !(read instanceof TextResponseBody) ? (read as StartBody) : null;
-    if (body === null || status < 200 || status >= 300 || !body.flow_id) {
+    if (body === null || !result.ok || !body.flow_id) {
       // No answer, one that is not ours (a crash's plain-text 500), or the
       // route's own refusal, whose text is for See details: none names a
       // cause the user can act on.
       this.state = "error";
       this.error = {
         message: SIGN_IN_NOT_STARTED,
-        details: status === 0 ? `No response. ${text}` : responseDetails({ status, body: read }),
+        details:
+          status === 0 ? `No response. ${noAnswerReasonOf(result)}` : responseDetails({ status, body: read }),
       };
       this.redraw();
       return;
@@ -211,29 +204,25 @@ export class WebLoginModel {
     if (this.state !== "waiting" && this.state !== "finishing") return;
     const flowId = this.activeFlowId;
     if (!flowId) return;
-    let body: FlowStatusBody;
-    try {
-      const response = await this.fetchImpl(`/auth/api/web-login/status/${encodeURIComponent(flowId)}`, {
-        credentials: "same-origin",
-      });
-      // A response for a dismissed or restarted flow must not touch the
-      // model (e.g. a stale flow's 404 would flip the current modal into the
-      // error state).
-      if (flowId !== this.activeFlowId) return;
-      if (response.status === 404) {
-        this.state = "error";
-        this.error = { message: "The sign-in flow expired. Please try again.", details: "" };
-        this.redraw();
-        return;
-      }
-      body = (await response.json()) as FlowStatusBody;
-    } catch {
-      if (flowId !== this.activeFlowId) return;
+    const result = await this.platform.account.webLogin.status(flowId);
+    // A response for a dismissed or restarted flow must not touch the
+    // model (e.g. a stale flow's 404 would flip the current modal into the
+    // error state).
+    if (flowId !== this.activeFlowId) return;
+    if (result.status === 404) {
+      this.state = "error";
+      this.error = { message: "The sign-in flow expired. Please try again.", details: "" };
+      this.redraw();
+      return;
+    }
+    // Any other answer is read for its flow, whatever its status.
+    const answer = result.body;
+    if (result.status === 0 || answer === null || answer instanceof TextResponseBody) {
       // Transient poll failure: keep waiting.
       this.schedulePoll();
       return;
     }
-    if (flowId !== this.activeFlowId) return;
+    const body = answer as FlowStatusBody;
     this.loginUrl = body.login_url ?? this.loginUrl;
     this.userId = body.user_id ?? this.userId;
     this.email = body.email ?? this.email;

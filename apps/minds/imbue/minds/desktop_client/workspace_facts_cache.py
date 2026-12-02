@@ -131,6 +131,11 @@ class WorkspaceFactsRecord(FrozenModel):
     is_backup_verification_dirty: bool = Field(
         default=False, description="Whether the verification flag still has to reach the workspace"
     )
+    is_holding_update_settings: bool = Field(
+        default=False,
+        description="Whether the workspace's status last named the update settings operation, so that it arms "
+        "its own updates",
+    )
 
 
 class WorkspaceFactsCache(MutableModel):
@@ -234,6 +239,18 @@ class WorkspaceFactsCache(MutableModel):
                 )
             )
 
+    def record_written_skip(self, agent_id: AgentId, target_ref: str, skipped_at: datetime) -> None:
+        """Record a skip the workspace has already taken (its skip route answered), so nothing is left queued."""
+        with self._lock:
+            record = self._record_or_empty_locked(agent_id)
+            self._write_record_locked(
+                record.model_copy_update(
+                    to_update(record.field_ref().skipped_target_ref, target_ref),
+                    to_update(record.field_ref().skipped_at, skipped_at),
+                    to_update(record.field_ref().is_skip_dirty, False),
+                )
+            )
+
     def set_backup_verification_enabled(self, agent_id: AgentId, is_enabled: bool) -> None:
         """Queue the verification flag; the caller attempts the write-through."""
         with self._lock:
@@ -243,6 +260,31 @@ class WorkspaceFactsCache(MutableModel):
                     to_update(record.field_ref().is_backup_verification_disabled, not is_enabled),
                     to_update(record.field_ref().is_backup_verification_dirty, True),
                 )
+            )
+
+    def record_written_backup_verification(self, agent_id: AgentId, *, is_enabled: bool) -> None:
+        """Record a verification flag the workspace has already taken (its route answered), so nothing is left queued."""
+        with self._lock:
+            record = self._record_or_empty_locked(agent_id)
+            self._write_record_locked(
+                record.model_copy_update(
+                    to_update(record.field_ref().is_backup_verification_disabled, not is_enabled),
+                    to_update(record.field_ref().is_backup_verification_dirty, False),
+                )
+            )
+
+    def is_holding_update_settings(self, agent_id: AgentId) -> bool:
+        """Whether the workspace's status last said it holds its own update settings; no for one never read."""
+        return self.read(agent_id).is_holding_update_settings
+
+    def record_holding_update_settings(self, agent_id: AgentId, *, is_holding: bool) -> None:
+        """Record what the workspace's status just said of holding its own update settings, when that moved."""
+        with self._lock:
+            record = self._record_or_empty_locked(agent_id)
+            if record.is_holding_update_settings == is_holding:
+                return
+            self._write_record_locked(
+                record.model_copy_update(to_update(record.field_ref().is_holding_update_settings, is_holding))
             )
 
     def list_agents_with_dirty_backup_verification(self) -> list[AgentId]:

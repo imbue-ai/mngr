@@ -23,6 +23,8 @@ from imbue.minds.desktop_client.in_workspace_mngr import inner_stdout_from_exec_
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.desktop_client.workspace_program_command import build_workspace_program_command
 from imbue.minds.desktop_client.workspace_program_command import extract_marker_json
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.desktop_client.workspace_update_state import is_workspace_readable
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.workspace_programs import backup_verification_flag
@@ -47,6 +49,8 @@ def set_backup_verification_enabled(
     *,
     mngr_caller: MngrCaller | None,
     backend_resolver: BackendResolverInterface,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
     """Record the flag and write it into the workspace's ``backup.toml`` when it can be reached now.
 
@@ -55,7 +59,13 @@ def set_backup_verification_enabled(
     """
     facts_cache.set_backup_verification_enabled(agent_id, is_enabled)
     if mngr_caller is not None:
-        _write_flag_through(facts_cache, agent_id, mngr_caller=mngr_caller, backend_resolver=backend_resolver)
+        _write_flag_through(
+            facts_cache,
+            agent_id,
+            mngr_caller=mngr_caller,
+            backend_resolver=backend_resolver,
+            workspace_routes=workspace_routes,
+        )
 
 
 def flush_pending_backup_verification_writes(
@@ -63,6 +73,8 @@ def flush_pending_backup_verification_writes(
     *,
     mngr_caller: MngrCaller,
     backend_resolver: BackendResolverInterface,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
     """Write every queued verification flag into its workspace, where the workspace is running."""
     host_state_by_agent = backend_resolver.list_active_workspace_host_states()
@@ -71,7 +83,13 @@ def flush_pending_backup_verification_writes(
         # exec just stays queued for the next pass.
         if agent_id not in host_state_by_agent or not is_workspace_readable(host_state_by_agent[agent_id]):
             continue
-        _write_flag_through(facts_cache, agent_id, mngr_caller=mngr_caller, backend_resolver=backend_resolver)
+        _write_flag_through(
+            facts_cache,
+            agent_id,
+            mngr_caller=mngr_caller,
+            backend_resolver=backend_resolver,
+            workspace_routes=workspace_routes,
+        )
 
 
 def _write_flag_through(
@@ -80,10 +98,19 @@ def _write_flag_through(
     *,
     mngr_caller: MngrCaller,
     backend_resolver: BackendResolverInterface,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
     record = facts_cache.read(agent_id)
     if not record.is_backup_verification_dirty:
         return
+    if is_workspace_too_new(workspace_routes, agent_id):
+        # The write stays queued: no command of this build is run in such a workspace.
+        return
+    # CLEANUP: drop this command (and the ``backup_verification_flag`` program's ``--set``), with the queue it
+    # empties and the route that fills it (``_handle_backup_verification_toggle``), once SECURITY_FLOOR_VERSION
+    # reaches the first template release that serves the workspace routes: the window writes the flag through
+    # the workspace's own route, which needs the workspace to be reachable.
     requested = SET_DISABLED_VALUE if record.is_backup_verification_disabled else SET_ENABLED_VALUE
     command = build_workspace_program_command(backup_verification_flag, ("--set", requested))
     result = mngr_caller.call(

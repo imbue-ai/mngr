@@ -28,6 +28,7 @@ from imbue.minds.desktop_client.backend_resolver import SYSTEM_SERVICES_AGENT_NA
 from imbue.minds.desktop_client.latchkey.machine_access import MACHINE_NEWER_FAILURE
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachinePolicyChangedOperationError
+from imbue.minds.desktop_client.latchkey.testing import OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY
 from imbue.minds.desktop_client.latchkey.testing import leave_copies_on_this_computer_as_they_are
 from imbue.minds.desktop_client.latchkey.testing import leave_permissions_on_this_computer
 from imbue.minds.desktop_client.latchkey_auto_register import LatchkeyAutoRegister
@@ -48,6 +49,7 @@ from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
 from imbue.mngr_latchkey.remote._transfer import adopt_machine_permissions
 from imbue.mngr_latchkey.remote.credentials import read_host_permissions
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.testing import make_full_fake_latchkey
 
@@ -287,18 +289,28 @@ def _wait_for_reads(machine: _FakeMachine, expected_count: int) -> None:
     )
 
 
+def _is_push_held(auto_register: LatchkeyAutoRegister, host_id: HostId) -> bool:
+    with auto_register._push_lock:
+        return host_id in auto_register._hosts_awaiting_machine
+
+
+def _is_machine_watched(auto_register: LatchkeyAutoRegister, host_id: HostId) -> bool:
+    with auto_register._push_lock:
+        return host_id in auto_register._hosts_watched_for_machine
+
+
 def _wait_until_push_is_held(auto_register: LatchkeyAutoRegister, host_id: HostId) -> None:
     """Wait for the push worker to find ``host_id`` without a machine and hold its push."""
-    assert poll_until(lambda: host_id in auto_register._hosts_awaiting_machine, timeout=5.0, poll_interval=0.01), (
+    assert poll_until(lambda: _is_push_held(auto_register, host_id), timeout=5.0, poll_interval=0.01), (
         f"expected the push for host {host_id} to be held for its machine"
     )
 
 
 def _wait_until_machine_watch_has_ended(auto_register: LatchkeyAutoRegister, host_id: HostId) -> None:
     """Wait for the bounded watch that polls for ``host_id``'s machine key to give up."""
-    assert poll_until(
-        lambda: host_id not in auto_register._hosts_watched_for_machine, timeout=5.0, poll_interval=0.01
-    ), f"expected the machine watch for host {host_id} to have ended"
+    assert poll_until(lambda: not _is_machine_watched(auto_register, host_id), timeout=5.0, poll_interval=0.01), (
+        f"expected the machine watch for host {host_id} to have ended"
+    )
 
 
 def _wait_until_pushes_settle(auto_register: LatchkeyAutoRegister) -> None:
@@ -1189,6 +1201,8 @@ def test_a_held_push_is_carried_by_a_resolver_change_after_its_watch_has_ended(
     )
     auto_register.start()
     _wait_until_push_is_held(auto_register, host_id)
+    # The worker looks for the machine once more after holding the push, so it has to be done before the key lands.
+    _wait_until_pushes_settle(auto_register)
     _wait_until_machine_watch_has_ended(auto_register, host_id)
 
     _provision_machine(latchkey, host_id)
@@ -1234,6 +1248,65 @@ def test_a_registration_on_a_host_with_no_machine_is_never_pushed(
     assert machine.refreshed_workspace_agent_ids == []
     assert machine.pushed_workspace_agent_ids == []
     assert host_id in auto_register._hosts_awaiting_machine
+
+
+def test_a_registration_for_a_machine_that_keeps_its_own_policy_is_written_here_and_carried_nowhere(
+    tmp_path: Path,
+    resolver: MngrCliBackendResolver,
+    build_latchkey_auto_register: Callable[..., LatchkeyAutoRegister],
+) -> None:
+    """The file here is this computer's own, and the list of agents in it is this computer's discovery's.
+
+    The host has no file yet: nothing is adopted from such a machine, so the
+    reconcile is what creates it.
+    """
+    host_id = HostId.generate()
+    agent_id = AgentId.generate()
+    latchkey = make_full_fake_latchkey(tmp_path)
+    _provision_machine(latchkey, host_id)
+    record_operations_named_by_machine(
+        latchkey.plugin_data_dir, host_id, OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY
+    )
+    machine = _FakeMachine(latchkey=latchkey, host_id=host_id)
+    _push_agents(resolver, _make_discovered(host_id, agent_id))
+
+    auto_register = _build_auto_register_carrying_to(build_latchkey_auto_register, resolver, latchkey, machine)
+    auto_register.start()
+    _wait_until_pushes_settle(auto_register)
+
+    assert _registered_agent_ids(latchkey.plugin_data_dir, host_id) == {str(agent_id)}
+    assert machine.refreshed_workspace_agent_ids == []
+    assert machine.pushed_workspace_agent_ids == []
+    assert host_id not in auto_register._hosts_awaiting_machine
+
+
+def test_a_carry_that_finds_its_machine_keeps_its_own_policy_pushes_nothing(
+    tmp_path: Path,
+    resolver: MngrCliBackendResolver,
+    build_latchkey_auto_register: Callable[..., LatchkeyAutoRegister],
+) -> None:
+    """A carry scheduled before the machine was first read learns from that read that there is nothing to carry."""
+    host_id = HostId.generate()
+    new_agent = AgentId.generate()
+    latchkey = make_full_fake_latchkey(tmp_path)
+    register_agent_for_host(latchkey.plugin_data_dir, host_id, AgentId.generate())
+    _provision_machine(latchkey, host_id)
+    machine = _FakeMachine(
+        latchkey=latchkey,
+        host_id=host_id,
+        during_read=lambda: record_operations_named_by_machine(
+            latchkey.plugin_data_dir, host_id, OPERATIONS_OF_A_MACHINE_THAT_KEEPS_ITS_OWN_POLICY
+        ),
+    )
+    _push_agents(resolver, _make_discovered(host_id, new_agent))
+
+    auto_register = _build_auto_register_carrying_to(build_latchkey_auto_register, resolver, latchkey, machine)
+    auto_register.start()
+    _wait_for_reads(machine, 1)
+    _wait_until_pushes_settle(auto_register)
+
+    assert machine.pushed_workspace_agent_ids == []
+    assert str(new_agent) in _registered_agent_ids(latchkey.plugin_data_dir, host_id)
 
 
 def test_a_registration_on_a_stopped_host_is_pushed_once_the_host_runs_again(

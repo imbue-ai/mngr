@@ -2240,3 +2240,72 @@ def read_turn_end_in(state_dir: Path) -> TurnEnd | None:
     if not turn_end_path.is_file():
         return None
     return parse_turn_end(turn_end_path.read_bytes().decode().split("\n", 1)[0])
+
+
+# The external commands mngr's per-agent poll loops can run in a cycle.
+POLL_LOOP_EXTERNAL_COMMANDS: Final[tuple[str, ...]] = (
+    "cat",
+    "date",
+    "find",
+    "grep",
+    "head",
+    "jq",
+    "mkdir",
+    "mktemp",
+    "python3",
+    "rm",
+    "rmdir",
+    "sed",
+    "sleep",
+    "stat",
+    "tail",
+    "tmux",
+    "wc",
+    "xxd",
+)
+
+
+def write_spawn_logging_path(wrapper_dir: Path, spawn_log: Path) -> str:
+    """A PATH whose first entry wraps each poll-loop command, so every start of one appends its name to ``spawn_log``.
+
+    A command that is not installed gets no wrapper, so a script that needs it fails as it would without one.
+    """
+    wrapper_dir.mkdir(parents=True)
+    for name in POLL_LOOP_EXTERNAL_COMMANDS:
+        real_path = shutil.which(name)
+        if real_path is None:
+            continue
+        wrapper = wrapper_dir / name
+        wrapper.write_text(
+            f'#!/bin/sh\necho {shlex.quote(name)} >> {shlex.quote(str(spawn_log))}\nexec {shlex.quote(real_path)} "$@"\n'
+        )
+        wrapper.chmod(0o755)
+    return f"{wrapper_dir}{os.pathsep}{os.environ['PATH']}"
+
+
+def read_spawned_commands(spawn_log: Path) -> list[str]:
+    return spawn_log.read_text().split() if spawn_log.exists() else []
+
+
+def wait_for_a_pass_after_the_first(stamp_file: Path, timeout: float) -> bool:
+    """Whether a poll loop marks ``stamp_file`` for a pass and then marks it again for a later pass, within ``timeout``."""
+    # A mark creates the file before writing it, so the first mark's mtime is read only once the write has landed.
+    if not poll_until(lambda: stamp_file.exists() and stamp_file.stat().st_size > 0, timeout=timeout):
+        return False
+    first_mark_ns = stamp_file.stat().st_mtime_ns
+    return poll_until(lambda: stamp_file.stat().st_mtime_ns != first_mark_ns, timeout=timeout)
+
+
+def assert_poll_loop_stays_idle(process: subprocess.Popen[Any], spawn_log: Path, seconds: float) -> None:
+    """Fail if ``process`` starts a wrapped command, or spends a tenth of ``seconds`` on the CPU, within ``seconds``.
+
+    There is no event to wait for -- the loop is meant to do nothing -- so the check spans several poll cycles.
+    """
+    spawned_before = read_spawned_commands(spawn_log)
+    cpu_before = psutil.Process(process.pid).cpu_times()
+    has_spawned = poll_until(lambda: read_spawned_commands(spawn_log) != spawned_before, timeout=seconds)
+    cpu_after = psutil.Process(process.pid).cpu_times()
+    assert process.poll() is None, f"the poll loop exited with code {process.returncode}"
+    assert not has_spawned, f"an idle cycle started {read_spawned_commands(spawn_log)[len(spawned_before) :]}"
+    cpu_seconds = (cpu_after.user + cpu_after.system) - (cpu_before.user + cpu_before.system)
+    assert cpu_seconds < seconds / 10, f"an idle loop used {cpu_seconds:.2f}s of CPU in {seconds}s"

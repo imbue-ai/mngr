@@ -53,6 +53,14 @@ d. The installed package recorded its generation on the VPS. With that file
    machine both stop at it: the installed package is the same build
    afterwards and the gateway is still running. With the file put back, a
    pass provisions the machine as before and nothing it held is lost.
+e. Moved to generation 2, the machine runs the doorway (``libs/doorway``) in
+   the gateway's place: the ``mngr-latchkey`` package is gone, supervisord is
+   masked, and the doorway's unit is active. The doorway answers its status on
+   its owner socket and the workspace's requests on the port the gateway
+   served. It keeps the machine's policy as the machine's own, in a format the
+   old package does not read: a policy a desktop pushes is refused where the
+   push is made, and so is a move back to generation 1, which leaves the
+   doorway running.
 
 Gating: this test is deliberately invasive on the machine that runs it (it
 needs passwordless ``sudo`` to run a root sshd, apt-installs ``supervisor``
@@ -63,17 +71,27 @@ and ``nftables`` on the "VPS" = this machine, dpkg-installs the
 nftables policy plus the ``mngr-bridge-services-firewall`` systemd unit that
 drop the gateway's port off ``docker0``/loopback, port 8794 everywhere, and
 every other new connection any container on this machine opens into it over
-``docker0`` -- and npm-installs the latchkey CLI globally as root), installs
+``docker0`` -- and npm-installs the latchkey CLI globally as root), later
+has the doorway's installer apt-install the ``imbue-doorway`` package in its
+place (``/usr/lib/imbue-doorway`` and the ``imbue-doorway`` systemd units, with
+``supervisor.service`` masked; where apt can read Imbue's repository of
+development builds, the installer also points apt at it, with a sources entry
+and a keyring the test removes again), installs
 and enables a stand-in ``owner-exec-vm`` systemd unit for the pass to remove,
 and writes under ``/root/.latchkey`` + ``/run/mngr-latchkey``), so it is
 opt-in via ``MNGR_LATCHKEY_E2E_TESTS=1``. CI sets the variable in the
 ``test-minds-release`` job (the ``run_minds_release_tests`` manual dispatch),
 which runs on a throwaway GitHub ubuntu runner. Once opted in, missing
 prerequisites are hard *failures*, not skips, so a broken CI environment can
-never silently hollow the test out.
+never silently hollow the test out. One of them is the doorway's machine
+package for this machine's architecture, built into ``libs/doorway/dist-package``
+by ``just doorway-package`` (which builds for ``amd64`` unless it is given
+another): the test installs this checkout's doorway, and nothing from the
+repository.
 
 Run manually (on a disposable Linux machine!):
 
+    just doorway-package
     MNGR_LATCHKEY_E2E_TESTS=1 just test apps/minds/test_latchkey_e2e.py
 """
 
@@ -111,15 +129,30 @@ from imbue.mngr_latchkey.agent_setup import ENV_LATCHKEY_GATEWAY
 from imbue.mngr_latchkey.agent_setup import ENV_LATCHKEY_GATEWAY_PASSWORD
 from imbue.mngr_latchkey.agent_setup import ENV_LATCHKEY_GATEWAY_PERMISSIONS_OVERRIDE
 from imbue.mngr_latchkey.core import AGENT_SIDE_LATCHKEY_PORT
+from imbue.mngr_latchkey.core import AGENT_SIDE_SIGNED_LISTENER_PORT
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.docker_bridge import BRIDGE_SERVICES_NFT_TABLE
 from imbue.mngr_latchkey.docker_bridge import DOCKER_BRIDGE_INTERFACE_NAME
+from imbue.mngr_latchkey.doorway_source import DoorwayChannel
+from imbue.mngr_latchkey.doorway_source import DoorwayRepository
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
+from imbue.mngr_latchkey.doorway_source import doorway_channel_word
+from imbue.mngr_latchkey.doorway_source import doorway_repository_word
 from imbue.mngr_latchkey.encryption_key import encryption_key_path
+from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION
+from imbue.mngr_latchkey.remote._machine import NEWEST_DRIVEN_MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._mirror import materialize_machine_store
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
 from imbue.mngr_latchkey.remote.credentials import stored_machine_encryption_key
+from imbue.mngr_latchkey.remote.doorway_owner import DOORWAY_OWNER_PATH_PREFIX
+from imbue.mngr_latchkey.remote.doorway_owner import DoorwayOwnerRequest
+from imbue.mngr_latchkey.remote.doorway_owner import send_doorway_owner_request
+from imbue.mngr_latchkey.remote.doorway_package import DOORWAY_PACKAGE_MANIFEST_FILENAME
+from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
+from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
+from imbue.mngr_latchkey.remote.errors import MachineOperationOwnedError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 from imbue.mngr_latchkey.remote.errors import is_caused_by_newer_machine
 from imbue.mngr_latchkey.remote.package import DEFAULT_REMOTE_PACKAGE_LAYOUT
@@ -131,6 +164,7 @@ from imbue.mngr_latchkey.remote.provisioning import GATEWAY_PROGRAM_NAME
 from imbue.mngr_latchkey.remote.provisioning import LATCHKEY_VERSION
 from imbue.mngr_latchkey.remote.provisioning import TUNNEL_CONF_FILENAME
 from imbue.mngr_latchkey.remote.provisioning import provision_remote_gateway
+from imbue.mngr_latchkey.remote.provisioning import set_machine_generation
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import forward_events_log_path
 from imbue.mngr_latchkey.store import load_permissions
@@ -188,6 +222,21 @@ _VPS_LATCHKEY_DIR: Final[str] = "/root/.latchkey"
 _VPS_PERMISSIONS_PATH: Final[str] = f"{_VPS_LATCHKEY_DIR}/permissions.json"
 _VPS_CREDENTIALS_PATH: Final[str] = f"{_VPS_LATCHKEY_DIR}/credentials.json.enc"
 _VPS_PACKAGE_NAME: Final[str] = "mngr-latchkey"
+_VPS_DOORWAY_PACKAGE_NAME: Final[str] = "imbue-doorway"
+_VPS_DOORWAY_UNIT_NAME: Final[str] = "imbue-doorway"
+# Where ``just doorway-package`` leaves the doorway's installer and machine package.
+_DOORWAY_PACKAGE_DIRECTORY: Final[Path] = Path(__file__).resolve().parents[2] / "libs" / "doorway" / "dist-package"
+# What the machine is set up to follow. The test installs the package built in this checkout, so nothing is taken
+# from the repository; it is the one of development builds so that this machine never trusts the release key.
+_DOORWAY_SOURCE: Final[DoorwaySource] = DoorwaySource(repository=DoorwayRepository.DEV, channel=DoorwayChannel.STABLE)
+# What the doorway's installer and its updater may leave on a machine that no package owns: apt's sources entry
+# and the keyring of the repository of development builds, where apt could read it, and the updater's state.
+_VPS_DOORWAY_INSTALLER_LEFTOVERS: Final[tuple[str, ...]] = (
+    "/etc/apt/sources.list.d/imbue-doorway.sources",
+    "/etc/apt/keyrings/imbue-doorway-dev.asc",
+    "/var/lib/imbue-doorway",
+    "/run/imbue-doorway-update",
+)
 # The reverse tunnel's target and keypair, which provisioning writes only for a
 # container that cannot resolve the outer host; this test's container can, so
 # neither may exist.
@@ -199,6 +248,8 @@ _VPS_TUNNEL_KEY_PATH: Final[str] = f"{_VPS_LATCHKEY_DIR}/{CONTAINER_TUNNEL_KEY_F
 # credential sync ships the seeded slack credentials.
 _GRANTED_SCOPE: Final[str] = "slack-api"
 _GRANTED_SERVICE: Final[str] = "slack"
+# A second rule of the same scope, in the policy whose push a machine that runs the doorway refuses.
+_PERMISSION_OF_REFUSED_PUSH: Final[str] = "slack-read-all"
 
 # Subprocess budgets. The docker host-image build (debian-slim + a handful of
 # apt packages) plus container start dominates the create; VPS provisioning
@@ -523,14 +574,21 @@ def _parse_created_event(create_stdout: str) -> tuple[str, str]:
     pytest.fail(f"no 'created' event found in mngr create output:\n{create_stdout}")
 
 
-def _first_json_object_line(text: str) -> dict[str, object] | None:
-    """The first line of ``text`` that parses as a JSON object, or None (``mngr exec`` appends a status line)."""
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("{"):
+def _first_json_object(text: str) -> dict[str, object] | None:
+    """The first JSON object in ``text``, or None (``mngr exec`` appends a status line).
+
+    The object may be on one line or indented over several: a machine's
+    gateway writes the first and its doorway the second.
+    """
+    decoder = json.JSONDecoder()
+    line_start = 0
+    for line in text.splitlines(keepends=True):
+        object_start = line_start + len(line) - len(line.lstrip())
+        line_start += len(line)
+        if not text.startswith("{", object_start):
             continue
         try:
-            parsed = json.loads(stripped)
+            parsed, _ = decoder.raw_decode(text, object_start)
         except json.JSONDecodeError:
             continue
         if isinstance(parsed, dict):
@@ -548,6 +606,56 @@ def _read_vps_permissions(ssh_config_path: Path) -> dict[str, object] | None:
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _assert_bridge_firewall_fences_the_gateway(ssh_config_path: Path) -> str:
+    """Assert the policy that keeps the gateway's port on the docker bridge is loaded, and return its listing.
+
+    What holds whichever package loaded it: the port is dropped on every other
+    interface, nothing else is accepted from the bridge but the port of the
+    doorway's signed listener, and the container's other new connections into
+    the VPS are dropped.
+    """
+    bridge_firewall = _run_on_vps(ssh_config_path, f"nft list table inet {BRIDGE_SERVICES_NFT_TABLE}")
+    assert bridge_firewall.returncode == 0, (
+        f"the nftables table {BRIDGE_SERVICES_NFT_TABLE} is not loaded on the VPS:\n"
+        f"stdout:\n{bridge_firewall.stdout}\nstderr:\n{bridge_firewall.stderr}"
+    )
+    assert f'iifname != "{DOCKER_BRIDGE_INTERFACE_NAME}"' in bridge_firewall.stdout, (
+        f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table carries no docker-bridge rule:\n{bridge_firewall.stdout}"
+    )
+    # nft lists a set of one port either as the set or as the bare port. The
+    # doorway's package accepts its signed listener's port beside the gateway's.
+    accepted_from_the_bridge = [
+        line.strip()
+        for line in bridge_firewall.stdout.splitlines()
+        if f'iifname "{DOCKER_BRIDGE_INTERFACE_NAME}"' in line and line.strip().endswith("accept")
+    ]
+    assert len(accepted_from_the_bridge) == 1 and re.search(
+        rf"tcp dport (?:\{{ )?{AGENT_SIDE_LATCHKEY_PORT}(?:, {AGENT_SIDE_SIGNED_LISTENER_PORT})?(?: \}})? accept$",
+        accepted_from_the_bridge[0],
+    ), (
+        f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table does not accept the gateway port, and beside it at most "
+        f"the signed listener's, from the docker bridge:\n{bridge_firewall.stdout}"
+    )
+    bridge_new_connection_drop = rf'iifname "{DOCKER_BRIDGE_INTERFACE_NAME}" ct state new counter .*\bdrop\b'
+    assert re.search(bridge_new_connection_drop, bridge_firewall.stdout), (
+        f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table does not drop the container's other new connections "
+        f"into the VPS:\n{bridge_firewall.stdout}"
+    )
+    return bridge_firewall.stdout
+
+
+def _assert_owner_exec_port_dropped(bridge_firewall_listing: str) -> None:
+    """Assert the ``mngr-latchkey`` package's policy drops the retired owner-exec daemon's port on every interface."""
+    assert re.search(
+        rf"^\s*tcp dport (?:\{{ )?{RETIRED_OWNER_EXEC_PORT}(?: \}})? counter .*\bdrop$",
+        bridge_firewall_listing,
+        re.MULTILINE,
+    ), (
+        f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table does not drop the owner-exec daemon's port on every "
+        f"interface:\n{bridge_firewall_listing}"
+    )
 
 
 def _seed_machine_store_slack_credentials(latchkey_binary: Path, latchkey_directory: Path, host_id: str) -> None:
@@ -582,8 +690,8 @@ def _seed_machine_store_slack_credentials(latchkey_binary: Path, latchkey_direct
     assert result.returncode == 0, f"latchkey auth set {_GRANTED_SERVICE} failed:\n{result.stderr}\n{result.stdout}"
 
 
-def _grant_scope_in_host_permissions(latchkey_directory: Path, host_id: str) -> Path:
-    """Append an ``{_GRANTED_SCOPE}: [any]`` rule to the host's canonical permissions file.
+def _grant_scope_in_host_permissions(latchkey_directory: Path, host_id: str, permission: str = "any") -> Path:
+    """Append an ``{_GRANTED_SCOPE}: [<permission>]`` rule to the host's canonical permissions file.
 
     Uses the plugin's own load/save helpers, the way every desktop-side edit
     does. Pushing it to the machine is the caller's next step. Returns the
@@ -596,7 +704,7 @@ def _grant_scope_in_host_permissions(latchkey_directory: Path, host_id: str) -> 
     )
     config = load_permissions(permissions_path)
     updated = LatchkeyPermissionsConfig(
-        rules=config.rules + ({_GRANTED_SCOPE: ["any"]},),
+        rules=config.rules + ({_GRANTED_SCOPE: [permission]},),
         schemas=config.schemas,
     )
     save_permissions(permissions_path, updated)
@@ -647,6 +755,23 @@ def _run_provisioning_pass(machine: MachineCredentials) -> None:
         desktop_gateway_password=machine.latchkey.derive_gateway_password(),
         package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
         migration_context=MIGRATION_CONTEXT,
+        load_doorway_package=None,
+        doorway_source=_DOORWAY_SOURCE,
+    )
+
+
+def _move_machine(machine: MachineCredentials, target_generation: int, doorway_package: DoorwayMachinePackage) -> None:
+    """Move an opened machine to ``target_generation``, as ``mngr latchkey set-machine-generation`` does."""
+    set_machine_generation(
+        machine.host,
+        machine.host_id,
+        target_generation,
+        latchkey=machine.latchkey,
+        desktop_gateway_password=machine.latchkey.derive_gateway_password(),
+        package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
+        migration_context=MIGRATION_CONTEXT,
+        doorway_package=doorway_package,
+        doorway_source=_DOORWAY_SOURCE,
     )
 
 
@@ -737,6 +862,27 @@ def _curl_gateway_command(gateway_url: str, headers: dict[str, str], request_pat
     return f"curl -fsS -m 10 {header_args} {gateway_url}{request_path}"
 
 
+def _poll_enforced_policy_from_workspace(
+    env: dict[str, str], cwd: Path, agent_address: str, password: str, ssh_config_path: Path
+) -> subprocess.CompletedProcess[str]:
+    """Ask the machine's gateway for ``/permissions/self`` from the workspace until it answers the policy it enforces.
+
+    Naming no desktop, whichever software serves agents on the machine answers
+    with its own permissions file. Returns the last probe, answered or not.
+    """
+    return _poll_workspace_probe(
+        env,
+        cwd,
+        agent_address,
+        _curl_gateway_command(_WORKSPACE_GATEWAY_URL, {"X-Latchkey-Gateway-Password": password}, "/permissions/self"),
+        is_success=lambda result: (
+            (answer := _first_json_object(result.stdout)) is not None
+            and answer == _read_vps_permissions(ssh_config_path)
+        ),
+        timeout=_VPS_GATEWAY_REACHABLE_TIMEOUT_SECONDS,
+    )
+
+
 def _closed_port_probe_command(port: int) -> str:
     """Build an in-container curl command whose output says whether anything answers on the container's loopback ``port``.
 
@@ -808,6 +954,22 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
     sudo_probe = subprocess.run(["sudo", "-n", "true"], capture_output=True, text=True, timeout=30)
     _require(sudo_probe.returncode == 0, "passwordless sudo unavailable (needed to run the root sshd)")
     _require(shutil.which("npm") is not None, "npm not found (needed to install the latchkey CLI)")
+    _require(
+        (_DOORWAY_PACKAGE_DIRECTORY / DOORWAY_PACKAGE_MANIFEST_FILENAME).is_file(),
+        f"the doorway's machine package is not built at {_DOORWAY_PACKAGE_DIRECTORY} (run `just doorway-package`)",
+    )
+    doorway_package = load_doorway_machine_package(_DOORWAY_PACKAGE_DIRECTORY)
+    architecture_probe = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True, timeout=30)
+    _require(
+        architecture_probe.returncode == 0,
+        f"dpkg did not name this machine's architecture:\n{architecture_probe.stderr}",
+    )
+    machine_architecture = architecture_probe.stdout.strip()
+    _require(
+        machine_architecture in doorway_package.local_package_by_architecture,
+        f"{_DOORWAY_PACKAGE_DIRECTORY} holds no doorway package for {machine_architecture} "
+        f"(run `just doorway-package {machine_architecture}`)",
+    )
 
     latchkey_binary = _install_latchkey_cli(tmp_path / "latchkey-cli")
     private_key, public_key = generate_ssh_keypair(tmp_path)
@@ -923,7 +1085,22 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
             events_log_path = forward_events_log_path(plugin_data_dir(latchkey_directory))
             with forward_log_path.open("wb") as forward_log:
                 forward_process = subprocess.Popen(
-                    ["mngr", "latchkey", "forward", *latchkey_flags, "--log-file", str(events_log_path)],
+                    [
+                        "mngr",
+                        "latchkey",
+                        "forward",
+                        *latchkey_flags,
+                        # So a pass of the forward's that meets the machine on the doorway in (e) installs the
+                        # doorway again; without the flag such a pass leaves the machine alone.
+                        "--doorway-package-directory",
+                        str(_DOORWAY_PACKAGE_DIRECTORY),
+                        "--doorway-repository",
+                        doorway_repository_word(_DOORWAY_SOURCE.repository),
+                        "--doorway-channel",
+                        doorway_channel_word(_DOORWAY_SOURCE.channel),
+                        "--log-file",
+                        str(events_log_path),
+                    ],
                     stdout=forward_log,
                     stderr=subprocess.STDOUT,
                     cwd=str(repo),
@@ -964,21 +1141,9 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
             # file it enforces. A read forwarded to the desktop would not match
             # it: the desktop's copy keeps the per-agent Studio API rule that
             # the machine's copy is stripped of.
-            machine_self = _poll_workspace_probe(
-                env,
-                repo,
-                agent_address,
-                _curl_gateway_command(
-                    _WORKSPACE_GATEWAY_URL, {"X-Latchkey-Gateway-Password": password}, "/permissions/self"
-                ),
-                is_success=lambda result: (
-                    (answer := _first_json_object_line(result.stdout)) is not None
-                    and answer == _read_vps_permissions(ssh_config_path)
-                ),
-                timeout=_VPS_GATEWAY_REACHABLE_TIMEOUT_SECONDS,
-            )
+            machine_self = _poll_enforced_policy_from_workspace(env, repo, agent_address, password, ssh_config_path)
             enforced_policy = _read_vps_permissions(ssh_config_path)
-            assert _first_json_object_line(machine_self.stdout) == enforced_policy, (
+            assert _first_json_object(machine_self.stdout) == enforced_policy, (
                 f"the VPS gateway never answered /permissions/self with the policy it enforces "
                 f"({_VPS_PERMISSIONS_PATH}: {enforced_policy}):\n"
                 f"stdout:\n{machine_self.stdout}\nstderr:\n{machine_self.stderr}\n"
@@ -1047,34 +1212,7 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
                     f"provisioning wired the reverse tunnel ({tunnel_path} exists on the VPS) for a container "
                     "that resolves its outer host"
                 )
-            bridge_firewall = _run_on_vps(ssh_config_path, f"nft list table inet {BRIDGE_SERVICES_NFT_TABLE}")
-            assert bridge_firewall.returncode == 0, (
-                f"the nftables table {BRIDGE_SERVICES_NFT_TABLE} is not loaded on the VPS:\n"
-                f"stdout:\n{bridge_firewall.stdout}\nstderr:\n{bridge_firewall.stderr}"
-            )
-            assert f'iifname != "{DOCKER_BRIDGE_INTERFACE_NAME}"' in bridge_firewall.stdout, (
-                f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table carries no docker-bridge rule:\n{bridge_firewall.stdout}"
-            )
-            # nft lists a set of one port either as the set or as the bare port.
-            accepted_from_the_bridge = [
-                line.strip()
-                for line in bridge_firewall.stdout.splitlines()
-                if f'iifname "{DOCKER_BRIDGE_INTERFACE_NAME}"' in line and line.strip().endswith("accept")
-            ]
-            assert len(accepted_from_the_bridge) == 1 and re.search(
-                rf"tcp dport (?:\{{ )?{AGENT_SIDE_LATCHKEY_PORT}(?: \}})? accept$", accepted_from_the_bridge[0]
-            ), (
-                f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table does not accept the gateway port, and only it, from "
-                f"the docker bridge:\n{bridge_firewall.stdout}"
-            )
-            assert re.search(
-                rf"^\s*tcp dport (?:\{{ )?{RETIRED_OWNER_EXEC_PORT}(?: \}})? counter .*\bdrop$",
-                bridge_firewall.stdout,
-                re.MULTILINE,
-            ), (
-                f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table does not drop the owner-exec daemon's port on every "
-                f"interface:\n{bridge_firewall.stdout}"
-            )
+            _assert_owner_exec_port_dropped(_assert_bridge_firewall_fences_the_gateway(ssh_config_path))
             # The pass removed the daemon an earlier build left on the machine.
             for stand_in_path in _owner_exec_stand_in_paths():
                 assert _run_on_vps(ssh_config_path, f"test -e {stand_in_path}").returncode != 0, (
@@ -1085,11 +1223,6 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
                     _run_on_vps(ssh_config_path, f"systemctl {unit_query} {RETIRED_OWNER_EXEC_UNIT_NAME}").returncode
                     != 0
                 ), f"the owner-exec unit still answers systemctl {unit_query} after the provisioning pass"
-            bridge_new_connection_drop = rf'iifname "{DOCKER_BRIDGE_INTERFACE_NAME}" ct state new counter .*\bdrop\b'
-            assert re.search(bridge_new_connection_drop, bridge_firewall.stdout), (
-                f"the loaded {BRIDGE_SERVICES_NFT_TABLE} table does not drop the container's other new connections "
-                f"into the VPS:\n{bridge_firewall.stdout}"
-            )
             loopback_port_probe = _exec_in_workspace(
                 env, repo, agent_address, _closed_port_probe_command(AGENT_SIDE_LATCHKEY_PORT)
             )
@@ -1106,7 +1239,7 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
                 "VPS credential store exists before any service was connected"
             )
 
-            # Grant slack the way the desktop client's permission dialog does:
+            # Grant slack with the one push that carries a credential and a policy:
             # the machine is read, which is what the push is then made on, the
             # rule is written into the canonical file, the sign-in lands in the
             # host's machine store, and the two are pushed to the machine as
@@ -1145,7 +1278,7 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
             )
             installed_version = _run_on_vps(ssh_config_path, installed_version_query).stdout
             assert installed_version, f"could not read the installed {_VPS_PACKAGE_NAME} version"
-            newer_generation = MACHINE_GENERATION + 1
+            newer_generation = NEWEST_DRIVEN_MACHINE_GENERATION + 1
             assert (
                 _run_on_vps(ssh_config_path, f"printf '%s\\n' {newer_generation} > {generation_file}").returncode == 0
             )
@@ -1178,6 +1311,115 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
             assert refetched.permissions_json is not None and _GRANTED_SCOPE in refetched.permissions_json, (
                 f"the pass after the machine was taken back lost the granted policy: {refetched.permissions_json!r}"
             )
+
+            # (e) the machine moved to the doorway, which is not moved back
+            with _machine_of(env, latchkey_directory, latchkey_binary, host_id) as machine:
+                _move_machine(machine, DOORWAY_MACHINE_GENERATION, doorway_package)
+                doorway_status_answer = send_doorway_owner_request(
+                    machine.host, DoorwayOwnerRequest(method="GET", path=f"{DOORWAY_OWNER_PATH_PREFIX}status")
+                )
+                held_by_doorway = machine.refresh(MIGRATION_CONTEXT)
+            assert _run_on_vps(ssh_config_path, f"cat {generation_file}").stdout == f"{DOORWAY_MACHINE_GENERATION}\n"
+            doorway_unit = _run_on_vps(ssh_config_path, f"systemctl is-active {_VPS_DOORWAY_UNIT_NAME}")
+            assert doorway_unit.stdout.strip() == "active", (
+                f"the doorway's unit is not active on a machine moved to it:\n{doorway_unit.stdout}\n"
+                + _run_on_vps(ssh_config_path, f"journalctl -u {_VPS_DOORWAY_UNIT_NAME} -n 50 --no-pager").stdout
+            )
+            replaced_package = _run_on_vps(
+                ssh_config_path, f"dpkg-query -W -f '${{db:Status-Status}}' {_VPS_PACKAGE_NAME}"
+            )
+            assert replaced_package.stdout.strip() != "installed", (
+                f"the {_VPS_PACKAGE_NAME} package is still installed beside the doorway's"
+            )
+            supervisor_unit = _run_on_vps(ssh_config_path, "systemctl is-enabled supervisor")
+            assert supervisor_unit.stdout.strip() == "masked", (
+                f"supervisord is not masked on a machine that runs the doorway: {supervisor_unit.stdout!r}"
+            )
+            # The doorway's package loaded the policy in the gateway's place.
+            _assert_bridge_firewall_fences_the_gateway(ssh_config_path)
+            assert doorway_status_answer.status_code == 200, f"the doorway's status answered {doorway_status_answer}"
+            doorway_status = json.loads(doorway_status_answer.body)
+            assert doorway_status["role"] == "machine" and doorway_status["generation"] == DOORWAY_MACHINE_GENERATION
+            assert doorway_status["agent_listener"] == {"state": "SERVING", "reason": None}, (
+                f"the doorway is not serving agents: {doorway_status}"
+            )
+            assert doorway_status["credential_store"] == "READABLE", (
+                f"the doorway cannot read the store the gateway left: {doorway_status}"
+            )
+            # The doorway started on what the gateway was serving. It keeps the policy as the machine's own,
+            # so a read is answered the policy's stamp and none of the policy.
+            assert held_by_doorway.credentials is not None, "the machine's credential store did not survive the move"
+            assert held_by_doorway.permissions_json is None, (
+                f"the doorway answered a read with the machine's own policy: {held_by_doorway.permissions_json!r}"
+            )
+            policy_held_by_doorway = _run_on_vps(ssh_config_path, f"cat {_VPS_PERMISSIONS_PATH}").stdout
+            assert _GRANTED_SCOPE in policy_held_by_doorway, (
+                f"the machine's policy did not survive the move:\n{policy_held_by_doorway}"
+            )
+
+            # The workspace reaches the doorway where it reached the gateway, with the same password.
+            doorway_self = _poll_enforced_policy_from_workspace(env, repo, agent_address, password, ssh_config_path)
+            assert _first_json_object(doorway_self.stdout) == _read_vps_permissions(ssh_config_path), (
+                f"the doorway never answered /permissions/self with the policy it enforces:\n"
+                f"stdout:\n{doorway_self.stdout}\nstderr:\n{doorway_self.stderr}"
+            )
+            doorway_gateway_probe = _exec_in_workspace(env, repo, agent_address, vps_gateway_probe_command)
+            doorway_wrong_password_probe = _exec_in_workspace(env, repo, agent_address, wrong_password_command)
+            doorway_status_match = _HTTP_STATUS_PATTERN.search(doorway_gateway_probe.stdout)
+            doorway_wrong_status_match = _HTTP_STATUS_PATTERN.search(doorway_wrong_password_probe.stdout)
+            assert doorway_status_match is not None and doorway_wrong_status_match is not None, (
+                f"the doorway did not answer the workspace's gateway requests:\n{doorway_gateway_probe.stdout}\n"
+                f"{doorway_gateway_probe.stderr}\n{doorway_wrong_password_probe.stdout}"
+            )
+            assert doorway_status_match.group(1) == good_password_status_match.group(1), (
+                f"the doorway answers the workspace's gateway request with {doorway_status_match.group(1)}, where "
+                f"the gateway answered {good_password_status_match.group(1)}"
+            )
+            assert doorway_wrong_status_match.group(1) == wrong_password_status_match.group(1)
+            # The owner side is not on the port agents reach.
+            owner_route_from_workspace = _exec_in_workspace(
+                env,
+                repo,
+                agent_address,
+                f"curl -sS -m 10 -o /dev/null -w '{_HTTP_STATUS_MARKER}%{{http_code}}' "
+                f"-H {shlex.quote(f'X-Latchkey-Gateway-Password: {password}')} "
+                f"{_WORKSPACE_GATEWAY_URL}/{DOORWAY_OWNER_PATH_PREFIX}status",
+            )
+            owner_route_status_match = _HTTP_STATUS_PATTERN.search(owner_route_from_workspace.stdout)
+            assert owner_route_status_match is not None and owner_route_status_match.group(1) != "200", (
+                f"the doorway serves its owner side to the workspace:\n{owner_route_from_workspace.stdout}"
+            )
+
+            # The doorway keeps the machine's policy as the machine's own, so no desktop pushes one: the push is
+            # refused where it is made, and the machine holds what it held.
+            policy_before_refused_push = _run_on_vps(ssh_config_path, f"cat {_VPS_PERMISSIONS_PATH}").stdout
+            _grant_scope_in_host_permissions(latchkey_directory, host_id, permission=_PERMISSION_OF_REFUSED_PUSH)
+            policy_of_refused_push = permissions_path_for_host(
+                plugin_data_dir(latchkey_directory), HostId(host_id)
+            ).read_text()
+            with _machine_of(env, latchkey_directory, latchkey_binary, host_id) as machine:
+                with pytest.raises(MachineOperationOwnedError):
+                    machine.set_permissions(policy_of_refused_push)
+            assert _run_on_vps(ssh_config_path, f"cat {_VPS_PERMISSIONS_PATH}").stdout == policy_before_refused_push, (
+                f"a policy pushed to a machine that keeps its own changed {_VPS_PERMISSIONS_PATH}"
+            )
+
+            # The doorway wrote the policy in a format the old package does not read, so the machine is not
+            # taken back: the move is refused, and the doorway keeps running.
+            with _machine_of(env, latchkey_directory, latchkey_binary, host_id) as machine:
+                with pytest.raises(RemoteGatewayError, match="has rewritten the policy"):
+                    _move_machine(machine, MACHINE_GENERATION, doorway_package)
+            assert _run_on_vps(ssh_config_path, f"cat {generation_file}").stdout == f"{DOORWAY_MACHINE_GENERATION}\n"
+            assert (
+                _run_on_vps(ssh_config_path, f"systemctl is-active {_VPS_DOORWAY_UNIT_NAME}").stdout.strip()
+                == "active"
+            ), "the doorway is not running on a machine whose move back was refused"
+            kept_package = _run_on_vps(
+                ssh_config_path, f"dpkg-query -W -f '${{db:Status-Status}}' {_VPS_DOORWAY_PACKAGE_NAME}"
+            )
+            assert kept_package.stdout.strip() == "installed", (
+                "the doorway's package is gone from a machine whose move back was refused"
+            )
         finally:
             # Best-effort teardown, most-dependent first: workspace, forward
             # supervisor (SIGTERM -> coupled gateway shutdown), VPS-side state,
@@ -1195,10 +1437,15 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
             # programs, unloads its nftables table and drops the connected
             # desktops' records and the logs; the latchkey directory (the
             # machine's own data) is the test's to remove.
+            # The doorway's package first, in case the test stopped while the
+            # machine ran it: purging it gives supervisord back.
             _run_on_vps(
                 ssh_config_path,
-                f"dpkg --purge {_VPS_PACKAGE_NAME} >/dev/null 2>&1; rm -rf {_VPS_LATCHKEY_DIR} /run/mngr-latchkey",
+                f"dpkg --purge {_VPS_DOORWAY_PACKAGE_NAME} {_VPS_PACKAGE_NAME} >/dev/null 2>&1; "
+                f"rm -rf {_VPS_LATCHKEY_DIR} /run/mngr-latchkey",
             )
+            # The doorway's purge removes what its installer wrote for apt and what its updater keeps; this is for a purge that failed.
+            _run_on_vps(ssh_config_path, f"rm -rf {' '.join(_VPS_DOORWAY_INSTALLER_LEFTOVERS)}")
             # Only there still when the test failed before the pass removed it.
             _run_on_vps(ssh_config_path, _remove_owner_exec_stand_in_command())
             # No package removes the generation file, so the test does.

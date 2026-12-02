@@ -29,6 +29,7 @@ import os
 import subprocess
 import time
 from collections.abc import Generator
+from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,11 @@ import pytest
 from imbue.mngr import resources as mngr_resources
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
 from imbue.mngr.utils.polling import poll_until
+from imbue.mngr.utils.testing import assert_poll_loop_stays_idle
+from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import running_in_own_process_group
+from imbue.mngr.utils.testing import wait_for_a_pass_after_the_first
+from imbue.mngr.utils.testing import write_spawn_logging_path
 from imbue.mngr_codex.resources.testing import rollout_assistant_message as _assistant
 from imbue.mngr_codex.resources.testing import rollout_event_msg_user as _event_msg_user
 from imbue.mngr_codex.resources.testing import rollout_function_call as _function_call
@@ -89,7 +94,9 @@ def _run_converter(state_dir: Path) -> str:
 
 
 @contextmanager
-def _running_watcher(state_dir: Path) -> Generator[None, None, None]:
+def _running_watcher(
+    state_dir: Path, extra_env: Mapping[str, str] | None = None
+) -> Generator[subprocess.Popen[bytes], None, None]:
     """Run the real poll daemon (no --single-pass) for the block; its loop never exits on its own.
 
     On exit the daemon's whole process group, including any converter it was
@@ -97,10 +104,10 @@ def _running_watcher(state_dir: Path) -> Generator[None, None, None]:
     """
     with running_in_own_process_group(
         command=["bash", str(_SCRIPT_PATH)],
-        env={**os.environ, "MNGR_AGENT_STATE_DIR": str(state_dir)},
+        env={**os.environ, "MNGR_AGENT_STATE_DIR": str(state_dir), **(extra_env or {})},
         stdout=subprocess.DEVNULL,
-    ):
-        yield
+    ) as watcher:
+        yield watcher
 
 
 def _run_single_pass(state_dir: Path) -> subprocess.CompletedProcess[str]:
@@ -308,6 +315,62 @@ def test_poll_daemon_releases_a_step_no_token_count_ever_closes(state_dir: Path)
         )
         assert released, "the daemon never released the step no token_count closed"
         assert [s["message"] for s in _steps(state_dir)] == ["measured", trailing_message]
+
+
+def test_an_idle_poll_daemon_starts_no_process_until_its_input_grows(state_dir: Path, tmp_path: Path) -> None:
+    """After a pass and the completing pass that follows it, a daemon whose input stays put does nothing."""
+    trailing_message = "aborted before its usage landed"
+    _write_raw_stream(
+        state_dir,
+        [_assistant("measured"), _token_count(input_tokens=120, output_tokens=8), _assistant(trailing_message)],
+    )
+    output_path = state_dir / "events" / "codex" / "common_transcript" / "events.jsonl"
+    spawn_log = tmp_path / "spawned"
+
+    with _running_watcher(state_dir, {"PATH": write_spawn_logging_path(tmp_path / "bin", spawn_log)}) as watcher:
+        # A pass ends by removing its stderr capture, after it releases the lock.
+        released = poll_until(
+            condition=lambda: (
+                output_path.exists()
+                and trailing_message in output_path.read_text()
+                and not _lock_dir(state_dir).exists()
+                and read_spawned_commands(spawn_log)[-1:] == ["rm"]
+            ),
+            timeout=_COMPLETING_PASS_TIMEOUT,
+            poll_interval=0.2,
+        )
+        assert released, "the daemon never ran its completing pass"
+        assert_poll_loop_stays_idle(watcher, spawn_log, seconds=6.0)
+
+        spawned_while_idle = len(read_spawned_commands(spawn_log))
+        with (state_dir / "logs" / "codex_transcript" / "events.jsonl").open("a") as f:
+            f.write(json.dumps(_user("one more")) + "\n")
+        converted = poll_until(
+            condition=lambda: "one more" in output_path.read_text(),
+            timeout=_COMPLETING_PASS_TIMEOUT,
+            poll_interval=0.2,
+        )
+        assert converted, "the daemon never converted the appended line"
+
+    assert "python3" in read_spawned_commands(spawn_log)[spawned_while_idle:]
+
+
+def test_a_poll_daemon_pass_deferred_by_a_held_lock_converts_once_the_lock_frees(state_dir: Path) -> None:
+    """The input does not change again, so only the deferral itself can make the daemon try again."""
+    _write_raw_stream(state_dir, [_user("waiting on the lock")])
+    an_hour_ago = time.time() - 3600
+    os.utime(state_dir / "logs" / "codex_transcript" / "events.jsonl", (an_hour_ago, an_hour_ago))
+    _lock_dir(state_dir).mkdir()
+
+    with _running_watcher(state_dir, {"MNGR_CONVERT_LOCK_TIMEOUT": "0"}):
+        assert wait_for_a_pass_after_the_first(
+            state_dir / ".common_transcript_pass_stamp", timeout=_COMPLETING_PASS_TIMEOUT
+        ), "the daemon never retried the pass the lock deferred"
+        assert _read_common_records(state_dir) == []
+        _lock_dir(state_dir).rmdir()
+        assert poll_until(lambda: len(_steps(state_dir)) == 1, timeout=_COMPLETING_PASS_TIMEOUT, poll_interval=0.2), (
+            "the daemon never retried the pass the lock deferred"
+        )
 
 
 def test_emitted_common_records_conform_to_canonical_schema(state_dir: Path) -> None:

@@ -4,6 +4,7 @@ import pytest
 
 from imbue.minds.config.loader import load_deploy_config
 from imbue.minds.envs.primitives import DevEnvName
+from imbue.minds.smoke_tests.backend import persistent_account_file_or_none
 from imbue.minds.smoke_tests.backend import resolve_smoke_backend
 from imbue.minds.smoke_tests.backend import resolve_smoke_client_config_path
 from imbue.minds.smoke_tests.backend import stop_retention_wait_seconds
@@ -56,20 +57,28 @@ def test_a_dev_env_whose_activated_config_is_absent_says_to_deploy_it(
         resolve_smoke_client_config_path(DevEnvName("dev-smoke"))
 
 
-def test_a_dev_env_is_resolved_from_its_activated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    activated_config = tmp_path / "client.toml"
-    activated_config.write_text(
-        'connector_url = "https://rsc-dev-smoke.example.run"\nlitellm_proxy_url = "https://llm-dev-smoke.example.run"\n'
-    )
-    monkeypatch.setenv(ACTIVATED_CLIENT_CONFIG_PATH_ENV_VAR, str(activated_config))
-
-    env_name = DevEnvName("dev-smoke")
-    backend = resolve_smoke_backend(env_name, resolve_smoke_client_config_path(env_name))
+def test_a_dev_env_is_resolved_from_its_activated_config(activated_dev_env: DevEnvName) -> None:
+    backend = resolve_smoke_backend(activated_dev_env, resolve_smoke_client_config_path(activated_dev_env))
 
     assert str(backend.tier) == "dev"
     assert str(backend.connector_url).startswith("https://rsc-dev-smoke.example.run")
     # A dev tier has no dedicated accounts domain, so the connector serves its pages.
     assert str(backend.accounts_origin).startswith("https://rsc-dev-smoke.example.run")
+
+
+@pytest.mark.parametrize("tier", _COMMITTED_TIERS)
+def test_a_committed_tier_keeps_its_persistent_account_in_no_file(tier: str) -> None:
+    assert persistent_account_file_or_none(DevEnvName(tier)) is None
+
+
+def test_a_dev_env_keeps_its_persistent_account_beside_its_activated_config(
+    tmp_path: Path, activated_dev_env: DevEnvName
+) -> None:
+    account_file = persistent_account_file_or_none(activated_dev_env)
+
+    assert account_file is not None
+    assert account_file.parent == tmp_path
+    assert account_file != resolve_smoke_client_config_path(activated_dev_env)
 
 
 def test_the_wait_for_a_stopped_workspace_to_leave_its_server_outlasts_the_tier_s_retention_window() -> None:

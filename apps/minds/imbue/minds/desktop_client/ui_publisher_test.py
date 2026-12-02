@@ -51,7 +51,7 @@ def test_publish_now_broadcasts_every_message_type_on_first_pass() -> None:
         "notifications",
         "providers",
         "requests",
-        "workspace_updates",
+        "workspace_update_facts",
         "workspaces",
     ]
 
@@ -176,6 +176,31 @@ def test_publish_now_sends_each_window_its_own_accounts_projection_and_diffs_per
     publisher.publish_health(UiHealthMessage(agent_id="agent-a1", status=AgentHealth.STUCK, error=None))
     assert drain_ui_channel_frames(device_queue) == []
     assert [frame["agent_id"] for frame in drain_ui_channel_frames(alice_queue)] == ["agent-a1"]
+
+
+def test_publish_now_sends_the_workspaces_again_once_the_accounts_shared_listing_has_been_read() -> None:
+    """The first fetch of an account with nothing shared with it changes no row, and its window still has to hear of it."""
+    source = _MutableWorkspaceSource()
+    read_account_ids: set[str] = set()
+    publisher, device_queue = build_ui_state_publisher_for_test(
+        source.derive, derive_is_shared_listing_read=lambda account_id: account_id in read_account_ids
+    )
+    alice_queue = _window_on(publisher.broadcaster, "win-alice", _ALICE)
+    publisher.publish_now()
+    first = [frame for frame in drain_ui_channel_frames(alice_queue) if frame["type"] == "workspaces"]
+    drain_ui_channel_frames(device_queue)
+
+    read_account_ids.add(_ALICE)
+    publisher.publish_now()
+
+    assert [frame["is_shared_listing_read"] for frame in first] == [False]
+    assert [(frame["type"], frame["is_shared_listing_read"]) for frame in drain_ui_channel_frames(alice_queue)] == [
+        ("workspaces", True)
+    ]
+    # The device's window is told nothing: the listing that was read is not its account's.
+    assert drain_ui_channel_frames(device_queue) == []
+    assert publisher.build_snapshot(_ALICE).workspaces.is_shared_listing_read is True
+    assert publisher.build_snapshot(LOCAL_PROFILE_USER_ID).workspaces.is_shared_listing_read is False
 
 
 def test_publish_now_forgets_the_diff_of_an_account_no_window_shows() -> None:
@@ -332,7 +357,7 @@ def test_snapshot_frames_start_with_hello_and_cover_every_snapshot_type() -> Non
         "requests",
         "discovery_health",
         "notifications",
-        "workspace_updates",
+        "workspace_update_facts",
         "environment",
         "device_resources",
     ]

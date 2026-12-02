@@ -357,13 +357,15 @@ class NotificationFeed(MutableModel):
         self._append_entry(entry)
         return entry
 
-    def append_system_event(self, card: SystemEventCard, happened_at: datetime | None = None) -> UiNotificationEntry:
-        """Record something the app did and nudge the OS for it."""
+    def append_system_event(
+        self, card: SystemEventCard, happened_at: datetime | None = None, *, is_feed_only: bool = False
+    ) -> UiNotificationEntry:
+        """Record a system event. Informational entries arrive already read."""
         entry = UiNotificationEntry(
             id=f"sys-{uuid4().hex}",
             kind=NotificationKind.SYSTEM_EVENT,
             created_at=(happened_at or datetime.now(timezone.utc)).isoformat(),
-            is_resolved=False,
+            is_resolved=is_feed_only,
             outcome=None,
             title=card.title,
             body=card.body,
@@ -376,7 +378,7 @@ class NotificationFeed(MutableModel):
             service_name="",
             link_path=card.link_path,
         )
-        self._append_entry(entry)
+        self._append_entry(entry, is_dispatched=not is_feed_only)
         return entry
 
     def _append_entry(self, entry: UiNotificationEntry, is_dispatched: bool = True) -> None:

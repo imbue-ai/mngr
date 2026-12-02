@@ -1986,7 +1986,6 @@ dependencies = [
 crypto = [
     { name = "argon2-cffi" },
     { name = "cryptography" },
-    { name = "httpx2" },
 ]
 dev = [
     { name = "inline-snapshot" },
@@ -2010,7 +2009,6 @@ requires-dist = [
     { name = "click", specifier = ">=8.0" },
     { name = "cowsay-python", specifier = ">=1.0.2" },
     { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=42.0" },
-    { name = "httpx2", marker = "extra == 'crypto'", specifier = ">=2.13.1" },
     { name = "import-linter", marker = "extra == 'testing'", specifier = ">=2.0" },
     { name = "inline-snapshot", marker = "extra == 'dev'", specifier = ">=0.13" },
     { name = "inline-snapshot", marker = "extra == 'testing'", specifier = ">=0.13" },

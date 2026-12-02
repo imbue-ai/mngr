@@ -173,7 +173,7 @@ class PrColumnField(FieldValue):
     branches that agent's worktree has hosted, each colored by its own state.
     Leading with the recorded branch keeps the cell's first entry the same PR
     the board sections the row by. The pull requests in a repository nested in the
-    agent's work dir follow its name, e.g. ` · default-workspace-template #1264, #1270`.
+    agent's work dir follow its name, e.g. ` · nested-repo #1264, #1270`.
     """
 
     additional_prs: tuple[AdditionalPrReference, ...] = Field(

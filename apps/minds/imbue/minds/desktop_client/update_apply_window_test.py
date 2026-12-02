@@ -12,20 +12,28 @@ from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 
+import httpx2
 import pytest
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.system_interface_health import AgentHealth
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
+from imbue.minds.desktop_client.testing import ForwardHandler
 from imbue.minds.desktop_client.testing import SYSTEM_SERVICES_PROVIDER_NAME
+from imbue.minds.desktop_client.testing import WORKSPACE_STATUS_NOT_FOUND
 from imbue.minds.desktop_client.testing import begin_dispatched_update_run
 from imbue.minds.desktop_client.testing import build_resolver_with_system_services
 from imbue.minds.desktop_client.testing import exited_process_pid
 from imbue.minds.desktop_client.testing import landed_verdict
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
 from imbue.minds.desktop_client.testing import make_update_state_store
+from imbue.minds.desktop_client.testing import routing_workspace_forward
 from imbue.minds.desktop_client.testing import services_agent_listing_line
 from imbue.minds.desktop_client.testing import update_run_probe_stdout
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.testing import workspace_update_run_body
+from imbue.minds.desktop_client.testing import workspace_update_state_body
 from imbue.minds.desktop_client.testing import write_background_task_marker
 from imbue.minds.desktop_client.update_apply_window import APPLY_GRACE_SECONDS
 from imbue.minds.desktop_client.update_apply_window import RUN_STATUS_PATH
@@ -34,11 +42,13 @@ from imbue.minds.desktop_client.update_apply_window import UpdateApplyWindowMana
 from imbue.minds.desktop_client.update_apply_window import active_chat_agent_names
 from imbue.minds.desktop_client.update_apply_window import build_update_run_probe_args
 from imbue.minds.desktop_client.update_apply_window import parse_update_run_probe
+from imbue.minds.desktop_client.update_apply_window import update_run_probe_from_state
 from imbue.minds.desktop_client.update_status import UpdateActivity
 from imbue.minds.desktop_client.update_status import UpdateAvailability
 from imbue.minds.desktop_client.update_status import UpdateRunStatus
 from imbue.minds.desktop_client.update_status import UpdateVerdict
 from imbue.minds.desktop_client.workspace_program_command import build_workspace_program_archive
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateState
 from imbue.minds.desktop_client.workspace_update_state import UpdateDetection
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
 from imbue.minds.utils.mngr_caller import MngrCallResult
@@ -1127,3 +1137,161 @@ def test_a_listing_that_did_not_answer_leaves_the_chats_unknown_rather_than_empt
     assert active_chat_agent_names(update_run_probe_stdout(agents=None), frozenset()) is None
     assert active_chat_agent_names("", frozenset()) is None
     assert active_chat_agent_names(update_run_probe_stdout(agents=""), frozenset()) == []
+
+
+_UPDATE_ROUTE = ("GET", "/api/workspace/update")
+_LEAD = "Update-to-v0110"
+_LEAD_CHAT_ID = "agent-" + "e" * 32
+_RUN_RECORD = {"chat_agent_name": _LEAD, "worker_agent_name": "update-worker", "started_at": 1_795_000_000.0}
+
+
+def _update_state(activity: str, run: dict[str, object] | None, **record_fields: object) -> dict[str, object]:
+    return workspace_update_state_body(activity, run=run, run_record={**_RUN_RECORD, **record_fields})
+
+
+def _lead_run(**fields: object) -> dict[str, object]:
+    return {**workspace_update_run_body(_LEAD, chat_id=_LEAD_CHAT_ID, started_at=1_795_000_000.0), **fields}
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_activity", "expected_chat_id"),
+    [
+        (_update_state("RUNNING", _lead_run()), UpdateActivity.RUNNING, _LEAD_CHAT_ID),
+        (_update_state("WAITING", _lead_run(is_holding=True)), UpdateActivity.WAITING, _LEAD_CHAT_ID),
+        (_update_state("APPLYING", _lead_run()), UpdateActivity.APPLYING, _LEAD_CHAT_ID),
+        (_update_state("FINISHING", _lead_run()), UpdateActivity.FINISHING, _LEAD_CHAT_ID),
+        (_update_state("STALLED", _lead_run(chat_id="")), UpdateActivity.STALLED, ""),
+        # The workspace holds nothing of the run under way: it is gone with no verdict.
+        (_update_state("IDLE", None), UpdateActivity.STALLED, ""),
+        (_update_state("IDLE", _lead_run(verdict="STUCK")), UpdateActivity.STALLED, _LEAD_CHAT_ID),
+        (_update_state("STARTING", workspace_update_run_body("")), UpdateActivity.STALLED, ""),
+        # A run under another chat's name says nothing of this one.
+        (_update_state("RUNNING", workspace_update_run_body("Update-to-v0120")), UpdateActivity.STALLED, ""),
+    ],
+)
+def test_a_workspaces_own_update_state_says_what_the_rows_run_is_doing(
+    state: dict[str, object], expected_activity: UpdateActivity, expected_chat_id: str
+) -> None:
+    probe = update_run_probe_from_state(WorkspaceUpdateState.model_validate(state), _LEAD)
+
+    assert probe.is_probe_answered is True
+    assert (probe.activity, probe.chat_agent_id) == (expected_activity, expected_chat_id)
+    assert probe.is_run_alive is (expected_activity is not UpdateActivity.STALLED)
+    assert probe.is_apply_in_progress is (expected_activity is UpdateActivity.APPLYING)
+    assert probe.run_status is not None and probe.run_status.worker_agent_name == "update-worker"
+
+
+def test_a_chat_the_workspace_says_was_deleted_is_gone_and_another_chats_is_not_this_ones() -> None:
+    deleted = WorkspaceUpdateState.model_validate(_update_state("STALLED", _lead_run(chat_id="", is_chat_gone=True)))
+    another = WorkspaceUpdateState.model_validate(
+        _update_state("STALLED", {**workspace_update_run_body("Update-to-v0120"), "is_chat_gone": True})
+    )
+
+    assert update_run_probe_from_state(deleted, _LEAD).is_chat_gone is True
+    assert update_run_probe_from_state(another, _LEAD).is_chat_gone is False
+
+
+def test_a_run_whose_chat_was_renamed_is_found_by_the_chats_id() -> None:
+    renamed = WorkspaceUpdateState.model_validate(
+        _update_state("RUNNING", {**_lead_run(), "chat_agent_name": "Update-renamed"})
+    )
+
+    assert update_run_probe_from_state(renamed, _LEAD).activity is UpdateActivity.STALLED
+    assert update_run_probe_from_state(renamed, _LEAD, _LEAD_CHAT_ID).activity is UpdateActivity.RUNNING
+
+
+def test_an_apply_the_record_says_is_landing_is_under_way_whichever_run_the_workspace_shows() -> None:
+    state = WorkspaceUpdateState.model_validate(_update_state("IDLE", None, apply_phase="merged"))
+
+    probe = update_run_probe_from_state(state, _LEAD)
+
+    assert probe.is_apply_in_progress is True
+    assert probe.is_run_alive is True
+
+
+def test_a_row_with_no_chat_name_is_told_nothing_of_a_run_but_the_record() -> None:
+    state = WorkspaceUpdateState.model_validate(_update_state("IDLE", None))
+
+    probe = update_run_probe_from_state(state, "")
+
+    assert (probe.is_probe_answered, probe.activity, probe.agent_liveness) == (True, None, UpdateAgentLiveness.UNKNOWN)
+    assert probe.is_run_alive is True
+    assert probe.run_status is not None and probe.run_status.chat_agent_name == _LEAD
+
+
+def _routed_manager(
+    root_concurrency_group: ConcurrencyGroup, tmp_path: Path, handler: ForwardHandler, caller: RecordingMngrCaller
+) -> UpdateApplyWindowManager:
+    return UpdateApplyWindowManager(
+        tracker=SystemInterfaceHealthTracker(),
+        store=make_update_state_store(tmp_path),
+        mngr_caller=caller,
+        workspace_routes=make_fake_workspace_routes_client(handler),
+        backend_resolver=MngrCliBackendResolver(),
+        concurrency_group=root_concurrency_group,
+        dispatch_recovery=_RecoveryRecorder(),
+    )
+
+
+def test_a_workspace_that_serves_its_update_read_is_probed_in_one_request_and_no_command(
+    root_concurrency_group: ConcurrencyGroup, tmp_path: Path
+) -> None:
+    caller = RecordingMngrCaller()
+    requests, handler = routing_workspace_forward(
+        {_UPDATE_ROUTE: httpx2.Response(200, json=_update_state("WAITING", _lead_run()))}
+    )
+    manager = _routed_manager(root_concurrency_group, tmp_path, handler, caller)
+    agent_id = AgentId.generate()
+    begin_dispatched_update_run(manager.store, agent_id, _LEAD)
+
+    probe = manager.probe_run(agent_id)
+    record_probe = manager.probe_run_record(agent_id)
+
+    assert (probe.is_probe_answered, probe.activity, probe.chat_agent_id) == (
+        True,
+        UpdateActivity.WAITING,
+        _LEAD_CHAT_ID,
+    )
+    assert record_probe.run_status is not None and record_probe.run_status.worker_agent_name == "update-worker"
+    assert (record_probe.activity, record_probe.agent_liveness) == (None, UpdateAgentLiveness.UNKNOWN)
+    assert workspace_route_requests(requests) == [_UPDATE_ROUTE, _UPDATE_ROUTE]
+    assert caller.calls == []
+
+
+@pytest.mark.parametrize(
+    "update_answer",
+    [
+        httpx2.Response(500, json={"detail": "the update state could not be read", "code": "READ_FAILED"}),
+        httpx2.Response(502, headers={"X-Mngr-Forward-Reason": "UNREACHABLE"}),
+        # The answer of a template whose read this build cannot parse is no evidence about the run.
+        httpx2.Response(200, json={"run": _RUN_RECORD}),
+    ],
+)
+def test_an_update_read_that_fails_or_is_not_reached_is_an_unanswered_probe_and_runs_no_command(
+    root_concurrency_group: ConcurrencyGroup, tmp_path: Path, update_answer: httpx2.Response
+) -> None:
+    caller = RecordingMngrCaller()
+    _, handler = routing_workspace_forward({_UPDATE_ROUTE: update_answer})
+    manager = _routed_manager(root_concurrency_group, tmp_path, handler, caller)
+
+    probe = manager.probe_run(AgentId.generate())
+
+    assert probe.is_probe_answered is False
+    assert probe.is_run_alive is True
+    assert caller.calls == []
+
+
+def test_a_workspace_from_before_the_routes_is_probed_by_the_command(
+    root_concurrency_group: ConcurrencyGroup, tmp_path: Path
+) -> None:
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout=_NO_RUN_STDOUT))
+    requests, handler = routing_workspace_forward({}, status=WORKSPACE_STATUS_NOT_FOUND)
+    manager = _routed_manager(root_concurrency_group, tmp_path, handler, caller)
+    agent_id = AgentId.generate()
+
+    probe = manager.probe_run(agent_id)
+
+    assert probe.is_probe_answered is True
+    assert probe.activity is None
+    assert caller.calls == [build_update_run_probe_args(str(agent_id))]
+    assert workspace_route_requests(requests) == []

@@ -3,6 +3,8 @@ import type { FirstRunAccount, FirstRunStage } from "./firstRun";
 import {
   SIGN_IN_STAGE,
   accountOf,
+  answerBackupsQuestion,
+  askAboutBackups,
   cancelSignIn,
   creationHeading,
   firstNameOf,
@@ -53,6 +55,17 @@ describe("the sign-in page's stages", () => {
     const refused = refuseCreate({ kind: "creating", account: ACCOUNT }, "No capacity.");
     expect(refused).toEqual({ kind: "refused", account: ACCOUNT, message: "No capacity." });
     expect(retryCreate(refused)).toEqual({ kind: "creating", account: ACCOUNT });
+  });
+
+  it("asks about backups in place of a create that raises the question, and creates once it is answered", () => {
+    const asking = askAboutBackups({ kind: "creating", account: ACCOUNT });
+    expect(asking).toEqual({ kind: "asking", account: ACCOUNT });
+    expect(accountOf(asking)).toBe(ACCOUNT);
+    expect(answerBackupsQuestion(asking)).toEqual({ kind: "creating", account: ACCOUNT });
+    // Nothing is asked before an account is creating, and nothing is answered that was not asked.
+    expect(askAboutBackups(SIGN_IN_STAGE)).toBe(SIGN_IN_STAGE);
+    const creating: FirstRunStage = { kind: "creating", account: ACCOUNT };
+    expect(answerBackupsQuestion(creating)).toBe(creating);
   });
 
   it("ignores a transition that does not belong to the stage", () => {

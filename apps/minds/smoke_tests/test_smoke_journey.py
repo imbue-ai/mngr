@@ -4,8 +4,9 @@ Launch the app and reach its first-run sign-in page; sign in to Imbue Cloud
 from that page, completing the hosted page in the suite's browser; let the app
 create the account's first Imbue Cloud workspace by itself, and wait for the
 cover over it to lower itself; connect the account's AI provider on the
-workspace's provider page and press Next; run default-workspace-template's CI test suites and its
-OOM drill inside the workspace; have its agent build and register a hello-world
+workspace's provider page and press Next; check its CPU stays low once it is at
+rest, then run default-workspace-template's CI test suites and its OOM drill
+inside the workspace; have its agent build and register a hello-world
 web app; stop the workspace from the home page, start it again, and have the
 agent bring the app back; open the app's route through the share the create
 turned on, as the owner; when the run names an address, grant the workspace to
@@ -18,6 +19,8 @@ The template's CI runs its suites in Modal sandboxes built from the workspace
 image; a real workspace runs them in a gVisor container on a pool host, which
 differs in ways CI cannot see. Every template test is reported as a subtest of
 the journey, so each one that fails in the workspace is its own failed result.
+Before them, while nothing else touches the workspace, its CPU is measured at
+rest the same way, as a template subtest of its own.
 """
 
 import re
@@ -83,12 +86,17 @@ from imbue.minds.smoke_tests.data_types import SmokeAccountCredentials
 from imbue.minds.smoke_tests.data_types import SmokeBackend
 from imbue.minds.smoke_tests.data_types import SmokeResourceKind
 from imbue.minds.smoke_tests.data_types import StudioAppSession
+from imbue.minds.smoke_tests.dwt_suites import DWT_SUBTEST_LABEL_PREFIX
 from imbue.minds.smoke_tests.dwt_suites import DWT_WORKSPACE_REPO_ROOT
 from imbue.minds.smoke_tests.dwt_suites import DWT_WORKSPACE_RESULTS_ROOT
 from imbue.minds.smoke_tests.dwt_suites import dwt_attempts_phrase
 from imbue.minds.smoke_tests.dwt_suites import dwt_results_markdown
 from imbue.minds.smoke_tests.dwt_suites import dwt_subtest_label
 from imbue.minds.smoke_tests.dwt_suites import run_dwt_ci_suites_in_workspace
+from imbue.minds.smoke_tests.idle_cpu import IDLE_CPU_MAX_USAGE
+from imbue.minds.smoke_tests.idle_cpu import idle_cpu_markdown
+from imbue.minds.smoke_tests.idle_cpu import measure_idle_cpu
+from imbue.minds.smoke_tests.idle_cpu import wait_for_workspace_at_rest
 from imbue.minds.smoke_tests.manifest import record_created_resource
 from imbue.minds.smoke_tests.oom_drill import OOM_DRILL_DEADLINE_SECONDS
 from imbue.minds.smoke_tests.oom_drill import OOM_DRILL_TIMEOUT_SECONDS
@@ -109,7 +117,8 @@ from imbue.mngr.utils.testing import get_short_random_string
 pytestmark = [pytest.mark.smoke]
 
 # default-workspace-template's CI suites run one after another in the workspace, where CI spreads them over
-# many sandboxes; the deadline covers waiting for the workspace's first-boot installs too.
+# many sandboxes. The deadline covers step 3a2 too, which waits out the workspace's first-boot installs before it
+# measures, so the suites get what step 3a2 left of it and the journey's budget stays within the CI job's.
 _DWT_SUITES_DEADLINE_SECONDS: Final[float] = 75 * 60
 _DWT_ENV_CONVERGE_WAIT_SECONDS: Final[int] = 20 * 60
 _DWT_POLL_INTERVAL_SECONDS: Final[float] = 30.0
@@ -135,6 +144,14 @@ _DWT_RESULTS_DIR_NAME: Final[str] = "dwt"
 _OOM_DRILL_RESULTS_DIR_NAME: Final[str] = "oom-drill"
 # Beside the results; the smoke workflow adds it to its job's summary page.
 _DWT_SUMMARY_FILE_NAME: Final[str] = "summary.md"
+# Step 3a2: the settle after first boot ends, then the window the CPU is measured over.
+_IDLE_CPU_SETTLE_SECONDS: Final[float] = 60.0
+_IDLE_CPU_WINDOW_SECONDS: Final[float] = 120.0
+_IDLE_CPU_STEP_LABEL: Final[str] = "Step 3a2: measure the idle workspace's CPU"
+# A template subtest, so a workspace over the limit counts with the template's failures in the run's verdict.
+_IDLE_CPU_SUBTEST_LABEL: Final[str] = f"{DWT_SUBTEST_LABEL_PREFIX}idle-cpu"
+# The smoke workflow adds it to its job's summary page.
+_IDLE_CPU_SUMMARY_FILE_NAME: Final[str] = "idle-cpu.md"
 # An hour for every step but the default-workspace-template ones, whose own deadlines and overheads come on top.
 _JOURNEY_TIMEOUT_SECONDS: Final[int] = (
     60 * 60
@@ -393,6 +410,33 @@ def _assert_dwt_result_passed(result: DwtTestResult) -> None:
             assert_never(unreachable)
 
 
+def _check_idle_cpu(
+    subtests: pytest.Subtests, studio_app: StudioAppSession, workspace_row: Mapping[str, Any], output_dir: Path
+) -> None:
+    """Measure the fresh workspace's CPU once its first boot is over, and fail its subtest when it is not low.
+
+    It runs in the workspace's own gVisor container on a pool host, where users'
+    workspaces run, before the template's suites touch the workspace. The step's own
+    failure -- the workspace could not be reached, never settled, or printed
+    unreadable walks -- is the step's subtest.
+    """
+    with subtests.test(msg=_IDLE_CPU_STEP_LABEL):
+        (output_dir / _IDLE_CPU_SUMMARY_FILE_NAME).unlink(missing_ok=True)
+        workspace = _workspace_shell(studio_app, workspace_row)
+        wait_for_workspace_at_rest(
+            workspace, DWT_WORKSPACE_REPO_ROOT, _DWT_ENV_CONVERGE_WAIT_SECONDS, _DWT_POLL_INTERVAL_SECONDS
+        )
+        measurement = measure_idle_cpu(
+            workspace, DWT_WORKSPACE_REPO_ROOT, _IDLE_CPU_SETTLE_SECONDS, _IDLE_CPU_WINDOW_SECONDS
+        )
+        summary = idle_cpu_markdown(measurement)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / _IDLE_CPU_SUMMARY_FILE_NAME).write_text(summary)
+        logger.info("Step 3a2: the idle workspace used {:.2%} of its {} cores", measurement.usage, measurement.cores)
+        with subtests.test(msg=_IDLE_CPU_SUBTEST_LABEL):
+            assert measurement.usage < IDLE_CPU_MAX_USAGE, f"The idle workspace's CPU is over the limit:\n{summary}"
+
+
 def _run_dwt_ci_suites_reporting_each_test(
     subtests: pytest.Subtests,
     studio_app: StudioAppSession,
@@ -400,6 +444,7 @@ def _run_dwt_ci_suites_reporting_each_test(
     run_id: SmokeRunId,
     output_dir: Path,
     template_ref: str | None,
+    deadline_seconds: float,
 ) -> None:
     """Run the template's CI suites in the fresh workspace and report each of their tests as a subtest.
 
@@ -414,7 +459,7 @@ def _run_dwt_ci_suites_reporting_each_test(
             workspace_results_dir=DWT_WORKSPACE_RESULTS_ROOT / str(run_id),
             local_results_dir=output_dir,
             env_converge_wait_seconds=_DWT_ENV_CONVERGE_WAIT_SECONDS,
-            deadline_seconds=_DWT_SUITES_DEADLINE_SECONDS,
+            deadline_seconds=deadline_seconds,
             poll_interval_seconds=_DWT_POLL_INTERVAL_SECONDS,
         )
         (output_dir / _DWT_SUMMARY_FILE_NAME).write_text(dwt_results_markdown(results, template_ref=template_ref))
@@ -537,12 +582,18 @@ def test_the_build_signs_in_creates_builds_stops_starts_shares_and_destroys_a_wo
             screenshot_every_page(studio_app.browser, smoke_output_dir, "04b-desktop")
 
         if is_dwt_tests_skipped:
-            skip_reason = f"{SMOKE_SKIP_DWT_TESTS_ENV_VAR}=1 skips default-workspace-template's CI tests and OOM drill"
-            for skipped_label in (_DWT_STEP_LABEL, _OOM_DRILL_STEP_LABEL):
+            skip_reason = (
+                f"{SMOKE_SKIP_DWT_TESTS_ENV_VAR}=1 skips the idle CPU check and default-workspace-template's CI tests "
+                "and OOM drill"
+            )
+            for skipped_label in (_IDLE_CPU_STEP_LABEL, _DWT_STEP_LABEL, _OOM_DRILL_STEP_LABEL):
                 record_skipped_step(smoke_steps_path, skipped_label, skip_reason)
                 with subtests.test(msg=skipped_label):
                     pytest.skip(skip_reason)
         else:
+            idle_cpu_started_at = time.monotonic()
+            with recorded_step(smoke_steps_path, _IDLE_CPU_STEP_LABEL):
+                _check_idle_cpu(subtests, studio_app, row, smoke_output_dir)
             with recorded_step(smoke_steps_path, _DWT_STEP_LABEL):
                 _run_dwt_ci_suites_reporting_each_test(
                     subtests,
@@ -551,6 +602,7 @@ def test_the_build_signs_in_creates_builds_stops_starts_shares_and_destroys_a_wo
                     smoke_run_id,
                     smoke_output_dir / _DWT_RESULTS_DIR_NAME,
                     leased_template_ref,
+                    _DWT_SUITES_DEADLINE_SECONDS - (time.monotonic() - idle_cpu_started_at),
                 )
             with recorded_step(smoke_steps_path, _OOM_DRILL_STEP_LABEL):
                 _run_oom_drill_reporting_its_result(

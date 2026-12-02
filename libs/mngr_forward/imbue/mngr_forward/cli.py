@@ -45,6 +45,7 @@ from imbue.mngr.utils.cel_utils import apply_cel_filters_to_context
 from imbue.mngr.utils.cel_utils import compile_cel_filters
 from imbue.mngr.utils.parent_process import start_parent_death_watcher
 from imbue.mngr.utils.thread_cleanup import start_mngr_thread
+from imbue.mngr_forward.abandoned_streams import AbandonedHttp2StreamResetter
 from imbue.mngr_forward.auth import FileAuthStore
 from imbue.mngr_forward.data_types import ForwardAgentSnapshot
 from imbue.mngr_forward.data_types import ForwardListSnapshot
@@ -774,6 +775,9 @@ def _run_serve_loop(
 ) -> None:
     """Run hypercorn on a loop from ``loop_factory``, reporting what the loop raises one line at a time.
 
+    The app is served behind :class:`AbandonedHttp2StreamResetter`, so a
+    response the app leaves unfinished fails visibly over HTTP/2 too.
+
     A ``ShutdownSignalListener`` has its SIGINT/SIGTERM handlers installed on
     the loop before serving (which requires running on the main thread); tests
     pass a plain trigger instead so they can stop the server from another
@@ -785,7 +789,7 @@ def _run_serve_loop(
         if isinstance(shutdown_trigger, ShutdownSignalListener):
             shutdown_trigger.install(loop)
             shutdown_trigger = shutdown_trigger.wait
-        runner.run(hypercorn_serve(app, config, shutdown_trigger=shutdown_trigger))
+        runner.run(hypercorn_serve(AbandonedHttp2StreamResetter(app=app), config, shutdown_trigger=shutdown_trigger))
 
 
 def _serve_forward_app(

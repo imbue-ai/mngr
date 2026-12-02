@@ -1,0 +1,34 @@
+#!/bin/sh
+# Stands in for dpkg under the updater's tests. Versions are compared by the real one.
+. "$(dirname "$0")/stand_in_lib.sh"
+
+if [ "$1" = --compare-versions ]; then
+  exec "${DW_TEST_REAL_DPKG:?}" "$@"
+fi
+record "dpkg $*"
+if [ "$1" != --configure ]; then
+  printf '%s\n' "the stand-in for dpkg knows no $1" >&2
+  exit 64
+fi
+
+reach configure
+# Another process holds dpkg's lock, which dpkg says in the words the scenario has it say.
+if [ -e "$scenario/configure-locked-once" ]; then
+  cat "$scenario/configure-locked-once"
+  rm -f "$scenario/configure-locked-once"
+  exit 2
+fi
+{
+  read -r state
+  read -r version
+} < "$root/installed"
+if [ "$state" = ii ]; then
+  exit 0
+fi
+# A package that was left unpacked is configured now, when the scenario has that succeed.
+if [ -e "$scenario/configure-finishes" ]; then
+  set_installed ii "$version"
+  exit 0
+fi
+printf '%s\n' 'dpkg: error processing package imbue-doorway (--configure):'
+exit 1

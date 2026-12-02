@@ -14,6 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fd-find \
     git \
     git-lfs \
+    gnupg \
     jq \
     lsof \
     nano \

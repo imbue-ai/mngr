@@ -105,9 +105,8 @@ def test_web_chrome_origin_serves_the_chrome_and_the_open_page(
     backend: SmokeBackend, smoke_http_client: httpx2.Client
 ) -> None:
     """The web chrome's origin serves the SPA shell and the published-template trampoline, which other hosts refuse."""
-    if backend.chrome_origin is None:
-        pytest.skip(f"{backend.env_name} declares no [origins] block, so it has no web chrome origin")
-    chrome = origin_of(backend.chrome_origin)
+    # An env that declares no [origins] block serves the chrome on its connector's own host.
+    chrome = origin_of(backend.chrome_origin or backend.connector_url)
 
     web_page = smoke_http_client.get(f"{chrome}/web")
     assert web_page.status_code == 200, f"/web answered {web_page.status_code}: {web_page.text[:200]!r}"

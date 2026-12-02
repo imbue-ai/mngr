@@ -37,6 +37,11 @@ import pytest
 
 from imbue.mngr import resources as mngr_resources
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
+from imbue.mngr.utils.polling import poll_until
+from imbue.mngr.utils.testing import assert_poll_loop_stays_idle
+from imbue.mngr.utils.testing import read_spawned_commands
+from imbue.mngr.utils.testing import running_in_own_process_group
+from imbue.mngr.utils.testing import write_spawn_logging_path
 from imbue.mngr_antigravity.resources.testing import code_action_event as _code_action
 from imbue.mngr_antigravity.resources.testing import conversation_history_event as _conversation_history
 from imbue.mngr_antigravity.resources.testing import planner_response_event as _planner_response
@@ -478,3 +483,33 @@ def test_concurrent_passes_do_not_duplicate(state_dir: Path) -> None:
     event_ids = [r["event_id"] for r in records]
     assert len(event_ids) == len(set(event_ids)), "convert lock failed to prevent duplicate events"
     assert len(_steps(state_dir)) == 20
+
+
+def test_an_idle_watcher_starts_no_process_until_its_input_grows(state_dir: Path, tmp_path: Path) -> None:
+    _write_raw_transcript(state_dir, [_user_input("conv-A", 0, "go")])
+    spawn_log = tmp_path / "spawned"
+    env = {
+        **os.environ,
+        "MNGR_AGENT_STATE_DIR": str(state_dir),
+        "PATH": write_spawn_logging_path(tmp_path / "bin", spawn_log),
+    }
+
+    with running_in_own_process_group(["bash", str(_SCRIPT_PATH)], env, subprocess.DEVNULL) as watcher:
+        # A pass ends by removing its stderr capture, after it releases the lock.
+        converted = poll_until(
+            lambda: (
+                len(_steps(state_dir)) == 1
+                and not _lock_dir(state_dir).exists()
+                and read_spawned_commands(spawn_log)[-1:] == ["rm"]
+            ),
+            timeout=30.0,
+        )
+        assert converted, "the watcher never converted the first record"
+        assert_poll_loop_stays_idle(watcher, spawn_log, seconds=6.0)
+
+        spawned_while_idle = len(read_spawned_commands(spawn_log))
+        with (state_dir / "logs" / "antigravity_transcript" / "events.jsonl").open("a") as f:
+            f.write(json.dumps(_user_input("conv-A", 1, "and again")) + "\n")
+        assert poll_until(lambda: len(_steps(state_dir)) == 2, timeout=30.0), "the watcher never converted the append"
+
+    assert "python3" in read_spawned_commands(spawn_log)[spawned_while_idle:]

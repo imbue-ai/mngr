@@ -6,6 +6,7 @@ import {
   jsonResponse,
   memoryStorage,
   mountInBody,
+  platformOverFetch,
 } from "../../testing";
 import { agentErrorPhase } from "./HelpPage";
 
@@ -23,7 +24,7 @@ async function failedModel(
   });
   const model = new HelpModel({
     storage: memoryStorage(),
-    fetcher: () => Promise.resolve(answers.shift() as Response),
+    platform: platformOverFetch(() => Promise.resolve(answers.shift() as Response)),
     onClose,
   });
   model.description = "help me";

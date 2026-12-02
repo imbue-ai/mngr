@@ -1,0 +1,39 @@
+#!/bin/sh
+# Runs before the package's files are unpacked. The package is never installed
+# over a policy in a format its doorway does not know: that doorway would
+# answer the policy to a client as one of a format it knows. Checked here, and
+# not by whatever starts the install, so that it holds for every install: a
+# first one, an update, and the reinstall of an earlier package after an
+# update that did not come up.
+set -eu
+
+case "${1:-}" in
+  install|upgrade) ;;
+  *) exit 0 ;;
+esac
+
+# A policy with no stamp is from before stamps, and is read as the first format.
+_dw_policy_format=""
+if [ -e '{{ policy_format_file }}' ]; then
+  _dw_policy_format="$(cat '{{ policy_format_file }}')"
+fi
+case "$_dw_policy_format" in
+  '') _dw_policy_format=1 ;;
+  *[!0-9]*)
+    printf '%s\n' 'the stamp of the policy format at {{ policy_format_file }} is not a whole number' >&2
+    exit 1
+    ;;
+esac
+# Written as "not at most" so that a number the shell cannot compare, which
+# fails the test, refuses the install too.
+if ! [ "$_dw_policy_format" -le {{ known_policy_format }} ]; then
+  printf '%s\n' "this machine's policy is in format $_dw_policy_format, and {{ package_name }} {{ package_version }} knows none later than {{ known_policy_format }}" >&2
+  exit 1
+fi
+
+# The unpack that follows replaces the files the doorway runs from, so the
+# record of the version it was last started under goes, and the postinst
+# restarts it. The previous package, put back after an unpack that was cut
+# short, would otherwise find its own version recorded and leave running a
+# doorway that a boot started from that unpack's files.
+rm -f '{{ install_dir }}/.started-package-version'

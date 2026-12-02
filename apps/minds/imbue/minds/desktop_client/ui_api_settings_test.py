@@ -9,24 +9,23 @@ from pydantic import AnyUrl
 
 from imbue.minds.config.data_types import ClientEnvConfig
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
-from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
+from imbue.minds.desktop_client.backup_trim import BackupTrimState
+from imbue.minds.desktop_client.backup_trim import BackupTrimStatus
 from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
-from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
-from imbue.minds.desktop_client.conftest import make_session_store_for_test
-from imbue.minds.desktop_client.latchkey.testing import build_permission_grant_handler
+from imbue.minds.desktop_client.latchkey.testing import build_latchkey_access
 from imbue.minds.desktop_client.minds_config import AutoUpdatePromptDecision
 from imbue.minds.desktop_client.minds_config import DEFAULT_UPDATE_WINDOW
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.minds_config import NotificationStyle
 from imbue.minds.desktop_client.mock_sign_in_browser_test import RecordingSignInBrowsers
 from imbue.minds.desktop_client.sign_in_browser import InstalledBrowser
+from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.testing import RecordingNotificationDispatcher
 from imbue.minds.desktop_client.testing import WriteCountingMindsConfig
 from imbue.minds.desktop_client.ui_api_settings import compute_error_reporting_version
 from imbue.minds.desktop_client.ui_api_settings import compute_notification_style_version
 from imbue.minds.desktop_client.ui_api_settings import compute_remote_execution_version
 from imbue.minds.desktop_client.ui_api_settings import is_full_disk_access_needed
-from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.sentry.core import latchkey_forward_sentry_consent_path
 from imbue.mngr_latchkey.core import BROWSER_STATE_FILENAME
 from imbue.mngr_latchkey.core import ChromeImportOutcome
@@ -621,54 +620,42 @@ def test_malformed_stored_notification_style_serves_the_default_on_the_overview(
     assert json.loads(response.data)["notification_prefs"]["style"] == "both"
 
 
-def test_account_plan_degrades_to_null_plan_view_without_a_connector(tmp_path: Path) -> None:
+def test_account_plan_context_requires_authentication(tmp_path: Path) -> None:
+    client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=False)
+
+    response = client.get("/ui/api/accounts/user-123/plan-context")
+
+    assert response.status_code == 401
+
+
+def test_account_plan_context_names_no_trim_and_no_privacy_policy_on_an_app_that_has_neither(tmp_path: Path) -> None:
     client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=True)
 
-    response = client.get("/ui/api/accounts/user-123/plan")
+    response = client.get("/ui/api/accounts/user-123/plan-context")
 
     assert response.status_code == 200
-    payload = json.loads(response.data)
-    assert payload["plan_view"] is None
-    assert payload["failure"]["kind"] == "NOT_CONFIGURED"
-    assert payload["trim_status"] is None
     # No client env config means no known origin for the privacy policy.
-    assert payload["privacy_policy_url"] == ""
+    assert json.loads(response.data) == {"trim_status": None, "privacy_policy_url": ""}
 
 
-@pytest.mark.parametrize(
-    ("stderr", "expected_kind"),
-    [
-        pytest.param(
-            '{"error": "Refresh rejected by connector: Session missing in db or has expired", '
-            '"error_class": "ImbueCloudAuthError"}',
-            "SESSION_REJECTED",
-            id="session-rejected",
-        ),
-        pytest.param(
-            '{"error": "This version is no longer supported", "error_class": "ImbueCloudClientTooOldError"}',
-            "CLIENT_TOO_OLD",
-            id="client-too-old",
-        ),
-        pytest.param(
-            '{"error": "connector returned 500", "error_class": "ImbueCloudAccountError"}', "FAILED", id="other"
-        ),
-    ],
-)
-def test_account_plan_names_why_the_plan_could_not_be_read(tmp_path: Path, stderr: str, expected_kind: str) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.account_show_failure = MngrCallResult(returncode=1, stderr=stderr)
-    client = _preferences_client(tmp_path, cli)
+def test_account_plan_context_says_how_the_accounts_backup_trim_stands(tmp_path: Path) -> None:
+    client, app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=True)
+    get_state(app).backup_trim_manager.status_by_user_id["user-123"] = BackupTrimStatus(
+        state=BackupTrimState.FAILED, detail="Couldn't free up backup space.", error_detail="restic exited 1"
+    )
 
-    payload = json.loads(client.get("/ui/api/accounts/user-123/plan").data)
-    unknown_account = json.loads(client.get("/ui/api/accounts/user-999/plan").data)
+    trimmed = json.loads(client.get("/ui/api/accounts/user-123/plan-context").data)
+    another_account = json.loads(client.get("/ui/api/accounts/user-999/plan-context").data)
 
-    assert payload["plan_view"] is None
-    assert payload["failure"]["kind"] == expected_kind
-    assert json.loads(stderr)["error"] in payload["failure"]["detail"]
-    assert unknown_account["failure"]["kind"] == "NOT_SIGNED_IN"
+    assert trimmed["trim_status"] == {
+        "is_running": False,
+        "detail": "Couldn't free up backup space.",
+        "error_detail": "restic exited 1",
+    }
+    assert another_account["trim_status"] is None
 
 
-def test_account_plan_resolves_the_privacy_policy_url_from_the_client_env_config(tmp_path: Path) -> None:
+def test_account_plan_context_resolves_the_privacy_policy_url_from_the_client_env_config(tmp_path: Path) -> None:
     """The Learn-more link prefers the accounts origin and falls back to the connector host."""
     connector_only = ClientEnvConfig(
         connector_url=AnyUrl("https://connector.example.com"),
@@ -677,7 +664,7 @@ def test_account_plan_resolves_the_privacy_policy_url_from_the_client_env_config
     client, _app, _auth_store = build_desktop_client_for_test(
         tmp_path, is_authenticated=True, client_env_config=connector_only
     )
-    payload = json.loads(client.get("/ui/api/accounts/user-123/plan").data)
+    payload = json.loads(client.get("/ui/api/accounts/user-123/plan-context").data)
     assert payload["privacy_policy_url"] == "https://connector.example.com/privacy-policy"
 
     with_accounts_origin = ClientEnvConfig(
@@ -688,7 +675,7 @@ def test_account_plan_resolves_the_privacy_policy_url_from_the_client_env_config
     client, _app, _auth_store = build_desktop_client_for_test(
         tmp_path / "accounts-origin", is_authenticated=True, client_env_config=with_accounts_origin
     )
-    payload = json.loads(client.get("/ui/api/accounts/user-123/plan").data)
+    payload = json.loads(client.get("/ui/api/accounts/user-123/plan-context").data)
     assert payload["privacy_policy_url"] == "https://accounts.example.com/privacy-policy"
 
 
@@ -708,6 +695,7 @@ def test_ai_keys_context_explains_when_no_workspace_is_given(tmp_path: Path) -> 
     assert response.status_code == 200
     payload = json.loads(response.data)
     assert payload["workspace_id"] == ""
+    assert payload["account_id"] == ""
     assert "opened from a workspace" in payload["error_message"]
 
 
@@ -719,6 +707,7 @@ def test_ai_keys_context_reports_a_missing_account_association(tmp_path: Path) -
     assert response.status_code == 200
     payload = json.loads(response.data)
     assert payload["workspace_id"] == "host-00000000000000000000000000000abc"
+    assert payload["account_id"] == ""
     assert "no associated Imbue account" in payload["error_message"]
 
 
@@ -746,7 +735,7 @@ def _build_client_with_latchkey(
         tmp_path,
         is_authenticated=True,
         minds_config=minds_config,
-        request_event_handlers=(build_permission_grant_handler(tmp_path, latchkey),),
+        latchkey_access=build_latchkey_access(tmp_path, latchkey),
     )
     return client
 
@@ -884,53 +873,6 @@ def test_full_disk_access_is_the_fix_only_for_an_unreadable_profile_on_a_mac() -
     assert is_full_disk_access_needed(LatchkeyErrorCode.CHROME_PROFILE_NOT_READABLE, "darwin") is True
     assert is_full_disk_access_needed(LatchkeyErrorCode.CHROME_PROFILE_NOT_READABLE, "linux") is False
     assert is_full_disk_access_needed(None, "darwin") is False
-
-
-def _preferences_client(tmp_path: Path, cli: FakeImbueCloudCli) -> FlaskClient:
-    cli.add_account(user_id="user-123", email="owner@example.com", is_active=True)
-    store = make_session_store_for_test(tmp_path / "sessions", cli=cli)
-    client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path, is_authenticated=True, imbue_cloud_cli=cli, session_store=store
-    )
-    return client
-
-
-def test_account_notification_preferences_read_and_write_the_email_switch(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    client = _preferences_client(tmp_path, cli)
-
-    before = client.get("/ui/api/accounts/user-123/notification-preferences")
-    written = client.post("/ui/api/accounts/user-123/notification-preferences", json={"email_enabled": False})
-    after = client.get("/ui/api/accounts/user-123/notification-preferences")
-
-    assert before.status_code == 200
-    assert json.loads(before.data)["preferences"] == {"email_enabled": True, "in_app_enabled": True}
-    assert written.status_code == 200
-    assert json.loads(written.data)["preferences"] == {"email_enabled": False, "in_app_enabled": True}
-    assert json.loads(after.data)["preferences"] == {"email_enabled": False, "in_app_enabled": True}
-
-
-def test_account_notification_preferences_degrade_to_null_without_the_connector(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.is_notification_preferences_failing = True
-    client = _preferences_client(tmp_path, cli)
-
-    response = client.get("/ui/api/accounts/user-123/notification-preferences")
-    unknown_account = client.get("/ui/api/accounts/user-999/notification-preferences")
-
-    assert response.status_code == 200 and json.loads(response.data)["preferences"] is None
-    assert json.loads(response.data)["failure"] == {
-        "kind": "FAILED",
-        "detail": "fake notification preferences failure",
-    }
-    assert unknown_account.status_code == 200 and json.loads(unknown_account.data)["preferences"] is None
-    assert json.loads(unknown_account.data)["failure"]["kind"] == "NOT_SIGNED_IN"
-
-
-def test_account_notification_preferences_require_authentication(tmp_path: Path) -> None:
-    client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=False)
-
-    assert client.get("/ui/api/accounts/user-123/notification-preferences").status_code == 401
 
 
 def test_remote_execution_switch_is_served_off_with_its_own_version(tmp_path: Path) -> None:

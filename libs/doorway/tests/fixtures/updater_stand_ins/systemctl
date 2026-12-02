@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for systemctl under the updater's tests, which is to run none: a call is recorded and fails.
+. "$(dirname "$0")/stand_in_lib.sh"
+record "systemctl $*"
+exit 64

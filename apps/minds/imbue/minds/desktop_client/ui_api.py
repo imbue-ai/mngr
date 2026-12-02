@@ -33,23 +33,27 @@ from imbue.minds.desktop_client.state import DesktopClientState
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_account_scope import is_valid_account_id
 from imbue.minds.desktop_client.ui_api_app_install import register_app_install_routes
+from imbue.minds.desktop_client.ui_api_backups import register_backup_routes
 from imbue.minds.desktop_client.ui_api_client_permissions import register_client_permission_routes
 from imbue.minds.desktop_client.ui_api_create import register_create_routes
+from imbue.minds.desktop_client.ui_api_device_grants import register_device_grant_routes
 from imbue.minds.desktop_client.ui_api_device_resources import register_device_resource_routes
 from imbue.minds.desktop_client.ui_api_folder_syncs import register_folder_sync_routes
+from imbue.minds.desktop_client.ui_api_held_settings import register_held_settings_routes
 from imbue.minds.desktop_client.ui_api_inbox import register_inbox_routes
 from imbue.minds.desktop_client.ui_api_lifecycle import register_lifecycle_routes
+from imbue.minds.desktop_client.ui_api_machine import register_machine_routes
+from imbue.minds.desktop_client.ui_api_master_password import register_master_password_routes
 from imbue.minds.desktop_client.ui_api_notifications import register_notification_routes
 from imbue.minds.desktop_client.ui_api_onboarding import register_onboarding_routes
 from imbue.minds.desktop_client.ui_api_options import register_options_routes
-from imbue.minds.desktop_client.ui_api_permissions import register_permissions_routes
+from imbue.minds.desktop_client.ui_api_passthrough import register_passthrough_routes
 from imbue.minds.desktop_client.ui_api_profile import register_profile_routes
 from imbue.minds.desktop_client.ui_api_provider_relay import register_provider_relay_routes
+from imbue.minds.desktop_client.ui_api_requests import register_request_routes
 from imbue.minds.desktop_client.ui_api_settings import register_settings_routes
 from imbue.minds.desktop_client.ui_api_shared_with_me import register_shared_with_me_routes
-from imbue.minds.desktop_client.ui_api_suggestion_settings import register_suggestion_settings_routes
 from imbue.minds.desktop_client.ui_api_updates import register_update_routes
-from imbue.minds.desktop_client.ui_api_users import register_user_routes
 from imbue.minds.desktop_client.ui_api_windows import register_window_routes
 from imbue.minds.desktop_client.ui_api_windows import resolve_request_account_id
 from imbue.minds.desktop_client.ui_api_workspace_assets import register_workspace_asset_routes
@@ -225,7 +229,6 @@ def serve_spa_index(**_path_params: str) -> Response:
         "    <title>Imbue Studio</title>\n"
         f"{_build_sentry_head_tags()}"
         f"    <script>window.__MINDS_BOOTSTRAP__ = {_build_bootstrap_json()};</script>\n"
-        '    <link rel="modulepreload" href="/_static/embed_contract.js">\n'
         f"    {entry_tags}\n"
         "  </head>\n"
         '  <body><div id="app"></div></body>\n'
@@ -327,8 +330,11 @@ def create_ui_blueprint() -> Blueprint:
     register_create_routes(blueprint)
     register_app_install_routes(blueprint)
     register_settings_routes(blueprint)
+    register_master_password_routes(blueprint)
     register_options_routes(blueprint)
-    register_permissions_routes(blueprint)
+    register_machine_routes(blueprint)
+    register_device_grant_routes(blueprint)
+    register_request_routes(blueprint)
     register_client_permission_routes(blueprint)
     register_folder_sync_routes(blueprint)
     register_lifecycle_routes(blueprint)
@@ -337,12 +343,13 @@ def create_ui_blueprint() -> Blueprint:
     register_device_resource_routes(blueprint)
     register_onboarding_routes(blueprint)
     register_update_routes(blueprint)
-    register_user_routes(blueprint)
     register_provider_relay_routes(blueprint)
     register_window_routes(blueprint)
     register_shared_with_me_routes(blueprint)
     register_workspace_asset_routes(blueprint)
-    register_suggestion_settings_routes(blueprint)
+    register_held_settings_routes(blueprint)
+    register_passthrough_routes(blueprint)
+    register_backup_routes(blueprint)
     if get_profiler().is_enabled:
         register_profile_routes(blueprint)
     return blueprint

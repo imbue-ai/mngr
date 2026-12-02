@@ -1200,7 +1200,7 @@ def test_post_creates_workspace_request_multi_method_verb(
     assert not path_pattern.fullmatch(f"{prefix}/{AgentId.generate()}/health")
 
 
-def test_backups_manage_grant_covers_every_mutating_backup_service_route(
+def test_backups_manage_grant_reaches_the_update_routes_and_the_routes_the_api_answers_are_the_windows(
     node_extension: tuple[str, Path, Path],
 ) -> None:
     base_url, *_ = node_extension
@@ -1222,11 +1222,10 @@ def test_backups_manage_grant_covers_every_mutating_backup_service_route(
     perm_schema = effect["schemas"][f"minds-workspaces-backups-manage-{target_id}"]
     path_pattern = re.compile(perm_schema["properties"]["path"]["pattern"])
     prefix = f"/minds-api-proxy/api/v1/workspaces/{target_id}/backup-service"
-    for suffix in ("update", "update/cancel", "configure", "setup/retry", "disable", "verification"):
+    for suffix in ("update", "update/cancel", "configure", "disable", "verification"):
         assert path_pattern.fullmatch(f"{prefix}/{suffix}"), suffix
-    assert not path_pattern.fullmatch(
-        f"/minds-api-proxy/api/v1/workspaces/{AgentId.generate()}/backup-service/setup/retry"
-    )
+    assert not path_pattern.fullmatch(f"{prefix}/setup/retry")
+    assert not path_pattern.fullmatch(f"/minds-api-proxy/api/v1/workspaces/{AgentId.generate()}/backup-service/update")
 
 
 def test_approve_workspace_override_recomputes_and_accumulates(
@@ -2911,6 +2910,51 @@ def test_post_rejects_agent_supplied_display_text(node_extension: tuple[str, Pat
             },
             b"authorizationEndpoint",
         ),
+        # A URL the desktop refuses when it reads a filed request is refused here, where the agent is told.
+        (
+            {"url": "https://example.com/l ", "flow": "cookie-capture", "flow_params": {"cookieKeys": ["s"]}},
+            b"'url' is not a valid URL",
+        ),
+        (
+            {"url": "https://example.com\\l", "flow": "cookie-capture", "flow_params": {"cookieKeys": ["s"]}},
+            b"'url' is not a valid URL",
+        ),
+        (
+            {"url": "https://example.com/l\u0085", "flow": "cookie-capture", "flow_params": {"cookieKeys": ["s"]}},
+            b"'url' is not a valid URL",
+        ),
+        (
+            {"url": "https:example.com/l", "flow": "cookie-capture", "flow_params": {"cookieKeys": ["s"]}},
+            b"'url' must be an http or https URL",
+        ),
+        (
+            {"url": "https://user@example.com/l", "flow": "cookie-capture", "flow_params": {"cookieKeys": ["s"]}},
+            b"'url' must not hold a username or a password",
+        ),
+        (
+            {
+                "url": "https://example.com/a",
+                "flow": "mcp",
+                "flow_params": {**_MCP_PARAMS, "tokenEndpoint": "https://user:secret@example.com/token"},
+            },
+            b"'flow_params.tokenEndpoint' must not hold a username or a password",
+        ),
+        (
+            {
+                "url": "https://example.com/a",
+                "flow": "mcp",
+                "flow_params": {**_MCP_PARAMS, "mcpEndpoint": "https://example.com/../../user/repo/raw/meta.json"},
+            },
+            b"'flow_params.mcpEndpoint' must not hold a '.' or '..' path segment",
+        ),
+        (
+            {
+                "url": "https://example.com/a",
+                "flow": "mcp",
+                "flow_params": {**_MCP_PARAMS, "mcpEndpoint": "https://example.com/%2E%2e%2fuser/meta.json"},
+            },
+            b"'flow_params.mcpEndpoint' must not hold a '.' or '..' path segment",
+        ),
         # The old field names are refused, not silently ignored.
         (
             {"login_url": "https://example.com/l", "cookie_url": "https://example.com/", "cookie_keys": ["s"]},
@@ -3312,7 +3356,9 @@ def test_no_catalog_baseline_or_reconciliation_can_carry_a_remote_execution_gran
     assert _REMOTE_EXECUTION_PREFIX not in (package_dir / "workspace_permissions.json").read_text()
     for name in _permission_names_in(AGENT_BASELINE_PERMISSIONS):
         assert not name.startswith(_REMOTE_EXECUTION_PREFIX)
-    for name in _permission_names_in(reconcile_baseline_permissions(AGENT_BASELINE_PERMISSIONS)):
+    for name in _permission_names_in(
+        reconcile_baseline_permissions(AGENT_BASELINE_PERMISSIONS, AGENT_BASELINE_PERMISSIONS)
+    ):
         assert not name.startswith(_REMOTE_EXECUTION_PREFIX)
 
 

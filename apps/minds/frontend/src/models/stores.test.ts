@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   UiNotificationsMessage,
   UiRequestsMessage,
-} from "../channel/messages";
+} from "../platform/feed/messages";
 import {
   accountEntry,
   accountsMessage,
@@ -10,6 +10,7 @@ import {
   secondAccountEntry,
   workspacesMessage,
 } from "../testing";
+import { handedOverRowState } from "../platform/workspace/updateState.testing";
 import { AccountsStore } from "./accounts";
 import {
   applySnapshotToStores,
@@ -266,11 +267,17 @@ describe("RequestsStore", () => {
     const store = new RequestsStore();
     store.applyRequestsMessage(requestsMessage([]));
     store.applyRequestsMessage(requestsMessage(["evt-brand-new"]));
-    expect(Object.keys(store)).toEqual(["requestIds", "workspaceAgentIds"]);
+    expect(Object.keys(store)).toEqual([
+      "requestIds",
+      "lapsedRequestIds",
+      "lapsedWorkspaceIdByRequestId",
+      "workspaceAgentIds",
+      "workspaceAgentIdByRequestId",
+    ]);
     const methods = Object.getOwnPropertyNames(
       Object.getPrototypeOf(store),
     ).filter((name) => name !== "constructor");
-    expect(methods).toEqual(["hasPendingForWorkspace", "applyRequestsMessage"]);
+    expect(methods).toEqual(["hasPendingForWorkspace", "workspaceIdOf", "applyRequestsMessage"]);
   });
 });
 
@@ -365,13 +372,10 @@ describe("boot seeding", () => {
         ],
         discovery_health: { type: "discovery_health", state: "healthy" },
         workspace_updates: {
-          type: "workspace_updates",
-          updates: {
+          type: "workspace_update_facts",
+          facts: {
             "agent-a": {
-              availability: "OUT_OF_DATE",
-              current_version: "minds-v0.3.9",
-              supported_version: "minds-v0.4.1",
-              activity: "IDLE",
+              row_state: handedOverRowState(),
             },
           },
           update_window: "2:00 AM-5:00 AM",
@@ -415,13 +419,10 @@ describe("boot seeding", () => {
         health: [],
         discovery_health: { type: "discovery_health", state: "healthy" },
         workspace_updates: {
-          type: "workspace_updates",
-          updates: {
+          type: "workspace_update_facts",
+          facts: {
             "agent-a": {
-              availability: "OUT_OF_DATE",
-              current_version: "minds-v0.3.9",
-              supported_version: "minds-v0.4.1",
-              activity: "IDLE",
+              row_state: handedOverRowState(),
             },
           },
           update_window: "2:00 AM-5:00 AM",

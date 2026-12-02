@@ -1,48 +1,48 @@
-"""Per-account data-encryption-key (DEK) storage for workspace sync.
+"""Per-account data key storage for workspace sync.
 
-Each signed-in account has a random 32-byte DEK that encrypts its workspace
-records' secret payloads. Two files per account live under
-``<data_dir>/keys/``:
+An account's client-encrypted blobs (its workspace records' encrypted parts
+and its account documents' payloads) are sealed under one 32-byte data key.
+Two files per account live under ``<data_dir>/keys/``:
 
-* ``<user_id>.dek`` -- the raw DEK (0600). Its presence means the account is
-  "unlocked" on this device; day-to-day operation never needs the master
-  password. Created on first use.
-* ``<user_id>.bundle.json`` -- the local mirror of the password-wrapped DEK
-  bundle (the same JSON pushed to the connector). Present exactly when the
-  account's master password is non-empty; its absence IS the "no master
-  password" state, and password verification is an unwrap attempt against it.
+* ``<user_id>.dek`` -- the key file: the data key (0600).
+* ``<user_id>.bundle.json`` -- the mirror: this device's copy of the key
+  bundle the connector stores, which is the data key wrapped under the
+  account's master password.
 
-The master password's only role in the application is wrapping DEKs: setting
-or changing it rewraps each account's DEK (nothing else moves), and clearing
-it deletes the bundle (locally and server-side, where the caller also scrubs
-synced secrets).
+An account is in one of two states (``specs/master-password/spec.md``). In the
+default state it has no master password and no bundle, and its data key is the
+default key, which the connector derives and hands to the account's signed-in
+owner. In the protected state it has a bundle, and its data key is a random
+key only the master password unwraps. The mirror exists exactly in the
+protected state, and an account is locked on this device when it holds a
+mirror and no key file.
 
-The legacy per-install files (``backup_password_hash`` argon2 hash +
-``backup_password`` plaintext convenience copy) are converted once by
-:func:`convert_legacy_password_files` and renamed aside with a ``.pre-sync``
-suffix; no code path reads them afterwards.
+A mirror is written only from a bundle the connector has accepted or answered,
+so no mirror exists that the connector never saw.
+
+The password files of an install from before workspace sync
+(``backup_password_hash`` and ``backup_password``) are renamed aside with a
+``.pre-sync`` suffix by :func:`convert_legacy_password_files`, and nothing
+reads them.
 """
 
 import base64
+import hmac
 import json
 import os
 from collections.abc import Mapping
-from collections.abc import Sequence
 from pathlib import Path
 
-from argon2 import PasswordHasher
 from argon2.exceptions import Argon2Error
-from argon2.exceptions import InvalidHashError
-from argon2.exceptions import VerificationError
-from argon2.exceptions import VerifyMismatchError
 from loguru import logger
 from pydantic import SecretStr
 
+from imbue.imbue_common.pure import pure
 from imbue.imbue_common.secret_wrapping import KEY_LENGTH_BYTES
 from imbue.imbue_common.secret_wrapping import KdfParameters
 from imbue.imbue_common.secret_wrapping import SecretWrappingError
+from imbue.imbue_common.secret_wrapping import compute_key_check
 from imbue.imbue_common.secret_wrapping import derive_kek
-from imbue.imbue_common.secret_wrapping import generate_dek
 from imbue.imbue_common.secret_wrapping import generate_kdf_parameters
 from imbue.imbue_common.secret_wrapping import unwrap_dek
 from imbue.imbue_common.secret_wrapping import wrap_dek
@@ -53,8 +53,6 @@ _KEYS_DIRNAME = "keys"
 _LEGACY_PASSWORD_FILENAME = "backup_password"
 _LEGACY_PASSWORD_HASH_FILENAME = "backup_password_hash"
 _LEGACY_RETIRED_SUFFIX = ".pre-sync"
-
-_PASSWORD_HASHER = PasswordHasher()
 
 
 def keys_dir(paths: InstallationPaths) -> Path:
@@ -86,12 +84,12 @@ def _write_secret_bytes(path: Path, content: bytes) -> None:
 
 
 def load_dek(paths: InstallationPaths, user_id: str) -> bytes | None:
-    """Return the account's raw DEK, or None when this device is locked for it.
+    """Return the data key this device holds for the account, or None when it holds no key file.
 
-    A present-but-wrong-length file (truncated write, disk corruption) raises
-    :class:`SyncCryptoError` rather than being treated as locked: callers like
-    :func:`ensure_dek` would otherwise mint a fresh DEK and fork the account's
-    key lineage away from what the server bundle and other devices hold.
+    A key file of the wrong length (a truncated write, a damaged disk) raises
+    :class:`SyncCryptoError` and is not read as absent: a caller that reads
+    with the key must not mistake a damaged file for an account it has no
+    key for.
     """
     path = dek_file_path(paths, user_id)
     if not path.is_file():
@@ -101,44 +99,34 @@ def load_dek(paths: InstallationPaths, user_id: str) -> bytes | None:
     except OSError as e:
         raise SyncCryptoError(f"Could not read the DEK file at {path}: {e}") from e
     if len(dek) != KEY_LENGTH_BYTES:
-        raise SyncCryptoError(
-            f"The DEK file at {path} is corrupt ({len(dek)} bytes, expected {KEY_LENGTH_BYTES}); "
-            "remove it and unlock the account with the master password to restore the key"
-        )
+        raise SyncCryptoError(f"The DEK file at {path} is corrupt ({len(dek)} bytes, expected {KEY_LENGTH_BYTES})")
     return dek
 
 
-def ensure_dek(paths: InstallationPaths, user_id: str) -> bytes:
-    """Return the account's DEK, generating and persisting a fresh one if absent."""
-    existing = load_dek(paths, user_id)
-    if existing is not None:
-        return existing
-    dek = generate_dek()
+def write_dek(paths: InstallationPaths, user_id: str, dek: bytes) -> None:
+    """Make the account's key file hold ``dek``."""
     _write_secret_bytes(dek_file_path(paths, user_id), dek)
-    logger.debug("Generated a fresh sync DEK for account {}", user_id[:8])
-    return dek
 
 
 def is_account_unlocked(paths: InstallationPaths, user_id: str) -> bool:
-    """Whether this device holds the account's DEK (day-to-day secrets access works)."""
+    """Whether this device holds a key file for the account."""
     return dek_file_path(paths, user_id).is_file()
 
 
+def is_account_locked(paths: InstallationPaths, user_id: str) -> bool:
+    """Whether the account has a master password that has yet to be entered on this device: a mirror, and no key file."""
+    return bundle_mirror_path(paths, user_id).is_file() and not dek_file_path(paths, user_id).is_file()
+
+
 def delete_dek(paths: InstallationPaths, user_id: str) -> None:
-    """Remove the account's local DEK file (used only by tests / explicit lock flows)."""
     try:
         dek_file_path(paths, user_id).unlink(missing_ok=True)
     except OSError as e:
         raise SyncCryptoError(f"Could not delete the DEK file for {user_id}: {e}") from e
 
 
-# ---------------------------------------------------------------------------
-# Bundle (password-wrapped DEK) helpers
-# ---------------------------------------------------------------------------
-
-
 def wrap_dek_to_bundle_json(dek: bytes, password: SecretStr, key_epoch: int) -> dict[str, object]:
-    """Wrap the DEK under the master password; returns the wire-shaped bundle JSON."""
+    """Wrap the data key under the master password; returns the wire-shaped bundle, with the key's check value."""
     parameters = generate_kdf_parameters()
     kek = derive_kek(password, parameters)
     wrapped = wrap_dek(kek, dek)
@@ -149,34 +137,110 @@ def wrap_dek_to_bundle_json(dek: bytes, password: SecretStr, key_epoch: int) -> 
         "kdf_parallelism": parameters.parallelism,
         "wrapped_dek": base64.b64encode(wrapped).decode("ascii"),
         "key_epoch": key_epoch,
+        "key_check": base64.b64encode(compute_key_check(dek)).decode("ascii"),
     }
 
 
-def unwrap_bundle_json(bundle: Mapping[str, object], password: SecretStr) -> bytes:
-    """Recover the DEK from a wire-shaped bundle.
-
-    Raises ``SecretWrappingError`` on a wrong password AND on a structurally
-    malformed bundle (missing fields, bad base64, invalid KDF costs) -- the
-    callers treat both as "this password cannot unlock this bundle", and a
-    bundle written by an unknown client version must never escape as an
-    untyped KeyError/ValueError.
-    """
+@pure
+def _strictly_decoded_base64_member(bundle: Mapping[str, object], member: str) -> bytes:
+    """Raises ``SecretWrappingError`` for a member that is absent or is not base64 text."""
+    encoded = bundle.get(member)
+    if not isinstance(encoded, str):
+        raise SecretWrappingError(f"Malformed key bundle: {member} is not text")
     try:
-        parameters = KdfParameters(
-            salt=base64.b64decode(str(bundle["kdf_salt"])),
-            time_cost=int(str(bundle["kdf_time_cost"])),
-            memory_kib=int(str(bundle["kdf_memory_kib"])),
-            parallelism=int(str(bundle["kdf_parallelism"])),
-        )
-        wrapped = base64.b64decode(str(bundle["wrapped_dek"]))
+        return base64.b64decode(encoded, validate=True)
+    except ValueError as e:
+        raise SecretWrappingError(f"Malformed key bundle: {member} is not base64: {e}") from e
+
+
+@pure
+def _whole_number_member(bundle: Mapping[str, object], member: str) -> int:
+    """Raises ``SecretWrappingError`` for a member that is absent or is not a whole number.
+
+    A number written with a fraction of zero is one, as it is to the web
+    client, whose JSON reader does not tell the two apart. Text and booleans
+    are not.
+    """
+    value = bundle.get(member)
+    is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not is_number or (isinstance(value, float) and not value.is_integer()):
+        raise SecretWrappingError(f"Malformed key bundle: {member} is not a whole number")
+    return int(value)
+
+
+def unwrap_bundle_json(bundle: Mapping[str, object], password: SecretStr) -> bytes:
+    """Recover the data key from a wire-shaped bundle.
+
+    Raises ``WrongPasswordOrCorruptDataError`` when the password does not
+    unwrap the bundle, and another ``SecretWrappingError`` for a damaged
+    bundle, which no password can unwrap: a member left out, base64 with a
+    character outside the alphabet, a cost that is not a whole number, or a
+    salt or cost argon2id does not take. A cost outside the 32 bits argon2id
+    takes one in is an ``OverflowError`` of the binding's, raised before
+    argon2id sees it.
+    """
+    parameters = KdfParameters(
+        salt=_strictly_decoded_base64_member(bundle, "kdf_salt"),
+        time_cost=_whole_number_member(bundle, "kdf_time_cost"),
+        memory_kib=_whole_number_member(bundle, "kdf_memory_kib"),
+        parallelism=_whole_number_member(bundle, "kdf_parallelism"),
+    )
+    wrapped = _strictly_decoded_base64_member(bundle, "wrapped_dek")
+    try:
         kek = derive_kek(password, parameters)
-    except (KeyError, ValueError, TypeError, Argon2Error) as e:
+    except (ValueError, OverflowError, Argon2Error) as e:
         raise SecretWrappingError(f"Malformed key bundle: {e}") from e
     return unwrap_dek(kek, wrapped)
 
 
+@pure
+def key_check_of_bundle(bundle: Mapping[str, object]) -> bytes | None:
+    """The key check value a bundle carries, or None for a bundle that carries none it can be judged by."""
+    encoded = bundle.get("key_check")
+    if not isinstance(encoded, str):
+        return None
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+
+
+@pure
+def bundle_with_key_check(bundle: Mapping[str, object], dek: bytes) -> dict[str, object]:
+    """``bundle`` carrying the check value of ``dek``, the key it was just unwrapped to."""
+    return {**bundle, "key_check": base64.b64encode(compute_key_check(dek)).decode("ascii")}
+
+
+@pure
+def is_held_key_current(
+    held_key: bytes,
+    # The wrapped key of the bundle the held key came from (this device's mirror); None for a key that came from none.
+    held_wrapped_dek: str | None,
+    # The bundle the connector stores now; None when it stores none.
+    stored_bundle: Mapping[str, object] | None,
+    # The account's default key; None when it has not been fetched.
+    default_key: bytes | None,
+) -> bool:
+    """Whether a key a client holds is the account's data key, given the bundle the connector stores.
+
+    With no bundle stored, the account's key is the default key. With one, it
+    is the key the bundle wraps, which is read from the bundle's key check
+    value. A bundle that carries none (one a released desktop stored) is taken
+    to wrap the held key exactly when it is the bundle that key came from. A
+    key that came from no bundle is never a stored bundle's.
+    """
+    if stored_bundle is None:
+        return held_wrapped_dek is None and default_key is not None and hmac.compare_digest(held_key, default_key)
+    if held_wrapped_dek is None:
+        return False
+    stored_key_check = key_check_of_bundle(stored_bundle)
+    if stored_key_check is not None:
+        return hmac.compare_digest(compute_key_check(held_key), stored_key_check)
+    return held_wrapped_dek == stored_bundle.get("wrapped_dek")
+
+
 def read_bundle_mirror(paths: InstallationPaths, user_id: str) -> dict[str, object] | None:
-    """Return the locally-mirrored bundle JSON, or None when no master password is set."""
+    """Return this device's mirror of the account's key bundle, or None when it holds none."""
     path = bundle_mirror_path(paths, user_id)
     if not path.is_file():
         return None
@@ -187,8 +251,7 @@ def read_bundle_mirror(paths: InstallationPaths, user_id: str) -> dict[str, obje
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as e:
-        # The mirror is internal state; a corrupt copy must not brick startup.
-        # The server copy (or a fresh password set) rewrites it.
+        # The next check of the account's key writes the stored bundle over it.
         logger.warning("Ignoring corrupt bundle mirror at {}: {}", path, e)
         return None
     return parsed if isinstance(parsed, dict) else None
@@ -206,110 +269,8 @@ def delete_bundle_mirror(paths: InstallationPaths, user_id: str) -> None:
 
 
 def is_master_password_set_for_account(paths: InstallationPaths, user_id: str) -> bool:
-    """Whether the account has a non-empty master password (a bundle exists exactly then)."""
+    """Whether the account is in the protected state as far as this device knows: it holds a mirror exactly then."""
     return bundle_mirror_path(paths, user_id).is_file()
-
-
-def verify_master_password_for_account(paths: InstallationPaths, user_id: str, candidate: SecretStr) -> bool:
-    """Check ``candidate`` by attempting the unwrap; no bundle means only the empty password matches."""
-    bundle = read_bundle_mirror(paths, user_id)
-    if bundle is None:
-        return candidate.get_secret_value() == ""
-    try:
-        unwrap_bundle_json(bundle, candidate)
-    except SecretWrappingError:
-        return False
-    return True
-
-
-def set_master_password_for_account(
-    paths: InstallationPaths, user_id: str, new_password: SecretStr
-) -> dict[str, object] | None:
-    """(Re)wrap the account's DEK under ``new_password`` and update the local mirror.
-
-    Returns the new bundle JSON (for the caller to push to the connector), or
-    None when the new password is empty -- the mirror is deleted and the caller
-    is responsible for the server-side bundle delete + secrets scrub.
-    """
-    dek = ensure_dek(paths, user_id)
-    previous = read_bundle_mirror(paths, user_id)
-    key_epoch = int(str(previous["key_epoch"])) if previous is not None and "key_epoch" in previous else 1
-    if not new_password.get_secret_value():
-        delete_bundle_mirror(paths, user_id)
-        return None
-    bundle = wrap_dek_to_bundle_json(dek, new_password, key_epoch)
-    write_bundle_mirror(paths, user_id, bundle)
-    return bundle
-
-
-def unlock_account_with_bundle(
-    paths: InstallationPaths, user_id: str, bundle: Mapping[str, object], password: SecretStr
-) -> bytes:
-    """Unwrap a (server-fetched) bundle and persist both the DEK and the mirror.
-
-    Raises ``SecretWrappingError`` when the password is wrong. This is the
-    new-device unlock: afterwards the account works without the password.
-    """
-    dek = unwrap_bundle_json(bundle, password)
-    _write_secret_bytes(dek_file_path(paths, user_id), dek)
-    write_bundle_mirror(paths, user_id, bundle)
-    return dek
-
-
-# ---------------------------------------------------------------------------
-# Legacy backup_password / backup_password_hash conversion
-# ---------------------------------------------------------------------------
-
-
-def _legacy_password_path(paths: InstallationPaths) -> Path:
-    return paths.data_dir / _LEGACY_PASSWORD_FILENAME
-
-
-def _legacy_hash_path(paths: InstallationPaths) -> Path:
-    return paths.data_dir / _LEGACY_PASSWORD_HASH_FILENAME
-
-
-def _matches_legacy_hash(stored_hash: str, candidate: str) -> bool:
-    if not stored_hash:
-        return candidate == ""
-    try:
-        _PASSWORD_HASHER.verify(stored_hash, candidate)
-    except (VerifyMismatchError, VerificationError, InvalidHashError):
-        return False
-    return True
-
-
-def _read_legacy_master_password(paths: InstallationPaths) -> SecretStr | None:
-    """Recover the legacy master password when it is knowable, else None.
-
-    Knowable means: the plaintext convenience copy exists and matches the
-    hash (or there is no hash at all -- the pre-hash layout, where the
-    plaintext IS the password, exactly as ``ensure_backup_password_hash``
-    used to seed it), or the hash is the empty-password seed (password =
-    ""). A non-empty hash with no (valid) plaintext copy is unknowable --
-    the user keeps their repos (workspace keys are untouched) but must set
-    a fresh password.
-    """
-    hash_path = _legacy_hash_path(paths)
-    stored_hash = ""
-    if hash_path.is_file():
-        try:
-            stored_hash = hash_path.read_text().strip()
-        except OSError as e:
-            logger.warning("Could not read the legacy password hash at {}: {}", hash_path, e)
-            return None
-    plaintext_path = _legacy_password_path(paths)
-    if plaintext_path.is_file():
-        try:
-            saved = plaintext_path.read_text().strip()
-        except OSError as e:
-            logger.warning("Could not read the legacy password copy at {}: {}", plaintext_path, e)
-            saved = ""
-        if saved and (not stored_hash or _matches_legacy_hash(stored_hash, saved)):
-            return SecretStr(saved)
-    if _matches_legacy_hash(stored_hash, ""):
-        return SecretStr("")
-    return None
 
 
 def _retire_legacy_file(path: Path) -> None:
@@ -321,38 +282,11 @@ def _retire_legacy_file(path: Path) -> None:
         logger.warning("Could not retire the legacy password file {}: {}", path, e)
 
 
-def convert_legacy_password_files(paths: InstallationPaths, user_ids: Sequence[str]) -> None:
-    """One-shot conversion of the legacy per-install password files into per-account bundles.
+def convert_legacy_password_files(paths: InstallationPaths) -> None:
+    """Retire the password files of an install from before workspace sync, renaming each aside (``.pre-sync``).
 
-    For each signed-in account: ensure a DEK exists, and -- when the legacy
-    master password is recoverable and non-empty -- wrap the DEK with it so
-    the user's password carries over seamlessly. The legacy files are then
-    renamed aside (``.pre-sync``); an unrecoverable non-empty password means
-    the user starts in the "no master password" state and sets a fresh one
-    (their repos stay reachable through the untouched workspace keys).
-
-    Idempotent: a second run finds no legacy files and does nothing. No-op
-    (files kept) when no account is signed in yet, so a pre-signin install
-    converts on the first signed-in run.
+    No bundle is made from them: such an install's account starts with no
+    master password. A second run finds no such files and does nothing.
     """
-    has_legacy = _legacy_hash_path(paths).is_file() or _legacy_password_path(paths).is_file()
-    if not has_legacy or not user_ids:
-        return
-    legacy_password = _read_legacy_master_password(paths)
-    for user_id in user_ids:
-        ensure_dek(paths, user_id)
-        if (
-            legacy_password is not None
-            and legacy_password.get_secret_value()
-            and not is_master_password_set_for_account(paths, user_id)
-        ):
-            set_master_password_for_account(paths, user_id, legacy_password)
-            logger.info("Carried the legacy backup master password over to account {}", user_id[:8])
-    if legacy_password is None:
-        logger.warning(
-            "The legacy backup master password could not be recovered (hash present, no saved copy); "
-            "existing repos stay reachable via their machine keys, but a fresh master password must be set "
-            "on the Settings page before secrets can sync."
-        )
-    _retire_legacy_file(_legacy_password_path(paths))
-    _retire_legacy_file(_legacy_hash_path(paths))
+    _retire_legacy_file(paths.data_dir / _LEGACY_PASSWORD_FILENAME)
+    _retire_legacy_file(paths.data_dir / _LEGACY_PASSWORD_HASH_FILENAME)

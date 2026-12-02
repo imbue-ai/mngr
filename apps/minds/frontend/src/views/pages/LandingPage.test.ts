@@ -4,9 +4,9 @@ import { clearAppContextForTests } from "../../app-context";
 import { errorDialogs } from "../../models/errorDialog";
 import { onboardingProgress } from "../../models/onboarding";
 import { webLogin } from "../../models/webLogin";
-import type { UiAccountEntry } from "../../channel/messages";
+import type { UiAccountEntry } from "../../platform/feed/messages";
 import type { UiConnectionEntry } from "../../generated/ui";
-import type { AnyVnode } from "../../testing";
+import type { AnyVnode, SentRequest } from "../../testing";
 import {
   accountEntry,
   accountsMessage,
@@ -18,6 +18,9 @@ import {
   jsonResponse,
   recordingFetch,
   renderDeep,
+  required,
+  sentRequest,
+  settle,
   updatesShell,
   withAttr,
   workspacesMessage,
@@ -83,6 +86,81 @@ describe("isUnlockBannerDue", () => {
     expect(isUnlockBannerDue(aliceLocked, "user-alice", "local")).toBe(false);
     expect(isUnlockBannerDue(SETTLED_LANDING_EXTRAS, "local", "local")).toBe(false);
     expect(isUnlockBannerDue(null, null, "user-alice")).toBe(false);
+  });
+});
+
+describe("the unlock banner", () => {
+  const aliceLocked = { ...SETTLED_LANDING_EXTRAS, locked_account_emails: ["alice@example.com"] };
+  const UNLOCK_PATH = "/ui/api/accounts/user-alice/master-password/unlock";
+
+  /** The page on Alice's hub with her account locked, every request recorded, and an unlock answered by `unlock`. */
+  async function initLockedPage(unlock: () => Response) {
+    const requests: SentRequest[] = [];
+    const fetchImpl = (url: string, init?: RequestInit): Promise<Response> => {
+      requests.push(sentRequest(url, init));
+      return Promise.resolve(url === UNLOCK_PATH ? unlock() : jsonResponse(aliceLocked));
+    };
+    const page = initPageOnAlicesHub({ fetchImpl });
+    await settle();
+    return { ...page, requests };
+  }
+
+  /** Type `password` into the banner and submit its form, as Enter in the field and a press of Unlock both do.
+   * Answers whether the submit was kept from loading the page again. */
+  async function submitUnlock(view: () => m.Vnode, password: string): Promise<boolean> {
+    const rendered = renderDeep(view());
+    (attrsOf(required(byId(rendered, "sync-unlock-password"))).oninput as (event: unknown) => void)({
+      target: { value: password },
+    });
+    let isDefaultPrevented = false;
+    (attrsOf(required(byId(rendered, "sync-unlock-form"))).onsubmit as (event: unknown) => void)({
+      preventDefault: () => {
+        isDefaultPrevented = true;
+      },
+    });
+    await settle();
+    return isDefaultPrevented;
+  }
+
+  it("is a form whose field and submit button are its own, so Enter in the field submits it", async () => {
+    const { view } = await initLockedPage(() => jsonResponse({ state: "SET", removal_blockers: [] }));
+
+    const form = required(byId(renderDeep(view()), "sync-unlock-form"));
+
+    expect(form.tag).toBe("form");
+    expect(attrsOf(required(byId(form, "sync-unlock-password"))).type).toBe("password");
+    const button = required(byId(form, "sync-unlock-btn"));
+    expect(button.tag).toBe("button");
+    expect(attrsOf(button).type).toBe("submit");
+    expect(attrsOf(button).onclick).toBeUndefined();
+  });
+
+  it("enters the master password of the window's account alone, as typed, and reads the extras again once it is taken", async () => {
+    const { view, requests } = await initLockedPage(() => jsonResponse({ state: "SET", removal_blockers: [] }));
+
+    expect(await submitUnlock(view, " hunter22 ")).toBe(true);
+
+    expect(requests.filter((request) => request.method === "POST")).toEqual([
+      { url: UNLOCK_PATH, method: "POST", body: { password: " hunter22 " } },
+    ]);
+    expect(requests.filter((request) => request.url.includes("landing-extras"))).toHaveLength(2);
+    expect(attrsOf(required(byId(renderDeep(view()), "sync-unlock-password"))).value).toBe("");
+  });
+
+  it("says why a password was not taken, and keeps it in the field", async () => {
+    const { view, requests } = await initLockedPage(() =>
+      jsonResponse({ refusal: "WRONG_PASSWORD", error: "That is not the account's master password" }, 403),
+    );
+
+    await submitUnlock(view, "not it");
+
+    const rendered = renderDeep(view());
+    const alert = required(
+      withAttr(byId(rendered, "sync-unlock-banner"), "role").find((vnode) => attrsOf(vnode).role === "alert"),
+    );
+    expect(allText(alert)).toBe("That is not the account's master password");
+    expect(attrsOf(required(byId(rendered, "sync-unlock-password"))).value).toBe("not it");
+    expect(requests.filter((request) => request.url.includes("landing-extras"))).toHaveLength(1);
   });
 });
 

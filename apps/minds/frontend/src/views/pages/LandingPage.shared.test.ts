@@ -1,8 +1,16 @@
 import m from "mithril";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests } from "../../app-context";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { UiSharedWorkspace } from "../../generated/ui";
+import {
+  BACKEND_REFRESH,
+  entryWrite,
+  LINK_CHECK,
+  responseTo,
+  SharedWithMeServers,
+} from "../../platform/connector/sharedWithMe.testing";
+import { clearPlatformForTests } from "../../platform/current";
 import type { AnyVnode } from "../../testing";
 import {
   allText,
@@ -40,6 +48,26 @@ function fetchAnswering(answer: (url: string, init?: RequestInit) => Response) {
 }
 
 const SHARE_KEY = sharedWorkspace().share_key;
+const SHARE_HOST = sharedWorkspace().host_id;
+
+/** The connector and the backend behind the page's actions on the shares of `entries`, as Alice. */
+function serversFor(...entries: UiWorkspaceEntry[]): SharedWithMeServers {
+  const servers = new SharedWithMeServers({
+    accountId: "user-alice",
+    shares: entries.flatMap((entry) => (entry.share ? [entry.share] : [])),
+  });
+  vi.stubGlobal(
+    "fetch",
+    fetchAnswering((url, init) => servers.answer(url, init) ?? jsonResponse({})),
+  );
+  return servers;
+}
+
+/** Let what is queued run until `isSo` holds: an action is several requests, and one of them takes a digest. */
+async function settleUntil(isSo: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 50 && !isSo(); turn += 1) await settle();
+  if (!isSo()) throw new Error("what the test waited for did not come about");
+}
 
 /** The fixture's share with its owner named, so a card's chip reads a display name. */
 function sharedEntry(
@@ -60,6 +88,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   clearAppContextForTests();
+  // The page's own platform holds what it read of an account for the next call.
+  clearPlatformForTests();
 });
 
 beforeEach(() => {
@@ -185,37 +215,23 @@ describe("workspaces shared with the account", () => {
     }
   });
 
-  it("retries by forgetting the verdict through the retry route and then opening the shell target", async () => {
-    const { shell, view } = initPageWithShares(
-      acceptedEntry({ verdict: "offline", verdict_at: "2026-11-04T10:00:00+00:00" }),
-    );
-    const requests: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      fetchAnswering((url: string) => {
-        requests.push(url);
-        return jsonResponse({ share_key: SHARE_KEY, row: sharedEntry().share });
-      }),
-    );
+  it("retries by forgetting the verdict in the account's entry and then opening the shell target", async () => {
+    const offline = acceptedEntry({ verdict: "offline", verdict_at: "2026-11-04T10:00:00+00:00" });
+    const { shell, view } = initPageWithShares(offline);
+    const servers = serversFor(offline);
     const open = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
 
     menuItem(view(), "Retry").onSelect();
     await settle();
 
-    expect(requests).toEqual([`/ui/api/shared-with-me/${SHARE_KEY}/retry?account=user-alice`]);
+    expect(servers.changes()).toEqual([entryWrite(SHARE_KEY)]);
+    expect(servers.entries()[SHARE_KEY]).toMatchObject({ last_verdict: null, last_verdict_at: null });
     expect(open).toHaveBeenCalledWith(SHARE_KEY, null);
   });
 
-  it("reports only after the confirmation, through the report route under the window's account", async () => {
+  it("reports only after the confirmation, as the window's account", async () => {
     const { view } = initPageWithShares(acceptedEntry());
-    const requests: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      fetchAnswering((url: string) => {
-        requests.push(url);
-        return jsonResponse({ share_key: SHARE_KEY, response: "reported", row: null });
-      }),
-    );
+    const servers = serversFor(acceptedEntry());
     const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
     vi.stubGlobal("window", { ...globalThis.window, confirm });
 
@@ -224,54 +240,92 @@ describe("workspaces shared with the account", () => {
     await settle();
 
     expect(confirm).toHaveBeenCalledTimes(2);
-    expect(requests).toEqual([`/ui/api/shared-with-me/${SHARE_KEY}/report?account=user-alice`]);
+    expect(servers.changes()).toEqual([responseTo(SHARE_HOST)]);
+    // A reported share is listed no more.
+    expect(servers.statusOf(SHARE_KEY)).toBeNull();
+    // The backend was told, so its rows drop the share too.
+    expect(servers.count(BACKEND_REFRESH)).toBe(1);
   });
 
-  it("declines and removes an accepted share through their routes under the window's account", async () => {
-    const requests: { url: string; method: string }[] = [];
+  it("declines an accepted share, and removes one by declining it, as the window's account", async () => {
     const { view } = initPageWithShares(acceptedEntry());
-    vi.stubGlobal(
-      "fetch",
-      fetchAnswering((url: string, init?: RequestInit) => {
-        requests.push({ url, method: String(init?.method) });
-        return jsonResponse({ share_key: SHARE_KEY, response: null, row: sharedEntry().share });
-      }),
-    );
+    const servers = serversFor(acceptedEntry());
 
     menuItem(view(), "Decline").onSelect();
     await settle();
+
+    expect(servers.changes()).toEqual([responseTo(SHARE_HOST)]);
+    expect(servers.statusOf(SHARE_KEY)).toBe("declined");
+
     menuItem(view(), "Remove from this list").onSelect();
     await settle();
 
-    expect(requests).toEqual([
-      { url: `/ui/api/shared-with-me/${SHARE_KEY}/decline?account=user-alice`, method: "POST" },
-      { url: `/ui/api/shared-with-me/${SHARE_KEY}/remove?account=user-alice`, method: "POST" },
-    ]);
+    expect(servers.changes()).toEqual([responseTo(SHARE_HOST), responseTo(SHARE_HOST)]);
+    expect(servers.statusOf(SHARE_KEY)).toBe("declined");
+    expect(servers.count(BACKEND_REFRESH)).toBe(2);
   });
 
-  it("adds a pasted link through the links route and clears the input", async () => {
+  it("adds a pasted link to the account's entries, once its address was checked, and clears the input", async () => {
     const { view } = initPageWithShares(acceptedEntry());
-    const requests: { url: string; body: string }[] = [];
-    vi.stubGlobal(
-      "fetch",
-      fetchAnswering((url: string, init?: RequestInit) => {
-        requests.push({ url, body: String(init?.body ?? "") });
-        return jsonResponse({ row: sharedEntry().share });
-      }),
-    );
+    const servers = serversFor(acceptedEntry());
 
     const input = required(byId(view(), "shared-with-me-link"));
     (attrsOf(input).oninput as (event: unknown) => void)({ target: { value: "https://shell-1.other.example/x" } });
     (attrsOf(required(byId(view(), "shared-with-me-add-link"))).onclick as () => void)();
-    await settle();
+    await settleUntil(() => attrsOf(required(byId(view(), "shared-with-me-link"))).value === "");
 
-    expect(requests).toEqual([
-      {
-        url: "/ui/api/shared-with-me/links?account=user-alice",
-        body: JSON.stringify({ link: "https://shell-1.other.example/x", label: "" }),
-      },
+    expect(servers.count(LINK_CHECK)).toBe(1);
+    expect(Object.values(servers.entries())).toEqual([
+      expect.objectContaining({ kind: "manual", link: "https://shell-1.other.example/", label: "" }),
     ]);
-    expect(attrsOf(required(byId(view(), "shared-with-me-link"))).value).toBe("");
+    expect(servers.count(BACKEND_REFRESH)).toBe(1);
+  });
+
+  it("lists the shares it has while the listing of them has not been read, with no line saying they are being read", () => {
+    // A pasted link is the account's own entry, which is there before the connector's listing has answered.
+    const pasted = acceptedEntry({
+      share_key: "a".repeat(40),
+      host_id: "",
+      is_manual: true,
+      targets: [{ app: "system_interface", display_name: null, link: "https://system-interface-k3j9x2ab.ws.example/", granted_via: "unknown" }],
+    });
+    const { shell, view } = initPageWithShares(pasted);
+    shell.stores.workspaces.applyWorkspacesMessage(
+      workspacesMessage({
+        workspaces: [...workspacesMessage().workspaces, pasted],
+        is_shared_listing_read: false,
+      }),
+    );
+
+    const section = required(byId(view(), "landing-shared-with-me"));
+
+    expect(withAttr(section, "data-share-key")).toHaveLength(1);
+    expect(byId(section, "landing-loading-shared")).toBeUndefined();
+  });
+
+  it("says an action failed beside the line that the shares are being read, and beside an empty section only once they were read", async () => {
+    const { shell, view } = initPageOnAlicesHub({
+      workspaces: [],
+      fetchImpl: fetchAnswering(() => jsonResponse({ error: "boom" }, 500)),
+    });
+    shell.stores.workspaces.applyWorkspacesMessage(
+      workspacesMessage({ workspaces: [], is_shared_listing_read: false }),
+    );
+    const input = required(byId(view(), "shared-with-me-link"));
+    (attrsOf(input).oninput as (event: unknown) => void)({ target: { value: "https://shell-1.other.example/x" } });
+    (attrsOf(required(byId(view(), "shared-with-me-add-link"))).onclick as () => void)();
+    await settleUntil(() => byId(view(), "shared-with-me-error") !== undefined);
+
+    const unread = required(byId(view(), "landing-shared-with-me"));
+    shell.stores.workspaces.applyWorkspacesMessage(
+      workspacesMessage({ workspaces: [], is_shared_listing_read: true }),
+    );
+    const read = required(byId(view(), "landing-shared-with-me"));
+
+    expect(byId(unread, "landing-loading-shared")).toBeDefined();
+    expect(allText(unread)).not.toContain("Nothing has been shared with you yet.");
+    expect(byId(read, "shared-with-me-error")).toBeDefined();
+    expect(allText(read)).toContain("Nothing has been shared with you yet.");
   });
 
   it("draws a pasted shell link as a card reading Pasted link, and a pasted app link as an icon named by its label", () => {
@@ -415,15 +469,8 @@ describe("invitations", () => {
   });
 
   it("keeps a declined card in place with Undo until the tab is left, then files it under Declined invitations", async () => {
-    const requests: { url: string; method: string }[] = [];
     const { shell, view } = initPageWithShares(sharedEntry());
-    vi.stubGlobal(
-      "fetch",
-      fetchAnswering((url: string, init?: RequestInit) => {
-        requests.push({ url, method: String(init?.method) });
-        return jsonResponse({ share_key: SHARE_KEY, response: "declined", row: sharedEntry().share });
-      }),
-    );
+    const servers = serversFor(sharedEntry());
 
     selectTab(view(), "invitations");
     (attrsOf(buttonNamed(view(), "Decline")).onclick as () => void)();
@@ -451,25 +498,21 @@ describe("invitations", () => {
     expect(byId(settled, "landing-declined-invitations")).toBeDefined();
     expect(attrsOf(required(byId(settled, "landing-declined-invitations"))).summary).toBe("Declined invitations (1)");
 
-    expect(requests).toEqual([
-      { url: `/ui/api/shared-with-me/${SHARE_KEY}/decline?account=user-alice`, method: "POST" },
-      { url: `/ui/api/shared-with-me/${SHARE_KEY}/decline?account=user-alice`, method: "DELETE" },
-    ]);
+    expect(servers.changes()).toEqual([responseTo(SHARE_HOST), responseTo(SHARE_HOST, "DELETE")]);
+    expect(servers.statusOf(SHARE_KEY)).toBe("invited");
   });
 
   it("lists invitations newest first and keeps a declined one in its place among them", async () => {
     const older = sharedEntry({ latest_grant_at: "2026-11-01T09:00:00+00:00" });
     const newerKey = "agent-" + "8".repeat(32);
+    const newerHost = "host-" + "8".repeat(32);
     const newer = (status: string) =>
       sharedWorkspaceEntry(
-        { share_key: newerKey, host_id: "host-" + "8".repeat(32), latest_grant_at: "2026-11-05T09:00:00+00:00", status },
+        { share_key: newerKey, host_id: newerHost, latest_grant_at: "2026-11-05T09:00:00+00:00", status },
         { id: newerKey, name: "Gamma" },
       );
     const { shell, view } = initPageWithShares(older, newer("invited"));
-    vi.stubGlobal(
-      "fetch",
-      fetchAnswering(() => jsonResponse({ share_key: newerKey, response: "declined", row: newer("declined").share })),
-    );
+    const servers = serversFor(older, newer("invited"));
     const keysOf = (node: unknown) => withAttr(node, "data-share-key").map((v) => attrsOf(v)["data-share-key"]);
 
     selectTab(view(), "invitations");
@@ -477,7 +520,8 @@ describe("invitations", () => {
 
     const newerCard = required(withAttr(view(), "data-share-key")[0]);
     (attrsOf(buttonNamed(newerCard, "Decline")).onclick as () => void)();
-    await settle();
+    await settleUntil(() => servers.statusOf(newerKey) === "declined");
+    expect(servers.changes()).toEqual([responseTo(newerHost)]);
     const message = workspacesMessage();
     shell.stores.workspaces.applyWorkspacesMessage({
       ...message,
@@ -495,15 +539,13 @@ describe("invitations", () => {
     // The window remembers Invitations, but nothing is on it, so the page falls back to Workspaces.
     sessionStorage.setItem("home-tab", "invitations");
     const { shell, view } = initPageWithShares(acceptedEntry());
-    vi.stubGlobal(
-      "fetch",
-      fetchAnswering(() => jsonResponse({ share_key: SHARE_KEY, response: "declined", row: sharedEntry().share })),
-    );
+    const servers = serversFor(acceptedEntry());
     const workspaces = view();
     expect(panelOf(workspaces)).toBe("workspaces");
 
     menuItem(byId(workspaces, "landing-shared-with-me"), "Decline").onSelect();
-    await settle();
+    await settleUntil(() => servers.statusOf(SHARE_KEY) === "declined");
+    expect(servers.changes()).toEqual([responseTo(SHARE_HOST)]);
     const message = workspacesMessage();
     shell.stores.workspaces.applyWorkspacesMessage({
       ...message,

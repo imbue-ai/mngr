@@ -18,7 +18,12 @@ from flask import Response
 from flask import send_file
 from flask import stream_with_context
 
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.minds.desktop_client.ui_models import ErrorRemedy
+from imbue.minds.desktop_client.ui_models import UiFailureNotice
+from imbue.minds.desktop_client.user_facing_failure import UserFacingFailure
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
 
 _DEFAULT_MEDIA_TYPE = "text/plain"
 
@@ -64,6 +69,45 @@ def make_json_error_response(
     if code is not None:
         body["code"] = code
     return make_response(content=json.dumps(body), media_type="application/json", status_code=status_code)
+
+
+def make_failure_response(
+    failure: UserFacingFailure, status_code: int, detail: str, is_request_resolved: bool = False
+) -> Response:
+    """The JSON error envelope for ``failure``, with ``detail`` behind See details."""
+    return make_json_error_response(
+        failure.message,
+        status_code,
+        detail=detail,
+        remedy=failure.remedy,
+        is_request_resolved=is_request_resolved,
+    )
+
+
+def build_failure_notice(failure: UserFacingFailure, detail: str) -> UiFailureNotice:
+    """``failure`` as a payload field, for a response that reports it inside a successful answer."""
+    return UiFailureNotice(message=failure.message, detail=detail, remedy=failure.remedy)
+
+
+def json_response(payload: FrozenModel, status_code: int = 200) -> Response:
+    """``payload`` as the JSON body of a response."""
+    return Response(payload.model_dump_json(), status=status_code, mimetype="application/json")
+
+
+def make_newer_workspace_response(reason: str | None = None) -> Response:
+    """The 409 a route answers in place of acting inside a workspace that is too new for this build.
+
+    Every such refusal carries the same sentence, the same code, and the remedy that updates the app.
+    ``reason``, when given, rides along as a ``reason`` key, for a route whose refusals name one.
+    """
+    body: dict[str, str] = {
+        "error": NEWER_WORKSPACE_SENTENCE,
+        "code": NEWER_WORKSPACE_CODE,
+        "remedy": str(ErrorRemedy.UPDATE_APP),
+    }
+    if reason is not None:
+        body["reason"] = reason
+    return make_response(content=json.dumps(body), media_type="application/json", status_code=409)
 
 
 def make_html_response(

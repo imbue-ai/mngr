@@ -1,0 +1,34 @@
+#!/bin/sh
+# Stands in for pnpm under the tests of the script that builds the doorway and its package: records what it
+# was run with, and leaves in the project it was run in what the script it was asked to run leaves there.
+printf '%s\n' "$*" >> "${DW_TEST_PNPM_CALLS:?}"
+if [ "$1" != run ]; then
+  printf '%s\n' "the stand-in for pnpm knows no $1" >&2
+  exit 64
+fi
+script="$2"
+shift 2
+case "$script" in
+  build)
+    mkdir -p dist
+    printf '%s\n' '// built' > dist/main.js
+    ;;
+  package)
+    # A build of the package leaves no record of what the build before it read.
+    rm -rf dist-package
+    mkdir -p dist-package
+    printf '%s\n' '#!/bin/sh' > dist-package/install.sh
+    packages=''
+    # What follows the script's name is `--arch <architecture>`, once for each architecture.
+    while [ "$#" -gt 0 ]; do
+      : > "dist-package/$2.deb"
+      packages="$packages${packages:+, }\"$2\": {\"filename\": \"$2.deb\"}"
+      shift 2
+    done
+    printf '%s\n' "{\"installer_filename\": \"install.sh\", \"local_packages\": {$packages}}" > dist-package/manifest.json
+    ;;
+  *)
+    printf '%s\n' "the stand-in for pnpm knows no script $script" >&2
+    exit 64
+    ;;
+esac

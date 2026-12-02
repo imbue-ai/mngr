@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from collections.abc import Sequence
 
 import click
 from pydantic import JsonValue
@@ -163,10 +164,6 @@ class InvalidJsonBodyError(MindError, ValueError):
     ...
 
 
-class EmptySuggestionSettingsChangeError(MindError, ValueError):
-    """A change to a workspace's suggestion switches named none of them."""
-
-
 class RemoteCommandRequestError(MindError, ValueError):
     """Raised when a remote-execution request cannot be run as asked, before anything runs.
 
@@ -289,6 +286,16 @@ class SshCaConfigError(MindError, ValueError):
     ...
 
 
+class AuthSandboxPoolConfigError(MindError, ValueError):
+    """Raised when a deploy.toml ``[web_workspaces]`` auth sandbox pool setting, or its deploy-time override, is invalid.
+
+    Subclasses ``ValueError`` so pydantic treats it as a validation failure
+    when raised while validating the field.
+    """
+
+    ...
+
+
 class WebTemplateRefRequiredError(MindError):
     """Raised when a dev-tier deploy with web workspaces enabled has no explicit ``MINDS_WEB_TEMPLATE_REF``."""
 
@@ -297,6 +304,22 @@ class WebTemplateRefRequiredError(MindError):
 
 class EnvelopeStreamConsumerError(MindError, RuntimeError):
     """Raised when the envelope stream consumer is used out of lifecycle order."""
+
+    ...
+
+
+class CreateNotConfirmedError(MindError):
+    """Raised when a new workspace did not confirm that it applied the initial data its create handed it.
+
+    The message is the workspace's own reason where it gave one, or that it never answered in the time the
+    create allows. The machine is made by then, and stays.
+    """
+
+    ...
+
+
+class CreatedWorkspaceTooNewError(CreateNotConfirmedError):
+    """Raised when a new workspace is on a template too new for this build, which then asks it nothing more."""
 
     ...
 
@@ -331,8 +354,92 @@ class SyncCryptoError(MindError):
     ...
 
 
+class MasterPasswordError(MindError):
+    """Raised when setting, changing, removing or entering an account's master password is refused."""
+
+    ...
+
+
+class MasterPasswordTooShortError(MasterPasswordError, ValueError):
+    """Raised when a new master password has fewer Unicode code points than the least a new one may have."""
+
+    ...
+
+
+class WrongMasterPasswordError(MasterPasswordError):
+    """Raised when a password does not unwrap the account's stored key bundle."""
+
+    ...
+
+
+class DamagedKeyBundleError(MasterPasswordError):
+    """Raised when the account's stored key bundle is one no password can unwrap."""
+
+    ...
+
+
+class AccountKeyLockedError(MasterPasswordError):
+    """Raised when an operation needs the account's data key and this device does not hold it."""
+
+    ...
+
+
+class AccountKeyNotCurrentError(MasterPasswordError):
+    """Raised when the key this device holds is no longer the account's: its key or its bundle was replaced elsewhere."""
+
+    ...
+
+
+class MasterPasswordAlreadySetError(MasterPasswordError):
+    """Raised when a first master password is set for an account that already has a key bundle."""
+
+    ...
+
+
+class MasterPasswordNotSetError(MasterPasswordError):
+    """Raised when an operation on a master password targets an account that has no key bundle."""
+
+    ...
+
+
+class MasterPasswordRemovalBlockedError(MasterPasswordError):
+    """Raised when a master password cannot be removed because the account holds what only it may protect."""
+
+    def __init__(self, workspace_ids: Sequence[str], document_keys: Sequence[tuple[str, str]]) -> None:
+        # The records whose encrypted part stands in the way: each that is not an Imbue Cloud record, and each
+        # Imbue Cloud record whose part holds backup credentials for storage of the user's own.
+        self.workspace_ids = tuple(workspace_ids)
+        # The (kind, id) of each account document that carries an encrypted payload.
+        self.document_keys = tuple(document_keys)
+        super().__init__("The master password protects material in this account, so it cannot be removed")
+
+
+class SealedBlobsKeptChangingError(MasterPasswordError):
+    """Raised when the account's records kept changing for every rekey the client is allowed to build."""
+
+    ...
+
+
+class DefaultKeyUnavailableError(MasterPasswordError):
+    """Raised when the connector cannot answer the account's default key."""
+
+    ...
+
+
+class MasterPasswordRequestFailedError(MasterPasswordError):
+    """Raised when a request a master password operation makes of the connector fails for any other reason."""
+
+    ...
+
+
 class DeviceIdError(MindError):
     """Raised when this install's device id file cannot be read, created, or validated."""
+
+    ...
+
+
+class LocalDoorwayError(MindError):
+    """Raised when the doorway of this computer cannot be configured or started."""
 
     ...
 
@@ -361,6 +468,28 @@ class WorkspaceRecordTooNewError(WorkspaceSyncError):
     corrupt semantics this version cannot see. The record stays readable; the
     remedy is updating the app.
     """
+
+    ...
+
+
+class WorkspaceRecordPayloadTooNewError(WorkspaceRecordTooNewError):
+    """Raised when a change to a record's encrypted part meets one whose payload_format postdates this app.
+
+    The record's other fields can still be written, since a write that leaves
+    the encrypted part out keeps it as stored.
+    """
+
+    ...
+
+
+class WorkspaceRecordChangeError(WorkspaceSyncError, ValueError):
+    """Raised when a change to a workspace record cannot be built: a new record with no machine, or an action with no value."""
+
+    ...
+
+
+class WorkspaceRecordConflictError(WorkspaceSyncError):
+    """Raised when a record kept moving under a change for every write the client is allowed."""
 
     ...
 
@@ -542,10 +671,6 @@ class WorkspaceMessageTypeError(MindError, ValueError):
     """
 
     ...
-
-
-class SharedLinkRowMissingError(MindError):
-    """A share key names no row of the account: neither a listed share nor a pasted link (one just recorded included)."""
 
 
 class InvalidAppSourceError(MindError, ValueError):

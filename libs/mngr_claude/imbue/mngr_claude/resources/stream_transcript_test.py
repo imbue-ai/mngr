@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -30,8 +31,12 @@ import pytest
 from imbue.mngr import resources as mngr_resources
 from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.utils.polling import poll_until
+from imbue.mngr.utils.testing import assert_poll_loop_stays_idle
 from imbue.mngr.utils.testing import get_short_random_string
+from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import read_turn_end_in
+from imbue.mngr.utils.testing import wait_for_a_pass_after_the_first
+from imbue.mngr.utils.testing import write_spawn_logging_path
 
 # Helpers
 
@@ -189,7 +194,7 @@ class ScriptRunner:
     def get_output_uuids(self) -> list[str]:
         return _extract_uuids(self.get_output_lines())
 
-    def start_daemon(self) -> subprocess.Popen[bytes]:
+    def start_daemon(self, extra_env: Mapping[str, str] | None = None) -> subprocess.Popen[bytes]:
         """Start the real poll loop (no --single-pass); it never exits on its own.
 
         Its own process group, so stop_daemon can reach the whole loop with one
@@ -204,6 +209,7 @@ class ScriptRunner:
                 "MNGR_AGENT_STATE_DIR": str(self.agent_state_dir),
                 "HOME": str(self.fake_home),
                 "CLAUDE_CONFIG_DIR": str(self.fake_home / ".claude"),
+                **(extra_env or {}),
             },
             start_new_session=True,
         )
@@ -707,6 +713,83 @@ def test_daemon_does_not_re_emit_what_a_flush_streamed(
         ), f"daemon never streamed the batch left for it: {runner.get_output_uuids()}"
         assert runner.get_output_uuids() == streamed + flushed + remaining
         assert runner.get_offset("sess-1") == len(streamed) + len(flushed) + len(remaining)
+    finally:
+        runner.stop_daemon(daemon)
+
+
+def _is_after_first_loop_count(spawned_commands: list[str]) -> bool:
+    return "rm" in spawned_commands and "wc" in spawned_commands[spawned_commands.index("rm") :]
+
+
+def test_an_idle_daemon_starts_no_process_until_a_session_is_written(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """Covers both ways a session changes: a file that appears for a session the history already lists, and an append."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    first_batch = [uuid4().hex for _ in range(3)]
+    session_file = runner.add_session("sess-written", [_make_jsonl_line(u) for u in first_batch])
+    with runner.history_file.open("a") as f:
+        f.write("sess-unwritten hook\n")
+    spawn_log = tmp_path / "spawned"
+
+    daemon = runner.start_daemon({"PATH": write_spawn_logging_path(tmp_path / "bin", spawn_log)})
+    try:
+        # The startup backlog emit streams the batch; the loop then opens its wait (an `rm`)
+        # and runs its first pass, which counts lines and finds nothing more to emit.
+        assert poll_until(
+            lambda: (
+                runner.get_offset("sess-written") == len(first_batch)
+                and not runner.lock_dir.exists()
+                and _is_after_first_loop_count(read_spawned_commands(spawn_log))
+            ),
+            timeout=30.0,
+            poll_interval=0.05,
+        ), f"daemon never streamed the first batch: {runner.get_output_uuids()}"
+        assert_poll_loop_stays_idle(daemon, spawn_log, seconds=3.5)
+
+        spawned_while_idle = len(read_spawned_commands(spawn_log))
+        late_batch = [uuid4().hex for _ in range(2)]
+        _write_lines(
+            runner.claude_projects_dir / "encoded-work-dir" / "sess-unwritten.jsonl",
+            [_make_jsonl_line(u) for u in late_batch],
+        )
+        assert poll_until(
+            lambda: runner.get_output_uuids() == first_batch + late_batch, timeout=30.0, poll_interval=0.05
+        ), f"daemon never streamed the late session: {runner.get_output_uuids()}"
+
+        appended = [uuid4().hex for _ in range(2)]
+        _append_lines(session_file, [_make_jsonl_line(u) for u in appended])
+        assert poll_until(
+            lambda: runner.get_output_uuids() == first_batch + late_batch + appended, timeout=30.0, poll_interval=0.05
+        ), f"daemon never streamed the append: {runner.get_output_uuids()}"
+    finally:
+        runner.stop_daemon(daemon)
+
+    assert "wc" in read_spawned_commands(spawn_log)[spawned_while_idle:]
+
+
+def test_a_daemon_pass_deferred_by_a_held_lock_streams_once_the_lock_frees(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """Nothing the daemon reads changes again, so only the deferral itself can make it try again."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    waiting = [uuid4().hex]
+    session_file = runner.add_session("sess-deferred", [_make_jsonl_line(u) for u in waiting])
+    an_hour_ago = time.time() - 3600
+    for path in (session_file, runner.history_file):
+        os.utime(path, (an_hour_ago, an_hour_ago))
+    runner.lock_dir.mkdir()
+
+    daemon = runner.start_daemon({"MNGR_CONVERT_LOCK_TIMEOUT": "0"})
+    try:
+        assert wait_for_a_pass_after_the_first(runner.offset_dir / ".daemon_pass_stamp", timeout=30.0), (
+            "the daemon never retried the emit the lock deferred"
+        )
+        assert runner.get_output_uuids() == []
+        runner.lock_dir.rmdir()
+        assert poll_until(lambda: runner.get_output_uuids() == waiting, timeout=30.0, poll_interval=0.05), (
+            f"the daemon never retried the emit the lock deferred: {runner.get_output_uuids()}"
+        )
     finally:
         runner.stop_daemon(daemon)
 

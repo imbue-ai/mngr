@@ -1,0 +1,1 @@
+The backend starts again: `minds` failed on import with a circular-import error between `agent_creator`, `backup_setup_failures`, `error_notifications` and `workspace_recovery`. `probe_workspace_through_plugin` and `WORKSPACE_READY_TIMEOUT_SECONDS` moved from `agent_creator` to `workspace_service_route`, so `workspace_recovery` no longer imports `agent_creator`.

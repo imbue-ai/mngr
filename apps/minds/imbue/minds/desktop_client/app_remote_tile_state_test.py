@@ -16,13 +16,15 @@ import pytest
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.app import _compute_cloud_tile_state
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
+from imbue.minds.desktop_client.conftest import hold_data_key_for_test
 from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
+from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
 from imbue.minds.desktop_client.connections.primitives import ConnectionId
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
-from imbue.minds.desktop_client.dek_store import ensure_dek
+from imbue.minds.desktop_client.dek_store import delete_dek
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
@@ -63,7 +65,7 @@ def _cloud_record(user_id: str, host_id: str, agent_id: str) -> ReplicaRecord:
 def test_cloud_tile_state_is_plain_before_any_key_is_materialized(tmp_path: Path) -> None:
     user_id = str(uuid4())
     store = _make_profiled_store(tmp_path, make_fake_imbue_cloud_cli())
-    ensure_dek(store.paths, user_id)
+    hold_data_key_for_test(store.paths, user_id)
     record = _cloud_record(user_id, f"host-{uuid4().hex}", f"agent-{uuid4().hex}")
     resolver = make_resolver_with_data()
 
@@ -71,13 +73,25 @@ def test_cloud_tile_state_is_plain_before_any_key_is_materialized(tmp_path: Path
 
 
 def test_cloud_tile_state_is_locked_when_no_key_can_be_materialized_without_the_dek(tmp_path: Path) -> None:
-    """Without the account's DEK the synced key can never land here, so the tile says so instead of staying plain."""
+    """While the account is locked here the synced key cannot land, so the tile says so instead of staying plain."""
+    user_id = str(uuid4())
+    store = _make_profiled_store(tmp_path, make_fake_imbue_cloud_cli())
+    unlock_account_with_master_password_for_test(store.paths, user_id)
+    delete_dek(store.paths, user_id)
+    record = _cloud_record(user_id, f"host-{uuid4().hex}", f"agent-{uuid4().hex}")
+    resolver = make_resolver_with_data()
+
+    assert _compute_cloud_tile_state(resolver, store, user_id, record) == ("locked", None)
+
+
+def test_cloud_tile_state_is_plain_while_the_accounts_default_key_has_yet_to_arrive(tmp_path: Path) -> None:
+    """An account with no master password is asked for nothing: its key arrives with the device's next sync."""
     user_id = str(uuid4())
     store = _make_profiled_store(tmp_path, make_fake_imbue_cloud_cli())
     record = _cloud_record(user_id, f"host-{uuid4().hex}", f"agent-{uuid4().hex}")
     resolver = make_resolver_with_data()
 
-    assert _compute_cloud_tile_state(resolver, store, user_id, record) == ("locked", None)
+    assert _compute_cloud_tile_state(resolver, store, user_id, record) == ("", None)
 
 
 def test_cloud_tile_state_reports_a_connection_row_whose_connection_is_gone(tmp_path: Path) -> None:
@@ -85,7 +99,7 @@ def test_cloud_tile_state_reports_a_connection_row_whose_connection_is_gone(tmp_
     whether or not its key was materialized before the connection went away (no block will read it)."""
     user_id = str(uuid4())
     store = _make_profiled_store(tmp_path, make_fake_imbue_cloud_cli())
-    ensure_dek(store.paths, user_id)
+    hold_data_key_for_test(store.paths, user_id)
     record = ReplicaRecord(
         host_id=f"host-{uuid4().hex}",
         agent_id=f"agent-{uuid4().hex}",
@@ -122,7 +136,7 @@ def test_cloud_tile_state_reports_a_held_connection_whose_credentials_are_unusab
     cli = make_fake_imbue_cloud_cli()
     connection_store = make_connection_store_for_test(tmp_path / "minds", cli)
     store = _make_profiled_store(tmp_path, cli, connection_store)
-    ensure_dek(store.paths, user_id)
+    hold_data_key_for_test(store.paths, user_id)
     connection_id = ConnectionId.generate()
     # Synced from another device without a payload (scrubbed), or in a newer format.
     cli.seed_connection_document(email, str(connection_id), metadata)
@@ -199,7 +213,7 @@ def test_cloud_tile_state_reports_materialization_errors(tmp_path: Path) -> None
     cli = make_fake_imbue_cloud_cli()
     cli.add_account(user_id=user_id, email=email)
     store = _make_profiled_store(tmp_path, cli)
-    ensure_dek(store.paths, user_id)
+    hold_data_key_for_test(store.paths, user_id)
     host_id = f"host-{uuid4().hex}"
     agent_id = f"agent-{uuid4().hex}"
     # A record whose secrets blob cannot be decrypted (corrupt/foreign blob).

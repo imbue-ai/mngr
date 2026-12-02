@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for sync under the updater's tests: records what it was asked to flush, and flushes nothing.
+root="${DW_TEST_ROOT:?}"
+printf '%s\n' "$*" >> "$root/flushed"

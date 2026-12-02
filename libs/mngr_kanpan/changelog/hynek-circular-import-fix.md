@@ -1,0 +1,1 @@
+Docs-only: the `PrColumnField` docstring's example of a nested repository no longer names a specific repo, which the mngr-level terminology ratchets count as a reference to the app built on top of mngr.

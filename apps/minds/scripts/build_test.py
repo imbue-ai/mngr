@@ -89,6 +89,7 @@ TEST_PATTERN = re.compile(r"(^|/)(test_[^/]*\.py|[^/]+_test\.py|conftest\.py)$")
 TEST_ONLY_HELPER_PATTERN = re.compile(r"(^|/)([^/]*_)?testing\.py$")
 _DOWNLOAD_BINARIES_PATH: Final[Path] = APP_ROOT / "scripts" / "download-binaries.js"
 _BUNDLE_MANIFEST_PATH: Final[Path] = APP_ROOT / "scripts" / "bundle-manifest.js"
+_DOORWAY_DEPENDENCIES_PATH: Final[Path] = APP_ROOT / "scripts" / "doorway-dependencies.js"
 _ENSURE_BINARIES_PATH: Final[Path] = APP_ROOT / "scripts" / "ensure-binaries.js"
 _INSTALL_LINUX_PATH: Final[Path] = APP_ROOT / "scripts" / "install-linux.sh"
 _VERIFY_LINUX_ARTIFACTS_PATH: Final[Path] = APP_ROOT / "scripts" / "verify-linux-artifacts.sh"
@@ -590,6 +591,180 @@ def test_bundle_latchkey_writes_the_integrity_manifest() -> None:
     match = re.search(r"function bundleLatchkey\(\) \{(.*?)\n\}\n", text, re.DOTALL)
     assert match is not None, "Could not locate bundleLatchkey() in build.js"
     assert "writeBundleManifest(destDir)" in match.group(1)
+
+
+def _build_js_function_body(declaration: str) -> str:
+    """The body of one top-level function of build.js, named by its declaration up to the opening brace."""
+    text = (APP_ROOT / "scripts" / "build.js").read_text()
+    match = re.search(re.escape(declaration) + r" \{(.*?)\n\}\n", text, re.DOTALL)
+    assert match is not None, f"Could not locate `{declaration}` in build.js"
+    return match.group(1)
+
+
+def test_build_js_stages_the_doorway_where_the_shell_looks_for_it() -> None:
+    """Guard: build.js must stage the doorway in the order and at the paths the packaged app needs.
+
+    A doorway staged any other way ships dead with no error at build time: the shell
+    (``electron/doorway-env.js``) names a doorway to the backend only when its files are
+    where it looks, which ``test/unit/doorway-env.test.js`` pins on the shell's side.
+    """
+    main_body = _build_js_function_body("async function main()")
+    main_positions = [main_body.find(call) for call in ("buildDoorway();", "bundleLatchkey();", "bundleDoorway();")]
+    assert -1 not in main_positions and main_positions == sorted(main_positions), (
+        "build.js main() must build the doorway, then bundle latchkey, which stages the doorway's "
+        "JavaScript inside the bundle, then stage the doorway's launcher, which points into that bundle."
+    )
+
+    bundle_latchkey_body = _build_js_function_body("function bundleLatchkey()")
+    staged_at = bundle_latchkey_body.find("stageDoorwayBesideLatchkey(destNodeModules)")
+    manifest_written_at = bundle_latchkey_body.find("writeBundleManifest(destDir)")
+    assert -1 < staged_at < manifest_written_at, (
+        "bundleLatchkey() must stage the doorway before it writes the integrity manifest, or the "
+        "backend's check of a failing bundle reports every file of the doorway as unexpected."
+    )
+
+    stage_doorway_body = _build_js_function_body("function stageDoorwayBesideLatchkey(latchkeyNodeModules)")
+    dependencies_staged_at = stage_doorway_body.find("stageDoorwayOwnDependencies(DOORWAY_PROJECT_DIR, destDir)")
+    smoke_tested_at = stage_doorway_body.find("spawnSync(process.execPath, [stagedMain]")
+    assert -1 < dependencies_staged_at < smoke_tested_at, (
+        "stageDoorwayBesideLatchkey() must stage the doorway's own dependencies before it starts the staged "
+        "doorway, which imports them: the bundle around it holds latchkey and none of them."
+    )
+
+    bundle_doorway_body = _build_js_function_body("function bundleDoorway()")
+    for staged_path in (
+        "path.join(SHARED_RESOURCES_DIR, 'doorway')",
+        "path.join(destDir, 'bin')",
+        "path.join(destBinDir, 'doorway')",
+        "path.join(destDir, 'machine-package')",
+        "stageDoorwayMachineInstaller(installerBuildDir, destPackageDir)",
+    ):
+        assert staged_path in bundle_doorway_body, (
+            f"bundleDoorway() no longer contains {staged_path}. The shell reads the launcher at "
+            "<resources>/doorway/bin/doorway and the machine installer's manifest at "
+            "<resources>/doorway/machine-package/manifest.json; move both sides together."
+        )
+
+
+def test_build_js_builds_the_doorways_installer_with_no_package() -> None:
+    """Guard: the app ships the doorway's installer alone, so its build asks the doorway's for no package.
+
+    A forward that finds a package beside the installer installs it on every pass, over whatever
+    the machine runs, which would undo the machine's own update each time a released app connected.
+    ``scripts/doorway-machine-installer.js`` refuses to stage a manifest that names one, which
+    ``test/unit/doorway-machine-installer.test.js`` pins.
+    """
+    build_installer_body = _build_js_function_body("function buildDoorwayMachineInstaller(outputDir)")
+
+    assert "['run', 'package', '--no-packages', '--output', outputDir]" in build_installer_body, (
+        "buildDoorwayMachineInstaller() must run the doorway's package build with --no-packages."
+    )
+
+
+def test_build_js_builds_the_doorways_installer_outside_the_checkouts_package_directory() -> None:
+    """Guard: building the app leaves ``libs/doorway/dist-package`` as it is.
+
+    A run from source installs what that directory holds on a machine, and the doorway's package
+    build removes the packages of the directory it writes to: an app build that wrote there would
+    leave a developer's checkout with an installer and no package, whose machines then wait for a
+    package from the apt repository.
+    """
+    build_js = (APP_ROOT / "scripts" / "build.js").read_text()
+    bundle_doorway_body = _build_js_function_body("function bundleDoorway()")
+
+    assert "dist-package'" not in build_js
+    assert "buildDoorwayMachineInstaller(installerBuildDir)" in bundle_doorway_body
+    assert "fs.mkdtempSync(path.join(os.tmpdir(), 'minds-doorway-installer-'))" in bundle_doorway_body
+
+
+def _install_node_package(project_dir: Path, name: str, version: str, dependencies: Mapping[str, str]) -> None:
+    """Install a stand-in package into ``project_dir`` as pnpm does: in its store, behind a link in ``node_modules``."""
+    stored_dir = project_dir / "node_modules" / ".pnpm" / f"{name.replace('/', '+')}@{version}" / "node_modules" / name
+    stored_dir.mkdir(parents=True)
+    (stored_dir / "package.json").write_text(
+        json.dumps({"name": name, "version": version, "dependencies": dict(dependencies)})
+    )
+    (stored_dir / "index.js").write_text("export {};\n")
+    link = project_dir / "node_modules" / name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(stored_dir, target_is_directory=True)
+
+
+def _write_stand_in_doorway_project(project_dir: Path, pinned_version_by_name: Mapping[str, str]) -> None:
+    project_dir.mkdir(parents=True)
+    (project_dir / "package.json").write_text(
+        json.dumps({"name": "stand-in-doorway", "version": "0.0.1", "dependencies": dict(pinned_version_by_name)})
+    )
+
+
+def _stage_doorway_own_dependencies(project_dir: Path, staged_doorway_dir: Path) -> subprocess.CompletedProcess[str]:
+    assert _NODE_BINARY is not None
+    return subprocess.run(
+        [
+            _NODE_BINARY,
+            "-e",
+            "console.log(JSON.stringify("
+            "require(process.argv[1]).stageDoorwayOwnDependencies(process.argv[2], process.argv[3])));",
+            str(_DOORWAY_DEPENDENCIES_PATH),
+            str(project_dir),
+            str(staged_doorway_dir),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_doorway_dependencies_are_staged_inside_the_staged_doorway_as_real_files(tmp_path: Path) -> None:
+    """Every dependency of the doorway but latchkey is copied out of pnpm's store into the staged doorway.
+
+    The packaged app stages the doorway inside the latchkey bundle, which holds latchkey and nothing else the
+    doorway imports, so a dependency left out is a doorway that cannot load.
+    """
+    project_dir = tmp_path / "doorway"
+    _write_stand_in_doorway_project(project_dir, {"latchkey": "3.0.0", "@scope/first": "1.2.3", "second": "0.4.0"})
+    _install_node_package(project_dir, "latchkey", "3.0.0", {"unrelated": "^1.0.0"})
+    _install_node_package(project_dir, "@scope/first", "1.2.3", {"second": "^0.4.0"})
+    _install_node_package(project_dir, "second", "0.4.0", {})
+    staged_doorway_dir = tmp_path / "bundle" / "node_modules" / "stand-in-doorway"
+
+    staged = _stage_doorway_own_dependencies(project_dir, staged_doorway_dir)
+
+    assert staged.returncode == 0, staged.stderr
+    assert json.loads(staged.stdout) == ["@scope/first@1.2.3", "second@0.4.0"]
+    staged_node_modules = staged_doorway_dir / "node_modules"
+    assert sorted(path.relative_to(staged_node_modules).as_posix() for path in staged_node_modules.rglob("*.js")) == [
+        "@scope/first/index.js",
+        "second/index.js",
+    ]
+    assert [path for path in staged_node_modules.rglob("*") if path.is_symlink()] == []
+    assert json.loads((staged_node_modules / "@scope" / "first" / "package.json").read_text())["version"] == "1.2.3"
+
+
+@pytest.mark.parametrize(
+    ("installed_version", "installed_dependencies", "expected_refusal"),
+    [
+        pytest.param("0.5.0", {}, "pins second to 0.4.0", id="another-version-installed"),
+        pytest.param("0.4.0", {"third": "^2.0.0"}, "depends on third", id="depends-on-a-package-not-named"),
+        pytest.param(None, {}, "second is not installed", id="not-installed"),
+    ],
+)
+def test_doorway_dependencies_that_would_stage_a_doorway_that_cannot_load_are_refused(
+    tmp_path: Path,
+    installed_version: str | None,
+    installed_dependencies: Mapping[str, str],
+    expected_refusal: str,
+) -> None:
+    project_dir = tmp_path / "doorway"
+    _write_stand_in_doorway_project(project_dir, {"latchkey": "3.0.0", "second": "0.4.0"})
+    if installed_version is not None:
+        _install_node_package(project_dir, "second", installed_version, installed_dependencies)
+
+    staged = _stage_doorway_own_dependencies(project_dir, tmp_path / "staged")
+
+    assert staged.returncode != 0
+    assert expected_refusal in staged.stderr
+    assert not (tmp_path / "staged" / "node_modules" / "second").exists()
 
 
 def test_bundle_manifest_round_trips_into_the_backend_integrity_check(tmp_path: Path) -> None:

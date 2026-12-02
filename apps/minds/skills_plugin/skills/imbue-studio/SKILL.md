@@ -105,19 +105,21 @@ These are the verbs:
 | `minds-workspaces-create` | create a new workspace | no |
 | `minds-workspaces-ssh` | establish SSH access | yes |
 | `minds-workspaces-backups-export` | export a backup snapshot | yes |
-| `minds-workspaces-backups-manage` | enable, disable, repoint, or verify backups | yes |
+| `minds-workspaces-backups-manage` | update a workspace's backup service, and cancel a waiting update or restore | yes |
 | `minds-workspaces-destroy` | destroy a workspace | yes |
 | `minds-workspaces-lifecycle` | start / stop the host | yes |
 | `minds-workspaces-update` | update settings (color, account) | yes |
 | `minds-workspaces-account-settings` | save keyboard-shortcut changes to the workspace's account | yes |
 | `minds-workspaces-recover` | health check, restart, machine resize | yes |
 
+Turning a workspace's backups on or off, choosing where they go and backup verification are done in Imbue Studio's window, by the user.
+No permission makes them available to an agent: with `minds-workspaces-backups-manage` the API answers `409` with that reason, and without it the gateway answers `403`. Ask the user to make the change in the app.
 Targeted verbs are granted per workspace, so ask for one workspace at a time.
 File exactly one permission request per tool call, with nothing else in that call and its output untouched, then end your turn and wait for the user's answer before retrying:
 
 ```bash
 latchkey curl -XPOST http://latchkey-self.invalid/permission-requests \
-  -H 'Content-Type: application/json' \
+  -H 'Content-Type: application/json' -H 'X-Latchkey-Device: *' \
   -d '{"agent_id": "'"${MINDS_CHAT_ID:-$MNGR_AGENT_ID}"'", "type": "workspace",
        "payload": {"permissions": ["minds-workspaces-ssh", "minds-workspaces-backups-export"],
                    "target_workspace_id": "<TARGET_WORKSPACE_AGENT_ID>"},
@@ -164,6 +166,12 @@ It requires `account_id`, the signed-in account your own entry reports.
 
 Leave every `backup_*` field out: a create under an `account_id` gets Imbue backups by default, in a repository of the new workspace's own, and that is the only backup setup an agent may give a workspace (section 8).
 Send `backup_provider: "CONFIGURE_LATER"` only when the user asks for a workspace with no backups.
+
+A `409` whose `code` is `master_password_required` refuses a create that only the user can allow: the workspace would not be on Imbue Cloud, would have backups, and its account has no master password, so its backups could be restored from the user's computer alone.
+Do not send the create again, and do not change it to get past the refusal.
+Tell the user what the answer's `error` says: they set a master password in Imbue Studio under Settings > Accounts, in that account's card, or decline by creating such a workspace themselves once, in the app.
+Either one is the user's to do (section 8); once they say it is done, send the same create again.
+A create with `backup_provider: "CONFIGURE_LATER"`, and one with `launch_mode: "IMBUE_CLOUD"`, needs no answer: mention them as the user's other choices, and send one only when the user picks it.
 
 ```bash
 REF=$(latchkey curl http://latchkey-self.invalid/minds-api-proxy/api/v1/app/version | jq -er .workspace_template_ref) || exit 1

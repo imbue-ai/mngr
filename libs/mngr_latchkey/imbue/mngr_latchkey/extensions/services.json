@@ -162,11 +162,11 @@
         },
         {
           "name": "github-read-repos",
-          "description": "Read repository information and contents."
+          "description": "Read repository information and contents, and list the repositories of the authenticated user, of any user, or of an organization."
         },
         {
           "name": "github-write-repos",
-          "description": "Create, update, or delete repository resources."
+          "description": "Create repositories for the authenticated user or in an organization, and create, update, or delete repository resources."
         },
         {
           "name": "github-read-issues",
@@ -2287,7 +2287,7 @@
       "permissions": [
         {
           "name": "fastmail-dav-discover",
-          "description": "Discover the authenticated principal and the collections belonging to it (a current-user-principal PROPFIND, RFC 5397). Required before any DAV client can locate an address book or calendar.",
+          "description": "Discover the authenticated principal and the collections belonging to it (a current-user-principal PROPFIND, RFC 5397), starting from the /dav/ root or the .well-known aliases. Required before any DAV client can locate an address book or calendar.",
           "is_implicit": true
         },
         {

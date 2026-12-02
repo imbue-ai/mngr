@@ -1,81 +1,90 @@
-// Warms a permission request's detail before the popup asks for it.
+// Warms what a permission request's dialog is drawn from before the popup
+// asks for it.
 //
-// Opening a request used to cost two round trips end to end -- the pending
-// list, and only then the detail -- and the detail one is the slow half: the
-// desktop client answers it by running the latchkey CLI for that service and
-// letting it validate the stored credentials over the network. Nothing in the
-// "Waiting on you" row covers that (the row has a title and a reason; the
-// dialog needs the service's accounts and its permission catalog), so the
-// popup genuinely has to go and ask.
+// Opening a request costs the request itself and, for a third-party service,
+// a read of the workspace's machine, which for a remote machine is a round
+// trip to it. Nothing in the "Waiting on you" row covers that (the row has a
+// title and a reason; the dialog needs the service's accounts and its
+// permissions), so the popup genuinely has to go and ask.
 //
 // It does not have to ask LATE, though. The row is on screen and pointed at
-// well before it is clicked, so the fetch starts on the way in and the click
+// well before it is clicked, so the read starts on the way in and the click
 // finds it done or nearly so.
 
-import type { InboxDetail } from "./inbox";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
+import { loadRequestMaterial } from "./requestMaterial";
+import type { RequestMaterial } from "./requestMaterial";
 
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+/**
+ * How long a warm may answer for. The gap it covers is a request arriving and
+ * its reader opening it. Past that the popup is better off reading for itself:
+ * the approval runs from what the warm read, and the machine's accounts, its
+ * services and where the request is kept change underneath.
+ */
+const WARM_TTL_MS = 60_000;
+
+interface Warm {
+  startedAt: number;
+  pending: Promise<RequestMaterial | null>;
+}
 
 /** In-flight and settled warms, by request id. Module-level because the
  * warming surface (the Permissions tab) and the surface that spends it (the
  * popup) are different components with no shared parent to hold it. */
-const warmed = new Map<string, Promise<InboxDetail | null>>();
+const warmed = new Map<string, Warm>();
 
-/** The host's fetch, or null where there is none (unit tests run the stores
- * under node). A warm is an optimization, so having nowhere to fetch from is a
- * reason to skip it, not to fail. */
-function defaultFetcher(): FetchLike | null {
-  if (typeof window === "undefined" || typeof window.fetch !== "function") return null;
-  return (input, init) => window.fetch(input, init);
+/** The warm for `id` that is still young enough to answer, or null. */
+function liveWarm(id: string): Warm | null {
+  const warm = warmed.get(id);
+  if (warm === undefined) return null;
+  if (Date.now() - warm.startedAt <= WARM_TTL_MS) return warm;
+  warmed.delete(id);
+  return null;
 }
 
-export function requestDetailUrl(id: string): string {
-  return `/ui/api/inbox/${encodeURIComponent(id)}/detail`;
-}
-
-async function fetchDetail(id: string, fetcher: FetchLike): Promise<InboxDetail | null> {
+async function readMaterial(
+  id: string,
+  workspaceId: string,
+  platform: PlatformAdapter,
+): Promise<RequestMaterial | null> {
+  // A warm is an optimization: a failure here is not reported anywhere, and
+  // the popup's own read reports for real when the user actually opens it.
   try {
-    const response = await fetcher(requestDetailUrl(id));
-    if (!response.ok) return null;
-    const body = (await response.json()) as { detail: InboxDetail };
-    return body.detail;
+    const material = await loadRequestMaterial(platform, workspaceId, id);
+    return material.kind === "UNAVAILABLE" || material.kind === "MACHINE_UNREADABLE" ? null : material;
   } catch {
-    // A warm is an optimization: a failure here is not reported anywhere, and
-    // the popup's own fetch reports for real when the user actually opens it.
     return null;
   }
 }
 
 /**
- * Start fetching `id`'s detail if it is not already warm.
+ * Start reading what `id`'s dialog is drawn from unless a live warm already
+ * covers it. `workspaceId` is the workspace the request belongs to.
  *
- * Idempotent per id, so pointing at the same row repeatedly costs one fetch --
- * the server work behind it is a CLI process and a network probe, which is
- * exactly what must not be repeated per mouse event.
+ * Idempotent per id while the warm lives, so pointing at the same row
+ * repeatedly costs one read -- the work behind it reaches the workspace's
+ * machine, which is exactly what must not be repeated per mouse event.
  */
-export function warmRequestDetail(id: string, fetcher?: FetchLike): void {
-  if (warmed.has(id)) return;
-  const fetchWith = fetcher ?? defaultFetcher();
-  if (fetchWith === null) return;
-  warmed.set(id, fetchDetail(id, fetchWith));
+export function warmRequestDetail(id: string, workspaceId: string, platform: PlatformAdapter = getPlatform()): void {
+  if (liveWarm(id) !== null) return;
+  warmed.set(id, { startedAt: Date.now(), pending: readMaterial(id, workspaceId, platform) });
 }
 
 /**
- * The warm for `id`, or null when there is none.
+ * The warm for `id`, or null when there is none live for it.
  *
- * Kept rather than consumed: a request stays pending until it is answered, so
- * closing the popup and opening the same request again is a normal thing to
- * do, and it should not be the slow one. `forgetWarmedRequestDetails` is what
- * ends a warm's life -- the request being resolved, or dropping out of the
- * pending set.
+ * Kept rather than consumed: closing the popup and opening the same request
+ * again is a normal thing to do, and it should not be the slow one. A warm's
+ * life ends with its age, with `forgetWarmedRequestDetails`, and with its
+ * request dropping out of the pending set.
  */
-export function readWarmedRequestDetail(id: string): Promise<InboxDetail | null> | null {
-  return warmed.get(id) ?? null;
+export function readWarmedRequestDetail(id: string): Promise<RequestMaterial | null> | null {
+  return liveWarm(id)?.pending ?? null;
 }
 
-/** Drop every warm. Called when a request is resolved (what any of them offer
- * can change with it) and by tests, so one case's warm cannot answer the
- * next one's open. */
+/** Drop every warm. Called when a request is resolved or the Permissions pane
+ * writes (what any of them offer can change with it). */
 export function forgetWarmedRequestDetails(): void {
   warmed.clear();
 }

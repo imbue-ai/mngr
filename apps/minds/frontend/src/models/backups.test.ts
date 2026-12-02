@@ -1,5 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { settle } from "../testing";
+import {
+  BACKUP_OPERATIONS,
+  awaitingStorageState,
+  backupState,
+  leaseHeldRefusal,
+} from "../platform/workspace/backups.testing";
+import { NEWER_WORKSPACE_SENTENCE } from "../platform/workspace/routes";
+import type { BackupState } from "../platform/workspace/backups";
+import {
+  forwardedResponse,
+  jsonResponse,
+  platformOverLifecycleDeps,
+  settle,
+  withBackupReadings,
+  workspaceOptionsData,
+  workspaceRoutesFetch,
+} from "../testing";
 import {
   BACKUP_HISTORY_PAGE_SIZE,
   BackupHistoryModel,
@@ -12,10 +28,11 @@ import {
   browserLifecycleDeps,
   formatRelativeAgo,
   restoredFromLabel,
+  writeOutcome,
   type EventSourceLike,
   type LifecycleDeps,
 } from "./backups";
-import { errorMessageFromBody } from "./errors";
+import { WINDOW_LOGIN_LAPSED_SENTENCE, errorMessageFromBody } from "./errors";
 import type { RequestOutcome } from "./errors";
 
 class FakeEventSource implements EventSourceLike {
@@ -62,6 +79,13 @@ class FakeDeps implements LifecycleDeps {
   sources: FakeEventSource[] = [];
   scheduled: Array<() => void> = [];
   redrawCount = 0;
+  platform = platformOverLifecycleDeps(this);
+
+  /** A request to hand `dispatch` in a test that calls it directly. */
+  sendUpdate = () =>
+    this.platform.workspace.backupService.update("agent-11", {
+      stop_chats: false,
+    });
 
   async getJson(url: string): Promise<unknown | null> {
     this.getUrls.push(url);
@@ -196,52 +220,28 @@ describe("BackupHistoryModel", () => {
     expect(model.rangeText).toBe("Showing 1-1 of 40 backups");
   });
 
-  it("shows why backups were never set up, until a setup lands", async () => {
+  it("reads a workspace with no backups as one whose backups are off", async () => {
     const deps = new FakeDeps();
     const model = new BackupHistoryModel("agent-11", deps);
+    deps.getResponses.push({ is_configured: false });
 
-    deps.getResponses.push({
-      is_configured: false,
-      setup_failure: {
-        kind: "STORAGE_QUOTA",
-        detail: "Bucket create refused: storage quota exceeded",
-      },
-    });
     await model.loadPage();
-    expect(model.setupFailure).toEqual({
-      error: {
-        message:
-          "Your Imbue Cloud plan has no room for this workspace's backups.",
-        details: "Bucket create refused: storage quota exceeded",
-      },
-      isBugReportOffered: false,
-    });
-    expect(model.statusMessage).toBeNull();
 
-    // A cause Imbue Studio cannot name may be a bug.
-    deps.getResponses.push({
-      is_configured: false,
-      setup_failure: {
-        kind: "OTHER",
-        detail: "workspace never became reachable",
-      },
-    });
-    await model.loadPage();
-    expect(model.setupFailure?.isBugReportOffered).toBe(true);
+    expect(model.isBackupsConfigured).toBe(false);
+    expect(model.isUnconfiguredHere).toBe(true);
+    expect(model.statusMessage).toBe(
+      "Backups are turned off for this workspace.",
+    );
 
-    // A listing that cannot be read after the setup ran again leaves no stale notice.
-    deps.getResponses.push({ is_configured: true, snapshots_error: "boom" });
-    await model.loadPage();
-    expect(model.setupFailure).toBeNull();
-    expect(model.loadError?.details).toBe("boom");
-
+    // The next listing finds credentials: nothing of the first is kept.
     deps.getResponses.push({
       is_configured: true,
       snapshots: [],
       snapshots_total: 0,
     });
     await model.loadPage();
-    expect(model.setupFailure).toBeNull();
+
+    expect(model.isUnconfiguredHere).toBe(false);
   });
 
   it("pages by the fixed page size and gates Restore on the OFFLINE verdict", async () => {
@@ -344,8 +344,7 @@ describe("BackupOperationController", () => {
     deps.postResponses.push({ status: 409, body: { error: conflict } });
 
     controller.dispatch(
-      "/x",
-      {},
+      deps.sendUpdate,
       { label: "Working...", kind: "backup_update" },
     );
     await settle();
@@ -399,8 +398,7 @@ describe("BackupOperationController", () => {
       deps.postResponses.push(answer);
 
       controller.dispatch(
-        "/x",
-        {},
+        deps.sendUpdate,
         { label: "Working...", kind: "backup_update" },
       );
       await settle();
@@ -516,6 +514,31 @@ describe("BackupOperationController", () => {
     expect(successCount).toBe(1);
   });
 
+  it.each([
+    { status: "DONE", kind: "backup_update", is_done: true },
+    { status: "FAILED", kind: "backup_update", error: "it broke" },
+    { status: "CANCELLED", kind: "backup_update" },
+  ])(
+    "reads the workspace again when a task the backend ran ends as $status, and not while it runs",
+    async (ending) => {
+      const deps = new FakeDeps();
+      const refresh = vi.spyOn(deps.platform.workspace.readings, "refresh");
+      const controller = new BackupOperationController("agent-11", deps);
+      deps.postResponses.push({ status: 202, body: null });
+      controller.startUpdate();
+      await settle();
+
+      deps.getResponses.push({ status: "RUNNING" });
+      await controller.pollOnce();
+      expect(refresh).not.toHaveBeenCalled();
+
+      deps.getResponses.push(ending);
+      await controller.pollOnce();
+      expect(controller.isRunning).toBe(false);
+      expect(refresh).toHaveBeenCalledExactlyOnceWith("agent-11");
+    },
+  );
+
   it("offers the stop-chats retry only when this page dispatched the operation", async () => {
     const deps = new FakeDeps();
     const controller = new BackupOperationController("agent-11", deps);
@@ -607,8 +630,7 @@ describe("BackupOperationController", () => {
     const controller = new BackupOperationController("agent-11", deps);
     deps.postResponses.push({ status: 202, body: null });
     controller.dispatch(
-      "/x",
-      {},
+      deps.sendUpdate,
       { label: "Working...", kind: "backup_update" },
     );
     await settle();
@@ -637,8 +659,7 @@ describe("BackupOperationController", () => {
     const controller = new BackupOperationController("agent-11", deps);
     deps.postResponses.push({ status: 202, body: null });
     controller.dispatch(
-      "/x",
-      {},
+      deps.sendUpdate,
       { label: "Working...", kind: "backup_update" },
     );
     await settle();
@@ -659,8 +680,7 @@ describe("BackupOperationController", () => {
     const controller = new BackupOperationController("agent-11", deps);
     deps.postResponses.push({ status: 202, body: null });
     controller.dispatch(
-      "/x",
-      {},
+      deps.sendUpdate,
       { label: "Updating...", isCancellable: true, kind: "backup_update" },
     );
     await settle();
@@ -957,89 +977,14 @@ describe("backup operation failures", () => {
       error: "The backup worker failed unexpectedly: boom",
       failure_reason: null,
     });
-    await controller.pollOnce();
+    deps.runScheduled();
+    await settle();
 
     expect(controller.error).toEqual({
       message:
         "Couldn't turn backups off for this workspace. *Press Save to try again.* If this persists, report a bug.",
       details: "The backup worker failed unexpectedly: boom",
     });
-  });
-
-  it("runs a failed setup again from the Backups page, offering it again if that fails too", async () => {
-    const deps = new FakeDeps();
-    const controller = new BackupOperationController("agent-11", deps);
-    deps.postResponses.push({ status: 202, body: null });
-    controller.startSetupRetry();
-    await settle();
-    expect(deps.postCalls[0].url).toBe(
-      "/api/v1/workspaces/agent-11/backup-service/setup/retry",
-    );
-
-    deps.getResponses.push({
-      status: "FAILED",
-      kind: "backup_configure",
-      error: "restic init failed (exit 1): permission denied",
-    });
-    await controller.pollOnce();
-    expect(controller.error?.message).toBe(
-      "Couldn't set up backups for this workspace. Try again. If this persists, report a bug.",
-    );
-    expect(controller.isRetryOffered).toBe(true);
-  });
-
-  it("says a setup the plan has no room for in the plan's words, asking for no bug report", async () => {
-    const deps = new FakeDeps();
-    const controller = new BackupOperationController("agent-11", deps);
-    deps.postResponses.push({ status: 202, body: null });
-    controller.startSetupRetry();
-    await settle();
-    deps.getResponses.push({
-      status: "FAILED",
-      kind: "backup_configure",
-      error: "bucket create: storage quota exceeded",
-      failure_reason: "STORAGE_QUOTA_EXCEEDED",
-    });
-    await controller.pollOnce();
-
-    expect(controller.error).toEqual({
-      message:
-        "Your Imbue Cloud plan has no room for this workspace's backups.",
-      details: "bucket create: storage quota exceeded",
-    });
-    expect(controller.isErrorReportOffered).toBe(false);
-  });
-
-  it("words the Backups page's setup refusals as a setup", async () => {
-    const deps = new FakeDeps();
-    const controller = new BackupOperationController("agent-11", deps);
-    deps.postResponses.push({
-      status: 404,
-      body: {
-        error: "No failed backup setup to retry for agent-11",
-        code: "NO_SETUP_TO_RETRY",
-      },
-    });
-    controller.startSetupRetry();
-    await settle();
-    expect(controller.error?.message).toBe(
-      "This workspace's backups may already be set up. *Reload the page to check.*",
-    );
-    expect(controller.error?.details).toContain("No failed backup setup");
-    expect(controller.isErrorReportOffered).toBe(false);
-
-    deps.postResponses.push({
-      status: 502,
-      body: {
-        error: "Workspace agent-11 has no discovered host",
-        code: "WORKSPACE_MACHINE_NOT_FOUND",
-      },
-    });
-    controller.startSetupRetry();
-    await settle();
-    expect(controller.error?.message).toContain(
-      "so it can't set up its backups.",
-    );
   });
 
   it("carries the programs a finished restore left down", async () => {
@@ -1651,6 +1596,117 @@ describe("RecoveryModel", () => {
 });
 
 describe("BackupSettingsModel", () => {
+  /** A model whose workspace's own account of its backups was last read as
+   * `state`. `isCurrent` is whether the workspace answered the last read. */
+  function modelReading(
+    state: BackupState,
+    isCurrent = true,
+  ): {
+    deps: FakeDeps;
+    model: BackupSettingsModel;
+  } {
+    const deps = new FakeDeps();
+    deps.platform = withBackupReadings(deps.platform, {
+      "agent-11": { state, isCurrent, storageSupplyFailure: null },
+    });
+    return { deps, model: new BackupSettingsModel("agent-11", deps) };
+  }
+
+  it("does not say backups are turned off, as the check words no credentials, for a workspace that names a destination", async () => {
+    const notConfigured = {
+      check_state: "PROBLEMS",
+      problems: ["NOT_CONFIGURED", "SERVICE_NOT_RUNNING"],
+    };
+    const awaiting = modelReading(awaitingStorageState());
+    awaiting.deps.checkResponses.push(notConfigured);
+    await awaiting.model.loadCheck();
+    const off = modelReading(
+      backupState({
+        destination: "NONE",
+        is_configured: false,
+        setup: { state: "NONE" },
+      }),
+    );
+    off.deps.checkResponses.push(notConfigured);
+    await off.model.loadCheck();
+    const olderDeps = new FakeDeps();
+    olderDeps.checkResponses.push(notConfigured);
+    const older = new BackupSettingsModel("agent-11", olderDeps);
+    await older.loadCheck();
+
+    expect(awaiting.model.problemLines).toHaveLength(1);
+    expect(awaiting.model.problemLines[0]).toContain("is not running");
+    // Turned off, and a workspace that gives no account of its own: as the check words it.
+    for (const model of [off.model, older]) {
+      expect(model.problemLines).toHaveLength(2);
+      expect(model.problemLines[0]).toContain("Backups are turned off");
+    }
+  });
+
+  it("leaves a destination that is not set up yet to the workspace's own account, and says backups are off only when none is named", async () => {
+    const pending = modelReading(
+      backupState({
+        is_configured: false,
+        setup: { state: "INITIALIZING", finished_at: null },
+      }),
+    );
+    pending.deps.getResponses.push({ is_configured: false, snapshots: [] });
+    await pending.model.loadSnapshots();
+    expect(pending.model.statusLine).toBe("");
+    expect(pending.model.emptyHistoryMessage).toBe("No backups yet.");
+
+    const off = modelReading(
+      backupState({
+        destination: "NONE",
+        is_configured: false,
+        setup: { state: "NONE" },
+      }),
+    );
+    off.deps.getResponses.push({ is_configured: false, snapshots: [] });
+    await off.model.loadSnapshots();
+    expect(off.model.statusLine).toBe(
+      "Backups are turned off for this workspace.",
+    );
+    expect(off.model.emptyHistoryMessage).toContain("Backups are turned off");
+  });
+
+  it("takes the verification flag from the workspace's own account of its backups, over the check's", async () => {
+    const { deps, model } = modelReading(
+      backupState({ is_verification_enabled: false }),
+    );
+    deps.checkResponses.push({
+      check_state: "OK",
+      is_verification_enabled: true,
+    });
+    await model.loadCheck();
+
+    expect(model.isVerificationEnabled).toBe(false);
+    expect(
+      new BackupSettingsModel("agent-11", new FakeDeps()).isVerificationEnabled,
+    ).toBe(true);
+  });
+
+  it("shows a verification change queued for a workspace that has stopped answering, over what the workspace last said", async () => {
+    const { deps, model } = modelReading(
+      backupState({ is_verification_enabled: true }),
+      false,
+    );
+    deps.checkResponses.push(
+      { check_state: "OFFLINE", is_verification_enabled: true },
+      { check_state: "OFFLINE", is_verification_enabled: false },
+    );
+    deps.postResponses.push({ status: 200, body: { enabled: false } });
+    await model.loadCheck();
+    expect(model.isVerificationEnabled).toBe(true);
+
+    await model.toggleVerification();
+
+    expect(deps.postCalls.at(-1)?.url).toContain("/backup-service/verification");
+    expect(deps.postCalls.at(-1)?.body).toEqual({ enabled: false });
+    expect(model.verificationError).toBeNull();
+    expect(model.isVerificationEnabled).toBe(false);
+  });
+
   it("keeps the fast snapshot half readable when the slow check half never answers", async () => {
     const deps = new FakeDeps();
     const model = new BackupSettingsModel("agent-11", deps);
@@ -1827,6 +1883,43 @@ describe("BackupSettingsModel", () => {
       details: "HTTP 500",
     });
     expect(model.isVerificationPending).toBe(false);
+    expect(model.isVerificationRetryOffered).toBe(true);
+  });
+
+  it("says that the window's login has lapsed when that is what refused a verification change, and offers no retry", async () => {
+    const deps = new FakeDeps();
+    const model = new BackupSettingsModel("agent-11", deps);
+    deps.postResponses.push({
+      status: 401,
+      body: { error: "Not authenticated" },
+    });
+
+    await model.toggleVerification();
+
+    expect(model.verificationError).toEqual({
+      message: WINDOW_LOGIN_LAPSED_SENTENCE,
+      details: "HTTP 401\nNot authenticated",
+    });
+    expect(model.isVerificationReconnectNeeded).toBe(true);
+    expect(model.isVerificationRetryOffered).toBe(false);
+  });
+
+  it("says in the refusal's words that a workspace is too new to have its verification changed, and offers no retry", async () => {
+    const deps = new FakeDeps();
+    const model = new BackupSettingsModel("agent-11", deps);
+    deps.postResponses.push({
+      status: 409,
+      body: {
+        error: NEWER_WORKSPACE_SENTENCE,
+        code: "NEWER_WORKSPACE",
+        remedy: "UPDATE_APP",
+      },
+    });
+
+    await model.toggleVerification();
+
+    expect(model.verificationError?.message).toBe(NEWER_WORKSPACE_SENTENCE);
+    expect(model.isVerificationRetryOffered).toBe(false);
   });
 
   it("says when the check reached no verdict, and clears it once a re-check does", async () => {
@@ -1907,6 +2000,20 @@ describe("the backup settings actions", () => {
     expect(deps.postCalls[1].body).toEqual({ stop_chats: true });
   });
 
+  it("watches nothing of a storage change whose page was left before the change had started", async () => {
+    const deps = new FakeDeps();
+    const controller = new BackupOperationController("agent-11", deps);
+    deps.postResponses.push({ status: 202, body: null });
+
+    controller.startStorageChange("API_KEY", "RESTIC_REPOSITORY=s3:example\n");
+    controller.stop();
+    await settle();
+
+    expect(deps.postCalls).toHaveLength(1);
+    expect(deps.scheduled).toEqual([]);
+    expect(deps.sources).toEqual([]);
+  });
+
   it("routes a storage change to configure, and turning backups off to disable", async () => {
     const deps = new FakeDeps();
     const controller = new BackupOperationController("agent-11", deps);
@@ -1929,6 +2036,195 @@ describe("the backup settings actions", () => {
       "/api/v1/workspaces/agent-11/backup-service/disable",
     );
     expect(deps.postCalls[1].body).toEqual({});
+  });
+});
+
+describe("BackupOperationController, for a workspace that sets up its own backups", () => {
+  /** Deps whose workspace answers each write of its destination with `answer`. */
+  function depsWithRoutes(answer: () => Response): {
+    deps: FakeDeps;
+    sent: Array<{ line: string; body: unknown }>;
+  } {
+    const deps = new FakeDeps();
+    const sent: Array<{ line: string; body: unknown }> = [];
+    deps.platform = platformOverLifecycleDeps(
+      deps,
+      workspaceRoutesFetch(BACKUP_OPERATIONS, (method, path, body) => {
+        sent.push({ line: `${method} ${path}`, body });
+        return answer();
+      }),
+    );
+    return { deps, sent };
+  }
+
+  it("names the destination to the workspace, and asks the app's backend nothing", async () => {
+    const { deps, sent } = depsWithRoutes(() =>
+      forwardedResponse(
+        backupState({ setup: { state: "INITIALIZING", finished_at: null } }),
+        202,
+      ),
+    );
+    const controller = new BackupOperationController("agent-11", deps);
+    let successCount = 0;
+    controller.onSuccess = () => {
+      successCount += 1;
+    };
+
+    controller.startStorageChange("API_KEY", "RESTIC_REPOSITORY=s3:example\n");
+    await settle();
+
+    expect(controller.error).toBeNull();
+    expect(controller.isRunning).toBe(false);
+    expect(controller.successMessage).toBe("Your backup settings were updated.");
+    expect(successCount).toBe(1);
+    expect(sent).toEqual([
+      {
+        line: "PUT /api/workspace/backups/destination",
+        body: {
+          destination: "OWN_STORAGE",
+          own_storage: { repository: "s3:example", backend_env: {} },
+        },
+      },
+    ]);
+    expect(deps.postCalls).toEqual([]);
+    expect(deps.getUrls).toEqual([]);
+  });
+
+  it("turns backups off by naming no destination", async () => {
+    const { deps, sent } = depsWithRoutes(() =>
+      forwardedResponse(backupState({ destination: "NONE" })),
+    );
+    const controller = new BackupOperationController("agent-11", deps);
+
+    controller.startStorageChange("NONE", "");
+    await settle();
+
+    expect(controller.successMessage).toBe(
+      "Backups are now turned off for this workspace.",
+    );
+    expect(sent.map((request) => request.body)).toEqual([
+      { destination: "NONE" },
+    ]);
+  });
+
+  it("says which backup task holds the workspace when the change is refused for it, and offers no report", async () => {
+    const { deps } = depsWithRoutes(() =>
+      leaseHeldRefusal({ holder: "restore", taken_at: 1, expires_at: 2 }),
+    );
+    const controller = new BackupOperationController("agent-11", deps);
+
+    controller.startStorageChange("NONE", "");
+    await settle();
+
+    expect(controller.error?.message).toBe(
+      "A restore is running in this workspace. Wait for it to finish, then try again.",
+    );
+    expect(controller.isErrorReportOffered).toBe(false);
+    expect(controller.isRunning).toBe(false);
+  });
+
+  it.each([
+    ["turning its backups on", "IMBUE_CLOUD"],
+    ["turning its backups off", "NONE"],
+  ])(
+    "says a workspace that cannot be reached could not be reached, for %s, and offers no report",
+    async (_name, provider) => {
+      const deps = new FakeDeps();
+      deps.platform = platformOverLifecycleDeps(deps, () =>
+        Promise.reject(new TypeError("Failed to fetch")),
+      );
+      const controller = new BackupOperationController("agent-11", deps);
+
+      controller.startStorageChange(provider, "");
+      await settle();
+
+      expect(controller.error).toEqual({
+        message:
+          "Imbue Studio couldn't reach this workspace to change its backups. " +
+          "*Make sure the workspace is running, then try again.*",
+        details: expect.stringContaining("Failed to fetch") as string,
+      });
+      expect(controller.isErrorReportOffered).toBe(false);
+      expect(controller.isRunning).toBe(false);
+      expect(deps.postCalls).toEqual([]);
+    },
+  );
+
+  it("says to sign in again when the app cannot use the account's sign-in to get the storage", async () => {
+    const deps = new FakeDeps();
+    const routes = workspaceRoutesFetch(BACKUP_OPERATIONS, (method) =>
+      forwardedResponse(awaitingStorageState(), method === "PUT" ? 202 : 200),
+    );
+    const rejected =
+      "Imbue Cloud no longer accepts this account's sign-in. Sign in again.";
+    deps.platform = platformOverLifecycleDeps(deps, (path, init) =>
+      path.startsWith("/ui/api/passthrough/connector/")
+        ? Promise.resolve(
+            jsonResponse({ error: rejected, code: "SESSION_REJECTED" }, 409),
+          )
+        : routes(path, init),
+    );
+    deps.getResponses.push(
+      workspaceOptionsData({
+        agent_id: "agent-11",
+        current_account: {
+          user_id: "user-1",
+          email: "owner@example.com",
+          display_name: null,
+        },
+      }),
+    );
+    const controller = new BackupOperationController("agent-11", deps);
+
+    controller.startStorageChange("IMBUE_CLOUD", "");
+    await settle();
+
+    expect(controller.error?.message).toBe(
+      "Backing up to Imbue Cloud needs this workspace's account to be signed in. " +
+        "*Sign in again, then press Save.*",
+    );
+    expect(controller.error?.details).toContain(rejected);
+    expect(controller.isErrorReportOffered).toBe(false);
+    expect(controller.isRestartAppOffered).toBe(false);
+    expect(controller.isRunning).toBe(false);
+  });
+
+  it("says what the workspace found wrong with the storage as typed, and offers no report", async () => {
+    const { deps } = depsWithRoutes(() =>
+      forwardedResponse(
+        { detail: "repository must be one line.", code: "INVALID_DESTINATION" },
+        400,
+      ),
+    );
+    const controller = new BackupOperationController("agent-11", deps);
+
+    controller.startStorageChange("API_KEY", "RESTIC_REPOSITORY=s3:example\n");
+    await settle();
+
+    expect(controller.error?.message).toBe(
+      "This workspace can't use these storage settings: repository must be one line. " +
+        "*Correct them, then press Save.*",
+    );
+    expect(controller.isErrorReportOffered).toBe(false);
+    expect(controller.isRetryOffered).toBe(false);
+  });
+
+  it("says that the app is too old for a workspace on a newer template, and sends it nothing", async () => {
+    const deps = new FakeDeps();
+    deps.platform = platformOverLifecycleDeps(deps, () =>
+      Promise.resolve(
+        forwardedResponse({ schema: 1, operations: [], compatibility: 2 }),
+      ),
+    );
+    const controller = new BackupOperationController("agent-11", deps);
+
+    controller.startStorageChange("NONE", "");
+    await settle();
+
+    expect(controller.error?.message).toBe(NEWER_WORKSPACE_SENTENCE);
+    expect(controller.isRetryOffered).toBe(false);
+    expect(controller.isErrorReportOffered).toBe(false);
+    expect(deps.postCalls).toEqual([]);
   });
 });
 
@@ -1972,7 +2268,7 @@ describe("DestroyedWorkspacesModel.deleteBackup", () => {
   });
 });
 
-describe("browserLifecycleDeps postJson", () => {
+describe("a write through browserLifecycleDeps", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -1982,13 +2278,14 @@ describe("browserLifecycleDeps postJson", () => {
       async () => new Response("Bad Gateway", { status: 502 }),
     );
     vi.stubGlobal("fetch", respond);
-    const deps = browserLifecycleDeps(() => undefined);
+    const workspaces = browserLifecycleDeps(() => undefined).platform.lifecycle
+      .workspaces;
 
-    const failure = await deps.postJson("/x", {});
+    const failure = writeOutcome(await workspaces.destroy("agent-11"));
     respond.mockImplementation(
       async () => new Response('{"operation_id":"op-1"}', { status: 202 }),
     );
-    const success = await deps.postJson("/x", {});
+    const success = writeOutcome(await workspaces.destroy("agent-11"));
 
     expect(failure.status).toBe(502);
     expect(errorMessageFromBody(failure.body, "fallback")).toBe("Bad Gateway");
@@ -2003,9 +2300,10 @@ describe("browserLifecycleDeps postJson", () => {
       }),
     );
 
-    const outcome = await browserLifecycleDeps(() => undefined).postJson(
-      "/x",
-      {},
+    const outcome = writeOutcome(
+      await browserLifecycleDeps(
+        () => undefined,
+      ).platform.lifecycle.workspaces.destroy("agent-11"),
     );
 
     expect(outcome).toEqual({ status: 0, body: null });

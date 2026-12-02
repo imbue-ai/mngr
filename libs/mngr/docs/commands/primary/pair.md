@@ -6,7 +6,7 @@
 **Synopsis:**
 
 ```text
-mngr pair [SOURCE] [--source <SOURCE>] [--target <DIR>] [--sync-direction <DIR>] [--conflict <MODE>] [--include PATTERN] [--exclude PATTERN] [--[no-]start] [--[no-]ignore-archives] [--[no-]links]
+mngr pair [SOURCE] [--source <SOURCE>] [--target <DIR>] [--sync-direction <DIR>] [--conflict <MODE>] [--include PATTERN] [--exclude PATTERN] [--[no-]start] [--[no-]ignore-archives] [--[no-]links] [--[no-]local-deletions]
 ```
 
 Continuously sync files between an agent and local directory [experimental].
@@ -63,6 +63,7 @@ mngr pair [OPTIONS] SOURCE
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
 | `--links`, `--no-links` | boolean | Carry symbolic links inside the directories across. Turn off when the two sides are different machines, where a link's target need not mean the same thing on both. | `True` |
+| `--local-deletions`, `--no-local-deletions` | boolean | Carry deletions into the local target. With --no-local-deletions nothing in the local target is ever deleted: a file deleted on the agent's side stays here, and a file moved there leaves its old name here too. | `True` |
 | `--ignore-archives`, `--no-ignore-archives` | boolean | Pair as though these two paths had never been paired before. For a caller that just created one of the directories, where any archive from a previous pairing describes a directory that no longer exists. | `False` |
 | `--start`, `--no-start` | boolean | Automatically start the host if offline | `True` |
 
@@ -134,6 +135,12 @@ $ mngr pair my-agent --sync-direction=forward
 
 ```bash
 $ mngr pair my-agent --conflict=source
+```
+
+**Never delete local files**
+
+```bash
+$ mngr pair my-agent --no-local-deletions
 ```
 
 **Filter to specific host**

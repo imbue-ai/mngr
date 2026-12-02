@@ -3,6 +3,7 @@
 import importlib.resources
 import os
 import shlex
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from imbue.mngr import resources as _mngr_resources
+from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import build_background_tasks_supervisor_env
 from imbue.mngr.utils.testing import create_background_tasks_state_dir
@@ -110,3 +112,69 @@ def test_a_running_supervisor_records_what_its_app_server_lists_and_drops_it_onc
 
     assert recorded_line.split(" ", 1)[1] == "kind:SHELL native_type:backgroundTerminals\n"
     assert is_dropped
+
+
+@pytest.mark.tmux
+def test_a_running_supervisor_asks_its_app_server_only_while_a_turn_or_a_record_could_need_it(tmp_path: Path) -> None:
+    """One pass at launch, every cycle while a turn is open, one more after it closes or its end is recorded, and every cycle while a record remains."""
+    state_dir = create_background_tasks_state_dir(tmp_path / "state")
+    record_runs_log = tmp_path / "record_runs"
+    (state_dir / "commands" / RECORD_BACKGROUND_TASKS_SCRIPT_NAME).write_text(
+        f"with open({str(record_runs_log)!r}, 'a') as log:\n    log.write('run\\n')\nprint('recorded: none')\n"
+    )
+    cycles_log = tmp_path / "cycles"
+    wrapper_dir = tmp_path / "bin"
+    wrapper_dir.mkdir()
+    real_sleep = shutil.which("sleep")
+    assert real_sleep is not None
+    (wrapper_dir / "sleep").write_text(
+        f"#!/bin/sh\necho cycle >> {shlex.quote(str(cycles_log))}\nexec {shlex.quote(real_sleep)} 0.1\n"
+    )
+    (wrapper_dir / "sleep").chmod(0o755)
+    script = importlib.resources.files(_codex_resources) / "codex_background_tasks.sh"
+
+    def _count(log: Path) -> int:
+        return len(log.read_text().split()) if log.exists() else 0
+
+    def _wait_for_cycles(cycle_count: int) -> None:
+        target = _count(cycles_log) + cycle_count
+        assert poll_until(lambda: _count(cycles_log) >= target, timeout=30), "the supervisor stopped cycling"
+
+    with renamed_tmux_session() as (_old_name, new_name, pane_id):
+        env = build_background_tasks_supervisor_env(state_dir, pane_id)
+        env["PATH"] = f"{wrapper_dir}{os.pathsep}{env['PATH']}"
+        with importlib.resources.as_file(script) as script_path:
+            with running_background_tasks_supervisor(script_path, [new_name], env):
+                _wait_for_cycles(3)
+                runs_at_launch = _count(record_runs_log)
+
+                (state_dir / ACTIVE_MARKER_FILENAME).write_text("01a1f3aa-2f4b-73f1-bd7d-8062a3beb1f2\n")
+                _wait_for_cycles(3)
+                runs_with_a_turn_open = _count(record_runs_log)
+
+                (state_dir / ACTIVE_MARKER_FILENAME).unlink()
+                _wait_for_cycles(2)
+                runs_after_the_turn = _count(record_runs_log)
+                _wait_for_cycles(3)
+                runs_while_idle = _count(record_runs_log)
+
+                # A turn too short for any cycle to see it open still leaves its end recorded.
+                (state_dir / TURN_END_FILE_NAME).write_text("ended:1795099100 kind:FAILED native_type:other\n")
+                _wait_for_cycles(2)
+                runs_after_a_turn_no_cycle_saw = _count(record_runs_log)
+                _wait_for_cycles(3)
+                runs_while_idle_again = _count(record_runs_log)
+
+                record_path = state_dir / RECORD_DIR_NAME / "task-exec-5d2a9c4e"
+                record_path.parent.mkdir(exist_ok=True)
+                record_path.write_text("seen:1795099000 kind:SHELL native_type:backgroundTerminals\n")
+                _wait_for_cycles(3)
+                runs_with_a_record = _count(record_runs_log)
+
+    assert runs_at_launch == 1
+    assert runs_with_a_turn_open - runs_at_launch >= 2
+    assert runs_after_the_turn > runs_with_a_turn_open
+    assert runs_while_idle == runs_after_the_turn
+    assert runs_after_a_turn_no_cycle_saw == runs_while_idle + 1
+    assert runs_while_idle_again == runs_after_a_turn_no_cycle_saw
+    assert runs_with_a_record - runs_while_idle_again >= 2

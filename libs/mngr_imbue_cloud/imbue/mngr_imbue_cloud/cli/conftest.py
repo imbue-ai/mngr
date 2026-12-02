@@ -5,11 +5,20 @@ import json
 import threading
 from collections.abc import Callable
 from collections.abc import Iterator
+from collections.abc import Mapping
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
+from imbue.mngr.config.loader import get_or_create_profile_dir
 from imbue.mngr_imbue_cloud.cli.auth import _CallbackCaptureBox
 from imbue.mngr_imbue_cloud.cli.auth import _make_callback_handler_class
+from imbue.mngr_imbue_cloud.config import get_sessions_dir
+from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStore
+from imbue.mngr_imbue_cloud.connector.session_store import make_session_from_tokens
+from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
+from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 
 
 class _PublicProfileStubHandler(http.server.BaseHTTPRequestHandler):
@@ -183,6 +192,40 @@ class _SendVerificationConnectorStubHandler(_JsonConnectorStubHandler):
         self._send_json(200, payload)
 
 
+class _ScriptedConnectorStubHandler(_JsonConnectorStubHandler):
+    """Answers each ``"METHOD /path"`` with its scripted status and JSON body, and the token refresh a stored session needs.
+
+    Every scripted request is recorded as ``(method, path with its query string, JSON body or None)``.
+    """
+
+    answer_by_route: Mapping[str, tuple[int, Mapping[str, object]]] = {}
+    recorded_requests: list[tuple[str, str, object]] = []
+
+    def _answer(self, method: str) -> None:
+        raw_body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if method == "POST" and self.path == "/auth/session/refresh":
+            self._send_json(200, {"status": "OK", "tokens": {"access_token": "at-2", "refresh_token": "rt-2"}})
+            return
+        self.recorded_requests.append((method, self.path, json.loads(raw_body) if raw_body else None))
+        route = f"{method} {urlsplit(self.path).path}"
+        if route not in self.answer_by_route:
+            raise AssertionError(f"unexpected request {route}")
+        status_code, payload = self.answer_by_route[route]
+        self._send_json(status_code, dict(payload))
+
+    def do_GET(self) -> None:
+        self._answer("GET")
+
+    def do_PUT(self) -> None:
+        self._answer("PUT")
+
+    def do_POST(self) -> None:
+        self._answer("POST")
+
+    def do_DELETE(self) -> None:
+        self._answer("DELETE")
+
+
 @pytest.fixture
 def start_loopback_stub() -> Iterator[Callable[[type[http.server.BaseHTTPRequestHandler], str], str]]:
     """A starter that serves a handler class on a loopback port and returns its URL; every server stops at teardown."""
@@ -277,3 +320,44 @@ def password_auth_connector_stub(
         return start_loopback_stub(handler_class, "password-auth-stub-test"), recorded_requests
 
     return start
+
+
+@pytest.fixture
+def scripted_connector_stub(
+    start_loopback_stub: Callable[[type[http.server.BaseHTTPRequestHandler], str], str],
+) -> Callable[[Mapping[str, tuple[int, Mapping[str, object]]]], tuple[str, list[tuple[str, str, object]]]]:
+    """Start a loopback connector stub that answers each ``"METHOD /path"`` with the given status and JSON body.
+
+    Returns ``(base_url, recorded_requests)``; the list fills with
+    ``(method, path with its query string, JSON body or None)`` as requests arrive.
+    """
+
+    def start(
+        answer_by_route: Mapping[str, tuple[int, Mapping[str, object]]],
+    ) -> tuple[str, list[tuple[str, str, object]]]:
+        recorded_requests: list[tuple[str, str, object]] = []
+        handler_class = type(
+            "_ScopedScriptedConnectorStubHandler",
+            (_ScriptedConnectorStubHandler,),
+            {"answer_by_route": answer_by_route, "recorded_requests": recorded_requests},
+        )
+        return start_loopback_stub(handler_class, "scripted-connector-stub-test"), recorded_requests
+
+    return start
+
+
+@pytest.fixture
+def signed_in_account(temp_host_dir: Path) -> ImbueCloudAccount:
+    """An account with a session saved under the active mngr profile, whose access token needs a refresh."""
+    account = ImbueCloudAccount("alice@example.com")
+    ImbueCloudSessionStore(sessions_dir=get_sessions_dir(get_or_create_profile_dir(temp_host_dir))).save(
+        make_session_from_tokens(
+            user_id=SuperTokensUserId("user-1"),
+            email=account,
+            display_name=None,
+            access_token="stale-at",
+            refresh_token="rt-1",
+            profile_picture_url=None,
+        )
+    )
+    return account

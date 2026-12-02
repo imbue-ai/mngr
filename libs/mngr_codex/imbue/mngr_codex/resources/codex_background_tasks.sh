@@ -11,7 +11,9 @@
 #      $MNGR_AGENT_STATE_DIR/events/codex/common_transcript/events.jsonl.
 #      Only launched if the script is present in commands/ (provision() writes
 #      it when emit_common_transcript=True).
-#   3. Background task records: every pass, record_background_tasks.py rewrites
+#   3. Background task records: each pass while a turn is open, on the pass after
+#      one closes or a turn's end is recorded, and while any record remains,
+#      record_background_tasks.py rewrites
 #      $MNGR_AGENT_STATE_DIR/background_tasks/task-* from what codex's app-server
 #      lists, and each new outcome is logged.
 #
@@ -89,6 +91,10 @@ COMMON_TRANSCRIPT_SCRIPT="$MNGR_AGENT_STATE_DIR/commands/common_transcript.sh"
 USAGE_SCRIPT="$MNGR_AGENT_STATE_DIR/commands/codex_usage.sh"
 RECORD_SCRIPT="$MNGR_AGENT_STATE_DIR/commands/record_background_tasks.py"
 _LAST_RECORD_OUTCOME=""
+# Whether the previous cycle saw a turn open; true at launch, so the first cycle records.
+_IS_TURN_OPEN_LAST_CYCLE=true
+# The turn_end record the previous cycle read; the streamer rewrites it at every turn's end.
+_LAST_TURN_END=""
 _STREAM_PID=""
 _COMMON_TRANSCRIPT_PID=""
 _USAGE_PID=""
@@ -138,6 +144,33 @@ _record_background_tasks() {
     fi
 }
 
+# Whether this cycle should ask the app-server for background work: while a turn
+# is open, on the cycle after one closes or a turn's end is recorded (a failed
+# turn runs no Stop hook to record what it left running, and a short one can open
+# and close between two cycles), and while a record remains to refresh or drop.
+# Otherwise codex has no work left running that a pass could find, and an idle
+# agent skips the python start and the app-server round trip.
+_is_record_pass_needed() {
+    local is_turn_open=false is_turn_open_last_cycle="$_IS_TURN_OPEN_LAST_CYCLE" last_turn_end="$_LAST_TURN_END" record
+    if [ -e "$MNGR_AGENT_STATE_DIR/active" ]; then
+        is_turn_open=true
+    fi
+    _IS_TURN_OPEN_LAST_CYCLE="$is_turn_open"
+    _LAST_TURN_END=""
+    if [ -f "$MNGR_AGENT_STATE_DIR/turn_end" ]; then
+        IFS= read -r _LAST_TURN_END < "$MNGR_AGENT_STATE_DIR/turn_end" || :
+    fi
+    if [ "$is_turn_open" = true ] || [ "$is_turn_open_last_cycle" = true ] || [ "$_LAST_TURN_END" != "$last_turn_end" ]; then
+        return 0
+    fi
+    for record in "$MNGR_AGENT_STATE_DIR/background_tasks/task-"*; do
+        if [ -e "$record" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 _start_stream_if_needed
 _start_common_if_needed
 _start_usage_if_needed
@@ -167,7 +200,9 @@ while [ -n "$SESSION_ID" ] && tmux has-session -t "$SESSION_ID" 2>/dev/null; do
     _start_stream_if_needed
     _start_common_if_needed
     _start_usage_if_needed
-    _record_background_tasks
+    if _is_record_pass_needed; then
+        _record_background_tasks
+    fi
     sleep 5
 done
 

@@ -15,6 +15,7 @@
 import m from "mithril";
 import { getAppContext } from "../../app-context";
 import { InboxModel } from "../../models/inbox";
+import { getPlatform } from "../../platform/current";
 import { Icon16 } from "../components/Icon";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import { Spinner } from "../components/Spinner";
@@ -76,22 +77,27 @@ function eyebrow(model: InboxModel): m.Children {
   );
 }
 
+function loadingPane(): m.Children {
+  // The min-height keeps the card from opening as a strip: sized to a
+  // spinner alone it is barely one, so the request landing would blow it
+  // open from almost nothing. Roughly the height of a request, so what
+  // follows is a small settle rather than an expansion.
+  return m(
+    "div#request-popup-loading",
+    { class: "flex justify-center items-center pt-10 min-h-[220px]" },
+    m(Spinner, { size: "md" }),
+  );
+}
+
 function detailPane(model: InboxModel): m.Children {
-  if (!model.isListLoaded || model.isDetailLoading) {
-    // The min-height keeps the card from opening as a strip: sized to a
-    // spinner alone it is barely one, so the request landing would blow it
-    // open from almost nothing. Roughly the height of a request, so what
-    // follows is a small settle rather than an expansion.
-    return m(
-      "div#request-popup-loading",
-      { class: "flex justify-center items-center pt-10 min-h-[220px]" },
-      m(Spinner, { size: "md" }),
-    );
-  }
+  if (!model.isListLoaded || model.isDetailLoading) return loadingPane();
   if (model.detail !== null) return requestDetailView(model, model.detail);
   // A failed list load already says so above; claiming the queue is empty on
   // top of that would contradict it.
   if (model.listErrorMessage !== null) return null;
+  // Pending requests nothing has read yet are not an empty queue: the page
+  // opens on the first of them once they are read.
+  if (!getPlatform().machine.requests.hasReadPending()) return loadingPane();
   return m("p", { class: "py-8 text-center type-body text-secondary" }, "You're all caught up — no pending requests.");
 }
 
@@ -115,6 +121,13 @@ function requestedSelection(): string | null {
   return typeof selected === "string" && selected !== "" ? selected : null;
 }
 
+/** The workspace the popup floats over, which the route names; null when it
+ * was opened over none. */
+function openedOverWorkspaceId(): string | null {
+  const workspace = m.route.param("workspace");
+  return typeof workspace === "string" && workspace !== "" ? workspace : null;
+}
+
 function InboxPageComponent(): m.Component {
   let model: InboxModel | null = null;
   // The ?selected the popup has already acted on: a second entry point (a
@@ -126,6 +139,8 @@ function InboxPageComponent(): m.Component {
     oninit() {
       const { shell, stores } = getAppContext();
       const activeModel = new InboxModel({
+        workspaceIdOf: (requestId) => stores.requests.workspaceIdOf(requestId),
+        openedOverWorkspaceId,
         // The review is over (the request is answered, or the user closed one
         // the page can't show): back to the pane it was opened from (on its
         // list while other requests are still waiting, on Add connection once
@@ -136,9 +151,11 @@ function InboxPageComponent(): m.Component {
         },
         onResolved: (resolved) => shell.notifyRequestResolved(resolved),
         onGone: (requestId) => shell.forgetWaitingRequest(requestId),
+        onDenialNotRecorded: () => shell.reloadWaitingRequests(),
+        onPermissionsChangedWithoutVerdict: () => shell.reloadWaitingRequests(),
         redraw: () => m.redraw(),
       });
-      activeModel.markPendingSetSeen(stores.requests.requestIds);
+      activeModel.markPendingSetSeen(stores.requests.requestIds, stores.requests.lapsedRequestIds);
       model = activeModel;
       honoredSelection = requestedSelection();
       // The URL already names the request, so its detail does not wait behind
@@ -167,8 +184,10 @@ function InboxPageComponent(): m.Component {
       }
       // Every channel `requests` message redraws mithril, so reconciling from
       // the store here keeps the popup live without its own subscription.
-      if (activeModel.isListLoaded)
-        void activeModel.refreshIfPendingChanged(getAppContext().stores.requests.requestIds);
+      if (activeModel.isListLoaded) {
+        const requests = getAppContext().stores.requests;
+        void activeModel.refreshIfPendingChanged(requests.requestIds, requests.lapsedRequestIds);
+      }
 
       return m("div#request-popup", { class: "flex flex-col gap-3" }, [
         eyebrow(activeModel),

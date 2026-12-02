@@ -36,6 +36,7 @@ from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationError
 from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
 from imbue.mngr_latchkey.store import LatchkeyPermissionsConfig
 from imbue.mngr_latchkey.store import LatchkeyStoreError
+from imbue.mngr_latchkey.store import host_policy_lock
 from imbue.mngr_latchkey.store import load_permissions
 from imbue.mngr_latchkey.store import permissions_path_for_host
 from imbue.mngr_latchkey.store import read_permissions_format_version
@@ -76,18 +77,36 @@ def migrate_permissions(
     its stamp arrives with the policy when one is adopted from its machine, or
     is written when a policy is first created for it.
 
+    The file is held from the read of its stamp to the last write
+    (:func:`~imbue.mngr_latchkey.store.host_policy_lock`), so a change of the
+    host's agents made meanwhile is not written over.
+
     Raises:
         PermissionsFormatNewerError: when the policy is stamped newer than
             ``migrations`` know, so only a newer build can read it.
         PermissionsMigrationError: when the policy or its stamp cannot be read
             or written, ``migrations`` are not numbered consecutively from 1,
             or a migration fails.
+        LatchkeyStoreError: when the file is still being changed by something
+            else when the wait for it runs out.
     """
     _validate_migration_sequence(migrations)
+    if not permissions_path_for_host(data_dir, host_id).is_file():
+        return False
+    with host_policy_lock(data_dir, host_id):
+        return _migrate_permissions_holding_the_file(data_dir, host_id, context, migrations)
+
+
+def _migrate_permissions_holding_the_file(
+    data_dir: Path,
+    host_id: HostId,
+    context: PermissionsMigrationContext,
+    migrations: Sequence[PermissionsMigration],
+    # whether the policy was rewritten
+) -> bool:
+    """:func:`migrate_permissions`, for a caller that holds the host's file and found it there."""
     target_version = latest_permissions_format_version(migrations)
     permissions_path = permissions_path_for_host(data_dir, host_id)
-    if not permissions_path.is_file():
-        return False
     try:
         recorded_version = read_permissions_format_version(data_dir, host_id)
     except LatchkeyStoreError as e:

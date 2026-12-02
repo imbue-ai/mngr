@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the doorway's agent listener and signed listener on the docker bridge
+After=nftables.service
+Before=docker.service imbue-doorway.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={{ nft_binary_path }} -f /etc/nftables.d/mngr-bridge-services.nft
+
+[Install]
+WantedBy=multi-user.target

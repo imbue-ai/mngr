@@ -69,10 +69,8 @@ def test_ui_index_inlines_bootstrap_and_hashed_asset_tags(tmp_path: Path, monkey
     assert '<link rel="stylesheet" href="/_static/ui/assets/boot-DeF456.css">' in html
     # Non-entry chunks are not emitted as tags.
     assert "chunk-XyZ789" not in html
-    # The embed contract is an ES module the workspace frame imports on mount: preloaded, never
-    # run as a classic script.
-    assert '<link rel="modulepreload" href="/_static/embed_contract.js">' in html
-    assert '<script src="/_static/embed_contract.js"></script>' not in html
+    # The embed contract is part of the bundle, so the page asks for no copy of its own.
+    assert "embed_contract.js" not in html
     # The bootstrap document is inlined with the full snapshot.
     assert "window.__MINDS_BOOTSTRAP__ = " in html
     bootstrap_json = html.split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0]
@@ -209,7 +207,10 @@ def test_ui_blueprint_registers_index_ws_and_area_stubs(tmp_path: Path) -> None:
     # module dropped from create_ui_blueprint's fan-out fails here.
     assert "/ui/api/create/form-defaults" in rules
     assert "/ui/api/settings" in rules
-    assert "/ui/api/inbox" in rules
+    assert "/ui/api/inbox/resolutions" in rules
+    assert "/ui/api/requests" in rules
+    assert "/ui/api/this-computer" in rules
+    assert "/ui/api/workspaces/<agent_id>/machine/snapshot" in rules
     assert "/ui/api/onboarding/consent" in rules
     assert any(rule.startswith("/ui/api/workspaces/") for rule in rules)
     assert any(rule.startswith("/ui/api/destroyed-workspaces/") for rule in rules)

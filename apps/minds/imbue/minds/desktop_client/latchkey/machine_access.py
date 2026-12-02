@@ -49,7 +49,6 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
-from imbue.minds.desktop_client.latchkey.failure_copy import MACHINE_STORE_UNREADABLE_SENTENCE
 from imbue.minds.desktop_client.latchkey.permission_overview import resolve_workspace_host_id
 from imbue.minds.desktop_client.provider_display import friendly_provider_label
 from imbue.minds.desktop_client.ui_models import ErrorRemedy
@@ -127,7 +126,7 @@ class MachineRecordedAsNewerError(MachineUnreachableError):
 
 
 _MACHINE_STORE_UNREADABLE: Final[UserFacingFailure] = UserFacingFailure(
-    message=MACHINE_STORE_UNREADABLE_SENTENCE, remedy=None
+    message="Imbue Studio can't read this workspace's connections right now. Try again in a moment.", remedy=None
 )
 _PROVIDER_NOT_KNOWN_YET: Final[UserFacingFailure] = UserFacingFailure(
     message="Imbue Studio is still locating the machine this workspace runs on. Try again in a moment.",

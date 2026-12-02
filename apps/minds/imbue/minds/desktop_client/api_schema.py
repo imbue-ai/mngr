@@ -50,10 +50,10 @@ from pydantic import Field
 
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.minds.desktop_client.api_auth import require_api_or_cookie_auth
+from imbue.minds.desktop_client.api_models import AccountHostedWorkspacesResponse
 from imbue.minds.desktop_client.api_models import AccountKeybindingsPutRequest
 from imbue.minds.desktop_client.api_models import AccountKeybindingsResponse
 from imbue.minds.desktop_client.api_models import AccountShareRemovedResponse
-from imbue.minds.desktop_client.api_models import AccountSharesResponse
 from imbue.minds.desktop_client.api_models import AccountsResponse
 from imbue.minds.desktop_client.api_models import AgentFolderSyncsResponse
 from imbue.minds.desktop_client.api_models import AgentNotificationReadRequest
@@ -186,7 +186,9 @@ _ROUTE_MODELS: Final[Mapping[tuple[str, str], _RouteModels]] = {
     ("GET", "/api/v1/workspaces"): _RouteModels(response_model=WorkspaceListResponse),
     ("GET", "/api/v1/workspaces/cloud-accounts"): _RouteModels(response_model=CloudAccountsResponse),
     ("GET", "/api/v1/accounts"): _RouteModels(response_model=AccountsResponse),
-    ("GET", "/api/v1/account-shares/{account_id}"): _RouteModels(response_model=AccountSharesResponse),
+    ("GET", "/api/v1/account-shares/{account_id}/hosted"): _RouteModels(
+        response_model=AccountHostedWorkspacesResponse
+    ),
     ("DELETE", "/api/v1/account-shares/{account_id}/{host_id}"): _RouteModels(
         response_model=AccountShareRemovedResponse
     ),
@@ -273,9 +275,6 @@ _ROUTE_MODELS: Final[Mapping[tuple[str, str], _RouteModels]] = {
         request_model=BackupServiceConfigureRequest, response_model=OperationHandleResponse, success_status=202
     ),
     ("POST", "/api/v1/workspaces/{agent_id}/backup-service/disable"): _RouteModels(
-        response_model=OperationHandleResponse, success_status=202
-    ),
-    ("POST", "/api/v1/workspaces/{agent_id}/backup-service/setup/retry"): _RouteModels(
         response_model=OperationHandleResponse, success_status=202
     ),
     ("POST", "/api/v1/workspaces/{agent_id}/backup-service/verification"): _RouteModels(

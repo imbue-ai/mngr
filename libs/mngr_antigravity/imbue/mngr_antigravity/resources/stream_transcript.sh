@@ -13,8 +13,9 @@
 # $MNGR_AGENT_STATE_DIR/logs/antigravity_transcript/events.jsonl -- in the same
 # shape the old JSONL had, so common_transcript.sh converts them unchanged. The
 # Python decoder owns conversation discovery (from the capture-hook ids file),
-# per-conversation step offsets, and the protobuf decode; this script only
-# guards python3 and loops it.
+# per-conversation step offsets, and the protobuf decode; this script guards
+# python3 and loops it, starting the decoder only when the ids file or one of
+# the listed conversations' .db or WAL files was written since its last pass.
 #
 # Usage: stream_transcript.sh [--single-pass]
 #
@@ -27,7 +28,15 @@ set -euo pipefail
 AGENT_DATA_DIR="${MNGR_AGENT_STATE_DIR:?MNGR_AGENT_STATE_DIR must be set}"
 APP_DATA_DIR="${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}"
 DECODER="$AGENT_DATA_DIR/commands/decode_agy_transcript.py"
+# Kept in sync with the ids file decode_agy_transcript.py reads.
+CONVERSATION_IDS_FILE="$AGENT_DATA_DIR/antigravity_conversation_ids"
 POLL_INTERVAL=1
+# Marked at the start of each daemon pass; see mngr_common_transcript_changed_since.
+PASS_STAMP_FILE="$AGENT_DATA_DIR/.stream_transcript_pass_stamp"
+
+# Whether the daemon's next cycle must run a pass whatever the stamp says: at
+# startup, and after a decode pass that failed.
+_IS_PASS_FORCED=true
 
 # Configure and source the shared logging library
 _MNGR_LOG_TYPE="stream_transcript"
@@ -35,6 +44,8 @@ _MNGR_LOG_SOURCE="logs/stream_transcript"
 _MNGR_LOG_FILE="$AGENT_DATA_DIR/events/logs/stream_transcript/events.jsonl"
 # shellcheck source=mngr_log.sh
 source "$MNGR_AGENT_STATE_DIR/commands/mngr_log.sh"
+# shellcheck source=mngr_common_transcript_lib.sh
+source "$MNGR_AGENT_STATE_DIR/commands/mngr_common_transcript_lib.sh"
 
 # Reading agy's SQLite conversation store requires python3 on the agent host
 # (the decoder is a dependency-free stdlib script). Fail loudly rather than
@@ -49,11 +60,35 @@ _run_one_cycle() {
     local stderr_file
     stderr_file=$(mktemp)
     if ! python3 "$DECODER" --state-dir "$AGENT_DATA_DIR" --app-data-dir "$APP_DATA_DIR" 2>"$stderr_file"; then
+        _IS_PASS_FORCED=true
         log_warn "decode pass failed: $(cat "$stderr_file")"
     elif [ -s "$stderr_file" ]; then
         log_warn "decode pass warning: $(cat "$stderr_file")"
     fi
     rm -f "$stderr_file"
+}
+
+# Whether the daemon's cycle has anything to do: a forced pass, or a write since
+# the last pass began to the ids file or to a listed conversation's .db or its
+# WAL file (agy writes in WAL mode, so a commit may not touch the .db itself).
+_is_daemon_pass_needed() {
+    [ "$_IS_PASS_FORCED" = true ] && return 0
+    local -a watched_files=("$CONVERSATION_IDS_FILE")
+    local conv_id
+    if [ -f "$CONVERSATION_IDS_FILE" ]; then
+        while IFS= read -r conv_id || [ -n "$conv_id" ]; do
+            conv_id="${conv_id//[[:space:]]/}"
+            [ -n "$conv_id" ] || continue
+            watched_files+=("$APP_DATA_DIR/conversations/$conv_id.db" "$APP_DATA_DIR/conversations/$conv_id.db-wal")
+        done < "$CONVERSATION_IDS_FILE"
+    fi
+    mngr_common_transcript_changed_since "$PASS_STAMP_FILE" "${watched_files[@]}"
+}
+
+_run_daemon_pass() {
+    _IS_PASS_FORCED=false
+    mngr_common_transcript_mark_pass "$PASS_STAMP_FILE"
+    _run_one_cycle
 }
 
 main() {
@@ -73,9 +108,12 @@ main() {
     fi
 
     log_info "Entering main loop"
+    mngr_common_transcript_open_poll_wait
     while true; do
-        _run_one_cycle
-        sleep "$POLL_INTERVAL"
+        if _is_daemon_pass_needed; then
+            _run_daemon_pass
+        fi
+        mngr_common_transcript_poll_wait "$POLL_INTERVAL"
     done
 }
 

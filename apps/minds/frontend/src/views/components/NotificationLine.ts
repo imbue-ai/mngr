@@ -6,7 +6,7 @@
 
 import m from "mithril";
 import type { IconName } from "./icons";
-import type { UiNotificationEntry } from "../../channel/messages";
+import type { UiNotificationEntry } from "../../platform/feed/messages";
 import { serviceMark } from "./ServiceMark";
 
 /** Coarse "when" label -- the feed is a glance surface, not a precise log.

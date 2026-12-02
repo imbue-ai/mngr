@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stands in for dpkg-query under the updater's tests: answers the state and the version of the doorway's package.
+root="${DW_TEST_ROOT:?}"
+
+# The one thing it is asked, whose two lines the updater reads as the state and the version.
+if [ "$#" -ne 4 ] || [ "$*" != '-W -f ${db:Status-Abbrev}\n${Version}\n imbue-doorway' ]; then
+  printf '%s\n' "the stand-in for dpkg-query knows no $*" >&2
+  exit 64
+fi
+if [ ! -e "$root/installed" ]; then
+  exit 1
+fi
+cat "$root/installed"

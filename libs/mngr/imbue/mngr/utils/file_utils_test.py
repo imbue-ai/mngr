@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from imbue.mngr.utils.file_utils import atomic_write
+from imbue.mngr.utils.file_utils import write_bytes_with_mode
 
 
 def test_atomic_write_creates_file(tmp_path: Path) -> None:
@@ -142,3 +143,16 @@ def test_atomic_write_preserves_symlink_permissions(tmp_path: Path) -> None:
     assert link.is_symlink()
     actual_mode = stat.S_IMODE(real_file.stat().st_mode)
     assert actual_mode == 0o644
+
+
+def test_write_bytes_with_mode_gives_a_new_file_and_one_already_there_the_mode(tmp_path: Path) -> None:
+    created = tmp_path / "created"
+    already_there = tmp_path / "already-there"
+    already_there.write_bytes(b"old")
+    already_there.chmod(0o644)
+
+    write_bytes_with_mode(created, b"secret", 0o600)
+    write_bytes_with_mode(already_there, b"secret", 0o640)
+
+    assert (created.read_bytes(), stat.S_IMODE(created.stat().st_mode)) == (b"secret", 0o600)
+    assert (already_there.read_bytes(), stat.S_IMODE(already_there.stat().st_mode)) == (b"secret", 0o640)

@@ -3,7 +3,7 @@
 // no neutral->accent pop-in). The channel's connect-time snapshot then keeps
 // the same stores current.
 
-import type { UiBootstrap } from "../channel/messages";
+import type { UiBootstrap } from "../platform/feed/messages";
 import { AccountsStore } from "./accounts";
 import { DeviceResourcesStore } from "./deviceResources";
 import { HealthStore } from "./health";
@@ -29,7 +29,6 @@ export interface BootContext {
   seed: {
     accent: string;
     isMac: boolean;
-    mngrForwardOrigin: string;
     isOnboardingComplete: boolean;
     /** The account the served URL resolved to: the window's account at first paint. */
     accountId: string;
@@ -65,7 +64,6 @@ export function bootFromBootstrap(bootstrap: UiBootstrap): BootContext {
     seed: {
       accent: bootstrap.seed.accent,
       isMac: bootstrap.seed.is_mac,
-      mngrForwardOrigin: bootstrap.seed.mngr_forward_origin,
       isOnboardingComplete: bootstrap.seed.is_onboarding_complete,
       accountId: bootstrap.seed.account_id,
     },
@@ -83,6 +81,6 @@ export function applySnapshotToStores(stores: AppStores, bootstrap: Pick<UiBoots
   stores.health.applyDiscoveryHealthMessage(snapshot.discovery_health);
   stores.health.applyEnvironmentMessage(snapshot.environment);
   for (const health of snapshot.health) stores.health.applyHealthMessage(health);
-  stores.updates.applyUpdatesMessage(snapshot.workspace_updates);
+  stores.updates.applyUpdateFactsMessage(snapshot.workspace_updates);
   stores.deviceResources.applyMessage(snapshot.device_resources);
 }

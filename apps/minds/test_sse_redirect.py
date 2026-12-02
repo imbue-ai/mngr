@@ -150,8 +150,7 @@ def test_sse_redirect_on_done(tmp_path: Path) -> None:
                 log_sink.put(LOG_SENTINEL)
 
                 # The creation page enters the workspace once its status poll
-                # sees DONE and its ask for the welcome-chat seed has answered
-                # (refused here: there is no workspace to seed): the shell
+                # sees DONE: the shell
                 # raises its cover and swaps the route under it. Entry is an
                 # in-app route change: the SPA
                 # extracts the agent id from the `/goto/<agent>/` redirect URL

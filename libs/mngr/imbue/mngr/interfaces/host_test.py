@@ -3,7 +3,9 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
+from imbue.mngr.errors import ParseSpecError
 from imbue.mngr.interfaces.host import AgentTmuxOptions
 from imbue.mngr.interfaces.host import NamedCommand
 from imbue.mngr.interfaces.host import UploadFileSpec
@@ -54,8 +56,37 @@ def test_upload_file_spec_from_string_handles_whitespace() -> None:
 
 
 def test_upload_file_spec_from_string_raises_without_colon() -> None:
-    with pytest.raises(ValueError, match="LOCAL:REMOTE format"):
+    with pytest.raises(ValueError, match="LOCAL:REMOTE or LOCAL:REMOTE:MODE format"):
         UploadFileSpec.from_string("/just/a/path")
+
+
+def test_upload_file_spec_from_string_names_no_mode_for_a_plain_pair() -> None:
+    assert UploadFileSpec.from_string("/local/path:/remote/path").mode is None
+
+
+@pytest.mark.parametrize("mode", ["600", "0600", "0755"])
+def test_upload_file_spec_from_string_reads_octal_digits_after_the_last_colon_as_the_mode(mode: str) -> None:
+    spec = UploadFileSpec.from_string(f"/local/path: /remote/path : {mode} ")
+    assert spec == UploadFileSpec(local_path=Path("/local/path"), remote_path=Path("/remote/path"), mode=mode)
+
+
+def test_upload_file_spec_refuses_a_mode_that_is_not_octal_digits() -> None:
+    with pytest.raises(ValidationError):
+        UploadFileSpec(local_path=Path("/local/path"), remote_path=Path("/remote/path"), mode="rw-------")
+
+
+@pytest.mark.parametrize("remote", ["/remote/a:b", "/remote/path:rw", "/remote/path:"])
+def test_upload_file_spec_from_string_keeps_a_colon_that_ends_in_no_mode_in_the_remote_path(remote: str) -> None:
+    spec = UploadFileSpec.from_string(f"/local/path:{remote}")
+    assert spec == UploadFileSpec(local_path=Path("/local/path"), remote_path=Path(remote))
+
+
+@pytest.mark.parametrize("mistyped_mode", ["0800", "06000", "60", "0o600", "0O600", "0o900"])
+def test_upload_file_spec_from_string_refuses_digits_after_the_last_colon_that_are_no_mode(
+    mistyped_mode: str,
+) -> None:
+    with pytest.raises(ParseSpecError, match="three or four octal digits"):
+        UploadFileSpec.from_string(f"/local/token.json:/remote/token.json:{mistyped_mode}")
 
 
 # === NamedCommand Tests ===

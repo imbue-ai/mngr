@@ -4,23 +4,27 @@ import shutil
 import subprocess
 import threading
 import tomllib
-from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 
+import httpx2
 import pytest
 from pydantic import Field
 
+from imbue.minds.desktop_client.api_models import SharingGrantsDocument
 from imbue.minds.desktop_client.data_types import ShareGatewayState
 from imbue.minds.desktop_client.identity_records import IdentityRecord
 from imbue.minds.desktop_client.share_materials_injection import MachineSharingLockRegistry
 from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatus
 from imbue.minds.desktop_client.share_materials_injection import ShareGrantsUnreadableError
+from imbue.minds.desktop_client.share_materials_injection import ShareGrantsWrite
 from imbue.minds.desktop_client.share_materials_injection import ShareInjectionError
 from imbue.minds.desktop_client.share_materials_injection import ShareStateUnreadError
+from imbue.minds.desktop_client.share_materials_injection import ShareWorkspaceTooNewError
+from imbue.minds.desktop_client.share_materials_injection import _is_grants_written_through_route
 from imbue.minds.desktop_client.share_materials_injection import build_share_env_text
 from imbue.minds.desktop_client.share_materials_injection import clear_share_materials_from_agent
 from imbue.minds.desktop_client.share_materials_injection import clear_share_publication_from_agent
@@ -29,14 +33,26 @@ from imbue.minds.desktop_client.share_materials_injection import parse_share_gat
 from imbue.minds.desktop_client.share_materials_injection import provision_share_files_in_agent
 from imbue.minds.desktop_client.share_materials_injection import read_share_gateway_status_from_agent
 from imbue.minds.desktop_client.share_materials_injection import read_share_grants_from_agent
+from imbue.minds.desktop_client.share_materials_injection import read_share_grants_text
+from imbue.minds.desktop_client.share_materials_injection import read_share_state
 from imbue.minds.desktop_client.share_materials_injection import read_share_state_from_agent
 from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
 from imbue.minds.desktop_client.share_materials_injection import render_share_identities_json
+from imbue.minds.desktop_client.share_materials_injection import write_share_files
+from imbue.minds.desktop_client.testing import WORKSPACE_STATUS_NOT_FOUND
 from imbue.minds.desktop_client.testing import exec_json_envelope
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
+from imbue.minds.desktop_client.testing import routing_workspace_forward
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.workspace_routes import BoundWorkspaceRoutes
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import bind_workspace_routes
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.mngr.primitives import AgentId
+from imbue.mngr_forward.proxy_pages import PROXY_REASON_HEADER
 
 # The grants write runs under `flock`, which util-linux provides in the Linux
 # containers the production path targets but macOS does not ship; the tests
@@ -67,10 +83,7 @@ class _ExecutingMngrCaller(MngrCaller):
         timeout: float | None = None,
         env_overrides: Mapping[str, str] | None = None,
         cwd: Path | None = None,
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
-        if on_process_claimed is not None:
-            on_process_claimed()
         completed = subprocess.run(
             ["bash", "-c", argv[2]],
             cwd=self.work_dir,
@@ -322,6 +335,75 @@ def test_read_share_grants_raises_on_an_unrecognized_exec_envelope() -> None:
 
     with pytest.raises(ShareInjectionError):
         read_share_grants_from_agent(AgentId(), caller, 5.0)
+
+
+_SHARING_ROUTE = ("GET", "/api/workspace/sharing")
+
+
+def _sharing_answer(grants: Mapping[str, object] | None, grants_error: str = "") -> httpx2.Response:
+    return httpx2.Response(200, json={"is_shared": True, "grants": grants, "grants_error": grants_error})
+
+
+def test_the_grants_of_a_workspace_that_serves_the_sharing_route_are_read_through_it_and_no_command_runs() -> None:
+    agent_id = AgentId()
+    caller = RecordingMngrCaller()
+    grants = {
+        "workspace": {"users": ["user-1"], "emails": ["a@example.com"], "email_domains": []},
+        "services": {"notes": {"users": [], "emails": [], "email_domains": ["example.org"]}},
+    }
+    requests, handler = routing_workspace_forward({_SHARING_ROUTE: _sharing_answer(grants)})
+    routes = bind_workspace_routes(make_fake_workspace_routes_client(handler), agent_id)
+
+    grants_text = read_share_grants_text(str(agent_id), caller, routes, 5.0)
+
+    assert grants_text is not None
+    assert tomllib.loads(grants_text) == grants
+    assert workspace_route_requests(requests) == [_SHARING_ROUTE]
+    assert caller.calls == []
+
+
+def test_a_workspace_whose_sharing_route_answers_no_grants_document_has_none() -> None:
+    agent_id = AgentId()
+    caller = RecordingMngrCaller()
+    _, handler = routing_workspace_forward({_SHARING_ROUTE: _sharing_answer(None)})
+    routes = bind_workspace_routes(make_fake_workspace_routes_client(handler), agent_id)
+
+    assert read_share_grants_text(str(agent_id), caller, routes, 5.0) is None
+    assert caller.calls == []
+
+
+@pytest.mark.parametrize(
+    "sharing_answer",
+    [
+        _sharing_answer(None, grants_error="UNREADABLE"),
+        httpx2.Response(500, json={"detail": "the grants could not be read", "code": "READ_FAILED"}),
+        httpx2.Response(502, headers={PROXY_REASON_HEADER: "UNREACHABLE"}),
+    ],
+)
+def test_grants_the_sharing_route_cannot_answer_are_an_error_and_the_command_is_not_run(
+    sharing_answer: httpx2.Response,
+) -> None:
+    agent_id = AgentId()
+    caller = RecordingMngrCaller()
+    _, handler = routing_workspace_forward({_SHARING_ROUTE: sharing_answer})
+    routes = bind_workspace_routes(make_fake_workspace_routes_client(handler), agent_id)
+
+    with pytest.raises(ShareInjectionError):
+        read_share_grants_text(str(agent_id), caller, routes, 5.0)
+
+    assert caller.calls == []
+
+
+def test_the_grants_of_a_workspace_from_before_the_sharing_route_are_read_by_the_command() -> None:
+    agent_id = AgentId()
+    grants_text = "[workspace]\nemails = []\n"
+    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout=exec_json_envelope(grants_text)))
+    requests, handler = routing_workspace_forward({}, status=WORKSPACE_STATUS_NOT_FOUND)
+    routes = bind_workspace_routes(make_fake_workspace_routes_client(handler), agent_id)
+
+    assert read_share_grants_text(str(agent_id), caller, routes, 5.0) == grants_text
+    assert workspace_route_requests(requests) == []
+    assert len(caller.calls) == 1
 
 
 def test_read_share_state_reports_no_document_when_absent(tmp_path: Path) -> None:
@@ -661,3 +743,59 @@ def test_read_share_gateway_status_is_none_on_exec_failure() -> None:
 
     assert read_share_gateway_status_from_agent(AgentId(), caller) is None
     assert caller.calls[0][-3:] == ["--no-start", "--format", "json"]
+
+
+def _too_new_workspace() -> tuple[list[httpx2.Request], RecordingMngrCaller, AgentId, BoundWorkspaceRoutes | None]:
+    """A workspace whose shell names a compatibility number this build does not know, and what it was sent."""
+    agent_id = AgentId()
+    requests, too_new_routes = too_new_workspace_routes_client()
+    return requests, RecordingMngrCaller(), agent_id, bind_workspace_routes(too_new_routes, agent_id)
+
+
+def test_the_share_state_of_a_workspace_that_is_too_new_is_not_read_by_route_or_by_command() -> None:
+    requests, caller, agent_id, routes = _too_new_workspace()
+
+    with pytest.raises(ShareStateUnreadError) as raised:
+        read_share_state(str(agent_id), caller, routes)
+
+    assert str(raised.value) == NEWER_WORKSPACE_SENTENCE
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []
+
+
+def test_the_grants_of_a_workspace_that_is_too_new_are_not_read_by_route_or_by_command() -> None:
+    requests, caller, agent_id, routes = _too_new_workspace()
+
+    # Its own error: a caller that reads an unreadable document as an empty one must not read this as one.
+    with pytest.raises(ShareWorkspaceTooNewError) as raised:
+        read_share_grants_text(str(agent_id), caller, routes, 5.0)
+
+    assert str(raised.value) == NEWER_WORKSPACE_SENTENCE
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []
+
+
+def test_the_grants_route_of_a_workspace_that_is_too_new_is_refused_and_not_left_to_the_command() -> None:
+    requests, _, agent_id, routes = _too_new_workspace()
+
+    with pytest.raises(ShareWorkspaceTooNewError) as raised:
+        _is_grants_written_through_route(
+            str(agent_id), ShareGrantsWrite(document=SharingGrantsDocument(), identities={}), routes
+        )
+
+    assert str(raised.value) == NEWER_WORKSPACE_SENTENCE
+    assert workspace_route_requests(requests) == []
+
+
+@pytest.mark.parametrize(
+    "grants_write", [None, ShareGrantsWrite(document=SharingGrantsDocument(), identities={})], ids=["env", "all"]
+)
+def test_no_share_file_is_written_into_a_workspace_that_is_too_new(grants_write: ShareGrantsWrite | None) -> None:
+    requests, caller, agent_id, routes = _too_new_workspace()
+
+    with pytest.raises(ShareWorkspaceTooNewError) as raised:
+        write_share_files(str(agent_id), grants_write, "export SHARE_WORKSPACE_DOMAIN=x\n", caller, routes)
+
+    assert str(raised.value) == NEWER_WORKSPACE_SENTENCE
+    assert workspace_route_requests(requests) == []
+    assert caller.calls == []

@@ -5,6 +5,7 @@ import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import { createEmptyStores } from "../../models/boot";
 import {
   buttonLabelled,
+  buttonLabels,
   jsonResponse,
   mountInBody,
   primaryButtonLabels,
@@ -65,6 +66,38 @@ describe("DestroyedWorkspacesPage", () => {
 
     expect(root.querySelector("#destroyed-workspaces-load-error")).toBeNull();
     expect(root.textContent).toContain("Old research box");
+  });
+
+  it("draws a row that offers no download with the backup's size, and says where the backup is downloaded", async () => {
+    const downloadHint =
+      "Download this backup from the Imbue Studio desktop app.";
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        jsonResponse({
+          retention_days: 30,
+          rows: [
+            {
+              ...DESTROYED_ROW,
+              account_label: "",
+              can_download: false,
+              size_display: "1.5 GB",
+              download_hint: downloadHint,
+            },
+          ],
+        }),
+      ),
+    );
+    const root = mountInBody(() => m(DestroyedWorkspacesPage));
+    await settle();
+    m.redraw.sync();
+    const linesDrawn = [...root.querySelectorAll("div")].map(
+      (line) => line.textContent,
+    );
+
+    // A row with no account label starts its line on when it was destroyed.
+    expect(linesDrawn).toContain("destroyed 2 days ago · 28 days left · 1.5 GB");
+    expect(linesDrawn).toContain(downloadHint);
+    expect(buttonLabels(root)).toEqual(["Remove"]);
   });
 
   it("leads a failed delete with Try again, which sends the same delete again", async () => {

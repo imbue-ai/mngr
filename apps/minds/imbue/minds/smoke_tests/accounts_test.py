@@ -4,6 +4,7 @@ import threading
 from collections.abc import Generator
 from collections.abc import Mapping
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from pydantic import SecretStr
 
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.primitives import NonEmptyStr
+from imbue.minds.envs.primitives import DevEnvName
 from imbue.minds.smoke_tests.accounts import ACCOUNT_DELETION_TOKEN_HEADER
 from imbue.minds.smoke_tests.accounts import SMOKE_USER_AGENT
 from imbue.minds.smoke_tests.accounts import active_records_refusal
@@ -29,17 +31,21 @@ from imbue.minds.smoke_tests.accounts import leased_template_ref_for_host_id
 from imbue.minds.smoke_tests.accounts import origin_of
 from imbue.minds.smoke_tests.accounts import parse_finalize_answer
 from imbue.minds.smoke_tests.accounts import persistent_account_credentials_from_env_or_none
+from imbue.minds.smoke_tests.accounts import persistent_account_store
+from imbue.minds.smoke_tests.accounts import read_persistent_account_credentials_or_none
 from imbue.minds.smoke_tests.accounts import require_account_holds_no_workspace
 from imbue.minds.smoke_tests.accounts import retire_active_workspace_records
 from imbue.minds.smoke_tests.accounts import smoke_headers
 from imbue.minds.smoke_tests.accounts import workspace_host_db_ids_of
 from imbue.minds.smoke_tests.accounts import workspace_records_of
+from imbue.minds.smoke_tests.accounts import write_persistent_account_credentials
 from imbue.minds.smoke_tests.data_types import SmokeAccountCredentials
 from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_EMAIL
 from imbue.minds.smoke_tests.primitives import SMOKE_ACCOUNT_EMAIL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_ACCOUNT_PASSWORD_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SmokeAccountError
 from imbue.minds.smoke_tests.primitives import SmokeAccountHoldsWorkspacesError
+from imbue.minds.smoke_tests.primitives import persistent_account_vault_dir
 from imbue.minds.smoke_tests.wire_types import SmokeWorkspaceRecord
 from imbue.minds.smoke_tests.wire_types import SmokeWorkspaceRecordState
 
@@ -224,6 +230,41 @@ def test_the_persistent_account_is_read_from_the_environment_only_when_both_halv
     assert credentials is not None
     assert str(credentials.email) == "studio-smoke-persistent@example.test"
     assert credentials.password.get_secret_value() == "pw"
+
+
+def test_a_dev_env_with_no_persistent_account_stored_reads_as_none(activated_dev_env: DevEnvName) -> None:
+    assert read_persistent_account_credentials_or_none(activated_dev_env) is None
+
+
+def test_a_dev_env_s_persistent_account_round_trips_through_its_own_file(activated_dev_env: DevEnvName) -> None:
+    write_persistent_account_credentials(activated_dev_env, _PERSISTENT_CREDENTIALS)
+
+    stored = read_persistent_account_credentials_or_none(activated_dev_env)
+    assert stored is not None
+    assert stored.email == _PERSISTENT_CREDENTIALS.email
+    assert stored.password.get_secret_value() == _PERSISTENT_CREDENTIALS.password.get_secret_value()
+
+
+def test_a_dev_env_s_persistent_account_file_is_readable_only_by_its_owner(activated_dev_env: DevEnvName) -> None:
+    write_persistent_account_credentials(activated_dev_env, _PERSISTENT_CREDENTIALS)
+
+    account_file = persistent_account_store(activated_dev_env)
+    assert isinstance(account_file, Path)
+    assert account_file.stat().st_mode & 0o077 == 0
+
+
+def test_a_dev_env_s_persistent_account_file_that_is_not_json_is_refused(activated_dev_env: DevEnvName) -> None:
+    account_file = persistent_account_store(activated_dev_env)
+    assert isinstance(account_file, Path)
+    account_file.write_text("not json")
+
+    with pytest.raises(SmokeAccountError, match="is not JSON"):
+        read_persistent_account_credentials_or_none(activated_dev_env)
+
+
+@pytest.mark.parametrize("tier", ("production", "staging"))
+def test_a_committed_tier_keeps_its_persistent_account_in_its_own_vault_entry(tier: str) -> None:
+    assert persistent_account_store(DevEnvName(tier)) == persistent_account_vault_dir(tier)
 
 
 def test_a_leased_row_is_found_by_its_host_coordinate() -> None:

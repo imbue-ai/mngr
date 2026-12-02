@@ -12,8 +12,14 @@ doc_links_test.py.
 
 import subprocess
 from importlib.metadata import version
+from typing import Final
 
 import pytest
+from tenacity import RetryError
+from tenacity import Retrying
+from tenacity import retry_if_result
+from tenacity import stop_after_attempt
+from tenacity import wait_fixed
 
 from imbue.mngr.cli.doc_links import _IMBUE_MNGR_REPO_URL
 from imbue.mngr.cli.doc_links import imbue_mngr_doc_url
@@ -27,9 +33,12 @@ _STABLE_DOC = "libs/mngr/docs/concepts/idle_detection.md"
 # curl error rather than an ambient pytest-timeout SIGALRM.
 _NETWORK_TEST_TIMEOUT_SECONDS = 60
 
+_FIRST_SERVER_ERROR_STATUS: Final[int] = 500
+_SERVER_ERROR_ATTEMPT_COUNT: Final[int] = 3
+_SERVER_ERROR_WAIT_SECONDS: Final[float] = 2.0
 
-def _http_status(url: str) -> int:
-    """The HTTP status code curl gets for ``url`` (following redirects)."""
+
+def _http_status_of_one_request(url: str) -> int:
     result = subprocess.run(
         ["curl", "-sSL", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "30", url],
         capture_output=True,
@@ -37,6 +46,23 @@ def _http_status(url: str) -> int:
         check=True,
     )
     return int(result.stdout.strip())
+
+
+def _http_status(url: str) -> int:
+    """The HTTP status code curl gets for ``url`` (following redirects).
+
+    A 5xx answer is the server's own trouble, which a live link and a dead one get alike, so the URL is asked
+    again a few times. The last answer stands when none of them was anything else.
+    """
+    retrying = Retrying(
+        retry=retry_if_result(lambda status: status >= _FIRST_SERVER_ERROR_STATUS),
+        stop=stop_after_attempt(_SERVER_ERROR_ATTEMPT_COUNT),
+        wait=wait_fixed(_SERVER_ERROR_WAIT_SECONDS),
+    )
+    try:
+        return retrying(_http_status_of_one_request, url)
+    except RetryError as error:
+        return error.last_attempt.result()
 
 
 def _is_published_on_pypi(mngr_version: str) -> bool:
@@ -60,6 +86,7 @@ def test_release_pinned_doc_url_resolves() -> None:
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.timeout(_NETWORK_TEST_TIMEOUT_SECONDS)
 def test_main_pinned_doc_url_resolves() -> None:
     """The same doc resolves on main (the ref policy's fallback)."""
@@ -68,6 +95,7 @@ def test_main_pinned_doc_url_resolves() -> None:
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.timeout(_NETWORK_TEST_TIMEOUT_SECONDS)
 def test_missing_doc_url_404s() -> None:
     """Negative control: a nonexistent doc 404s, so the 200 checks above aren't vacuous."""

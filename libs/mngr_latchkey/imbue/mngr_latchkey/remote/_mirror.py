@@ -133,8 +133,10 @@ _MACHINE_KEY_FILENAME: Final[str] = "machine_encryption_key"
 # RAM, recorded by that build to hand back after a reboot.
 _MACHINE_GATEWAY_PASSWORD_FILENAME: Final[str] = "machine_gateway_password"
 
-# Marks a host whose machine runs software of a newer generation than this
-# build's (see :data:`~imbue.mngr_latchkey.remote._machine.MACHINE_GENERATION`).
+# Marks a host whose machine this process leaves alone: one that runs software
+# of a newer generation than this build drives (see
+# :data:`~imbue.mngr_latchkey.remote._machine.NEWEST_DRIVEN_MACHINE_GENERATION`),
+# or the doorway when this process was given no package of it to install.
 # Written by the forward process's discovery when it meets such a machine and
 # removed by a provisioning pass that succeeds, so the desktop app, which
 # never runs a pass itself, knows not to answer for the host from this
@@ -333,6 +335,34 @@ def materialize_machine_store(latchkey_directory: Path, data_dir: Path, host_id:
     # exactly what that host's agents are held to.
     _link(store_dir / PERMISSIONS_CONFIG_FILENAME, permissions_path_for_host(data_dir, host_id))
     return store_dir
+
+
+def materialize_store_sharing_desktop_session(
+    latchkey_directory: Path, store_dir: Path, custom_service_entries: Mapping[str, JsonValue]
+) -> None:
+    """Create ``store_dir`` as a latchkey directory that shares the desktop's browser session, key and plugins.
+
+    What a machine store shares with the desktop, without anything of a host:
+    no policy, no credential store, and a config that is the desktop's with
+    ``custom_service_entries`` as its custom services. For a directory that
+    lives as long as one browser sign-in (see
+    :mod:`imbue.mngr_latchkey.remote.sign_in_store`).
+
+    Raises:
+        LatchkeyStoreError: when ``store_dir`` exists already, or the
+            directory, a link or the config cannot be made.
+    """
+    load_or_create_encryption_key(latchkey_directory)
+    try:
+        store_dir.mkdir(parents=True, exist_ok=False)
+        store_dir.chmod(_MACHINE_STORE_DIR_MODE)
+        plugins_dir(latchkey_directory).mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as e:
+        raise LatchkeyStoreError(f"Failed to create the latchkey directory at {store_dir}: {e}") from e
+    for filename in SHARED_WITH_DESKTOP_FILENAMES:
+        _link(store_dir / filename, latchkey_directory / filename)
+    write_machine_store_config(latchkey_directory, store_dir, custom_service_entries)
+    _seed_data_format_stamp(latchkey_directory, store_dir)
 
 
 def latchkey_for_machine(latchkey: Latchkey, data_dir: Path, host_id: HostId) -> Latchkey:

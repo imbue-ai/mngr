@@ -22,10 +22,6 @@ renders:
   detail: the live in-flight attempt or the record-backed interrupted/failed
   view (both carrying the attempt's persisted request, its account, and
   whether it is its owner's first workspace), or "gone".
-- ``POST /ui/api/create/attempts/<create_attempt_id>/welcome-chat`` -- asks for
-  the attempt's workspace to be seeded with its welcome chat
-  (``welcome_chat.py``): owed while the workspace is built and seeded when it is
-  done, answering the chat's id once it is.
 - ``POST /ui/api/create/attempts/<create_attempt_id>/welcome-chat/landing`` --
   logs how the cover over the attempt's new workspace came to lift.
 
@@ -55,7 +51,7 @@ from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.ids import InvalidRandomIdError
 from imbue.imbue_common.primitives import NonNegativeInt
-from imbue.minds.desktop_client.agent_creator import AgentCreateAttemptStatus
+from imbue.minds.desktop_client.agent_creator import is_doorway_available_for_launch
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.connections.account_lifecycle import account_panel_state
 from imbue.minds.desktop_client.connections.account_lifecycle import is_connection_owner_eligible
@@ -85,6 +81,7 @@ from imbue.minds.desktop_client.local_prerequisites import local_launch_mode_for
 from imbue.minds.desktop_client.local_prerequisites import probe_local_prerequisites
 from imbue.minds.desktop_client.machine_size import DEFAULT_MACHINE_SIZE_BY_LAUNCH_MODE
 from imbue.minds.desktop_client.machine_size import clamp_machine_size_to_cpu_count
+from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRecord
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRequest
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptState
@@ -106,12 +103,15 @@ from imbue.minds.desktop_client.workspace_color import DEFAULT_WORKSPACE_COLOR
 from imbue.minds.desktop_client.workspace_color import pick_create_color
 from imbue.minds.desktop_client.workspace_create import CONNECTION_ONLY_LAUNCH_MODES
 from imbue.minds.desktop_client.workspace_create import CloudAccountOption
+from imbue.minds.desktop_client.workspace_create import account_key_state_for_backups_question
 from imbue.minds.desktop_client.workspace_create import available_cloud_account_options
 from imbue.minds.desktop_client.workspace_create import default_modal_region_choice
 from imbue.minds.desktop_client.workspace_create import default_region_for_provider_with_config
+from imbue.minds.desktop_client.workspace_defaults import FIRST_RUN_ON_CLOUD_ENV_VAR
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_git_url
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_template_ref
 from imbue.minds.desktop_client.workspace_defaults import is_local_workspace_defaults_opt_in
+from imbue.minds.desktop_client.workspace_record_changes import AccountKeyState
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
 from imbue.minds.primitives import BackupProvider
 from imbue.minds.primitives import CONFIGURED_AWS_INSTANCE_TYPES
@@ -149,6 +149,16 @@ class CreateAccountOption(FrozenModel):
     )
     is_connection_owner_eligible: bool = Field(
         description="Whether a new synced connection can be added under this account here (unlocked, master password set)"
+    )
+    is_master_password_set: bool = Field(
+        description="Whether the account has a master password, as far as this device knows; false for one with none"
+    )
+    is_master_password_declined_for_local_backups: bool = Field(
+        description=(
+            'Whether "Not now" is recorded for the account on this device: the answer to whether to set a master '
+            "password, asked when a workspace that is not on Imbue Cloud is to be backed up under an account "
+            "that has none"
+        )
     )
 
 
@@ -250,6 +260,20 @@ class CreateFormDefaultsResponse(FrozenModel):
     local_launch_mode: str = Field(
         description="The compute mode the local preset selects: the first local backend that is ready here"
     )
+    doorway_launch_modes: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "The compute modes whose create may ask for the workspace's machine to run the doorway (`use_doorway`); "
+            "empty where the env does not offer it, and in an app that has no doorway package to install"
+        ),
+    )
+    is_doorway_on_by_default: bool = Field(
+        default=False,
+        description=(
+            "Whether a create for one of those modes runs its machine on the doorway unless it says otherwise, "
+            "which is where the form's switch starts"
+        ),
+    )
     is_first_run_local: bool = Field(
         default=False,
         description=(
@@ -257,11 +281,6 @@ class CreateFormDefaultsResponse(FrozenModel):
             "launch on a local template worktree, which no pool host can clone"
         ),
     )
-
-
-# Set by a developer whose pool has a slice baked from their template worktree: the first run's own create
-# goes to Imbue Cloud even on a launch that opted into local workspace defaults.
-FIRST_RUN_ON_CLOUD_ENV_VAR: Final[str] = "MINDS_DEV_FIRST_RUN_ON_CLOUD"
 
 
 class OrphanedFailedDestroy(FrozenModel):
@@ -355,20 +374,11 @@ class RecordCreateAttemptDetail(FrozenModel):
     )
 
 
-class WelcomeChatResponse(FrozenModel):
-    """Response for POST /ui/api/create/attempts/<id>/welcome-chat: the seeded chat's id."""
-
-    chat_id: str = Field(
-        description="The id of the workspace's welcome chat; empty while the seed is owed to a workspace being built"
-    )
-
-
 class WelcomeChatLanding(UpperCaseStrEnum):
     """How the cover over a new workspace came to say it is ready."""
 
     ON_SCREEN = auto()
     PROVIDER_CHOOSER_ON_SCREEN = auto()
-    SEED_FAILED = auto()
     NO_CHAT_REPORT = auto()
     TIMED_OUT = auto()
 
@@ -491,7 +501,10 @@ def _retry_unavailable_reason(cloud_account: str, cloud_accounts: Sequence[Cloud
 
 
 def _window_account_option(
-    account_id: str, session_store: MultiAccountSessionStore | None, connection_store: ConnectionStore | None
+    account_id: str,
+    session_store: MultiAccountSessionStore | None,
+    connection_store: ConnectionStore | None,
+    minds_config: MindsConfig | None,
 ) -> CreateAccountOption | None:
     """The window's account as the create form takes it, or None when it is the device or not signed in here."""
     if account_id == LOCAL_PROFILE_USER_ID or session_store is None:
@@ -499,11 +512,17 @@ def _window_account_option(
     account = session_store.get_session(account_id)
     if account is None:
         return None
+    user_id = str(account.user_id)
     return CreateAccountOption(
-        user_id=str(account.user_id),
+        user_id=user_id,
         email=str(account.email),
-        state=account_panel_state(session_store.record_store, str(account.user_id)),
-        is_connection_owner_eligible=is_connection_owner_eligible(connection_store, str(account.user_id)),
+        state=account_panel_state(session_store.record_store, user_id),
+        is_connection_owner_eligible=is_connection_owner_eligible(connection_store, user_id),
+        is_master_password_set=account_key_state_for_backups_question(session_store, user_id)
+        is AccountKeyState.PROTECTED,
+        is_master_password_declined_for_local_backups=(
+            minds_config is not None and minds_config.get_is_master_password_declined_for_local_backups(user_id)
+        ),
     )
 
 
@@ -513,7 +532,10 @@ def _handle_create_form_defaults() -> Response:
     state = get_state()
     session_store = state.session_store
     account = _window_account_option(
-        request.args.get(ACCOUNT_QUERY_PARAMETER, LOCAL_PROFILE_USER_ID), session_store, state.connection_store
+        request.args.get(ACCOUNT_QUERY_PARAMETER, LOCAL_PROFILE_USER_ID),
+        session_store,
+        state.connection_store,
+        state.minds_config,
     )
     region_options, region_selected = _region_form_context()
     cloud_accounts = tuple(available_cloud_account_options(state.connection_store))
@@ -558,6 +580,12 @@ def _handle_create_form_defaults() -> Response:
         prefill=_read_retry_prefill(request.args.get("retry", ""), cloud_accounts),
         local_prerequisites=local_prerequisites,
         local_launch_mode=local_launch_mode_for(host_platform, local_prerequisites).value,
+        doorway_launch_modes=(
+            tuple(mode.value for mode in LaunchMode if is_doorway_available_for_launch(mode))
+            if state.is_doorway_offered_here()
+            else ()
+        ),
+        is_doorway_on_by_default=state.is_doorway_on_by_default_here(),
         is_first_run_local=is_local_workspace_defaults_opt_in() and os.environ.get(FIRST_RUN_ON_CLOUD_ENV_VAR) != "1",
     )
     return _json_response(response)
@@ -837,69 +865,6 @@ def _handle_create_attempt_detail(create_attempt_id: str) -> Response:
     return _json_response(CreateAttemptDetailResponse(kind="record", record=record_detail))
 
 
-def _done_workspace_agent_id(create_attempt_id: str) -> AgentId | None:
-    """The agent id of a finished attempt's workspace: from the live thread, else its DONE record; None until then."""
-    agent_creator = get_state().agent_creator
-    try:
-        parsed_id = CreateAttemptId(create_attempt_id)
-    except InvalidRandomIdError:
-        return None
-    info = agent_creator.get_create_attempt_info(parsed_id) if agent_creator is not None else None
-    if info is not None and info.status is AgentCreateAttemptStatus.DONE and info.agent_id is not None:
-        return info.agent_id
-    record = _read_pending_record(create_attempt_id)
-    if record is not None and record.state is PendingCreateAttemptState.DONE and record.agent_id:
-        return AgentId(record.agent_id)
-    return None
-
-
-def _is_attempt_in_flight(create_attempt_id: str) -> bool:
-    """Whether the attempt is still being built by this app: live, and neither done nor failed."""
-    agent_creator = get_state().agent_creator
-    try:
-        parsed_id = CreateAttemptId(create_attempt_id)
-    except InvalidRandomIdError:
-        return False
-    info = agent_creator.get_create_attempt_info(parsed_id) if agent_creator is not None else None
-    return info is not None and info.status not in (AgentCreateAttemptStatus.DONE, AgentCreateAttemptStatus.FAILED)
-
-
-def _handle_seed_welcome_chat(create_attempt_id: str) -> Response:
-    """Seed the attempt's workspace with its welcome chat.
-
-    The request takes no body; the seed is the same for every workspace, with what the
-    attempt's app adds when it was created with one. While the attempt is still being built the
-    seed is owed and runs the moment the attempt finishes, whether or not the page is still
-    open: 202. Once the attempt is done the workspace is seeded now, or the seed already under
-    way is waited on: 200 with the chat's id, or 502 with the script's own words when the
-    workspace refused or could not be reached. 409 for an attempt that is neither (failed,
-    gone, or unknown).
-    """
-    if not is_ui_request_authenticated():
-        return _unauthenticated_response()
-    seeder = get_state().welcome_chat_seeder
-    if seeder is None:
-        return make_json_error_response("This app does not seed welcome chats", 503)
-    workspace_agent_id = _done_workspace_agent_id(create_attempt_id)
-    if workspace_agent_id is None:
-        if not _is_attempt_in_flight(create_attempt_id):
-            return make_json_error_response("The attempt has no workspace to seed", 409)
-        seeder.owe(CreateAttemptId(create_attempt_id))
-        return _json_response(WelcomeChatResponse(chat_id=""), status=202)
-    # The hand-off into the new workspace is timed from this line.
-    logger.debug(
-        "Received the creating page's welcome chat request for finished create attempt {} (workspace {})",
-        create_attempt_id,
-        workspace_agent_id,
-    )
-    outcome = seeder.seed(CreateAttemptId(create_attempt_id), workspace_agent_id)
-    if not outcome.is_seeded:
-        return make_json_error_response(
-            "Couldn't open the welcome chat in the workspace.", 502, detail=outcome.failure_detail
-        )
-    return _json_response(WelcomeChatResponse(chat_id=outcome.chat_id))
-
-
 def _handle_welcome_chat_landing(create_attempt_id: str) -> Response:
     """Log how the cover over the attempt's new workspace came to lift; a landing without the chat is a warning."""
     if not is_ui_request_authenticated():
@@ -926,7 +891,7 @@ def _handle_welcome_chat_landing(create_attempt_id: str) -> Response:
                 parsed_id,
                 body.waited_ms,
             )
-        case WelcomeChatLanding.SEED_FAILED | WelcomeChatLanding.NO_CHAT_REPORT | WelcomeChatLanding.TIMED_OUT:
+        case WelcomeChatLanding.NO_CHAT_REPORT | WelcomeChatLanding.TIMED_OUT:
             logger.warning(
                 "Landed in the new workspace of create attempt {} without seeing its welcome chat on screen ({}) after {} ms",
                 parsed_id,
@@ -940,11 +905,6 @@ def _handle_welcome_chat_landing(create_attempt_id: str) -> Response:
 
 def register_create_routes(blueprint: Blueprint) -> None:
     """Register this area's /ui/api routes on the shared /ui blueprint."""
-    blueprint.add_url_rule(
-        "/api/create/attempts/<create_attempt_id>/welcome-chat",
-        view_func=_handle_seed_welcome_chat,
-        methods=["POST"],
-    )
     blueprint.add_url_rule(
         "/api/create/attempts/<create_attempt_id>/welcome-chat/landing",
         view_func=_handle_welcome_chat_landing,

@@ -10,7 +10,7 @@ mngr [create|c] [<ADDRESS>] [<AGENT_TYPE>] [-t <TEMPLATE>] [--new-host] [-w WIND
     [--label KEY=VALUE] [--host-label KEY=VALUE] [--project <PROJECT>] [--from <SOURCE>] [--adopt <SESSION>] [--transfer <MODE>]
     [--[no-]rsync] [--rsync-args <ARGS>] [--branch [BASE][:NEW]] [--[no-]ensure-clean]
     [--snapshot <ID>] [-b <BUILD_ARG>] [-s <START_ARG>] [--publish <PORT[/PROTOCOL]>] [--post-host-create-command <COMMAND>] [--post-host-create-outer-command <COMMAND>]
-    [--env <KEY=VALUE>] [--env-file <FILE>] [--pass-env <KEY>] [--extra-provision-command <COMMAND>] [--upload-file <LOCAL:REMOTE>]
+    [--env <KEY=VALUE>] [--env-file <FILE>] [--pass-env <KEY>] [--extra-provision-command <COMMAND>] [--upload-file <LOCAL:REMOTE[:MODE]>]
     [--idle-timeout <SECONDS>] [--idle-mode <MODE>] [--start-on-boot|--no-start-on-boot] [--reuse|--no-reuse]
     [--message <TEXT>] [--message-file <FILE>] [--edit-message]
     [--[no-]connect] [--[no-]auto-start] [-y|--yes] [--] [<AGENT_ARGS>...]
@@ -157,7 +157,7 @@ By default, `mngr create` uses the local host. Use the agent address to specify 
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
 | `--extra-provision-command` | text | Run custom shell command during provisioning [repeatable] | None |
-| `--upload-file` | text | Upload LOCAL:REMOTE file pair [repeatable] | None |
+| `--upload-file` | text | Upload LOCAL:REMOTE file pair, or LOCAL:REMOTE:MODE to write it with octal permissions such as 0600 [repeatable] | None |
 
 ## New Host Environment Variables
 
@@ -287,7 +287,7 @@ Provider: gcp
   Start args are passed directly to 'docker run'. Run 'docker run --help' for details.
 
 Provider: imbue_cloud
-  Build args constrain which pool host the connector leases for this `mngr create`. Recognized keys (see LeaseAttributes): repo_url, repo_branch_or_tag, cpus, memory_gb, gpu_count. Unknown keys are rejected. Example: `mngr create my-agent@my-host.imbue_cloud_alice --new-host -b cpus=4 -b repo_branch_or_tag=v1.2.3`.
+  Build args constrain which pool host the connector leases for this `mngr create`. Recognized keys: repo_url, repo_branch_or_tag, cpus, memory_gb, gpu_count (see LeaseAttributes), account, region, and fast_mode (require or prevent). Every other entry is passed through to the vps_docker build. Example: `mngr create my-agent@my-host.imbue_cloud_alice --new-host -b cpus=4 -b repo_branch_or_tag=v1.2.3`.
   Start args are not used by the imbue_cloud provider.
 
 Provider: imbue_cloud_slice

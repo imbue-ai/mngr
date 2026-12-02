@@ -18,9 +18,14 @@ import type {
 import type { LifecycleDeps } from "../../../models/backups";
 import { browserLifecycleDeps } from "../../../models/backups";
 import { ConnectionOperationWatcher } from "../../../models/connectionOperation";
+import { TextResponseBody } from "../../../models/errors";
+import type { RequestResult } from "../../../models/errors";
 import { ProgressDisplay } from "../../../models/progress";
 import type { ConnectionOwnerOption } from "../../../models/providers";
 import { LOCAL_PROFILE_USER_ID } from "../../../models/providers";
+import { askComputer } from "../../../platform/adapter";
+import type { ComputerCloudAccounts } from "../../../platform/computer/cloudAccounts";
+import { getPlatform } from "../../../platform/current";
 import { normalizeCreateApiError } from "./form-model";
 import { alphaFeatureNotice } from "./ComputeNotices";
 import { Button } from "../../components/Button";
@@ -37,7 +42,7 @@ type ModalView = "form" | "progress" | "result";
 /** Where a connection's credentials come from, as the server spells it. */
 export type CredentialSource = "pasted" | "local_profile";
 
-/** One login on this machine, as `GET /api/v1/desktop/cloud-accounts/local-profiles` lists it. */
+/** One login on this machine, as the computer's cloud accounts list it. */
 export interface LocalProfileOption {
   name: string;
   label: string;
@@ -51,13 +56,13 @@ export interface LocalProfileOption {
 export type LocalProfilesLoader = (backend: string) => Promise<LocalProfileOption[]>;
 
 export async function fetchLocalProfiles(backend: string): Promise<LocalProfileOption[]> {
-  const response = await fetch(
-    `/api/v1/desktop/cloud-accounts/local-profiles?backend=${encodeURIComponent(backend)}`,
-    { credentials: "same-origin" },
+  const result = await askComputer(getPlatform(), "hasLocalProviders", (computer) =>
+    computer.cloudAccounts.localProfiles(backend),
   );
-  if (!response.ok) throw new Error(`local profiles: HTTP ${response.status}`);
-  const body = (await response.json()) as { profiles: LocalProfileOption[] };
-  return body.profiles;
+  if (!result.ok) throw new Error(`local profiles: HTTP ${result.status}`);
+  if (result.body === null || result.body instanceof TextResponseBody)
+    throw new Error("local profiles: the answer was not JSON");
+  return (result.body as { profiles: LocalProfileOption[] }).profiles;
 }
 
 /**
@@ -72,12 +77,6 @@ export function redrawingLocalProfilesLoader(loader: LocalProfilesLoader): Local
 
 /** Adding a connection, or replacing an existing one's credentials (its id, owner, backend and region fixed). */
 export type ConnectionModalMode = "add" | "edit";
-
-/** The request a submit sends: the add route, or the connection's own update route. */
-export interface ConnectionRequestTarget {
-  method: "POST" | "PUT";
-  url: string;
-}
 
 export class CloudAccountsModalState {
   isOpen = false;
@@ -317,14 +316,9 @@ export class CloudAccountsModalState {
     }
   }
 
-  /** Where a submit goes: the add route, or the edited connection's own update route. */
-  requestTarget(): ConnectionRequestTarget {
-    return this.mode === "add"
-      ? { method: "POST", url: "/api/v1/desktop/cloud-accounts" }
-      : {
-          method: "PUT",
-          url: `/api/v1/desktop/cloud-accounts/${encodeURIComponent(this.editInstance)}`,
-        };
+  /** Send a submit: add the connection, or update the edited one's alias and credentials. */
+  send(cloudAccounts: ComputerCloudAccounts, body: Record<string, string>): Promise<RequestResult> {
+    return this.mode === "add" ? cloudAccounts.add(body) : cloudAccounts.update(this.editInstance, body);
   }
 
   /** Switch the form to `backend`, starting its region from the server's default for it. */
@@ -509,20 +503,18 @@ function submitAccount(
   state.progress = new ProgressDisplay();
   state.logLines = [];
   state.isLogOpen = false;
-  const target = state.requestTarget();
-  fetch(target.url, {
-    method: target.method,
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(bodyOrError),
-  })
-    .then(async (response) => ({
-      status: response.status,
-      data: (await response.json().catch(() => ({}))) as Record<
-        string,
-        unknown
-      >,
-    }))
+  askComputer(getPlatform(), "hasLocalProviders", (computer) => state.send(computer.cloudAccounts, bodyOrError))
+    .then((answer) => {
+      // A request that got no response is told as the network error below.
+      if (answer.status === 0) throw new Error("no response");
+      return {
+        status: answer.status,
+        data:
+          answer.body === null || answer.body instanceof TextResponseBody
+            ? {}
+            : (answer.body as Record<string, unknown>),
+      };
+    })
     .then((result) => {
       // The row and its block exist; the credentials are being validated on a
       // worker whose output streams into the progress view until it ends.

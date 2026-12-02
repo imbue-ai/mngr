@@ -46,12 +46,17 @@ from imbue.minds.bootstrap import STUDIO_ROOTS_OVERRIDE_ENV_VAR
 from imbue.minds.bootstrap import env_name_from_root_name
 from imbue.minds.bootstrap import mngr_prefix_for
 from imbue.minds.bootstrap import root_name_for_env_name
+from imbue.minds.desktop_client.default_workspace_template_worktree import current_worktree_branch
 from imbue.minds.desktop_client.e2e_workspace_runner import DEV_CHECKOUT_LAUNCH_TARGET
 from imbue.minds.desktop_client.e2e_workspace_runner import ElectronLaunchTarget
 from imbue.minds.desktop_client.e2e_workspace_runner import backend_origin_from_page
 from imbue.minds.desktop_client.e2e_workspace_runner import electron_app_session
 from imbue.minds.desktop_client.host_names import DEFAULT_WORKSPACE_NAME_BASE_ENV_VAR
 from imbue.minds.desktop_client.host_names import read_configured_host_name_base
+from imbue.minds.desktop_client.workspace_defaults import FIRST_RUN_ON_CLOUD_ENV_VAR
+from imbue.minds.desktop_client.workspace_defaults import LOCAL_WORKSPACE_DEFAULTS_ENV_VAR
+from imbue.minds.desktop_client.workspace_defaults import WORKSPACE_BRANCH_ENV_VAR
+from imbue.minds.desktop_client.workspace_defaults import WORKSPACE_GIT_URL_ENV_VAR
 from imbue.minds.errors import DefaultWorkspaceNameBaseError
 from imbue.minds.smoke_tests.accounts import smoke_headers
 from imbue.minds.smoke_tests.backend import resolve_smoke_client_config_path
@@ -75,6 +80,7 @@ from imbue.minds.smoke_tests.primitives import SMOKE_DEV_CHECKOUT_ENABLED_VALUE
 from imbue.minds.smoke_tests.primitives import SMOKE_DEV_CHECKOUT_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_EMAIL_PREFIX
 from imbue.minds.smoke_tests.primitives import SMOKE_PROFILE_FILE_ENV_VAR
+from imbue.minds.smoke_tests.primitives import SMOKE_TEMPLATE_DIR_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_TIER_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SmokeConfigError
 from imbue.minds.smoke_tests.primitives import SmokeRunId
@@ -133,6 +139,7 @@ _LAUNCH_CWD_DIR_NAME: Final[str] = "studio-cwd"
 # system browser; the app's web-login hands its sign-in URL to it.
 _BROWSER_ENV_VAR: Final[str] = "BROWSER"
 _NO_OP_COMMAND: Final[str] = "true"
+_GIT_DIR_NAME: Final[str] = ".git"
 _DISPLAY_ENV_VAR: Final[str] = "DISPLAY"
 _LOGS_DIR_NAME: Final[str] = "logs"
 # The tier's state directory under the data home holds the app's mngr host dir and, for a packaged build,
@@ -568,6 +575,36 @@ def profile_file_launch_env(environ: Mapping[str, str]) -> dict[str, str]:
     return {PROFILE_FILE_ENV_VAR: str(path)}
 
 
+def template_checkout_launch_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The app's switches for creating from the template checkout ``MINDS_SMOKE_TEMPLATE_DIR`` names, or nothing.
+
+    What ``just minds-start-pool`` launches a dev app with. A create then asks
+    for the checkout's ``origin`` remote at its current branch, which is what a
+    pool baked from that checkout is stamped with, and the first run's own
+    create still goes to Imbue Cloud, which a launch on local workspace
+    defaults otherwise keeps on this computer.
+    """
+    raw = environ.get(SMOKE_TEMPLATE_DIR_ENV_VAR, "")
+    if not raw:
+        return {}
+    template_dir = Path(raw)
+    if not template_dir.is_absolute():
+        raise SmokeConfigError(f"{SMOKE_TEMPLATE_DIR_ENV_VAR} must be an absolute path, got {raw!r}")
+    if not (template_dir / _GIT_DIR_NAME).exists():
+        raise SmokeConfigError(f"{SMOKE_TEMPLATE_DIR_ENV_VAR}={raw!r} is not a git checkout.")
+    branch = current_worktree_branch(template_dir)
+    if branch is None:
+        raise SmokeConfigError(
+            f"{SMOKE_TEMPLATE_DIR_ENV_VAR}={raw!r} is on no branch, and a create asks for the template by its branch."
+        )
+    return {
+        LOCAL_WORKSPACE_DEFAULTS_ENV_VAR: "1",
+        WORKSPACE_GIT_URL_ENV_VAR: str(template_dir),
+        WORKSPACE_BRANCH_ENV_VAR: branch,
+        FIRST_RUN_ON_CLOUD_ENV_VAR: "1",
+    }
+
+
 @contextmanager
 def launched_studio_app(
     binary: StudioBinary,
@@ -608,6 +645,7 @@ def launched_studio_app(
         DEFAULT_WORKSPACE_NAME_BASE_ENV_VAR: default_workspace_name_base,
         **({_DISPLAY_ENV_VAR: display} if display is not None else {}),
         **profile_file_launch_env(os.environ),
+        **template_checkout_launch_env(os.environ),
     }
     logger.info(
         "Launching {} as {} with {}={}", binary.label, binary.root_name, STUDIO_ROOTS_OVERRIDE_ENV_VAR, data_home

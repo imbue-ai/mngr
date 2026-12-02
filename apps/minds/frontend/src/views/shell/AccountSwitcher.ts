@@ -3,11 +3,16 @@
 // exactly one account; choosing another moves THIS window
 // (shell.switchAccount), never another one. The button itself is the bar's
 // (Titlebar.ts, trail.ts).
+//
+// Where one account is all there is to show (`hasAccountChoicePage`), the
+// menu lists it and offers "Switch account...", which leaves for the sign-in
+// page's choice of account and comes back as the one chosen there.
 
 import m from "mithril";
 import { Icon16 } from "../components/Icon";
-import type { UiAccountEntry } from "../../channel/messages";
+import type { UiAccountEntry } from "../../platform/feed/messages";
 import { electronBridge } from "../../electron-bridge";
+import { getPlatform } from "../../platform/current";
 import { DEVICE_ACCOUNT_LABEL, accountEmailLabelFor } from "../../models/accounts";
 import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { webLogin } from "../../models/webLogin";
@@ -19,6 +24,7 @@ import {
   menuActionRow,
   menuCurrentCheck,
   menuDivider,
+  menuLinkRow,
   menuStyle,
 } from "./menu-kit";
 import type { ShellState } from "./shell-state";
@@ -114,7 +120,11 @@ export function AccountSwitcherMenu(): m.Component<AccountSwitcherMenuAttrs> {
         return null;
       }
       const accounts = shell.stores.accounts;
-      const rows = accountMenuRows(shell.accountId, accounts.accounts, accounts.signedOutAccounts);
+      const { capabilities, account } = getPlatform();
+      // The device's own row is for workspaces under no account, which not every platform has.
+      const rows = accountMenuRows(shell.accountId, accounts.accounts, accounts.signedOutAccounts).filter(
+        (row) => row.accountId !== LOCAL_PROFILE_USER_ID || capabilities.hasDeviceAccount,
+      );
       const close = () => shell.closeAccountSwitcher();
       // "Manage accounts" opens Settings on the window's account, else on the first signed-in one.
       const managedAccountId = accounts.isSignedIn(shell.accountId)
@@ -181,20 +191,32 @@ export function AccountSwitcherMenu(): m.Component<AccountSwitcherMenuAttrs> {
                   row.isSignedOut ? signInControl(shell, row) : null,
                 ]);
               }),
-              menuActionRow(highlight, {
-                id: "account-switcher-add",
-                navKey: "account-new",
-                icon: "plus",
-                label: "New account",
-                disabled: webLogin.isOpen,
-                onclick: () => {
-                  close();
-                  // The window keeps its account: the start flow and the create form take a landed sign-in up
-                  // themselves, and the new account appears in this menu.
-                  void webLogin.start("", { isClosedOnSignIn: true });
-                  if (!electronBridge.isDesktop) m.redraw();
-                },
-              }),
+              capabilities.hasMultipleAccounts
+                ? menuActionRow(highlight, {
+                    id: "account-switcher-add",
+                    navKey: "account-new",
+                    icon: "plus",
+                    label: "New account",
+                    disabled: webLogin.isOpen,
+                    onclick: () => {
+                      close();
+                      // The window keeps its account: the start flow and the create form take a landed sign-in up
+                      // themselves, and the new account appears in this menu.
+                      void webLogin.start("", { isClosedOnSignIn: true });
+                      if (!electronBridge.isDesktop) m.redraw();
+                    },
+                  })
+                : null,
+              capabilities.hasAccountChoicePage
+                ? menuLinkRow(highlight, {
+                    id: "account-switcher-choose",
+                    navKey: "account-choose",
+                    icon: "arrows-sync",
+                    label: "Switch account...",
+                    href: account.sessions.chooseAccountUrl(),
+                    onclick: close,
+                  })
+                : null,
               managedAccountId === null
                 ? null
                 : [

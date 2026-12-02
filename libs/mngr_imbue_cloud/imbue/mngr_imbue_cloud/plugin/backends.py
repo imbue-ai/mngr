@@ -41,8 +41,9 @@ class ImbueCloudProviderBackend(ProviderBackendInterface):
     def get_build_args_help() -> str:
         return (
             "Build args constrain which pool host the connector leases for this `mngr create`. "
-            "Recognized keys (see LeaseAttributes): repo_url, repo_branch_or_tag, cpus, memory_gb, "
-            "gpu_count. Unknown keys are rejected. Example: "
+            "Recognized keys: repo_url, repo_branch_or_tag, cpus, memory_gb, gpu_count (see LeaseAttributes), "
+            "account, region, and fast_mode (require or prevent). Every other entry is passed through to the "
+            "vps_docker build. Example: "
             "`mngr create my-agent@my-host.imbue_cloud_alice --new-host -b cpus=4 -b "
             "repo_branch_or_tag=v1.2.3`."
         )

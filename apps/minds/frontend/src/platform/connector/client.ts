@@ -1,0 +1,27 @@
+// The connector, for one account.
+
+import type { ConnectorBackupRepositories } from "./backupRepositories";
+import type { ConnectorMachines } from "./machines";
+import type { ConnectorNotificationPreferences } from "./notificationPreferences";
+import type { ConnectorPlan } from "./plan";
+import type { ConnectorShareGrants } from "./shareGrants";
+import type { ConnectorShareInvitations } from "./shareInvitations";
+import type { ConnectorShareStatus } from "./shareStatus";
+import type { ConnectorSharedWithMe } from "./sharedWithMe";
+import type { ConnectorShares } from "./shares";
+import type { ConnectorUsers } from "./users";
+import type { ConnectorWorkspaceKeys } from "./workspaceKeys";
+
+export interface ConnectorClient {
+  readonly backupRepositories: ConnectorBackupRepositories;
+  readonly machines: ConnectorMachines;
+  readonly notificationPreferences: ConnectorNotificationPreferences;
+  readonly plan: ConnectorPlan;
+  readonly shareGrants: ConnectorShareGrants;
+  readonly shareInvitations: ConnectorShareInvitations;
+  readonly shareStatus: ConnectorShareStatus;
+  readonly sharedWithMe: ConnectorSharedWithMe;
+  readonly shares: ConnectorShares;
+  readonly users: ConnectorUsers;
+  readonly workspaceKeys: ConnectorWorkspaceKeys;
+}

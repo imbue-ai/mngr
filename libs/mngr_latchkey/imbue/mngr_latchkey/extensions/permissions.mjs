@@ -91,8 +91,11 @@ const AVAILABLE_ITEM_PATH_PREFIX = '/permissions/available/';
 const RULES_COLLECTION_PATH = '/permissions/rules';
 const PERMISSIONS_ROOT_ENV_VAR = 'LATCHKEY_EXTENSION_PERMISSIONS_ROOT';
 const AVAILABLE_SERVICES_FILE = 'services.json';
+// The catalog sits beside this module in a gateway's extensions directory. A
+// host that keeps this module among its own read-only files names the
+// directory it has the catalog written to instead.
 const AVAILABLE_SERVICES_PATH = resolve(
-  dirname(fileURLToPath(import.meta.url)),
+  process.env.DOORWAY_EXTENSION_DATA_DIRECTORY || dirname(fileURLToPath(import.meta.url)),
   AVAILABLE_SERVICES_FILE,
 );
 // Service names in services.json are URL-path segments; constrain them

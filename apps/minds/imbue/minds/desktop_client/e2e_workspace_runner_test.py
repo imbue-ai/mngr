@@ -1,9 +1,14 @@
 import io
 import json
 import re
+import signal
+import subprocess
+import sys
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
@@ -42,7 +47,10 @@ from imbue.minds.desktop_client.e2e_workspace_runner import _build_electron_env
 from imbue.minds.desktop_client.e2e_workspace_runner import _clean_electron_output_line
 from imbue.minds.desktop_client.e2e_workspace_runner import _describe_spent_launch_attempts
 from imbue.minds.desktop_client.e2e_workspace_runner import _drain_byte_stream_to_loguru
+from imbue.minds.desktop_client.e2e_workspace_runner import _kill_what_outlived_electron
 from imbue.minds.desktop_client.e2e_workspace_runner import _read_failure_message
+from imbue.minds.desktop_client.e2e_workspace_runner import _signal_process_group
+from imbue.minds.desktop_client.e2e_workspace_runner import _terminate_electron_process_tree
 from imbue.minds.desktop_client.e2e_workspace_runner import chat_frame
 from imbue.minds.desktop_client.e2e_workspace_runner import complete_first_run
 from imbue.minds.desktop_client.e2e_workspace_runner import enter_workspace_from_home_page
@@ -60,6 +68,9 @@ from imbue.minds.desktop_client.e2e_workspace_runner import stop_workspace_from_
 from imbue.minds.desktop_client.e2e_workspace_runner import switch_chat_to_cheapest_model
 from imbue.minds.desktop_client.e2e_workspace_runner import wait_for_workspace_ready_or_failure
 from imbue.minds.desktop_client.e2e_workspace_runner import wait_out_first_run_cover
+from imbue.mngr.utils.polling import poll_until
+from imbue.mngr.utils.testing import find_free_port
+from imbue.mngr.utils.testing import is_port_open
 
 # A workspace-ready URL (matches the agent-subdomain pattern) and a still-pending
 # backend URL (does not), used to drive the waiter's success/failure branches.
@@ -306,7 +317,7 @@ _WORKSPACE_AGENT_ID = "agent-0123456789abcdef0123456789abcdef"
 _WORKSPACE_SHELL_URL = f"https://{_WORKSPACE_AGENT_ID}.localhost:8421/"
 _CHAT_AGENT_ID = "agent-fedcba9876543210fedcba9876543210"
 _CHAT_PAGE_URL = f"https://chat-x7k9q2w1.{_WORKSPACE_AGENT_ID}.localhost:8421/{_CHAT_AGENT_ID}"
-# The welcome chat the creation page seeded, which a fresh workspace opens on before any row is pressed.
+# The welcome chat a fresh workspace opens at its first boot, and is on before any row is pressed.
 _WELCOME_CHAT_ID = "agent-0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 _WELCOME_CHAT_PAGE_URL = f"https://chat-x7k9q2w1.{_WORKSPACE_AGENT_ID}.localhost:8421/{_WELCOME_CHAT_ID}"
 _TERMINAL_PAGE_URL = f"https://terminal-x7k9q2w1.{_WORKSPACE_AGENT_ID}.localhost:8421/"
@@ -1314,3 +1325,49 @@ def test_reading_the_model_of_a_chat_reply_raises_when_the_transcript_has_no_suc
 
     with pytest.raises(WorkspaceFlowError, match="holds no assistant message naming a model"):
         read_model_of_chat_reply(cast(Frame, chat), _TOKEN)
+
+
+# A group leader that leaves behind a child which ignores SIGTERM and listens on the port named, then exits:
+# the shape of an Electron that has quit while the backend it spawned keeps answering.
+_LISTENER_IGNORING_SIGTERM_SCRIPT = """
+import signal, socket, sys, threading
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("127.0.0.1", int(sys.argv[1])))
+listener.listen()
+threading.Event().wait()
+"""
+_LEADER_LEAVING_A_LISTENER_SCRIPT = """
+import subprocess, sys
+subprocess.Popen([sys.executable, "-c", sys.argv[2], sys.argv[1]])
+"""
+
+
+@contextmanager
+def _exited_leader_and_the_port_its_child_listens_on() -> Generator[tuple[subprocess.Popen[bytes], int], None, None]:
+    port = find_free_port()
+    leader = subprocess.Popen(
+        [sys.executable, "-c", _LEADER_LEAVING_A_LISTENER_SCRIPT, str(port), _LISTENER_IGNORING_SIGTERM_SCRIPT],
+        start_new_session=True,
+    )
+    try:
+        assert leader.wait(timeout=30) == 0
+        assert poll_until(lambda: is_port_open(port), timeout=30)
+        yield leader, port
+    finally:
+        _signal_process_group(leader.pid, signal.SIGKILL)
+
+
+def test_what_electron_left_running_is_killed_once_it_has_exited() -> None:
+    with _exited_leader_and_the_port_its_child_listens_on() as (leader, port):
+        _kill_what_outlived_electron(leader.pid, grace_seconds=0.5)
+
+        assert poll_until(lambda: not is_port_open(port), timeout=10)
+
+
+def test_the_teardown_of_an_electron_that_had_already_exited_kills_what_it_left_running() -> None:
+    with _exited_leader_and_the_port_its_child_listens_on() as (leader, port):
+        _terminate_electron_process_tree(leader, sigterm_grace_seconds=0.5)
+
+        assert poll_until(lambda: not is_port_open(port), timeout=10)

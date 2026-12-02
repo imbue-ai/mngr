@@ -10,7 +10,8 @@
  *                                 shared payload
  *
  * The shared payload -- wheels, the runtime pyproject + lockfile (with the
- * bundled client config), the latchkey bundle -- is built once under
+ * bundled client config), the latchkey bundle with the doorway inside it, the
+ * doorway's launcher and machine package -- is built once under
  * `resources/shared/` and copied into every target tree, so each platform's
  * list in todesktop.js names exactly one source. Every source is named
  * `payload` because ToDesktop matches a platform override to the base entry it
@@ -21,7 +22,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execSync, execFileSync } = require('child_process');
+const { execSync, execFileSync, spawnSync } = require('child_process');
 const {
   SHIPPED_TARGETS,
   stagedTargetPath,
@@ -31,6 +32,8 @@ const {
   assertUploadFitsToDesktopLimit,
 } = require('./download-binaries.js');
 const { BUNDLE_MANIFEST_FILENAME, writeBundleManifest } = require('./bundle-manifest.js');
+const { stageDoorwayOwnDependencies } = require('./doorway-dependencies.js');
+const { stageDoorwayMachineInstaller } = require('./doorway-machine-installer.js');
 
 const ROOT = path.resolve(__dirname, '..');
 // The pnpm filter for this workspace package. Read rather than spelled out:
@@ -40,6 +43,10 @@ const RESOURCES_DIR = path.join(ROOT, 'resources');
 const SHARED_RESOURCES_DIR = path.join(RESOURCES_DIR, 'shared');
 
 const MONOREPO_ROOT = path.resolve(ROOT, '../..');
+const DOORWAY_PROJECT_DIR = path.join(MONOREPO_ROOT, 'libs', 'doorway');
+// The name the doorway is imported from nowhere by: it is only the directory
+// it is staged in, beside the latchkey it imports.
+const DOORWAY_PACKAGE_NAME = require(path.join(DOORWAY_PROJECT_DIR, 'package.json')).name;
 
 /**
  * Workspace packages bundled into the standalone app. Each entry maps the
@@ -321,6 +328,8 @@ function bundleLatchkey() {
   console.log(`Smoke-testing bundled latchkey under Node ${process.version}: ${bundledCli} --version`);
   execFileSync(process.execPath, [bundledCli, '--version'], { stdio: 'inherit' });
 
+  stageDoorwayBesideLatchkey(destNodeModules);
+
   // Keep this last, so the manifest covers the final tree.
   const manifestFileCount = writeBundleManifest(destDir);
   console.log(`Wrote ${BUNDLE_MANIFEST_FILENAME} for ${manifestFileCount} latchkey bundle files`);
@@ -329,6 +338,143 @@ function bundleLatchkey() {
     `latchkey@${latchkeyPkg.version} bundled at ${destNodeModules} ` +
     `(shim: ${shimPath})`
   );
+}
+
+/**
+ * Build the doorway (libs/doorway), so that what is staged below is this
+ * checkout's.
+ */
+function buildDoorway() {
+  console.log('Building the doorway...');
+  for (const args of [['install', '--frozen-lockfile'], ['run', 'build']]) {
+    execFileSync('pnpm', args, { cwd: DOORWAY_PROJECT_DIR, stdio: 'inherit' });
+  }
+}
+
+/**
+ * Write what installs the doorway on a machine into ``outputDir``: the
+ * installer and the manifest that names it, and no package. A machine the
+ * app installs the doorway on takes the package from Imbue's apt repository.
+ *
+ * Never into libs/doorway/dist-package, which is what a run from source
+ * installs on a machine: a build of the package there removes the packages a
+ * developer built.
+ */
+function buildDoorwayMachineInstaller(outputDir) {
+  execFileSync('pnpm', ['run', 'package', '--no-packages', '--output', outputDir], {
+    cwd: DOORWAY_PROJECT_DIR,
+    stdio: 'inherit',
+  });
+}
+
+/**
+ * Stage the doorway's built JavaScript inside the latchkey bundle's
+ * ``node_modules``, as ``<resources>/latchkey/node_modules/imbue-doorway/``.
+ *
+ * The doorway imports latchkey as a library, and Node.js resolves that import
+ * from the ``node_modules`` directories above the importing file. Staged
+ * here, it finds the very latchkey the app's ``latchkey`` commands run, so
+ * the app ships one latchkey and not two. Its other runtime dependencies are
+ * its own, and are staged in a ``node_modules`` inside it
+ * (``doorway-dependencies.js``).
+ *
+ * It is copied from libs/doorway, not installed as a dependency of this
+ * package: ToDesktop's build agents install this package's dependencies from
+ * the uploaded app directory alone, where a path to libs/doorway leads
+ * nowhere.
+ */
+function stageDoorwayBesideLatchkey(latchkeyNodeModules) {
+  const sourceDist = path.join(DOORWAY_PROJECT_DIR, 'dist');
+  if (!fs.existsSync(path.join(sourceDist, 'main.js'))) {
+    throw new Error(`${sourceDist} holds no main.js: the doorway was not built`);
+  }
+  const doorwayPkg = readJson(path.join(DOORWAY_PROJECT_DIR, 'package.json'));
+  const latchkeyPkg = readJson(path.join(latchkeyNodeModules, 'latchkey', 'package.json'));
+  if (doorwayPkg.dependencies.latchkey !== latchkeyPkg.version) {
+    throw new Error(
+      `The doorway is built against latchkey ${doorwayPkg.dependencies.latchkey} and the app bundles ` +
+      `${latchkeyPkg.version}: bump them together (see the bump-latchkey skill)`
+    );
+  }
+  const destDir = path.join(latchkeyNodeModules, DOORWAY_PACKAGE_NAME);
+  fs.cpSync(sourceDist, path.join(destDir, 'dist'), { recursive: true });
+  // What makes the modules beside it ES modules, and what the doorway reads
+  // its own version from.
+  fs.writeFileSync(
+    path.join(destDir, 'package.json'),
+    JSON.stringify(
+      { name: DOORWAY_PACKAGE_NAME, version: doorwayPkg.version, private: true, type: 'module' },
+      null,
+      2,
+    ) + '\n',
+  );
+  const ownDependencies = stageDoorwayOwnDependencies(DOORWAY_PROJECT_DIR, destDir);
+  if (ownDependencies.length > 0) {
+    dereferenceSymlinksInPlace(path.join(destDir, 'node_modules'));
+  }
+
+  // Catch a doorway that cannot load (a missing module, a latchkey without
+  // what it imports) at build time: started with no role, it loads every
+  // module of its own but the gateway's extension files, which a role imports
+  // as it starts, and then says what it was not given.
+  const stagedMain = path.join(destDir, 'dist', 'main.js');
+  console.log(`Smoke-testing the staged doorway under Node ${process.version}: ${stagedMain}`);
+  const smoke = spawnSync(process.execPath, [stagedMain], { encoding: 'utf-8' });
+  if (smoke.status !== 1 || !smoke.stderr.includes('The doorway takes one argument, its role')) {
+    throw new Error(
+      `The staged doorway did not load (exit ${smoke.status}): ${smoke.stderr || smoke.stdout || smoke.error}`
+    );
+  }
+  console.log(
+    `${DOORWAY_PACKAGE_NAME}@${doorwayPkg.version} staged at ${destDir}, with ${ownDependencies.join(', ') || 'no dependency of its own'}`
+  );
+}
+
+/**
+ * Stage what the Electron shell names to the backend as the doorway
+ * (``electron/doorway-env.js``) into the shared payload, so it ships as
+ * ``<resources>/doorway/``:
+ *
+ *   - ``bin/doorway``: a shim that runs the doorway staged beside latchkey
+ *     under the packaged Electron binary as Node, as the latchkey shim runs
+ *     latchkey.
+ *   - ``machine-package/``: the installer the app's forward runs on a
+ *     workspace's machine that is marked to run the doorway, and the
+ *     manifest that names it. It holds no package: a manifest that names one
+ *     fails the build, since a forward that is handed a package installs it
+ *     over whatever the machine runs, on every pass.
+ */
+function bundleDoorway() {
+  const destDir = path.join(SHARED_RESOURCES_DIR, 'doorway');
+  const destBinDir = path.join(destDir, 'bin');
+  fs.mkdirSync(destBinDir, { recursive: true });
+  const shimPath = path.join(destBinDir, 'doorway');
+  const mainRelativeFromShim = ['..', '..', 'latchkey', 'node_modules', DOORWAY_PACKAGE_NAME, 'dist', 'main.js'].join('/');
+  const shimContent =
+    '#!/usr/bin/env bash\n' +
+    '# Auto-generated by scripts/build.js. Runs the bundled doorway under the\n' +
+    '# Electron binary (invoked as Node via ELECTRON_RUN_AS_NODE=1).\n' +
+    'set -eu\n' +
+    'HERE="$(cd "$(dirname "$0")" && pwd)"\n' +
+    'MAIN_JS="$HERE/' + mainRelativeFromShim + '"\n' +
+    'if [ -z "${MINDS_ELECTRON_EXEC_PATH:-}" ]; then\n' +
+    '  echo "doorway shim: MINDS_ELECTRON_EXEC_PATH not set; cannot locate Node runtime" >&2\n' +
+    '  exit 1\n' +
+    'fi\n' +
+    'exec env ELECTRON_RUN_AS_NODE=1 "$MINDS_ELECTRON_EXEC_PATH" "$MAIN_JS" "$@"\n';
+  fs.writeFileSync(shimPath, shimContent);
+  fs.chmodSync(shimPath, 0o755);
+
+  const destPackageDir = path.join(destDir, 'machine-package');
+  const installerBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'minds-doorway-installer-'));
+  let stagedFilenames;
+  try {
+    buildDoorwayMachineInstaller(installerBuildDir);
+    stagedFilenames = stageDoorwayMachineInstaller(installerBuildDir, destPackageDir);
+  } finally {
+    fs.rmSync(installerBuildDir, { recursive: true, force: true });
+  }
+  console.log(`The doorway's shim is at ${shimPath}, and its machine installer (${stagedFilenames.join(', ')}) at ${destPackageDir}`);
 }
 
 /**
@@ -538,7 +684,9 @@ async function main() {
   }
   fs.mkdirSync(SHARED_RESOURCES_DIR, { recursive: true });
 
+  buildDoorway();
   bundleLatchkey();
+  bundleDoorway();
   const wheelByPackage = buildWorkspaceWheels();
   stageRuntimePyproject(wheelByPackage);
   bundleClientConfig();

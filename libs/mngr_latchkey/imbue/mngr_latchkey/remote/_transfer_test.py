@@ -20,12 +20,12 @@ from imbue.mngr_latchkey.custom_services import build_custom_service_registratio
 from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 from imbue.mngr_latchkey.primitives import PermissionsFormatVersion
 from imbue.mngr_latchkey.remote._machine import MACHINE_ENCRYPTION_KEY_FILENAME
+from imbue.mngr_latchkey.remote._machine import MAX_REMOTE_COMMAND_BYTES
 from imbue.mngr_latchkey.remote._machine import RemoteCredentialClear
 from imbue.mngr_latchkey.remote._machine import RemoteCredentialMerge
 from imbue.mngr_latchkey.remote._machine import RemoteMachineState
 from imbue.mngr_latchkey.remote._machine import RemoteStateRequest
 from imbue.mngr_latchkey.remote._machine import RemoteStateUpdate
-from imbue.mngr_latchkey.remote._machine import _MAX_REMOTE_COMMAND_BYTES
 from imbue.mngr_latchkey.remote._machine import _remote_command
 from imbue.mngr_latchkey.remote._machine import apply_remote_state
 from imbue.mngr_latchkey.remote._machine import read_remote_state
@@ -35,8 +35,10 @@ from imbue.mngr_latchkey.remote._transfer import adopt_machine_desktop_egress_ru
 from imbue.mngr_latchkey.remote._transfer import adopt_machine_permissions
 from imbue.mngr_latchkey.remote._transfer import adopt_machine_permissions_format_version
 from imbue.mngr_latchkey.remote._transfer import clear_remote_credentials
+from imbue.mngr_latchkey.remote._transfer import fetch_machine_config
 from imbue.mngr_latchkey.remote._transfer import fetch_machine_state
 from imbue.mngr_latchkey.remote._transfer import is_policy_provisioned
+from imbue.mngr_latchkey.remote._transfer import push_config
 from imbue.mngr_latchkey.remote._transfer import push_credentials
 from imbue.mngr_latchkey.remote._transfer import push_credentials_with_permissions
 from imbue.mngr_latchkey.remote._transfer import push_permissions_and_desktop_egress_rules
@@ -47,6 +49,7 @@ from imbue.mngr_latchkey.remote.mock_outer_host_test import FakeVps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import MACHINE_KEY
 from imbue.mngr_latchkey.remote.mock_outer_host_test import as_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import desktop_latchkey
+from imbue.mngr_latchkey.remote.mock_outer_host_test import documents_sent
 from imbue.mngr_latchkey.remote.mock_outer_host_test import fake_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import machine_command_lines
 from imbue.mngr_latchkey.remote.mock_outer_host_test import store_accounts
@@ -510,7 +513,6 @@ def _push_grant(
     outer: OuterHostInterface,
     account: str,
     permissions_json: str = _SLACK_ANY,
-    desktop_egress_rules_json: str | None = None,
 ) -> None:
     latchkey = desktop_latchkey(tmp_path, host_id=host_id, machine_accounts={"slack": ["a@example.com"]})
     machine_latchkey = latchkey_for_machine(latchkey, plugin_data_dir(latchkey.latchkey_directory), host_id)
@@ -523,7 +525,6 @@ def _push_grant(
         SecretStr(MACHINE_KEY),
         permissions_json,
         PermissionsFormatVersion(0),
-        desktop_egress_rules_json,
         None,
     )
 
@@ -541,20 +542,7 @@ def test_a_grant_costs_one_remote_command(tmp_path: Path) -> None:
     assert as_vps(outer).machine_permissions() == project_policy_for_machine(_SLACK_ANY)
 
 
-def test_a_grant_that_changes_a_route_still_costs_one_remote_command(tmp_path: Path) -> None:
-    host_id = HostId.generate()
-    outer = fake_vps(tmp_path, {"github": ["kept@example.com"]})
-
-    _push_grant(tmp_path, host_id, outer, "a@example.com", desktop_egress_rules_json=_SLACK_ROUTED)
-
-    assert len(as_vps(outer).recorded) == 1
-    assert as_vps(outer).written == []
-    assert as_vps(outer).machine_accounts() == {"github": ["kept@example.com"], "slack": ["a@example.com"]}
-    assert as_vps(outer).machine_permissions() == project_policy_for_machine(_SLACK_ANY)
-    assert as_vps(outer).machine_desktop_egress_rules() == _SLACK_ROUTED
-
-
-def test_a_grant_without_desktop_egress_rules_leaves_the_machines_alone(tmp_path: Path) -> None:
+def test_a_grant_leaves_the_machines_desktop_egress_rules_alone(tmp_path: Path) -> None:
     host_id = HostId.generate()
     outer = fake_vps(tmp_path)
     as_vps(outer).run_under_key(MACHINE_KEY)
@@ -563,19 +551,6 @@ def test_a_grant_without_desktop_egress_rules_leaves_the_machines_alone(tmp_path
     _push_grant(tmp_path, host_id, outer, "a@example.com")
 
     assert as_vps(outer).machine_desktop_egress_rules() == _SLACK_ROUTED
-
-
-def test_a_grant_with_desktop_egress_rules_the_router_could_not_read_never_reaches_the_machine(
-    tmp_path: Path,
-) -> None:
-    host_id = HostId.generate()
-    outer = fake_vps(tmp_path)
-    as_vps(outer).run_under_key(MACHINE_KEY)
-
-    with pytest.raises(RemoteGatewayError, match="unreadable desktop egress rules"):
-        _push_grant(tmp_path, host_id, outer, "a@example.com", desktop_egress_rules_json="not json")
-
-    assert as_vps(outer).recorded == []
 
 
 def test_a_connect_costs_one_remote_command(tmp_path: Path) -> None:
@@ -1039,7 +1014,6 @@ def test_every_push_of_a_policy_carries_its_format_stamp(tmp_path: Path) -> None
         _SLACK_ANY,
         PermissionsFormatVersion(3),
         None,
-        None,
     )
     assert as_vps(outer).machine_permissions_format_version() == 3
 
@@ -1086,7 +1060,7 @@ def test_a_push_too_large_for_one_command_is_refused_rather_than_split(tmp_path:
     host_id = HostId.generate()
     outer = fake_vps(tmp_path)
     as_vps(outer).run_under_key(MACHINE_KEY)
-    permission_count = _MAX_REMOTE_COMMAND_BYTES // 8
+    permission_count = MAX_REMOTE_COMMAND_BYTES // 8
     huge_policy = json.dumps({"rules": [{"slack-api": [f"perm-{idx}" for idx in range(permission_count)]}]})
 
     with pytest.raises(RemoteGatewayError, match="past the"):
@@ -1205,6 +1179,47 @@ def test_a_push_carries_its_secrets_only_in_the_document(tmp_path: Path) -> None
     command = as_vps(outer).recorded[0].command
     assert MACHINE_KEY not in command
     first_line, *document_lines, last_line = machine_command_lines(command)
-    assert first_line == "mngr-latchkey apply-state <<'MNGR_LATCHKEY_DOCUMENT_END'"
+    assert first_line == "mngr-latchkey apply-state"
+    assert "fi <<'MNGR_LATCHKEY_DOCUMENT_END'" in command.splitlines()
     assert last_line == "MNGR_LATCHKEY_DOCUMENT_END"
     assert all(len(line.split(" ")) == 2 for line in document_lines)
+
+
+def test_a_read_says_which_operations_the_machine_names(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {"slack": ["a@example.com"]})
+    latchkey = desktop_latchkey(tmp_path, host_id=host_id)
+    named_by_the_package = fetch_machine_state(outer, latchkey, host_id).operations
+    as_vps(outer).name_operations(["snapshot", "credentials.add"])
+
+    fetched = fetch_machine_state(outer, latchkey, host_id)
+
+    assert named_by_the_package == frozenset()
+    assert fetched.operations == frozenset({"snapshot", "credentials.add"})
+
+
+def test_a_read_of_the_config_answers_it_with_the_operations_the_machine_names(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path)
+    config_of_a_machine_with_none = fetch_machine_config(outer, host_id)
+    as_vps(outer).hold_config(_CUSTOM_CONFIG)
+    as_vps(outer).name_operations(["services.register"])
+
+    fetched = fetch_machine_config(outer, host_id)
+
+    assert (config_of_a_machine_with_none.config_json, config_of_a_machine_with_none.operations) == (None, frozenset())
+    assert (fetched.config_json, fetched.operations) == (_CUSTOM_CONFIG, frozenset({"services.register"}))
+    assert len(as_vps(outer).recorded) == 2
+
+
+def test_a_push_of_the_config_installs_it_and_carries_nothing_else(tmp_path: Path) -> None:
+    host_id = HostId.generate()
+    outer = fake_vps(tmp_path, {"slack": ["kept@example.com"]}, machine_permissions=_SLACK_ANY)
+
+    push_config(outer, host_id, _CUSTOM_CONFIG)
+
+    assert as_vps(outer).machine_config() == _CUSTOM_CONFIG
+    assert as_vps(outer).machine_accounts() == {"slack": ["kept@example.com"]}
+    assert as_vps(outer).machine_permissions() == _SLACK_ANY
+    assert [set(document) for document in documents_sent(as_vps(outer).recorded_commands())] == [{"config_json"}]
+    assert all(entry.is_kept_out_of_logs for entry in as_vps(outer).recorded)

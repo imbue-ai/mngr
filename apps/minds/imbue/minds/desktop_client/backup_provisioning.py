@@ -1,28 +1,31 @@
-"""Configure restic backups for a workspace after its host is created.
+"""Configure restic backups for a workspace on a template from before workspaces set up their own.
 
-This is the reusable "configure backups for host X" operation. It runs
-asynchronously after ``mngr create`` returns the canonical host id (the
-desktop client schedules it on a detached thread), but nothing here is
-creation-specific: the same entry point can be re-applied to any
-already-created host later.
+A workspace on a current template sets up its own backups: it makes its
+repository's password, initializes the repository and installs its own
+``restic.env``, and a client only names where the backups go (the workspace's
+``backups.destination.write`` route, which the window calls). What runs here
+is every backup change of a workspace whose status does not name that route,
+which the window asks this backend for, and the command a restore writes an
+env into a workspace with. Whatever installs or turns off credentials here
+tells the workspace's record what it did (``note_credentials_set``,
+``note_credentials_archived``): nothing about them is read off the env files.
 
-The key idea: Imbue Studio initializes the restic repository itself (from the
-machine running Imbue Studio) and gives each workspace its own random repository
-password -- the repo's single key. Disaster recovery does not need a repo
-"master key": the canonical env (and therefore the random password) syncs
-inside the account's encrypted workspace record, unlocked by the master
-password via the account DEK (see ``dek_store``). Concretely, enabling
-backups:
+On this path each workspace gets its own random repository password -- the
+repo's single key -- which Imbue Studio generates and keeps. Disaster recovery
+does not need a repo "master key": the canonical env (and therefore the random
+password) syncs inside the account's encrypted workspace record, unlocked by
+the master password via the account DEK (see ``dek_store``). Concretely,
+enabling backups here:
 
 1. resolves the repository URL + backend credentials (``IMBUE_CLOUD``:
    create the workspace's backup-store repository and take its REST
    credentials; ``API_KEY``: from the user's free-form env block),
-2. generates a random per-workspace ``RESTIC_PASSWORD`` and ``restic init``s
-   the repo with it,
-3. writes the canonical ``restic.env`` (repo + creds + random password) to
-   the Imbue Studio store (see ``backup_env_store``), and
-4. injects that whole file into the workspace at
-   ``data/.secrets/restic.env`` via ``mngr exec``.
+2. generates a random per-workspace ``RESTIC_PASSWORD``,
+3. runs ``restic init`` from this machine,
+4. writes the ``restic.env`` (repo + creds + random password) to the Imbue
+   Studio store (see ``backup_env_store``) as the workspace's canonical env, and
+5. writes that file into the workspace's ``data/.secrets/restic.env`` through
+   ``mngr exec``.
 
 ``CONFIGURE_LATER`` is a no-op. Re-provisioning is idempotent: if a
 canonical env already exists for the workspace, Imbue Studio just re-injects it.
@@ -34,7 +37,6 @@ import secrets
 import shlex
 from collections.abc import Callable
 from datetime import datetime
-from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 from typing import Final
@@ -50,8 +52,7 @@ from imbue.imbue_common.pure import pure
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.config.data_types import MNGR_BINARY
 from imbue.minds.desktop_client import restic_cli
-from imbue.minds.desktop_client.backup_env_store import ENV_ARCHIVE_TIMESTAMP_FORMAT
-from imbue.minds.desktop_client.backup_env_store import archive_canonical_env
+from imbue.minds.desktop_client.backup_env_store import archive_canonical_env_after_earlier_archives
 from imbue.minds.desktop_client.backup_env_store import archived_password_for_repository
 from imbue.minds.desktop_client.backup_env_store import canonical_env_path
 from imbue.minds.desktop_client.backup_env_store import env_content_sha256
@@ -62,10 +63,14 @@ from imbue.minds.desktop_client.backup_env_store import write_canonical_env
 from imbue.minds.desktop_client.imbue_cloud_cli import BackupRepositoryCredentials
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.errors import BackupProvisioningError
 from imbue.minds.errors import ResticPasswordNotAllowedError
 from imbue.minds.errors import WorkspaceFileWriteError
 from imbue.minds.primitives import BackupProvider
+from imbue.minds.workspace_programs.backup_support import ENV_ARCHIVE_TIMESTAMP_FORMAT
 from imbue.mngr.primitives import AgentId
 
 _RESTIC_ENV_REMOTE_PATH = "data/.secrets/restic.env"
@@ -76,9 +81,7 @@ _RESTIC_ENV_MODE = "600"
 # Bytes of entropy for the per-workspace repository password.
 _WORKSPACE_PASSWORD_ENTROPY_BYTES = 32
 # Hard cap for a single ``mngr exec`` round-trip into the workspace. A healthy
-# host answers in well under a second; this bounds a single hung call so the
-# surrounding retry loop (see ``AgentCreator._provision_backups``) can move on
-# rather than blocking its whole budget on one stuck exec.
+# host answers in well under a second; this bounds a single hung call.
 _MNGR_EXEC_TIMEOUT_SECONDS: Final[float] = 60.0
 
 _CANONICAL_ENV_HEADER = (
@@ -296,7 +299,7 @@ def _inject_canonical_env(agent_address: str, content: str, *, parent_cg: Concur
 _MAX_QUOTA_EVICTIONS: Final[int] = 100
 
 
-def _create_repository_evicting_on_quota(
+def create_repository_evicting_on_quota(
     imbue_cloud_cli: ImbueCloudCli,
     account_email: str,
     workspace_id: str,
@@ -347,7 +350,7 @@ def _resolve_repository_and_backend_env(
             raise BackupProvisioningError("imbue_cloud backups require an account")
         if not workspace_id:
             raise BackupProvisioningError("imbue_cloud backups require a workspace id to name the repository")
-        credentials = _create_repository_evicting_on_quota(
+        credentials = create_repository_evicting_on_quota(
             imbue_cloud_cli, request.account_email, workspace_id, quota_evictor
         )
         backend_env = {
@@ -380,6 +383,10 @@ def configure_backups_for_host(
     request: BackupSetupRequest,
     imbue_cloud_cli: ImbueCloudCli | None,
     paths: InstallationPaths,
+    # Tells the workspace's record that the workspace now uses the credentials
+    # in the canonical env. The record's sync never reads a change of backup
+    # credentials from the env files, so whatever installs them says so.
+    note_credentials_set: Callable[[], None],
     parent_cg: ConcurrencyGroup | None = None,
     # Frees quota by force-destroying the oldest destroyed-workspace backup
     # when the repository create hits a quota limit; None disables eviction.
@@ -387,30 +394,46 @@ def configure_backups_for_host(
     # False provisions fresh even when a canonical env exists: a destination
     # change must not re-inject an env the record sync put back meanwhile.
     is_existing_env_reused: bool = True,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
+    # Renews the workspace's backup lease for a program that holds one, before the env is written into the
+    # workspace: initializing the repository can outlast a lease taken before it.
+    renew_backup_lease: Callable[[], None] | None = None,
 ) -> None:
-    """Provision the repository (from Imbue Studio) and inject the workspace's restic.env.
+    """Provision the repository of a workspace on a template from before workspaces set up their own backups,
+    and write its restic.env into it.
 
     No-op for ``CONFIGURE_LATER``. Idempotent: an existing canonical env is
-    just re-injected, unless ``is_existing_env_reused`` is False. Raises
-    ``BackupProvisioningError`` (or the
-    ``ResticNotInstalledError`` / ``ResticTooOldError`` subclasses) on
-    failure so the caller can surface it as a notification; failure is
-    non-fatal to the workspace.
+    just written in again, unless ``is_existing_env_reused`` is False. Once
+    the workspace holds the env, ``note_credentials_set`` is called. Raises
+    ``BackupProvisioningError`` (or the ``ResticNotInstalledError`` /
+    ``ResticTooOldError`` subclasses) on failure; failure is non-fatal to the
+    workspace.
+
+    CLEANUP: remove once its three callers are gone. Its route (``_handle_backup_service_configure``) and the
+    creator's path for a template from before the initial data (``_finish_create_on_older_template``) go once
+    SECURITY_FLOOR_VERSION reaches the first template release in which a workspace sets up its own backups. The
+    backup-store migration, which runs it through ``change_backup_destination_for_host`` for a workspace on any
+    template, goes as ``backup_store_migration.py`` says. Restic must be available on the Imbue Studio machine
+    until then, to init the repository of such a workspace.
     """
     if request.backup_provider is BackupProvider.CONFIGURE_LATER:
         logger.debug("Backup provider CONFIGURE_LATER for agent {}; nothing to do", agent_id)
         return
 
+    if is_workspace_too_new(workspace_routes, agent_id):
+        raise BackupProvisioningError(NEWER_WORKSPACE_SENTENCE)
+
     with log_span("Configuring {} backups for agent {}", request.backup_provider.value, agent_id):
-        # restic must be available on the Imbue Studio machine to init the repo.
         restic_cli.ensure_restic_available()
 
         # Idempotent re-provision: the canonical env is the source of truth.
-        # If we already have it, the repo + key already exist -- just re-inject.
+        # If we already have it, the key already exists -- just write it in again.
         existing_canonical = read_canonical_env(paths, agent_id) if is_existing_env_reused else None
         if existing_canonical is not None:
             logger.debug("Reusing existing canonical restic.env for agent {}; re-injecting", agent_id)
             _inject_canonical_env(agent_address, existing_canonical, parent_cg=parent_cg)
+            note_credentials_set()
             return
 
         # Repositories are named by the workspace id: the backup is the
@@ -430,21 +453,24 @@ def configure_backups_for_host(
         else:
             logger.info("Reusing the password an archived restic.env of {} holds for its repository", agent_id)
 
-        # Initialize the repo with the workspace's own random password -- its
+        canonical_env = build_canonical_env_content(
+            repository=repository, backend_env=backend_env, workspace_password=workspace_password
+        )
+        # The repo is initialized with the workspace's own random password -- its
         # single key. Cross-device and disaster-recovery access come from the
         # synced (encrypted) canonical env, not from extra repo keys.
         restic_cli.init_repo(
             repository=repository, backend_env=backend_env, password=workspace_password, parent_cg=parent_cg
         )
-
-        canonical_env = build_canonical_env_content(
-            repository=repository, backend_env=backend_env, workspace_password=workspace_password
-        )
-        # Persist the definitive copy first (so a later injection failure still
-        # leaves Imbue Studio able to reach the repo / show status), then inject.
+        # Persist the definitive copy first: it holds the only copy of the
+        # password, which a retry must hand over again unchanged, and a later
+        # failure still leaves Imbue Studio able to reach the repo / show status.
         write_canonical_env(paths, agent_id, canonical_env)
+        if renew_backup_lease is not None:
+            renew_backup_lease()
         _inject_canonical_env(agent_address, canonical_env, parent_cg=parent_cg)
         logger.debug("Injected restic backup config into agent {}", agent_id)
+        note_credentials_set()
 
 
 def reinject_canonical_env(
@@ -474,30 +500,45 @@ def disable_backups_for_host(
     agent_address: str,
     paths: InstallationPaths,
     parent_cg: ConcurrencyGroup | None = None,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
-    """Turn a workspace's backups off: archive the canonical env, rotate the workspace copy aside.
+    """Turn off the backups of a workspace on a template from before workspaces set up their own: archive the
+    canonical env, rotate the workspace copy aside.
 
     The canonical env moves to the Imbue Studio archive (old snapshots stay
     reachable through it) and the workspace's ``restic.env`` is rotated to
     ``restic.env.<timestamp>`` -- a missing file means "not configured", so the
     host-backup service goes idle and the rotated copy cannot be re-adopted.
     Idempotent: disabling an already-disabled workspace is a no-op.
+
+    CLEANUP: remove with its route (``_handle_backup_service_disable``) once SECURITY_FLOOR_VERSION reaches
+    the first template release in which a workspace sets up its own backups.
     """
+    # Asked before the env is archived: a refusal must leave the workspace's backups as they were.
+    if is_workspace_too_new(workspace_routes, agent_id):
+        raise BackupProvisioningError(NEWER_WORKSPACE_SENTENCE)
     with log_span("Disabling backups for agent {}", agent_id):
-        archived_path = archive_canonical_env(paths, agent_id, now=datetime.now(timezone.utc))
+        archived_path = archive_canonical_env_after_earlier_archives(paths, agent_id)
         if archived_path is not None:
             logger.info("Archived canonical restic.env for {} to {}", agent_id, archived_path.name)
-        quoted_path = shlex.quote(_RESTIC_ENV_REMOTE_PATH)
-        rotated_path = shlex.quote(
-            f"{_RESTIC_ENV_REMOTE_PATH}.{datetime.now(timezone.utc).strftime(ENV_ARCHIVE_TIMESTAMP_FORMAT)}"
+        _rotate_workspace_env_aside_by_exec(agent_id, agent_address, parent_cg=parent_cg)
+
+
+def _rotate_workspace_env_aside_by_exec(
+    agent_id: AgentId, agent_address: str, *, parent_cg: ConcurrencyGroup | None
+) -> None:
+    quoted_path = shlex.quote(_RESTIC_ENV_REMOTE_PATH)
+    rotated_path = shlex.quote(
+        f"{_RESTIC_ENV_REMOTE_PATH}.{datetime.now(timezone.utc).strftime(ENV_ARCHIVE_TIMESTAMP_FORMAT)}"
+    )
+    command_str = f"if [ -f {quoted_path} ]; then mv {quoted_path} {rotated_path}; fi"
+    result = run_mngr_exec_on_agent(agent_address, command_str, parent_cg=parent_cg)
+    if result.returncode != 0:
+        raise BackupProvisioningError(
+            f"Failed to rotate {_RESTIC_ENV_REMOTE_PATH} aside on agent {agent_id}: "
+            f"{result.stderr.strip() or result.stdout.strip()}"
         )
-        command_str = f"if [ -f {quoted_path} ]; then mv {quoted_path} {rotated_path}; fi"
-        result = run_mngr_exec_on_agent(agent_address, command_str, parent_cg=parent_cg)
-        if result.returncode != 0:
-            raise BackupProvisioningError(
-                f"Failed to rotate {_RESTIC_ENV_REMOTE_PATH} aside on agent {agent_id}: "
-                f"{result.stderr.strip() or result.stdout.strip()}"
-            )
 
 
 def change_backup_destination_for_host(
@@ -508,6 +549,8 @@ def change_backup_destination_for_host(
     request: BackupSetupRequest,
     imbue_cloud_cli: ImbueCloudCli | None,
     paths: InstallationPaths,
+    # As for ``configure_backups_for_host``, which calls it once the new destination is in use.
+    note_credentials_set: Callable[[], None],
     parent_cg: ConcurrencyGroup | None = None,
     quota_evictor: Callable[[], bool] | None = None,
     # When True, a change that fails after writing the new canonical env (at
@@ -516,21 +559,32 @@ def change_backup_destination_for_host(
     is_rolled_back_on_failure: bool = False,
     # Injectable (a fake in tests); production runs the real provisioning.
     configure_fn: Callable[..., None] = configure_backups_for_host,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
+    # As for ``configure_backups_for_host``.
+    renew_backup_lease: Callable[[], None] | None = None,
 ) -> None:
-    """Point a workspace's backups at a new destination via fresh provisioning.
+    """Point the backups of a workspace on a template from before workspaces set up their own at a new
+    destination, via fresh provisioning.
 
     Archives the existing canonical env on the Imbue Studio side (the old repository stays
     reachable through the archive), then runs the ordinary provisioning against
     the new inputs, told not to reuse a canonical env (the record sync may have
-    put one back meanwhile): new random per-workspace password,
-    ``restic init`` keyed solely by that password, canonical env write, and
-    injection (which rotates the workspace copy).
-    Existing snapshots stay in the old repository; the new destination starts
-    fresh.
+    put one back meanwhile): a new random per-workspace password that alone
+    keys the repository, ``restic init`` from this machine, the canonical env
+    write, and the env written into the workspace (which rotates the workspace
+    copy). Existing snapshots stay in the old repository; the new destination
+    starts fresh. The backup-store migration runs it for a workspace on any
+    template, under the workspace's backup lease.
+
+    CLEANUP: remove with ``configure_backups_for_host`` and the backup-store migration.
     """
     if request.backup_provider is BackupProvider.CONFIGURE_LATER:
         raise BackupProvisioningError("Changing the backup destination requires a real backup provider")
-    archived_path = archive_canonical_env(paths, agent_id, now=datetime.now(timezone.utc))
+    # Asked before the env is archived: a refusal must leave the workspace's backups as they were.
+    if is_workspace_too_new(workspace_routes, agent_id):
+        raise BackupProvisioningError(NEWER_WORKSPACE_SENTENCE)
+    archived_path = archive_canonical_env_after_earlier_archives(paths, agent_id)
     if archived_path is not None:
         logger.info("Archived previous canonical restic.env for {} to {}", agent_id, archived_path.name)
     is_changed = False
@@ -541,9 +595,11 @@ def change_backup_destination_for_host(
             request=request,
             imbue_cloud_cli=imbue_cloud_cli,
             paths=paths,
+            note_credentials_set=note_credentials_set,
             parent_cg=parent_cg,
             quota_evictor=quota_evictor,
             is_existing_env_reused=False,
+            renew_backup_lease=renew_backup_lease,
         )
         is_changed = True
     finally:
@@ -567,7 +623,7 @@ def _restore_archived_env(paths: InstallationPaths, archived_path: Path, agent_i
     just keyed with; archived, the retry finds and reuses it
     (``archived_password_for_repository``).
     """
-    half_applied_path = archive_canonical_env(paths, agent_id, now=_archive_time_after(archived_path))
+    half_applied_path = archive_canonical_env_after_earlier_archives(paths, agent_id)
     if half_applied_path is not None:
         logger.info("Kept the half-applied restic.env for {} as {}", agent_id, half_applied_path.name)
     try:
@@ -576,12 +632,3 @@ def _restore_archived_env(paths: InstallationPaths, archived_path: Path, agent_i
         logger.warning("Could not restore the archived restic.env {} for {}: {}", archived_path.name, agent_id, e)
         return
     logger.info("Restored the previous canonical restic.env for {} after a failed destination change", agent_id)
-
-
-def _archive_time_after(archived_path: Path) -> datetime:
-    """Now, or one second past ``archived_path``'s timestamp: archive names carry whole seconds, so a
-    second archive made within the same second would otherwise rename over the first."""
-    archived_at = datetime.strptime(archived_path.name.rsplit(".", 1)[-1], ENV_ARCHIVE_TIMESTAMP_FORMAT).replace(
-        tzinfo=timezone.utc
-    )
-    return max(datetime.now(timezone.utc), archived_at + timedelta(seconds=1))

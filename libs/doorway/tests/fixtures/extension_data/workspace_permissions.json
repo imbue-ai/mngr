@@ -1,0 +1,12 @@
+{
+  "path_prefix": "/minds-api-proxy/api/v1/workspaces",
+  "verbs": [
+    {
+      "permission": "minds-workspaces-read",
+      "method": "GET",
+      "path": { "kind": "tree" },
+      "display_name": "List and read workspaces",
+      "description": "List all workspaces and read their detail."
+    }
+  ]
+}

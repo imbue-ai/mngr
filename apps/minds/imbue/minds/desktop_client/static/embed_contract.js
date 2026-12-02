@@ -3,9 +3,10 @@
 // (the embedded cross-origin iframe).
 //
 // This module is the single source of truth for that boundary, on both sides:
-// the chrome page imports it from `/_static/embed_contract.js`, and the
-// workspace UI (system_interface, in default-workspace-template) bundles the
-// same file, fetched at build time from the mngr commit the template pins.
+// the chrome's front end bundles it from here (frontend/src/embedContract.ts),
+// and the workspace UI (system_interface, in default-workspace-template)
+// bundles the same file, fetched at build time from the mngr commit the
+// template pins.
 // Raw `postMessage` / `addEventListener('message')` usage outside this module
 // is forbidden by ratchet tests in both repos, so the whole message surface
 // stays greppable and auditable here. The prose contract lives in
@@ -30,7 +31,7 @@
 // types, or by adding optional fields to an existing type. CONTRACT_VERSION
 // below tracks doc revisions only.
 
-export const CONTRACT_VERSION = "19";
+export const CONTRACT_VERSION = "20";
 
 // workspace -> embedder: open the shell's permission-request modal focused on
 // one request. Payload: { requestId }.
@@ -199,19 +200,23 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // embedder -> workspace: what this chrome can do, sent right after
 // WORKSPACE_READY. Payload: { canPopOut, opensExternalLinks?,
 // opensCustomSchemeLinks?, opensLocalFiles?, immersive?, washesFirstRunExit?,
-// opensWorkspaceSettings?, showsCoachMarks? }: `opensExternalLinks: true` says
+// opensWorkspaceSettings?, showsCoachMarks?, declinesProviderRelay? }:
+// `opensExternalLinks: true` says
 // it takes OPEN_EXTERNAL, `opensCustomSchemeLinks: true` that it takes
 // custom-scheme links there too, `opensLocalFiles: true` that it takes
 // OPEN_LOCAL_FILES, `immersive: true` that it takes IMMERSIVE_REQUEST,
 // `washesFirstRunExit: true` that it covers the window in the workspace's
 // color on FIRST_RUN_PROVIDER_STEP's end (see FIRST_RUN_EXIT_COVER_MS),
-// `opensWorkspaceSettings: true` that it takes OPEN_WORKSPACE_SETTINGS, and
+// `opensWorkspaceSettings: true` that it takes OPEN_WORKSPACE_SETTINGS,
 // `showsCoachMarks: true` that it draws the bubble OPEN_SHARE_SETTINGS's
-// `coachMark` asks for. A workspace that never receives it (an older chrome, a
+// `coachMark` asks for, and `declinesProviderRelay: true` that it relays no
+// provider sign-in (a chrome with no computer behind it cannot listen for the
+// callback), so the workspace sends it no PROVIDER_SIGN_IN and opens the
+// sign-in's page itself. A workspace that never receives it (an older chrome, a
 // plain browser) keeps its pull-out gesture off, opens external links itself,
 // offers no way to reach the Local files settings or the workspace settings,
-// never asks for immersive mode, and offers no suggestion that needs the
-// chrome to draw.
+// never asks for immersive mode, offers no suggestion that needs the chrome to
+// draw, and asks for a relay of each sign-in as before.
 export const EMBEDDER_CAPABILITIES = "minds:embedder-capabilities";
 // embedder -> workspace: return a pulled-out window to the desktop, shown and
 // raised. Payload: { windowId, frame? }; `frame` ({ x, y, width, height } in
@@ -489,7 +494,8 @@ const EMBEDDER_TO_WORKSPACE_VALIDATORS = {
       isOptionalBoolean(data.immersive) &&
       isOptionalBoolean(data.washesFirstRunExit) &&
       isOptionalBoolean(data.opensWorkspaceSettings) &&
-      isOptionalBoolean(data.showsCoachMarks)
+      isOptionalBoolean(data.showsCoachMarks) &&
+      isOptionalBoolean(data.declinesProviderRelay)
     );
   },
   [REATTACH_WINDOW]: function (data) {

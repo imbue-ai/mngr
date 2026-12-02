@@ -1,0 +1,15 @@
+# Supply-chain hardening. Refuse a release whose publish-trust evidence
+# (trusted publisher, provenance) is weaker than an earlier release of the same
+# package had.
+trustPolicy: no-downgrade
+# Refuse transitive dependencies resolved from git repositories or tarball
+# URLs rather than the registry.
+blockExoticSubdeps: true
+# Refuse to install any version published less than 14 days ago (20160
+# minutes), including transitive dependencies, as the app's workspaces do.
+# Only bites during resolution: a frozen install replays the lockfile.
+minimumReleaseAge: 20160
+minimumReleaseAgeExclude:
+  # Imbue-published, and bumped here within days of a release.
+  - latchkey
+  - "@imbue-ai/detent"

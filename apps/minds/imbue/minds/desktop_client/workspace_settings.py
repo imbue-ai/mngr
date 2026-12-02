@@ -19,6 +19,7 @@ from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
+from imbue.minds.desktop_client.backend_resolver import WORKSPACE_COLOR_LABEL
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
@@ -31,6 +32,7 @@ from imbue.minds.desktop_client.workspace_color import normalize_workspace_color
 from imbue.minds.desktop_client.workspace_color_writes import WorkspaceColorWrites
 from imbue.minds.desktop_client.workspace_record_store import is_account_synced_provider
 from imbue.minds.errors import MngrCommandError
+from imbue.minds.errors import WorkspaceRecordTooNewError
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.mngr.primitives import AgentId
 
@@ -40,7 +42,7 @@ class WorkspaceColorError(RuntimeError):
 
     The route maps this to ``{"error": <code>}`` with ``status_code``. Codes:
     ``invalid_hex`` (400), ``not_primary`` (404), ``stale_provider`` (409),
-    ``host_unreachable`` (502).
+    ``record_too_new`` (409), ``host_unreachable`` (502).
     """
 
     def __init__(self, code: str, status_code: int) -> None:
@@ -85,6 +87,8 @@ def set_workspace_color(
     mngr_host_dir: Path,
     concurrency_group: ConcurrencyGroup | None,
     color_writes: WorkspaceColorWrites,
+    # Holds the workspace's record, which is the truth for its color; None for an app with no accounts.
+    session_store: MultiAccountSessionStore | None,
 ) -> str:
     """Validate + write the per-workspace ``color`` label; return the normalized ``#rrggbb`` hex.
 
@@ -95,6 +99,11 @@ def set_workspace_color(
     one replaces before its turn to write is not written (see
     :class:`WorkspaceColorWrites`). Raises :class:`WorkspaceColorError` for
     every failure mode.
+
+    A written pick is written to the workspace's record too, while the pick
+    still holds the write slot, so the pass that makes labels follow their
+    records never sees the label and the record disagree about it. A record
+    a newer app wrote cannot be written, so the pick is refused for it.
     """
     normalized = normalize_workspace_color(raw_hex)
     if normalized is None:
@@ -111,10 +120,18 @@ def set_workspace_color(
     if concurrency_group is None:
         logger.warning("No concurrency group available; cannot write color label for {}", agent_id)
         raise WorkspaceColorError("host_unreachable", 502)
+    if session_store is not None and session_store.is_record_written_by_a_newer_app(str(agent_id)):
+        raise WorkspaceColorError("record_too_new", 409)
 
     env = dict(os.environ)
     env["MNGR_HOST_DIR"] = str(mngr_host_dir)
-    argv = [mngr_binary, "label", build_agent_address(agent_id, backend_resolver), "-l", f"color={normalized}"]
+    argv = [
+        mngr_binary,
+        "label",
+        build_agent_address(agent_id, backend_resolver),
+        "-l",
+        f"{WORKSPACE_COLOR_LABEL}={normalized}",
+    ]
     pick = color_writes.register_pick(agent_id)
     backend_resolver.set_workspace_color_override(agent_id, normalized)
     with color_writes.turn_to_write(agent_id):
@@ -128,6 +145,11 @@ def set_workspace_color(
                 backend_resolver.clear_workspace_color_override(agent_id)
             logger.warning("mngr label failed for {}: {}", agent_id, exc)
             raise WorkspaceColorError("host_unreachable", 502) from exc
+        if session_store is not None:
+            try:
+                session_store.set_color_in_record(str(agent_id), normalized)
+            except WorkspaceRecordTooNewError as exc:
+                raise WorkspaceColorError("record_too_new", 409) from exc
 
     if isinstance(backend_resolver, MngrCliBackendResolver):
         backend_resolver.set_workspace_color_locally(agent_id, normalized)

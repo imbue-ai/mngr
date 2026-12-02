@@ -81,8 +81,7 @@ def _get_workspace_project_dirs() -> list[Path]:
     # this function stops recognizing the exclusion, _get_standalone_project_dirs()
     # goes empty, the standalone-project ratchets below pass vacuously, and
     # scripts/release.py quietly stops advancing that project's cooldown cutoff. An
-    # absent `exclude` key is fine (the public-mirror overlay has none); only the
-    # ambiguous spelling is rejected.
+    # absent `exclude` key is fine; only the ambiguous spelling is rejected.
     assert all(not glob.endswith("/") for glob in excluded_globs), (
         "[tool.uv.workspace].exclude entries must not end in '/': "
         f"{[glob for glob in excluded_globs if glob.endswith('/')]}"
@@ -541,7 +540,6 @@ def test_every_project_has_pypi_readme() -> None:
 _IMBUE_COMMON_EXTRA_BY_MODULE: dict[str, str] = {
     "sentry": "sentry",
     "secret_wrapping": "crypto",
-    "owner_exec_client": "crypto",
 }
 _IMBUE_COMMON_EXTRA_MODULE_IMPORT_PATTERN = re.compile(
     r"^\s*(?:from|import)\s+imbue\.imbue_common\.(" + "|".join(_IMBUE_COMMON_EXTRA_BY_MODULE) + r")\b",
@@ -1608,4 +1606,4 @@ def test_prevent_workspace_vocabulary_in_mngr_level_code() -> None:
 def test_prevent_minds_references_in_mngr_level_code() -> None:
     """Keep minds / default-workspace-template references out of mngr-level code (count may only fall)."""
     chunks = _mngr_level_terminology_chunks(_PREVENT_MINDS_REFERENCES_IN_MNGR_LEVEL_CODE)
-    assert len(chunks) <= snapshot(312), _PREVENT_MINDS_REFERENCES_IN_MNGR_LEVEL_CODE.format_failure(tuple(chunks))
+    assert len(chunks) <= snapshot(310), _PREVENT_MINDS_REFERENCES_IN_MNGR_LEVEL_CODE.format_failure(tuple(chunks))

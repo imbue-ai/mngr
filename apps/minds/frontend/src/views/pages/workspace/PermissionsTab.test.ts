@@ -1,22 +1,33 @@
 import m from "mithril";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { settle } from "../../../testing";
+import { platformOverJson, settle } from "../../../testing";
 import {
   DESKTOPS,
+  answerPaneRead,
   awsAvailable,
   browserAvailable,
   credentialsSignIn,
   desktopEgress,
+  paneRoutes,
   pathSync,
   permissionsView,
+  presentShownView,
   sharedPath,
   slackConnection,
+  snapshotShowing,
   stravaAvailable,
+  thisComputerAnswer,
 } from "../../../models/workspacePermissions.testing";
-import type { UiClientPermissions, UiWorkspacePermissions } from "../../../generated/ui";
+import type { PaneReads } from "../../../models/workspacePermissions.testing";
+import type { UiClientPermissions } from "../../../generated/ui";
+import type { WorkspacePermissionsView } from "../../../machine/views";
+import { gatewayNotRunningNotice } from "../../../machine/wording";
 import type { RequestResult } from "../../../models/errors";
 import { clientPermissionsView, microphoneRow } from "../../../models/clientPermissions.testing";
-import { defaultFetchJson } from "../../../models/workspaceOptions";
+import { forgetWarmedRequestDetails } from "../../../models/requestDetailPrefetch";
+import { browserDesktopTransport } from "../../../platform/desktop/transport";
+import { machineSnapshot } from "../../../platform/machine/fixtures.testing";
+import type { MachineSnapshot } from "../../../platform/machine/operations";
 import { ADD_SHARED_PATH_ROW_KEY, PermissionsModel, isPathSyncOn } from "../../../models/workspacePermissions";
 import type { ErrorDialogRequest } from "../../../models/errorDialog";
 import { PermissionsTab, permissionsNav } from "./PermissionsTab";
@@ -45,9 +56,53 @@ import {
   required,
   withAttr,
 } from "../../../testing";
+import { serviceMarkUrl } from "../../../serviceMarks";
+
+/** Where the bundle serves the mark file of that name. */
+function markAddress(fileName: string): string {
+  const address = serviceMarkUrl(fileName);
+  if (address === null) throw new Error(`there is no mark file named ${fileName}`);
+  return address;
+}
 
 const AGENT_ID = "agent-" + "c".repeat(8);
 const CLIENT_PERMISSIONS_URL = `/ui/api/workspaces/${AGENT_ID}/client-permissions`;
+const ROUTES = paneRoutes(AGENT_ID);
+
+/** The snapshot of a machine the pane draws `view` for. It holds the accounts
+ * the view shows as connected, because that is where the model reads whether
+ * a sign-in is a service's first or its next. */
+function machineShowing(view: WorkspacePermissionsView): MachineSnapshot {
+  return {
+    ...snapshotShowing(view),
+    accounts: view.connections
+      .filter((connection) => connection.is_connected)
+      .map((connection) => ({
+        service: connection.service_name,
+        account: connection.account,
+        credential_type: "oauth",
+      })),
+  };
+}
+
+function answered(body: unknown): Promise<RequestResult> {
+  return Promise.resolve({ ok: true, status: 200, body });
+}
+
+/** What a write answers when it left the pane showing `view`. A write of a
+ * computer's own grants says beside it that the machine's policy holds them. */
+function written(view: WorkspacePermissionsView): Promise<RequestResult> {
+  return answered({ snapshot: machineShowing(view), own_permissions: null });
+}
+
+interface SentRequest {
+  url: string;
+  body: unknown;
+}
+
+function snapshotReads(requests: SentRequest[]): SentRequest[] {
+  return requests.filter((request) => request.url === ROUTES.snapshot);
+}
 
 // Which marks 404'd is remembered app-wide, on purpose. Without this the
 // test that exercises a missing mark would retire that service for every
@@ -128,7 +183,10 @@ interface RenderResult {
   selectedSections: string[];
   /** The request ids the pane asked to open on their own page. */
   reviewedRequests: string[];
-  requests: { url: string; body: unknown }[];
+  /** Everything the pane sent, reads and writes, in order. */
+  requests: SentRequest[];
+  /** The writes among them. */
+  writes: SentRequest[];
   /** The Client permissions section's own requests. */
   clientRequests: { url: string; method: string; body: unknown }[];
 }
@@ -137,28 +195,38 @@ interface RenderResult {
  * oninit (the lazy load) and call view() directly -- the idiom of
  * views/components/components.test.ts. */
 async function render(
-  view: UiWorkspacePermissions | null,
+  view: WorkspacePermissionsView | null,
   options: {
     requestedSection?: string | null;
     workspaceName?: string;
+    /** The backend refuses the read of the machine. */
     isReadRefused?: boolean;
-    /** What the reload returns once a sign-in has succeeded, and what the
-     * credential write answers with. */
-    viewAfterConnect?: UiWorkspacePermissions;
-    /** Refusal the credential write answers with instead of a view. */
+    /** Nobody answers the read of the machine. */
+    isReadUnanswered?: boolean;
+    /** What the machine shows once a sign-in has succeeded or typed
+     * credentials were stored, which is what that write answers with. */
+    viewAfterConnect?: WorkspacePermissionsView;
+    /** What latchkey said of typed credentials the machine would not store. */
     credentialRefusal?: string;
-    /** Refusal the browser sign-in answers with, the way a service that turns
-     * the user away does. */
+    /** What latchkey said of a browser sign-in that did not finish, the way
+     * a service that turns the user away does. */
     signInRefusal?: string;
     /** What the disconnect write answers with -- the connection is gone from
      * it, since the credential behind it has been cleared. */
-    viewAfterDisconnect?: UiWorkspacePermissions;
+    viewAfterDisconnect?: WorkspacePermissionsView;
+    /** The machine itself, for a test of what the model computes from it:
+     * the pane is then drawn by the real presenter, and `view` is not read. */
+    machine?: MachineSnapshot;
+    /** What the pane reads besides the machine's snapshot. */
+    reads?: PaneReads;
     /** Answer a request yourself, for a test about how the pane behaves while
      * a write is in flight or after one is refused. Return null to fall
      * through to the ordinary answers below. */
     respond?: (url: string) => Promise<RequestResult> | null;
     /** Collects the error dialogs the pane raises. */
     shownDialogs?: ErrorDialogRequest[];
+    /** Collects the confirmations the pane asks for; each is answered yes. */
+    confirmations?: string[];
     /** What the Client permissions read answers with. */
     clientPermissions?: UiClientPermissions;
     /** Answer a Client permissions request yourself; null falls through to
@@ -166,11 +234,13 @@ async function render(
     respondClientPermissions?: (url: string, init?: RequestInit) => Promise<RequestResult> | null;
   } = {},
 ): Promise<RenderResult> {
-  const requests: { url: string; body: unknown }[] = [];
+  const requests: SentRequest[] = [];
+  const writes: SentRequest[] = [];
   const clientRequests: { url: string; method: string; body: unknown }[] = [];
-  let isSignedIn = false;
+  let shown = view ?? permissionsView();
+  const machine = (): MachineSnapshot => options.machine ?? machineShowing(shown);
   const model = new PermissionsModel(AGENT_ID, {
-    fetchJson: (url: string, init?: RequestInit) => {
+    platform: platformOverJson((url: string, init?: RequestInit) => {
       // The Client permissions section reads and writes on its own, so its
       // traffic is kept apart from the latchkey requests the other tests pin.
       if (url.startsWith(CLIENT_PERMISSIONS_URL)) {
@@ -186,37 +256,61 @@ async function render(
         }
         return Promise.resolve({ ok: true, status: 200, body: options.clientPermissions ?? clientPermissionsView() });
       }
-      requests.push({ url, body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : null });
-      const answered = options.respond?.(url) ?? null;
-      if (answered !== null) return answered;
-      if (options.isReadRefused === true) {
-        return Promise.resolve({ ok: false, status: 503, body: { error: "gateway is down" } });
+      const sent = { url, body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : null };
+      requests.push(sent);
+      if (init?.method === "POST") writes.push(sent);
+      const ownAnswer = options.respond?.(url) ?? null;
+      if (ownAnswer !== null) return ownAnswer;
+      const paneRead = answerPaneRead(url, AGENT_ID, options.reads);
+      if (paneRead !== null) return Promise.resolve(paneRead);
+      if (url === ROUTES.snapshot) {
+        if (options.isReadUnanswered === true) return Promise.resolve({ ok: false, status: 0, body: null });
+        if (options.isReadRefused === true) {
+          return Promise.resolve({ ok: false, status: 503, body: { error: "gateway is down" } });
+        }
+        return answered(machine());
       }
-      if (url === `/ui/api/workspaces/${AGENT_ID}/permissions/connect-browser`) {
+      if (url === ROUTES.signIn) {
         if (options.signInRefusal !== undefined) {
-          return Promise.resolve({ ok: false, status: 400, body: { error: options.signInRefusal } });
+          return Promise.resolve({
+            ok: false,
+            status: 422,
+            body: { code: "SIGN_IN_FAILED", error: "The sign-in did not finish.", detail: options.signInRefusal },
+          });
         }
-        isSignedIn = true;
-        return Promise.resolve({ ok: true, status: 200, body: {} });
+        shown = options.viewAfterConnect ?? shown;
+        // The pane reads the snapshot alone; the account is for a request's dialog.
+        return answered({ snapshot: machine(), account: "" });
       }
-      if (url.endsWith("/connector-disconnect")) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          body: options.viewAfterDisconnect ?? permissionsView({ connections: [] }),
-        });
+      if (url === ROUTES.cancelSignIn) return answered({});
+      if (url === ROUTES.clearCredentials) {
+        shown = options.viewAfterDisconnect ?? permissionsView({ connections: [] });
       }
-      if (url.endsWith("/connect-credentials")) {
+      if (url === ROUTES.addCredentials) {
         if (options.credentialRefusal !== undefined) {
-          return Promise.resolve({ ok: false, status: 400, body: { error: options.credentialRefusal } });
+          return Promise.resolve({
+            ok: false,
+            status: 422,
+            body: {
+              code: "CREDENTIALS_REFUSED",
+              error: "Latchkey refused the credentials.",
+              detail: options.credentialRefusal,
+            },
+          });
         }
-        isSignedIn = true;
+        shown = options.viewAfterConnect ?? shown;
       }
-      const loaded = isSignedIn && options.viewAfterConnect !== undefined ? options.viewAfterConnect : view;
-      return Promise.resolve({ ok: true, status: 200, body: loaded ?? permissionsView() });
-    },
+      // Every other write leaves the machine as it was, and a write of this
+      // computer's folder syncs reads nothing of this answer.
+      return answered({ snapshot: machine(), own_permissions: null });
+    }),
     redraw: () => undefined,
     errorDialogs: { show: (request) => void options.shownDialogs?.push(request) },
+    ...(options.machine === undefined ? { present: presentShownView } : {}),
+    confirm: (message: string) => {
+      options.confirmations?.push(message);
+      return true;
+    },
   });
   const selectedSections: string[] = [];
   const reviewedRequests: string[] = [];
@@ -257,34 +351,68 @@ async function render(
     selectedSections,
     reviewedRequests,
     requests,
+    writes,
     clientRequests,
   };
 }
 
-/** A connect awaits the sign-in, then the reload, then the selection -- more
- * promise hops than one settle covers. */
+/** A connect awaits the sign-in, then the snapshot it answered being adopted,
+ * then the selection -- more promise hops than one settle covers. */
 async function settleConnect(): Promise<void> {
   for (let index = 0; index < 4; index += 1) await settle();
 }
 
 describe("PermissionsTab loading", () => {
-  it("reads the pane's own endpoint when the tab is first mounted", async () => {
-    const { requests, clientRequests } = await render(permissionsView());
-    expect(requests.map((request) => request.url)).toEqual([`/ui/api/workspaces/${AGENT_ID}/permissions`]);
+  it("reads the machine, and what this computer knows beside it, when the tab is first mounted", async () => {
+    const { requests, writes, clientRequests } = await render(permissionsView());
+    const urls = requests.map((request) => request.url);
+    // The machine and this computer are read side by side, so only one order
+    // is fixed: the catalog is the one the snapshot names.
+    expect([...urls].sort()).toEqual(
+      [
+        ROUTES.snapshot,
+        ROUTES.catalog,
+        ROUTES.folderSyncs,
+        ROUTES.thisComputer,
+        ROUTES.deviceGrants,
+        ROUTES.requests,
+      ].sort(),
+    );
+    expect(urls.indexOf(ROUTES.catalog)).toBeGreaterThan(urls.indexOf(ROUTES.snapshot));
+    expect(writes).toEqual([]);
     expect(clientRequests.map((request) => `${request.method} ${request.url}`)).toEqual([
       `GET ${CLIENT_PERMISSIONS_URL}`,
     ]);
   });
 
-  it("offers a retry instead of an empty tree when the read fails", async () => {
+  it("offers a retry instead of an empty tree when the read of the machine is refused", async () => {
     const { root, requests } = await render(null, { isReadRefused: true });
-    const notice = errorNotices(root).get("ws-perm-load-error");
+    const notices = errorNotices(root);
+    const notice = notices.get("ws-perm-unavailable");
     expect(notice?.error).toEqual({ message: "gateway is down", details: "HTTP 503" });
+    expect(notices.has("ws-perm-load-error")).toBe(false);
+    expect(switches(root)).toHaveLength(0);
+    expect(withAttr(root, "data-perm-panel")).toHaveLength(0);
+
+    notice?.actions.find((action) => action.label === "Try again")?.onclick();
+    await settle();
+    expect(snapshotReads(requests)).toHaveLength(2);
+  });
+
+  it("offers a retry instead of an empty tree when nobody answers the read of the machine", async () => {
+    const { root, requests } = await render(null, { isReadUnanswered: true });
+    const notices = errorNotices(root);
+    const notice = notices.get("ws-perm-load-error");
+    expect(notice?.error).toEqual({
+      message: "Imbue Studio didn't respond. Try again in a moment.",
+      details: "No response.",
+    });
+    expect(notices.has("ws-perm-unavailable")).toBe(false);
     expect(switches(root)).toHaveLength(0);
 
     notice?.actions.find((action) => action.label === "Try again")?.onclick();
     await settle();
-    expect(requests).toHaveLength(2);
+    expect(snapshotReads(requests)).toHaveLength(2);
   });
 
   it("renders the unavailable notice, never a 'nothing granted' screen", async () => {
@@ -298,7 +426,7 @@ describe("PermissionsTab loading", () => {
     expect(withAttr(root, "data-perm-panel")).toHaveLength(0);
   });
 
-  const NEWER_FORMAT_VIEW: UiWorkspacePermissions = permissionsView({
+  const NEWER_FORMAT_VIEW: WorkspacePermissionsView = permissionsView({
     connections: [],
     available_connections: [],
     permissions_unavailable: true,
@@ -318,7 +446,7 @@ describe("PermissionsTab loading", () => {
       details: "permissions format 4 is newer than this build reads",
     });
     expect(notice?.actions.map((action) => action.label)).toEqual(["Update Imbue Studio"]);
-    expect(requests).toHaveLength(1);
+    expect(snapshotReads(requests)).toHaveLength(1);
   });
 
   it("offers no Try again for permissions a newer Imbue Studio wrote even where it cannot update", async () => {
@@ -347,7 +475,41 @@ describe("PermissionsTab loading", () => {
 
     actions.find((action) => action.label === "Try again")?.onclick();
     await settle();
-    expect(requests).toHaveLength(2);
+    expect(snapshotReads(requests)).toHaveLength(2);
+  });
+
+  it("says this computer's gateway is not running over a pane that still draws, and offers the restart", async () => {
+    vi.stubGlobal("window", { mindsNative: { restartApp: () => {} } });
+    const { model, rerender } = await render(permissionsView());
+    expect(errorNotices(rerender()).has("ws-perm-gateway-not-running")).toBe(false);
+    const notice = gatewayNotRunningNotice("LISTEN_FAILED");
+    model.gatewayNotice = notice;
+
+    const root = rerender();
+
+    const shown = errorNotices(root).get("ws-perm-gateway-not-running");
+    expect(shown?.error).toEqual(notice.error);
+    expect(shown?.actions.map((action) => action.label)).toEqual(["Restart Imbue Studio"]);
+    expect(withAttr(root, "data-perm-panel")).toHaveLength(1);
+  });
+
+  it("asks this computer again, of its gateway and of what it allows, each time the tab is opened", async () => {
+    const { model, remove } = await render(permissionsView());
+    remove();
+    const recheck = vi.spyOn(model, "recheckGateway").mockResolvedValue();
+    const reread = vi.spyOn(model, "rereadThisComputer").mockResolvedValue();
+
+    // The pane outlives the tab: opening the tab again mounts a new one on the same model.
+    const reopened = PermissionsTab() as unknown as m.Component;
+    const attrs = { model, workspaceName: "alpha", requestedSection: null, onSelectSection: () => {}, onReviewRequest: () => {} };
+    (reopened.oninit as unknown as (v: m.Vnode) => void).call(
+      reopened,
+      m(reopened, attrs as unknown as m.Attributes) as m.Vnode,
+    );
+    (reopened.onremove as unknown as () => void).call(reopened);
+
+    expect(recheck).toHaveBeenCalledOnce();
+    expect(reread).toHaveBeenCalledOnce();
   });
 
   it("draws the selected section's page alone, leaving the title and the list of sections to Settings", async () => {
@@ -409,7 +571,32 @@ describe("PermissionsTab waiting strip", () => {
     expect(attrsOf(withAttr(root, "data-perm-panel")[0])["data-perm-panel"]).toBe("waiting");
   });
 
+  it("starts reading a request under the pane's workspace when its row is pointed at", async () => {
+    const fetched: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        fetched.push(url);
+        return new Response(JSON.stringify({ code: "UNKNOWN_REQUEST", error: "No such request." }), { status: 404 });
+      }),
+    );
+    forgetWarmedRequestDetails();
+    try {
+      const { root } = await render(permissionsView({ waiting_requests: [waiting(7), waiting(8)] }));
+      const row = withAttr(root, "data-perm-waiting-id")[1];
+      expect(fetched).toEqual([]);
 
+      (attrsOf(row).onpointerenter as () => void)();
+      // Pointing at it again, or reaching it by keyboard, is the same read.
+      (attrsOf(row).onpointerenter as () => void)();
+      (attrsOf(row).onfocus as () => void)();
+      await settle();
+
+      expect(fetched).toEqual([`/ui/api/workspaces/${AGENT_ID}/machine/requests/evt-8`]);
+    } finally {
+      forgetWarmedRequestDetails();
+    }
+  });
 
   it("opens the clicked request on its own page, without navigating the pane", async () => {
     // The pane stays mounted underneath the request page, with its scroll and
@@ -431,19 +618,31 @@ describe("permissionsNav", () => {
   const sectionsOf = (nav: unknown): unknown[] =>
     withAttr(nav, "data-perm-nav").map((node) => attrsOf(node)["data-perm-nav"]);
 
-  it("lists nothing until the read has landed, or when it failed", async () => {
+  it("lists nothing until the read has landed, or when nobody answered it", async () => {
     const answers: ((result: RequestResult) => void)[] = [];
     const pending = await render(permissionsView(), {
-      respond: () => new Promise<RequestResult>((resolve) => answers.push(resolve)),
+      respond: (url) =>
+        url === ROUTES.snapshot ? new Promise<RequestResult>((resolve) => answers.push(resolve)) : null,
     });
     expect(pending.nav()).toBeNull();
 
-    answers[0]({ ok: true, status: 200, body: permissionsView() });
+    answers[0]({ ok: true, status: 200, body: machineShowing(permissionsView()) });
     await settle();
     expect(sectionsOf(pending.nav())).toContain("conn:slack:");
 
+    const unanswered = await render(null, { isReadUnanswered: true });
+    expect(unanswered.nav()).toBeNull();
+  });
+
+  it("lists the sections that stand without the machine when its read is refused", async () => {
     const refused = await render(null, { isReadRefused: true });
-    expect(refused.nav()).toBeNull();
+    expect(sectionsOf(refused.nav())).toEqual([
+      "add-connection",
+      "local-files",
+      "other-machines",
+      "this-computer",
+      "client-permissions",
+    ]);
   });
 
   it("leads with Waiting on you, and its count, only while something is waiting", async () => {
@@ -533,7 +732,7 @@ describe("PermissionsTab leaving a section", () => {
   const revokeButton = (node: unknown): AnyVnode => withAttr(node, "data-perm-revoke-all")[0];
 
   it("disarms a Revoke all when the rail moves to another section", async () => {
-    const { root, rerender, rerenderAt, remove, requests } = await render(TWO_CONNECTIONS);
+    const { root, rerender, rerenderAt, remove, writes } = await render(TWO_CONNECTIONS);
 
     (attrsOf(revokeButton(root)).onclick as () => void)();
     expect(allText(revokeButton(rerender()))).toContain("Really revoke all?");
@@ -545,7 +744,7 @@ describe("PermissionsTab leaving a section", () => {
     (attrsOf(revokeButton(back)).onclick as () => void)();
     await settle();
     expect(allText(revokeButton(rerender()))).toContain("Really revoke all?");
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
     remove();
   });
 
@@ -562,7 +761,7 @@ describe("PermissionsTab leaving a section", () => {
   it("drops a refused change's notice when the rail moves to another section", async () => {
     const { root, rerender, rerenderAt, model } = await render(TWO_CONNECTIONS, {
       respond: (url) =>
-        url.endsWith("/connector-toggle")
+        url === ROUTES.toggle
           ? Promise.resolve({ ok: false, status: 502, body: { error: "gateway refused" } })
           : null,
     });
@@ -643,16 +842,18 @@ describe("PermissionsTab connection panel", () => {
   });
 
   it("flips a toggle through the model with the row's scope and account", async () => {
-    const { root, requests } = await render(
+    const { root, writes } = await render(
       permissionsView({ connections: [slackConnection({ account: "work@example.com" })] }),
       { requestedSection: "conn:slack:work@example.com" },
     );
     (attrsOf(switches(root)[0]).onclick as () => void)();
     await settle();
-    expect(requests[1]).toEqual({
-      url: `/ui/api/workspaces/${AGENT_ID}/permissions/connector-toggle`,
-      body: { scope: "slack-api", account: "work@example.com", permission: "slack-chat-read", enabled: true },
-    });
+    expect(writes).toEqual([
+      {
+        url: ROUTES.toggle,
+        body: { scope: "slack-api", account: "work@example.com", permission: "slack-chat-read", is_enabled: true },
+      },
+    ]);
   });
 
   it("draws no desktop egress row when the server says it is not supported", async () => {
@@ -662,7 +863,7 @@ describe("PermissionsTab connection panel", () => {
     expect(switches(root)).toHaveLength(2);
   });
 
-  function egressView(route: string[]): UiWorkspacePermissions {
+  function egressView(route: string[]): WorkspacePermissionsView {
     return permissionsView({
       desktops: DESKTOPS,
       connections: [slackConnection({ desktop_egress: desktopEgress(route) })],
@@ -757,7 +958,7 @@ describe("PermissionsTab connection panel", () => {
     { from: ["host-here", "self"], to: ["self"] },
     { from: ["host-office"], to: ["self"] },
   ])("flips desktop egress from $from to $to at once", async ({ from, to }) => {
-    const { root, requests } = await render(
+    const { root, writes } = await render(
       permissionsView({
         desktops: DESKTOPS,
         connections: [slackConnection({ account: "work@example.com", desktop_egress: desktopEgress(from) })],
@@ -766,15 +967,10 @@ describe("PermissionsTab connection panel", () => {
     );
     (attrsOf(switches(egressRow(root))[0]).onclick as () => void)();
     await settle();
-    expect(requests.slice(1)).toEqual([
-      {
-        url: `/ui/api/workspaces/${AGENT_ID}/permissions/desktop-egress-route`,
-        body: { service_name: "slack", route: to },
-      },
-    ]);
+    expect(writes).toEqual([{ url: ROUTES.route, body: { service: "slack", route: to } }]);
   });
 
-  function egressViewWithoutThisComputer(route: string[]): UiWorkspacePermissions {
+  function egressViewWithoutThisComputer(route: string[]): WorkspacePermissionsView {
     return permissionsView({
       desktops: DESKTOPS.filter((desktop) => !desktop.is_this_computer),
       connections: [slackConnection({ desktop_egress: desktopEgress(route) })],
@@ -782,18 +978,18 @@ describe("PermissionsTab connection panel", () => {
   }
 
   it("cannot turn desktop egress on when no desktop is this computer", async () => {
-    const { root, requests } = await render(egressViewWithoutThisComputer(["self"]));
+    const { root, writes } = await render(egressViewWithoutThisComputer(["self"]));
     const control = attrsOf(switches(egressRow(root))[0]);
     expect(control["aria-checked"]).toBe("false");
     expect(control.disabled).toBe(true);
     (control.onclick as () => void)();
     await settle();
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
     expect(attrsOf(withAttr(egressRow(root), "data-desktop-egress-adjust")[0]).disabled).toBe(false);
   });
 
   it("can still turn desktop egress off when no desktop is this computer", async () => {
-    const { root, requests } = await render(egressViewWithoutThisComputer(["host-here"]));
+    const { root, writes } = await render(egressViewWithoutThisComputer(["host-here"]));
     const row = egressRow(root);
     expect(attrsOf(withAttr(row, "data-desktop-egress-mode")[0])["data-desktop-egress-mode"]).toBe("CUSTOM");
     expect(exactText(withAttr(row, "data-desktop-egress-summary")[0])).toBe("host-here");
@@ -802,21 +998,13 @@ describe("PermissionsTab connection panel", () => {
     expect(control.title).toBeUndefined();
     (control.onclick as () => void)();
     await settle();
-    expect(requests.slice(1)).toEqual([
-      {
-        url: `/ui/api/workspaces/${AGENT_ID}/permissions/desktop-egress-route`,
-        body: { service_name: "slack", route: ["self"] },
-      },
-    ]);
+    expect(writes).toEqual([{ url: ROUTES.route, body: { service: "slack", route: ["self"] } }]);
   });
 
   it("edits a desktop egress route as a draft and posts it on Save", async () => {
     const saved = ["host-here", "host-studio", "host-office", "self"];
-    const { root, rerender, requests } = await render(egressView(["host-here", "self"]), {
-      respond: (url) =>
-        url.endsWith("/desktop-egress-route")
-          ? Promise.resolve({ ok: true, status: 200, body: egressView(saved) })
-          : null,
+    const { root, rerender, writes } = await render(egressView(["host-here", "self"]), {
+      respond: (url) => (url === ROUTES.route ? written(egressView(saved)) : null),
     });
 
     clickEgress(root, "data-desktop-egress-adjust");
@@ -844,7 +1032,7 @@ describe("PermissionsTab connection panel", () => {
     ]);
     expect(addOptions(rerender())).toEqual([]);
     // Nothing is written, and the row still shows the saved route, until Save.
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
     expect(exactText(withAttr(egressRow(rerender()), "data-desktop-egress-summary")[0])).toBe(
       "This computer, then the workspace's own machine",
     );
@@ -852,12 +1040,7 @@ describe("PermissionsTab connection panel", () => {
     clickEgress(rerender(), "data-desktop-egress-save");
     await settle();
 
-    expect(requests.slice(1)).toEqual([
-      {
-        url: `/ui/api/workspaces/${AGENT_ID}/permissions/desktop-egress-route`,
-        body: { service_name: "slack", route: saved },
-      },
-    ]);
+    expect(writes).toEqual([{ url: ROUTES.route, body: { service: "slack", route: saved } }]);
     const after = egressRow(rerender());
     expect(withAttr(after, "data-desktop-egress-editor")).toHaveLength(0);
     expect(exactText(withAttr(after, "data-desktop-egress-summary")[0])).toBe(
@@ -866,7 +1049,7 @@ describe("PermissionsTab connection panel", () => {
   });
 
   it("discards a desktop egress draft when the rail moves to another section", async () => {
-    const { root, rerender, rerenderAt, requests } = await render(egressView(["host-here", "host-office", "self"]));
+    const { root, rerender, rerenderAt, writes } = await render(egressView(["host-here", "host-office", "self"]));
 
     clickEgress(root, "data-desktop-egress-adjust");
     clickEgress(rerender(), "data-desktop-egress-remove", "host-office");
@@ -874,7 +1057,7 @@ describe("PermissionsTab connection panel", () => {
     rerenderAt("local-files");
 
     expect(withAttr(egressRow(rerenderAt("conn:slack:")), "data-desktop-egress-editor")).toHaveLength(0);
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
     clickEgress(rerender(), "data-desktop-egress-adjust");
     expect(editorHops(rerender())).toEqual([
       "1. This computer",
@@ -912,9 +1095,13 @@ describe("PermissionsTab connection panel", () => {
     clickEgress(root, "data-desktop-egress-adjust");
     clickEgress(rerender(), "data-desktop-egress-remove", "host-office");
 
-    const other = new PermissionsModel("agent-" + "d".repeat(8), {
-      fetchJson: () => Promise.resolve({ ok: true, status: 200, body: egressView(["self"]) }),
+    const otherId = "agent-" + "d".repeat(8);
+    const other = new PermissionsModel(otherId, {
+      platform: platformOverJson((url) =>
+        Promise.resolve(answerPaneRead(url, otherId) ?? { ok: true, status: 200, body: machineShowing(egressView(["self"])) }),
+      ),
       redraw: () => undefined,
+      present: presentShownView,
     });
     await other.load();
     const otherRow = egressRow(rerenderFor(other));
@@ -927,7 +1114,7 @@ describe("PermissionsTab connection panel", () => {
   });
 
   it("discards a desktop egress draft on Cancel", async () => {
-    const { root, rerender, requests } = await render(egressView(["host-here", "host-office", "self"]));
+    const { root, rerender, writes } = await render(egressView(["host-here", "host-office", "self"]));
 
     clickEgress(root, "data-desktop-egress-adjust");
     expect(attrsOf(withAttr(egressRow(rerender()), "data-desktop-egress-save")[0]).disabled).toBe(true);
@@ -937,7 +1124,7 @@ describe("PermissionsTab connection panel", () => {
     clickEgress(rerender(), "data-desktop-egress-cancel");
 
     expect(withAttr(egressRow(rerender()), "data-desktop-egress-editor")).toHaveLength(0);
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
     clickEgress(rerender(), "data-desktop-egress-adjust");
     expect(editorHops(rerender())).toEqual([
       "1. This computer",
@@ -968,7 +1155,7 @@ describe("PermissionsTab connection panel", () => {
   it("keeps a desktop egress draft open when the machine refuses it", async () => {
     const { root, rerender } = await render(egressView(["host-here", "self"]), {
       respond: (url) =>
-        url.endsWith("/desktop-egress-route")
+        url === ROUTES.route
           ? Promise.resolve({ ok: false, status: 502, body: { error: "the machine did not take it" } })
           : null,
     });
@@ -988,20 +1175,18 @@ describe("PermissionsTab connection panel", () => {
   ])(
     "flips the switch over an open desktop egress draft and $outcome",
     async ({ isRefused }) => {
-      const { root, rerender, requests } = await render(
+      const { root, rerender, writes } = await render(
         egressView(["host-here", "host-office", "self"]),
         {
           respond: (url) => {
-            if (!url.endsWith("/desktop-egress-route")) return null;
-            return Promise.resolve(
-              isRefused
-                ? {
-                    ok: false,
-                    status: 502,
-                    body: { error: "the machine did not take it" },
-                  }
-                : { ok: true, status: 200, body: egressView(["self"]) },
-            );
+            if (url !== ROUTES.route) return null;
+            return isRefused
+              ? Promise.resolve({
+                  ok: false,
+                  status: 502,
+                  body: { error: "the machine did not take it" },
+                })
+              : written(egressView(["self"]));
           },
         },
       );
@@ -1011,12 +1196,7 @@ describe("PermissionsTab connection panel", () => {
       (attrsOf(switches(egressRow(rerender()))[0]).onclick as () => void)();
       await settle();
 
-      expect(requests.slice(1)).toEqual([
-        {
-          url: `/ui/api/workspaces/${AGENT_ID}/permissions/desktop-egress-route`,
-          body: { service_name: "slack", route: ["self"] },
-        },
-      ]);
+      expect(writes).toEqual([{ url: ROUTES.route, body: { service: "slack", route: ["self"] } }]);
       expect(editorHops(rerender())).toEqual(
         isRefused ? ["1. This computer", "2. The workspace's own machine"] : [],
       );
@@ -1024,11 +1204,11 @@ describe("PermissionsTab connection panel", () => {
   );
 
   it("locks the open desktop egress editor while its save is in flight, except for Cancel", async () => {
-    const { root, rerender, requests } = await render(
+    const { root, rerender, writes } = await render(
       egressView(["host-here", "host-office", "host-studio"]),
       {
         respond: (url) =>
-          url.endsWith("/desktop-egress-route")
+          url === ROUTES.route
             ? new Promise(() => undefined)
             : null,
       },
@@ -1054,13 +1234,13 @@ describe("PermissionsTab connection panel", () => {
     clickEgress(rerender(), "data-desktop-egress-cancel");
 
     expect(withAttr(egressRow(rerender()), "data-desktop-egress-editor")).toHaveLength(0);
-    expect(requests).toHaveLength(2);
+    expect(writes).toHaveLength(1);
   });
 
   it("spins the desktop egress row while its write is in flight and locks the other toggles", async () => {
     const { root, rerender } = await render(egressView(["self"]), {
       respond: (url) =>
-        url.endsWith("/desktop-egress-route")
+        url === ROUTES.route
           ? new Promise(() => undefined)
           : null,
     });
@@ -1095,7 +1275,7 @@ describe("PermissionsTab connection panel", () => {
     const { root, rerender } = await render(permissionsView(), {
       // Never resolves: the flip stays in flight for the whole test.
       respond: (url) =>
-        url.endsWith("/connector-toggle") ? new Promise(() => undefined) : null,
+        url === ROUTES.toggle ? new Promise(() => undefined) : null,
     });
 
     (attrsOf(switches(root)[0]).onclick as () => void)();
@@ -1118,23 +1298,23 @@ describe("PermissionsTab connection panel", () => {
     const empty = await render(permissionsView({ connections: [slackConnection({ granted_count: 0 })] }));
     expect(withAttr(empty.root, "data-perm-revoke-all")).toHaveLength(0);
 
-    const { rerender: renderOnce, remove, requests } = await render(permissionsView());
+    const { rerender: renderOnce, remove, writes } = await render(permissionsView());
     const revokeButton = (node: unknown): AnyVnode => withAttr(node, "data-perm-revoke-all")[0];
 
     (attrsOf(revokeButton(renderOnce())).onclick as () => void)();
     const armed = renderOnce();
     expect(allText(revokeButton(armed))).toContain("Really revoke all?");
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
 
     (attrsOf(revokeButton(armed)).onclick as () => void)();
     await settle();
-    expect(requests[1].url).toBe(`/ui/api/workspaces/${AGENT_ID}/permissions/connector-revoke-all`);
+    expect(writes).toEqual([{ url: ROUTES.revoke, body: { service: "slack", account: "" } }]);
     // The arm timer would otherwise outlive the test.
     remove();
   });
 
   it("asks before disconnecting, and does nothing at all when the confirm is declined", async () => {
-    const { root, rerender, requests } = await render(permissionsView());
+    const { root, rerender, writes } = await render(permissionsView());
 
     // The confirm does not exist until the button is pressed: this is what
     // fails if Disconnect ever regresses to a no-confirm button.
@@ -1160,8 +1340,7 @@ describe("PermissionsTab connection panel", () => {
     const declined = rerender();
 
     expect(withAttr(declined, "data-perm-disconnect-confirm")).toHaveLength(0);
-    // Only the initial read: declining posts nothing at all.
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
   });
 
   it("scopes the disconnect copy to this machine when it holds its own credentials", async () => {
@@ -1177,7 +1356,7 @@ describe("PermissionsTab connection panel", () => {
   });
 
   it("disconnects the account from latchkey once the confirm is accepted", async () => {
-    const { root, rerender, requests } = await render(
+    const { root, rerender, writes } = await render(
       permissionsView({ connections: [slackConnection({ account: "work@example.com" })] }),
       { requestedSection: "conn:slack:work@example.com" },
     );
@@ -1186,10 +1365,9 @@ describe("PermissionsTab connection panel", () => {
     (attrsOf(withAttr(rerender(), "data-perm-disconnect-confirm")[0]).onclick as () => void)();
     await settleConnect();
 
-    expect(requests[1]).toEqual({
-      url: `/ui/api/workspaces/${AGENT_ID}/permissions/connector-disconnect`,
-      body: { service_name: "slack", account: "work@example.com" },
-    });
+    expect(writes).toEqual([
+      { url: ROUTES.clearCredentials, body: { service: "slack", account: "work@example.com" } },
+    ]);
   });
 
   it("offers the fix a refused disconnect names inside the dialog that holds its reason", async () => {
@@ -1199,7 +1377,7 @@ describe("PermissionsTab connection panel", () => {
       {
         requestedSection: "conn:slack:work@example.com",
         respond: (url) =>
-          url.endsWith("/connector-disconnect")
+          url === ROUTES.clearCredentials
             ? Promise.resolve({
                 ok: false,
                 status: 502,
@@ -1219,6 +1397,38 @@ describe("PermissionsTab connection panel", () => {
 
     const notice = errorNotices(rerender()).get("ws-perm-disconnect-error");
     expect(notice?.actions.map((action) => action.label)).toEqual(["Restart Imbue Studio"]);
+  });
+
+  it("offers to stop the workspace inside the dialog when the machine did not confirm the disconnect", async () => {
+    const { root, rerender, model } = await render(
+      permissionsView({ connections: [slackConnection({ account: "work@example.com" })] }),
+      {
+        requestedSection: "conn:slack:work@example.com",
+        respond: (url) =>
+          url === ROUTES.clearCredentials
+            ? Promise.resolve({
+                ok: false,
+                status: 502,
+                body: { code: "MACHINE_NOT_REACHED", error: "The machine was not reached.", detail: null },
+              })
+            : null,
+      },
+    );
+    const stop = vi.spyOn(model, "stopWorkspace").mockResolvedValue();
+
+    (attrsOf(withAttr(root, "data-perm-disconnect")[0]).onclick as () => void)();
+    (attrsOf(withAttr(rerender(), "data-perm-disconnect-confirm")[0]).onclick as () => void)();
+    await settleConnect();
+    const notices = errorNotices(rerender());
+    const notice = notices.get("ws-perm-disconnect-error");
+    notice?.actions[0].onclick();
+
+    expect(notice?.error.message).toContain("didn't confirm that change");
+    expect(notice?.actions.map(({ label, id }) => ({ label, id }))).toEqual([
+      { label: "Stop workspace", id: "ws-perm-stop-workspace" },
+    ]);
+    expect(notices.has("ws-perm-error")).toBe(false);
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it("leaves no dead connection selected once the disconnect lands", async () => {
@@ -1260,7 +1470,7 @@ describe("PermissionsTab connection panel", () => {
   it("offers to ask the agent to request a permission whose definition is gone", async () => {
     const { root, rerender } = await render(permissionsView(), {
       respond: (url) =>
-        url.endsWith("/connector-toggle")
+        url === ROUTES.toggle
           ? Promise.resolve({
               ok: false,
               status: 409,
@@ -1287,10 +1497,10 @@ describe("PermissionsTab connection panel", () => {
       vi.fn(async () => new Response("Internal Server Error: KeyError('host_id')", { status: 500 })),
     );
     const { root } = await render(permissionsView(), {
-      respond: (url) => (url === `/ui/api/workspaces/${AGENT_ID}/permissions` ? defaultFetchJson(url) : null),
+      respond: (url) => (url === ROUTES.snapshot ? browserDesktopTransport().json(url) : null),
     });
 
-    const notice = errorNotices(root).get("ws-perm-load-error");
+    const notice = errorNotices(root).get("ws-perm-unavailable");
     expect(notice?.error.message).toBe(
       "Permissions can't be loaded right now. Try again. If this persists, report a bug.",
     );
@@ -1300,7 +1510,7 @@ describe("PermissionsTab connection panel", () => {
   it("shows the fallback sentence, not the text, when a change is refused with a plain-text 500", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("Internal Server Error: KeyError('scope')", { status: 500 })));
     const { root, rerender } = await render(permissionsView(), {
-      respond: (url) => (url.endsWith("/connector-toggle") ? defaultFetchJson(url, { method: "POST" }) : null),
+      respond: (url) => (url === ROUTES.toggle ? browserDesktopTransport().json(url, { method: "POST" }) : null),
     });
 
     (attrsOf(switches(root)[0]).onclick as () => void)();
@@ -1316,7 +1526,7 @@ describe("PermissionsTab connection panel", () => {
   it("shows a failed write's message without dropping the rendered tree", async () => {
     const { root, rerender } = await render(permissionsView(), {
       respond: (url) =>
-        url.endsWith("/connector-toggle")
+        url === ROUTES.toggle
           ? Promise.resolve({ ok: false, status: 502, body: { error: "gateway refused" } })
           : null,
     });
@@ -1333,7 +1543,7 @@ describe("PermissionsTab connection panel", () => {
 
 describe("PermissionsTab add connection and self panels", () => {
   it("offers every unconnected service a Connect action", async () => {
-    const { root, requests } = await render(permissionsView(), { requestedSection: "add-connection" });
+    const { root, writes } = await render(permissionsView(), { requestedSection: "add-connection" });
     expect(allText(root)).toContain("Notion");
     const connect = withAttr(root, "data-perm-connect").find(
       (node) => attrsOf(node)["data-perm-connect"] === "notion",
@@ -1341,11 +1551,11 @@ describe("PermissionsTab add connection and self panels", () => {
     expect(allText(connect)).toContain("Connect");
     (attrsOf(connect).onclick as () => void)();
     await settle();
-    expect(requests[1]).toEqual({ url: `/ui/api/workspaces/${AGENT_ID}/permissions/connect-browser`, body: { service_name: "notion" } });
+    expect(writes).toEqual([{ url: ROUTES.signIn, body: { service: "notion", account: null, is_new_account: false } }]);
   });
 
   it("offers a connected service a second account, once, above the unconnected ones", async () => {
-    const { root, requests } = await render(
+    const { root, writes } = await render(
       permissionsView({ connections: [slackConnection(), slackConnection({ account: "work@example.com" })] }),
       { requestedSection: "add-connection" },
     );
@@ -1359,7 +1569,8 @@ describe("PermissionsTab add connection and self panels", () => {
 
     (attrsOf(rows[0]).onclick as () => void)();
     await settle();
-    expect(requests[1]).toEqual({ url: `/ui/api/workspaces/${AGENT_ID}/permissions/connect-browser`, body: { service_name: "slack" } });
+    // The machine holds an account of the service, so the sign-in is asked for another.
+    expect(writes).toEqual([{ url: ROUTES.signIn, body: { service: "slack", account: null, is_new_account: true } }]);
   });
 
   it("moves to the connection a completed sign-in added", async () => {
@@ -1391,7 +1602,7 @@ describe("PermissionsTab add connection and self panels", () => {
         viewAfterConnect: permissionsView({ connections: [existing, added], available_connections: [] }),
         shownDialogs,
         respond: (url) => {
-          if (!url.endsWith("/connect-browser") || !isRefused) return null;
+          if (url !== ROUTES.signIn || !isRefused) return null;
           isRefused = false;
           return Promise.resolve({ ok: false, status: 502, body: { error: "The sign-in window was closed." } });
         },
@@ -1406,6 +1617,71 @@ describe("PermissionsTab add connection and self panels", () => {
     expect(selectedSections).toEqual(["conn:slack:personal@example.com"]);
   });
 
+  it("offers Cancel beside the sign-in that is running, and beside no other service", async () => {
+    const { root, rerender, writes } = await render(
+      permissionsView({ available_connections: [browserAvailable("notion", "Notion"), browserAvailable("gitlab", "GitLab")] }),
+      {
+        requestedSection: "add-connection",
+        // Never resolves: the sign-in waits on its browser for the whole test.
+        respond: (url) => (url === ROUTES.signIn ? new Promise(() => undefined) : null),
+      },
+    );
+    const cancels = (node: unknown): AnyVnode[] => withAttr(node, "data-perm-connect-cancel");
+    const connectOf = (node: unknown, serviceName: string): AnyVnode =>
+      required(withAttr(node, "data-perm-connect").find((row) => attrsOf(row)["data-perm-connect"] === serviceName));
+    expect(cancels(root)).toHaveLength(0);
+
+    (attrsOf(connectOf(root, "notion")).onclick as () => void)();
+    await settle();
+    const waiting = rerender();
+
+    expect(allText(connectOf(waiting, "notion"))).toBe("Waiting for sign-in...");
+    expect(cancels(waiting).map((cancel) => attrsOf(cancel)["data-perm-connect-cancel"])).toEqual(["notion"]);
+    expect(allText(cancels(waiting)[0])).toBe("Cancel");
+    expect(attrsOf(cancels(waiting)[0]).disabled).not.toBe(true);
+
+    (attrsOf(cancels(waiting)[0]).onclick as () => void)();
+    await settle();
+    expect(writes.map((write) => write.url)).toEqual([ROUTES.signIn, ROUTES.cancelSignIn]);
+    expect(writes[1].body).toEqual({});
+  });
+
+  it("puts the row back, with no dialog, once a cancelled sign-in answers", async () => {
+    const shownDialogs: ErrorDialogRequest[] = [];
+    let answerSignIn: (result: RequestResult) => void = () => undefined;
+    const { root, rerender, selectedSections } = await render(permissionsView(), {
+      requestedSection: "add-connection",
+      shownDialogs,
+      respond: (url) =>
+        url === ROUTES.signIn
+          ? new Promise<RequestResult>((resolve) => {
+              answerSignIn = resolve;
+            })
+          : null,
+    });
+    const notion = (node: unknown): AnyVnode =>
+      required(withAttr(node, "data-perm-connect").find((row) => attrsOf(row)["data-perm-connect"] === "notion"));
+
+    (attrsOf(notion(root)).onclick as () => void)();
+    await settle();
+    (attrsOf(withAttr(rerender(), "data-perm-connect-cancel")[0]).onclick as () => void)();
+    await settle();
+    answerSignIn({
+      ok: false,
+      status: 409,
+      body: { code: "SIGN_IN_CANCELLED", error: "The sign-in was cancelled.", detail: null },
+    });
+    await settleConnect();
+
+    const after = rerender();
+    expect(shownDialogs).toEqual([]);
+    expect(errorNotices(after).has("ws-perm-error")).toBe(false);
+    expect(withAttr(after, "data-perm-connect-cancel")).toHaveLength(0);
+    expect(allText(notion(after))).toBe("Connect");
+    expect(attrsOf(notion(after)).disabled).toBe(false);
+    expect(selectedSections).toEqual([]);
+  });
+
   it("stays put when the sign-in added no connection", async () => {
     const { root, selectedSections } = await render(permissionsView(), { requestedSection: "add-connection" });
     (attrsOf(withAttr(root, "data-perm-connect")[0]).onclick as () => void)();
@@ -1414,7 +1690,7 @@ describe("PermissionsTab add connection and self panels", () => {
   });
 
   it("opens a credential form instead of a sign-in for a service with no browser flow", async () => {
-    const { root, rerender, requests, model } = await render(
+    const { root, rerender, writes, model } = await render(
       permissionsView({ connections: [], available_connections: [awsAvailable()] }),
       { requestedSection: "add-connection" },
     );
@@ -1428,17 +1704,18 @@ describe("PermissionsTab add connection and self panels", () => {
     const opened = rerender();
 
     // Nothing was posted: the browser sign-in is not what connects this one.
-    expect(requests).toHaveLength(1);
+    expect(writes).toEqual([]);
     expect(model.credentialFormServiceName).toBe("aws");
     const form = withAttr(opened, "data-perm-credential-form")[0];
     expect(allText(form)).toContain("Access key id");
     expect(allText(form)).toContain("Secret access key");
     expect(allText(form)).toContain("AWS can't be signed in to through a browser");
+    expect(allText(form)).toContain("they are stored on this computer.");
   });
 
   it("stores what the form carries and lands on the connection it created", async () => {
     const aws = slackConnection({ service_name: "aws", display_name: "AWS", sign_in: credentialsSignIn() });
-    const { root, rerender, requests, selectedSections } = await render(
+    const { root, rerender, writes, selectedSections } = await render(
       permissionsView({ connections: [], available_connections: [awsAvailable()] }),
       {
         requestedSection: "add-connection",
@@ -1464,14 +1741,12 @@ describe("PermissionsTab add connection and self panels", () => {
     (attrsOf(submit).onclick as () => void)();
     await settleConnect();
 
-    expect(requests[1]).toEqual({
-      url: `/ui/api/workspaces/${AGENT_ID}/permissions/connect-credentials`,
-      body: {
-        service_name: "aws",
-        value_by_parameter_name: { "access-key-id": "AKIA", "secret-access-key": "s3cret" },
-        account_name: "",
+    expect(writes).toEqual([
+      {
+        url: ROUTES.addCredentials,
+        body: { service: "aws", account: "", values: { "access-key-id": "AKIA", "secret-access-key": "s3cret" } },
       },
-    });
+    ]);
     expect(selectedSections).toEqual(["conn:aws:"]);
     expect(withAttr(rerender(), "data-perm-credential-form")).toHaveLength(0);
   });
@@ -1514,9 +1789,12 @@ describe("PermissionsTab add connection and self panels", () => {
     const refused = rerender();
 
     const form = withAttr(refused, "data-perm-credential-form")[0];
-    expect(errorNotices(form).get("ws-perm-credential-error")?.error.message).toContain(
-      "that is not an access key id",
+    // Our sentence, with what latchkey said behind See details.
+    const notice = errorNotices(form).get("ws-perm-credential-error");
+    expect(notice?.error.message).toBe(
+      "Imbue Studio couldn't store those AWS credentials. Check them and try again.",
     );
+    expect(notice?.error.details).toContain("that is not an access key id");
     const keptValues = withAttr(form, "name")
       .filter((node) => String(attrsOf(node).name).startsWith("credential-"))
       .map((node) => attrsOf(node).value);
@@ -1531,7 +1809,7 @@ describe("PermissionsTab add connection and self panels", () => {
       {
         requestedSection: "add-connection",
         respond: (url) =>
-          url.endsWith("/connect-credentials")
+          url === ROUTES.addCredentials
             ? Promise.resolve({
                 ok: false,
                 status: 502,
@@ -1567,6 +1845,58 @@ describe("PermissionsTab add connection and self panels", () => {
     const connect = withAttr(root, "data-perm-connect")[0];
     expect(attrsOf(connect).disabled).toBe(true);
     expect(String(attrsOf(connect).title)).toBe("Imbue Studio can't set up AWS from here yet.");
+  });
+
+  it("says the same of a service that signs in through a browser the client cannot run and takes nothing typed", async () => {
+    const { root } = await render(
+      permissionsView({
+        connections: [],
+        available_connections: [awsAvailable({ credential_parameters: [], is_browser_sign_in_missing: true })],
+      }),
+      { requestedSection: "add-connection" },
+    );
+
+    const connect = withAttr(root, "data-perm-connect")[0];
+    expect(attrsOf(connect).disabled).toBe(true);
+    expect(String(attrsOf(connect).title)).toBe("Imbue Studio can't set up AWS from here yet.");
+  });
+
+  it("asks for the credentials of a service that signs in through a browser the client lacks, without claiming it cannot sign in", async () => {
+    const { root, rerender } = await render(
+      permissionsView({
+        connections: [],
+        available_connections: [awsAvailable({ is_browser_sign_in_missing: true })],
+      }),
+      { requestedSection: "add-connection" },
+    );
+
+    (attrsOf(withAttr(root, "data-perm-connect")[0]).onclick as () => void)();
+    await settle();
+
+    const form = allText(withAttr(rerender(), "data-perm-credential-form")[0]);
+    expect(form).toContain("Imbue Studio needs AWS's credentials.");
+    expect(form).not.toContain("can't be signed in to through a browser");
+  });
+
+  it("offers to stop the workspace beside a change its machine did not confirm, and stops it when pressed", async () => {
+    const { rerender, model } = await render(permissionsView());
+    const stop = vi.spyOn(model, "stopWorkspace").mockResolvedValue();
+    model.writeError = { message: "This workspace's machine didn't confirm that change.", details: "" };
+    model.isStopOffered = true;
+
+    const offered = errorNotices(rerender()).get("ws-perm-error");
+    offered?.actions[0].onclick();
+    model.isStopping = true;
+    const stopping = errorNotices(rerender()).get("ws-perm-error");
+    model.isStopOffered = false;
+    const withdrawn = errorNotices(rerender()).get("ws-perm-error");
+
+    expect(offered?.actions.map(({ label, id, isDestructive, isBusy }) => ({ label, id, isDestructive, isBusy }))).toEqual([
+      { label: "Stop workspace", id: "ws-perm-stop-workspace", isDestructive: true, isBusy: false },
+    ]);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(stopping?.actions[0].isBusy).toBe(true);
+    expect(withdrawn?.actions).toEqual([]);
   });
 
   it("says so when every service already has an account", async () => {
@@ -1627,14 +1957,16 @@ describe("PermissionsTab add connection and self panels", () => {
     expect(shownDialogs).toHaveLength(1);
     const dialog = shownDialogs[0];
     expect(dialog?.title).toBe("Couldn't connect");
-    expect(dialog?.error.message).toContain(refusal);
+    // Our sentence for a sign-in that did not finish, with the service's own words behind See details.
+    expect(dialog?.error.message).toBe("Imbue Studio couldn't finish signing in to Slack.");
+    expect(dialog?.error.details).toContain(refusal);
     expect(dialog?.workspaceAgentId).toBe(AGENT_ID);
     // ...and NOT as the inline notice, which belongs to loads and toggles.
     expect(collectVnodes(rerender()).some((vnode) => attrsOf(vnode).id === "ws-perm-error")).toBe(false);
 
     const actions = dialog?.actions ?? [];
     expect(actions.map((action) => action.label)).toEqual(["Try again"]);
-    const signIns = (): number => requests.filter((request) => request.url.endsWith("/connect-browser")).length;
+    const signIns = (): number => requests.filter((request) => request.url === ROUTES.signIn).length;
     const signInsBefore = signIns();
     actions[0]?.onclick();
     await settleConnect();
@@ -1665,7 +1997,7 @@ describe("PermissionsTab experimental connectors", () => {
     expect(collectText(risk)).toEqual(["Use at your own risk.", " ", "See more"]);
     // Connected like any other service, with the service's own mark on the row.
     expect(connectNames(section(root))).toEqual(["strava"]);
-    expect(markSources(marks(section(root))[0])).toEqual(["/_static/service_icons/strava.svg"]);
+    expect(markSources(marks(section(root))[0])).toEqual([markAddress("strava")]);
     expect(connectNames(root)).toEqual(["slack", "notion", "strava"]);
   });
 
@@ -1745,7 +2077,7 @@ describe("PermissionsTab service marks", () => {
     // it could never show a full-color logo.
     const result = await render(permissionsView());
     for (const mark of [navMark(result), headingMark(result)]) {
-      expect(markSources(mark)).toEqual(["/_static/service_icons/slack.svg"]);
+      expect(markSources(mark)).toEqual([markAddress("slack")]);
       expect(hasClass(mark, "service-mark-muted")).toBe(false);
     }
   });
@@ -1760,8 +2092,8 @@ describe("PermissionsTab service marks", () => {
     );
     const images = markImages(navMark(github));
     expect(images.map((img) => String(attrsOf(img).src))).toEqual([
-      "/_static/service_icons/github.svg",
-      "/_static/service_icons/github-on-dark.svg",
+      markAddress("github"),
+      markAddress("github-on-dark"),
     ]);
     expect(hasClass(images[0], "on-light-surface")).toBe(true);
     expect(hasClass(images[1], "on-dark-surface")).toBe(true);
@@ -1769,7 +2101,7 @@ describe("PermissionsTab service marks", () => {
     const legible = await render(
       permissionsView({ connections: [slackConnection({ service_name: "gitlab", display_name: "GitLab" })] }),
     );
-    expect(markSources(navMark(legible))).toEqual(["/_static/service_icons/gitlab.svg"]);
+    expect(markSources(navMark(legible))).toEqual([markAddress("gitlab")]);
   });
 
   it("drains the same logo once the account is not connected", async () => {
@@ -1778,7 +2110,7 @@ describe("PermissionsTab service marks", () => {
     const result = await render(permissionsView({ connections: [slackConnection({ is_connected: false })] }));
     for (const mark of [navMark(result), headingMark(result)]) {
       expect(hasClass(mark, "service-mark-muted")).toBe(true);
-      expect(markSources(mark)).toEqual(["/_static/service_icons/slack.svg"]);
+      expect(markSources(mark)).toEqual([markAddress("slack")]);
     }
   });
 
@@ -1804,7 +2136,7 @@ describe("PermissionsTab service marks", () => {
     // hidden <img> is gone.
     const result = await render(permissionsView());
     const probe = markImages(navMark(result))[0];
-    expect(attrsOf(probe).src).toBe("/_static/service_icons/slack.svg");
+    expect(attrsOf(probe).src).toBe(markAddress("slack"));
 
     (attrsOf(probe).onerror as () => void)();
     const nav = withAttr(result.nav(), "data-perm-nav")[0];
@@ -1983,7 +2315,7 @@ describe("PermissionsTab client permissions", () => {
 
 describe("PermissionsTab shared paths", () => {
   function renderLocalFiles(
-    view: UiWorkspacePermissions,
+    view: WorkspacePermissionsView | null,
     options: Parameters<typeof render>[1] = {},
   ): Promise<RenderResult> {
     return render(view, { ...options, requestedSection: "local-files" });
@@ -2008,9 +2340,14 @@ describe("PermissionsTab shared paths", () => {
       {
         requestedSection: "local-files",
         respond: (url) =>
-          url.endsWith("/shared-path")
+          url === ROUTES.sharePath
             ? new Promise((resolve) => {
-                releaseWrite = () => resolve({ ok: true, status: 200, body: permissionsView() });
+                releaseWrite = () =>
+                  resolve({
+                    ok: true,
+                    status: 200,
+                    body: { snapshot: machineShowing(permissionsView()), own_permissions: null },
+                  });
               })
             : null,
       },
@@ -2127,6 +2464,27 @@ describe("PermissionsTab shared paths", () => {
     readWrite.remove();
   });
 
+  it("offers to keep deletions off this computer only for a two-way sync, and says what it costs", async () => {
+    const localDeletionSwitches = (node: unknown): AnyVnode[] => withAttr(node, "data-local-deletion-path");
+    const readOnly = await renderLocalFiles(
+      permissionsView({ shared_paths: [sharedPath({ access: "READ", sync: pathSync() })] }),
+    );
+    expect(localDeletionSwitches(readOnly.root)).toHaveLength(0);
+    readOnly.remove();
+
+    const blocked = await renderLocalFiles(
+      permissionsView({
+        shared_paths: [sharedPath({ access: "WRITE", sync: pathSync({ is_local_deletion_blocked: true }) })],
+      }),
+    );
+    expect(localDeletionSwitches(blocked.root)).toHaveLength(1);
+    expect(localDeletionSwitches(blocked.root)[0].attrs?.["aria-checked"]).toBe("true");
+    const text = allText(blocked.root);
+    expect(text).toContain("Files deleted in the workspace stay on your computer");
+    expect(text).not.toContain("deleted on either side is deleted on both");
+    blocked.remove();
+  });
+
   it("never hides the status of a sync the user believes is on", async () => {
     // A folder the user still wants synced, with nothing running, is the app
     // saying one thing and doing another -- which is UNKNOWN, not STOPPED, and
@@ -2141,26 +2499,32 @@ describe("PermissionsTab shared paths", () => {
   });
 
   it("swaps Try again for the sync switch when the app no longer holds the folder's sync", async () => {
-    const failed = await renderLocalFiles(
-      permissionsView({
-        shared_paths: [
-          sharedPath({ sync: pathSync({ state: "FAILED", activity: "ACTIVE", message: "machine is asleep" }) }),
-        ],
+    // The row's sync is this computer's to say, and dropping it is the
+    // model's doing, so the pane is drawn from a machine and not from a view.
+    const path = "/home/me/notes";
+    const failed = await renderLocalFiles(null, {
+      machine: machineSnapshot({
+        own_permissions: [{ name: `minds-file-server-read-host-here:${path}`, is_granted: true, is_defined: true }],
       }),
-      {
-        respond: (url) =>
-          url.endsWith("/folder-syncs/retry")
-            ? Promise.resolve({
-                ok: false,
-                status: 409,
-                body: {
-                  error: "This folder isn't set up to sync any more. Turn syncing on for it again.",
-                  reason: "NO_SYNC_RECORD",
-                },
-              })
-            : null,
+      reads: {
+        thisComputer: thisComputerAnswer({ device_id: "host-here", home_dir: "/home/me" }),
+        folderSyncs: {
+          rows: [{ path, sync: pathSync({ state: "FAILED", activity: "ACTIVE", message: "machine is asleep" }) }],
+        },
       },
-    );
+      respond: (url) =>
+        url.split("?")[0].endsWith("/folder-syncs/retry")
+          ? Promise.resolve({
+              ok: false,
+              status: 409,
+              body: {
+                error: "This folder isn't set up to sync any more. Turn syncing on for it again.",
+                reason: "NO_SYNC_RECORD",
+              },
+            })
+          : null,
+    });
+    expect(pathRows(failed.root).map((row) => attrsOf(row)["data-shared-path"])).toEqual([path]);
     const retry = withAttr(failed.root, "data-sync-retry-path")[0];
     (attrsOf(retry).onclick as () => void)();
     await settle();
@@ -2462,25 +2826,42 @@ describe("PermissionsTab shared paths", () => {
 
   it("posts the removal when Remove is pressed", async () => {
     const row = sharedPath();
-    const { root, requests, remove } = await renderLocalFiles(permissionsView({ shared_paths: [row] }));
+    const { root, writes, remove } = await renderLocalFiles(permissionsView({ shared_paths: [row] }));
     (removeButtons(root)[0].attrs?.onclick as () => void)();
     await settle();
-    expect(requests[requests.length - 1]).toEqual({
-      url: `/ui/api/workspaces/${AGENT_ID}/permissions/shared-path-remove`,
-      body: { path: row.path },
-    });
+    expect(writes).toEqual([{ url: ROUTES.stopSharingPath, body: { path: row.path } }]);
     remove();
   });
 
-  it("posts the path when its sync switch is flipped on", async () => {
+  it("posts the path when its sync switch is flipped on, once the user has gone ahead", async () => {
     const row = sharedPath();
-    const { root, requests, remove } = await renderLocalFiles(permissionsView({ shared_paths: [row] }));
+    const confirmations: string[] = [];
+    const { root, writes, remove } = await renderLocalFiles(permissionsView({ shared_paths: [row] }), {
+      confirmations,
+    });
     (syncBoxes(root)[0].attrs?.onclick as () => void)();
     await settle();
-    expect(requests[requests.length - 1]).toEqual({
-      url: `/ui/api/workspaces/${AGENT_ID}/folder-syncs/toggle`,
-      body: { path: row.path, enabled: true, conflict: "NEWER" },
-    });
+    expect(confirmations).toHaveLength(1);
+    expect(confirmations[0]).toContain("This is a mirror, not a backup");
+    expect(writes).toEqual([
+      {
+        url: `${ROUTES.folderSyncs}/toggle`,
+        body: { path: row.path, enabled: true, conflict: "NEWER", is_local_deletion_blocked: false },
+      },
+    ]);
+    remove();
+  });
+
+  it("shows a running sync's mirror line and the last large change it carried", async () => {
+    const notice = "10,000 files added since 2:02 PM, on this computer and in the workspace.";
+    const { root, remove } = await renderLocalFiles(
+      permissionsView({ shared_paths: [sharedPath({ sync: pathSync({ notice }) })] }),
+    );
+    expect(withAttr(root, "data-sync-mirror-warning")).toHaveLength(1);
+    const notices = withAttr(root, "data-sync-notice");
+    expect(notices).toHaveLength(1);
+    expect(allText(notices[0])).toBe(notice);
+    expect(hasClass(notices[0], "text-secondary")).toBe(true);
     remove();
   });
 });
@@ -2501,7 +2882,7 @@ describe("the This computer panel", () => {
   });
 
   it("lists each granted computer with a switch that can only be turned off", async () => {
-    const { root, requests } = await render(
+    const { root, writes } = await render(
       permissionsView({ remote_execution_toggles: [thisComputerGrant], is_remote_execution_enabled: true }),
       { requestedSection: "this-computer" },
     );
@@ -2513,8 +2894,9 @@ describe("the This computer panel", () => {
     (attrsOf(control).onclick as () => void)();
     await settle();
 
-    const flip = requests.find((request) => request.url.endsWith("/permissions/self-toggle"));
-    expect(flip?.body).toEqual({ permission: "remote-execution-host-3f9c", enabled: false });
+    expect(writes).toEqual([
+      { url: ROUTES.setOwnPermission, body: { permission: "remote-execution-host-3f9c", is_enabled: false } },
+    ]);
   });
 
   it("says the grants are inert while this device's switch is off", async () => {

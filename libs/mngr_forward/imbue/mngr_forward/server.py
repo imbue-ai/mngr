@@ -30,6 +30,7 @@ import socket as socket_module
 import threading
 import time
 from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
@@ -59,6 +60,7 @@ from jinja2 import Environment
 from jinja2 import PackageLoader
 from jinja2 import select_autoescape
 from loguru import logger
+from pydantic import ConfigDict
 from pydantic import Field
 from starlette.types import Send
 from websockets import ClientConnection
@@ -195,6 +197,13 @@ _PROXY_POOL_LIMITS: Final[httpx2.Limits] = httpx2.Limits(max_connections=1000, m
 # number well below the shared one.
 _TUNNEL_POOL_LIMITS: Final[httpx2.Limits] = httpx2.Limits(max_connections=200, max_keepalive_connections=20)
 
+# How much of a backend's body the proxy holds before the client sees anything.
+# A body that fits is sent whole, so a backend lost partway through it can
+# still be answered with a 502. A longer one is relayed as it arrives once this
+# much is held, or at once when the backend declares a longer length, so a
+# download costs the proxy this much memory, not its full size.
+_RELAY_BUFFER_BYTES: Final[int] = 1024 * 1024
+
 _SUBDOMAIN_AUTH_PATH: Final[str] = "/_subdomain_auth"
 
 
@@ -229,10 +238,6 @@ def _parse_legacy_service_path(path: str) -> tuple[str, str] | None:
         return None
     return match.group(1), match.group(2) or "/"
 
-
-_EXCLUDED_RESPONSE_HEADERS: Final[frozenset[str]] = frozenset(
-    {"transfer-encoding", "content-encoding", "content-length"}
-)
 
 # WebSocket close-reasons are capped at 123 bytes by RFC 6455. Keep messages
 # short; full diagnostic detail goes to ``logger.warning`` instead.
@@ -668,16 +673,41 @@ class _BackendBodyError(MngrForwardError):
     """
 
 
-async def _send_and_read_backend_response(
-    http_client: httpx2.AsyncClient, backend_request: httpx2.Request
-) -> httpx2.Response:
-    """Send a buffered request, returning the response with its body read.
+class _WholeBackendAnswer(FrozenModel):
+    """A backend's answer read to the end of a body that fit the relay buffer; its response is closed."""
+
+    # ``httpx2.Response`` is not pydantic-native.
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+
+    response: httpx2.Response = Field(description="The backend's response, for its status and headers")
+    body: bytes = Field(description="The whole body, as encoded on the wire")
+
+
+class _PartialBackendAnswer(FrozenModel):
+    """A backend's answer whose body is still arriving; whoever holds it must close its response."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+
+    response: httpx2.Response = Field(description="The backend's open response")
+    buffered_body: bytes = Field(description="The body read so far, as encoded on the wire")
+    remaining_body: AsyncIterator[bytes] = Field(description="The rest of the body, as encoded on the wire")
+
+
+def _is_declared_longer_than_relay_buffer(response: httpx2.Response) -> bool:
+    declared_length = response.headers.get("content-length", "")
+    return declared_length.isdigit() and int(declared_length) > _RELAY_BUFFER_BYTES
+
+
+async def _send_and_buffer_backend_response(
+    http_client: httpx2.AsyncClient, backend_request: httpx2.Request, stall_notice: asyncio.TimerHandle
+) -> _WholeBackendAnswer | _PartialBackendAnswer:
+    """Send a buffered request and read its body into the relay buffer, whole if it fits.
 
     Streams rather than using ``request()`` so the headers land before the body
     is read, which is what separates a backend that never answered from one
-    that answered and then dropped the connection. The body failure is re-raised
-    as :class:`_BackendBodyError` so the caller can tell them apart; everything
-    else propagates unchanged.
+    that answered and then dropped the connection. A body failure before the
+    buffer is handed on is re-raised as :class:`_BackendBodyError` so the
+    caller can tell them apart; everything else propagates unchanged.
 
     A timeout is wrapped alongside the transport errors, and has to be: a body
     that stalls and a backend that never sent headers both raise
@@ -686,27 +716,53 @@ async def _send_and_read_backend_response(
     the caller's timeout branch and be reported as an unreachable backend,
     against a backend that demonstrably answered.
 
-    Reading and closing here rather than in the caller keeps the response's
-    lifetime inside the single task the caller races against the client
-    disconnect: cancelling that task then still releases the pooled connection,
-    exactly as it did when this was one ``request()`` call.
+    The response is closed here unless a partial answer hands it on, which
+    keeps its lifetime inside the task the caller races against the client
+    disconnect: cancelling that task while the buffer fills still releases the
+    pooled connection.
     """
     response = await http_client.send(backend_request, stream=True)
+    # The backend has answered, so a body that takes long is a long body, not a
+    # stalled backend.
+    stall_notice.cancel()
+    raw_body = response.aiter_raw()
+    buffered_chunks: list[bytes] = []
+    buffered_byte_count = 0
+    is_handed_on = False
     try:
-        await response.aread()
+        if not _is_declared_longer_than_relay_buffer(response):
+            async for chunk in raw_body:
+                buffered_chunks.append(chunk)
+                buffered_byte_count += len(chunk)
+                if buffered_byte_count > _RELAY_BUFFER_BYTES:
+                    break
+            else:
+                return _WholeBackendAnswer(response=response, body=b"".join(buffered_chunks))
+        partial_answer = _PartialBackendAnswer(
+            response=response, buffered_body=b"".join(buffered_chunks), remaining_body=raw_body
+        )
+        is_handed_on = True
+        return partial_answer
     except (httpx2.ReadError, httpx2.RemoteProtocolError, httpx2.TimeoutException) as e:
         raise _BackendBodyError(_describe_backend_failure_cause(e)) from e
     finally:
-        # httpx2 closes the response itself when ``aread`` ends, read or failed,
-        # so this is normally a no-op; it keeps the pool slot's release from
-        # resting on that library detail. Guarded so an error raised here cannot
-        # replace the _BackendBodyError above and be reported as a backend that
-        # never answered.
-        try:
-            await response.aclose()
-        except (httpx2.HTTPError, OSError) as close_error:
-            logger.trace("Error closing the backend response: {}", close_error)
-    return response
+        if not is_handed_on:
+            await _close_backend_response_quietly(response)
+
+
+async def _close_backend_response_quietly(response: httpx2.Response) -> None:
+    """Close a backend response, logging rather than raising a failure to close it.
+
+    httpx2 closes the response itself once its body has been read to the end or
+    has failed, so this is normally a no-op; it keeps the pool slot's release
+    from resting on that library detail. Guarded so an error raised here cannot
+    replace a :class:`_BackendBodyError` and be reported as a backend that never
+    answered.
+    """
+    try:
+        await response.aclose()
+    except (httpx2.HTTPError, OSError) as close_error:
+        logger.trace("Error closing the backend response: {}", close_error)
 
 
 def _schedule_stall_notice(
@@ -757,6 +813,14 @@ async def _wait_for_client_disconnect(request: Request) -> None:
         message = await request.receive()
 
 
+class _RelayedBodyLostError(MngrForwardError):
+    """Raised by a relayed body when its backend is lost after the client's response has started.
+
+    The status already sent cannot become a 502, so the response ends without
+    its final body message instead, and the client's transfer is cut short.
+    """
+
+
 class _StallGuardedStreamingResponse(StreamingResponse):
     """StreamingResponse that bounds each client write and always closes the backend stream.
 
@@ -766,6 +830,11 @@ class _StallGuardedStreamingResponse(StreamingResponse):
     suspended body generator -- and the pooled backend connection it holds --
     permanently; enough of these saturate the connection pool, after which
     every proxied request times out without ever dialing the backend.
+
+    A body generator that raises :class:`_RelayedBodyLostError` ends the
+    response without its final body message. The ASGI server then closes the
+    connection with the response unfinished, so the client's transfer visibly
+    fails rather than looking complete.
     """
 
     def __init__(
@@ -774,7 +843,7 @@ class _StallGuardedStreamingResponse(StreamingResponse):
         close_backend: Callable[[], Awaitable[None]],
         agent_id: AgentId,
         status_code: int,
-        media_type: str,
+        media_type: str | None,
         headers: Mapping[str, str],
         send_timeout_seconds: float,
     ) -> None:
@@ -810,8 +879,79 @@ class _StallGuardedStreamingResponse(StreamingResponse):
                 "Timed out writing a streamed response to {}'s client; closing the backend stream",
                 self._agent_id,
             )
+        except _RelayedBodyLostError as e:
+            logger.debug("Ended {}'s relayed response short of its end: {}", self._agent_id, e)
         finally:
             await self._close_backend()
+
+
+def _relayed_raw_headers(backend_headers: httpx2.Headers) -> list[tuple[bytes, bytes]]:
+    """The backend's headers exactly as sent, duplicates included, less the transfer framing the proxy owns."""
+    return [(name.lower(), value) for name, value in backend_headers.raw if name.lower() != b"transfer-encoding"]
+
+
+def _build_whole_answer_response(answer: _WholeBackendAnswer, is_head_request: bool) -> Response:
+    """The client's response to a backend answer read whole: the backend's status, headers, and bytes.
+
+    A length is derived from the body only where the backend declared none. A
+    ``HEAD`` answer's body is empty whatever the length of the body a ``GET``
+    would carry, so none is ever derived for one.
+    """
+    response = Response(content=answer.body, status_code=answer.response.status_code)
+    if "content-length" in answer.response.headers or is_head_request:
+        del response.headers["content-length"]
+    response.raw_headers.extend(_relayed_raw_headers(answer.response.headers))
+    return response
+
+
+async def _relay_backend_body(
+    answer: _PartialBackendAnswer,
+    agent_id: AgentId,
+    backend_url: str,
+    envelope_writer: EnvelopeWriter,
+) -> AsyncGenerator[bytes, None]:
+    """Yield the buffered part of a backend's body, then the rest as it arrives.
+
+    A backend lost partway is reported as a lost response, as one lost before
+    the relay began is, and then raises :class:`_RelayedBodyLostError` so the
+    client's response ends short of its end.
+    """
+    if answer.buffered_body:
+        yield answer.buffered_body
+    try:
+        async for chunk in answer.remaining_body:
+            yield chunk
+    except (httpx2.ReadError, httpx2.RemoteProtocolError, httpx2.TimeoutException) as e:
+        logger.warning(
+            "Lost the backend connection for {} at {} while relaying its answer: {}", agent_id, backend_url, e
+        )
+        _emit_backend_failure(envelope_writer, agent_id, SystemInterfaceBackendFailureReason.SSE_EOF, None, e)
+        raise _RelayedBodyLostError(_describe_backend_failure_cause(e)) from e
+
+
+def _build_relayed_answer_response(
+    answer: _PartialBackendAnswer,
+    agent_id: AgentId,
+    backend_url: str,
+    envelope_writer: EnvelopeWriter,
+) -> _StallGuardedStreamingResponse:
+    """The client's response to a backend answer whose body is still arriving; it closes the backend response.
+
+    A client write gets the backstop rather than the event-stream bound: a
+    paused download, or a video that has buffered ahead, stops reading for
+    minutes without being gone.
+    """
+    response = _StallGuardedStreamingResponse(
+        body_generator=_relay_backend_body(answer, agent_id, backend_url, envelope_writer),
+        close_backend=answer.response.aclose,
+        agent_id=agent_id,
+        status_code=answer.response.status_code,
+        media_type=None,
+        headers={},
+        send_timeout_seconds=_PROXY_BACKSTOP_TIMEOUT_SECONDS,
+    )
+    response.raw_headers.extend(_relayed_raw_headers(answer.response.headers))
+    return response
 
 
 # Above this many tracked keys, the limiter forgets the ones whose interval has
@@ -1070,15 +1210,16 @@ async def _forward_workspace_http(
     # slow (a user app's own long-running endpoint) stays in flight, while a
     # genuinely wedged one still gets enrolled for probing at the 30s mark.
     stall_notice = _schedule_stall_notice(envelope_writer, agent_id, stall_notice_seconds)
+    backend_request = http_client.build_request(method=request.method, url=url, headers=headers, content=body)
+    # The backend's bytes reach the client as encoded, so the backend is offered
+    # only the encodings the client itself accepts, not the HTTP library's own.
+    if "accept-encoding" not in request.headers:
+        backend_request.headers.pop("accept-encoding", None)
     # What ends the request is the client giving up, not a clock: race the
     # backend against the disconnect so an abandoned request releases its
     # pooled connection (and, for a remote agent, the SSH channel and relay
     # thread behind it) as soon as nobody is waiting for it.
-    backend_task = asyncio.create_task(
-        _send_and_read_backend_response(
-            http_client, http_client.build_request(method=request.method, url=url, headers=headers, content=body)
-        )
-    )
+    backend_task = asyncio.create_task(_send_and_buffer_backend_response(http_client, backend_request, stall_notice))
     disconnect_task = asyncio.create_task(_wait_for_client_disconnect(request))
     try:
         done, _pending = await asyncio.wait({backend_task, disconnect_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -1098,7 +1239,7 @@ async def _forward_workspace_http(
             # client that gave up is evidence about the client, not the backend.
             logger.debug("Client disconnected before the backend for {} answered at {}", agent_id, backend_url)
             return PlainTextResponse("Client disconnected", status_code=499)
-        backend_response = backend_task.result()
+        backend_answer = backend_task.result()
     except (httpx2.ConnectError, httpx2.RemoteProtocolError, httpx2.ReadError) as e:
         # System interface may not yet be listening, or it may have closed the
         # connection before sending headers (typical during startup). Surface
@@ -1122,11 +1263,11 @@ async def _forward_workspace_http(
             is_request_sent=_was_request_sent(e, was_backend_refused),
         )
     except _BackendBodyError as e:
-        # The headers arrived and the body did not finish, so the backend was
-        # reachable and answered -- a mid-response failure (same shape as
-        # SSE_EOF on the streaming path), not a connect-time one. Hence
-        # warning: unlike a connect failure, a backend that is merely still
-        # starting does not produce this.
+        # The headers arrived and the body did not finish before the client was
+        # sent anything, so the backend was reachable and answered -- a
+        # mid-response failure (same shape as SSE_EOF on the streaming path),
+        # not a connect-time one. Hence warning: unlike a connect failure, a
+        # backend that is merely still starting does not produce this.
         logger.warning("Lost the backend connection for {} at {}: {}", agent_id, backend_url, e)
         _emit_backend_failure(envelope_writer, agent_id, SystemInterfaceBackendFailureReason.SSE_EOF, None, e)
         return _proxy_answer_response(
@@ -1174,7 +1315,20 @@ async def _forward_workspace_http(
         backend_task.cancel()
         disconnect_task.cancel()
 
-    is_answered = 200 <= backend_response.status_code < 300
+    if isinstance(backend_answer, _PartialBackendAnswer) and disconnect_task in done:
+        # Both finished in the same wait, so the client is gone and the backend
+        # is still sending. As on the event-stream path, the wait consumed the
+        # one disconnect hypercorn queues, so nothing would end a relay handed
+        # on from here before the backend finished sending into nowhere.
+        try:
+            disconnect_task.result()
+        finally:
+            await backend_answer.response.aclose()
+        logger.debug("Client disconnected as the backend for {} answered at {}", agent_id, backend_url)
+        return PlainTextResponse("Client disconnected", status_code=499)
+
+    backend_status_code = backend_answer.response.status_code
+    is_answered = 200 <= backend_status_code < 300
     if not is_answered:
         # Any non-2xx response is surfaced as a single ``ERROR_RESPONSE`` signal
         # carrying the status code. The plugin forwards the response unchanged
@@ -1184,17 +1338,18 @@ async def _forward_workspace_http(
             envelope_writer,
             agent_id,
             SystemInterfaceBackendFailureReason.ERROR_RESPONSE,
-            backend_response.status_code,
+            backend_status_code,
         )
     if is_answered and is_shell_target:
-        _emit_backend_answered(envelope_writer, answered_envelope_limiter, agent_id, backend_response.status_code)
+        _emit_backend_answered(envelope_writer, answered_envelope_limiter, agent_id, backend_status_code)
 
-    response = Response(content=backend_response.content, status_code=backend_response.status_code)
-    for header_key, header_value in backend_response.headers.multi_items():
-        if header_key.lower() in _EXCLUDED_RESPONSE_HEADERS:
-            continue
-        response.headers.append(header_key, header_value)
-    return response
+    match backend_answer:
+        case _WholeBackendAnswer():
+            return _build_whole_answer_response(backend_answer, is_head_request=request.method == "HEAD")
+        case _PartialBackendAnswer():
+            return _build_relayed_answer_response(backend_answer, agent_id, backend_url, envelope_writer)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 # What ``PoolTimeout`` means, spelled out because it is the one message-less

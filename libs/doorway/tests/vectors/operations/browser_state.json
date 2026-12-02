@@ -1,0 +1,1691 @@
+{
+  "cases": [
+    {
+      "name": "A machine whose owner was never asked hands out no browser state, and says so",
+      "operation": "browser-state/export",
+      "only": "doorway",
+      "now": "2026-11-29T12:00:00.000Z",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+      },
+      "files_before": {},
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "choice": "UNSET",
+        "browser_state": null,
+        "is_trimmed": false
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": null,
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "A machine whose owner chose to keep a browser hands out the state it holds, whole when it fits, under the key it is given",
+      "operation": "browser-state/export",
+      "only": "doorway",
+      "now": "2026-11-29T12:00:00.000Z",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+      },
+      "files_before": {
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "choice": "KEEP",
+        "browser_state": "<any>",
+        "is_trimmed": false
+      },
+      "handed_out": {
+        "cookies": [
+          {
+            "name": "SID",
+            "value": "SID-value",
+            "domain": ".example.com",
+            "path": "/",
+            "expires": 1825027200,
+            "httpOnly": true,
+            "secure": true,
+            "sameSite": "Lax"
+          },
+          {
+            "name": "OLD",
+            "value": "OLD-value",
+            "domain": ".example.com",
+            "path": "/",
+            "expires": 1793491200,
+            "httpOnly": true,
+            "secure": true,
+            "sameSite": "Lax"
+          },
+          {
+            "name": "SESSION",
+            "value": "SESSION-value",
+            "domain": "app.example.com",
+            "path": "/",
+            "expires": -1,
+            "httpOnly": true,
+            "secure": true,
+            "sameSite": "Lax"
+          }
+        ],
+        "origins": [
+          {
+            "origin": "https://app.example.com",
+            "localStorage": [
+              {
+                "name": "theme",
+                "value": "dark"
+              }
+            ]
+          }
+        ]
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A machine whose owner chose to keep a browser and that holds none yet hands out none",
+      "operation": "browser-state/export",
+      "only": "doorway",
+      "now": "2026-11-29T12:00:00.000Z",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+      },
+      "files_before": {
+        "browser_state_choice": "KEEP"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "choice": "KEEP",
+        "browser_state": null,
+        "is_trimmed": false
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "A machine whose owner chose to keep no browser hands out none, though it holds a state",
+      "operation": "browser-state/export",
+      "only": "doorway",
+      "now": "2026-11-29T12:00:00.000Z",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+      },
+      "files_before": {
+        "browser_state_choice": "DISCARD",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "choice": "DISCARD",
+        "browser_state": null,
+        "is_trimmed": false
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "DISCARD",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A machine whose owner was never asked hands out none, though it holds a state",
+      "operation": "browser-state/export",
+      "only": "doorway",
+      "now": "2026-11-29T12:00:00.000Z",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+      },
+      "files_before": {
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "choice": "UNSET",
+        "browser_state": null,
+        "is_trimmed": false
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        },
+        "browser_state_choice": null
+      }
+    },
+    {
+      "name": "Handing a browser state out under a key that is no latchkey key is refused",
+      "operation": "browser-state/export",
+      "only": "doorway",
+      "now": "2026-11-29T12:00:00.000Z",
+      "body": {
+        "key": "not-a-key"
+      },
+      "files_before": {
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Handing a browser state out is refused for a body with a member it does not take",
+      "operation": "browser-state/export",
+      "only": "doorway",
+      "now": "2026-11-29T12:00:00.000Z",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": null
+      },
+      "files_before": {
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": null,
+        "permissions-format-version": null,
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Taking a browser state back keeps it under the machine\u2019s own key, and records that the owner keeps one",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": "TEFUQ0hLRVlfRU5DUllQVEVEOmZYUXJWendTOWd4ZnphSmcwNGg1cDUrRGZEem9aYkQ3bGNVaXhoMDFpcGg0SEM0Q0RBQjZzeXFETWE0T3ZETVVtMWhVNHBJNE5iYVB2eFVYZ1NRK3NkcmRyUnNmUmRCS1U3a01VRzVmMitMZFdDdXBFNGt2SDZxVWlLa1NjV3pKYmo5RUd2QngwZkpHWTlkZllic2JOcDBZZ2g4eDdIVWV4eTV5bytpN1lHVjQxR3M2bXVuVDdzQjA0a2szanUxcDFOVS9Pdk50WGk1b0swWG94RGh2Vno4RVE0NE5sbVJldnJEMlV2cTFQVHYySjJrekRqTE12ZUFFLzZ3L0dkQlN4d3c5Q0s1RmpDc0diMjVLVEk2S2VvSXlIRUlSSnNUQTR2dHEwbWFQYkdHV1M1V2JBRVhRcHFiSXBDWDBKMTByd1plT3gxRzJZbEJaMEMxOXh0L1Y3cXBPcGsyQTJ3dGxVWGlYUG5NMlorSTQyQ1lGbm9qdGw0aTdkeEFJSXJhZ1FKdWVYQVBxaWJMWC85eXJNbzhQQVRyTi9QMDhHaVJEOHRRVXRhTCtLK2RJOUoxWFVpQWJ6ZUM2VWJqNDZVdUdZc1FzaTJVMFYycXMrWFE4eUtsOVRnc1lPUmM0L3Vwcmh5VnFiekxCME5ZNkpFTjJsdzBVcVB4M1JXelluVmh1R1grd0RoNUdxeXhwTDNweVRiYTZmR3BDVFYxckVvNDZ6aFJtdDB2UUFmYzdrZlhXQTFvNVlpWjN0d0tpMmc0MGM3aisvUFdJWjlBMUZjMkxkUmVMS1JWcFFFK2t3K0FCRXRBTkVmNU1WLytvK2ErUVhXYTZLZFA4cnl2NU5GK0QyOFRFSjBSYmdlOXQ1eDVpMVJZL0hoL2ZVMEZITnE1T2U1MGtvTzUxRmNndCtTQmMxYzZyQmdFMnhTaWpwWGFwVjZ3MDVwVFluTjZGbFBZM2FyZSs2UWx4dkRneHdPZlNnS3hHV0xmWHBkZnFFMjUyRWlEeW5TL3d6SFV3eTVYZmgrL3RxWDBlZ1l4N2VHV3lQR2VNZ3pjK2J1WEwyekVtV0FEU1kzVER5UWxtcXovVjdyd3lYY3NOY3NGaGRoTVV3ZnpETTBhZGFIbERQOEhGdGo1QW92VFU2TWRReUxGNEd1UUo0ZlpINWlvbmFKWk9GZkdkYkloemxWd2FFMkNsQVpkM05XYVJQemMwSEt2YVhvMGVxaS9iQlppaVluTWM1b1BCc2VWL3ZHMFZ2bmpyL1ozOGlDWUhoZ1MwNVlnRFJNWU1DUlRUaFFockZCT0FONG9oWXE1MFFPbTdBeWtHWC9sdlg0Rlg5aThueW9mLzQ4dnZpaFJhVGxISGNPTThEU1FrY1RYS0FLbFlzSTVtMkVHR3E3V1FkRmNadXF6N284RlZjbFpJZHpNTVMrL1dkV2FkMDZWdEFnPT0="
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "choice": "KEEP"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "NEW",
+              "value": "NEW-value",
+              "domain": ".example.net",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "light"
+                }
+              ]
+            },
+            {
+              "origin": "https://app.example.net",
+              "localStorage": [
+                {
+                  "name": "seen",
+                  "value": "1"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Taking a browser state back replaces the whole of the state the machine held",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": "TEFUQ0hLRVlfRU5DUllQVEVEOlEvWEJPeGNldGNSa3QrVGg1cVlvdGszMjQ0K2xXOUw1d2dzMXlYVEhyTXhiRFZ6YURLMC9CaFpZKzAwQVFma1M1OVBUb3VOVUV2ZmRWb1A3MGx4UmJHT3dVYndKbkhxdkwwQnFaYis4YXNmYjg1NFFucHpBbXFDc2VIb2JaT0I4VUUwbEtNNDI2NGRhTTdtMUNIcUt6VzJEbFc3QzFMMU9DK3UrZkEwQXc0ZGRLTnI3YnMxcXI0bCtvbGlWZVhvWkNJaXhuTTRPSDZKWnVnSHd1UmJ0WlNrTHpMU0lVNktlbVkvK3hrd2xudzRJSmxHZEp2MXB0Rmx2ZUVzMEkzRnBFSmZlUWVOK1d1VXZ5Y3A0bVpsd0J0SGFHOWJ6YWNvNkNib3crMDU4ajhjelBQWVlRQUEyeDZIanIyN1hURFhoTUJ5bSt0cnVxa21hYkhtNkxuRTAwaUxlbVpsQncycW1Da2NlT2MxVVZZaHJTYU5DL2NVRXQyOE5uUDk0ZUhsKzl5NklWVWNCV1JZbU96WEZUUzRuNXYyeEJSejdUYnVFMFV4SlFlbG9USzNDcDYzb2JwbndxOXZCT2xvaWZnNzVKRkt4SU96K25yTFhEWlJqMWVibi9MTGRVTmM0S2Ird3NhWEpLcndpajZzTHhMV3VSSG5adWxZVG95RlpLL2cvZEgvcVBsa1o3QW1zNUt3TG1DMmdxbExiNEcwcjVQNVZsdVVUUUpaWlRLcFAwRUZvU1BwbHk4ekt4Z1dlSmZrTmYwREozWU1GZ0JpRURiN2ZDVysybUFDeGYvN01iR2hFTHlaQWs5TThEMXhvRVAwU2VwVVZ3QkM5ZnJZL0pPZWpKRm9CczV1N2RKbUFWMjkxTm9vWFQrZnM="
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "choice": "KEEP"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "NEW",
+              "value": "NEW-value",
+              "domain": ".example.net",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "light"
+                }
+              ]
+            },
+            {
+              "origin": "https://app.example.net",
+              "localStorage": [
+                {
+                  "name": "seen",
+                  "value": "1"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Taking back no browser state removes the one the machine held, and records that the owner keeps none",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": null
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "choice": "DISCARD"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "DISCARD",
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "Taking back no browser state on a machine whose owner was never asked records that the owner keeps none",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": null
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1"
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "choice": "DISCARD"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "DISCARD",
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "A browser state the key does not open is refused, and the machine keeps what it had",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": "TEFUQ0hLRVlfRU5DUllQVEVEOldoQmJiUE5PVjhHSHpTY005N01HcWxDV2pzNU9YbERlei9IcXB3dGdZcFppdnpVeW9KTXVKNHBQUDNsNlRRR01hM0FURThGYlFkdlVoM1lQWHduaGxrWE5GZ2NXNnZ2TTF3NVVFT09rQ2puODlzeTE3Z0NLeVRoNWM0K1Q4S2swckhVOTYreGRrK2VNNWppNXdXZEs2SkFtbjk4L3BLRFVYL0t3VENMeWtBL1hSSVFDcXVHOVJ0VnA4ZGtNaDI5dlZ5M05xd2lMZDlCQTA1dG10RWtOWERGR25ld0V0YmE5SU43YTlrZ013Mjk3NmZnclNBeXdvZURBU1pRNDVVdkV4MWc1RmVUSTlrQ0RybGdIT1lhblBvLzc1aHJCYnJpNFlqdGFReDgreW1QNVdpdk9FekFjMzZwdm1oMXRjQm9pOWJVbm1JZm9EOTBTcjZJa2wvUUlyblVLUUVjUjI5WUlPYWVUUG10QUFMM25DcTF5Q0hNNHY3ZndpempIZm1iZTF6OXlCeStCUk1sR0t2R0pURUl3NnpoSjUyYktTaHllNCtwd0R6cGxocS9xcTJ6T1g1NTdsaVllRW9LQ1NsTjdnZ1BWbUxhUHdwalBUS29MUGJhMFNvY3pvQ3A3YVNBeEY5ZEZueWZWaUJjdnpkU3ltbkdWaDRXdndYWGU1ci9hM3laYnBJM1RjcWltWFZia3IvVi9udVhLWHdJMWc0VTd4d2d0NytwaGF5dXYvd0RFWnlXbnJiaFd6V0phb1JQTTlJNXFXRkplYkFNZ3o1aEQxSXRPSlVOaFdlN1dYaVdjcVpncjMzNmRVV1R3SkFZeGNWRVNRcy8wMGVmZW8yaitIN25nUXdMclNLZ29JYlBMUGlZQUQ0eno="
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 422,
+      "answer": {
+        "code": "BROWSER_STATE_UNREADABLE",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A browser state that is not the cookies and the origins of a browser is refused, and the machine keeps what it had",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": "TEFUQ0hLRVlfRU5DUllQVEVEOmVvaUlsWnU5UXVFTnorSy9rU1NtcDRxbDBxNitPTWFLbW5OYUI4QytqMVl2Q1kzd25SYVFuUm80ejJPV0F2WDNmalBablhSYmZQVmRIZDJyN09LMzgyREhZQVpBSk81aVI2TlpDT0x1WXQyYTBWK0Y2MlNKVmRNYjE0TlE0ZzBWOFRLamMxakN2YUlWYVB3RHcrcjM4MDVZWnM0c0hhbCszbWZEdWJBTEc1b3d4T2VEdlpQSllIaWk0Q2o1ZVBvSmxFS2dtNHZyNGowcW1TR3RPbDU5QU9WV0tLd09BRDhud3lRSjc1TGx5bVdKY3lSaFdFRjZPWENZM1ZMUytIM2hIZi8zODcrOHZnV1JuU0tkVDVrYWdTMXREajU2RmIxMVFUeXB5T3BSbnJpWndmQnhXbkxzTFczZDNkNGJERFNVKzBVM0RaelhiVy9NeVdrVklmSkxXeFlwMHhKekZTWFZjMmZRdmVHTUJLcEp3K210SHV5ZXlSQUk0Y0FjeExTYVFacXNOdFVOQ25ReUZJeGZOdVY3bFZvY2U1dTMzbjl5ZHUxZzZlWT0="
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "browser_state_choice": "DISCARD"
+      },
+      "accounts_before": [],
+      "status": 422,
+      "answer": {
+        "code": "BROWSER_STATE_UNREADABLE",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "DISCARD",
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "Bytes that are no encrypted file are refused as a browser state nobody can read",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": "eyJjb29raWVzIjpbXSwib3JpZ2lucyI6W119"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1"
+      },
+      "accounts_before": [],
+      "status": 422,
+      "answer": {
+        "code": "BROWSER_STATE_UNREADABLE",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": null,
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "A browser state that is not base64 is refused",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "browser_state": "not base64!"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1"
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": null,
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "Taking a browser state back is refused for a body that names none",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1"
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": null,
+        "browser_state.json.enc": null
+      }
+    },
+    {
+      "name": "Taking a browser state back under a key that is no latchkey key is refused",
+      "operation": "browser-state/import",
+      "only": "doorway",
+      "body": {
+        "key": "not-a-key",
+        "browser_state": null
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "browser_state_choice": "KEEP",
+        "browser_state.json.enc": {
+          "cookies": [
+            {
+              "name": "SID",
+              "value": "SID-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1825027200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "OLD",
+              "value": "OLD-value",
+              "domain": ".example.com",
+              "path": "/",
+              "expires": 1793491200,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            },
+            {
+              "name": "SESSION",
+              "value": "SESSION-value",
+              "domain": "app.example.com",
+              "path": "/",
+              "expires": -1,
+              "httpOnly": true,
+              "secure": true,
+              "sameSite": "Lax"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "https://app.example.com",
+              "localStorage": [
+                {
+                  "name": "theme",
+                  "value": "dark"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

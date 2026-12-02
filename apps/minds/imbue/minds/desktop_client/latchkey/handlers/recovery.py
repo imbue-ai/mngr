@@ -1,8 +1,6 @@
 """Host-permissions recovery shared by the grant handlers.
 
-Lives alongside the handlers (like :mod:`.messaging`) so the two that
-need it -- :mod:`.predefined` and :mod:`.file_sharing` -- import a
-sibling rather than each other. Runs at grant time, the moment the
+Runs at grant time, the moment the
 canonical per-host ``latchkey_permissions.json`` must exist for the
 approval to take effect: a host whose canonical file was never
 materialized would otherwise take the grant into a file the agent's
@@ -15,6 +13,7 @@ from loguru import logger
 
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
+from imbue.minds.desktop_client.latchkey.pending_requests import host_of_policy_path
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr_latchkey.agent_setup import maybe_recover_host_permissions_for_agent
@@ -35,7 +34,10 @@ def maybe_recover_host_permissions(
     the canonical host path when the latter is missing and idempotently
     re-registers the agent in the host's allowlist. Best-effort: failures are
     logged and the grant proceeds (it can still land in the opaque file).
-    No-op when the host is not yet known to discovery.
+    No-op when the host is not yet known to discovery, and when the handle
+    is already another host's: nothing holds the agent a request names to the
+    workspace that filed it, and recovering for that agent's host would hand
+    it the filing workspace's handle.
     """
     target = event.target
     agent_id = AgentId(event.agent_id)
@@ -47,6 +49,16 @@ def maybe_recover_host_permissions(
     except ValueError:
         # Placeholder host ids ("localhost", static/in-memory resolvers) mean
         # "unknown host" -- nothing to recover into.
+        return
+    handle_host_id = host_of_policy_path(latchkey.plugin_data_dir, Path(target))
+    if handle_host_id is not None and handle_host_id != host_id:
+        logger.debug(
+            "Left the permissions handle of host {} alone: request {} names agent {} of host {}",
+            handle_host_id,
+            event.request_id,
+            event.agent_id,
+            host_id,
+        )
         return
     try:
         did_recover = maybe_recover_host_permissions_for_agent(

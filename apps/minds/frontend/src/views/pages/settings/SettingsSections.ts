@@ -1,6 +1,6 @@
 // The app-level settings sections, one panel each: notifications, display,
-// keyboard shortcuts, browser sign-ins, error reporting, updates, the master
-// password, and this computer (whether agents may run commands here). Settings'
+// keyboard shortcuts, browser sign-ins, error reporting, updates, and this
+// computer (whether agents may run commands here). Settings'
 // Studio tab lists them in its rail (SettingsPage.ts) and draws the active one. What an
 // agent may reach is not here: credentials and grants belong to one machine
 // each, so they live on that machine's Permissions page. Port of
@@ -16,8 +16,7 @@ import type {
   UpdateState,
   UpdateStatus,
 } from "../../../electron-bridge";
-import type { MasterPasswordResult, SettingsModel } from "../../../models/settings";
-import { fallbackErrorSentence } from "../../../models/errors";
+import type { SettingsModel } from "../../../models/settings";
 import type { ErrorAction } from "../../../models/errors";
 import {
   CHANNEL_COPY,
@@ -492,143 +491,6 @@ function signInsPanel(model: SettingsModel): m.Children {
     ]),
     settingsFailureLine("sign-in-browser-error", model.signInBrowserFailure),
   ]);
-}
-
-export interface MasterPasswordState {
-  newPassword: string;
-  confirmPassword: string;
-}
-
-function masterPasswordPanel(
-  model: SettingsModel,
-  local: MasterPasswordState,
-): m.Children {
-  const overview = model.overview;
-  if (overview === null) return null;
-  const statusSentence = overview.is_master_password_set
-    ? " A master password is currently set."
-    : " No master password is set yet, so only workspace names and metadata sync.";
-  return m("section", [
-    m("h2", { class: "type-heading-lg text-primary mb-2" }, "Master password"),
-    m(
-      "p",
-      { class: "type-body text-secondary mb-6" },
-      "Protects the synced copy of your workspaces' access keys and backup credentials (initially empty -- nothing " +
-        "secret syncs until one is set). You'll type it once on each new device to unlock your workspaces there." +
-        statusSentence,
-    ),
-    m("div", { class: "flex flex-col gap-2 max-w-md" }, [
-      m("input", {
-        type: "password",
-        id: "backup-new-password",
-        autocomplete: "new-password",
-        placeholder: "new master password (empty disables secret sync)",
-        class:
-          "h-[34px] px-3 rounded-full type-body bg-fill-subtle text-primary",
-        value: local.newPassword,
-        oninput: (event: Event) => {
-          local.newPassword = (event.target as HTMLInputElement).value;
-        },
-      }),
-      m("input", {
-        type: "password",
-        id: "backup-new-password-confirm",
-        autocomplete: "new-password",
-        placeholder: "repeat the new master password",
-        class:
-          "h-[34px] px-3 rounded-full type-body bg-fill-subtle text-primary",
-        value: local.confirmPassword,
-        oninput: (event: Event) => {
-          local.confirmPassword = (event.target as HTMLInputElement).value;
-        },
-      }),
-      m("div", { class: "flex items-center gap-2" }, [
-        m(
-          Button,
-          {
-            variant: "secondary",
-            id: "backup-change-password-btn",
-            disabled: model.isMasterPasswordBusy,
-            onclick: async () => {
-              await model.changeMasterPassword(
-                local.newPassword,
-                local.confirmPassword,
-              );
-              if (model.masterPasswordResults !== null) {
-                local.newPassword = "";
-                local.confirmPassword = "";
-              }
-            },
-          },
-          "Change master password",
-        ),
-        model.isMasterPasswordBusy
-          ? m(
-              "span",
-              { class: "type-section text-secondary" },
-              "Updating accounts...",
-            )
-          : null,
-      ]),
-      model.masterPasswordRefusal !== ""
-        ? m(
-            "div",
-            { role: "alert" },
-            m(InlineError, { message: model.masterPasswordRefusal }),
-          )
-        : null,
-      settingsFailureLine("master-password-error", model.masterPasswordFailure),
-      model.masterPasswordResults !== null
-        ? masterPasswordResultList(
-            model.masterPasswordResults,
-            model.isMasterPasswordAllOk,
-          )
-        : null,
-    ]),
-  ]);
-}
-
-/** Each account's outcome, one line per account. When any account could not
- * be updated it is an error, with why behind See details. */
-function masterPasswordResultList(
-  results: readonly MasterPasswordResult[],
-  isAllOk: boolean,
-): m.Children {
-  // An account the change reached reads as done, not in the error's color.
-  const accountLines = results.map((entry) =>
-    entry.is_ok
-      ? m("li", { class: "text-secondary" }, `${entry.account}: updated`)
-      : m("li", `${entry.account}: couldn't be updated`),
-  );
-  if (results.length > 0 && isAllOk) {
-    return m(
-      "ul",
-      {
-        class: "type-helper text-secondary list-disc pl-4",
-        "aria-live": "polite",
-      },
-      [...accountLines, m("li", "Master password updated for every account.")],
-    );
-  }
-  const summary =
-    results.length === 0
-      ? fallbackErrorSentence("Couldn't change the master password")
-      : "Some accounts couldn't be updated. Re-run the change to retry them.";
-  const failureDetails = results
-    .filter((entry) => !entry.is_ok)
-    .map((entry) => `${entry.account}: ${entry.error ?? "no reason given"}`)
-    .join("\n");
-  return m(ErrorNotice, {
-    id: "master-password-result",
-    error: { message: summary, details: failureDetails },
-    content:
-      results.length > 0
-        ? m("ul", { class: "list-disc pl-4 m-0" }, [
-            ...accountLines,
-            m("li", summary),
-          ])
-        : undefined,
-  });
 }
 
 function updateStatusLine(model: SettingsModel): m.Children {
@@ -1133,7 +995,7 @@ function updatesPanel(model: SettingsModel): m.Children {
 }
 
 /** The panel of the model's active section. */
-export function studioSettingsPanel(model: SettingsModel, masterPasswordState: MasterPasswordState): m.Children {
+export function studioSettingsPanel(model: SettingsModel): m.Children {
   switch (model.activeSection) {
     case "notifications":
       return notificationsPanel(model);
@@ -1149,8 +1011,6 @@ export function studioSettingsPanel(model: SettingsModel, masterPasswordState: M
       return updatesPanel(model);
     case "sign-ins":
       return signInsPanel(model);
-    case "backups":
-      return masterPasswordPanel(model, masterPasswordState);
     case "this-computer":
       return thisComputerPanel(model);
   }

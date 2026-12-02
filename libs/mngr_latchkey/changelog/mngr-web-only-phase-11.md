@@ -1,0 +1,1 @@
+New module `catalog_registrations` with `registered_service_entry_from_catalog_registration` and `hold_mcp_sign_in_to_what_its_server_publishes`, moved from the minds desktop client so that anything running a browser sign-in against a machine's catalog holds a registration to the same rules. Behaviour is unchanged.

@@ -21,6 +21,7 @@ from imbue.mngr_imbue_cloud.primitives import SliceBakeOutcomeStatus
 from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 from imbue.mngr_imbue_cloud.primitives import is_box_exclusive_to_tier
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import SlicePublishedPort
+from imbue.mngr_imbue_cloud.wire_types import SyncKeyBundle
 
 
 class VerificationEmailSendResult(FrozenModel):
@@ -415,6 +416,61 @@ class AuthSession(FrozenModel):
             "Legacy field, no longer consumed: a session is only saved once the account's "
             "email is verified, so every saved session counts as signed in. Kept so session "
             "files written by older plugin versions still parse; new writes omit it."
+        ),
+    )
+
+
+class SyncRekeyRecordEntry(FrozenModel):
+    """One workspace record a rekey lists: the row as the caller read it, and its encrypted part under the new key."""
+
+    workspace_id: str = Field(description="The record's workspace id")
+    revision: int = Field(description="The record's revision when the caller read it")
+    encrypted_secrets: str | None = Field(
+        description=(
+            "Base64 of the encrypted part under the new key; None when the caller could not open the stored "
+            "one, which the connector then leaves as stored"
+        )
+    )
+
+
+class SyncRekeyDocumentEntry(FrozenModel):
+    """One account document a rekey lists: the row as the caller read it, and its payload under the new key."""
+
+    kind: str = Field(description="The document's kind")
+    doc_id: str = Field(description="The document's id within its kind")
+    revision: int = Field(description="The document's revision when the caller read it")
+    encrypted_payload: str | None = Field(
+        description=(
+            "Base64 of the payload under the new key; None when the caller could not open the stored one, "
+            "which the connector then leaves as stored"
+        )
+    )
+
+
+class SyncRekeyRequest(FrozenModel):
+    """The body of ``POST /sync/rekey``: the bundle an account is left with, and every sealed blob under the new key.
+
+    Every member but ``sealing_key_check`` is required, None included, so a
+    member left out of a request never reads as "no bundle expected" or
+    "leave the account with none".
+    """
+
+    expected_wrapped_dek: str | None = Field(
+        description="Base64 of the stored bundle's wrapped key as the caller read it; None when it expects no bundle"
+    )
+    bundle: SyncKeyBundle | None = Field(description="The bundle the account is left with; None to leave it with none")
+    records: tuple[SyncRekeyRecordEntry, ...] = Field(
+        description="Every record of the account that holds an encrypted part"
+    )
+    documents: tuple[SyncRekeyDocumentEntry, ...] = Field(
+        description="Every document of the account that holds an encrypted payload"
+    )
+    sealing_key_check: str | None = Field(
+        default=None,
+        description=(
+            "Base64 of the check value of the key the request's blobs are sealed under (opaque here). The "
+            "connector refuses a rekey that names a key other than the one it leaves the account with: the "
+            "bundle's, or the account's default key when the bundle is None (409 key_not_current)."
         ),
     )
 

@@ -1,0 +1,1 @@
+- A process that watches for the death of its parent, its grandparent or a named process (`mngr forward`, `mngr latchkey forward`, `mngr observe`, `mngr event`, `mngr wait`) no longer spends up to three seconds exiting. The watcher slept out its poll on an event nothing set, and the exit of the command's concurrency group waited for it; it now wakes when the group begins to exit.

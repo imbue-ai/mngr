@@ -3,36 +3,37 @@
 // and the refresh that fetches a loaded workspace's wallpaper.
 
 import type { UiWorkspaceApp } from "../generated/ui";
-
-const BASE = "/ui/api/workspaces";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
 
 /** The served icon of an own app, or null when the app has no usable icon (a monogram stands in). */
-export function appIconUrl(agentId: string, app: UiWorkspaceApp): string | null {
+export function appIconUrl(
+  agentId: string,
+  app: UiWorkspaceApp,
+  platform: PlatformAdapter = getPlatform(),
+): string | null {
   const version = app.icon_version ?? "";
   if (version === "") return null;
-  return `${BASE}/${encodeURIComponent(agentId)}/apps/${encodeURIComponent(app.name)}/icon.svg?v=${encodeURIComponent(version)}`;
+  return platform.workspace.images.appIconUrl(agentId, app.name, version);
 }
 
 /** The cached wallpaper of a workspace, or null when none is cached (the card is its accent tile). */
-export function wallpaperUrl(agentId: string, wallpaperVersion: string): string | null {
+export function wallpaperUrl(
+  agentId: string,
+  wallpaperVersion: string,
+  platform: PlatformAdapter = getPlatform(),
+): string | null {
   if (wallpaperVersion === "") return null;
-  return `${BASE}/${encodeURIComponent(agentId)}/wallpaper?v=${encodeURIComponent(wallpaperVersion)}`;
+  return platform.workspace.images.wallpaperUrl(agentId, wallpaperVersion);
 }
 
 /** Ask the desktop to read the workspace's wallpaper now that the workspace is up; fire-and-forget. */
-export function requestWallpaperRefresh(
+export async function requestWallpaperRefresh(
   agentId: string,
-  fetchImpl: typeof fetch = fetch,
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<void> {
-  return fetchImpl(`${BASE}/${encodeURIComponent(agentId)}/wallpaper/refresh`, {
-    method: "POST",
-    credentials: "same-origin",
-  }).then(
-    (response) => {
-      if (!response.ok) console.warn(`[wallpaper] the refresh of ${agentId} was refused: HTTP ${response.status}`);
-    },
-    (error: unknown) => {
-      console.warn(`[wallpaper] could not ask for a refresh of ${agentId}: ${String(error)}`);
-    },
-  );
+  const result = await platform.workspace.images.refreshWallpaper(agentId);
+  if (result.ok) return;
+  if (result.status === 0) console.warn(`[wallpaper] could not ask for a refresh of ${agentId}: no response arrived`);
+  else console.warn(`[wallpaper] the refresh of ${agentId} was refused: HTTP ${result.status}`);
 }

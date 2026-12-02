@@ -474,16 +474,13 @@ def test_run_background_empty_output() -> None:
 
 def test_run_background_timeout_parameter() -> None:
     """Test that the timeout parameter is passed to the underlying process."""
-    # This should timeout because sleep takes longer than timeout
+    # The sleep outlasts any test run, so only the process's own timeout can end it.
     process = run_background(["sleep", LONG_SLEEP_SECONDS], timeout=0.1)
 
-    # The process should fail due to timeout
-    start_time = monotonic()
-    return_code = process.wait(timeout=1.0)
-    elapsed = monotonic() - start_time
+    # A wait that runs out raises TimeoutExpired, so an answer at all means the process ended. The wait
+    # is far longer than the process's timeout, so a loaded machine does not run it out.
+    return_code = process.wait(timeout=5.0)
 
-    # Should have timed out quickly
-    assert elapsed < 0.5
     assert return_code != 0
 
 

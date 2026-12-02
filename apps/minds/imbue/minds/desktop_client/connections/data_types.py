@@ -188,6 +188,14 @@ class ConnectionReplicaRecord(AccountDocumentRecord):
     payload: dict[str, Any] | None = Field(
         default=None, description="Plaintext credentials; local profile only, never pushed"
     )
+    sealed_under_key_check: str | None = Field(
+        default=None,
+        description=(
+            "Local only: the check value (base64) of the account key this device sealed the payload under since "
+            "the connector last acknowledged the row. A push carries the payload of such a row and names this key; "
+            "None for a payload this device did not seal, which a push leaves out"
+        ),
+    )
     validation_rollback: "ConnectionReplicaRecord | None" = Field(
         default=None,
         description=(
@@ -204,8 +212,8 @@ class ConnectionAvailability(UpperCaseStrEnum):
     AVAILABLE = auto()
     # The owning account has no DEK on this device.
     LOCKED = auto()
-    # The payload was scrubbed server-side (master password cleared), never synced, or is
-    # unreadable here (undecryptable or malformed).
+    # The payload was stripped server-side (the master password was reset or, by an earlier
+    # release, cleared), never synced, or is unreadable here (undecryptable or malformed).
     NO_CREDENTIALS = auto()
     # Written by a newer app version (metadata or payload format above what this app supports).
     READ_ONLY = auto()

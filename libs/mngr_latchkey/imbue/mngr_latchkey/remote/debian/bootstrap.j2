@@ -2,9 +2,19 @@ set -e
 export DEBIAN_FRONTEND=noninteractive
 _lk_deb='{{ artifact_path }}'
 
-# A machine whose software a newer build installed is left as it is: nothing
-# below may run on it, whatever sent this script.
+# A machine whose software a newer build installed, or that runs or is marked
+# for another generation's software, is left as it is: nothing below may run on
+# it, whatever sent this script.
 {{ machine_generation_check }}
+
+# A machine taken back from the doorway still has the doorway's package, which
+# conflicts with the one installed below and holds supervisord masked. It goes
+# first, so supervisord can be started and dpkg takes this package. It goes in
+# whatever state it is in: one whose install failed halfway conflicts as well.
+case "$(dpkg-query -W -f '${Status}' '{{ doorway_package_name }}' 2>/dev/null || true)" in
+  ''|*' not-installed') ;;
+  *) dpkg --purge '{{ doorway_package_name }}' ;;
+esac
 
 # The Debian dependencies the package declares. "dpkg -i" checks them but does
 # not resolve them, and the package's own scripts cannot run apt (dpkg holds

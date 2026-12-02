@@ -5,7 +5,7 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, getAppContext } from "../../app-context";
-import type { UiWorkspaceUpdate } from "../../channel/messages";
+import type { UiWorkspaceUpdate } from "../../platform/feed/messages";
 import type { AnyVnode } from "../../testing";
 import {
   allText,

@@ -3,8 +3,13 @@ import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import type { AppContext } from "../../app-context";
 import { HealthStore } from "../../models/health";
 import type { EnvironmentCondition } from "../../models/health";
+import { Button } from "../components/Button";
 import { LocalPageNotice } from "./LocalPageNotice";
-import { allText, renderRoot } from "../../testing";
+import * as current from "../../platform/current";
+import { getPlatform } from "../../platform/current";
+import type { PlatformNotice } from "../../platform/notices";
+import type { AnyVnode } from "../../testing";
+import { allText, attrsOf, collectVnodes, renderRoot } from "../../testing";
 
 afterEach(() => {
   clearAppContextForTests();
@@ -39,5 +44,53 @@ describe("LocalPageNotice", () => {
   it("says nothing about a device with no trouble to report, or none measured yet", () => {
     expect(noticeFor("NONE")).toBe("");
     expect(noticeFor("UNKNOWN")).toBe("");
+  });
+});
+
+describe("LocalPageNotice with something of the platform's own to say", () => {
+  const reloads: number[] = [];
+  const behind = {
+    key: "page-behind",
+    variant: "warn" as const,
+    message: "A newer version of this page is available.",
+    action: { label: "Reload", run: () => reloads.push(1) },
+  };
+
+  /** The notice on a platform that says `notices`, on a device in `environment`. */
+  function noticeWith(notices: readonly PlatformNotice[], environment: EnvironmentCondition): AnyVnode {
+    const health = new HealthStore();
+    health.applyEnvironmentMessage({ type: "environment", state: environment });
+    registerAppContext({ stores: { health }, shell: {} } as unknown as AppContext);
+    vi.stubGlobal("window", {});
+    const real = getPlatform();
+    vi.spyOn(current, "getPlatform").mockReturnValue(
+      Object.create(real, { notices: { value: { current: () => notices } } }) as typeof real,
+    );
+    return renderRoot(LocalPageNotice, { isDeviceConditionShown: false });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    reloads.length = 0;
+  });
+
+  it("says it on a hub page, with the notice's own action", () => {
+    const root = noticeWith([behind], "NONE");
+
+    expect(allText(root)).toContain("A newer version of this page is available.");
+    const button = collectVnodes(root).find((node) => node.tag === Button);
+    (attrsOf(button as AnyVnode).onclick as () => void)();
+    expect(reloads).toEqual([1]);
+  });
+
+  it("leaves the place to a condition of the app's own while one holds", () => {
+    const root = noticeWith([behind], "OFFLINE");
+
+    expect(allText(root)).toContain("No network connection.");
+    expect(allText(root)).not.toContain("A newer version");
+  });
+
+  it("says nothing where the platform has nothing to say", () => {
+    expect(allText(noticeWith([], "NONE"))).toBe("");
   });
 });

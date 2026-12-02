@@ -67,6 +67,7 @@ mngr pair my-agent --no-require-git
 - `--sync-direction MODE` -- `both` (bidirectional, default), `forward` (agent to local), `reverse` (local to agent)
 - `--conflict MODE` -- Conflict resolution for bidirectional sync: `newer` (most recent mtime, default), `source`, `target`
 - `--include PATTERN` / `--exclude PATTERN` -- Glob patterns for selective sync (repeatable). `.git` is always excluded.
+- `--no-local-deletions` -- Never delete anything in the local directory. A file deleted on the agent's side stays here, and a file moved there leaves its old name here too. Deletions made locally still reach the agent.
 
 ### `--include` polls rather than watches
 

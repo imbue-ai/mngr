@@ -6,6 +6,7 @@ from imbue.imbue_common.secret_wrapping import KEY_LENGTH_BYTES
 from imbue.imbue_common.secret_wrapping import KdfParameters
 from imbue.imbue_common.secret_wrapping import MalformedCiphertextError
 from imbue.imbue_common.secret_wrapping import WrongPasswordOrCorruptDataError
+from imbue.imbue_common.secret_wrapping import compute_key_check
 from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.imbue_common.secret_wrapping import derive_kek
 from imbue.imbue_common.secret_wrapping import encrypt_secrets
@@ -120,3 +121,16 @@ def test_decrypt_secrets_with_wrong_dek_raises() -> None:
 
     with pytest.raises(WrongPasswordOrCorruptDataError):
         decrypt_secrets(generate_dek(), blob)
+
+
+def test_a_key_check_value_is_the_hmac_of_the_fixed_label_under_the_key() -> None:
+    """Pinned to the value: the connector and the web client compute it too, and the three must agree."""
+    data_key = bytes(range(32))
+
+    key_check = compute_key_check(data_key)
+
+    assert key_check.hex() == "e6b5066cce76d532b3b92e948ad8f87e8a2a078340d65a4ad6941f098eb6fa4d"
+
+
+def test_a_key_check_value_differs_between_keys() -> None:
+    assert compute_key_check(generate_dek()) != compute_key_check(generate_dek())

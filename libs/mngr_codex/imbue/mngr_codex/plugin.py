@@ -168,8 +168,8 @@ from imbue.mngr_codex.app_server_client import CodexAppServerClient
 from imbue.mngr_codex.app_server_client import CodexAppServerError
 from imbue.mngr_codex.app_server_client import Disposition
 from imbue.mngr_codex.app_server_client import DispositionKind
+from imbue.mngr_codex.app_server_client import ThreadActivity
 from imbue.mngr_codex.app_server_client import ThreadInfo
-from imbue.mngr_codex.app_server_client import ThreadStatusSnapshot
 from imbue.mngr_codex.app_server_client import TransportClosedError
 from imbue.mngr_codex.app_server_client import connect_app_server_transport
 from imbue.mngr_codex.codex_config import ACTIVE_MARKER_FILENAME
@@ -623,7 +623,7 @@ class CodexAgent(
                 return classify_waiting_reason(activity.is_active, activity.is_blocked)
         return classify_waiting_reason(is_active, is_active and self.is_blocked_on_dialog())
 
-    # CLEANUP: drop this method, _resolve_live_activity, _read_live_thread_status, _bind_existing_thread,
+    # CLEANUP: drop this method, _resolve_live_activity, _read_live_thread_activity, _bind_existing_thread,
     # _LiveActivity, _THREAD_STATUS_ACTIVE, _TURNLESS_PROBE_STATES and codex_config.is_turn_hook_installed
     # once no codex agent created before codex_turn_hook.sh remains; such an agent gains the hook when
     # `mngr create <name> --reuse --update` re-provisions it.
@@ -641,15 +641,15 @@ class CodexAgent(
 
     def _resolve_live_activity(self) -> _LiveActivity | None:
         """Read the daemon's live thread status into ``(is_active, is_blocked)``, or None when it cannot be read."""
-        snapshot = self._read_live_thread_status()
-        if snapshot is None:
+        thread_activity = self._read_live_thread_activity()
+        if thread_activity is None:
             return None
         return _LiveActivity(
-            is_active=snapshot.status_type == _THREAD_STATUS_ACTIVE,
-            is_blocked=snapshot.is_blocked_on_input,
+            is_active=thread_activity.status_type == _THREAD_STATUS_ACTIVE,
+            is_blocked=thread_activity.is_blocked_on_input,
         )
 
-    def _read_live_thread_status(self) -> ThreadStatusSnapshot | None:
+    def _read_live_thread_activity(self) -> ThreadActivity | None:
         """Query the daemon for this agent's root-thread status, or None if it cannot be read.
 
         Uses a short-lived connection through the same ``_connect_app_server_transport`` seam as
@@ -669,7 +669,7 @@ class CodexAgent(
             client.initialize(_APP_SERVER_CLIENT_NAME, _app_server_client_version())
             if not self._bind_existing_thread(client):
                 return None
-            return client.read_thread_status()
+            return client.read_thread_activity()
         except (CodexAppServerError, OSError, WebSocketException) as exc:
             logger.debug("codex app-server status probe of {} failed: {}", self.name, exc)
             return None
@@ -1124,11 +1124,11 @@ class CodexAgent(
         if disposition.kind is not DispositionKind.STARTED:
             return
         try:
-            snapshot = client.read_thread_status()
+            thread_activity = client.read_thread_activity()
         except CodexAppServerError as exc:
             logger.debug("could not read codex thread status after send: {}", exc)
             return
-        if snapshot.is_blocked_on_input:
+        if thread_activity.is_blocked_on_input:
             raise MessageDeliveredButBlockedError(
                 str(self.name),
                 "message delivered, but codex is now blocked awaiting an approval or input mngr cannot clear",

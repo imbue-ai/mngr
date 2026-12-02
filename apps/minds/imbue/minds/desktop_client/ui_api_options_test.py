@@ -26,7 +26,6 @@ from imbue.minds.desktop_client.connections.connection_store import ConnectionSt
 from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_connection
-from imbue.minds.desktop_client.imbue_cloud_cli import MachineSizeCliInfo
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_api_options import _workspace_host_coordinate_for_options
@@ -135,6 +134,8 @@ def test_options_data_returns_workspace_context(tmp_path: Path) -> None:
     assert data["agent_id"] == _AGENT_ID
     assert data["host_id"] == _HOST_ID
     assert data["name"] == "sunny"
+    # The agent's own name is what the page shows for want of a better one, and never what a grantee is told.
+    assert data["workspace_name"] is None
     assert data["color"] == "#9fbbd3"
     assert data["palette"] == dict(WORKSPACE_PALETTE)
     assert data["is_stale"] is False
@@ -146,6 +147,9 @@ def test_options_data_returns_workspace_context(tmp_path: Path) -> None:
     assert data["account_display_name"] is None
     assert data["account_profile_picture_url"] is None
     assert data["accounts"] == []
+    # With no accounts to read, whether the workspace is shared is not known.
+    assert data["sharing_owner_absence"] == "UNREADABLE"
+    assert data["sharing_owner_failure"] == "UNAVAILABLE"
     # The shell is no per-app target, and the terminal is a system app, listed
     # apart. A name that could never be a hostname label is a target like any
     # other: the link comes from the service's own origin label, not its name.
@@ -214,6 +218,33 @@ def test_options_data_carries_the_owning_accounts_name_and_profile_picture(tmp_p
     assert data["account_email"] == "owner@example.com"
     assert data["account_display_name"] == "Owner Person"
     assert data["account_profile_picture_url"] == "https://pictures.example/owner.png"
+    assert data["sharing_owner_absence"] is None
+    assert data["sharing_owner_failure"] is None
+
+
+def test_options_data_says_nobody_is_signed_in_when_that_is_why_no_account_can_share_the_workspace(
+    tmp_path: Path,
+) -> None:
+    # The workspace then reads as plainly unshared, and what is refused of it says to sign in.
+    cli = FakeImbueCloudCli(connector_url=FAKE_CONNECTOR_URL)
+    session_store = make_session_store_for_test(tmp_path / "sessions", cli=cli)
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        backend_resolver=_seeded_resolver(),
+        imbue_cloud_cli=cli,
+        session_store=session_store,
+    )
+
+    signed_out = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/options").get_data(as_text=True))
+    cli.add_account(user_id="44444444-4444-4444-4444-444444444444", email="someone@example.com")
+    session_store.invalidate_identity_cache()
+    unlinked = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/options").get_data(as_text=True))
+
+    assert signed_out["sharing_owner_absence"] is None
+    assert signed_out["sharing_owner_failure"] == "NOT_SIGNED_IN"
+    assert unlinked["sharing_owner_absence"] is None
+    assert unlinked["sharing_owner_failure"] == "NOT_LINKED"
 
 
 def test_options_data_carries_what_the_panel_refuses_a_grant_by(tmp_path: Path) -> None:
@@ -523,79 +554,34 @@ def test_machine_size_reports_the_size_discovery_recorded_for_any_provider(
     assert body["disk_gb"] == 100.0
     assert body["is_resizable"] is is_resizable
     assert body["is_disk_resizable"] is is_disk_resizable
-    assert body["is_restart_needed_to_apply"] is False
-    # A provider's offer is known from the provider alone: nothing is left to read.
-    assert body["is_resize_offer_pending"] is False
+    # This app answers the size itself: the page is sent nowhere else for it.
+    assert body["connector_machine"] is None
     assert body["is_restart_in_progress"] is False
-
-
-class _MachineSizeStubCli(FakeImbueCloudCli):
-    """Fake whose ``show_machine`` returns a canned size and records its arguments.
-
-    The real ``show_machine`` subprocess parsing is covered by
-    ``imbue_cloud_cli_test.py``; this stub isolates the endpoint's glue (which
-    coordinates it passes, how the result is mapped onto the wire model).
-    """
-
-    machine_to_return: MachineSizeCliInfo | None = Field(default=None)
-    show_machine_calls: list[tuple[str, str]] = Field(default_factory=list)
-    account_info_call_count: int = Field(default=0, description="How many times get_account_info was called")
-
-    def show_machine(self, account: str, machine_ref: str) -> MachineSizeCliInfo | None:
-        self.show_machine_calls.append((account, machine_ref))
-        return self.machine_to_return
-
-    def get_account_info(self, account: str) -> dict[str, Any]:
-        self.account_info_call_count += 1
-        return super().get_account_info(account)
 
 
 _OWNER_USER_ID = "33333333-3333-3333-3333-333333333333"
 
 
-def _ally_account_info(active_machine_units: int, total_machine_disk_gb: int, plan_name: str = "ally") -> dict:
-    """The `account show` document of an account on ``plan_name`` with the ally quotas and the given usage."""
-    return {
-        "user_id": _OWNER_USER_ID,
-        "email": "owner@example.com",
-        "plan_name": plan_name,
-        "entitlements": {
-            "max_remote_workspaces": 10,
-            "max_total_workspaces": 50,
-            "max_buckets": 10,
-            "max_total_bucket_bytes": 1,
-            "monthly_llm_spend_usd": 1.0,
-            "max_active_synced_workspaces": 10,
-            "max_active_machine_units": 80,
-            "max_total_machine_disk_gb": 1400,
-        },
-        "usage": {
-            "remote_workspaces": 2,
-            "total_workspaces": 2,
-            "buckets": 0,
-            "total_bucket_bytes": 0,
-            "llm_spend_usd_this_period": 0.0,
-            "active_synced_workspaces": 2,
-            "active_machine_units": active_machine_units,
-            "total_machine_disk_gb": total_machine_disk_gb,
-        },
-        "available_plans": ["free", "explorer", "ally"],
-    }
-
-
-def _leased_machine_size_client(tmp_path: Path, cli: _MachineSizeStubCli) -> FlaskClient:
-    """A client whose one workspace is a leased Imbue Cloud machine linked to ``owner@example.com``."""
+def _leased_machine_size_client(tmp_path: Path, is_linked_to_account: bool) -> FlaskClient:
+    """A client whose one workspace is a leased Imbue Cloud machine, linked to ``owner@example.com`` or to nobody."""
     resolver = _OptionsSeededResolver(
         url_by_agent_and_service={_AGENT_ID: {}},
         display_info_by_agent_id={
             _AGENT_ID: AgentDisplayInfo(agent_name="leased", host_id=_HOST_ID, provider_name="imbue_cloud_alice")
         },
     )
+    cli = FakeImbueCloudCli(connector_url=FAKE_CONNECTOR_URL)
     cli.add_account(user_id=_OWNER_USER_ID, email="owner@example.com")
     session_store = make_session_store_for_test(tmp_path / "sessions", cli=cli)
-    session_store.associate_created_workspace(
-        user_id=_OWNER_USER_ID, agent_id=_AGENT_ID, host_id=_HOST_ID, display_name="", color=None, is_cloud_row=False
-    )
+    if is_linked_to_account:
+        session_store.associate_created_workspace(
+            user_id=_OWNER_USER_ID,
+            agent_id=_AGENT_ID,
+            host_id=_HOST_ID,
+            display_name="",
+            color=None,
+            is_cloud_row=False,
+        )
     client, _app, _auth_store = build_desktop_client_for_test(
         tmp_path,
         is_authenticated=True,
@@ -607,199 +593,43 @@ def _leased_machine_size_client(tmp_path: Path, cli: _MachineSizeStubCli) -> Fla
 
 
 @pytest.mark.witnesses(
-    "machine-size.imbue-cloud-size-and-pending-change", partial="the page's rendering is covered by the frontend tests"
+    "machine-size.imbue-cloud-size-and-pending-change",
+    partial="this app only names whom the page asks; the read from the connector is covered by the frontend tests",
 )
-def test_machine_size_reports_the_leased_machines_sizes(tmp_path: Path) -> None:
-    cli = _MachineSizeStubCli(
-        connector_url=FAKE_CONNECTOR_URL,
-        machine_to_return=MachineSizeCliInfo(
-            host_db_id="row-1",
-            host_id=_HOST_ID,
-            host_name="sunny",
-            status="running",
-            memory_units=8,
-            target_memory_units=16,
-            disk_gb=28,
-            target_disk_gb=None,
-            is_restart_needed_to_apply=True,
-        ),
-    )
-    client = _leased_machine_size_client(tmp_path, cli)
+def test_machine_size_names_whom_the_page_asks_the_connector_as_for_a_leased_machine(tmp_path: Path) -> None:
+    client = _leased_machine_size_client(tmp_path, is_linked_to_account=True)
 
     response = client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size")
 
     assert response.status_code == 200
     body = json.loads(response.data)
-    assert body["is_available"] is True
-    # One unit is one GiB; the bake-time vCPU count is not shown since it does not follow a resize.
-    assert body["cpu_count"] is None
-    assert body["memory_gb"] == 8
-    assert body["target_memory_gb"] == 16
-    assert body["disk_gb"] == 28
-    assert body["target_disk_gb"] is None
-    assert body["is_resizable"] is False
-    assert body["is_restart_needed_to_apply"] is True
-    # The lookup keys the connector by the associated account and the
-    # machine's host coordinate (not the agent id).
-    assert cli.show_machine_calls == [("owner@example.com", _HOST_ID)]
-    # Whether the size may be changed waits on the slower account read, which
-    # a plain read never makes: the page asks for it separately.
-    assert body["is_resize_offer_pending"] is True
-    assert cli.account_info_call_count == 0
+    # The connector is asked as the associated account, about the machine's
+    # host coordinate (not the agent id), and this app answers no size itself.
+    assert body["connector_machine"] == {"account_id": _OWNER_USER_ID, "host_id": _HOST_ID}
+    assert body["is_available"] is False
+    assert body["is_read_failed"] is False
+    assert body["memory_gb"] is None
 
 
 @pytest.mark.witnesses(
     "machine-size.unread-size-named", partial="the page's rendering is covered by the frontend tests"
 )
-def test_machine_size_says_a_leased_machines_size_could_not_be_read_when_the_connector_fails(tmp_path: Path) -> None:
-    # The stub answers `machines show` with nothing, as the CLI does when the
-    # connector fails: a leased machine always has a size, so the page is told
-    # the size could not be read, not that the machine reports none.
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=None)
-    client = _leased_machine_size_client(tmp_path, cli)
+def test_machine_size_says_a_leased_machines_size_could_not_be_read_with_no_account_to_ask_as(tmp_path: Path) -> None:
+    # A leased machine always has a size, so with nobody to ask the connector
+    # as the page is told the size could not be read, not that the machine
+    # reports none.
+    client = _leased_machine_size_client(tmp_path, is_linked_to_account=False)
 
     body = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size").data)
 
     assert body["is_available"] is False
     assert body["is_read_failed"] is True
-    assert body["memory_gb"] is None
-    assert cli.show_machine_calls == [("owner@example.com", _HOST_ID)]
-
-
-_RUNNING_DEFAULT_MACHINE = MachineSizeCliInfo(
-    host_db_id="row-1",
-    host_id=_HOST_ID,
-    host_name="sunny",
-    status="running",
-    memory_units=8,
-    target_memory_units=None,
-    disk_gb=28,
-    target_disk_gb=None,
-    is_restart_needed_to_apply=False,
-)
-
-
-@pytest.mark.witnesses(
-    "machine-size.imbue-cloud-sizes-offered-within-the-plan",
-    partial="the page's rendering is covered by the frontend tests",
-)
-def test_machine_size_offers_an_ally_account_the_sizes_its_quotas_would_grant(tmp_path: Path) -> None:
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=_RUNNING_DEFAULT_MACHINE)
-    # This machine's 8 units plus another running machine's 8; 28 GB of disk each.
-    cli.account_info_by_email["owner@example.com"] = _ally_account_info(
-        active_machine_units=16, total_machine_disk_gb=56
-    )
-    client = _leased_machine_size_client(tmp_path, cli)
-
-    body = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size?include_resize_offer=1").data)
-
-    assert body["is_resizable"] is True
-    assert body["is_resize_offer_pending"] is False
-    assert body["is_disk_resizable"] is True
-    assert body["is_running"] is True
-    assert body["is_transitioning"] is False
-    assert body["memory_choices_gb"] == [8, 16, 24, 32, 40, 48, 56, 64, 72]
-    assert body["is_memory_capped_by_plan"] is True
-    assert body["plan_memory_limit_gb"] == 80
-    assert body["other_machines_memory_gb"] == 8
-    assert body["max_disk_gb"] == 1372
-    assert body["plan_disk_limit_gb"] == 1400
-    assert body["other_machines_disk_gb"] == 28
-
-
-@pytest.mark.witnesses(
-    "machine-size.imbue-cloud-sizes-offered-to-the-ally-plan-only",
-    partial="the page's rendering is covered by the frontend tests",
-)
-def test_machine_size_stays_read_only_for_an_account_off_the_ally_plan(tmp_path: Path) -> None:
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=_RUNNING_DEFAULT_MACHINE)
-    cli.account_info_by_email["owner@example.com"] = _ally_account_info(
-        active_machine_units=8, total_machine_disk_gb=28, plan_name="explorer"
-    )
-    client = _leased_machine_size_client(tmp_path, cli)
-
-    body = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size?include_resize_offer=1").data)
-
-    assert body["is_available"] is True
-    assert body["memory_gb"] == 8
-    assert body["is_resizable"] is False
-    # The offer was read and is not pending any more: the page shows the size read-only.
-    assert body["is_resize_offer_pending"] is False
-    assert body["memory_choices_gb"] == []
-    assert body["max_disk_gb"] is None
-
-
-def test_machine_size_stays_read_only_when_the_accounts_plan_cannot_be_read(tmp_path: Path) -> None:
-    """A connector that answers the machine but not the account still shows the size, read-only."""
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=_RUNNING_DEFAULT_MACHINE)
-    client = _leased_machine_size_client(tmp_path, cli)
-
-    body = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size?include_resize_offer=1").data)
-
-    assert body["is_available"] is True
-    assert body["memory_gb"] == 8
-    assert body["is_resizable"] is False
-
-
-def test_machine_size_stays_read_only_against_a_connector_without_machine_quotas(tmp_path: Path) -> None:
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=_RUNNING_DEFAULT_MACHINE)
-    info = _ally_account_info(active_machine_units=8, total_machine_disk_gb=28)
-    del info["entitlements"]["max_active_machine_units"]
-    del info["usage"]["active_machine_units"]
-    cli.account_info_by_email["owner@example.com"] = info
-    client = _leased_machine_size_client(tmp_path, cli)
-
-    body = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size?include_resize_offer=1").data)
-
-    assert body["is_available"] is True
-    assert body["is_resizable"] is False
-
-
-@pytest.mark.witnesses(
-    "machine-size.no-resize-while-the-machine-transitions",
-    partial="the page's rendering is covered by the frontend tests",
-)
-def test_machine_size_reports_a_starting_machine_as_transitioning(tmp_path: Path) -> None:
-    starting = _RUNNING_DEFAULT_MACHINE.model_copy_update(
-        to_update(_RUNNING_DEFAULT_MACHINE.field_ref().status, "starting")
-    )
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=starting)
-    cli.account_info_by_email["owner@example.com"] = _ally_account_info(
-        active_machine_units=8, total_machine_disk_gb=28
-    )
-    client = _leased_machine_size_client(tmp_path, cli)
-
-    body = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size?include_resize_offer=1").data)
-
-    assert body["is_resizable"] is True
-    assert body["is_running"] is False
-    assert body["is_transitioning"] is True
-
-
-def test_machine_size_reads_the_offer_only_when_asked_for_it(tmp_path: Path) -> None:
-    """The size answers from one connector read; the offer costs the account read and is asked for separately."""
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=_RUNNING_DEFAULT_MACHINE)
-    cli.account_info_by_email["owner@example.com"] = _ally_account_info(
-        active_machine_units=8, total_machine_disk_gb=28
-    )
-    client = _leased_machine_size_client(tmp_path, cli)
-
-    size_only = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size").data)
-    assert size_only["memory_gb"] == 8
-    assert size_only["is_resize_offer_pending"] is True
-    assert size_only["is_resizable"] is False
-    assert cli.account_info_call_count == 0
-
-    offered = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size?include_resize_offer=1").data)
-    assert offered["is_resize_offer_pending"] is False
-    assert offered["is_resizable"] is True
-    assert cli.account_info_call_count == 1
+    assert body["connector_machine"] is None
 
 
 def test_machine_size_reports_the_restart_this_app_is_running(tmp_path: Path) -> None:
     """A host recovery under way is reported so the page offers no second restart until it ends."""
-    cli = _MachineSizeStubCli(connector_url=FAKE_CONNECTOR_URL, machine_to_return=_RUNNING_DEFAULT_MACHINE)
-    client = _leased_machine_size_client(tmp_path, cli)
+    client = _leased_machine_size_client(tmp_path, is_linked_to_account=True)
     registry = get_state(client.application).workspace_operation_registry
 
     before = json.loads(client.get(f"/ui/api/workspaces/{_AGENT_ID}/machine-size").data)

@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from imbue.imbue_common.primitives import NonEmptyStr
+from imbue.minds.desktop_client.default_workspace_template_worktree import current_worktree_branch
 from imbue.minds.envs.primitives import DevEnvName
 from imbue.minds.smoke_tests.backend import resolve_smoke_backend
 from imbue.minds.smoke_tests.backend import resolve_smoke_client_config_path
@@ -23,6 +24,7 @@ from imbue.minds.smoke_tests.binary import published_build_cache_root
 from imbue.minds.smoke_tests.binary import published_build_layout_or_none
 from imbue.minds.smoke_tests.binary import published_channel_studio_binary
 from imbue.minds.smoke_tests.binary import resolve_studio_binary
+from imbue.minds.smoke_tests.binary import template_checkout_launch_env
 from imbue.minds.smoke_tests.data_types import SmokeBackend
 from imbue.minds.smoke_tests.data_types import StudioBinary
 from imbue.minds.smoke_tests.data_types import StudioBinaryKind
@@ -32,6 +34,8 @@ from imbue.minds.smoke_tests.primitives import SMOKE_CHANNEL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_DEV_CHECKOUT_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SmokeConfigError
 from imbue.minds.smoke_tests.primitives import SmokeRunId
+from imbue.minds.testing import make_git_repo
+from imbue.mngr.utils.testing import run_git_command
 
 _BUNDLED_ROOT_NAME_RELATIVE_PATH = Path("pyproject/imbue/minds/config/envs/_bundled/root_name")
 
@@ -305,6 +309,43 @@ def test_profile_file_launch_env_hands_the_app_the_requested_trace_path() -> Non
 def test_profile_file_launch_env_refuses_a_relative_path() -> None:
     with pytest.raises(SmokeConfigError):
         profile_file_launch_env({"MINDS_SMOKE_PROFILE_FILE": "trace.json"})
+
+
+def test_template_checkout_launch_env_is_empty_when_no_checkout_is_named() -> None:
+    assert template_checkout_launch_env({"HOME": "/home/runner", "MINDS_SMOKE_TIER": "dev-smoke"}) == {}
+
+
+def test_template_checkout_launch_env_has_the_app_create_from_the_checkout_s_branch_on_imbue_cloud(
+    tmp_path: Path,
+) -> None:
+    template_dir = make_git_repo(tmp_path, "template")
+    branch = current_worktree_branch(template_dir)
+    assert branch is not None
+
+    assert template_checkout_launch_env({"MINDS_SMOKE_TEMPLATE_DIR": str(template_dir)}) == {
+        "MINDS_USE_LOCAL_WORKSPACE_DEFAULTS": "1",
+        "MINDS_WORKSPACE_GIT_URL": str(template_dir),
+        "MINDS_WORKSPACE_BRANCH": branch,
+        "MINDS_DEV_FIRST_RUN_ON_CLOUD": "1",
+    }
+
+
+def test_template_checkout_launch_env_refuses_a_relative_path() -> None:
+    with pytest.raises(SmokeConfigError, match="absolute path"):
+        template_checkout_launch_env({"MINDS_SMOKE_TEMPLATE_DIR": "default-workspace-template"})
+
+
+def test_template_checkout_launch_env_refuses_a_directory_that_is_no_checkout(tmp_path: Path) -> None:
+    with pytest.raises(SmokeConfigError, match="not a git checkout"):
+        template_checkout_launch_env({"MINDS_SMOKE_TEMPLATE_DIR": str(tmp_path)})
+
+
+def test_template_checkout_launch_env_refuses_a_checkout_that_is_on_no_branch(tmp_path: Path) -> None:
+    template_dir = make_git_repo(tmp_path, "template")
+    run_git_command(template_dir, "checkout", "--detach")
+
+    with pytest.raises(SmokeConfigError, match="is on no branch"):
+        template_checkout_launch_env({"MINDS_SMOKE_TEMPLATE_DIR": str(template_dir)})
 
 
 @pytest.mark.parametrize(

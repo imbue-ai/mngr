@@ -4,13 +4,20 @@
 
 import m from "mithril";
 import type { AccountPanelState } from "../generated/ui";
-import type { RequestOutcome } from "./errors";
+import { getPlatform } from "../platform/current";
+import { askComputer, computerFor } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import type { CreateEnd, CreateStep } from "../platform/lifecycle/creation";
+import { operationEnd } from "../platform/lifecycle/operation";
+import type { OperationProgress, StartedOperation } from "../platform/lifecycle/operation";
+import type { ClientResult } from "../platform/result";
+import { TextResponseBody } from "./errors";
+import type { RequestOutcome, RequestResult } from "./errors";
 import type { MachineSizeNumbers } from "./machineSize";
+import type { BackupsQuestionAnswer } from "./masterPassword";
 import type { OnboardingProgress } from "./onboarding";
 import { onboardingProgress } from "./onboarding";
-import type { OperationProgress } from "./progress";
-import { progressOf } from "./progress";
-import { defaultFetchJson } from "./workspaceOptions";
+import type { OperationProgress as WeightedProgress } from "./progress";
 
 // /ui/api/create response shapes (hand-typed: the per-area /ui/api
 // bodies are not part of the generated channel schema yet). Keep in sync
@@ -22,6 +29,70 @@ export interface CreateAccountOption {
   state: AccountPanelState;
   /** Whether a new synced connection can be added under this account here (unlocked, master password set). */
   is_connection_owner_eligible: boolean;
+  /** Whether the account has a master password, and whether "Not now" is recorded for it on this computer: what
+   * says whether a create under it raises the question of setting one. A platform that creates on Imbue Cloud
+   * alone, where no create raises it, leaves both out. */
+  is_master_password_set?: boolean;
+  is_master_password_declined_for_local_backups?: boolean;
+}
+
+/** The compute, and the backup choice, of a create that asks nothing about a master password. */
+const LAUNCH_MODE_ON_IMBUE_CLOUD = "IMBUE_CLOUD";
+const BACKUP_PROVIDER_FOR_NO_BACKUPS = "CONFIGURE_LATER";
+
+/** The code of the create front door's refusal of a create whose account has yet to answer the question. */
+export const MASTER_PASSWORD_REQUIRED_CODE = "master_password_required";
+
+/**
+ * Whether a create raises the question of setting a master password: it is under an account that has none and
+ * has not answered "Not now" here, it is not on Imbue Cloud, and it has backups on. Its backup credentials then
+ * stay on this computer. The backend holds a create to the same rule, whoever asks for it.
+ */
+export function isMasterPasswordQuestionRaised(
+  account: CreateAccountOption | null,
+  launchMode: string,
+  backupProvider: string,
+): boolean {
+  if (account === null || account.is_master_password_set !== false) return false;
+  if (account.is_master_password_declined_for_local_backups === true) return false;
+  return launchMode !== LAUNCH_MODE_ON_IMBUE_CLOUD && backupProvider !== BACKUP_PROVIDER_FOR_NO_BACKUPS;
+}
+
+/**
+ * Whether a create may not send its backups to storage of the user's own: it is on Imbue Cloud under an account
+ * that has no master password, whose record of the workspace would carry that storage's keys under a key Imbue
+ * Cloud can derive. The backend holds a create to the same rule, whoever asks for it.
+ */
+export function isOwnStorageHeldForMasterPassword(account: CreateAccountOption | null, launchMode: string): boolean {
+  return account !== null && account.is_master_password_set === false && launchMode === LAUNCH_MODE_ON_IMBUE_CLOUD;
+}
+
+/** The form's options once the account has answered the question, so that it is not asked again. */
+export function withMasterPasswordAnswer(
+  defaults: CreateFormDefaults,
+  answer: BackupsQuestionAnswer,
+): CreateFormDefaults {
+  if (defaults.account === null) return defaults;
+  return {
+    ...defaults,
+    account:
+      answer === "SET"
+        ? { ...defaults.account, is_master_password_set: true }
+        : { ...defaults.account, is_master_password_declined_for_local_backups: true },
+  };
+}
+
+/** The form's options once the backend has said that the account has yet to answer the question. */
+export function withMasterPasswordUnanswered(defaults: CreateFormDefaults): CreateFormDefaults {
+  if (defaults.account === null) return defaults;
+  return {
+    ...defaults,
+    account: {
+      ...defaults.account,
+      is_master_password_set: false,
+      is_master_password_declined_for_local_backups: false,
+    },
+  };
 }
 
 /** One cloud backend a connection can be added for, with its label and region rule, as the server tables them. */
@@ -117,6 +188,10 @@ export interface CreateFormDefaults {
   local_prerequisites: LocalBackendPrerequisite[];
   /** The compute mode the local preset selects: the first local backend that is ready here. */
   local_launch_mode: string;
+  /** The compute modes whose create may ask for the machine to run the doorway; empty where the env offers none. */
+  doorway_launch_modes?: string[];
+  /** Whether a create for one of those modes runs its machine on the doorway unless it says otherwise. */
+  is_doorway_on_by_default?: boolean;
   /** Whether the first run's own create runs on this computer: an operator launch on a local template worktree. */
   is_first_run_local?: boolean;
 }
@@ -168,7 +243,8 @@ export interface LiveCreateAttemptDetail extends CreateAttemptOwner {
   workspace_name: string;
   provider_label: string;
   is_remote: boolean;
-  request: CreateAttemptRequestSummary;
+  /** Null where nothing recorded what the attempt was asked for. */
+  request: CreateAttemptRequestSummary | null;
 }
 
 /** Which Imbue Cloud plan limit refused a create. */
@@ -206,10 +282,12 @@ export interface CreateAttemptDetail {
   }) | null;
 }
 
-export async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, { credentials: "same-origin" });
-  if (!response.ok) throw new Error(`GET ${url} failed (${response.status})`);
-  return (await response.json()) as T;
+/** A read's JSON answer. Throws for a read that failed or answered no JSON, which the pages catch. */
+function readAnswer<T>(whatWasRead: string, result: RequestResult): T {
+  if (!result.ok) throw new Error(`Reading ${whatWasRead} failed (${result.status})`);
+  if (result.body === null || result.body instanceof TextResponseBody)
+    throw new Error(`Reading ${whatWasRead} answered no JSON`);
+  return result.body as T;
 }
 
 /**
@@ -217,32 +295,56 @@ export async function fetchJson<T>(url: string): Promise<T> {
  * `isLocalProbeSkipped` is for a caller that only ever builds an Imbue Cloud create: the local-backend probes
  * are left out, so `local_prerequisites` is empty and the local fields must not be used.
  */
-export function fetchCreateFormDefaults(
+export async function fetchCreateFormDefaults(
   retryId: string | null,
   accountId: string,
   isLocalProbeSkipped = false,
 ): Promise<CreateFormDefaults> {
-  const params = new URLSearchParams({ account: accountId });
-  if (retryId) params.set("retry", retryId);
-  if (isLocalProbeSkipped) params.set("skip_local_probes", "1");
-  return fetchJson<CreateFormDefaults>(
-    `/ui/api/create/form-defaults?${params.toString()}`,
+  const platform = getPlatform();
+  // A retry's prefill is read from the attempt's record, which only the user's computer keeps.
+  const recordKeeper = retryId ? computerFor(platform, "hasComputer") : null;
+  return readAnswer(
+    "the create form's defaults",
+    await (retryId && recordKeeper !== null
+      ? recordKeeper.createAttempts.retryFormOptions(accountId, retryId)
+      : platform.lifecycle.creation.formOptions(accountId, isLocalProbeSkipped)),
   );
 }
 
-export function fetchLandingExtras(accountId: string): Promise<LandingExtras> {
-  const params = new URLSearchParams({ account: accountId });
-  return fetchJson<LandingExtras>(
-    `/ui/api/create/landing-extras?${params.toString()}`,
+/** What the user's computer keeps for the home page beside the workspace list. */
+export async function fetchLandingExtras(accountId: string): Promise<LandingExtras> {
+  return readAnswer(
+    "the home page's extras",
+    await askComputer(getPlatform(), "hasComputer", (computer) => computer.landing.extras(accountId)),
   );
 }
 
-export function fetchCreateAttemptDetail(
+/**
+ * A create attempt as the creation page shows it. Where the user's computer
+ * keeps a record of the attempt, the record says whether it is live, failed,
+ * interrupted or gone, and what it was asked for. Where there is no such
+ * record the create itself is all there is to follow, so the attempt reads as
+ * live with nothing known about it.
+ */
+export async function fetchCreateAttemptDetail(
   createAttemptId: string,
 ): Promise<CreateAttemptDetail> {
-  return fetchJson<CreateAttemptDetail>(
-    `/ui/api/create/attempts/${encodeURIComponent(createAttemptId)}`,
-  );
+  const recordKeeper = computerFor(getPlatform(), "hasComputer");
+  if (recordKeeper === null) {
+    return {
+      kind: "live",
+      live: {
+        is_first_workspace: false,
+        account_id: "",
+        workspace_name: "",
+        provider_label: "",
+        is_remote: false,
+        request: null,
+      },
+      record: null,
+    };
+  }
+  return readAnswer("the create attempt", await recordKeeper.createAttempts.detail(createAttemptId));
 }
 
 /** What the create front door answered: the HTTP status and its JSON body (or {} when it sent none). */
@@ -252,7 +354,7 @@ export interface CreateSubmitResult {
 }
 
 /**
- * POST a create request to the single create front door (``/api/v1/workspaces``).
+ * Send a create request to the single create front door.
  * Shared by the create form and the start flow's form-less cloud submit, so
  * the two can never drift on how a create is asked for. Resolves with status 0
  * when the server could not be reached at all.
@@ -263,28 +365,15 @@ export interface CreateSubmitResult {
  */
 export async function submitCreateRequest(
   body: Record<string, unknown>,
-  fetcher: (url: string, init?: RequestInit) => Promise<Response> = (
-    url,
-    init,
-  ) => fetch(url, init),
+  platform: PlatformAdapter = getPlatform(),
   progress: OnboardingProgress = onboardingProgress,
 ): Promise<CreateSubmitResult> {
-  try {
-    const response = await fetcher("/api/v1/workspaces", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = (await response.json().catch(() => ({}))) as Record<
-      string,
-      unknown
-    >;
-    if (response.status === 202) progress.markComplete();
-    return { status: response.status, data };
-  } catch {
-    return { status: 0, data: {} };
-  }
+  const started = await platform.lifecycle.creation.create(body);
+  if (started.status === 202) progress.markComplete();
+  if (started.ok) return { status: started.status, data: { operation_id: started.body.id } };
+  const data =
+    started.body === null || started.body instanceof TextResponseBody ? {} : (started.body as Record<string, unknown>);
+  return { status: started.status, data };
 }
 
 // How the compute and backup enums are said. One home for both, so the
@@ -389,29 +478,23 @@ export class MindLivenessTracker {
   }
 
   async start(agentId: string): Promise<LifecycleActionResult> {
-    return await this.runAction(
-      agentId,
-      "RUNNING",
-      `/api/v1/workspaces/${encodeURIComponent(agentId)}/start`,
-    );
+    return await this.runAction(agentId, "RUNNING", () => getPlatform().lifecycle.workspaces.start(agentId));
   }
 
   async stop(agentId: string): Promise<LifecycleActionResult> {
-    return await this.runAction(
-      agentId,
-      "STOPPED",
-      `/api/v1/workspaces/${encodeURIComponent(agentId)}/stop`,
-    );
+    return await this.runAction(agentId, "STOPPED", () => getPlatform().lifecycle.workspaces.stop(agentId));
   }
 
-  private async runAction(
+  private async runAction<Step extends string>(
     agentId: string,
     target: "RUNNING" | "STOPPED",
-    url: string,
+    send: () => StartedOperation<Step, null>,
   ): Promise<LifecycleActionResult> {
     this.pendingTargetByAgentId.set(agentId, target);
     this.redraw();
-    const result = await defaultFetchJson(url, { method: "POST" });
+    const started = await send();
+    // The action failed when it was refused, and when it began and did not finish.
+    const result: ClientResult<unknown> = started.ok ? await operationEnd(started.body) : started;
     if (!result.ok) this.pendingTargetByAgentId.delete(agentId);
     this.redraw();
     return result.ok ? { isOk: true } : { isOk: false, outcome: { status: result.status, body: result.body } };
@@ -421,9 +504,8 @@ export class MindLivenessTracker {
 /** How a Start or Stop ended: the response is kept for a failure's details. */
 export type LifecycleActionResult = { isOk: true } | { isOk: false; outcome: RequestOutcome };
 
-// Creating-page watcher: status polling (authoritative) + the op-log
-// SSE (live log lines only), port of creating.js. The op-log streams stay
-// SSE by decision; only the chrome events moved to the channel.
+// Creating-page watcher: follows a create that is under way, and hands the
+// page what the create reports as it goes.
 
 /** What installing a create's app into its new workspace came to (AppInstallStatus in api_models.py). */
 export interface AppInstallStatus {
@@ -435,155 +517,71 @@ export interface AppInstallStatus {
   detail: string;
 }
 
-export interface CreateOperationStatus {
-  status?: string;
-  redirect_url?: string;
-  error?: string;
-  error_kind?: string;
-  quota_refusal?: CreateAttemptQuotaRefusal | null;
-  provider_remediation?: string | null;
-  progress?: OperationProgress | null;
-  app_install?: AppInstallStatus | null;
-}
-
 export interface CreateAttemptWatcherHooks {
-  /** What installing the attempt's app came to, every poll that carries it, and ahead of that poll's onDone. */
+  /** What installing the create's app came to, for a create that had one, ahead of its onDone. */
   onAppInstall?(appInstall: AppInstallStatus): void;
   onDone(redirectUrl: string): void;
   onFailed(failure: CreateAttemptFailure): void;
   onLogLines(lines: string[]): void;
-  /** The attempt's progress as the poll carried it, every poll that carries one. */
-  onProgress(progress: OperationProgress): void;
-}
-
-/** How often an attempt's status is polled while it is being built. */
-export const STATUS_POLL_INTERVAL_MS = 2000;
-/**
- * How often it is polled while the new workspace boots or its app is installed: DONE comes the moment
- * that ends, and the way into the workspace starts on the poll that sees it.
- */
-export const READY_WAIT_STATUS_POLL_INTERVAL_MS = 250;
-/** A status read that has not answered by now is dropped, so one hung request cannot end the polling. */
-export const STATUS_POLL_TIMEOUT_MS = 10_000;
-
-/** How often the status is polled after a poll that answered `status`. */
-export function statusPollIntervalMs(status: string | undefined): number {
-  return status === "WAITING_FOR_READY" || status === "INSTALLING_APP"
-    ? READY_WAIT_STATUS_POLL_INTERVAL_MS
-    : STATUS_POLL_INTERVAL_MS;
+  /** The create's measured progress and when it was read, each time the create reports. */
+  onProgress(progress: WeightedProgress, readAtMs: number): void;
+  /** The step the create is on, each time it reports. */
+  onStep?(step: CreateStep): void;
+  /** The create is one this page cannot follow: a request it needed was
+   * refused or went unanswered, which says nothing of how the create ended. */
+  onLost?(): void;
 }
 
 export class CreateAttemptWatcher {
   readonly createAttemptId: string;
   private readonly hooks: CreateAttemptWatcherHooks;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private pollIntervalMs = STATUS_POLL_INTERVAL_MS;
-  /** One status read at a time, so answers apply in order and none lands after the terminal one. */
-  private isPollInFlight = false;
-  private source: EventSource | null = null;
+  private readonly platform: PlatformAdapter;
+  private unsubscribe: (() => void) | null = null;
+  private deliveredLogLineCount = 0;
   private isStopped = false;
 
-  constructor(createAttemptId: string, hooks: CreateAttemptWatcherHooks) {
+  constructor(createAttemptId: string, hooks: CreateAttemptWatcherHooks, platform: PlatformAdapter = getPlatform()) {
     this.createAttemptId = createAttemptId;
     this.hooks = hooks;
+    this.platform = platform;
   }
 
-  start(): void {
-    this.pollOnce();
-    this.pollEvery(STATUS_POLL_INTERVAL_MS);
-    this.source = new EventSource(
-      `/api/v1/workspaces/operations/create/${encodeURIComponent(this.createAttemptId)}/logs`,
-    );
-    this.source.onmessage = (event) => {
-      let data: { done?: boolean; log?: string };
-      try {
-        data = JSON.parse(event.data as string) as {
-          done?: boolean;
-          log?: string;
-        };
-      } catch {
-        return;
-      }
-      if (data.done) {
-        this.source?.close();
-        this.source = null;
-      } else if (typeof data.log === "string") {
-        this.hooks.onLogLines([data.log]);
-      }
-    };
-    this.source.onerror = () => {
-      this.source?.close();
-      this.source = null;
-    };
+  /** Follow the create. `isTryAgain` is the user asking for a create that ended as failed to be tried again. */
+  start(isTryAgain = false): void {
+    const operation = this.platform.lifecycle.creation.resume(this.createAttemptId, { isTryAgain });
+    this.unsubscribe = operation.subscribe((progress) => this.applyProgress(progress));
+    void operation.result.then((result) => this.applyEnd(result));
   }
 
   stop(): void {
     this.isStopped = true;
-    this.stopPolling();
-    this.source?.close();
-    this.source = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
   }
 
-  applyStatus(data: CreateOperationStatus | null): void {
-    if (this.isStopped || data === null) return;
-    const progress = progressOf(data);
-    if (progress !== null) this.hooks.onProgress(progress);
-    if (data.app_install) this.hooks.onAppInstall?.(data.app_install);
-    if (data.status === "DONE" && data.redirect_url) {
-      this.stopPolling();
-      this.hooks.onDone(data.redirect_url);
+  private applyProgress(progress: OperationProgress<CreateStep>): void {
+    if (this.isStopped) return;
+    const lines = progress.logLines.slice(this.deliveredLogLineCount);
+    if (lines.length > 0) {
+      this.deliveredLogLineCount = progress.logLines.length;
+      this.hooks.onLogLines(lines);
+    }
+    if (progress.weighted !== null) this.hooks.onProgress(progress.weighted.progress, progress.weighted.readAtMs);
+    this.hooks.onStep?.(progress.step);
+    m.redraw();
+  }
+
+  private applyEnd(result: ClientResult<CreateEnd>): void {
+    if (this.isStopped) return;
+    // A create this page lost track of says nothing about how it ended.
+    if (!result.ok) {
+      this.hooks.onLost?.();
       return;
     }
-    if (data.status === "FAILED") {
-      this.stopPolling();
-      this.hooks.onFailed({
-        error: data.error ?? "",
-        errorKind: data.error_kind ?? "",
-        quotaRefusal: data.quota_refusal ?? null,
-        providerRemediation: data.provider_remediation ?? "",
-      });
-      return;
-    }
-    const intervalMs = statusPollIntervalMs(data.status);
-    if (this.pollTimer !== null && intervalMs !== this.pollIntervalMs) this.pollEvery(intervalMs);
-  }
-
-  private pollEvery(intervalMs: number): void {
-    this.stopPolling();
-    this.pollIntervalMs = intervalMs;
-    this.pollTimer = setInterval(() => this.pollOnce(), intervalMs);
-  }
-
-  private stopPolling(): void {
-    if (this.pollTimer !== null) clearInterval(this.pollTimer);
-    this.pollTimer = null;
-  }
-
-  private pollOnce(): void {
-    if (this.isPollInFlight) return;
-    this.isPollInFlight = true;
-    const abort = new AbortController();
-    const abortTimer = setTimeout(() => abort.abort(), STATUS_POLL_TIMEOUT_MS);
-    fetch(
-      `/api/v1/workspaces/operations/create/${encodeURIComponent(this.createAttemptId)}`,
-      {
-        credentials: "same-origin",
-        signal: abort.signal,
-      },
-    )
-      .then((response) =>
-        response.ok
-          ? (response.json() as Promise<CreateOperationStatus>)
-          : null,
-      )
-      .then((data) => {
-        this.applyStatus(data);
-        m.redraw();
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        clearTimeout(abortTimer);
-        this.isPollInFlight = false;
-      });
+    if (result.body.outcome === "done") {
+      if (result.body.appInstall) this.hooks.onAppInstall?.(result.body.appInstall);
+      this.hooks.onDone(result.body.redirectUrl);
+    } else this.hooks.onFailed(result.body.failure);
+    m.redraw();
   }
 }

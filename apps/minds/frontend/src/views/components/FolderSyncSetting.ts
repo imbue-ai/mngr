@@ -8,10 +8,11 @@
 // it will submit with Approve.
 
 import m from "mithril";
-import type { FileSharingAccess, FolderSyncConflict } from "../../generated/ui";
+import type { FileSharingAccess, FolderSyncConflict } from "../../machine/views";
 import {
   FOLDER_SYNC_CONFLICTS,
   folderSyncConflictLabel,
+  folderSyncMirrorWarning,
 } from "../../models/workspacePermissions";
 import { renderSwitch } from "./Switch";
 
@@ -63,6 +64,11 @@ export interface FolderSyncSettingAttrs {
   conflict: FolderSyncConflict;
   onToggle: (enabled: boolean) => void;
   onConflictChange: (conflict: FolderSyncConflict) => void;
+  /** Whether files on this computer are kept from deletion. Offered only
+   * where the caller can change it, and only for a two-way sync: a one-way
+   * sync never deletes anything on this computer. */
+  isLocalDeletionBlocked?: boolean;
+  onLocalDeletionBlockedChange?: (isBlocked: boolean) => void;
   /** What sits beside the switch: the card's status badge. */
   status?: m.Children;
   /** The first line of the rail, when the caller has something to say before
@@ -125,6 +131,34 @@ function renderConflictChoice(attrs: FolderSyncSettingAttrs): m.Children {
   );
 }
 
+/** The guard against the workspace deleting files here, asked exactly where
+ * the workspace could: a two-way sync. */
+function renderLocalDeletionChoice(attrs: FolderSyncSettingAttrs): m.Children {
+  const onChange = attrs.onLocalDeletionBlockedChange;
+  if (attrs.access !== "WRITE" || onChange === undefined) return null;
+  const isBlocked = attrs.isLocalDeletionBlocked === true;
+  return [
+    renderSettingRow(
+      "Never delete files on this computer",
+      renderSwitch({
+        isOn: isBlocked,
+        label: `Never delete files in ${attrs.path} on this computer`,
+        onFlip: onChange,
+        isDisabled: attrs.isBusy === true || (attrs.lockedTitle ?? null) !== null,
+        title: attrs.lockedTitle ?? null,
+        data: { "data-local-deletion-path": attrs.path },
+      }),
+    ),
+    isBlocked
+      ? m(
+          "p",
+          { class: "type-helper text-secondary m-0", "data-local-deletion-note": attrs.path },
+          "Files deleted in the workspace stay on your computer, and a file moved there leaves its old copy here.",
+        )
+      : null,
+  ];
+}
+
 /** Keeping a copy on the machine: an extra thing a shared folder can have,
  * not an alternative to sharing it.
  *
@@ -185,6 +219,16 @@ export function renderFolderSyncSetting(
               "synchronized folder when Imbue Studio is not running or your computer is offline.",
           ),
       attrs.isOn ? renderDirectionSentence(attrs.access) : null,
+      attrs.isOn
+        ? m(
+            "p",
+            {
+              class: "type-helper text-warning m-0",
+              "data-sync-mirror-warning": attrs.path,
+            },
+            folderSyncMirrorWarning(attrs.access, attrs.isLocalDeletionBlocked === true),
+          )
+        : null,
       !attrs.isOn ||
       attrs.overlapWarning === undefined ||
       attrs.overlapWarning === ""
@@ -198,6 +242,7 @@ export function renderFolderSyncSetting(
             attrs.overlapWarning,
           ),
       attrs.isOn ? renderConflictChoice(attrs) : null,
+      attrs.isOn ? renderLocalDeletionChoice(attrs) : null,
       attrs.trailing ?? null,
     ]),
   ];

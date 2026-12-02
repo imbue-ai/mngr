@@ -20,9 +20,6 @@ from imbue.mngr_imbue_cloud.cli._common import make_session_store
 from imbue.mngr_imbue_cloud.cli._common import resolve_account_or_active
 from imbue.mngr_imbue_cloud.connector.auth_helper import get_active_token
 from imbue.mngr_imbue_cloud.primitives import MachineUnits
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.sizing import MACHINE_UNITS_STEP
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.sizing import MAX_MACHINE_UNITS
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.sizing import is_allowed_machine_units
 from imbue.mngr_imbue_cloud.wire_types import WorkspaceInfo
 
 
@@ -76,26 +73,21 @@ def resize_target_options(func: Callable[..., None]) -> Callable[..., None]:
         default=None,
         help=(
             "Desired size in units (1 unit = 1GiB of machine RAM; vCPUs and bandwidth scale with it). "
-            f"Any multiple of {MACHINE_UNITS_STEP} from {MACHINE_UNITS_STEP} to {MAX_MACHINE_UNITS}; up or down."
+            "Up or down; Imbue Cloud refuses a size it does not offer and names the ones it does."
         ),
     )(func)
     return func
 
 
 def validate_resize_targets(units: int | None, disk_gb: int | None) -> MachineUnits | None:
-    """Fail with a usage error unless the targets form a valid resize; returns the validated units.
+    """Fail with a usage error unless the targets form a resize; returns the validated units.
 
-    Checked client-side so a typo fails fast with the rule spelled out (the
-    connector re-validates regardless).
+    Which sizes are allowed is the connector's to say: its refusal names them.
     """
     if units is None and disk_gb is None:
         fail_with_json("Nothing to resize: pass --units and/or --disk-gb", error_class="UsageError")
-    if units is not None and not is_allowed_machine_units(units):
-        fail_with_json(
-            f"--units must be a multiple of {MACHINE_UNITS_STEP} between {MACHINE_UNITS_STEP} and "
-            f"{MAX_MACHINE_UNITS}, got {units}",
-            error_class="UsageError",
-        )
+    if units is not None and units <= 0:
+        fail_with_json(f"--units must be positive, got {units}", error_class="UsageError")
     if disk_gb is not None and disk_gb <= 0:
         fail_with_json(f"--disk-gb must be positive, got {disk_gb}", error_class="UsageError")
     return MachineUnits(units) if units is not None else None

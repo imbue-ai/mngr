@@ -1,19 +1,21 @@
-// Help model: bug-report + agent-assist flows against the legacy /help routes.
+// Help model: the bug-report and agent-assist flows.
 //
-// Port of Help.jinja's script: two modes (agent help vs report), the blocking
-// /help/assist spawn with its loading/error swap, /help/report with the
-// Sentry event-id confirmation, and the sticky remote-access checkbox. The
-// open_help channel message stages a pending launch here (via
-// setPendingHelpLaunch) before the shell routes to /help.
+// It holds the modes (agent help vs report), the blocking assist spawn with
+// its loading/error swap, the report with the Sentry event-id confirmation,
+// and the sticky remote-access checkbox. The open_help channel message stages
+// a pending launch here (via setPendingHelpLaunch) before the shell routes to
+// /help.
 
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
 import {
   assistChatError,
   assistChatFailureReason,
-  defaultFetch,
   startAssistChat,
 } from "./assistChat";
-import type { AssistChatFailureReason, FetchLike } from "./assistChat";
-import { bugReportTextFor } from "./errors";
+import type { AssistChatFailureReason } from "./assistChat";
+import { TextResponseBody, bugReportTextFor } from "./errors";
 import type { UserFacingError } from "./errors";
 
 export interface HelpLaunchContext {
@@ -145,7 +147,7 @@ export type HelpMode = "agent" | "report";
 export type HelpPhase = "form" | "agent_loading" | "agent_error" | "sent";
 
 export interface HelpModelOptions {
-  fetcher?: FetchLike;
+  platform?: PlatformAdapter;
   onClose?: () => void;
   redraw?: () => void;
   storage?: Pick<Storage, "getItem" | "setItem">;
@@ -221,8 +223,8 @@ export class HelpModel {
       this.isTranscriptIncluded = storedTranscript === "true";
   }
 
-  private fetcher(): FetchLike {
-    return this.options.fetcher ?? defaultFetch;
+  private platform(): PlatformAdapter {
+    return this.options.platform ?? getPlatform();
   }
 
   private storage(): Pick<Storage, "getItem" | "setItem"> {
@@ -362,7 +364,7 @@ export class HelpModel {
           .filter((part) => part !== "")
           .join("\n\n"),
       },
-      this.fetcher(),
+      this.platform(),
     );
     this.isSubmitBusy = false;
     if (outcome.ok) {
@@ -383,11 +385,11 @@ export class HelpModel {
     this.statusMessage = "Sending...";
     this.isStatusError = false;
     this.redraw();
-    try {
-      const response = await this.fetcher()("/help/report", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+    const result = await askComputer(
+      this.platform(),
+      "hasComputer",
+      (computer) =>
+        computer.help.report({
           description,
           remote_access: this.isRemoteAccessAllowed,
           workspace_agent_id: this.reportWorkspaceAgentId,
@@ -395,28 +397,30 @@ export class HelpModel {
           include_transcript: this.isTranscriptIncluded,
           error_details: this.launch.errorDetails,
         }),
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        error?: string;
-        event_id?: string | null;
-      };
-      if (response.ok) {
-        this.phase = "sent";
-        this.sentEventId = data.event_id ?? null;
-        this.statusMessage = null;
-      } else {
-        this.statusMessage = data.error ?? "Could not send the report.";
-        this.isStatusError = true;
-        this.isSendFailed = true;
-      }
-    } catch {
+    );
+    // An answer that is not a JSON object names neither an event nor a reason.
+    const data = (
+      result.body !== null &&
+      typeof result.body === "object" &&
+      !(result.body instanceof TextResponseBody)
+        ? result.body
+        : {}
+    ) as { error?: string; event_id?: string | null };
+    if (result.ok) {
+      this.phase = "sent";
+      this.sentEventId = data.event_id ?? null;
+      this.statusMessage = null;
+    } else if (result.status === 0) {
       this.statusMessage = "Network error sending the report.";
       this.isStatusError = true;
       this.isSendFailed = true;
-    } finally {
-      this.isSubmitBusy = false;
-      this.isReportInFlight = false;
-      this.redraw();
+    } else {
+      this.statusMessage = data.error ?? "Could not send the report.";
+      this.isStatusError = true;
+      this.isSendFailed = true;
     }
+    this.isSubmitBusy = false;
+    this.isReportInFlight = false;
+    this.redraw();
   }
 }
