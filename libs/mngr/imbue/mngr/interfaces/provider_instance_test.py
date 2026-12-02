@@ -282,7 +282,7 @@ def test_build_agent_details_populates_pid_from_probe(host_id: HostId) -> None:
         agent = _make_mock_online_agent(AgentId.generate())
         host_details = HostDetails(id=host_id, name="test-host", provider_name=ProviderInstanceName(provider_name))
 
-        details = _build_agent_details_from_online_agent(agent, host_details, online_host, None, {}, None)
+        details = _build_agent_details_from_online_agent(agent, host_details, online_host, None, {}, None, {})
 
         assert details.state == AgentLifecycleState.RUNNING
         assert details.pid == 4321
@@ -300,7 +300,7 @@ def test_build_agent_details_carries_the_probed_turn_end(host_id: HostId) -> Non
     )
     host_details = HostDetails(id=host_id, name="test-host", provider_name=ProviderInstanceName("local"))
 
-    details = _build_agent_details_from_online_agent(agent, host_details, online_host, None, {}, None)
+    details = _build_agent_details_from_online_agent(agent, host_details, online_host, None, {}, None, {})
 
     assert (details.state, details.turn_end) == (AgentLifecycleState.WAITING, turn_end)
 

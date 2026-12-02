@@ -664,6 +664,35 @@ def _write_agent(host_dir: Path, agent_id: str) -> Path:
     return agent_dir
 
 
+def test_listing_script_gives_each_agent_the_newest_write_to_its_own_transcript_stream(tmp_path: Path) -> None:
+    """One stat covers every agent's stream files, so each mtime must land on the agent whose dir holds it.
+
+    The newest of a stream's segments wins, and neither the converter's log under ``events/logs`` nor
+    another event source counts as the stream.
+    """
+    host_dir = tmp_path / "mngr"
+    claude_stream = _write_agent(host_dir, "agent-claude") / "events" / "claude" / "common_transcript"
+    codex_agent = _write_agent(host_dir, "agent-codex")
+    codex_stream = codex_agent / "events" / "codex" / "common_transcript"
+    _write_agent(host_dir, "agent-quiet")
+    for stream_file, mtime in (
+        (claude_stream / "events.jsonl", 1700000500),
+        (claude_stream / "events.jsonl.20260101000000000000", 1700000600),
+        (codex_stream / "events.jsonl", 1700000700),
+        (codex_agent / "events" / "logs" / "common_transcript" / "events.jsonl", 1700000900),
+        (codex_agent / "events" / "mngr" / "activity" / "events.jsonl", 1700000999),
+    ):
+        stream_file.parent.mkdir(parents=True, exist_ok=True)
+        stream_file.write_text("{}\n")
+        os.utime(stream_file, (mtime, mtime))
+
+    agents = {agent["data"]["id"]: agent for agent in _run_agents_section_script(host_dir)["agents"]}
+
+    assert agents["agent-claude"]["transcript_updated_mtime"] == 1700000600
+    assert agents["agent-codex"]["transcript_updated_mtime"] == 1700000700
+    assert agents["agent-quiet"]["transcript_updated_mtime"] is None
+
+
 def test_listing_script_gives_each_agent_the_records_under_its_own_record_dir(tmp_path: Path) -> None:
     """One awk covers every agent's records, so each record must carry its owner's id back.
 

@@ -41,9 +41,13 @@ from imbue.mngr.hosts.background_tasks import TURN_END_PREFIX
 from imbue.mngr.hosts.background_tasks import build_background_task_scan
 from imbue.mngr.hosts.background_tasks import build_turn_end_read
 from imbue.mngr.hosts.common import TMUX_PANE_LISTING_FORMAT
+from imbue.mngr.hosts.common import build_path_mtimes_script
+from imbue.mngr.hosts.common import build_stat_flavor_dispatch_script
 from imbue.mngr.hosts.common import find_agent_session_name
 from imbue.mngr.hosts.common import find_first_pane_info
 from imbue.mngr.hosts.common import parse_tmux_pane_listings
+from imbue.mngr.hosts.common_transcript_stream import COMMON_TRANSCRIPT_STREAM_GLOB
+from imbue.mngr.hosts.common_transcript_stream import parse_transcript_stream_mtime_by_agent_dir_name
 from imbue.mngr.interfaces.data_types import TmuxPaneListing
 from imbue.mngr.primitives import LifecycleProbeReading
 
@@ -101,20 +105,6 @@ echo "HOST_DIR=$HOST_DIR"
 
 
 @pure
-def _build_stat_flavor_dispatch_script(gnu_command: str, bsd_command: str) -> str:
-    """Build the dispatch that runs the GNU or the BSD form of a ``stat`` command, whichever the host has.
-
-    GNU stat exits non-zero when any one path is missing, so the flavor is probed once
-    rather than falling back on failure (BSD's ``-f`` means something else to GNU stat).
-    """
-    return f"""if stat -c %Y / >/dev/null 2>&1; then
-    {gnu_command}
-else
-    {bsd_command}
-fi"""
-
-
-@pure
 def _build_listing_change_fingerprint_script() -> str:
     """Build the prelude that fingerprints the records a discovery listing is shaped from, and may end there.
 
@@ -128,7 +118,7 @@ def _build_listing_change_fingerprint_script() -> str:
     dozens of reads a full listing costs (each spawn is tens of milliseconds on a
     sandboxed runtime). An empty fingerprint (no record at all) never matches.
     """
-    fingerprint_stat = _build_stat_flavor_dispatch_script(
+    fingerprint_stat = build_stat_flavor_dispatch_script(
         gnu_command="""LISTING_FINGERPRINT=$(stat --printf '%i %.Y %s %n;' "$HOST_DIR/data.json" "$HOST_DIR"/agents/*/data.json 2>/dev/null)""",
         bsd_command="""LISTING_FINGERPRINT=$(stat -f '%i %Fm %z %N;' "$HOST_DIR/data.json" "$HOST_DIR"/agents/*/data.json 2>/dev/null | tr -d '\\n')""",
     )
@@ -218,12 +208,13 @@ def _build_agents_section_script(is_host_running: bool) -> str:
     """Build the script section that emits every agent under ``$HOST_DIR/agents``.
 
     Everything that can be collected for all agents at once is: one ``stat`` covers every
-    activity file, one ``awk`` covers every background task record, and the caller's tmux
-    listing is one command. The per-agent loop is left with its ``cat`` of the data.json
-    (and a ``tr`` of the URL file for an agent that has one), because on a sandboxed runtime
-    (gVisor) each process spawn costs tens of milliseconds and a host can carry dozens of
-    agents. A stopped host has no running agent, so its leftover ``active`` markers and
-    records are not read; each agent's ``turn_end`` is read either way.
+    activity file and transcript stream file, one ``awk`` covers every background task
+    record, and the caller's tmux listing is one command. The per-agent loop is left with
+    its ``cat`` of the data.json (and a ``tr`` of the URL file for an agent that has one),
+    because on a sandboxed runtime (gVisor) each process spawn costs tens of milliseconds
+    and a host can carry dozens of agents. A stopped host has no running agent, so its
+    leftover ``active`` markers and records are not read; each agent's ``turn_end`` is read
+    either way.
     """
     active_check = (
         """if [ -f "${agent_dir}active" ]; then
@@ -243,10 +234,11 @@ def _build_agents_section_script(is_host_running: bool) -> str:
         if is_host_running
         else "true"
     )
-    activity_mtimes_stat = _build_stat_flavor_dispatch_script(
-        gnu_command="""stat -c '%Y %n' "$HOST_DIR"/agents/*/activity/user "$HOST_DIR"/agents/*/activity/agent "$HOST_DIR"/agents/*/activity/start 2>/dev/null""",
-        bsd_command="""stat -f '%m %N' "$HOST_DIR"/agents/*/activity/user "$HOST_DIR"/agents/*/activity/agent "$HOST_DIR"/agents/*/activity/start 2>/dev/null""",
+    mtime_paths = (
+        f'"$HOST_DIR"/agents/*/activity/user "$HOST_DIR"/agents/*/activity/agent "$HOST_DIR"/agents/*/activity/start '
+        f'"$HOST_DIR"/agents/*/{COMMON_TRANSCRIPT_STREAM_GLOB}'
     )
+    activity_mtimes_stat = build_path_mtimes_script(mtime_paths)
     return f"""
 echo '{SEP_AGENT_MTIMES_START}'
 {activity_mtimes_stat}
@@ -552,6 +544,7 @@ def _join_batched_agent_fields(
     agent_raw: Mapping[str, Any],
     agent_dir_name: str,
     mtime_by_agent_activity: Mapping[tuple[str, str], int],
+    transcript_mtime_by_agent_dir_name: Mapping[str, int],
     raw_background_tasks_by_agent: Mapping[str, str],
     tmux_panes: Sequence[TmuxPaneListing],
     tmux_session_prefix: str | None,
@@ -580,6 +573,7 @@ def _join_batched_agent_fields(
     return {
         **agent_raw,
         **activity_mtimes,
+        "transcript_updated_mtime": transcript_mtime_by_agent_dir_name.get(agent_dir_name),
         "tmux_info": tmux_info,
         "raw_background_tasks": raw_background_tasks_by_agent.get(agent_dir_name, ""),
     }
@@ -590,6 +584,7 @@ def parse_listing_collection_output(stdout: str) -> dict[str, Any]:
     result: dict[str, Any] = {}
     agent_raw_by_dir_name: dict[str, dict[str, Any]] = {}
     mtime_by_agent_activity: dict[tuple[str, str], int] = {}
+    transcript_mtime_by_agent_dir_name: dict[str, int] = {}
     raw_background_tasks_by_agent: dict[str, str] = {}
     tmux_panes: tuple[TmuxPaneListing, ...] = ()
     tmux_session_prefix: str | None = None
@@ -656,6 +651,7 @@ def parse_listing_collection_output(stdout: str) -> dict[str, Any]:
             idx += 1
             mtimes_block, idx = _extract_delimited_block(lines, idx, SEP_AGENT_MTIMES_END)
             mtime_by_agent_activity = _parse_agent_activity_mtimes(mtimes_block)
+            transcript_mtime_by_agent_dir_name = parse_transcript_stream_mtime_by_agent_dir_name(mtimes_block)
         elif line.strip() == SEP_AGENT_BACKGROUND_TASKS_START:
             idx += 1
             record_lines, idx = _extract_delimited_lines(lines, idx, SEP_AGENT_BACKGROUND_TASKS_END)
@@ -675,6 +671,7 @@ def parse_listing_collection_output(stdout: str) -> dict[str, Any]:
             agent_raw,
             agent_dir_name,
             mtime_by_agent_activity,
+            transcript_mtime_by_agent_dir_name,
             raw_background_tasks_by_agent,
             tmux_panes,
             tmux_session_prefix,

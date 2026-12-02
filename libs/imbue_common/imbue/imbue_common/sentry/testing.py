@@ -121,22 +121,52 @@ class _RecordingS3Uploader(s3_uploader._S3Uploader):
     """
 
     _uploads: list[tuple[str, bytes]] = PrivateAttr(default_factory=list)
+    # How many of the next uploads write nothing, as an unreachable endpoint does.
+    _failures_left: int = PrivateAttr(default=0)
+    # How many of the next confirmed uploads S3 refuses outright, as it does a 403.
+    _refusals_left: int = PrivateAttr(default=0)
 
     def upload_if_possible(self, key: str, contents: bytes) -> str | None:
-        self._uploads.append((key, contents))
+        # A queued upload that fails is lost on its worker thread; the caller still got its uri.
+        if not self._is_failing_next():
+            self._uploads.append((key, contents))
         return self.s3_uri_from_key(key)
+
+    def upload_now(self, key: str, contents: bytes) -> s3_uploader.UploadOutcome:
+        if self._refusals_left > 0:
+            self._refusals_left -= 1
+            return s3_uploader.UploadOutcome.FAILED
+        if self._is_failing_next():
+            return s3_uploader.UploadOutcome.RETRYABLE_FAILURE
+        self._uploads.append((key, contents))
+        return s3_uploader.UploadOutcome.WRITTEN
+
+    def _is_failing_next(self) -> bool:
+        if self._failures_left == 0:
+            return False
+        self._failures_left -= 1
+        return True
 
 
 @contextmanager
-def recording_s3_bucket() -> Generator[list[tuple[str, bytes]], None, None]:
+def recording_s3_bucket(
+    failing_uploads: int = 0, refused_uploads: int = 0
+) -> Generator[list[tuple[str, bytes]], None, None]:
     """Make S3 uploads resolve against ``TEST_S3_BUCKET``, yielding the ``(key, contents)`` recorded.
 
     Without this, every ``s3://`` URI in the suite is None and every upload a no-op, so a test cannot
     tell an upload that went to the key its URI names from one that went somewhere else. The uploader
     is a process-global that ``setup_s3_uploads`` only ever sets once, so it is swapped and restored
     here rather than configured, to keep it out of later tests in the same worker.
+
+    ``failing_uploads`` makes that many of the first uploads, queued or confirmed, write nothing,
+    as an unreachable endpoint does: a confirmed one reports the failure, a queued one cannot.
+    ``refused_uploads`` makes that many of the first confirmed uploads come back refused, as S3
+    answers a request it will never accept.
     """
     uploader = _RecordingS3Uploader(bucket=TEST_S3_BUCKET, region=s3_uploader.DEFAULT_REGION)
+    uploader._failures_left = failing_uploads
+    uploader._refusals_left = refused_uploads
     previous = s3_uploader._S3_UPLOADER
     s3_uploader._S3_UPLOADER = uploader
     try:

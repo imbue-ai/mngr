@@ -33,6 +33,7 @@ from imbue.minds.config.data_types import MNGR_BINARY
 from imbue.minds.desktop_client.testing import exec_json_envelope
 from imbue.minds.desktop_client.workspace_diagnostics import LATCHKEY_LOG_MAX_AGE_MINUTES
 from imbue.minds.desktop_client.workspace_diagnostics import REMOTE_GATEWAY_TAIL_MIRROR_FILENAME
+from imbue.minds.desktop_client.workspace_diagnostics import STAGED_GATEWAY_TAIL_FILENAME
 from imbue.minds.desktop_client.workspace_diagnostics import STAGED_ZIP_FILENAME
 from imbue.minds.desktop_client.workspace_diagnostics import WORKSPACE_COLLECTOR_PATH
 from imbue.minds.desktop_client.workspace_diagnostics import WORKSPACE_DIAGNOSTICS_TIMEOUT_SECONDS
@@ -91,6 +92,7 @@ def _write_fake_mngr(
     exit_code: int = 0,
     outer_envelope: str = _SKIPPED_OUTER_ENVELOPE,
     outer_exit_code: int = 0,
+    rendezvous_dir: Path | None = None,
 ) -> str:
     """Install an executable ``mngr`` stub first on ``PATH`` and return its path.
 
@@ -101,6 +103,11 @@ def _write_fake_mngr(
     and appends each invocation's arguments to a per-exec sibling log
     (``<script>.log`` / ``<script>.outer.log``), so a test can assert both what
     the real invocation carried and that no invocation happened at all.
+
+    With a ``rendezvous_dir``, each exec announces itself there and waits (up to
+    five seconds) for the other kind to be in flight before answering, recording
+    in ``saw-<kind>`` whether it was: two execs run one after the other never see
+    each other.
     """
     bin_dir = tmp_path / "fake-mngr-bin"
     bin_dir.mkdir(exist_ok=True)
@@ -116,6 +123,14 @@ def _write_fake_mngr(
         '  if [ "$arg" = "--outer" ]; then is_outer=1; fi\n'
         "done\n"
         'if [ "$is_outer" = 1 ]; then log="$0.outer.log"; else log="$0.log"; fi\n'
+        f'rendezvous="{rendezvous_dir or ""}"\n'
+        'if [ -n "$rendezvous" ]; then\n'
+        '  if [ "$is_outer" = 1 ]; then me=outer; other=collector; else me=collector; other=outer; fi\n'
+        '  touch "$rendezvous/started-$me"\n'
+        "  i=0\n"
+        '  while [ ! -e "$rendezvous/started-$other" ] && [ $i -lt 50 ]; do i=$((i + 1)); sleep 0.1; done\n'
+        '  if [ -e "$rendezvous/started-$other" ]; then echo yes; else echo no; fi > "$rendezvous/saw-$me"\n'
+        "fi\n"
         'for arg in "$@"; do\n'
         '  printf "%s\\n" "$arg" >> "$log"\n'
         "done\n"
@@ -487,6 +502,25 @@ def test_the_gateway_tail_is_mirrored_into_the_latchkey_dir_for_the_group_sweep(
     assert result.staged_zip_path is not None and result.note is None
 
 
+def test_the_gateway_tail_is_staged_for_the_report_it_was_collected_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The latchkey-dir mirror rides events captured after it is written, which a background
+    report's event is not; the same tail is staged in the report's own dir so it can ride that one."""
+    _write_fake_mngr(
+        tmp_path,
+        monkeypatch,
+        envelope=exec_json_envelope(_ENCODED_ZIP + "\n"),
+        outer_envelope=exec_json_envelope(_LATCHKEY_TAIL_TEXT, results_key="outer_results"),
+    )
+
+    result = _collect(tmp_path, root_concurrency_group, latchkey_plugin_data_dir=tmp_path / "latchkey")
+
+    assert result.staged_gateway_tail_path == _staging_dir(tmp_path) / STAGED_GATEWAY_TAIL_FILENAME
+    assert result.staged_gateway_tail_path.read_text(encoding="utf-8") == _LATCHKEY_TAIL_TEXT.strip() + "\n"
+    assert result.staged_zip_path is not None
+
+
 def test_a_fresh_empty_tail_removes_a_stale_mirror(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_concurrency_group: ConcurrencyGroup
 ) -> None:
@@ -535,6 +569,37 @@ def test_no_mirror_exec_spawns_when_latchkey_is_not_configured(
     _collect(tmp_path, root_concurrency_group)
 
     assert _read_invocations(mngr_binary, ".outer.log") == []
+
+
+def test_the_gateway_mirror_runs_beside_the_collector_rather_than_ahead_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The two execs are independent, and run first the mirror's time comes out of the
+    collector's budget. Run side by side, each exec finds the other in flight."""
+    rendezvous = tmp_path / "rendezvous"
+    rendezvous.mkdir()
+    _write_fake_mngr(
+        tmp_path,
+        monkeypatch,
+        envelope=exec_json_envelope(_ENCODED_ZIP + "\n"),
+        rendezvous_dir=rendezvous,
+    )
+
+    result = _collect(tmp_path, root_concurrency_group, latchkey_plugin_data_dir=tmp_path / "latchkey")
+
+    assert result.staged_zip_path is not None
+    assert (rendezvous / "saw-outer").read_text().strip() == "yes"
+    assert (rendezvous / "saw-collector").read_text().strip() == "yes"
+
+
+def test_the_collector_is_given_a_budget_that_ends_before_the_exec_does() -> None:
+    """The collector ships what it gathered only if it prints before the exec's own timeout cuts
+    it off, so the budget it is handed leaves room for the exec, and its scan fits inside it."""
+    command = build_diagnostics_argv(_WORKSPACE_AGENT_ID, True, True)[3]
+    flags = dict(flag.split("=", 1) for flag in command.split() if "=" in flag)
+    budget = float(flags["--budget-seconds"])
+    assert 0 < budget < WORKSPACE_DIAGNOSTICS_TIMEOUT_SECONDS
+    assert float(flags["--scan-timeout"]) < budget
 
 
 def test_the_mirror_exec_carries_the_outer_flags(

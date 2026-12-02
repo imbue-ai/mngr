@@ -715,6 +715,14 @@ class AgentDetails(FrozenModel):
     runtime_seconds: float | None = Field(default=None, description="Runtime in seconds")
     user_activity_time: datetime | None = Field(default=None, description="Last user activity (reported)")
     agent_activity_time: datetime | None = Field(default=None, description="Last agent activity (reported)")
+    transcript_updated_time: datetime | None = Field(
+        default=None,
+        description=(
+            "When the agent's common transcript stream (what `mngr transcript` reads) was last written, from the "
+            "newest mtime among its files. Set for an agent of any harness that writes the stream; None when the "
+            "agent has none yet and when mngr cannot read its host's files"
+        ),
+    )
     idle_seconds: float | None = Field(default=None, description="Idle time in seconds")
     idle_mode: str | None = Field(default=None, description="Idle detection mode")
     idle_timeout_seconds: int | None = Field(default=None, description="Idle timeout in seconds")

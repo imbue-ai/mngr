@@ -2632,6 +2632,7 @@ class VpsProvider(BaseProviderInstance):
             runtime_seconds=runtime_seconds,
             user_activity_time=user_activity,
             agent_activity_time=agent_activity,
+            transcript_updated_time=timestamp_to_datetime(agent_raw.get("transcript_updated_mtime")),
             idle_seconds=idle_seconds,
             idle_mode=idle_mode.value,
             idle_timeout_seconds=idle_timeout_seconds,

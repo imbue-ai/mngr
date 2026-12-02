@@ -229,6 +229,7 @@ def _build_agent_details_from_online_agent(
     ssh_activity: datetime | None,
     field_generators: Mapping[str, Mapping[str, Callable[[AgentInterface, OnlineHostInterface], Any]]],
     lifecycle_snapshot: HostLifecycleSnapshot | None,
+    transcript_updated_time_by_agent_id: Mapping[str, datetime],
 ) -> AgentDetails:
     """Build AgentDetails from a live agent on an online host."""
     # Get activity config from host
@@ -272,6 +273,7 @@ def _build_agent_details_from_online_agent(
         runtime_seconds=runtime_seconds,
         user_activity_time=user_activity,
         agent_activity_time=agent_activity,
+        transcript_updated_time=transcript_updated_time_by_agent_id.get(str(agent.id)),
         idle_seconds=idle_seconds,
         idle_mode=activity_config.idle_mode.value,
         idle_timeout_seconds=activity_config.idle_timeout_seconds,
@@ -1178,9 +1180,11 @@ class ProviderInstanceInterface(MutableModel, ABC):
             # Get all agents on this host, and the tmux panes and processes their states are read from
             agents: list[AgentInterface] | None = None
             lifecycle_snapshot: HostLifecycleSnapshot | None = None
+            transcript_updated_time_by_agent_id: dict[str, datetime] = {}
             if isinstance(host, OnlineHostInterface):
                 agents = host.get_agents()
                 lifecycle_snapshot = host.read_lifecycle_snapshot() if agents else None
+                transcript_updated_time_by_agent_id = host.read_transcript_updated_time_by_agent_id() if agents else {}
 
             # Build AgentDetails for each agent on this host
             resolved_field_generators = field_generators or {}
@@ -1193,7 +1197,13 @@ class ProviderInstanceInterface(MutableModel, ABC):
                         agent = next((a for a in agents if a.id == agent_ref.agent_id), None)
                         if agent is not None:
                             agent_details = _build_agent_details_from_online_agent(
-                                agent, host_details, host, ssh_activity, resolved_field_generators, lifecycle_snapshot
+                                agent,
+                                host_details,
+                                host,
+                                ssh_activity,
+                                resolved_field_generators,
+                                lifecycle_snapshot,
+                                transcript_updated_time_by_agent_id,
                             )
                         else:
                             # Agent was discovered but is no longer on the host

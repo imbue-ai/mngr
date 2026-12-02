@@ -701,6 +701,14 @@ class OnlineHostInterface(HostInterface, OuterHostInterface, ABC):
         ...
 
     @abstractmethod
+    def read_transcript_updated_time_by_agent_id(self) -> dict[str, datetime]:
+        """When each agent's common transcript stream was last written, keyed by agent id.
+
+        An agent with no stream is absent, and so is every agent when the host cannot be read.
+        """
+        ...
+
+    @abstractmethod
     def load_agents_from_refs(self, agent_refs: Sequence[DiscoveredAgent]) -> list[AgentInterface]:
         """Return the agents for these refs to agents on this host, in ref order, without reading any other agent.
 

@@ -1,12 +1,14 @@
 """Tests for CLI list command helpers."""
 
 import json
+import os
 import threading
 from collections.abc import Callable
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from io import StringIO
+from pathlib import Path
 from typing import Any
 
 import pluggy
@@ -43,6 +45,8 @@ from imbue.mngr.cli.list import _should_use_streaming_mode
 from imbue.mngr.cli.list import _sort_agents_by_cel
 from imbue.mngr.cli.list import _truncate_to_width
 from imbue.mngr.cli.list import list_command
+from imbue.mngr.cli.testing import create_agent_with_events_dir
+from imbue.mngr.cli.testing import create_agent_with_rotated_sample_transcript
 from imbue.mngr.cli.testing import create_agent_with_sample_transcript
 from imbue.mngr.colors import ERROR_COLOR
 from imbue.mngr.colors import RESET_COLOR
@@ -2109,3 +2113,46 @@ def test_the_address_list_prints_resolves_when_the_host_record_names_the_host(
     assert printed_address == "chatty@workspace-1.local"
     _host_ref, agent_ref = find_one_agent(parse_agent_address(printed_address), temp_mngr_ctx)
     assert agent_ref.agent_id == agent_id
+
+
+def _set_mtime(path: Path, mtime: int) -> None:
+    os.utime(path, (mtime, mtime))
+
+
+@pytest.mark.tmux
+def test_list_reports_when_each_agents_transcript_stream_was_last_written(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    local_host: Host,
+) -> None:
+    """The newest write across a stream's segments, whichever harness wrote it, and never the converter's log."""
+    _claude_id, claude_stream_dir = create_agent_with_rotated_sample_transcript(local_host.host_dir, "claude-chat")
+    (claude_rotated_segment,) = claude_stream_dir.glob("events.jsonl.*")
+    _set_mtime(claude_stream_dir / "events.jsonl", 1767355200)
+    _set_mtime(claude_rotated_segment, 1767358800)
+
+    _codex_id, codex_stream_dir = create_agent_with_events_dir(
+        local_host.host_dir, "codex-chat", events_source="codex/common_transcript"
+    )
+    (codex_stream_dir / "events.jsonl").write_text("{}\n")
+    _set_mtime(codex_stream_dir / "events.jsonl", 1767362400)
+    converter_log_dir = codex_stream_dir.parent.parent / "logs" / "common_transcript"
+    converter_log_dir.mkdir(parents=True)
+    (converter_log_dir / "events.jsonl").write_text("{}\n")
+    _set_mtime(converter_log_dir / "events.jsonl", 1767400000)
+
+    create_agent_with_events_dir(local_host.host_dir, "no-chat-yet")
+
+    result = cli_runner.invoke(
+        list_command,
+        ["--provider", "local", "--sort", "name", "--format", "{name}|{transcript_updated_time}"],
+        obj=plugin_manager,
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip().splitlines() == [
+        "claude-chat|2026-01-02 13:00:00+00:00",
+        "codex-chat|2026-01-02 14:00:00+00:00",
+        "no-chat-yet|",
+    ]

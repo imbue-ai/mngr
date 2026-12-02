@@ -145,6 +145,7 @@ Fields marked `(cel only)` cannot be used in `--fields`/`--format` template stri
 - `runtime_seconds` - Runtime in seconds
 - `user_activity_time` - Last user activity (reported)
 - `agent_activity_time` - Last agent activity (reported)
+- `transcript_updated_time` - When the agent's common transcript stream (what `mngr transcript` reads) was last written, from the newest mtime among its files. Set for an agent of any harness that writes the stream; None when the agent has none yet and when mngr cannot read its host's files
 - `idle_seconds` - Idle time in seconds
 - `idle_mode` - Idle detection mode
 - `idle_timeout_seconds` - Idle timeout in seconds

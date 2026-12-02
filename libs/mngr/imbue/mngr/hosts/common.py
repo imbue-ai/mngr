@@ -322,6 +322,33 @@ def timestamp_to_datetime(timestamp: int | None) -> datetime | None:
 
 
 @pure
+def build_stat_flavor_dispatch_script(gnu_command: str, bsd_command: str) -> str:
+    """Build the dispatch that runs the GNU or the BSD form of a ``stat`` command, whichever the host has.
+
+    GNU stat exits non-zero when any one path is missing, so the flavor is probed once
+    rather than falling back on failure (BSD's ``-f`` means something else to GNU stat).
+    """
+    return f"""if stat -c %Y / >/dev/null 2>&1; then
+    {gnu_command}
+else
+    {bsd_command}
+fi"""
+
+
+@pure
+def build_path_mtimes_script(paths_expression: str) -> str:
+    """Build the command printing ``<mtime> <path>`` for every existing path that ``paths_expression`` names.
+
+    ``paths_expression`` is spliced into the command as shell words (globs included), so it
+    must already be quoted. Missing paths print nothing.
+    """
+    return build_stat_flavor_dispatch_script(
+        gnu_command=f"stat -c '%Y %n' {paths_expression} 2>/dev/null",
+        bsd_command=f"stat -f '%m %N' {paths_expression} 2>/dev/null",
+    )
+
+
+@pure
 def _parse_ps_output(ps_output: str) -> tuple[dict[str, list[str]], dict[str, str]]:
     """Parse ps output into children-by-ppid and comm-by-pid mappings.
 

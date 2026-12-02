@@ -1880,6 +1880,7 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
             runtime_seconds=runtime_seconds,
             user_activity_time=user_activity,
             agent_activity_time=agent_activity,
+            transcript_updated_time=timestamp_to_datetime(agent_raw.get("transcript_updated_mtime")),
             idle_seconds=idle_seconds,
             idle_mode=idle_mode_value,
             idle_timeout_seconds=int(idle_timeout_raw) if idle_timeout_raw is not None else 800,

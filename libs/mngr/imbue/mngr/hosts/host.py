@@ -69,6 +69,9 @@ from imbue.mngr.hosts.common import get_agents_root_dir
 from imbue.mngr.hosts.common import get_descendant_pids
 from imbue.mngr.hosts.common import get_ssh_known_hosts_file
 from imbue.mngr.hosts.common import parse_tmux_pane_listings
+from imbue.mngr.hosts.common import timestamp_to_datetime
+from imbue.mngr.hosts.common_transcript_stream import build_transcript_stream_mtimes_script
+from imbue.mngr.hosts.common_transcript_stream import parse_transcript_stream_mtime_by_agent_dir_name
 from imbue.mngr.hosts.file_upload import upload_file_specs
 from imbue.mngr.hosts.file_upload import upload_files_in_bulk
 from imbue.mngr.hosts.offline_host import BaseHost
@@ -520,6 +523,8 @@ _STOP_AGENT_COMMAND_TIMEOUT_SECONDS: Final[float] = 10.0
 # Per read (panes, then processes). Generous next to a healthy host's few milliseconds; the per-host
 # read budget can clamp it lower.
 _LIFECYCLE_SNAPSHOT_TIMEOUT_SECONDS: Final[float] = 5.0
+
+_TRANSCRIPT_STREAM_TIMES_TIMEOUT_SECONDS: Final[float] = 5.0
 
 # Per-attempt bound on the single shell batch that launches one agent (tmux session
 # creation, the launch-script write and send-keys, activity recording, and the
@@ -1703,6 +1708,23 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
             panes=parse_tmux_pane_listings(panes_stdout),
             ps_output=self._read_lifecycle_snapshot_part(PROCESS_TABLE_SNAPSHOT_COMMAND, "process table"),
         )
+
+    def read_transcript_updated_time_by_agent_id(self) -> dict[str, datetime]:
+        command = build_transcript_stream_mtimes_script(shlex.quote(str(get_agents_root_dir(self.host_dir))))
+        try:
+            result = self.execute_idempotent_command(command, timeout_seconds=_TRANSCRIPT_STREAM_TIMES_TIMEOUT_SECONDS)
+        except HostConnectionError as e:
+            logger.debug("Failed to read the transcript stream times on host {}: {}", self.id, e)
+            return {}
+        # Read whatever stat printed even when it failed: it exits non-zero when no agent has a stream yet (the
+        # glob reaches it unexpanded) or a segment rotates away between the glob and the stat.
+        if not result.success:
+            logger.trace("Reading the transcript stream times on host {} exited non-zero: {}", self.id, result.stderr)
+        return {
+            agent_dir_name: updated_time
+            for agent_dir_name, mtime in parse_transcript_stream_mtime_by_agent_dir_name(result.stdout).items()
+            if (updated_time := timestamp_to_datetime(mtime)) is not None
+        }
 
     def _read_lifecycle_snapshot_part(self, command: str, description: str) -> str | None:
         try:
