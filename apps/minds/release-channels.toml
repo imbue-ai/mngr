@@ -79,7 +79,7 @@ mac_minimum_system_version = "22.0.0"
 # stable). The publish refuses a tag that is not on the template remote.
 
 [web_channels.stable]
-template_ref = "minds-v0.10.5"
+template_ref = "minds-v0.10.8"
 
 [web_channels.beta]
 template_ref = "minds-v0.10.8"

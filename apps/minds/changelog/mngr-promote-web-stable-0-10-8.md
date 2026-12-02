@@ -1,0 +1,1 @@
+Web stable moves to workspace template `minds-v0.10.8`: `[web_channels.stable]` now points at `minds-v0.10.8`, so browser-created workspaces on stable lease the pool baked at that tag (74 slices in total, 37 in each of US-EAST-VA and US-WEST-OR). Desktop stable is on Imbue Studio 0.10.8 at 100%, and beta is on 0.10.8.
