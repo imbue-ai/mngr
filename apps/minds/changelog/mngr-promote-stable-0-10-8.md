@@ -1,0 +1,1 @@
+Stable moves to Imbue Studio 0.10.8 on mac and Linux at 100%: `[channels.stable]` points at build `261201ke6sjatgd` (version 0.10.8, `fallback_branch` `minds-v0.10.8`, mac gated at `minimumSystemVersion` 22.0.0). `[web_channels.stable]` moves to `minds-v0.10.8` in a separate change, once the pool is baked at that tag.
