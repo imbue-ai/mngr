@@ -1,4 +1,5 @@
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from typing import Any
 
@@ -25,6 +26,12 @@ from imbue.mngr_kanpan.data_types import CustomCommand
 from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.data_types import section_label
+from imbue.mngr_kanpan.state_cell_config import KanpanStateCellConfigError
+from imbue.mngr_kanpan.state_cell_config import StateAgeBand
+from imbue.mngr_kanpan.state_cell_config import StateCellColors
+from imbue.mngr_kanpan.state_cell_config import StateCellConfig
+from imbue.mngr_kanpan.state_cell_config import StateCellPart
+from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
 
 
 def test_section_label_with_suffix() -> None:
@@ -321,3 +328,42 @@ def test_kanpan_shell_commands_cross_scope_superset_does_not_narrow() -> None:
     )
     _, narrowings = base.merge_with(override)
     assert "plugins.kanpan.shell_commands" not in narrowings
+
+
+def _merged_kanpan_config(base: MngrConfig, override: MngrConfig) -> tuple[KanpanPluginConfig, list[str]]:
+    merged, narrowings = base.merge_with(override)
+    merged_kanpan = merged.plugins[PluginName("kanpan")]
+    assert isinstance(merged_kanpan, KanpanPluginConfig)
+    return merged_kanpan, narrowings
+
+
+def test_kanpan_state_cell_settings_set_in_a_higher_scope_do_not_narrow_and_survive_the_merge() -> None:
+    base = _kanpan_mngr_config_base(KanpanPluginConfig.model_construct(header_status="{total} agents"))
+    override = _kanpan_mngr_config_override(
+        KanpanPluginConfig.model_construct(
+            state_cell_parts=["age", "background_tasks"],
+            state_colors={"RUNNING": "h40"},
+            state_age_colors={"1h": "h34"},
+        )
+    )
+
+    merged_kanpan, narrowings = _merged_kanpan_config(base, override)
+
+    assert [path for path in narrowings if path.startswith("plugins.kanpan.")] == []
+    assert compile_state_cell_config(merged_kanpan) == StateCellConfig(
+        parts=(StateCellPart.AGE, StateCellPart.BACKGROUND_TASKS),
+        colors=StateCellColors(
+            color_by_state={AgentLifecycleState.RUNNING: "h40"},
+            age_bands=(StateAgeBand(upper_bound=timedelta(hours=1), color="h34"),),
+        ),
+    )
+
+
+def test_kanpan_state_cell_parts_misnamed_in_a_higher_scope_reaches_the_one_line_startup_error() -> None:
+    base = _kanpan_mngr_config_base(KanpanPluginConfig.model_construct(header_status="{total} agents"))
+    override = _kanpan_mngr_config_override(KanpanPluginConfig.model_construct(state_cell_parts=["age", "reason"]))
+
+    merged_kanpan, _narrowings = _merged_kanpan_config(base, override)
+
+    with pytest.raises(KanpanStateCellConfigError, match="^plugins.kanpan.state_cell_parts lists 'reason'"):
+        compile_state_cell_config(merged_kanpan)

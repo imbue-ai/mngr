@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -12,9 +13,14 @@ from imbue.mngr.interfaces.data_types import HostDetails
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import BackgroundTask
+from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.primitives import TurnEnd
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_sources.github import AdditionalPrReference
@@ -24,6 +30,9 @@ from imbue.mngr_kanpan.data_types import AgentBoardEntry
 from imbue.mngr_kanpan.data_types import BoardSection
 from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
+from imbue.mngr_kanpan.default_settings import load_kanpan_plugin_config
+from imbue.mngr_kanpan.state_cell_config import StateCellConfig
+from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
 
 
 def make_host_details(provider_name: str = "local") -> HostDetails:
@@ -112,6 +121,11 @@ def make_additional_pr(number: int, state: PrState = PrState.OPEN) -> Additional
 TEST_BOARD_HOST_ID: HostId = HostId("host-" + "0" * 31 + "d")
 
 
+def make_background_tasks(*kinds: BackgroundTaskKind) -> tuple[BackgroundTask, ...]:
+    """One background task record per kind, in order, e.g. `task-0` of the first kind."""
+    return tuple(BackgroundTask(name=f"task-{index}", kind=kind) for index, kind in enumerate(kinds))
+
+
 def make_board_entry(
     name: str = "test-agent",
     state: AgentLifecycleState = AgentLifecycleState.RUNNING,
@@ -123,6 +137,10 @@ def make_board_entry(
     cells: Mapping[str, CellDisplay] | None = None,
     agent_id: AgentId | None = None,
     host_id: HostId | None = None,
+    turn_end: TurnEnd | None = None,
+    waiting_reason: WaitingReason | None = None,
+    background_tasks: Sequence[BackgroundTask] = (),
+    host_state: HostState | None = None,
 ) -> AgentBoardEntry:
     """Create an AgentBoardEntry for testing."""
     return AgentBoardEntry(
@@ -133,6 +151,10 @@ def make_board_entry(
         host_id=host_id or TEST_BOARD_HOST_ID,
         name=AgentName(name),
         state=state,
+        turn_end=turn_end,
+        waiting_reason=waiting_reason,
+        background_tasks=tuple(background_tasks),
+        host_state=host_state,
         provider_name=ProviderInstanceName(provider_name),
         branch=branch,
         is_muted=is_muted,
@@ -153,3 +175,22 @@ def make_board_snapshot(
         errors=errors,
         fetch_time_seconds=fetch_time_seconds,
     )
+
+
+EXAMPLE_STATE_COLORS: Mapping[str, str] = {
+    "PERMISSIONS": "h220",
+    "FAILED": "h160",
+    "DONE": "h160",
+    "RUNNING": "h40",
+    "RUNNING_BACKGROUND": "h37",
+    "STOPPED": "h244",
+}
+EXAMPLE_STATE_AGE_COLORS: Mapping[str, str] = {"1m": "h46", "1h": "h34", "1d": "h214", "7d": "h250", "older": "h240"}
+
+
+def make_state_cell_config(**raw_config: Any) -> StateCellConfig:
+    """The STATE cell's config from raw TOML values over the default settings, as kanpan compiles it at startup."""
+    plugin_config = load_kanpan_plugin_config(
+        make_mngr_ctx_with_config(KanpanPluginConfig.model_construct(**raw_config))
+    )
+    return compile_state_cell_config(plugin_config)

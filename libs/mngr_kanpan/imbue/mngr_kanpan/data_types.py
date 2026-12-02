@@ -16,8 +16,12 @@ from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import BackgroundTask
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.primitives import TurnEnd
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.errors import KanpanError
@@ -83,6 +87,21 @@ class AgentBoardEntry(FrozenModel):
     host_id: HostId = Field(description="Host the agent runs on")
     name: AgentName = Field(description="Agent name")
     state: AgentLifecycleState = Field(description="Agent lifecycle state")
+    turn_end: TurnEnd | None = Field(
+        default=None,
+        description="How and when the agent's last turn ended, as mngr publishes it; None while a turn is open "
+        "or when nothing recorded one",
+    )
+    waiting_reason: WaitingReason | None = Field(
+        default=None,
+        description="Why the agent's turn is not progressing, as its agent plugin publishes it in "
+        "`plugin.<harness>.waiting_reason`",
+    )
+    background_tasks: tuple[BackgroundTask, ...] = Field(
+        default=(),
+        description="The background tasks the agent left running after its turn, as mngr publishes them",
+    )
+    host_state: HostState | None = Field(default=None, description="State of the agent's host, as mngr publishes it")
     provider_name: ProviderInstanceName = Field(description="Provider instance name")
     work_dir: Path | None = Field(default=None, description="Local work directory (None for remote agents)")
     branch: str | None = Field(default=None, description="Git branch for this agent")
@@ -95,7 +114,8 @@ class AgentBoardEntry(FrozenModel):
     )
     cells: dict[str, CellDisplay] = Field(
         default_factory=dict,
-        description="Pre-computed cell displays from field.display(), keyed by field key",
+        description="Cell displays keyed by column: each field's `display()` under its field key, and the STATE "
+        "cell under `state` on an entry the board shows or prints",
     )
     section: BoardSection = Field(
         default=BoardSection.STILL_COOKING,
@@ -296,10 +316,33 @@ class KanpanPluginConfig(PluginConfig):
         description="Text shown at the right of the header, e.g. "
         "'{state == \"RUNNING\"} running / {total}'. Each braced CEL expression renders as the number "
         "of agents the board is showing that it holds for, counted against the same entry shape "
-        "`--format json` emits (agent_id, name, state, provider_name, work_dir, branch, is_muted, "
-        "section, fields, cells). That shape is narrower than what --include sees, so an expression naming "
-        "anything else (labels, host, age) matches no agent and stays at zero. '{total}' counts "
-        "every agent; '{{' and '}}' are literal braces. Unset (default) shows nothing.",
+        "`--format json` emits (agent_id, name, state, turn_end, waiting_reason, background_tasks, "
+        "host_state, provider_name, work_dir, branch, is_muted, section, fields, cells). That shape is "
+        "narrower than what --include sees, so an expression naming anything else (labels, host, age) "
+        "matches no agent and stays at zero. '{total}' counts every agent; '{{' and '}}' are literal "
+        "braces. Unset (default) shows nothing.",
+    )
+    state_cell_parts: list[str] | None = Field(
+        default=None,
+        description="The parts the STATE cell shows after the state word, in cell order: age, waiting_reason, "
+        "turn_end, host_state, background_tasks. The age is the word right after the state, so it comes first "
+        "when listed; each other part follows ' · '. A part not listed is never shown. If None, takes the list "
+        "in kanpan's default settings.",
+    )
+    state_colors: dict[str, str] | None = Field(
+        default=None,
+        description="Color of the STATE cell, keyed by a value mngr publishes: a waiting_reason (PERMISSIONS), "
+        "a turn_end kind (FAILED) or a state (RUNNING). When several apply to an agent, its waiting_reason "
+        "(on a WAITING agent) wins, then its turn_end kind, then its state. A color is anything urwid can draw: "
+        "a 16-color name, 'h<n>', '#rgb' or 'g<n>'; '' is the default text color. Merges key by key over the "
+        "table in kanpan's default settings; a value no table names is drawn in the default text color.",
+    )
+    state_age_colors: dict[str, str] | None = Field(
+        default=None,
+        description="Color of the age in the STATE cell, keyed by upper bounds ('<n>m', '<n>h' or '<n>d') in "
+        "increasing order: an age takes the color of the first bound it is under. 'older' colors an age past the "
+        "last bound. Colors take the forms state_colors does. Merges key by key over the table in kanpan's "
+        "default settings; an age no key covers takes the rest of the cell's color.",
     )
     batch_concurrency: Annotated[int, Field(ge=1)] = Field(
         default=4,

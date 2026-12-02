@@ -1,0 +1,10 @@
+# kanpan's default settings, read under your mngr settings on every launch.
+# A setting you set replaces the one here, except that a table merges key by key,
+# and "" as a color clears a color set here. Copy only the blocks you mean to change.
+
+[plugins.kanpan]
+state_cell_parts = ["age", "waiting_reason", "turn_end", "host_state"]
+
+[plugins.kanpan.state_colors]
+RUNNING = "light green"
+WAITING = "light magenta"

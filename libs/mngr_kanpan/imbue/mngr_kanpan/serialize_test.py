@@ -1,21 +1,31 @@
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import BackgroundTask
+from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.primitives import TurnEnd
+from imbue.mngr.primitives import TurnEndKind
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import CellRun
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
 from imbue.mngr_kanpan.data_types import BoardSection
+from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.serialize import board_snapshot_to_json
 from imbue.mngr_kanpan.serialize import board_snapshot_to_jsonl_entries
+from imbue.mngr_kanpan.state_cell import with_state_cells
 from imbue.mngr_kanpan.testing import make_board_entry
 from imbue.mngr_kanpan.testing import make_board_snapshot
+from imbue.mngr_kanpan.testing import make_state_cell_config
 
 _NOW = datetime(2025, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
 
@@ -196,6 +206,94 @@ def test_board_snapshot_to_json_serializes_full_field_payload() -> None:
     assert pr_field["number"] == 99
     assert pr_field["state"] == "MERGED"
     assert pr_field["created"] == "2025-01-01T00:00:00Z"
+
+
+def _state_cell_snapshot() -> BoardSnapshot:
+    return make_board_snapshot(
+        entries=(
+            make_board_entry(
+                "failed",
+                state=AgentLifecycleState.RUNNING_BACKGROUND,
+                turn_end=TurnEnd(kind=TurnEndKind.FAILED, native_type="rate_limit", ended_at=_NOW),
+                waiting_reason=WaitingReason.END_OF_TURN,
+                background_tasks=(
+                    BackgroundTask(
+                        name="task-b09b409g6", kind=BackgroundTaskKind.SHELL, native_type="shell", last_seen_at=_NOW
+                    ),
+                    BackgroundTask(name="task-c18d2ee07", kind=BackgroundTaskKind.SHELL),
+                ),
+                host_state=HostState.RUNNING,
+                section=BoardSection.STILL_COOKING,
+                cells={"pr": CellDisplay(text="#7")},
+            ),
+            make_board_entry("offline", state=AgentLifecycleState.STOPPED, section=BoardSection.STILL_COOKING),
+        )
+    )
+
+
+def test_json_and_jsonl_entries_carry_the_state_cell_and_the_published_signals_behind_it() -> None:
+    config = make_state_cell_config(
+        state_cell_parts=["age", "waiting_reason", "turn_end", "host_state", "background_tasks"],
+        state_colors={"FAILED": "h160", "STOPPED": "h244"},
+        state_age_colors={"1h": "h34"},
+    )
+    shown = with_state_cells(_state_cell_snapshot(), _NOW + timedelta(minutes=40), config)
+
+    json_entries = board_snapshot_to_json(shown, _COLUMNS, _SECTION_ORDER)["sections"][0]["entries"]
+    jsonl_entries = board_snapshot_to_jsonl_entries(shown, _SECTION_ORDER)
+
+    assert json_entries == jsonl_entries
+    failed, offline = json_entries
+    assert failed["cells"] == {
+        "pr": {"text": "#7", "url": None, "color": None, "runs": []},
+        "state": {
+            "text": "RUNNING_BACKGROUND 40m · FAILED rate_limit · 2 SHELL",
+            "url": None,
+            "color": "h160",
+            "runs": [
+                {"text": "RUNNING_BACKGROUND ", "url": None, "color": "h160"},
+                {"text": "40m", "url": None, "color": "h34"},
+                {"text": " · FAILED rate_limit · 2 SHELL", "url": None, "color": "h160"},
+            ],
+        },
+    }
+    assert {key: failed[key] for key in ("turn_end", "waiting_reason", "background_tasks", "host_state")} == {
+        "turn_end": {"kind": "FAILED", "native_type": "rate_limit", "ended_at": "2025-01-01T00:00:00Z"},
+        "waiting_reason": "END_OF_TURN",
+        "background_tasks": [
+            {
+                "name": "task-b09b409g6",
+                "kind": "SHELL",
+                "native_type": "shell",
+                "started_at": None,
+                "last_seen_at": "2025-01-01T00:00:00Z",
+            },
+            {"name": "task-c18d2ee07", "kind": "SHELL", "native_type": "", "started_at": None, "last_seen_at": None},
+        ],
+        "host_state": "RUNNING",
+    }
+    assert offline["cells"] == {"state": {"text": "STOPPED", "url": None, "color": "h244", "runs": []}}
+    assert {key: offline[key] for key in ("turn_end", "waiting_reason", "background_tasks", "host_state")} == {
+        "turn_end": None,
+        "waiting_reason": None,
+        "background_tasks": [],
+        "host_state": None,
+    }
+
+
+def test_json_state_cell_follows_the_default_config_and_keeps_the_raw_fields() -> None:
+    shown = with_state_cells(_state_cell_snapshot(), _NOW + timedelta(minutes=40), make_state_cell_config())
+
+    failed, offline = board_snapshot_to_json(shown, _COLUMNS, _SECTION_ORDER)["sections"][0]["entries"]
+
+    assert failed["cells"]["state"] == {
+        "text": "RUNNING_BACKGROUND 40m · FAILED rate_limit",
+        "url": None,
+        "color": None,
+        "runs": [],
+    }
+    assert [task["kind"] for task in failed["background_tasks"]] == ["SHELL", "SHELL"]
+    assert offline["cells"]["state"] == {"text": "STOPPED", "url": None, "color": None, "runs": []}
 
 
 def test_jsonl_entries_flat_and_ordered() -> None:

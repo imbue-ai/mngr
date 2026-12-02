@@ -3,12 +3,14 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import TypeAdapter
 
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import FIELD_CI
 from imbue.mngr_kanpan.data_source import FIELD_MUTED
@@ -30,6 +32,7 @@ from imbue.mngr_kanpan.data_types import BoardSection
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.fetcher import _get_local_work_dir
 from imbue.mngr_kanpan.fetcher import _run_data_sources_parallel
+from imbue.mngr_kanpan.fetcher import _waiting_reason
 from imbue.mngr_kanpan.fetcher import collect_data_sources
 from imbue.mngr_kanpan.fetcher import compute_section
 from imbue.mngr_kanpan.fetcher import load_field_cache
@@ -42,7 +45,7 @@ from imbue.mngr_kanpan.testing import make_mngr_ctx_with_config
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_profile_dir
 from imbue.mngr_kanpan.testing import make_pr_field
 
-# === repo path parsing ===
+# repo path parsing
 
 
 def test_parse_ssh_url() -> None:
@@ -73,7 +76,7 @@ def test_repo_path_from_labels_without_remote() -> None:
     assert repo_path_from_labels({}) is None
 
 
-# === compute_section ===
+# compute_section
 
 
 def test_compute_section_muted() -> None:
@@ -162,7 +165,7 @@ def test_compute_section_wrong_pr_type() -> None:
         compute_section(fields)
 
 
-# === _run_data_sources_parallel ===
+# _run_data_sources_parallel
 
 
 class _MockDataSource:
@@ -264,7 +267,7 @@ def test_run_data_sources_parallel_multiple_sources() -> None:
     assert errors == []
 
 
-# === _get_local_work_dir ===
+# _get_local_work_dir
 
 
 def test_get_local_work_dir_local_agent_with_existing_dir(tmp_path: Path) -> None:
@@ -289,7 +292,33 @@ def test_get_local_work_dir_remote_agent() -> None:
     assert result is None
 
 
-# === collect_data_sources ===
+# _waiting_reason
+
+
+@pytest.mark.parametrize(
+    ("plugin", "expected"),
+    (
+        pytest.param(
+            {"kanpan": {"muted": True}, "claude": {"waiting_reason": "PERMISSIONS"}},
+            WaitingReason.PERMISSIONS,
+            id="published-as-its-value",
+        ),
+        pytest.param(
+            {"grok": {"waiting_reason": WaitingReason.END_OF_TURN}},
+            WaitingReason.END_OF_TURN,
+            id="published-as-the-enum",
+        ),
+        pytest.param({"kanpan": {"muted": True}}, None, id="no-harness-namespace"),
+        pytest.param({}, None, id="no-plugin-fields"),
+    ),
+)
+def test_waiting_reason_reads_whichever_plugin_namespace_publishes_one(
+    plugin: dict[str, Any], expected: WaitingReason | None
+) -> None:
+    assert _waiting_reason(make_agent_details(plugin=plugin)) == expected
+
+
+# collect_data_sources
 
 
 def _make_mock_mngr_ctx(config: KanpanPluginConfig, sources: list[object]) -> MngrContext:
@@ -320,7 +349,7 @@ def test_collect_data_sources_skips_none_results() -> None:
     assert sources == []
 
 
-# === plugin._is_source_enabled / kanpan_data_sources ===
+# plugin._is_source_enabled / kanpan_data_sources
 
 
 def test_plugin_kanpan_data_sources_default() -> None:
@@ -402,7 +431,7 @@ def test_plugin_kanpan_data_sources_from_loader_path() -> None:
     assert not any(s.name == "github" for s in result)
 
 
-# === save_field_cache / load_field_cache ===
+# save_field_cache / load_field_cache
 
 
 def _make_mock_data_source(field_key: str, field_type: type[FieldValue]) -> KanpanDataSource:

@@ -10,16 +10,21 @@ from imbue.mngr.cli.filter_opts import add_agent_filter_options
 from imbue.mngr.cli.filter_opts import build_agent_filter_cel
 from imbue.mngr.cli.help_formatter import CommandHelpMetadata
 from imbue.mngr.cli.help_formatter import add_pager_help_option
+from imbue.mngr.cli.output_helpers import write_human_line
 from imbue.mngr.cli.output_helpers import write_json_line
 from imbue.mngr.config.data_types import CommonCliOptions
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.primitives import OutputFormat
-from imbue.mngr_kanpan.data_types import KanpanPluginConfig
+from imbue.mngr_kanpan.data_source import now_utc
+from imbue.mngr_kanpan.default_settings import load_kanpan_plugin_config
+from imbue.mngr_kanpan.default_settings import read_default_settings_text
 from imbue.mngr_kanpan.fetcher import collect_data_sources
 from imbue.mngr_kanpan.fetcher import fetch_board_snapshot
 from imbue.mngr_kanpan.fetcher import load_field_cache
 from imbue.mngr_kanpan.serialize import board_snapshot_to_json
 from imbue.mngr_kanpan.serialize import board_snapshot_to_jsonl_entries
+from imbue.mngr_kanpan.state_cell import with_state_cells
+from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
 from imbue.mngr_kanpan.tui import resolve_board_layout
 from imbue.mngr_kanpan.tui import run_kanpan
 
@@ -39,7 +44,8 @@ def _emit_board_data(
     A read-only one-shot: it loads the on-disk field cache (so data sources reuse
     the same cached values the TUI would on launch) but does not write it back.
     """
-    plugin_config = mngr_ctx.get_plugin_config("kanpan", KanpanPluginConfig)
+    plugin_config = load_kanpan_plugin_config(mngr_ctx)
+    state_cell_config = compile_state_cell_config(plugin_config)
     data_sources = collect_data_sources(mngr_ctx)
     cached_fields = load_field_cache(mngr_ctx, data_sources)
 
@@ -50,7 +56,7 @@ def _emit_board_data(
         include_filters=include_filters,
         exclude_filters=exclude_filters,
     )
-    snapshot = fetch_result.snapshot
+    snapshot = with_state_cells(fetch_result.snapshot, now_utc(), state_cell_config)
     columns, section_order = resolve_board_layout(data_sources, plugin_config)
 
     match output_format:
@@ -67,9 +73,25 @@ def _emit_board_data(
             assert_never(unreachable)
 
 
+def _print_default_settings(ctx: click.Context, _param: click.Parameter, is_requested: bool) -> None:
+    """Print the default settings file as it ships and exit."""
+    if not is_requested or ctx.resilient_parsing:
+        return
+    write_human_line(read_default_settings_text().removesuffix("\n"))
+    ctx.exit(0)
+
+
 @click.command()
 @add_agent_filter_options
 @add_common_options
+@click.option(
+    "--print-default-settings",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=_print_default_settings,
+    help="Print kanpan's default settings, the TOML it reads under your settings, and exit",
+)
 @click.pass_context
 def kanpan(ctx: click.Context, **kwargs: Any) -> None:
     mngr_ctx, output_opts, opts = setup_command_context(
@@ -110,6 +132,9 @@ agent record per line (in board order) followed by any error lines. Each agent
 carries both the pre-rendered cells and the structured field values (PR number,
 CI status, etc.).
 
+Pass `--print-default-settings` to print the TOML file of default settings
+kanpan reads under your mngr settings, such as the STATE column's colors.
+
 Supports CEL filtering via --include/--exclude plus alias flags (--running,
 --stopped, --archived, --active, --local, --remote, --project, --label,
 --host-label). See `mngr list --help` for the full filter reference; the same
@@ -122,6 +147,7 @@ Requires the gh CLI to be installed and authenticated for GitHub PR information.
         ("Show only running agents", "mngr kanpan --running"),
         ("Show stopped agents with a specific label", "mngr kanpan --stopped --label env=prod"),
         ("Print the board as JSON for scripting", "mngr kanpan --format json"),
+        ("Print kanpan's default settings", "mngr kanpan --print-default-settings"),
     ),
     see_also=(("list#filtering", "List agents (see its Filtering section for the full flag reference)"),),
 ).register()

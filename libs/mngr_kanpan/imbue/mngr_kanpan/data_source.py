@@ -57,11 +57,14 @@ class CellDisplay(FrozenModel):
 
     text: str = Field(description="Display text for the cell")
     url: str | None = Field(default=None, description="Optional hyperlink URL")
-    color: str | None = Field(default=None, description="Optional urwid color attribute name")
+    color: str | None = Field(
+        default=None,
+        description="Optional urwid color attribute name. A cell with `runs` is drawn in its runs' colors.",
+    )
     runs: tuple[CellRun, ...] = Field(
         default=(),
-        description="Segment breakdown of `text` for cells carrying more than one hyperlink. "
-        "Empty for cells that hyperlink `text` as a whole (via `url`) or not at all. "
+        description="Segment breakdown of `text` for cells carrying more than one hyperlink or color. "
+        "Empty for cells that hyperlink and color `text` as a whole (via `url` and `color`) or not at all. "
         "When non-empty, the concatenated run texts equal `text`, so column widths "
         "computed from `text` still measure exactly what the terminal displays.",
     )

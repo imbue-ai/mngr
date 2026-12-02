@@ -1,10 +1,12 @@
 """Unit tests for the kanpan TUI."""
 
 import io
+import os
 import re
 import subprocess
 import threading
 from collections.abc import Callable
+from collections.abc import Hashable
 from collections.abc import Sequence
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
@@ -37,8 +39,13 @@ from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.primitives import TurnEnd
+from imbue.mngr.primitives import TurnEndKind
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import FIELD_CI
@@ -66,14 +73,22 @@ from imbue.mngr_kanpan.data_types import MarkableBuiltinCommand
 from imbue.mngr_kanpan.data_types import MarkableBuiltinRole
 from imbue.mngr_kanpan.fetcher import FetchResult
 from imbue.mngr_kanpan.header_status import compile_header_status
+from imbue.mngr_kanpan.state_cell import with_state_cells
+from imbue.mngr_kanpan.state_cell_config import StateCellConfig
+from imbue.mngr_kanpan.state_cell_config import StateCellPart
+from imbue.mngr_kanpan.terminal_colors import HIGH_COLOR_COUNT
+from imbue.mngr_kanpan.testing import EXAMPLE_STATE_AGE_COLORS
+from imbue.mngr_kanpan.testing import EXAMPLE_STATE_COLORS
 from imbue.mngr_kanpan.testing import make_additional_pr
 from imbue.mngr_kanpan.testing import make_agent_details
+from imbue.mngr_kanpan.testing import make_background_tasks
 from imbue.mngr_kanpan.testing import make_board_entry
 from imbue.mngr_kanpan.testing import make_board_snapshot
 from imbue.mngr_kanpan.testing import make_mngr_ctx
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_config
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_profile_dir
 from imbue.mngr_kanpan.testing import make_pr_field
+from imbue.mngr_kanpan.testing import make_state_cell_config
 from imbue.mngr_kanpan.tui import BOARD_SECTION_ORDER
 from imbue.mngr_kanpan.tui import HEADER_TITLE
 from imbue.mngr_kanpan.tui import PEEK_BODY_HEIGHT
@@ -98,6 +113,7 @@ from imbue.mngr_kanpan.tui import _KanpanInputHandler
 from imbue.mngr_kanpan.tui import _KanpanState
 from imbue.mngr_kanpan.tui import _LEGEND_SEPARATOR
 from imbue.mngr_kanpan.tui import _LOCALLY_WRITTEN_FIELDS
+from imbue.mngr_kanpan.tui import _PaletteEntry
 from imbue.mngr_kanpan.tui import _SEARCH_QUERY_MIN_COLS
 from imbue.mngr_kanpan.tui import _SelectableRow
 from imbue.mngr_kanpan.tui import _assemble_column_defs
@@ -143,7 +159,6 @@ from imbue.mngr_kanpan.tui import _focus_row_by_name
 from imbue.mngr_kanpan.tui import _format_section_heading
 from imbue.mngr_kanpan.tui import _get_focused_entry
 from imbue.mngr_kanpan.tui import _get_name_cell_markup
-from imbue.mngr_kanpan.tui import _get_state_attr
 from imbue.mngr_kanpan.tui import _handle_peek_key
 from imbue.mngr_kanpan.tui import _handle_prompt_key
 from imbue.mngr_kanpan.tui import _handle_search_key
@@ -246,9 +261,13 @@ class _MockScreen:
     def __init__(self, cols: int = _TEST_SCREEN_COLS, rows: int = _TEST_SCREEN_ROWS) -> None:
         self.cols = cols
         self.rows = rows
+        self.registered_palette: list[_PaletteEntry] = []
 
     def get_cols_rows(self) -> tuple[int, int]:
         return (self.cols, self.rows)
+
+    def register_palette(self, palette: list[_PaletteEntry]) -> None:
+        self.registered_palette.extend(palette)
 
 
 def _make_mock_loop() -> Any:
@@ -265,9 +284,15 @@ def _make_entry_from_fields(
     )
 
 
+_UNCOLORED_STATE_CELL = StateCellConfig(
+    parts=(StateCellPart.AGE, StateCellPart.WAITING_REASON, StateCellPart.TURN_END, StateCellPart.HOST_STATE)
+)
+
+
 def _make_state(
     snapshot: BoardSnapshot | None = None,
     commands: dict[str, CustomCommand] | None = None,
+    state_cell_config: StateCellConfig = _UNCOLORED_STATE_CELL,
 ) -> _KanpanState:
     footer_left_text = Text("  Loading...")
     footer_left_attr = AttrMap(footer_left_text, "footer")
@@ -277,6 +302,7 @@ def _make_state(
     return _KanpanState.model_construct(
         mngr_ctx=mock_ctx,
         snapshot=snapshot,
+        state_cell_config=state_cell_config,
         frame=frame,
         footer_left_text=footer_left_text,
         footer_left_attr=footer_left_attr,
@@ -306,21 +332,6 @@ def _make_state(
         executor=None,
         loop=None,
     )
-
-
-def test_get_state_attr_running() -> None:
-    entry = make_board_entry(state=AgentLifecycleState.RUNNING)
-    assert _get_state_attr(entry) == "state_running"
-
-
-def test_get_state_attr_waiting() -> None:
-    entry = make_board_entry(state=AgentLifecycleState.WAITING)
-    assert _get_state_attr(entry) == "state_attention"
-
-
-def test_get_state_attr_done() -> None:
-    entry = make_board_entry(state=AgentLifecycleState.DONE)
-    assert _get_state_attr(entry) == ""
 
 
 def test_get_name_cell_markup_no_mark() -> None:
@@ -652,7 +663,7 @@ def test_render_header_status_writes_the_counts() -> None:
         )
     )
     state.header_status = compile_header_status('{state == "RUNNING"} running / {total}')
-    _render_header_status(state)
+    _render_header_status(state, state.snapshot)
     assert state.header_status_text.text.strip() == "1 running / 2"
 
 
@@ -665,7 +676,7 @@ def test_render_header_status_keeps_a_gap_from_the_title() -> None:
     state = _make_state(snapshot=make_board_snapshot(entries=(make_board_entry(name="a"),)))
     state.header_status = compile_header_status("{total} agents")
     state.header_status_text = status_text
-    _render_header_status(state)
+    _render_header_status(state, state.snapshot)
 
     widths_showing_the_status: list[int] = []
     for cols in range(60, 120):
@@ -680,7 +691,7 @@ def test_render_header_status_keeps_a_gap_from_the_title() -> None:
 def test_render_header_status_unconfigured_stays_empty() -> None:
     state = _make_state(snapshot=make_board_snapshot(entries=(make_board_entry(),)))
     state.header_status_text = Text("unexpected")
-    _render_header_status(state)
+    _render_header_status(state, state.snapshot)
     assert state.header_status_text.text == ""
 
 
@@ -864,6 +875,38 @@ def test_build_field_color_palette_no_colors() -> None:
     snapshot = make_board_snapshot(entries=(entry,))
     entries, names = _build_field_color_palette(snapshot)
     assert entries == []
+
+
+def test_build_field_color_palette_draws_a_256_color_value_only_where_there_are_256_colors() -> None:
+    entry = make_board_entry(cells={"ci": CellDisplay(text="failure", color="h196")})
+
+    palette_entries, attr_names = _build_field_color_palette(make_board_snapshot(entries=(entry,)))
+
+    assert palette_entries == [
+        ("field_ci_h196", "", "", "", "h196", ""),
+        ("field_ci_h196_focus", "standout", "", "", "h196,standout", ""),
+    ]
+    assert attr_names == ("field_ci_h196",)
+    Screen(output=io.StringIO()).register_palette(palette_entries)
+
+
+@pytest.mark.parametrize(
+    ("gray", "expected_focus_entry"),
+    (
+        pytest.param("h244", ("field_ci_h244_focus", "standout", "", "", "standout", ""), id="256-color-gray"),
+        pytest.param("g50", ("field_ci_g50_focus", "standout", "", "", "standout", ""), id="gray-percentage"),
+        pytest.param("dark gray", ("field_ci_dark_gray_focus", "standout", ""), id="16-color-dark-gray"),
+    ),
+)
+def test_build_field_color_palette_focuses_a_gray_as_plain_standout(
+    gray: str, expected_focus_entry: _PaletteEntry
+) -> None:
+    entry = make_board_entry(cells={"ci": CellDisplay(text="skipped", color=gray)})
+
+    palette_entries, _attr_names = _build_field_color_palette(make_board_snapshot(entries=(entry,)))
+
+    _plain_entry, focus_entry = palette_entries
+    assert focus_entry == expected_focus_entry
 
 
 def test_flatten_markup_to_attr_muted_string() -> None:
@@ -3110,8 +3153,16 @@ def test_build_agent_row_multi_link_column_width_ignores_the_escape_bytes() -> N
     sized -- and every later column aligned -- by the visible text alone.
     """
     prs = _make_multi_pr_field(2482, (2392, PrState.OPEN))
-    linked_entry = make_board_entry(name="agent-a", fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()})
-    plain_entry = make_board_entry(name="agent-b")
+    linked_entry, plain_entry = with_state_cells(
+        make_board_snapshot(
+            entries=(
+                make_board_entry(name="agent-a", fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()}),
+                make_board_entry(name="agent-b"),
+            )
+        ),
+        _HYPERLINK_CREATED,
+        _UNCOLORED_STATE_CELL,
+    ).entries
     column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def()]
     widths = _compute_board_column_widths((linked_entry, plain_entry), column_defs)
     assert widths[FIELD_PR] == len("#2482, #2392")
@@ -3904,7 +3955,7 @@ def test_build_focus_map_covers_mark_and_column_attrs() -> None:
     assert focus_map[None] == "reversed"
     assert focus_map["mark_d"] == "mark_d_focus"
     assert focus_map["field_ci_light_red"] == "field_ci_light_red_focus"
-    assert focus_map["state_running"] == "state_running_focus"
+    assert focus_map["muted"] == "muted_focus"
 
 
 def _make_search_state_with_screen(
@@ -5139,3 +5190,359 @@ def test_nearest_surviving_instance_key_prefers_the_row_below() -> None:
     # An instance that was never on the board cannot be located.
     never_on_board = _random_instance_key()
     assert _nearest_surviving_instance_key(order, never_on_board, present) is None
+
+
+def _turn_ended_hours_ago(kind: TurnEndKind, hours: int, native_type: str = "") -> TurnEnd:
+    """A turn end half an hour past `hours` whole hours before the wall clock the board repaints against."""
+    return TurnEnd(
+        kind=kind, native_type=native_type, ended_at=datetime.now(timezone.utc) - timedelta(hours=hours, minutes=30)
+    )
+
+
+def _refresh_board_onto_recording_screen(
+    entries: tuple[AgentBoardEntry, ...], state_cell_config: StateCellConfig = _UNCOLORED_STATE_CELL
+) -> _KanpanState:
+    state = _make_state(snapshot=make_board_snapshot(entries=entries), state_cell_config=state_cell_config)
+    state.loop = _make_mock_loop()
+    _refresh_display(state)
+    return state
+
+
+def _attr_drawn_under(state: _KanpanState, text: str, *, is_focused: bool) -> Hashable | None:
+    """The attribute the one board row showing `text` draws it in."""
+    [attr] = [
+        attr
+        for index in state.index_to_entry
+        for row_content in state.list_walker[index].render((_TEST_SCREEN_COLS,), focus=is_focused).content()
+        for attr, _charset, segment in row_content
+        if segment.decode().rstrip() == text
+    ]
+    return attr
+
+
+def _state_cell_segments_drawn(state: _KanpanState, *, is_focused: bool) -> list[tuple[Hashable | None, str]]:
+    """The attribute and text of each segment the one board row draws after its name, trailing blanks trimmed."""
+    [index] = state.index_to_entry
+    [row_content] = state.list_walker[index].render((_TEST_SCREEN_COLS,), focus=is_focused).content()
+    _name_segment, *cell_segments = [
+        (attr, segment.decode().rstrip()) for attr, _charset, segment in row_content if segment.strip()
+    ]
+    return cell_segments
+
+
+def _terminal_output_of_board_row(state: _KanpanState, *, is_256_color: bool, is_focused: bool) -> str:
+    """What a real 256- or 16-color terminal is sent to draw the one board row, with the board's palette."""
+    [index] = state.index_to_entry
+    canvas = state.list_walker[index].render((_TEST_SCREEN_COLS,), focus=is_focused)
+    output = io.StringIO()
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd) as terminal_input, os.fdopen(write_fd, "w"):
+        screen = Screen(input=terminal_input, output=output)
+        screen.set_terminal_properties(colors=HIGH_COLOR_COUNT if is_256_color else 16)
+        screen.register_palette(state.loop.screen.registered_palette)
+        with screen.start():
+            screen.draw_screen((_TEST_SCREEN_COLS, canvas.rows()), canvas)
+    return output.getvalue()
+
+
+_STATE_CELL_COLOR_CASES = (
+    pytest.param(
+        make_board_entry(state=AgentLifecycleState.WAITING, waiting_reason=WaitingReason.PERMISSIONS),
+        "WAITING · PERMISSIONS",
+        "h220",
+        id="permissions",
+    ),
+    pytest.param(
+        make_board_entry(
+            state=AgentLifecycleState.WAITING,
+            waiting_reason=WaitingReason.END_OF_TURN,
+            turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 6, "rate_limit"),
+        ),
+        "WAITING 6h · FAILED rate_limit",
+        "h160",
+        id="failed-turn",
+    ),
+    pytest.param(
+        make_board_entry(state=AgentLifecycleState.DONE, turn_end=_turn_ended_hours_ago(TurnEndKind.COMPLETED, 6)),
+        "DONE 6h",
+        "h160",
+        id="done",
+    ),
+    pytest.param(make_board_entry(state=AgentLifecycleState.RUNNING), "RUNNING", "h40", id="running"),
+    pytest.param(
+        make_board_entry(
+            state=AgentLifecycleState.RUNNING_BACKGROUND,
+            turn_end=_turn_ended_hours_ago(TurnEndKind.COMPLETED, 6),
+            background_tasks=make_background_tasks(BackgroundTaskKind.SHELL),
+        ),
+        "RUNNING_BACKGROUND 6h",
+        "h37",
+        id="running-background",
+    ),
+    pytest.param(
+        make_board_entry(state=AgentLifecycleState.STOPPED, host_state=HostState.PAUSED),
+        "STOPPED · host PAUSED",
+        "h244",
+        id="stopped",
+    ),
+)
+
+
+@pytest.mark.parametrize(("entry", "expected_text", "_configured_color"), _STATE_CELL_COLOR_CASES)
+def test_refresh_display_draws_the_state_cell_in_the_default_text_when_no_color_is_configured(
+    entry: AgentBoardEntry, expected_text: str, _configured_color: str
+) -> None:
+    board = _refresh_board_onto_recording_screen((entry,))
+
+    assert _attr_drawn_under(board, expected_text, is_focused=False) is None
+    assert _attr_drawn_under(board, expected_text, is_focused=True) == "reversed"
+    assert board.loop.screen.registered_palette == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected_text", "color"),
+    (
+        pytest.param(make_board_entry(state=AgentLifecycleState.RUNNING), "RUNNING", "light green", id="running"),
+        pytest.param(
+            make_board_entry(
+                state=AgentLifecycleState.WAITING, turn_end=_turn_ended_hours_ago(TurnEndKind.COMPLETED, 6)
+            ),
+            "WAITING 6h",
+            "light magenta",
+            id="waiting",
+        ),
+    ),
+)
+def test_default_settings_draw_running_light_green_and_waiting_light_magenta_highlighted_on_focus(
+    entry: AgentBoardEntry, expected_text: str, color: str
+) -> None:
+    board = _refresh_board_onto_recording_screen((entry,), make_state_cell_config())
+
+    attr = f"field_state_{color.replace(' ', '_')}"
+    assert _attr_drawn_under(board, expected_text, is_focused=False) == attr
+    assert _attr_drawn_under(board, expected_text, is_focused=True) == f"{attr}_focus"
+    assert board.loop.screen.registered_palette == [(attr, color, ""), (f"{attr}_focus", f"{color},standout", "")]
+
+
+@pytest.mark.parametrize(("entry", "expected_text", "color"), _STATE_CELL_COLOR_CASES)
+def test_refresh_display_draws_a_state_cell_in_its_configured_color_and_that_colors_focus_variant(
+    entry: AgentBoardEntry, expected_text: str, color: str
+) -> None:
+    board = _refresh_board_onto_recording_screen((entry,), make_state_cell_config(state_colors=EXAMPLE_STATE_COLORS))
+
+    attr = f"field_state_{color}"
+    assert _attr_drawn_under(board, expected_text, is_focused=False) == attr
+    assert _attr_drawn_under(board, expected_text, is_focused=True) == f"{attr}_focus"
+    focus_foreground_high = "standout" if color == "h244" else f"{color},standout"
+    assert board.loop.screen.registered_palette == [
+        (attr, "", "", "", color, ""),
+        (f"{attr}_focus", "standout", "", "", focus_foreground_high, ""),
+    ]
+    Screen(output=io.StringIO()).register_palette(board.loop.screen.registered_palette)
+
+
+def test_refresh_display_draws_a_state_cell_configured_with_a_16_color_name_on_every_terminal() -> None:
+    entry = make_board_entry(state=AgentLifecycleState.RUNNING)
+
+    board = _refresh_board_onto_recording_screen(
+        (entry,), make_state_cell_config(state_colors={"RUNNING": "dark green"})
+    )
+
+    assert _attr_drawn_under(board, "RUNNING", is_focused=False) == "field_state_dark_green"
+    assert board.loop.screen.registered_palette == [
+        ("field_state_dark_green", "dark green", ""),
+        ("field_state_dark_green_focus", "dark green,standout", ""),
+    ]
+
+
+def test_refresh_display_draws_the_age_in_its_own_color_and_the_rest_of_the_cell_in_the_cells() -> None:
+    entry = make_board_entry(
+        state=AgentLifecycleState.WAITING, turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 6, "rate_limit")
+    )
+    config = make_state_cell_config(state_colors=EXAMPLE_STATE_COLORS, state_age_colors=EXAMPLE_STATE_AGE_COLORS)
+
+    board = _refresh_board_onto_recording_screen((entry,), config)
+
+    assert _state_cell_segments_drawn(board, is_focused=False) == [
+        ("field_state_h160", "WAITING"),
+        ("field_state_h214", "6h"),
+        ("field_state_h160", " · FAILED rate_limit"),
+    ]
+    assert _state_cell_segments_drawn(board, is_focused=True) == [
+        ("field_state_h160_focus", "WAITING"),
+        ("field_state_h214_focus", "6h"),
+        ("field_state_h160_focus", " · FAILED rate_limit"),
+    ]
+    assert board.loop.screen.registered_palette == [
+        ("field_state_h160", "", "", "", "h160", ""),
+        ("field_state_h160_focus", "standout", "", "", "h160,standout", ""),
+        ("field_state_h214", "", "", "", "h214", ""),
+        ("field_state_h214_focus", "standout", "", "", "h214,standout", ""),
+    ]
+
+
+@pytest.mark.parametrize("is_focused", (False, True), ids=("plain", "focused"))
+def test_a_16_color_terminal_draws_a_256_color_state_cell_in_the_default_text(is_focused: bool) -> None:
+    entry = make_board_entry(
+        state=AgentLifecycleState.WAITING, turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 6, "rate_limit")
+    )
+    config = make_state_cell_config(state_colors=EXAMPLE_STATE_COLORS, state_age_colors=EXAMPLE_STATE_AGE_COLORS)
+    board = _refresh_board_onto_recording_screen((entry,), config)
+
+    sixteen_color_output = _terminal_output_of_board_row(board, is_256_color=False, is_focused=is_focused)
+    high_color_output = _terminal_output_of_board_row(board, is_256_color=True, is_focused=is_focused)
+
+    standout = "7;" if is_focused else ""
+    assert "38;5;" not in sixteen_color_output
+    assert f"\x1b[0;39;{standout}49mWAITING " in sixteen_color_output
+    assert f"\x1b[0;39;{standout}49m6h" in sixteen_color_output
+    assert f"\x1b[0;38;5;160;{standout}49mWAITING " in high_color_output
+    assert f"\x1b[0;38;5;214;{standout}49m6h" in high_color_output
+
+
+def test_refresh_display_flattens_a_muted_agents_state_cell_to_gray_whatever_its_colors() -> None:
+    entry = make_board_entry(
+        state=AgentLifecycleState.WAITING,
+        turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 6, "rate_limit"),
+        is_muted=True,
+        section=BoardSection.MUTED,
+    )
+    config = make_state_cell_config(state_colors=EXAMPLE_STATE_COLORS, state_age_colors=EXAMPLE_STATE_AGE_COLORS)
+
+    board = _refresh_board_onto_recording_screen((entry,), config)
+
+    assert _state_cell_segments_drawn(board, is_focused=False) == [
+        ("muted", "WAITING"),
+        ("muted", "6h"),
+        ("muted", " · FAILED rate_limit"),
+    ]
+    assert {attr for attr, _text in _state_cell_segments_drawn(board, is_focused=True)} == {"muted_focus"}
+
+
+@pytest.mark.parametrize(
+    ("state_cell_parts", "expected_text"),
+    (
+        pytest.param(None, "RUNNING_BACKGROUND 6h", id="default"),
+        pytest.param(
+            ["age", "background_tasks"], "RUNNING_BACKGROUND 6h · 2 SHELL, 1 SUBAGENT", id="background-tasks"
+        ),
+        pytest.param(["background_tasks"], "RUNNING_BACKGROUND · 2 SHELL, 1 SUBAGENT", id="no-age"),
+    ),
+)
+def test_refresh_display_shows_the_configured_state_cell_parts(
+    state_cell_parts: list[str] | None, expected_text: str
+) -> None:
+    entry = make_board_entry(
+        state=AgentLifecycleState.RUNNING_BACKGROUND,
+        turn_end=_turn_ended_hours_ago(TurnEndKind.COMPLETED, 6),
+        background_tasks=make_background_tasks(
+            BackgroundTaskKind.SUBAGENT, BackgroundTaskKind.SHELL, BackgroundTaskKind.SHELL
+        ),
+    )
+    raw_config = {} if state_cell_parts is None else {"state_cell_parts": state_cell_parts}
+
+    board = _refresh_board_onto_recording_screen((entry,), make_state_cell_config(**raw_config))
+
+    assert _attr_drawn_under(board, expected_text, is_focused=False) is None
+
+
+def test_refresh_display_sizes_the_state_column_to_its_widest_cell() -> None:
+    state = _make_state(
+        snapshot=make_board_snapshot(
+            entries=(
+                make_board_entry(
+                    name="agent-a", state=AgentLifecycleState.RUNNING, cells={"pr": CellDisplay(text="#172")}
+                ),
+                make_board_entry(
+                    name="agent-b",
+                    state=AgentLifecycleState.STOPPED,
+                    turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 9, "overloaded_error"),
+                    cells={"pr": CellDisplay(text="#140")},
+                ),
+            )
+        )
+    )
+    state.column_defs = [*_BUILTIN_COLUMN_DEFS, _PR_COLUMN_DEF]
+
+    _refresh_display(state)
+
+    rows = [
+        b"".join(segment for _attr, _charset, segment in row_content).decode().rstrip()
+        for index in sorted(state.index_to_entry)
+        for row_content in state.list_walker[index].render((_TEST_SCREEN_COLS,)).content()
+    ]
+    assert rows == [
+        "  agent-a  RUNNING                               #172",
+        "  agent-b  STOPPED 9h · FAILED overloaded_error  #140",
+    ]
+
+
+def _state_search_entries() -> tuple[AgentBoardEntry, ...]:
+    return (
+        make_board_entry(name="agent-a", state=AgentLifecycleState.RUNNING),
+        make_board_entry(
+            name="agent-b",
+            state=AgentLifecycleState.WAITING,
+            turn_end=_turn_ended_hours_ago(TurnEndKind.COMPLETED, 2),
+        ),
+        make_board_entry(name="agent-c", state=AgentLifecycleState.WAITING, waiting_reason=WaitingReason.PERMISSIONS),
+        make_board_entry(
+            name="agent-d",
+            state=AgentLifecycleState.STOPPED,
+            turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 9, "rate_limit"),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_names"),
+    (
+        pytest.param("PERMISSIONS", ("agent-c",), id="waiting-reason"),
+        pytest.param("FAILED", ("agent-d",), id="turn-end-kind"),
+        pytest.param("failed", ("agent-d",), id="case-insensitive"),
+        pytest.param("rate_limit", ("agent-d",), id="native-type"),
+        pytest.param("9h · FAILED", ("agent-d",), id="across-the-separator"),
+        pytest.param("WAITING 2h", ("agent-b",), id="state-and-age"),
+        pytest.param("WAITING", ("agent-b", "agent-c"), id="state"),
+    ),
+)
+def test_search_matches_the_whole_state_cell(query: str, expected_names: tuple[str, ...]) -> None:
+    board = _refresh_board_onto_recording_screen(_state_search_entries())
+
+    assert _rank_matches(_search_rows(board), query) == tuple(AgentName(name) for name in expected_names)
+
+
+def test_typing_a_reason_into_the_search_prompt_jumps_to_the_agent_whose_state_cell_shows_it() -> None:
+    state = _make_search_state(_state_search_entries())
+    _refresh_display(state)
+    _focus_first_agent_row(state)
+
+    _open_search(state)
+    _type_query(state, "permissions")
+
+    assert _focused_name(state) == "agent-c"
+    assert _search_counter_text(state, "permissions") == "1/1"
+
+
+def test_refresh_display_lets_a_header_count_read_the_state_cell() -> None:
+    state = _make_state(
+        snapshot=make_board_snapshot(
+            entries=(
+                make_board_entry(name="agent-a", state=AgentLifecycleState.DONE),
+                make_board_entry(
+                    name="agent-b",
+                    state=AgentLifecycleState.WAITING,
+                    turn_end=_turn_ended_hours_ago(TurnEndKind.FAILED, 6),
+                ),
+                make_board_entry(name="agent-c", state=AgentLifecycleState.RUNNING),
+            )
+        )
+    )
+    state.state_cell_config = make_state_cell_config(state_colors=EXAMPLE_STATE_COLORS)
+    state.header_status = compile_header_status(
+        '{cells.state.color == "h160"} red / {cells.state.text == "WAITING 6h · FAILED"} failed 6h ago'
+    )
+
+    _refresh_display(state)
+
+    assert state.header_status_text.text.strip() == "2 red / 1 failed 6h ago"

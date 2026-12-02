@@ -8,6 +8,119 @@ The footer shows the command keys (`/: search  r: refresh  m: mute  d: mark dele
 
 On a terminal too narrow for the whole legend, bindings are dropped whole rather than clipped mid-word, starting from the left. `?: more keys` is listed last and so survives longest, since it is how the dropped keys can still be found.
 
+## State column
+
+`STATE` shows what mngr publishes about an agent, word for word. The board adds only an age, counts, the `·` separator and the label `host`. A cell reads `<state> [<age>] [· <reason>]`:
+
+| Cell | The agent |
+|---|---|
+| `RUNNING` | is mid-turn |
+| `WAITING now` | finished its turn less than a minute ago |
+| `WAITING 2h` | finished its turn 2 hours ago |
+| `WAITING · PERMISSIONS` | is held mid-turn on a dialog that needs your answer |
+| `WAITING 6h · FAILED rate_limit` | had its last turn fail 6 hours ago; `rate_limit` is its harness's name for the error |
+| `WAITING 5m · INTERRUPTED` | had its last turn stopped before it finished |
+| `RUNNING_BACKGROUND 40m` | ended its turn 40 minutes ago and left work running in the background |
+| `DONE 3h · INTERRUPTED user_interrupt` | has exited; its last turn was interrupted 3 hours ago |
+| `STOPPED 9h · FAILED overloaded_error` | has no running session; its last turn failed 9 hours ago |
+| `STOPPED · host PAUSED` | is on a host that is paused |
+| `UNKNOWN` | could not be read |
+
+Each part is a field of `mngr list --format json` (see its [available fields](../mngr/docs/commands/primary/list.md#available-fields)):
+
+- **State**: `state`.
+- **Age**: the time since `turn_end.ended_at`, so how long ago the last turn ended whatever the state. Under a minute it reads `now`; from a minute on it is one whole unit, rounded down (`5m`, `6h`, `2d`). It is counted as of the board's last repaint, which every [refresh](#refresh-behavior) triggers.
+- **`PERMISSIONS`**: `plugin.<harness>.waiting_reason`, on a `WAITING` agent. The ordinary reason, `END_OF_TURN`, is not shown.
+- **`FAILED`, `INTERRUPTED`**: `turn_end.kind`, then `turn_end.native_type`, the harness's own word for it, when there is one. A word longer than 24 characters is cut with `…`. The ordinary kind, `COMPLETED`, is not shown.
+- **`host PAUSED`**: `host.state`, on a `STOPPED` agent whose host is not `RUNNING`.
+- **`2 SHELL, 1 SUBAGENT`**: the `kind` of each of a `RUNNING_BACKGROUND` agent's `background_tasks`, counted. Not shown unless you list `background_tasks` (below).
+
+Search matches the whole cell: `/PERMISSIONS` and `/FAILED` jump to those agents.
+
+The cell cannot show what mngr does not publish:
+
+- **How long an agent has been `RUNNING`.** mngr publishes no turn-start time. `turn_end` is empty while a turn is open, so `RUNNING` and `WAITING · PERMISSIONS` carry no age.
+- **`PERMISSIONS` for an antigravity agent, or for an agent on a Modal, VPS or imbue_cloud host.** Neither publishes a `waiting_reason`, and on those hosts an agent held on a dialog shows `RUNNING`.
+- **A turn end for an agent created before mngr recorded one.** It shows its state alone until you run [`mngr upgrade`](../mngr/docs/commands/secondary/upgrade.md) on it and it finishes a turn.
+
+### Choosing the parts
+
+`state_cell_parts` lists the parts the cell shows after the state word, named by the fields they come from: `age`, `waiting_reason`, `turn_end`, `host_state`, `background_tasks`. The [default settings](#default-settings) show every part but the background task kinds:
+
+```toml
+[plugins.kanpan]
+state_cell_parts = ["age", "waiting_reason", "turn_end", "host_state"]
+```
+
+To count a `RUNNING_BACKGROUND` agent's tasks by kind, list `background_tasks` too:
+
+```toml
+[plugins.kanpan]
+state_cell_parts = ["age", "waiting_reason", "turn_end", "host_state", "background_tasks"]
+```
+
+which turns `RUNNING_BACKGROUND 40m` into `RUNNING_BACKGROUND 40m · 2 SHELL, 1 SUBAGENT, 3 SCHEDULE`.
+
+The cell follows the list: the state word always comes first, the age is the word after it, and each other part follows a `·` in the order listed. A part you leave out is never shown, so `state_cell_parts = []` shows the state alone. Since the age always sits right after the state, list it first or not at all. An unknown or repeated name, or `age` after another part, stops kanpan at startup with a one-line `Error: ...`. `--format json` prints `cells.state` as the board shows it, and the fields behind it (`turn_end`, `waiting_reason`, `background_tasks`, `host_state`) in full whatever you list.
+
+### Colors
+
+The [default settings](#default-settings) draw `RUNNING` in `light green`, `WAITING` in `light magenta` and every other cell in the terminal's default text color. Two tables color the cell, each merged key by key over the default settings' table. `state_colors` colors the whole cell except the age, and `state_age_colors` colors the age by how old it is:
+
+```toml
+[plugins.kanpan.state_colors]
+PERMISSIONS = "h220"
+FAILED = "h160"
+DONE = "h160"
+RUNNING = "h40"
+RUNNING_BACKGROUND = "h37"
+STOPPED = "h244"
+
+[plugins.kanpan.state_age_colors]
+"1m" = "h46"
+"1h" = "h34"
+"1d" = "h214"
+"7d" = "h250"
+older = "h240"
+```
+
+- **`state_colors`** is keyed by a value mngr publishes: a `state` (`RUNNING`), a `waiting_reason` (`PERMISSIONS`) or a `turn_end.kind` (`FAILED`). When several apply to an agent, the `waiting_reason` of a `WAITING` agent wins, then `turn_end.kind`, then `state`: with the example, `PERMISSIONS` and `FAILED` win over the state word, so `STOPPED 9h · FAILED overloaded_error` is drawn in `h160` rather than `h244`. An agent no key names, yours or the default settings', stays in the default text color; with the example, `WAITING 2h` keeps the default `light magenta`.
+- **`state_age_colors`** is keyed by upper bounds, `<n>m`, `<n>h` or `<n>d`, listed in increasing order. An age takes the color of the first bound it is under, so the example draws `now` in `h46`, `5m` in `h34`, `6h` in `h214`, `2d` in `h250`, and `older` colors anything past the last bound (`9d` in `h240`). Without `older`, an age past the last bound keeps the rest of the cell's color, as every age does when no `state_age_colors` is set. A cell with no age is unaffected.
+
+A color is anything urwid can draw: a 16-color name (`light red`, `yellow,bold`), a 256-color value (`h0` to `h255`), `#rgb`, a gray (`g0` to `g100`), or `""` for the default text color. The 16 named colors are whatever your terminal theme puts in its slots, and some themes put grays there (Solarized's `light green`, `yellow` and `light cyan` are grays), while a 256-color value is the same color in every theme, which is why the example uses them. kanpan draws 256-color values on a terminal that supports them, as its terminfo entry says, or else `TERM` (`xterm-256color`) or `COLORTERM` (`truecolor`); on a 16-color terminal such a value is drawn in the default text color.
+
+kanpan checks both tables at startup, the default settings' merged with yours, before it takes over the terminal, and stops with a one-line `Error: ...` on an unknown key, a bound it cannot read, bounds out of order, or a color urwid cannot draw. The colors never change the words, so search and the column's width are the same with or without them. A muted agent's row stays gray. On the focused row each color is highlighted in its own hue, except a gray, which takes the plain highlight.
+
+## Default settings
+
+The defaults of kanpan's display settings, such as the `STATE` column's parts and colors, ship inside the package as a TOML file, written the way you write `[plugins.kanpan]` in your mngr settings. Print it with:
+
+```bash
+mngr kanpan --print-default-settings
+```
+
+kanpan reads the file on every launch, under your mngr settings from every scope, so you copy nothing. Where you set a setting it also sets:
+
+- Your value replaces the file's, a list included: `state_cell_parts = ["age"]` shows the age and no other part.
+- A table merges key by key: set only `RUNNING` in `[plugins.kanpan.state_colors]` and the file's `WAITING` color still applies.
+- `""` as a color clears the file's color for that key, drawing it in the default text color.
+
+To change one color, set that key alone:
+
+```toml
+[plugins.kanpan.state_colors]
+RUNNING = "h40"
+```
+
+To draw `WAITING` in the default text color:
+
+```toml
+[plugins.kanpan.state_colors]
+WAITING = ""
+```
+
+Copy a block from the printed file to start from it. Copying the whole file freezes your copy: every value in it is then yours, so a later kanpan release that changes one of those defaults no longer reaches you.
+
 ## Attach, peek, and reply
 
 Interact with an agent without leaving the board:
@@ -84,11 +197,20 @@ header_status = 'Running: {state == "RUNNING"} · Red: {cells.ci.text == "failur
 
 `cells.<column>.text` is the text a column shows, `fields.<column>` the structured value behind it, and `section` the board section. `{total}` counts every agent, though each section heading already carries its own count. Write `{{` and `}}` for literal braces.
 
+The values behind the [`STATE` column](#state-column) count the same way:
+
+```toml
+[plugins.kanpan]
+header_status = 'PERMISSIONS: {waiting_reason == "PERMISSIONS"} · FAILED: {has(turn_end.kind) && turn_end.kind == "FAILED"} · SHELL: {background_tasks.exists(t, t.kind == "SHELL")} · host PAUSED: {host_state == "PAUSED"}'
+```
+
+`turn_end` and `background_tasks` have the shape `mngr list` gives them, so an expression over either reads the same here as in `--include`. `turn_end` is null while a turn is open, hence the `has(...)` guard.
+
 Use a single-quoted TOML string, since the expressions themselves contain double quotes.
 
 An agent with no value for the column a count names -- or whose value has no such member, as a `pr` column holding a fetch failure has no `state` -- is simply not counted. Counts run over the agents the board is showing, so they follow any active filter.
 
-A count sees the board entry, which is a narrower shape than `--include` sees. `--include` filters agents before the board is built and so reads the full agent (`labels.project`, `host.provider`, `age`, ...); a count reads only what the board holds: `name`, `state`, `provider_name`, `branch`, `work_dir`, `is_muted`, `section`, `fields`, `cells`. A count naming anything else matches no agent and stays at zero -- filter with `--project` or `--include` instead.
+A count sees the board entry, which is a narrower shape than `--include` sees. `--include` filters agents before the board is built and so reads the full agent (`labels.project`, `host.provider`, `age`, ...); a count reads only what the board holds: `name`, `state`, `turn_end`, `waiting_reason`, `background_tasks`, `host_state`, `provider_name`, `branch`, `work_dir`, `is_muted`, `section`, `fields`, `cells`. A count naming anything else matches no agent and stays at zero -- filter with `--project` or `--include` instead.
 
 The title stays centred on the screen whatever the status says. The status takes the space to the right of the title, and is dropped whole on a terminal too narrow to hold it -- a right-aligned clip would leave a fragment of itself.
 
@@ -102,6 +224,7 @@ Pass `--format json` (or `--format jsonl`) to skip the TUI and print a single bo
 
 - `columns` lists the displayed columns in board order (mirroring `column_order`). Headers are the plain column titles.
 - `sections` groups agents the same way the board does, in `section_order`, omitting empty sections. Each entry carries both `cells` (the pre-rendered text/url/color shown on the board, plus `runs` for cells that link more than one thing) and `fields` (the structured underlying values -- e.g. the PR number as an integer -- so consumers don't have to parse display text).
+- Each entry also carries what its `STATE` cell is built from, as mngr published it: `turn_end` (`kind`, `native_type` and `ended_at`, or `null`), `waiting_reason`, `background_tasks` (each with `name`, `kind`, `native_type`, `started_at` and `last_seen_at`) and `host_state`. `turn_end` and `background_tasks` are printed as `mngr list --format json` prints them. The cell itself is `cells.state`, with the parts and colors you configured and its age counted to the moment it was printed.
 - Sections you exclude from a custom `section_order` are omitted from the output too, matching what the board shows.
 
 `--format jsonl` emits one agent record per line (each the same shape as an `entries` element, in board order), followed by one `{"event": "error", "message": "..."}` line per fetch error. Use it for streaming/line-oriented consumers; the column and section-order metadata that `json` carries is omitted.
@@ -226,7 +349,7 @@ yes = "light red"
 no = "light green"
 ```
 
-Each entry defines a column keyed by the field key (e.g. `blocked`). The `label_key` specifies which agent label to read (defaults to the field key). Use `colors` to map label values to urwid color names.
+Each entry defines a column keyed by the field key (e.g. `blocked`). The `label_key` specifies which agent label to read (defaults to the field key). Use `colors` to map label values to colors, in any of the forms the [STATE colors](#colors) take.
 
 ### Disabling a data source
 

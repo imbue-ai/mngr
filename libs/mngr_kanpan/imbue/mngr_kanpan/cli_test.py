@@ -1,6 +1,7 @@
 """Unit tests for the kanpan CLI command."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pluggy
@@ -112,3 +113,15 @@ def test_kanpan_jsonl_format_skips_tui(
     assert result.exit_code == 0
     assert patched_run_kanpan == []
     assert result.stdout.strip() == ""
+
+
+def test_kanpan_print_default_settings_prints_the_shipped_file_byte_for_byte_and_skips_the_board(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    patched_run_kanpan: list[dict[str, Any]],
+) -> None:
+    result = cli_runner.invoke(kanpan, ["--print-default-settings"], obj=plugin_manager, catch_exceptions=False)
+
+    assert result.exit_code == 0
+    assert patched_run_kanpan == []
+    assert result.stdout_bytes == (Path(__file__).parent / "default_settings.toml").read_bytes()

@@ -9,25 +9,36 @@ To run these tests locally:
 """
 
 import os
+from collections.abc import Callable
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
+from typing import Any
 
+import pluggy
 import pytest
 from pydantic import TypeAdapter
 
 from imbue.imbue_common.model_update import to_update
+from imbue.mngr import hookimpl
 from imbue.mngr.cli.testing import create_test_agent_state
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import ProviderInstanceConfig
+from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
+from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.host import Host
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.data_types import AgentDetails
+from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import HostName
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderBackendName
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.primitives import TurnEnd
+from imbue.mngr.primitives import TurnEndKind
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr.providers.local.instance import LOCAL_HOST_NAME
 from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr_kanpan.data_source import BoolField
@@ -122,6 +133,16 @@ class _ClockRecordingDataSource:
         return ({}, [])
 
 
+class _PermissionsWaitingReasonPlugin:
+    """Publishes every agent as waiting on a permission dialog, in a harness's own `waiting_reason` field."""
+
+    @hookimpl
+    def agent_field_generators(
+        self,
+    ) -> tuple[str, dict[str, Callable[[AgentInterface, OnlineHostInterface], Any]]]:
+        return ("test_harness", {"waiting_reason": lambda agent, host: WaitingReason.PERMISSIONS})
+
+
 @pytest.fixture
 def local_host(local_provider: LocalProviderInstance) -> Host:
     """Create a local Host via the local provider."""
@@ -165,9 +186,7 @@ def _ctx_with_failing_provider(mngr_ctx: MngrContext) -> MngrContext:
     return mngr_ctx.model_copy_update(to_update(mngr_ctx.field_ref().config, updated_config))
 
 
-# =============================================================================
 # fetch_board_snapshot
-# =============================================================================
 
 
 @pytest.mark.acceptance
@@ -215,6 +234,29 @@ def test_fetch_board_snapshot_entry_has_correct_fields(
     assert muted_field.value is False
     assert entry.is_muted is False
     assert entry.section == BoardSection.STILL_COOKING
+
+
+@pytest.mark.acceptance
+@pytest.mark.tmux
+def test_fetch_board_snapshot_entry_carries_the_state_signals_mngr_published(
+    local_host: Host,
+    work_dir: Path,
+    temp_mngr_ctx: MngrContext,
+    plugin_manager: pluggy.PluginManager,
+) -> None:
+    plugin_manager.register(_PermissionsWaitingReasonPlugin())
+    agent = create_test_agent_state(local_host, work_dir, "signals-agent")
+    ended_at = datetime(2026, 10, 20, 12, 34, 56, tzinfo=timezone.utc)
+    turn_end_path = get_agent_state_dir_path(local_host.host_dir, agent.id) / TURN_END_FILE_NAME
+    turn_end_path.write_text(f"ended:{int(ended_at.timestamp())} kind:FAILED native_type:rate_limit\n")
+
+    result = fetch_board_snapshot(temp_mngr_ctx, [], {})
+
+    entry = {e.name: e for e in result.snapshot.entries}[AgentName("signals-agent")]
+    assert entry.turn_end == TurnEnd(kind=TurnEndKind.FAILED, native_type="rate_limit", ended_at=ended_at)
+    assert entry.waiting_reason == WaitingReason.PERMISSIONS
+    assert entry.host_state == HostState.RUNNING
+    assert entry.background_tasks == ()
 
 
 @pytest.mark.acceptance
@@ -282,9 +324,7 @@ def test_fetch_board_snapshot_cached_fields_updated(
     assert agent.id in result.cached_fields
 
 
-# =============================================================================
 # fetch_local_snapshot
-# =============================================================================
 
 
 @pytest.mark.acceptance
@@ -313,9 +353,7 @@ def test_fetch_local_snapshot_skips_remote_sources(
     assert FIELD_REPO_PATH not in entry.fields
 
 
-# =============================================================================
 # set_agent_mute
-# =============================================================================
 
 
 @pytest.mark.acceptance

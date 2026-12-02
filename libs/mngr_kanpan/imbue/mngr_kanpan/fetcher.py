@@ -6,6 +6,7 @@ from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from typing import Final
 
 from loguru import logger
 from pydantic import Field
@@ -25,6 +26,7 @@ from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import LOCAL_PROVIDER_NAME
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import FIELD_MUTED
 from imbue.mngr_kanpan.data_source import FIELD_PR
@@ -42,6 +44,9 @@ from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
 from imbue.mngr_kanpan.data_types import BoardSection
 from imbue.mngr_kanpan.data_types import BoardSnapshot
+
+# Field an agent plugin publishes a WaitingReason under, in its own `plugin.<harness>` namespace.
+_WAITING_REASON_FIELD: Final[str] = "waiting_reason"
 
 
 class FetchResult(FrozenModel):
@@ -114,6 +119,10 @@ def fetch_board_snapshot(
                 host_id=agent.host.id,
                 name=agent.name,
                 state=agent.state,
+                turn_end=agent.turn_end,
+                waiting_reason=_waiting_reason(agent),
+                background_tasks=agent.background_tasks,
+                host_state=agent.host.state,
                 provider_name=agent.host.provider_name,
                 branch=agent.initial_branch,
                 work_dir=work_dir,
@@ -152,6 +161,15 @@ def fetch_local_snapshot(
         include_filters=include_filters,
         exclude_filters=exclude_filters,
     )
+
+
+@pure
+def _waiting_reason(agent: AgentDetails) -> WaitingReason | None:
+    """The `waiting_reason` an agent plugin published for this agent, from whichever namespace holds it."""
+    for plugin_fields in agent.plugin.values():
+        if _WAITING_REASON_FIELD in plugin_fields:
+            return WaitingReason(plugin_fields[_WAITING_REASON_FIELD])
+    return None
 
 
 def _get_local_work_dir(agent: AgentDetails) -> Path | None:

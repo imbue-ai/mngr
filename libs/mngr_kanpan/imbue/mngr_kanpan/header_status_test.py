@@ -6,7 +6,17 @@ from typing import Any
 
 import pytest
 
+from imbue.imbue_common.model_update import to_update
+from imbue.mngr.api.list import build_agent_cel_context
 from imbue.mngr.primitives import AgentLifecycleState
+from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import BackgroundTaskKind
+from imbue.mngr.primitives import HostState
+from imbue.mngr.primitives import TurnEnd
+from imbue.mngr.primitives import TurnEndKind
+from imbue.mngr.primitives import WaitingReason
+from imbue.mngr.utils.cel_utils import apply_compiled_cel_filters
+from imbue.mngr.utils.cel_utils import compile_cel_filters
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_sources.github import PrFetchFailedField
 from imbue.mngr_kanpan.data_types import BoardSection
@@ -14,6 +24,8 @@ from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.header_status import KanpanHeaderStatusError
 from imbue.mngr_kanpan.header_status import compile_header_status
 from imbue.mngr_kanpan.header_status import render_header_status
+from imbue.mngr_kanpan.testing import make_agent_details
+from imbue.mngr_kanpan.testing import make_background_tasks
 from imbue.mngr_kanpan.testing import make_board_entry
 from imbue.mngr_kanpan.testing import make_board_snapshot
 from imbue.mngr_kanpan.testing import make_pr_field
@@ -22,9 +34,7 @@ _RUNNING = '{state == "RUNNING"}'
 _ALL_SECTIONS: tuple[BoardSection, ...] = tuple(BoardSection)
 
 
-# =============================================================================
 # Compilation
-# =============================================================================
 
 
 def test_compile_unset_template_is_none() -> None:
@@ -62,9 +72,7 @@ def test_compile_rejects_config_whose_type_the_loader_did_not_check() -> None:
         compile_header_status(header_status)
 
 
-# =============================================================================
 # Rendering
-# =============================================================================
 
 
 def test_render_unconfigured_is_empty() -> None:
@@ -114,6 +122,91 @@ def test_render_counts_by_section() -> None:
     )
     status = compile_header_status('{section == "PR_MERGED"} merged')
     assert render_header_status(status, snapshot, _ALL_SECTIONS) == "1 merged"
+
+
+def test_render_counts_by_the_state_signals_mngr_published() -> None:
+    ended_at = datetime(2026, 11, 24, 3, 0, tzinfo=timezone.utc)
+    snapshot = make_board_snapshot(
+        entries=(
+            make_board_entry(name="a", state=AgentLifecycleState.RUNNING, host_state=HostState.RUNNING),
+            make_board_entry(
+                name="b",
+                state=AgentLifecycleState.WAITING,
+                waiting_reason=WaitingReason.PERMISSIONS,
+                host_state=HostState.RUNNING,
+            ),
+            make_board_entry(
+                name="c",
+                state=AgentLifecycleState.WAITING,
+                waiting_reason=WaitingReason.END_OF_TURN,
+                turn_end=TurnEnd(kind=TurnEndKind.FAILED, native_type="rate_limit", ended_at=ended_at),
+                host_state=HostState.RUNNING,
+            ),
+            make_board_entry(
+                name="d",
+                state=AgentLifecycleState.RUNNING_BACKGROUND,
+                waiting_reason=WaitingReason.END_OF_TURN,
+                turn_end=TurnEnd(kind=TurnEndKind.COMPLETED, ended_at=ended_at),
+                background_tasks=make_background_tasks(BackgroundTaskKind.SHELL, BackgroundTaskKind.SUBAGENT),
+                host_state=HostState.RUNNING,
+            ),
+            make_board_entry(name="e", state=AgentLifecycleState.STOPPED, host_state=HostState.PAUSED),
+        )
+    )
+    status = compile_header_status(
+        'PERMISSIONS: {waiting_reason == "PERMISSIONS"} · '
+        'FAILED: {has(turn_end.kind) && turn_end.kind == "FAILED"} · '
+        'rate_limit: {has(turn_end.native_type) && turn_end.native_type == "rate_limit"} · '
+        'SUBAGENT: {background_tasks.exists(t, t.kind == "SUBAGENT")} · '
+        'host PAUSED: {host_state == "PAUSED"}'
+    )
+    assert render_header_status(status, snapshot, _ALL_SECTIONS) == (
+        "PERMISSIONS: 1 · FAILED: 1 · rate_limit: 1 · SUBAGENT: 1 · host PAUSED: 1"
+    )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    (
+        'background_tasks.exists(t, t.kind == "SHELL")',
+        "size(background_tasks) > 1",
+        'has(turn_end.kind) && turn_end.kind == "FAILED"',
+    ),
+)
+def test_render_counts_the_agents_mngr_list_includes_by_the_same_expression(expression: str) -> None:
+    quiet = make_agent_details(name="quiet", state=AgentLifecycleState.WAITING)
+    signalling = quiet.model_copy_update(
+        to_update(quiet.field_ref().name, AgentName("signalling")),
+        to_update(
+            quiet.field_ref().background_tasks,
+            make_background_tasks(BackgroundTaskKind.SHELL, BackgroundTaskKind.MONITOR),
+        ),
+        to_update(
+            quiet.field_ref().turn_end,
+            TurnEnd(kind=TurnEndKind.FAILED, ended_at=datetime(2026, 11, 24, 3, 0, tzinfo=timezone.utc)),
+        ),
+    )
+    agents = (quiet, signalling)
+    [include_filter], _unused_excludes = compile_cel_filters([expression], [])
+    included_by_mngr_list = [
+        str(agent.name)
+        for agent in agents
+        if apply_compiled_cel_filters(build_agent_cel_context(agent), [include_filter], [], expression)
+    ]
+    snapshot = make_board_snapshot(
+        entries=tuple(
+            make_board_entry(
+                name=str(agent.name),
+                state=agent.state,
+                turn_end=agent.turn_end,
+                background_tasks=agent.background_tasks,
+            )
+            for agent in agents
+        )
+    )
+
+    assert included_by_mngr_list == ["signalling"]
+    assert render_header_status(compile_header_status(f"{{{expression}}}"), snapshot, _ALL_SECTIONS) == "1"
 
 
 def test_render_counts_by_cell_text() -> None:

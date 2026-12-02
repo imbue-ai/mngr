@@ -28,6 +28,9 @@ agent record per line (in board order) followed by any error lines. Each agent
 carries both the pre-rendered cells and the structured field values (PR number,
 CI status, etc.).
 
+Pass `--print-default-settings` to print the TOML file of default settings
+kanpan reads under your mngr settings, such as the STATE column's colors.
+
 Supports CEL filtering via --include/--exclude plus alias flags (--running,
 --stopped, --archived, --active, --local, --remote, --project, --label,
 --host-label). See `mngr list --help` for the full filter reference; the same
@@ -74,6 +77,12 @@ mngr kanpan [OPTIONS]
 | `-S`, `--setting` | text | Override a config setting for this invocation (KEY=VALUE, dot-separated paths; append __extend to the leaf key to extend list/dict/set fields) [repeatable] | None |
 | `-h`, `--help` | boolean | Show this message and exit. | `False` |
 
+## Other Options
+
+| Name | Type | Description | Default |
+| ---- | ---- | ----------- | ------- |
+| `--print-default-settings` | boolean | Print kanpan's default settings, the TOML it reads under your settings, and exit | `False` |
+
 ## See Also
 
 - [mngr list](../primary/list.md#filtering) - List agents (see its Filtering section for the full flag reference)
@@ -108,4 +117,10 @@ $ mngr kanpan --stopped --label env=prod
 
 ```bash
 $ mngr kanpan --format json
+```
+
+**Print kanpan's default settings**
+
+```bash
+$ mngr kanpan --print-default-settings
 ```

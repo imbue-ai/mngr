@@ -49,7 +49,6 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import MngrError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
-from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.utils.logging import CLEAR_SCREEN
 from imbue.mngr_kanpan.data_source import BoolField
@@ -75,6 +74,7 @@ from imbue.mngr_kanpan.data_types import SECTION_PREFIX
 from imbue.mngr_kanpan.data_types import SECTION_SUFFIX
 from imbue.mngr_kanpan.data_types import STALENESS_FRACTION_OF_REFRESH_INTERVAL
 from imbue.mngr_kanpan.data_types import group_entries_by_section
+from imbue.mngr_kanpan.default_settings import load_kanpan_plugin_config
 from imbue.mngr_kanpan.fetcher import FetchResult
 from imbue.mngr_kanpan.fetcher import collect_data_sources
 from imbue.mngr_kanpan.fetcher import compute_section
@@ -86,6 +86,15 @@ from imbue.mngr_kanpan.fetcher import set_agent_mute
 from imbue.mngr_kanpan.header_status import HeaderStatus
 from imbue.mngr_kanpan.header_status import compile_header_status
 from imbue.mngr_kanpan.header_status import render_header_status
+from imbue.mngr_kanpan.state_cell import STATE_COLUMN
+from imbue.mngr_kanpan.state_cell import with_state_cells
+from imbue.mngr_kanpan.state_cell_config import StateCellConfig
+from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
+from imbue.mngr_kanpan.terminal_colors import HIGH_COLOR_COUNT
+from imbue.mngr_kanpan.terminal_colors import is_256_color_gray
+from imbue.mngr_kanpan.terminal_colors import needs_256_colors
+from imbue.mngr_kanpan.terminal_colors import read_terminfo_color_count
+from imbue.mngr_kanpan.terminal_colors import supports_256_colors
 
 DEFAULT_REFRESH_INTERVAL_SECONDS: float = 600.0
 # Fallback used by the dataclass default and a couple of tests; runtime always
@@ -99,7 +108,7 @@ _NAME_COLUMN: Final[str] = "name"
 # User-configured label/shell columns are appended after these.
 DEFAULT_COLUMN_ORDER: tuple[str, ...] = (
     _NAME_COLUMN,
-    "state",
+    STATE_COLUMN,
     "commits_ahead",
     "pr",
     "ci",
@@ -167,11 +176,6 @@ PALETTE = [
     # Key accent for default-background legends (the peek hint and the ? overlay).
     ("help_key", "dark cyan,bold", ""),
     ("reversed", "standout", ""),
-    # Agent states: only RUNNING and WAITING-needing-attention get color
-    ("state_running", "light green", ""),
-    ("state_running_focus", "light green,standout", ""),
-    ("state_attention", "light magenta", ""),
-    ("state_attention_focus", "light magenta,standout", ""),
     # Section heading prefixes (the part before the " - ")
     ("section_done", "light magenta", ""),
     ("section_cancelled", "dark gray", ""),
@@ -257,8 +261,6 @@ _DEFAULT_MARK_COLOR = "light cyan"
 
 # All attributes that can appear in agent lines and need focus variants
 _AGENT_LINE_ATTRS = (
-    "state_running",
-    "state_attention",
     "check_failing",
     "check_pending",
     "muted",
@@ -267,6 +269,9 @@ _AGENT_LINE_ATTRS = (
 
 # Column layout configuration
 _COL_DIVIDER_CHARS = 2
+
+# urwid palette entry: (name, foreground, background), optionally then (mono, 256-color fg, 256-color bg).
+_PaletteEntry = tuple[str, str, str] | tuple[str, str, str, str, str, str]
 
 
 def _mark_color(cmd: KanpanCommand) -> str | None:
@@ -434,6 +439,7 @@ class _KanpanState(MutableModel):
 
     mngr_ctx: MngrContext
     snapshot: BoardSnapshot | None = None
+    state_cell_config: StateCellConfig
     frame: Any  # urwid Frame widget
     footer_left_text: Any  # urwid Text widget (left side of footer)
     footer_left_attr: Any  # urwid AttrMap wrapping footer_left_text
@@ -2580,9 +2586,9 @@ def _build_header(title: str) -> tuple[Pile, _FitOrHideText]:
     return header, status_text
 
 
-def _render_header_status(state: _KanpanState) -> None:
-    """Write the header's status widget from the current snapshot. The sole writer of that widget."""
-    text = render_header_status(state.header_status, state.snapshot, state.section_order)
+def _render_header_status(state: _KanpanState, shown_snapshot: BoardSnapshot | None) -> None:
+    """Write the header's status widget from the snapshot the board shows. The sole writer of that widget."""
+    text = render_header_status(state.header_status, shown_snapshot, state.section_order)
     state.header_status_text.set_text(f"{_HEADER_STATUS_PAD}{text}{_HEADER_STATUS_PAD}" if text else "")
 
 
@@ -3000,30 +3006,9 @@ def _prefer_later_read(old: BoardSnapshot, new: BoardSnapshot, field_keys: Seque
     return new.model_copy_update(to_update(new.field_ref().entries, tuple(updated_entries)))
 
 
-def _get_state_attr(entry: AgentBoardEntry) -> str:
-    """Determine the color attribute for an agent's lifecycle state."""
-    if entry.state == AgentLifecycleState.RUNNING:
-        return "state_running"
-    if entry.state == AgentLifecycleState.WAITING:
-        return "state_attention"
-    return ""
-
-
 def _get_name_cell_text(entry: AgentBoardEntry) -> str:
     """Get plain text for the name column cell."""
     return f"  {entry.name}"
-
-
-def _get_state_cell_text(entry: AgentBoardEntry) -> str:
-    """Get plain text for the state column cell."""
-    return str(entry.state)
-
-
-def _get_state_cell_markup(entry: AgentBoardEntry) -> str | tuple[Hashable, str]:
-    """Build urwid text markup for the state column cell."""
-    text = _get_state_cell_text(entry)
-    attr = _get_state_attr(entry)
-    return (attr, text) if attr else text
 
 
 def _flatten_markup_to_attr(
@@ -3069,11 +3054,11 @@ def _field_cell_text(entry: AgentBoardEntry, field_key: str) -> str:
 
 
 def _field_cell_markup(entry: AgentBoardEntry, field_key: str) -> str | tuple[Hashable, str]:
-    """Build urwid text markup for a field-based column cell."""
+    """Build urwid text markup for a field-based column cell; a cell with runs is colored by them instead."""
     cell = entry.cells.get(field_key)
     if cell is None:
         return ""
-    if cell.color is not None:
+    if cell.color is not None and not cell.runs:
         return (_field_color_attr(field_key, cell.color), cell.text)
     return cell.text
 
@@ -3116,7 +3101,11 @@ _BUILTIN_COLUMN_DEFS: list[_ColumnDef] = [
         flexible=False,
     ),
     _ColumnDef(
-        name="state", header="STATE", text_fn=_get_state_cell_text, markup_fn=_get_state_cell_markup, flexible=False
+        name=STATE_COLUMN,
+        header="STATE",
+        text_fn=_FieldCellTextFn(field_key=STATE_COLUMN),
+        markup_fn=_FieldCellMarkupFn(field_key=STATE_COLUMN),
+        flexible=False,
     ),
 ]
 
@@ -3210,15 +3199,25 @@ def resolve_board_layout(
 
 
 @pure
+def _field_color_palette_entries(attr: str, color: str) -> tuple[_PaletteEntry, _PaletteEntry]:
+    """Palette entries of a field color and its focus variant; a 256-color value is default text in 16 colors."""
+    focus_attr = f"{attr}_focus"
+    focus_foreground = _focus_foreground(color)
+    if needs_256_colors(color):
+        return (attr, "", "", "", color, ""), (focus_attr, "standout", "", "", focus_foreground, "")
+    return (attr, color, ""), (focus_attr, focus_foreground, "")
+
+
+@pure
 def _build_field_color_palette(
     snapshot: BoardSnapshot | None,
-) -> tuple[list[tuple[str, str, str]], tuple[str, ...]]:
+) -> tuple[list[_PaletteEntry], tuple[str, ...]]:
     """Build palette entries for field-based column colors.
 
     Scans every cell in the snapshot for colors -- both a cell's own color and
     the colors its individual runs ask for -- and creates palette entries.
     """
-    entries: list[tuple[str, str, str]] = []
+    entries: list[_PaletteEntry] = []
     attr_names: list[str] = []
     seen: set[str] = set()
 
@@ -3234,8 +3233,7 @@ def _build_field_color_palette(
                 attr = _field_color_attr(field_key, color)
                 if attr not in seen:
                     seen.add(attr)
-                    entries.append((attr, color, ""))
-                    entries.append((f"{attr}_focus", f"{color},standout", ""))
+                    entries.extend(_field_color_palette_entries(attr, color))
                     attr_names.append(attr)
 
     return entries, tuple(attr_names)
@@ -3327,15 +3325,14 @@ def _build_cell_widget(
 ) -> Text | Columns:
     """Build the urwid widget for one cell of an agent row.
 
-    A cell whose runs carry their own URLs renders as a `Columns` of one widget
-    per run, so each run becomes its own terminal hyperlink and takes its own
-    color; anything else is a single `Text`, hyperlinked as a whole when the
-    cell carries a URL. `width` is the column's fixed width, or None for the
-    flexible last column.
+    A cell with runs renders as a `Columns` of one widget per run, so each run
+    becomes its own terminal hyperlink and takes its own color; anything else
+    is a single `Text`, hyperlinked as a whole when the cell carries a URL.
+    `width` is the column's fixed width, or None for the flexible last column.
     """
     if cell is None:
         return Text(markup)
-    if any(run.url for run in cell.runs):
+    if cell.runs:
         return _build_multi_link_cell(cell.runs, field_key, _cell_markup_attr(markup), width)
     if cell.url:
         hyperlink_widget = _HyperlinkText(markup)
@@ -3348,6 +3345,14 @@ def _build_cell_widget(
 def _field_color_attr(field_key: str, color: str) -> str:
     """Palette attribute name for a color a field cell or one of its runs asked for."""
     return f"field_{field_key}_{color.replace(' ', '_')}"
+
+
+@pure
+def _focus_foreground(color: str) -> str:
+    """Foreground of a field color on the focused row; a gray focuses as plain standout, like `muted_focus`."""
+    if color == "dark gray" or is_256_color_gray(color):
+        return "standout"
+    return f"{color},standout"
 
 
 @pure
@@ -3565,20 +3570,24 @@ def _refresh_display(state: _KanpanState) -> None:
     # place to whichever neighbour survived rather than dropping the anchor entirely.
     previous_order = tuple(entry.instance_key for _index, entry in sorted(state.index_to_entry.items()))
 
+    now = now_utc()
+    shown_snapshot = None if state.snapshot is None else with_state_cells(state.snapshot, now, state.state_cell_config)
+
     # Update field color palette from snapshot and register new entries with the screen
-    field_palette, field_attr_names = _build_field_color_palette(state.snapshot)
+    field_palette, field_attr_names = _build_field_color_palette(shown_snapshot)
     state.col_attr_names = field_attr_names
     if state.loop is not None and field_palette:
         state.loop.screen.register_palette(field_palette)
 
     walker, state.index_to_entry = _build_board_widgets(
-        state.snapshot,
+        shown_snapshot,
         state.column_defs,
         state.marks or None,
         state.mark_attr_names,
         state.col_attr_names,
         state.section_order,
         staleness_threshold_seconds=state.staleness_threshold_seconds,
+        now=now,
         execute_errors=state.execute_errors,
     )
     state.list_walker = walker
@@ -3607,7 +3616,7 @@ def _refresh_display(state: _KanpanState) -> None:
     # An open peek panel's title shows live state; re-render it from the new entries.
     _update_peek_header(state)
 
-    _render_header_status(state)
+    _render_header_status(state, shown_snapshot)
 
     # Every row was just rebuilt, so an open search re-ranks against the new board,
     # keeping the user on the match they cycled to for as long as it still matches.
@@ -3651,7 +3660,7 @@ def _load_user_commands(mngr_ctx: MngrContext) -> dict[str, CustomCommand]:
     `model_construct`, which bypasses Pydantic's recursive validation and
     leaves nested dict-typed fields in their raw form).
     """
-    config = mngr_ctx.get_plugin_config("kanpan", KanpanPluginConfig)
+    config = load_kanpan_plugin_config(mngr_ctx)
     result: dict[str, CustomCommand] = {}
     for key, value in config.commands.items():
         if isinstance(value, CustomCommand):
@@ -3715,10 +3724,11 @@ def run_kanpan(
 ) -> None:  # pragma: no cover
     """Run the kanpan TUI board."""
     commands = _build_command_map(mngr_ctx)
-    plugin_config = mngr_ctx.get_plugin_config("kanpan", KanpanPluginConfig)
-    # Compiled before the screen is taken, so a misconfigured template reports
-    # itself on the terminal rather than under the board.
+    plugin_config = load_kanpan_plugin_config(mngr_ctx)
+    # Compiled before the screen is taken, so a misconfiguration reports itself
+    # on the terminal rather than under the board.
     header_status = compile_header_status(plugin_config.header_status)
+    state_cell_config = compile_state_cell_config(plugin_config)
     plugin_config.check_refresh_intervals()
 
     # Collect data sources and load cached fields from disk
@@ -3752,6 +3762,7 @@ def run_kanpan(
 
     state = _KanpanState(
         mngr_ctx=mngr_ctx,
+        state_cell_config=state_cell_config,
         frame=frame,
         footer_left_text=footer_left_text,
         footer_left_attr=footer_left_attr,
@@ -3783,6 +3794,10 @@ def run_kanpan(
     input_handler = _KanpanInputHandler(state=state)
 
     with create_urwid_screen_preserving_terminal() as screen:
+        if supports_256_colors(
+            read_terminfo_color_count(), os.environ.get("TERM", ""), os.environ.get("COLORTERM", "")
+        ):
+            screen.set_terminal_properties(colors=HIGH_COLOR_COUNT)
         loop = MainLoop(
             frame,
             palette=PALETTE + mark_palette_entries,

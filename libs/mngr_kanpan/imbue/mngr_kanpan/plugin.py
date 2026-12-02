@@ -26,6 +26,7 @@ from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathsDataSource
 from imbue.mngr_kanpan.data_sources.shell import ShellCommandConfig
 from imbue.mngr_kanpan.data_sources.shell import ShellCommandDataSource
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
+from imbue.mngr_kanpan.default_settings import load_kanpan_plugin_config
 
 register_plugin_config(PLUGIN_NAME, KanpanPluginConfig)
 
@@ -92,7 +93,7 @@ def kanpan_data_sources(mngr_ctx: MngrContext) -> Sequence[Any] | None:
 
     Each source checks its own enabled status from config before being included.
     """
-    config = mngr_ctx.get_plugin_config(PLUGIN_NAME, KanpanPluginConfig)
+    config = load_kanpan_plugin_config(mngr_ctx)
 
     sources: list[Any] = []
 
