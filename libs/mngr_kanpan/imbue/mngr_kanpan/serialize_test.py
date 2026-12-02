@@ -246,7 +246,7 @@ _NESTED_REPO_PR_URL = "https://github.com/imbue-ai/default-workspace-template/pu
                 created=_NOW,
             ),
             "pr",
-            "#2392, #2482, default-workspace-template#1264",
+            "#2392, #2482 · default-workspace-template #1264",
             id="own-pr-then-nested-repo-pr",
         ),
         pytest.param(
@@ -256,7 +256,7 @@ _NESTED_REPO_PR_URL = "https://github.com/imbue-ai/default-workspace-template/pu
                 created=_NOW,
             ),
             "create_pr_url",
-            "+PR, #2482, default-workspace-template#1264",
+            "+PR, #2482 · default-workspace-template #1264",
             id="create-link-then-nested-repo-pr",
         ),
     ),
@@ -278,11 +278,10 @@ def test_board_snapshot_to_json_names_the_repo_of_a_nested_repo_pr(
         {"number": 1264, "url": _NESTED_REPO_PR_URL, "state": "MERGED", "repo": _NESTED_REPO},
     ]
     assert dumped["cells"]["pr"]["text"] == expected_cell_text
-    assert dumped["cells"]["pr"]["runs"][-1] == {
-        "text": "default-workspace-template#1264",
-        "url": _NESTED_REPO_PR_URL,
-        "color": "light magenta",
-    }
+    assert dumped["cells"]["pr"]["runs"][-2:] == [
+        {"text": " · default-workspace-template ", "url": None, "color": None},
+        {"text": "#1264", "url": _NESTED_REPO_PR_URL, "color": "light magenta"},
+    ]
 
 
 def _state_cell_snapshot() -> BoardSnapshot:

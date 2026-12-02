@@ -938,43 +938,74 @@ def test_create_pr_url_field_display_lists_additional_prs_after_the_create_link(
     ]
 
 
-def test_pr_field_display_draws_a_nested_repo_pr_with_its_repo_name() -> None:
-    """A PR in a repository nested in the agent's work dir is written the way GitHub
-    writes a cross-repository reference, so it cannot be read as one of the agent's own.
+def test_pr_field_display_names_a_nested_repo_once_ahead_of_its_prs() -> None:
+    """The PRs in a repository nested in the agent's work dir follow the agent's own
+    under that repository's name, each number keeping its own link and state color.
     """
     field = make_pr_field(
         number=2392,
         additional_prs=(
             make_additional_pr(2482),
             make_additional_pr(1264, PrState.MERGED, nested_repo=_NESTED_REPO),
+            make_additional_pr(1270, nested_repo=_NESTED_REPO),
         ),
         created=_ADDITIONAL_PRS_CREATED,
     )
     cell = field.display()
-    assert cell.text == "#2392, #2482, default-workspace-template#1264"
-    assert [(run.text, run.url, run.color) for run in cell.runs if run.url is not None] == [
+    assert cell.text == "#2392, #2482 · default-workspace-template #1264, #1270"
+    assert [(run.text, run.url, run.color) for run in cell.runs] == [
         ("#2392", "https://github.com/org/repo/pull/2392", None),
+        (", ", None, None),
         ("#2482", "https://github.com/org/repo/pull/2482", None),
-        (
-            "default-workspace-template#1264",
-            "https://github.com/imbue-ai/default-workspace-template/pull/1264",
-            "light magenta",
+        (" · default-workspace-template ", None, None),
+        ("#1264", "https://github.com/imbue-ai/default-workspace-template/pull/1264", "light magenta"),
+        (", ", None, None),
+        ("#1270", "https://github.com/imbue-ai/default-workspace-template/pull/1270", None),
+    ]
+
+
+def test_pr_field_display_groups_the_prs_of_each_nested_repo_under_its_own_name() -> None:
+    """Two nested repositories are each named once, in the order their first PR is
+    listed, however their PRs are interleaved.
+    """
+    field = make_pr_field(
+        number=2392,
+        additional_prs=(
+            make_additional_pr(1264, nested_repo=_NESTED_REPO),
+            make_additional_pr(77, nested_repo="imbue-ai/forever-claude-template"),
+            make_additional_pr(1270, nested_repo=_NESTED_REPO),
+            make_additional_pr(2482),
         ),
+        created=_ADDITIONAL_PRS_CREATED,
+    )
+    cell = field.display()
+    assert cell.text == "#2392, #2482 · default-workspace-template #1264, #1270 · forever-claude-template #77"
+    assert [(run.text, run.url) for run in cell.runs if run.url is not None] == [
+        ("#2392", "https://github.com/org/repo/pull/2392"),
+        ("#2482", "https://github.com/org/repo/pull/2482"),
+        ("#1264", "https://github.com/imbue-ai/default-workspace-template/pull/1264"),
+        ("#1270", "https://github.com/imbue-ai/default-workspace-template/pull/1270"),
+        ("#77", "https://github.com/imbue-ai/forever-claude-template/pull/77"),
     ]
 
 
 def test_create_pr_url_field_display_keeps_the_create_link_ahead_of_a_nested_repo_pr() -> None:
     field = CreatePrUrlField(
         url="https://github.com/org/repo/compare/mngr/fresh?expand=1",
-        additional_prs=(make_additional_pr(1264, nested_repo=_NESTED_REPO),),
+        additional_prs=(
+            make_additional_pr(970, nested_repo=_NESTED_REPO),
+            make_additional_pr(989, nested_repo=_NESTED_REPO),
+        ),
         created=_ADDITIONAL_PRS_CREATED,
     )
     cell = field.display()
-    assert cell.text == "+PR, default-workspace-template#1264"
+    assert cell.text == "+PR · default-workspace-template #970, #989"
     assert [(run.text, run.url) for run in cell.runs] == [
         ("+PR", "https://github.com/org/repo/compare/mngr/fresh?expand=1"),
+        (" · default-workspace-template ", None),
+        ("#970", "https://github.com/imbue-ai/default-workspace-template/pull/970"),
         (", ", None),
-        ("default-workspace-template#1264", "https://github.com/imbue-ai/default-workspace-template/pull/1264"),
+        ("#989", "https://github.com/imbue-ai/default-workspace-template/pull/989"),
     ]
 
 
@@ -1451,8 +1482,8 @@ def test_compute_lists_a_nested_repo_pr_on_the_agent_that_holds_the_repo_and_no_
     )
     assert [(run.text, run.url, run.color) for run in holder_pr.display().runs] == [
         ("#2392", "https://github.com/org/repo/pull/2392", None),
-        (", ", None, None),
-        ("default-workspace-template#1264", f"https://github.com/{_NESTED_REPO}/pull/1264", "light magenta"),
+        (" · default-workspace-template ", None, None),
+        ("#1264", f"https://github.com/{_NESTED_REPO}/pull/1264", "light magenta"),
     ]
     assert fields[holder.id][FIELD_CI] == CiField(status=CiStatus.SUCCESS, created=holder_pr.created)
     assert _default_section_of(fields[holder.id]) == SectionId("PR_BEING_REVIEWED")
@@ -1487,8 +1518,8 @@ def test_compute_keeps_the_create_link_of_an_agent_whose_only_pr_is_in_a_nested_
     assert isinstance(pr_field, CreatePrUrlField)
     assert [(run.text, run.url) for run in pr_field.display().runs] == [
         ("+PR", "https://github.com/org/repo/compare/mngr/no-pr-yet?expand=1"),
-        (", ", None),
-        ("default-workspace-template#1264", f"https://github.com/{_NESTED_REPO}/pull/1264"),
+        (" · default-workspace-template ", None),
+        ("#1264", f"https://github.com/{_NESTED_REPO}/pull/1264"),
     ]
     assert FIELD_CI not in fields[agent.id]
     assert _default_section_of(fields[agent.id]) == SectionId("STILL_COOKING")
@@ -1528,7 +1559,7 @@ def test_compute_lists_a_pr_reached_by_two_paths_once(
         (2482, None),
         (1264, _NESTED_REPO),
     ]
-    assert pr_field.display().text == "#2392, #2482, default-workspace-template#1264"
+    assert pr_field.display().text == "#2392, #2482 · default-workspace-template #1264"
 
 
 def test_compute_matches_a_repo_whose_remote_spells_it_in_another_case(

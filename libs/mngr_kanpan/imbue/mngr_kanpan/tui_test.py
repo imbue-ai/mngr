@@ -48,6 +48,7 @@ from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import CellDisplay
+from imbue.mngr_kanpan.data_source import CellRun
 from imbue.mngr_kanpan.data_source import FIELD_CI
 from imbue.mngr_kanpan.data_source import FIELD_MUTED
 from imbue.mngr_kanpan.data_source import FIELD_PR
@@ -146,6 +147,7 @@ from imbue.mngr_kanpan.tui import _close_prompt
 from imbue.mngr_kanpan.tui import _close_search
 from imbue.mngr_kanpan.tui import _compute_board_column_widths
 from imbue.mngr_kanpan.tui import _compute_footer_display
+from imbue.mngr_kanpan.tui import _cut_runs
 from imbue.mngr_kanpan.tui import _cycle_search
 from imbue.mngr_kanpan.tui import _dispatch_command
 from imbue.mngr_kanpan.tui import _ensure_batch_executor
@@ -159,6 +161,7 @@ from imbue.mngr_kanpan.tui import _field_cell_text
 from imbue.mngr_kanpan.tui import _find_entry_by_name
 from imbue.mngr_kanpan.tui import _finish_batch_execution
 from imbue.mngr_kanpan.tui import _finish_refresh
+from imbue.mngr_kanpan.tui import _fit_column_widths
 from imbue.mngr_kanpan.tui import _fit_legend
 from imbue.mngr_kanpan.tui import _flatten_markup_to_attr
 from imbue.mngr_kanpan.tui import _flush_pending_completion
@@ -3218,9 +3221,9 @@ def test_build_agent_row_links_each_open_pr_number_to_its_own_pr() -> None:
     assert b"\x1b\\, \x1b]8" in rendered
 
 
-def test_build_agent_row_links_a_nested_repo_pr_under_its_repo_name() -> None:
-    """A PR in a nested repository is one link over its whole `<repo name>#<number>`
-    text, and the column is as wide as that text.
+def test_build_agent_row_links_a_nested_repo_pr_number_after_its_repo_name() -> None:
+    """A PR in a nested repository is a link over its number alone, the repository's
+    name ahead of it unlinked, and the column is as wide as the whole text.
     """
     prs = make_pr_field(
         number=2392,
@@ -3234,10 +3237,10 @@ def test_build_agent_row_links_a_nested_repo_pr_under_its_repo_name() -> None:
     row = _build_agent_row(entry, widths, column_defs, now=_HYPERLINK_CREATED, staleness_threshold_seconds=1800.0)
     rendered, visible = _render_row(row, 80)
 
-    assert widths[FIELD_PR] == len("#2392, default-workspace-template#1264")
+    assert widths[FIELD_PR] == len("#2392 · default-workspace-template #1264")
     nested_pr_url = "https://github.com/imbue-ai/default-workspace-template/pull/1264"
-    assert _osc8_link(nested_pr_url, "default-workspace-template#1264") in rendered
-    assert visible.decode().rstrip().endswith("#2392, default-workspace-template#1264")
+    assert " · default-workspace-template ".encode() + _osc8_link(nested_pr_url, "#1264") in rendered
+    assert visible.decode().rstrip().endswith("#2392 · default-workspace-template #1264")
 
 
 def test_build_agent_row_multi_link_column_width_ignores_the_escape_bytes() -> None:
@@ -3389,6 +3392,207 @@ def test_build_agent_row_single_url_cell_still_links_the_whole_cell() -> None:
     rendered, _visible = _render_row(row, 60)
 
     assert _osc8_link("https://github.com/org/repo/pull/7", "#7") in rendered
+
+
+_WIDE_PRS_ENTRIES: tuple[str, ...] = (
+    "+PR",
+    *(f"default-workspace-template#{number}" for number in (1000, 999, 998, 989, 970, 1024)),
+)
+_WIDE_PRS_TEXT: str = ", ".join(_WIDE_PRS_ENTRIES)
+_WIDE_BOARD_FIT_COLS: int = 250
+
+
+def _wide_prs_entry_url(index: int) -> str:
+    return f"https://github.com/org/repo/pull/{index}"
+
+
+def _make_wide_prs_cell() -> CellDisplay:
+    """`_WIDE_PRS_TEXT` as a PRS cell whose entries each carry their own link."""
+    linked_runs = [CellRun(text=text, url=_wide_prs_entry_url(index)) for index, text in enumerate(_WIDE_PRS_ENTRIES)]
+    runs = [linked_runs[0], *(run for linked_run in linked_runs[1:] for run in (CellRun(text=", "), linked_run))]
+    return CellDisplay(text=_WIDE_PRS_TEXT, runs=tuple(runs))
+
+
+def _make_tag_def() -> _ColumnDef:
+    return _ColumnDef(
+        name="tag",
+        header="TAG",
+        text_fn=_FieldCellTextFn(field_key="tag"),
+        markup_fn=_FieldCellMarkupFn(field_key="tag"),
+        flexible=True,
+    )
+
+
+def _build_board(entries: tuple[AgentBoardEntry, ...], column_defs: list[_ColumnDef]) -> Any:
+    """The board's widgets over `column_defs`: header, section heading, then one row per entry."""
+    snapshot = with_state_cells(make_board_snapshot(entries=entries), _HYPERLINK_CREATED, _UNCOLORED_STATE_CELL)
+    walker, _index_to_entry = _build_board_widgets(snapshot, column_defs, _DEFAULT_SECTIONS, now=_HYPERLINK_CREATED)
+    return walker
+
+
+def _build_wide_prs_board(wide_tag: str = "dwt 1000", is_wide_muted: bool = False) -> Any:
+    """A board over NAME, STATE, PRS and a last TAG: one row with the `_WIDE_PRS_TEXT` cell, then one with a single PR."""
+    assert len(_WIDE_PRS_TEXT) == 197
+    entries = (
+        make_board_entry(
+            name="wide-agent",
+            is_muted=is_wide_muted,
+            cells={FIELD_PR: _make_wide_prs_cell(), "tag": CellDisplay(text=wide_tag)},
+        ),
+        make_board_entry(
+            name="short-agent",
+            cells={
+                FIELD_PR: CellDisplay(text="#12", url=_wide_prs_entry_url(12)),
+                "tag": CellDisplay(text="fe minds->mind"),
+            },
+        ),
+    )
+    return _build_board(entries, [*_BUILTIN_COLUMN_DEFS, _make_prs_def(), _make_tag_def()])
+
+
+def _board_lines(walker: Any, cols: int) -> list[str]:
+    """What each of the board's widgets shows at `cols` columns, OSC 8 escapes removed."""
+    return [_render_row(widget, cols)[1].decode() for widget in walker]
+
+
+@pytest.mark.parametrize("cols", [120, 180])
+def test_board_narrower_than_its_columns_cuts_the_widest_cell_and_keeps_every_column(cols: int) -> None:
+    """A PRS cell wider than the terminal is cut to end in `…`; no column is dropped,
+    and every other cell, to its left and to its right, keeps its whole text.
+    """
+    header, _heading, wide_row, short_row = _board_lines(_build_wide_prs_board(), cols)
+
+    prs_width = cols - len("  short-agent  RUNNING  ") - len("  fe minds->mind")
+    assert header.split() == ["NAME", "STATE", "PRS", "TAG"]
+    assert wide_row == "  wide-agent   RUNNING  " + _WIDE_PRS_TEXT[: prs_width - 1] + "…  dwt 1000      "
+    assert short_row == "  short-agent  RUNNING  " + "#12".ljust(prs_width) + "  fe minds->mind"
+    assert header.index("TAG") == short_row.index("fe minds->mind")
+
+
+def test_board_as_wide_as_its_columns_cuts_nothing() -> None:
+    header, _heading, wide_row, short_row = _board_lines(_build_wide_prs_board(), _WIDE_BOARD_FIT_COLS)
+
+    assert header.split() == ["NAME", "STATE", "PRS", "TAG"]
+    assert wide_row.rstrip() == f"  wide-agent   RUNNING  {_WIDE_PRS_TEXT}  dwt 1000"
+    assert short_row.rstrip() == "  short-agent  RUNNING  " + "#12".ljust(len(_WIDE_PRS_TEXT)) + "  fe minds->mind"
+
+
+def test_board_sizes_a_column_by_the_terminal_columns_its_widest_cell_occupies() -> None:
+    """A cell of wide characters, each two terminal columns wide, is drawn whole on a board that fits."""
+    wide_text = "宽字符宽字符"
+    cells = {FIELD_PR: CellDisplay(text=wide_text), "tag": CellDisplay(text="dwt 1000")}
+    column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def(), _make_tag_def()]
+    walker = _build_board((make_board_entry(name="agent-a", cells=cells),), column_defs)
+
+    header, _heading, row = _board_lines(walker, 80)
+
+    assert row.rstrip() == f"  agent-a  RUNNING  {wide_text}  dwt 1000"
+    assert _packed_width(row[: row.index("dwt 1000")]) == header.index("TAG")
+
+
+def test_board_lays_its_rows_out_again_for_each_width_it_is_drawn_at() -> None:
+    """The same widgets drawn at another width fit that width, as they are after a terminal resize."""
+    walker = _build_wide_prs_board()
+
+    narrow_lines = _board_lines(walker, 120)
+    wide_lines = _board_lines(walker, _WIDE_BOARD_FIT_COLS)
+    narrow_again_lines = _board_lines(walker, 120)
+
+    assert "…" in narrow_lines[2]
+    assert "…" not in wide_lines[2] and _WIDE_PRS_TEXT in wide_lines[2]
+    assert narrow_again_lines == narrow_lines
+
+
+def test_board_cut_cell_keeps_each_visible_entry_on_its_own_link() -> None:
+    """The entries before the cut stay separately clickable, the entry at the cut links
+    what is left of it to its own PR, and the entries past the cut are not drawn.
+    """
+    wide_row = _build_wide_prs_board()[2]
+
+    rendered, visible = _render_row(wide_row, 120)
+
+    assert "default-w…  dwt 1000" in visible.decode()
+    assert _osc8_link(_wide_prs_entry_url(0), "+PR") in rendered
+    assert _osc8_link(_wide_prs_entry_url(1), "default-workspace-template#1000") in rendered
+    assert _osc8_link(_wide_prs_entry_url(2), "default-workspace-template#999") in rendered
+    assert _osc8_link(_wide_prs_entry_url(3), "default-w") + "…".encode() in rendered
+    assert not any(_wide_prs_entry_url(index).encode() in rendered for index in (4, 5, 6))
+
+
+def test_board_cut_cell_on_a_muted_row_greys_the_cut_mark() -> None:
+    wide_row = _build_wide_prs_board(is_wide_muted=True)[2]
+
+    segments = _rendered_segments(wide_row, 120)
+
+    assert [attr for attr, _charset, text in segments if text == "…".encode()] == ["muted"]
+    assert {attr for attr, _charset, text in segments if text.strip()} == {"muted"}
+
+
+def test_board_cuts_a_plain_text_cell_to_one_line_when_its_column_is_the_widest() -> None:
+    """A cell that is one piece of text is cut the same way, in the last column too."""
+    long_tag = "note " * 60
+    _header, _heading, wide_row, short_row = _board_lines(_build_wide_prs_board(wide_tag=long_tag), 400)
+
+    tag_width = 400 - len("  short-agent  RUNNING  ") - len(_WIDE_PRS_TEXT) - len("  ")
+    assert wide_row == f"  wide-agent   RUNNING  {_WIDE_PRS_TEXT}  " + long_tag[: tag_width - 1] + "…"
+    assert short_row.rstrip() == "  short-agent  RUNNING  " + "#12".ljust(len(_WIDE_PRS_TEXT)) + "  fe minds->mind"
+
+
+def test_board_draws_a_multi_link_cell_cut_in_the_last_column_as_one_line() -> None:
+    """A row's line count has to match what it draws at every width, or the list holding the board refuses it."""
+    prs = _make_multi_pr_field(2482, (2392, PrState.OPEN), (2207, PrState.OPEN))
+    column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def(is_flexible=True)]
+    walker = _build_board((_make_entry_from_fields("agent-a", {FIELD_PR: prs}),), column_defs)
+    row_start = "  agent-a  RUNNING  "
+    prs_text = "#2482, #2392, #2207"
+
+    for prs_width in range(len("PRS"), len(prs_text)):
+        cols = len(row_start) + prs_width
+        Frame(ListBox(walker)).render((cols, 4), focus=True)
+        assert _board_lines(walker, cols)[2] == row_start + prs_text[: prs_width - 1] + "…"
+
+
+def test_board_too_narrow_for_the_widest_column_to_make_up_drops_columns_from_the_right() -> None:
+    """Below the width where the widest column would be cut narrower than its header,
+    the columns that do not fit are not drawn.
+    """
+    header, _heading, wide_row, _short_row = _board_lines(_build_wide_prs_board(), 30)
+
+    assert header.split() == ["NAME", "STATE"]
+    assert wide_row.split() == ["wide-agent", "RUNNING"]
+
+
+@pytest.mark.parametrize(
+    ("row_width", "expected"),
+    [
+        (231, None),
+        (114, [13, 7, 80, 14]),
+        (37, [13, 7, 3, 14]),
+        (36, None),
+    ],
+)
+def test_fit_column_widths_takes_what_the_row_lacks_from_the_widest_column_down_to_its_header(
+    row_width: int, expected: list[int] | None
+) -> None:
+    assert _fit_column_widths([13, 7, 197, 14], [6, 5, 3, 3], row_width) == expected
+
+
+def test_cut_runs_ends_in_the_cut_mark_and_keeps_each_kept_run_on_its_own_link() -> None:
+    first, separator, second = (
+        CellRun(text="#1", url="first-url"),
+        CellRun(text=", "),
+        CellRun(text="#22", url="second-url"),
+    )
+    cut_mark = CellRun(text="…")
+
+    assert _cut_runs((first, separator, second), 6) == [
+        first,
+        separator,
+        CellRun(text="#", url="second-url"),
+        cut_mark,
+    ]
+    assert _cut_runs((first, separator, second), 5) == [first, separator, cut_mark]
+    assert _cut_runs((first, separator, second), 1) == [cut_mark]
 
 
 def test_update_row_mark_with_a_multi_link_cell_ahead_of_the_name_column() -> None:

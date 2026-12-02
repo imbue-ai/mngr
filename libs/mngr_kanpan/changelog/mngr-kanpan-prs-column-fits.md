@@ -1,0 +1,5 @@
+Fixed: a cell wider than the terminal no longer makes its column, and every column after it, disappear from the board. When the columns together are wider than the terminal, the widest one gives up the difference, down to its header's width at the least: its longer cells are cut and end in `…`, and every other column keeps its text. The last column follows the same rule, so a long cell in it no longer wraps onto further lines. The layout follows terminal resizes, and the entries of a cut `PRS` cell that stay visible keep their links. On a terminal too narrow even for that, the columns that do not fit are not drawn, as before.
+
+Fixed: a column is sized by the terminal columns its widest cell occupies, so a cell holding wide characters (CJK, most emoji) is drawn on one line instead of wrapping to a second.
+
+Changed: the `PRS` cell names each nested repository once, ahead of its pull requests, instead of once per pull request: `#1036, #2742 · default-workspace-template #741, #597` and `+PR · default-workspace-template #970, #989`. Every `#N` keeps its own link and state color, and `--format json` carries the same text in `cells.pr.text`.

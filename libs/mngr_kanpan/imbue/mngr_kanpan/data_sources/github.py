@@ -147,6 +147,8 @@ class CiStatus(UpperCaseStrEnum):
 
 # Separates consecutive PR numbers within the PR cell.
 _PR_SEPARATOR: Final[str] = ", "
+# Leads the name of a nested repository within the PR cell, e.g. ` · <repo name> #1264`.
+_NESTED_REPO_SEPARATOR: Final[str] = " · "
 
 
 class AdditionalPrReference(FrozenModel):
@@ -170,8 +172,8 @@ class PrColumnField(FieldValue):
     fetch-failure marker -- and then lists the pull requests found on the other
     branches that agent's worktree has hosted, each colored by its own state.
     Leading with the recorded branch keeps the cell's first entry the same PR
-    the board sections the row by. A pull request in a repository nested in the
-    agent's work dir is drawn under its repo name, e.g. `default-workspace-template#1264`.
+    the board sections the row by. The pull requests in a repository nested in the
+    agent's work dir follow its name, e.g. ` · default-workspace-template #1264, #1270`.
     """
 
     additional_prs: tuple[AdditionalPrReference, ...] = Field(
@@ -188,17 +190,19 @@ class PrColumnField(FieldValue):
         """
         if not self.additional_prs:
             return CellDisplay(text=leading_run.text, url=leading_run.url, color=leading_run.color)
-        runs = [leading_run]
+        prs_by_repo: dict[str | None, list[AdditionalPrReference]] = {None: []}
         for additional_pr in self.additional_prs:
-            repo_name = "" if additional_pr.repo is None else additional_pr.repo.rpartition("/")[2]
-            runs.append(CellRun(text=_PR_SEPARATOR))
-            runs.append(
-                CellRun(
-                    text=f"{repo_name}#{additional_pr.number}",
-                    url=additional_pr.url,
-                    color=additional_pr.state.color,
+            prs_by_repo.setdefault(additional_pr.repo, []).append(additional_pr)
+        runs = [leading_run]
+        for repo, repo_prs in prs_by_repo.items():
+            for index, repo_pr in enumerate(repo_prs):
+                separator = (
+                    _PR_SEPARATOR
+                    if repo is None or index > 0
+                    else f"{_NESTED_REPO_SEPARATOR}{repo.rpartition('/')[2]} "
                 )
-            )
+                runs.append(CellRun(text=separator))
+                runs.append(CellRun(text=f"#{repo_pr.number}", url=repo_pr.url, color=repo_pr.state.color))
         return CellDisplay(text="".join(run.text for run in runs), runs=tuple(runs))
 
 

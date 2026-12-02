@@ -274,7 +274,7 @@ There is nothing to turn on, and one PR is the ordinary case: an agent with a si
 
 Note what that does and does not claim. These are branches the worktree has *had checked out*, which is not the same as branches it *produced*: check out a colleague's branch to look at it and its PR joins this agent's cell, because a reflog cannot tell working from visiting. The lookup also matches your own PRs rather than PRs this particular agent opened.
 
-The cell is never abridged, so an agent on six branches makes the column as wide as its six PR numbers -- and because a column is sized to its widest cell, that width applies to every row. The board clips at the terminal's right edge, so a wide board can push the columns after `PRS` out of view until the window is widened. Listing every PR is the point of the column; the alternative is a count you cannot open.
+A column is as wide as its widest cell, so an agent on six branches makes `PRS` as wide as its six PR numbers on every row. A board wider than the terminal [cuts its widest column](#column-order).
 
 Each PR number is its own clickable hyperlink. The cell leads with the branch mngr recorded -- the PR that `fields.pr` holds for [section rules](#what-a-rule-reads) and that its `CI`, `CONFLICTS` and `UNRESOLVED` columns describe -- so nothing else about the row changes meaning; the rest follow in priority order. `dev-bundle` shows the shape when the recorded branch has no PR yet: `+PR` still opens the create-PR page, and `#110` came out of the same worktree.
 
@@ -294,12 +294,12 @@ The reflog infers rather than records which branches belong to an agent: a branc
 
 #### Pull requests from nested repositories
 
-An agent can check out another repository inside its work dir and open pull requests from it. The `pr` column lists those after the agent's own, written as `<repo name>#<number>`:
+An agent can check out another repository inside its work dir and open pull requests from it. The `pr` column lists those after the agent's own, each repository named once ahead of its pull requests:
 
 ```
-  NAME        STATE    PRS                                            REPO
-  mngr-msg    STOPPED  #2392, #2482, default-workspace-template#1264  imbue-ai/mngr
-  dev-bundle  STOPPED  +PR, default-workspace-template#1270           imbue-ai/mngr-internal
+  NAME        STATE    PRS                                                     REPO
+  mngr-msg    STOPPED  #2392, #2482 · default-workspace-template #1264, #1270  imbue-ai/mngr
+  dev-bundle  STOPPED  +PR · default-workspace-template #1270                  imbue-ai/mngr-internal
 ```
 
 `nested_repo_globs` names where those repositories live, as glob patterns relative to an agent's work dir. The [default settings](#default-settings) set it to:
@@ -509,6 +509,8 @@ column_order = ["name", "state", "commits_ahead", "ci", "pr"]
 ```
 
 Built-in column names: `name`, `state`. Data source field keys: `commits_ahead`, `pr`, `ci`, `conflicts`, `unresolved`, `repo_path`. Shell command field keys match their config key (e.g. `slack_thread`).
+
+Each column is as wide as its widest cell. When the columns together are wider than the terminal, the widest one gives up the difference, down to its header's width at the least: its longer cells are cut and end in `…`, and every other column keeps its text. On a terminal too narrow even for that, the columns that do not fit are not drawn, starting from the right.
 
 ## Sections
 

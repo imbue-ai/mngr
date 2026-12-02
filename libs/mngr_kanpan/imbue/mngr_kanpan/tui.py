@@ -241,6 +241,8 @@ _AGENT_LINE_ATTRS = (
 
 # Column layout configuration
 _COL_DIVIDER_CHARS = 2
+# Ends a cell cut short of its text.
+_CUT_MARK: Final[str] = "…"
 
 # urwid palette entry: (name, foreground, background), optionally then (mono, 256-color fg, 256-color bg).
 _PaletteEntry = tuple[str, str, str] | tuple[str, str, str, str, str, str]
@@ -370,7 +372,68 @@ class _FitOrHideText(Text):
         return super().render(size, focus)
 
 
-class _SelectableRow(Columns):
+@pure
+def _fit_column_widths(
+    natural_widths: Sequence[int], header_widths: Sequence[int], row_width: int
+) -> list[int] | None:
+    """Column widths that fill `row_width`, the widest column having given up what the row lacks.
+
+    None when the natural widths already fit, or when that would leave the widest column narrower than its header.
+    """
+    excess = sum(natural_widths) - row_width
+    if excess <= 0:
+        return None
+    widest = max(range(len(natural_widths)), key=natural_widths.__getitem__)
+    if natural_widths[widest] - excess < header_widths[widest]:
+        return None
+    return [width - excess if index == widest else width for index, width in enumerate(natural_widths)]
+
+
+class _BoardColumns(Columns):
+    """The columns of a board row, which narrows its widest column when the row is too narrow for them all."""
+
+    natural_widths: Sequence[int] = ()
+    header_widths: Sequence[int] = ()
+
+    def column_widths(self, size: tuple[int] | tuple[int, int], focus: bool = False) -> list[int]:
+        dividers_width = self.dividechars * (len(self.natural_widths) - 1)
+        fitted = _fit_column_widths(self.natural_widths, self.header_widths, size[0] - dividers_width)
+        return super().column_widths(size, focus) if fitted is None else fitted
+
+
+@pure
+def _cut_runs(runs: Sequence[CellRun], width: int) -> list[CellRun]:
+    """As much of the runs as fits `width` columns once `_CUT_MARK` ends it, each kept run with its own link."""
+    kept_runs: list[CellRun] = []
+    for run in runs:
+        room_left = width - len(_CUT_MARK) - sum(len(kept_run.text) for kept_run in kept_runs)
+        if room_left <= 0:
+            break
+        kept_runs.append(run.model_copy_update(to_update(run.field_ref().text, run.text[:room_left])))
+    return [*kept_runs, CellRun(text=_CUT_MARK)]
+
+
+class _RunsCell(Columns):
+    """A cell's runs side by side, drawn as one line cut to end in `_CUT_MARK` in a width too narrow for them."""
+
+    runs: Sequence[CellRun] = ()
+    field_key: str = ""
+    flattened_attr: Hashable | None = None
+
+    def _is_too_narrow(self, width: int) -> bool:
+        return width < sum(len(run.text) for run in self.runs)
+
+    def rows(self, size: tuple[int], focus: bool = False) -> int:
+        return 1 if self._is_too_narrow(size[0]) else super().rows(size, focus)
+
+    def render(self, size: tuple[()] | tuple[int] | tuple[int, int], focus: bool = False) -> Any:
+        if size and self._is_too_narrow(size[0]):
+            cut_runs = _cut_runs(self.runs, size[0])
+            return _build_multi_link_cell(cut_runs, self.field_key, self.flattened_attr, size[0]).render(size, focus)
+        return super().render(size, focus)
+
+
+class _SelectableRow(_BoardColumns):
     """A Columns widget that is selectable, allowing it to receive focus.
 
     `name_cell` is the row's name column widget, so a mark can be redrawn into
@@ -3225,10 +3288,15 @@ def _compute_board_column_widths(
 ) -> dict[str, int]:
     """Compute column widths based on content."""
     return {
-        defn.name: max(len(defn.header), *(len(defn.text_fn(e)) for e in entries)) if entries else len(defn.header)
+        defn.name: max(_packed_width(text) for text in (defn.header, *(defn.text_fn(e) for e in entries)))
         for defn in column_defs
-        if not defn.flexible
     }
+
+
+def _set_column_fit(row: _BoardColumns, widths: dict[str, int], column_defs: list[_ColumnDef]) -> None:
+    """Tell a row the width each of its columns takes when nothing is cut, and the least each may be cut to."""
+    row.natural_widths = [widths[defn.name] for defn in column_defs]
+    row.header_widths = [_packed_width(defn.header) for defn in column_defs]
 
 
 def _build_column_header(
@@ -3242,7 +3310,9 @@ def _build_column_header(
             cols.append(Text(defn.header))
         else:
             cols.append((widths[defn.name], Text(defn.header)))
-    return Columns(cols, dividechars=_COL_DIVIDER_CHARS)
+    header = _BoardColumns(cols, dividechars=_COL_DIVIDER_CHARS)
+    _set_column_fit(header, widths, column_defs)
+    return header
 
 
 def _build_agent_row(
@@ -3294,6 +3364,7 @@ def _build_agent_row(
             cols.append((width, widget))
     row = _SelectableRow(cols, dividechars=_COL_DIVIDER_CHARS)
     row.name_cell = name_cell
+    _set_column_fit(row, widths, column_defs)
     return row
 
 
@@ -3311,14 +3382,14 @@ def _build_cell_widget(
     `width` is the column's fixed width, or None for the flexible last column.
     """
     if cell is None:
-        return Text(markup)
+        return Text(markup, wrap=WrapMode.ELLIPSIS)
     if cell.runs:
         return _build_multi_link_cell(cell.runs, field_key, _cell_markup_attr(markup), width)
     if cell.url:
-        hyperlink_widget = _HyperlinkText(markup)
+        hyperlink_widget = _HyperlinkText(markup, wrap=WrapMode.ELLIPSIS)
         hyperlink_widget._hyperlink_url = cell.url
         return hyperlink_widget
-    return Text(markup)
+    return Text(markup, wrap=WrapMode.ELLIPSIS)
 
 
 @pure
@@ -3396,7 +3467,9 @@ def _build_multi_link_cell(
         filler_width = width - sum(run_widths)
         if filler_width > 0:
             cols.append((filler_width, Text("")))
-    return Columns(cols, dividechars=0)
+    cell = _RunsCell(cols, dividechars=0)
+    cell.runs, cell.field_key, cell.flattened_attr = runs, field_key, flattened_attr
+    return cell
 
 
 @pure
