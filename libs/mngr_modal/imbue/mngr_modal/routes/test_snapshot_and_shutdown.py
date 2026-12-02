@@ -12,6 +12,9 @@ from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,7 @@ from tenacity import stop_after_attempt
 from tenacity import stop_after_delay
 from tenacity import wait_exponential
 
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import UserId
 from imbue.mngr.utils.testing import get_short_random_string
@@ -61,6 +65,22 @@ class CleanupError(RuntimeError):
 
 class EndpointNotRoutedError(RuntimeError):
     """Modal's HTTP frontend kept answering a request in place of the deployed endpoint."""
+
+
+class EndpointNotAnsweringError(RuntimeError):
+    """Modal accepted a request to the deployed endpoint and gave no answer within the request's timeout."""
+
+
+class DeployedSnapshotFunction(FrozenModel):
+    """The snapshot_and_shutdown endpoint the module fixture deployed, and where it lives."""
+
+    app_name: str = Field(description="Modal app the endpoint was deployed into")
+    url: str = Field(description="The endpoint's web URL")
+    environment_name: str = Field(description="Modal environment holding the app")
+    deployed_at: datetime = Field(description="When the deploy returned, in UTC")
+
+
+_SNAPSHOT_FUNCTION_NAME = "snapshot_and_shutdown"
 
 
 # Modal's HTTP frontend gives this answer when it has no function to call for
@@ -111,7 +131,7 @@ def _deploy_snapshot_function_with_propagation_retry(
     modal_interface: ModalInterface, app_name: str, environment_name: str
 ) -> str:
     """Deploy through the entry point a create uses, so this fixture rides its retries too."""
-    return ensure_function_deployed("snapshot_and_shutdown", app_name, environment_name, modal_interface)
+    return ensure_function_deployed(_SNAPSHOT_FUNCTION_NAME, app_name, environment_name, modal_interface)
 
 
 # Substrings in Modal CLI output that mean the resource is already gone,
@@ -208,6 +228,47 @@ def _log_not_routed_resend(retry_state: RetryCallState) -> None:
     )
 
 
+def _describe_function_state(endpoint: DeployedSnapshotFunction) -> str:
+    """Modal's counts of the endpoint's queued inputs, containers and running inputs, right now."""
+    function = modal.Function.from_name(
+        endpoint.app_name, _SNAPSHOT_FUNCTION_NAME, environment_name=endpoint.environment_name
+    )
+    try:
+        stats = function.get_current_stats()
+    except modal.exception.Error as e:
+        return f"Modal could not report on the function: {e!r}"
+    return f"Modal reports {stats!r} for function {function.object_id}"
+
+
+def _read_app_logs(endpoint: DeployedSnapshotFunction) -> str:
+    """The app's log lines since just before its deploy, container and Modal system lines included."""
+    since = (endpoint.deployed_at - timedelta(minutes=2)).isoformat()
+    command = [
+        "uv",
+        "run",
+        "modal",
+        "app",
+        "logs",
+        endpoint.app_name,
+        "--env",
+        endpoint.environment_name,
+        "--since",
+        since,
+        "--tail",
+        "40",
+        "--timestamps",
+        "--show-container-id",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return "`modal app logs` timed out"
+    output = f"{result.stdout}\n{result.stderr}".strip()
+    if result.returncode != 0:
+        return f"`modal app logs` exited {result.returncode}: {output}"
+    return output or "(the app has logged nothing)"
+
+
 @retry(
     retry=retry_if_exception_type(EndpointNotRoutedError),
     stop=stop_after_delay(_MODAL_ROUTING_DEADLINE_SECONDS),
@@ -215,16 +276,32 @@ def _log_not_routed_resend(retry_state: RetryCallState) -> None:
     before_sleep=_log_not_routed_resend,
     reraise=True,
 )
-def _post_to_endpoint(url: str, request_body: Mapping[str, str], timeout_seconds: float) -> httpx2.Response:
+def _post_to_endpoint(
+    endpoint: DeployedSnapshotFunction, request_body: Mapping[str, str], timeout_seconds: float
+) -> httpx2.Response:
     """POST to the deployed endpoint and return the endpoint's own answer, for the test to judge.
 
     Every request is checked, not just the first: Modal gives no signal that it
     routes to a new deployment, and can stop again after it has started.
+
+    A request Modal holds without answering is not sent again, since it may
+    have run. Its error records what Modal reports about the endpoint at that
+    moment, because the app is gone once the run ends.
     """
-    response = httpx2.post(url, json=request_body, timeout=timeout_seconds)
+    sent_at = datetime.now(timezone.utc)
+    try:
+        response = httpx2.post(endpoint.url, json=request_body, timeout=timeout_seconds)
+    except httpx2.ReadTimeout as e:
+        seconds_after_deploy = (sent_at - endpoint.deployed_at).total_seconds()
+        raise EndpointNotAnsweringError(
+            f"Modal gave no answer within {timeout_seconds:.0f}s to a request sent {seconds_after_deploy:.0f}s "
+            f"after the deploy returned. {_describe_function_state(endpoint)}.\n"
+            f"Endpoint {endpoint.url} in app {endpoint.app_name}, environment {endpoint.environment_name}. "
+            f"App logs:\n{_read_app_logs(endpoint)}"
+        ) from e
     if response.status_code == _MODAL_NOT_ROUTED_STATUS_CODE and response.text.startswith(_MODAL_NOT_ROUTED_BODY):
         raise EndpointNotRoutedError(
-            f"Modal answered {url} instead of the endpoint: {response.status_code} {response.text.strip()}"
+            f"Modal answered {endpoint.url} instead of the endpoint: {response.status_code} {response.text.strip()}"
         )
     return response
 
@@ -286,14 +363,14 @@ def deployed_snapshot_function(
     modal_test_session_env_name: str,
     modal_test_session_user_id: UserId,
     modal_test_session_cleanup: None,
-) -> Generator[tuple[str, str, str], None, None]:
+) -> Generator[DeployedSnapshotFunction, None, None]:
     """Deploy the snapshot function for testing and clean up after.
 
-    Yields a tuple of (app_name, function_url, environment_name). Module-scoped
-    so the expensive deploy runs exactly once per module execution. Sends no
-    request to the endpoint, so tests that only need the deploy do not depend
-    on Modal routing to it. The fixture-scope resource guard authorizes the
-    modal calls inside setup/teardown against the fixture's own declaration.
+    Module-scoped so the expensive deploy runs exactly once per module
+    execution. Sends no request to the endpoint, so tests that only need the
+    deploy do not depend on Modal routing to it. The fixture-scope resource
+    guard authorizes the modal calls inside setup/teardown against the
+    fixture's own declaration.
 
     Uses the session-scoped Modal env (same one threaded through
     `real_modal_provider` and `modal_subprocess_env`) so the deployed app +
@@ -314,7 +391,9 @@ def deployed_snapshot_function(
         modal_interface = DirectModalInterface()
         _ensure_modal_environment(modal_interface, environment_name)
         url = _deploy_snapshot_function_with_propagation_retry(modal_interface, app_name, environment_name)
-        yield (app_name, url, environment_name)
+        yield DeployedSnapshotFunction(
+            app_name=app_name, url=url, environment_name=environment_name, deployed_at=datetime.now(timezone.utc)
+        )
     finally:
         _stop_app_and_delete_volume(app_name, volume_name, environment_name)
 
@@ -324,7 +403,7 @@ def deployed_snapshot_function(
 @pytest.mark.timeout(180)
 @pytest.mark.flaky
 def test_snapshot_and_shutdown_success(
-    deployed_snapshot_function: tuple[str, str, str],
+    deployed_snapshot_function: DeployedSnapshotFunction,
 ) -> None:
     """Test successful snapshot and shutdown of a sandbox.
 
@@ -333,7 +412,8 @@ def test_snapshot_and_shutdown_success(
     2. The host record was updated with snapshot info
     3. The sandbox was terminated
     """
-    app_name, function_url, environment_name = deployed_snapshot_function
+    app_name = deployed_snapshot_function.app_name
+    environment_name = deployed_snapshot_function.environment_name
     host_id = f"host-test-{get_short_random_string()}"
 
     # Create a test sandbox
@@ -345,7 +425,7 @@ def test_snapshot_and_shutdown_success(
 
         # Call the snapshot_and_shutdown endpoint
         response = _post_to_endpoint(
-            function_url,
+            deployed_snapshot_function,
             {
                 "sandbox_id": sandbox_id,
                 "host_id": host_id,
@@ -390,13 +470,11 @@ def test_snapshot_and_shutdown_success(
 @pytest.mark.timeout(180)
 @pytest.mark.flaky
 def test_snapshot_and_shutdown_missing_sandbox_id(
-    deployed_snapshot_function: tuple[str, str, str],
+    deployed_snapshot_function: DeployedSnapshotFunction,
 ) -> None:
     """Test that missing sandbox_id returns 400 error."""
-    _, function_url, _ = deployed_snapshot_function
-
     response = _post_to_endpoint(
-        function_url,
+        deployed_snapshot_function,
         {"host_id": "some-host-id"},
         timeout_seconds=60,
     )
@@ -410,13 +488,11 @@ def test_snapshot_and_shutdown_missing_sandbox_id(
 @pytest.mark.timeout(180)
 @pytest.mark.flaky
 def test_snapshot_and_shutdown_missing_host_id(
-    deployed_snapshot_function: tuple[str, str, str],
+    deployed_snapshot_function: DeployedSnapshotFunction,
 ) -> None:
     """Test that missing host_id returns 400 error."""
-    _, function_url, _ = deployed_snapshot_function
-
     response = _post_to_endpoint(
-        function_url,
+        deployed_snapshot_function,
         {"sandbox_id": "some-sandbox-id"},
         timeout_seconds=60,
     )
@@ -430,17 +506,18 @@ def test_snapshot_and_shutdown_missing_host_id(
 @pytest.mark.timeout(180)
 @pytest.mark.flaky
 def test_snapshot_and_shutdown_nonexistent_sandbox(
-    deployed_snapshot_function: tuple[str, str, str],
+    deployed_snapshot_function: DeployedSnapshotFunction,
 ) -> None:
     """Test that a nonexistent sandbox returns 404 error."""
-    app_name, function_url, environment_name = deployed_snapshot_function
+    app_name = deployed_snapshot_function.app_name
+    environment_name = deployed_snapshot_function.environment_name
     host_id = f"host-test-{get_short_random_string()}"
 
     # Write a host record so we can verify the sandbox lookup fails
     _write_host_record_to_volume(app_name, host_id, environment_name)
 
     response = _post_to_endpoint(
-        function_url,
+        deployed_snapshot_function,
         {
             "sandbox_id": "sb-nonexistent-id-12345",
             "host_id": host_id,
@@ -457,10 +534,11 @@ def test_snapshot_and_shutdown_nonexistent_sandbox(
 @pytest.mark.timeout(180)
 @pytest.mark.flaky
 def test_snapshot_and_shutdown_nonexistent_host_record(
-    deployed_snapshot_function: tuple[str, str, str],
+    deployed_snapshot_function: DeployedSnapshotFunction,
 ) -> None:
     """Test that a nonexistent host record returns 404 error."""
-    app_name, function_url, environment_name = deployed_snapshot_function
+    app_name = deployed_snapshot_function.app_name
+    environment_name = deployed_snapshot_function.environment_name
     host_id = f"host-nonexistent-{get_short_random_string()}"
 
     # Create a real sandbox but don't create a host record
@@ -468,7 +546,7 @@ def test_snapshot_and_shutdown_nonexistent_host_record(
 
     try:
         response = _post_to_endpoint(
-            function_url,
+            deployed_snapshot_function,
             {
                 "sandbox_id": sandbox_id,
                 "host_id": host_id,
@@ -508,15 +586,16 @@ class _DeployCountingModalInterface(DirectModalInterface):
 @pytest.mark.timeout(180)
 @pytest.mark.flaky
 def test_ensure_function_deployed_reuses_an_app_that_already_carries_this_source(
-    deployed_snapshot_function: tuple[str, str, str],
+    deployed_snapshot_function: DeployedSnapshotFunction,
 ) -> None:
     """A second caller against a freshly deployed app must not deploy again."""
-    app_name, function_url, environment_name = deployed_snapshot_function
+    app_name = deployed_snapshot_function.app_name
+    environment_name = deployed_snapshot_function.environment_name
     interface = _DeployCountingModalInterface()
 
-    url = ensure_function_deployed("snapshot_and_shutdown", app_name, environment_name, interface)
+    url = ensure_function_deployed(_SNAPSHOT_FUNCTION_NAME, app_name, environment_name, interface)
 
-    assert url == function_url
+    assert url == deployed_snapshot_function.url
     assert interface.deploy_count == 0
 
 
@@ -525,14 +604,15 @@ def test_ensure_function_deployed_reuses_an_app_that_already_carries_this_source
 @pytest.mark.timeout(180)
 @pytest.mark.flaky
 def test_the_state_volume_a_deploy_creates_opens_at_the_version_a_host_create_asks_for(
-    deployed_snapshot_function: tuple[str, str, str],
+    deployed_snapshot_function: DeployedSnapshotFunction,
 ) -> None:
     """When the deploy is what creates the state volume, a host create's open of it must not be refused.
 
     Opened without ``create_if_missing``: a drifted volume name would otherwise
     create a second volume here and pass.
     """
-    app_name, _, environment_name = deployed_snapshot_function
+    app_name = deployed_snapshot_function.app_name
+    environment_name = deployed_snapshot_function.environment_name
 
     volume = DirectModalInterface().volume_from_name(
         f"{app_name}{STATE_VOLUME_SUFFIX}",
