@@ -31,8 +31,7 @@ Files under ``$MNGR_AGENT_STATE_DIR/plugin/grok``:
 - ``submissions.log``: ``<promptId> <tail>\\n`` per top-level ``UserPromptSubmit``.
 - ``subagents/<subagentId>``: ``<parent sessionId>\\n``, then ``background\\n`` once a parent ``Stop`` lists it.
 - ``pending_wake/<parent sessionId>``: ``<subagentId>\\n``, a background subagent that ended during the parent's turn.
-- ``session_id``, ``roots``, ``background_tasks.json``: the latest root session, every root session (one per line),
-  and the latest root ``Stop{end_turn}``'s ``backgroundTasks``.
+- ``session_id``, ``roots``: the latest root session, and every root session (one per line).
 
 ``<tail>`` is the normalized tail of a user prompt (its lowercased ASCII letters and digits, the last
 ``NORMALIZED_PROBE_MAX_LENGTH`` of them, possibly none), and ``AUTO_WAKE_TAIL_MARKER`` for an auto-wake turn
@@ -88,7 +87,6 @@ _SESSION_ID_FILENAME: Final[str] = "session_id"
 _FORK_FROM_FILENAME: Final[str] = "fork_from"
 _ROOTS_FILENAME: Final[str] = "roots"
 SUBMISSIONS_LOG_FILENAME: Final[str] = "submissions.log"
-_BACKGROUND_TASKS_FILENAME: Final[str] = "background_tasks.json"
 _STATE_LOCK_FILENAME: Final[str] = "state.lock"
 ACTIVE_MARKER_FILENAME: Final[str] = "active"
 PERMISSIONS_WAITING_FILENAME: Final[str] = "permissions_waiting"
@@ -593,7 +591,6 @@ def _handle_stop(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now
         return f"ignored:reason={reason or '-'}"
     raw_background_tasks = payload.get("backgroundTasks")
     background_tasks = raw_background_tasks if isinstance(raw_background_tasks, list) else []
-    _write_text_atomically(_plugin_dir(state_dir) / _BACKGROUND_TASKS_FILENAME, json.dumps(background_tasks) + "\n")
     reconcile_outcome = _reconcile_subagents_with_snapshot(
         state_dir, session_id, _running_subagent_ids(background_tasks)
     )

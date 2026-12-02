@@ -36,8 +36,7 @@ fi
 cd "$launch_work_dir"
 
 # Nothing is in flight before grok starts, so every marker and lock a previous process left is stale.
-rm -f "$state_dir/active" "$state_dir/permissions_waiting" "$state_dir/grok_session_started" \
-    "$plugin_dir/background_tasks.json"
+rm -f "$state_dir/active" "$state_dir/permissions_waiting" "$state_dir/grok_session_started"
 rm -rf "$plugin_dir/turns" "$plugin_dir/subagents" "$plugin_dir/pending_wake" \
     "$state_dir/.common_transcript_convert.lock"
 touch "$state_dir/grok_process_started"

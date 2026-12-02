@@ -87,7 +87,6 @@ mv "$MNGR_AGENT_STATE_DIR/supervisor_record.tmp" "$MNGR_AGENT_STATE_DIR/supervis
 
 _STALE_STATE_DIR_MARKERS: Final[tuple[str, ...]] = ("active", "permissions_waiting", "grok_session_started")
 _STALE_PLUGIN_STATE_PATHS: Final[tuple[str, ...]] = (
-    "background_tasks.json",
     "turns/0199aaaa-0000-7000-8000-000000000001",
     "subagents/0199aaaa-0000-7000-8000-000000000002",
     "pending_wake/0199aaaa-0000-7000-8000-000000000001",
@@ -500,7 +499,7 @@ def test_launch_resets_stale_state_before_grok_starts(tmp_path: Path) -> None:
     state_entries_at_launch = set(result.invocations[0]["state_entries_at_launch"])
     plugin_entries_at_launch = set(result.invocations[0]["plugin_entries_at_launch"])
     assert not state_entries_at_launch & {*_STALE_STATE_DIR_MARKERS, convert_lock_path(launch.state_dir).name}
-    assert not plugin_entries_at_launch & {"background_tasks.json", "turns", "subagents", "pending_wake"}
+    assert not plugin_entries_at_launch & {"turns", "subagents", "pending_wake"}
     assert "grok_process_started" in state_entries_at_launch
 
 

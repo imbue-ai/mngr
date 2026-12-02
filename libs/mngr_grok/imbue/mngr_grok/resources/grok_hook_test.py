@@ -1421,16 +1421,6 @@ def test_session_start_records_the_resume_target_and_each_root_once(temp_host_di
     assert (target.state_dir / "grok_session_started").exists()
 
 
-def test_stop_records_the_background_tasks_snapshot(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("bgshell")
-    target = _make_target(temp_host_dir)
-    stop = _payload_of(fixture, "R stop end_turn p1")
-
-    _run_step(target, _hook_step(stop))
-
-    assert json.loads((_plugin_dir(target) / "background_tasks.json").read_text()) == stop["backgroundTasks"]
-
-
 def test_nested_grok_hooks_are_ignored_but_streamer_calls_are_not(temp_host_dir: Path) -> None:
     fixture = _load_fixture("plain")
     target = _make_target(temp_host_dir)
@@ -2162,7 +2152,6 @@ def _reset_as_the_launch_does(target: _HookTarget) -> None:
     """Remove what ``grok_launch.sh`` removes before grok starts, which leaves ``submissions.log``."""
     for marker_name in ("active", "permissions_waiting", "grok_session_started"):
         (target.state_dir / marker_name).unlink(missing_ok=True)
-    (_plugin_dir(target) / "background_tasks.json").unlink(missing_ok=True)
     for dirname in ("turns", "subagents", "pending_wake"):
         shutil.rmtree(_plugin_dir(target) / dirname, ignore_errors=True)
 
