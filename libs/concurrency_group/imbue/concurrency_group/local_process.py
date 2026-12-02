@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import contextvars
 import sys
-import traceback
 from pathlib import Path
 from queue import Queue
 from subprocess import TimeoutExpired
@@ -20,6 +19,7 @@ from imbue.concurrency_group.subprocess_utils import FinishedProcess
 from imbue.concurrency_group.subprocess_utils import OUTPUT_NOT_ACCUMULATED_PLACEHOLDER
 from imbue.concurrency_group.subprocess_utils import run_local_command_modern_version
 from imbue.concurrency_group.thread_utils import ObservableThread
+from imbue.concurrency_group.thread_utils import get_frame_stack_code_names
 
 
 class RunningProcess:
@@ -179,11 +179,7 @@ class RunningProcess:
         frame = sys._current_frames().get(thread.ident)
         if frame is None:
             return None
-        names = [
-            f"{stack_frame.f_globals.get('__name__', '<unknown>')}.{stack_frame.f_code.co_qualname}"
-            for stack_frame, _ in traceback.walk_stack(frame)
-        ]
-        return tuple(reversed(names))
+        return get_frame_stack_code_names(frame)
 
     def wait_for_termination(self, timeout_seconds: float) -> bool:
         """Request a shutdown and wait for it to finish, reporting whether it did.

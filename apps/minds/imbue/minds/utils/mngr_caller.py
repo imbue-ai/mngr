@@ -71,6 +71,7 @@ from multiprocessing.connection import Connection
 from multiprocessing.connection import Pipe
 from pathlib import Path
 from subprocess import TimeoutExpired
+from types import FrameType
 from typing import Final
 
 import click
@@ -80,6 +81,8 @@ from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.local_process import RunningProcess
+from imbue.concurrency_group.thread_utils import get_frame_code_name
+from imbue.concurrency_group.thread_utils import get_frame_stack_code_names
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.profiling import SpanHandle
@@ -134,6 +137,8 @@ _STOP_TIMEOUT_SECONDS: Final[float] = 10.0
 
 # Sentinel returncode used when a call is terminated for exceeding its timeout.
 _TIMEOUT_RETURNCODE: Final[int] = -1
+
+_LOGURU_HANDLER_EMIT_FRAME: Final[str] = "loguru._handler.Handler.emit"
 
 
 class MngrCallerNotInitializedError(MindError, RuntimeError):
@@ -383,6 +388,39 @@ def _run_warm_mngr_server(connection_fd: int) -> None:
         _serve_request(connection, cli, concurrency_group, request_box[0], startup)
 
 
+def _describe_live_thread_stacks() -> tuple[str, ...]:
+    """One ``<thread name>: <outermost > ... > innermost>`` line per live thread, those inside a loguru handler first.
+
+    A stop that times out with its reader thread stuck logging is waiting on a loguru handler's
+    lock, which is held across the sink's write. Every thread inside ``Handler.emit`` is tagged
+    with that handler's repr, which names its sink; the holder is the one whose stack runs past
+    ``Handler._protected_lock`` into the sink, showing where the write is stuck. Only code names,
+    thread names and handler reprs are recorded, never locals or arguments.
+    """
+    thread_name_by_ident = {thread.ident: thread.name for thread in threading.enumerate()}
+    in_handler_lines: list[str] = []
+    other_lines: list[str] = []
+    for ident, frame in sys._current_frames().items():
+        stack = get_frame_stack_code_names(frame)
+        line = f"{thread_name_by_ident.get(ident, f'<unregistered thread {ident}>')}: {' > '.join(stack)}"
+        handler_repr = _find_loguru_handler_repr(frame)
+        if handler_repr is None:
+            other_lines.append(line)
+        else:
+            in_handler_lines.append(f"{line} [loguru handler {handler_repr}]")
+    return tuple(in_handler_lines + other_lines)
+
+
+def _find_loguru_handler_repr(frame: FrameType) -> str | None:
+    """The repr of the innermost loguru handler whose ``emit`` is on ``frame``'s stack, if any."""
+    current: FrameType | None = frame
+    while current is not None:
+        if get_frame_code_name(current) == _LOGURU_HANDLER_EMIT_FRAME:
+            return repr(current.f_locals.get("self"))
+        current = current.f_back
+    return None
+
+
 class _WarmMngrProcess(MutableModel):
     """A single, pre-warmed, single-use ``mngr`` process and its (parent-side) socket."""
 
@@ -406,9 +444,11 @@ class _WarmMngrProcess(MutableModel):
         except TimeoutExpired as exc:
             # The join is timed on the wall clock on macOS, so wall time well ahead of
             # monotonic time means the machine slept during the stop; the reader
-            # thread's stack shows which shutdown step it was still in.
+            # thread's stack shows which shutdown step it was still in. If that step is a
+            # log call, the live thread stacks show which thread holds the loguru handler
+            # lock it is waiting on, and what that thread is stuck doing.
             reader_thread_stack = self.running_process.get_reader_thread_stack()
-            logger.opt(exception=exc).error(
+            logger.bind(live_thread_stacks=_describe_live_thread_stacks()).opt(exception=exc).error(
                 "Timed out stopping a warm mngr process (after_call_timeout={}, join_wall_seconds={:.1f}, "
                 "join_monotonic_seconds={:.1f}, reader_thread_stack={})",
                 is_after_call_timeout,

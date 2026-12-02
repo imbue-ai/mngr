@@ -1,4 +1,6 @@
 import threading
+import traceback
+from types import FrameType
 from typing import Any
 from typing import Callable
 
@@ -20,6 +22,16 @@ def _is_match_for_enumerated_exceptions(
     return all(
         _is_match_for_enumerated_exceptions(e, enumerated_exceptions) for e in exception_or_exception_group.exceptions
     )
+
+
+def get_frame_code_name(frame: FrameType) -> str:
+    """The ``module.qualname`` of the code ``frame`` is running: no file path, arguments or locals."""
+    return f"{frame.f_globals.get('__name__', '<unknown>')}.{frame.f_code.co_qualname}"
+
+
+def get_frame_stack_code_names(frame: FrameType) -> tuple[str, ...]:
+    """The code name of every frame from ``frame`` outwards, outermost first, so the result is safe to log."""
+    return tuple(reversed([get_frame_code_name(stack_frame) for stack_frame, _ in traceback.walk_stack(frame)]))
 
 
 class ObservableThread(threading.Thread):

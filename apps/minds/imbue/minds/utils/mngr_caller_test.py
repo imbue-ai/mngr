@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import click
 import pytest
+from loguru import logger
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.local_process import RunningProcess
@@ -597,12 +598,17 @@ def test_warm_process_stop_timeout_reports_clocks_and_reader_stack() -> None:
         warm_process = _WarmMngrProcess(
             connection=parent_connection, running_process=running_process, concurrency_group=concurrency_group
         )
+        error_extras: list[dict[str, Any]] = []
+        extras_sink_id = logger.add(lambda message: error_extras.append(message.record["extra"]), level="ERROR")
         try:
             with capture_error_logs() as error_records:
                 warm_process.terminate(is_after_call_timeout=True)
         finally:
+            logger.remove(extras_sink_id)
             RunningProcess.terminate(running_process, force_kill_seconds=10.0)
     assert len(error_records) == 1
+    (error_extra,) = error_extras
+    assert any(_READER_LOOP_FRAME in line for line in error_extra["live_thread_stacks"])
     record = error_records[0]
     assert "Timed out stopping a warm mngr process (after_call_timeout=True, join_wall_seconds=" in record
     assert "join_monotonic_seconds=" in record
