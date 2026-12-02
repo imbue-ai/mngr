@@ -18,5 +18,3 @@ trustPolicyExclude:
 # Refuse transitive dependencies resolved from git repositories or tarball
 # URLs rather than the registry.
 blockExoticSubdeps: true
-onlyBuiltDependencies:
-  - esbuild

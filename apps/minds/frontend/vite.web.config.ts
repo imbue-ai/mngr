@@ -66,7 +66,7 @@ export default defineConfig({
     // stays a file the connector serves and is never inlined into the bundle as a data: address.
     assetsInlineLimit: (filePath) =>
       filePath.includes("/service_icons/") ? false : undefined,
-    rollupOptions: {
+    rolldownOptions: {
       input: path.resolve(__dirname, PAGE_SOURCE),
     },
   },
