@@ -32,7 +32,6 @@ from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_connection
-from imbue.minds.desktop_client.dek_store import delete_bundle_mirror
 from imbue.minds.desktop_client.dek_store import delete_dek
 from imbue.minds.desktop_client.mock_agent_creator_test import InFlightCreateAttempt
 from imbue.minds.desktop_client.mock_agent_creator_test import make_in_flight_agent_creator
@@ -311,20 +310,12 @@ def test_build_providers_state_payload_counts_a_workspace_still_being_created_on
     assert connection.workspace_count == 2
 
 
-@pytest.mark.parametrize("is_bundle_mirror_present", [True, False])
-def test_build_providers_state_payload_marks_a_locked_account_and_its_connections(
-    tmp_path: Path, is_bundle_mirror_present: bool
-) -> None:
-    """A master password set elsewhere but no DEK here: the section is locked and so is each connection.
-
-    Without the key-bundle mirror too (a fresh device that pulled nothing but the
-    connection), the connection's encrypted credentials alone mark the account locked.
-    """
+def test_build_providers_state_payload_marks_a_locked_account_and_its_connections(tmp_path: Path) -> None:
+    """A master password set elsewhere and no key here (a mirror, and no key file): the section is locked and
+    so is each connection."""
     user_id = str(uuid4())
     session_store, paths, store, _ = _unlocked_account_with_a_modal_connection(tmp_path, user_id, "locked@example.com")
     delete_dek(paths, user_id)
-    if not is_bundle_mirror_present:
-        delete_bundle_mirror(paths, user_id)
 
     payload = _build_providers_state_payload(MngrCliBackendResolver(), session_store, store, None)
 

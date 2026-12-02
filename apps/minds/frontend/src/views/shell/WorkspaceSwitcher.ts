@@ -7,7 +7,7 @@
 import m from "mithril";
 import { Icon16 } from "../components/Icon";
 import { MonogramTile } from "../components/MonogramTile";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import { electronBridge } from "../../electron-bridge";
 import { MIND_LIVENESS_LABELS } from "../../models/create";
 import { errorDialogs } from "../../models/errorDialog";

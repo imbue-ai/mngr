@@ -51,6 +51,8 @@ INTERNAL_GIT_TOKEN_VAULT_KEY: Final[str] = "MNGR_INTERNAL_GIT_TOKEN"
 # Where the template's build scripts read the credential (``_mngr_git_auth.sh``): the
 # BuildKit secret mount path on docker, the uploaded file on lima and modal.
 INTERNAL_GIT_TOKEN_REMOTE_PATH: Final[str] = "/run/secrets/mngr_internal_git_token"
+# The permissions the credential's file has on this computer and is uploaded with: its owner's alone.
+_INTERNAL_GIT_TOKEN_FILE_MODE: Final[int] = 0o600
 # The launch modes whose template provisions over SSH from the synced tree rather than
 # through a Dockerfile, so the credential has to be uploaded as a file.
 UPLOADED_CREDENTIAL_LAUNCH_MODES: Final[frozenset[LaunchMode]] = frozenset({LaunchMode.LIMA, LaunchMode.MODAL})
@@ -185,8 +187,8 @@ def internal_mngr_credential(
 
     A public pin (or a template with none) gets nothing. A private pin gets the token in the
     subprocess env and, for the SSH-provisioned modes, an upload of it to the path the build
-    scripts read; the uploaded file is written 0600 to a temp dir that is removed when the
-    create finishes. A private pin with no resolvable token raises before anything is built.
+    scripts read; the file is written 0600 to a temp dir that is removed when the create
+    finishes, and is uploaded with that mode. A private pin with no resolvable token raises before anything is built.
     Enter it outside the create's own concurrency group: the group would wrap that error in
     a ``ConcurrencyExceptionGroup`` that no caller matches.
 
@@ -216,8 +218,11 @@ def internal_mngr_credential(
     with tempfile.TemporaryDirectory(prefix="minds-mngr-internal-credential-") as staging:
         token_file = Path(staging) / "mngr_internal_git_token"
         token_file.write_text(token.get_secret_value())
-        os.chmod(token_file, 0o600)
+        os.chmod(token_file, _INTERNAL_GIT_TOKEN_FILE_MODE)
         yield InternalMngrCredential(
-            create_args=("--upload-file", f"{token_file}:{INTERNAL_GIT_TOKEN_REMOTE_PATH}"),
+            create_args=(
+                "--upload-file",
+                f"{token_file}:{INTERNAL_GIT_TOKEN_REMOTE_PATH}:{_INTERNAL_GIT_TOKEN_FILE_MODE:04o}",
+            ),
             token=token,
         )

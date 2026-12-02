@@ -21,7 +21,7 @@ import { studioSettingsPanel } from "./SettingsSections";
 import { createEmptyStores } from "../../../models/boot";
 import { ShellState } from "../../shell/shell-state";
 import { Button } from "../../components/Button";
-import { jsonResponse, settingsOverview } from "../../../testing";
+import { jsonResponse, platformOverFetch, settingsOverview } from "../../../testing";
 import type { AnyVnode } from "../../../testing";
 import {
   allText,
@@ -89,7 +89,7 @@ function updatesModel(overrides: Partial<SettingsModel> = {}): SettingsModel {
 
 /** The model's active section's panel, as Settings' Studio tab draws it. */
 function drawPanel(model: SettingsModel): m.Children {
-  return studioSettingsPanel(model, { newPassword: "", confirmPassword: "" });
+  return studioSettingsPanel(model);
 }
 
 function panelText(model: SettingsModel): string {
@@ -817,10 +817,10 @@ async function notificationsModel(
     jsonResponse({ version: "np-2" }),
 ): Promise<SettingsModel> {
   const model = new SettingsModel(
-    async (input, init) =>
+    platformOverFetch(async (input, init) =>
       String(input).endsWith("/settings/notifications")
         ? onWrite(JSON.parse(String(init?.body)))
-        : jsonResponse(NOTIFICATIONS_OVERVIEW),
+        : jsonResponse(NOTIFICATIONS_OVERVIEW)),
     () => {},
   );
   await model.load();
@@ -1032,70 +1032,6 @@ describe("the Notifications panel", () => {
     );
     // The server's own text is kept, behind See details.
     expect(error.details).toContain("nope");
-  });
-});
-
-describe("the master password panel", () => {
-  it("names each account that couldn't be updated and keeps its reason behind See details", async () => {
-    vi.stubGlobal("window", {});
-    const model = new SettingsModel(
-      async () =>
-        jsonResponse({
-          ok: false,
-          results: [
-            { account: "a@b.com", is_ok: true, error: null },
-            {
-              account: "c@d.com",
-              is_ok: false,
-              error: "locked on this device",
-            },
-          ],
-        }),
-      () => {},
-    );
-    model.overview = settingsOverview();
-    model.selectSection("backups");
-    await model.changeMasterPassword("p", "p");
-
-    const notice = collectVnodes(drawPanel(model)).find(
-      (vnode) => attrsOf(vnode).id === "master-password-result",
-    ) as AnyVnode;
-    const listText = allText(attrsOf(notice).content);
-
-    expect(listText).toContain("c@d.com: couldn't be updated");
-    expect(listText).toContain(
-      "Some accounts couldn't be updated. Re-run the change to retry them.",
-    );
-    expect(listText).not.toContain("locked on this device");
-    expect(attrsOf(notice).error).toEqual({
-      message:
-        "Some accounts couldn't be updated. Re-run the change to retry them.",
-      details: "c@d.com: locked on this device",
-    });
-    expect(
-      allText(renderDeep(drawPanel(model))),
-    ).toContain("Report a bug");
-  });
-
-  it("lists a change every account took as done, with nothing to report", async () => {
-    vi.stubGlobal("window", {});
-    const model = new SettingsModel(
-      async () =>
-        jsonResponse({
-          ok: true,
-          results: [{ account: "a@b.com", is_ok: true, error: null }],
-        }),
-      () => {},
-    );
-    model.overview = settingsOverview();
-    model.selectSection("backups");
-    await model.changeMasterPassword("p", "p");
-
-    const text = allText(renderDeep(drawPanel(model)));
-
-    expect(text).toContain("a@b.com: updated");
-    expect(text).toContain("Master password updated for every account.");
-    expect(text).not.toContain("Report a bug");
   });
 });
 

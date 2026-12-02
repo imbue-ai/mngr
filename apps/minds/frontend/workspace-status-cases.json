@@ -1,0 +1,957 @@
+{
+  "about": [
+    "The cases both readers of a workspace's status are tested against: the desktop's backend",
+    "(imbue/minds/desktop_client/workspace_routes.py, WorkspaceRoutesClient.read_status) and the front end",
+    "(src/platform/workspace/routes.ts, routes.status).",
+    "A case is one workspace and the answers it gives to its status route, in order: each step is one read,",
+    "made afresh. 'answer' is the HTTP status and the raw text of the body, or null when no answer came.",
+    "'reading' is what the reader must make of the workspace after that read. 'kind' is SERVED (a status the",
+    "reader knows, with its version, its operations in order of name, its compatibility number, and its",
+    "account of the initial data or null when it gives none), OLDER_TEMPLATE (a 200 or a 404 that is no",
+    "status: a template from before the routes), TOO_NEW (nothing may be done inside the workspace), or",
+    "NOT_REACHED (the workspace could not be asked, which says nothing of its template)."
+  ],
+  "status_schema": 1,
+  "supported_compatibility": 1,
+  "cases": [
+    {
+      "name": "a_status_names_its_version_its_operations_and_its_number",
+      "about": "Everything a reader knows is kept.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 1, \"initial_data\": {\"state\": \"APPLIED\", \"detail\": \"\", \"applied_at\": 1800000000.5}}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": {
+              "state": "APPLIED",
+              "detail": "",
+              "applied_at": 1800000000.5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_status_without_a_number_means_one",
+      "about": "A template from before the compatibility number.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"operations\": [\"sharing.read\"]}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "",
+            "operations": [
+              "sharing.read"
+            ],
+            "compatibility": 1,
+            "initial_data": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_status_that_serves_nothing_is_still_a_status",
+      "about": "A preview shell names no operation.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [], \"compatibility\": 1}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [],
+            "compatibility": 1,
+            "initial_data": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_status_without_initial_data_is_a_template_from_before_it",
+      "about": "The member is an addition: its absence is not a fault.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 1}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_that_is_null_reads_as_a_status_without_it",
+      "about": "Null is the member left out.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": null}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_that_failed_keeps_its_reason",
+      "about": "The create reports the workspace's own reason.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": \"FAILED\", \"detail\": \"The document's schema is 9.\", \"applied_at\": null}}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": {
+              "state": "FAILED",
+              "detail": "The document's schema is 9.",
+              "applied_at": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_that_was_never_found_reads_none",
+      "about": "A workspace that found no document says so.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": \"NONE\", \"detail\": \"\", \"applied_at\": null}}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": {
+              "state": "NONE",
+              "detail": "",
+              "applied_at": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_in_a_state_the_reader_does_not_know_is_kept_as_it_is",
+      "about": "A later template may add a state. The status is still one the reader knows, and the state is not APPLIED.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": \"APPLYING\", \"detail\": \"\", \"applied_at\": null}}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": {
+              "state": "APPLYING",
+              "detail": "",
+              "applied_at": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_member_the_reader_does_not_know_is_ignored",
+      "about": "A later template adds members without raising the number.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 1, \"later_member\": {\"anything\": [1, 2]}, \"initial_data\": {\"state\": \"APPLIED\", \"detail\": \"\", \"applied_at\": 1800000000.5, \"later_field\": true}}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": {
+              "state": "APPLIED",
+              "detail": "",
+              "applied_at": 1800000000.5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_whole_number_written_with_a_fraction_of_zero_is_whole",
+      "about": "JSON has one kind of number: 1.0 is 1.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1.0, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"sharing.read\"], \"compatibility\": 1.0}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "sharing.read"
+            ],
+            "compatibility": 1,
+            "initial_data": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_number_below_the_one_the_reader_knows_is_read_as_it_is",
+      "about": "Only a higher number is too new.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 0}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 0,
+            "initial_data": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_higher_number_is_too_new",
+      "about": "The template moved past this reader.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 2}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_higher_number_decides_whatever_else_the_status_holds",
+      "about": "A template that raised the number may have changed the shape of the rest.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"operations\": \"everything\", \"compatibility\": 2}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_higher_schema_is_too_new",
+      "about": "A shape above the one the reader knows.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 2, \"what\": \"ever\"}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_schema_given_as_a_string_is_too_new",
+      "about": "A schema must be a whole number.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": \"1\", \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"]}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_schema_given_as_a_boolean_is_too_new",
+      "about": "True is not the number one.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": true, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"]}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_schema_with_a_fraction_is_too_new",
+      "about": "A schema must be a whole number.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1.5, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"]}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_schema_that_is_not_finite_is_too_new",
+      "about": "A number too large for a float is no whole number to either reader.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1e999, \"operations\": []}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_schema_that_is_null_is_too_new",
+      "about": "A schema that is there and is no whole number is a shape the reader cannot read.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": null, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"]}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_number_given_as_a_string_is_too_new",
+      "about": "A compatibility number must be a whole number.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": \"1\"}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_number_given_as_a_boolean_is_too_new",
+      "about": "True is not the number one.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": true}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_number_with_a_fraction_above_the_one_known_is_too_new",
+      "about": "A compatibility number must be a whole number.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 1.5}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_number_with_a_fraction_below_the_one_known_is_too_new",
+      "about": "A fraction is unreadable whichever side of the known number it falls on.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 0.5}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_number_that_is_not_finite_is_too_new",
+      "about": "A number too large for a float.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"operations\": [], \"compatibility\": 1e999}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_number_that_is_null_is_too_new",
+      "about": "A number that is there and is no whole number.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": null}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_page_is_a_workspace_from_before_the_routes",
+      "about": "A shell from before the routes answers the workspace's page.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "<!doctype html><html><body>workspace</body></html>"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an_empty_answer_is_a_workspace_from_before_the_routes",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": ""
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an_object_without_a_schema_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"operations\": [\"sharing.read\"]}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_list_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "[{\"schema\": 1}]"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_schema_below_the_one_known_is_no_status",
+      "about": "No status ever had the shape.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 0, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"]}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_status_without_operations_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\"}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "operations_that_are_not_names_are_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"sharing.read\", 7]}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_version_that_is_not_text_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": 41, \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"]}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_that_is_no_object_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": \"APPLIED\"}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_whose_state_is_not_text_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": 2, \"detail\": \"\", \"applied_at\": null}}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_without_a_state_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"detail\": \"\", \"applied_at\": null}}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_without_a_detail_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": \"APPLIED\", \"applied_at\": 1800000000.5}}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_without_its_time_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": \"NONE\", \"detail\": \"\"}}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_whose_time_is_not_a_number_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": \"APPLIED\", \"detail\": \"\", \"applied_at\": \"2027-01-15T08:00:00Z\"}}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "initial_data_whose_time_is_a_boolean_is_no_status",
+      "about": "A 200 that is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"initial_data\": {\"state\": \"APPLIED\", \"detail\": \"\", \"applied_at\": true}}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_bare_infinity_is_not_json",
+      "about": "JSON has no such token, so the answer is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": Infinity, \"operations\": []}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_bare_nan_is_not_json",
+      "about": "JSON has no such token, so the answer is no status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"operations\": [], \"compatibility\": NaN}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_404_is_a_workspace_from_before_the_routes",
+      "about": "A shell from before the routes has no such route.",
+      "steps": [
+        {
+          "answer": {
+            "status": 404,
+            "body": "{\"detail\": \"Not Found\"}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_404_is_never_read_as_a_status",
+      "about": "Only a 200 carries a status.",
+      "steps": [
+        {
+          "answer": {
+            "status": 404,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 2}"
+          },
+          "reading": {
+            "kind": "OLDER_TEMPLATE"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_fault_is_a_workspace_that_was_not_reached",
+      "about": "A fault says nothing of the template.",
+      "steps": [
+        {
+          "answer": {
+            "status": 500,
+            "body": "{\"detail\": \"boom\"}"
+          },
+          "reading": {
+            "kind": "NOT_REACHED"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_redirect_is_a_workspace_that_was_not_reached",
+      "about": "A sign-in page's redirect is not the workspace's answer.",
+      "steps": [
+        {
+          "answer": {
+            "status": 302,
+            "body": ""
+          },
+          "reading": {
+            "kind": "NOT_REACHED"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_refusal_is_a_workspace_that_was_not_reached",
+      "about": "Anything but a 200 or a 404.",
+      "steps": [
+        {
+          "answer": {
+            "status": 401,
+            "body": "{\"detail\": \"Sign in\"}"
+          },
+          "reading": {
+            "kind": "NOT_REACHED"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an_empty_success_is_a_workspace_that_was_not_reached",
+      "about": "Anything but a 200 or a 404.",
+      "steps": [
+        {
+          "answer": {
+            "status": 204,
+            "body": ""
+          },
+          "reading": {
+            "kind": "NOT_REACHED"
+          }
+        }
+      ]
+    },
+    {
+      "name": "no_answer_is_a_workspace_that_was_not_reached",
+      "about": "A workspace never read is not too new.",
+      "steps": [
+        {
+          "answer": null,
+          "reading": {
+            "kind": "NOT_REACHED"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_workspace_read_as_too_new_stays_so_while_its_status_goes_unanswered",
+      "about": "Some of what a client does inside a workspace asks no status first.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 2}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        },
+        {
+          "answer": null,
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        },
+        {
+          "answer": {
+            "status": 502,
+            "body": ""
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_workspace_read_as_too_new_stays_so_while_it_answers_no_status",
+      "about": "An answer that is no status says nothing of the template.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": \"1\", \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"]}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        },
+        {
+          "answer": {
+            "status": 404,
+            "body": ""
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        },
+        {
+          "answer": {
+            "status": 200,
+            "body": "<html></html>"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a_status_the_reader_knows_ends_too_new",
+      "about": "A reader forgets it only on a status that reads as one the client knows.",
+      "steps": [
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 2}"
+          },
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        },
+        {
+          "answer": null,
+          "reading": {
+            "kind": "TOO_NEW"
+          }
+        },
+        {
+          "answer": {
+            "status": 200,
+            "body": "{\"schema\": 1, \"template_ref\": \"minds-v0.4.1\", \"operations\": [\"backups.read\", \"sharing.read\", \"update.settings.write\"], \"compatibility\": 1}"
+          },
+          "reading": {
+            "kind": "SERVED",
+            "template_ref": "minds-v0.4.1",
+            "operations": [
+              "backups.read",
+              "sharing.read",
+              "update.settings.write"
+            ],
+            "compatibility": 1,
+            "initial_data": null
+          }
+        },
+        {
+          "answer": null,
+          "reading": {
+            "kind": "NOT_REACHED"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -25,6 +25,11 @@ closes both:
   discovery, and again for every machine at a fixed interval, so a laptop that
   wakes up catches up within it.
 
+A machine that keeps its own requests and their verdicts is left out of all of
+this (:mod:`imbue.minds.desktop_client.latchkey.machine_requests`): it keeps
+no records for the desktops to sync against, this desktop's gateway holds
+none of its requests, and a verdict is given on the machine itself.
+
 Everything that touches a machine goes through
 :class:`~imbue.minds.desktop_client.latchkey.machine_access.MachineAccess`, so
 a workspace whose agents run on this computer is left alone: its requests never
@@ -32,6 +37,9 @@ went through a machine. What this desktop files or drops goes through its own
 gateway, whose follow stream then carries the change to every surface, so
 nothing here signals the UI itself.
 """
+
+# CLEANUP: delete this module in phase 14 of specs/web-desktop-consolidation/spec.md, once every machine
+# keeps its own requests.
 
 import threading
 import time
@@ -67,6 +75,8 @@ from imbue.mngr.utils.thread_cleanup import start_mngr_thread
 from imbue.mngr_latchkey.devices import DesktopDeviceId
 from imbue.mngr_latchkey.filed_permission_requests import FiledPermissionRequest
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
+from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import permissions_path_for_host
 
 # How often every known machine is synced, whatever discovery reported in
@@ -222,14 +232,14 @@ class MachineRequestSync(MutableModel):
         Nothing for a request whose agent runs on this computer, or on a machine
         this computer has not provisioned: neither went through a machine.
         Nothing either for a machine recorded as newer than this build manages,
-        which is sent no command.
+        which is sent no command, or for one that keeps its own requests.
         """
         try:
             host_id = self.access.machine_host_for(str(filing_agent_id))
         except MachineUnreachableError as e:
             logger.warning("Could not tell which machine filed permission request {}: {}", request_id, e)
             return
-        if host_id is None:
+        if host_id is None or self._is_machine_keeping_its_own_requests(host_id):
             return
         if self.access.is_machine_recorded_as_newer(host_id):
             logger.debug(
@@ -284,7 +294,7 @@ class MachineRequestSync(MutableModel):
 
         A machine recorded as newer than this build manages is left out: it is
         sent no command, and it keeps no request for this desktop, which does
-        not announce itself to it.
+        not announce itself to it. So is a machine that keeps its own requests.
         """
         workspace_agent_id_by_host_id: dict[HostId, str] = {}
         for workspace_agent_id in self.access.backend_resolver.list_active_workspace_ids():
@@ -307,8 +317,22 @@ class MachineRequestSync(MutableModel):
                     )
                 continue
             self._skipped_newer_host_ids.discard(host_id)
+            if self._is_machine_keeping_its_own_requests(host_id):
+                continue
             workspace_agent_id_by_host_id[host_id] = str(workspace_agent_id)
         return workspace_agent_id_by_host_id
+
+    def _is_machine_keeping_its_own_requests(self, host_id: HostId) -> bool:
+        """Whether the host's machine keeps its requests and their verdicts itself, so there is nothing to sync.
+
+        A record that cannot be read counts as such a machine: nothing is
+        filed or dropped for a host whose requests may be the machine's own.
+        """
+        try:
+            return is_host_policy_this_computers_own(self.access.latchkey.plugin_data_dir, host_id)
+        except LatchkeyStoreError as e:
+            logger.warning("Could not tell whether the machine of host {} keeps its own requests: {}", host_id, e)
+            return True
 
     def _sync_machine(self, workspace_agent_id: str, host_id: HostId) -> None:
         """Bring this desktop's requests for one host in step with its machine's records, in one exchange.

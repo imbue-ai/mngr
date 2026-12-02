@@ -1,0 +1,35 @@
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// While this file is in the plugin's directory, every latchkey command that
+// loads the plugin waits. The wait ends by itself after a while, so a test
+// that fails before it removes the file leaves nothing waiting.
+const HOLD_PATH = join(dirname(fileURLToPath(import.meta.url)), 'hold');
+
+// A stand-in for a latchkey plugin: it adds one service, under the name a pinned plugin adds it under.
+export default async function plugin(sdk) {
+  for (let waits = 0; existsSync(HOLD_PATH) && waits < 600; waits += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  class StandIn extends sdk.Service {
+    name = '__SERVICE_NAME__';
+    displayName = '__DISPLAY_NAME__';
+    baseApiUrls = ['https://__SERVICE_NAME__.invalid/'];
+    loginUrl = 'https://__SERVICE_NAME__.invalid/login';
+    info = 'A stand-in for the plugin of the same name.';
+    credentialCheckCurlArguments = ['https://__SERVICE_NAME__.invalid/'];
+
+    setCredentialsExample(serviceName) {
+      return `latchkey auth set ${serviceName} -H "Cookie: <cookie>"`;
+    }
+
+    async checkApiCredentials(apiCredentials) {
+      if (__IS_CHECK_BROKEN__) {
+        throw new Error('The stand-in cannot ask whether an account works.');
+      }
+      return super.checkApiCredentials(apiCredentials);
+    }
+  }
+  return { latchkeyVersion: '^3.15.0', services: [new StandIn()] };
+}

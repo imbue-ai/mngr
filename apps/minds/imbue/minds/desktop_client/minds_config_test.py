@@ -33,6 +33,41 @@ def test_onboarding_complete_defaults_false_and_round_trips(tmp_path: Path) -> N
     assert _make_config(tmp_path).get_is_onboarding_complete() is True
 
 
+def test_a_declined_master_password_is_kept_for_the_account_that_declined(tmp_path: Path) -> None:
+    config = _make_config(tmp_path)
+    assert config.get_is_master_password_declined_for_local_backups("user-a") is False
+
+    config.set_is_master_password_declined_for_local_backups("user-a", True)
+
+    reread = _make_config(tmp_path)
+    assert reread.get_is_master_password_declined_for_local_backups("user-a") is True
+    assert reread.get_is_master_password_declined_for_local_backups("user-b") is False
+
+
+def test_a_declined_master_password_is_forgotten_for_that_account_alone(tmp_path: Path) -> None:
+    config = _make_config(tmp_path)
+    config.set_is_master_password_declined_for_local_backups("user-a", True)
+    config.set_is_master_password_declined_for_local_backups("user-b", True)
+
+    config.set_is_master_password_declined_for_local_backups("user-a", False)
+
+    reread = _make_config(tmp_path)
+    assert reread.get_is_master_password_declined_for_local_backups("user-a") is False
+    assert reread.get_is_master_password_declined_for_local_backups("user-b") is True
+
+
+def test_recording_an_answer_that_is_already_recorded_writes_nothing(tmp_path: Path) -> None:
+    config = WriteCountingMindsConfig(data_dir=tmp_path)
+    config.set_is_master_password_declined_for_local_backups("user-a", True)
+    write_count_after_the_answer = config.write_count
+
+    config.set_is_master_password_declined_for_local_backups("user-a", True)
+    config.set_is_master_password_declined_for_local_backups("user-b", False)
+
+    assert config.write_count == write_count_after_the_answer
+    assert config.get_is_master_password_declined_for_local_backups("user-a") is True
+
+
 def test_browser_import_offered_defaults_false_and_round_trips(tmp_path: Path) -> None:
     config = _make_config(tmp_path)
     assert config.get_is_browser_import_offered() is False
@@ -456,6 +491,17 @@ def test_an_unusable_stored_workspace_setting_reads_as_following_the_app(tmp_pat
     assert config.get_workspace_auto_update_overrides() == {}
     assert config.get_workspace_auto_update_override("agent-a") is None
     assert config.get_workspace_auto_update_override("agent-c") is None
+
+
+def test_use_local_doorway_is_unset_until_the_file_holds_it(tmp_path: Path) -> None:
+    config = MindsConfig(data_dir=tmp_path)
+    assert config.get_use_local_doorway() is None
+
+    (tmp_path / "config.toml").write_text("use_local_doorway = true\n")
+    assert config.get_use_local_doorway() is True
+
+    (tmp_path / "config.toml").write_text("use_local_doorway = false\n")
+    assert config.get_use_local_doorway() is False
 
 
 @pytest.mark.witnesses(

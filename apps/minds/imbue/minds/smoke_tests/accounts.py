@@ -11,13 +11,16 @@ because teardown drives them in one pass: release what the run leased, then
 delete the account that leased it.
 """
 
+import json
 import threading
 import time
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 from typing import Final
+from typing import assert_never
 from urllib.parse import quote
 
 import httpx2
@@ -30,8 +33,12 @@ from pydantic import ValidationError
 from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.session_store import derive_user_id_prefix
+from imbue.minds.envs.primitives import DevEnvName
 from imbue.minds.envs.primitives import VaultSecretNotFoundError
+from imbue.minds.envs.vault_reader import VaultPath
 from imbue.minds.envs.vault_reader import read_vault_kv
+from imbue.minds.envs.vault_reader import write_vault_kv
+from imbue.minds.smoke_tests.backend import persistent_account_file_or_none
 from imbue.minds.smoke_tests.data_types import SmokeAccountCredentials
 from imbue.minds.smoke_tests.data_types import SmokeAccountDeletionReport
 from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_EMAIL_VAULT_KEY
@@ -46,6 +53,7 @@ from imbue.minds.smoke_tests.primitives import SmokeSignInRefusedError
 from imbue.minds.smoke_tests.primitives import persistent_account_vault_dir
 from imbue.minds.smoke_tests.wire_types import SmokeWorkspaceRecord
 from imbue.minds.smoke_tests.wire_types import SmokeWorkspaceRecordState
+from imbue.mngr_imbue_cloud.primitives import tier_for_env_name
 from imbue.mngr_imbue_cloud.wire import validate_wire
 
 # Sent on every request a smoke run makes.
@@ -66,6 +74,8 @@ _RUNNING_WORKSPACE_STATUS: Final[str] = "running"
 _STOPPED_WORKSPACE_STATUS: Final[str] = "stopped"
 _WORKSPACE_POLL_SECONDS: Final[float] = 10.0
 _FIRST_SERVER_ERROR_STATUS: Final[int] = 500
+# The persistent account file holds a password, so only its owner may read it.
+_ACCOUNT_FILE_MODE: Final[int] = 0o600
 
 
 @pure
@@ -99,18 +109,62 @@ def persistent_account_credentials_from_env_or_none(environ: Mapping[str, str]) 
     return SmokeAccountCredentials(email=NonEmptyStr(email), password=SecretStr(password))
 
 
-def read_persistent_account_credentials_or_none(tier: str) -> SmokeAccountCredentials | None:
-    """The tier's stored persistent-account credentials, or None when the tier has none yet."""
-    vault_dir = persistent_account_vault_dir(tier)
+def persistent_account_store(env_name: DevEnvName) -> Path | VaultPath:
+    """Where ``env_name``'s persistent-account credentials are kept: a dev or ci env's own file, else its tier's Vault entry."""
+    account_file = persistent_account_file_or_none(env_name)
+    if account_file is not None:
+        return account_file
+    return persistent_account_vault_dir(tier_for_env_name(str(env_name)))
+
+
+def _read_persistent_account_file(account_file: Path) -> dict[str, str]:
     try:
-        values = read_vault_kv(vault_dir)
-    except VaultSecretNotFoundError:
-        return None
+        parsed = json.loads(account_file.read_text())
+    except json.JSONDecodeError as exc:
+        raise SmokeAccountError(f"The persistent smoke account file {account_file} is not JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise SmokeAccountError(
+            f"The persistent smoke account file {account_file} holds a {type(parsed).__name__}, expected an object."
+        )
+    return {str(key): str(value) for key, value in parsed.items()}
+
+
+def read_persistent_account_credentials_or_none(env_name: DevEnvName) -> SmokeAccountCredentials | None:
+    """The env's stored persistent-account credentials, or None when it has none yet."""
+    match persistent_account_store(env_name):
+        case Path() as account_file:
+            if not account_file.is_file():
+                return None
+            values = _read_persistent_account_file(account_file)
+        case VaultPath() as vault_dir:
+            try:
+                values = read_vault_kv(vault_dir)
+            except VaultSecretNotFoundError:
+                return None
+        case _ as unreachable:
+            assert_never(unreachable)
     email = values.get(PERSISTENT_ACCOUNT_EMAIL_VAULT_KEY, "")
     password = values.get(PERSISTENT_ACCOUNT_PASSWORD_VAULT_KEY, "")
     if not email or not password:
         return None
     return SmokeAccountCredentials(email=NonEmptyStr(email), password=SecretStr(password))
+
+
+def write_persistent_account_credentials(env_name: DevEnvName, credentials: SmokeAccountCredentials) -> None:
+    """Store the env's persistent-account credentials where :func:`read_persistent_account_credentials_or_none` reads them."""
+    values = {
+        PERSISTENT_ACCOUNT_EMAIL_VAULT_KEY: str(credentials.email),
+        PERSISTENT_ACCOUNT_PASSWORD_VAULT_KEY: credentials.password.get_secret_value(),
+    }
+    match persistent_account_store(env_name):
+        case Path() as account_file:
+            account_file.touch(mode=_ACCOUNT_FILE_MODE)
+            account_file.chmod(_ACCOUNT_FILE_MODE)
+            account_file.write_text(json.dumps(values, indent=2, sort_keys=True))
+        case VaultPath() as vault_dir:
+            write_vault_kv(vault_dir, values)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def create_test_account(

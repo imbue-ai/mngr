@@ -48,7 +48,7 @@ from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
-from imbue.minds.desktop_client.agent_creator import make_workspace_probe_client
+from imbue.minds.desktop_client.workspace_service_route import make_workspace_probe_client
 from imbue.minds.errors import MindError
 from imbue.mngr.primitives import AgentId
 

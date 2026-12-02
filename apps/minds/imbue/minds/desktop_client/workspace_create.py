@@ -28,11 +28,11 @@ from imbue.minds.desktop_client.connections.data_types import ConnectionView
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
 from imbue.minds.desktop_client.connections.primitives import connection_backend_from_name
 from imbue.minds.desktop_client.connections.primitives import is_region_pinned_for_backend
-from imbue.minds.desktop_client.error_notifications import build_workspace_system_event_card
 from imbue.minds.desktop_client.forward_identity import ForwardIdentityPublisher
 from imbue.minds.desktop_client.identity_records import IdentityCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ActiveShareCache
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.notification_feed import NotificationFeed
 from imbue.minds.desktop_client.region_preference import GeoLocationCache
@@ -51,6 +51,9 @@ from imbue.minds.desktop_client.sharing_handler import ShareQuotaExceededError
 from imbue.minds.desktop_client.sharing_handler import SharingError
 from imbue.minds.desktop_client.sharing_handler import enable_web_access_for_workspace
 from imbue.minds.desktop_client.state import get_state
+from imbue.minds.desktop_client.workspace_event_card import build_workspace_system_event_card
+from imbue.minds.desktop_client.workspace_record_changes import AccountKeyState
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.errors import MindsConfigError
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.minds.primitives import BackupProvider
@@ -246,13 +249,14 @@ class OnCreatedCallback(MutableModel):
     """Callable that records the workspace<->account association.
 
     ``__call__`` is the single hook that runs once the inner ``mngr create``
-    has returned the canonical ``AgentId`` -- before this refactor Imbue Studio
-    pre-generated an id and associated it with the account synchronously
-    in the route handler, but for imbue_cloud agents that pre-generated
-    id is fictional (the lease forces it back to the pool host's pre-baked
-    id), so the association ended up keyed under a phantom row. We now
-    do the ``associate_workspace`` call here, where ``agent_id`` is
-    guaranteed canonical.
+    has returned the canonical ``AgentId``. An id generated before the create
+    is fictional for imbue_cloud agents (the lease forces it back to the pool
+    host's pre-baked id), and an association made in the route handler would
+    be keyed under a phantom row. The agent creator runs the hook once the
+    workspace has confirmed its initial data, and also for a workspace that
+    was made and did not confirm it. It runs before the create's last step,
+    which asks the connector for a repository that it issues only to a
+    workspace whose record exists.
 
     Sharing is machine-level and user-initiated in the self-hosted relay
     design, so nothing tunnel-related happens at create time anymore.
@@ -383,6 +387,19 @@ class WebAccessEnabler(MutableModel):
         frozen=True,
         description="Marks the workspace shared for the forward once the share is up (captured in the request context)",
     )
+    machine_operator: MachineOperator | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Tells the doorway that serves the workspace that it has web access once the share is up (captured "
+            "in the request context)"
+        ),
+    )
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Calls the new workspace's own routes for its share state (captured in the request context)",
+    )
 
     def __call__(self, agent_id: AgentId, host_id: HostId) -> None:
         try:
@@ -396,6 +413,8 @@ class WebAccessEnabler(MutableModel):
                 client_env_config=self.client_env_config,
                 identity_cache=self.identity_cache,
                 forward_identity=self.forward_identity,
+                machine_operator=self.machine_operator,
+                workspace_routes=self.workspace_routes,
             )
         except ShareQuotaExceededError as exc:
             logger.warning("Could not enable web access for {}: {}", agent_id, exc)
@@ -440,11 +459,16 @@ class WebAccessEnabler(MutableModel):
 
 
 class CreateOnCreatedCallback(MutableModel):
-    """Post-create-attempt hook: account association, optional web access, then region persistence.
+    """A create's two hooks: the account association, and then optional web access and region persistence.
 
-    Composing these effects into one callable (rather than a nested closure
-    at each create call site) keeps the shared create orchestration in one place
-    and out of the route handlers.
+    ``write_record`` is the association, which the agent creator runs before the
+    create's last step and before it is DONE, and before it fails a create whose
+    workspace was made and did not confirm its settings. Calling the object runs the rest,
+    once the create is DONE: neither web access nor the remembered region is
+    part of the create, and neither holds the redirect back. Composing these
+    effects into one object (rather than a nested closure at each create call
+    site) keeps the shared create orchestration in one place and out of the
+    route handlers.
     """
 
     base_callback: OnCreatedCallback | None = Field(
@@ -467,11 +491,13 @@ class CreateOnCreatedCallback(MutableModel):
         description="Brings sharing up post-create when the form's web-access toggle was on.",
     )
 
-    def __call__(self, agent_id: AgentId, host_id: HostId) -> None:
+    def write_record(self, agent_id: AgentId, host_id: HostId) -> None:
         if self.base_callback is not None:
             self.base_callback(agent_id, host_id)
-        # Web access rides on the association above (the share flows resolve
-        # the owning account through it), so it runs after.
+
+    def __call__(self, agent_id: AgentId, host_id: HostId) -> None:
+        # Web access rides on the association ``write_record`` made (the share
+        # flows resolve the owning account through it), so it runs after.
         if self.web_access_enabler is not None:
             self.web_access_enabler(agent_id, host_id)
         persist_region_for_launch_mode(self.minds_config, self.launch_mode, self.region)
@@ -504,6 +530,8 @@ def _build_web_access_enabler(launch_mode: LaunchMode, is_web_access_enabled: bo
         active_share_cache=get_state().active_share_cache,
         identity_cache=get_state().identity_cache,
         forward_identity=get_state().forward_identity,
+        machine_operator=get_state().machine_operator,
+        workspace_routes=get_state().workspace_routes_client,
     )
 
 
@@ -522,7 +550,7 @@ def build_create_on_created_callback(
     # The connection instance the create addresses (None for every other compute).
     connection_instance_name: str | None = None,
 ) -> CreateOnCreatedCallback:
-    """Build the composed post-create-attempt callback (association + web access + region persistence)."""
+    """Build a create's hooks: the association (``write_record``), and web access + region persistence after it."""
     return CreateOnCreatedCallback(
         base_callback=build_on_created_callback(
             account_id,
@@ -566,6 +594,119 @@ def build_on_created_callback(
         color=color,
         is_cloud_row=is_cloud_row,
         provider_kind=provider_kind,
+    )
+
+
+# The master password question (specs/master-password/spec.md, section 5.11)
+
+CREATE_ERROR_CODE_MASTER_PASSWORD_REQUIRED: Final[str] = "master_password_required"
+
+# Worded for an agent to pass on to the user: an agent cannot be asked the question, and must never be handed
+# a master password.
+MASTER_PASSWORD_REQUIRED_FOR_CREATE_MESSAGE: Final[str] = (
+    "The backups of a workspace that is not on Imbue Cloud, such as one on this computer, can be restored "
+    "from another computer only if its account has a master password, and this account has none. "
+    "The user sets one in Imbue Studio under Settings > Accounts, in this account's card, or declines by "
+    "creating such a workspace themselves once, in the app. "
+    "A create with backups off (backup_provider CONFIGURE_LATER) or on Imbue Cloud (launch_mode IMBUE_CLOUD) "
+    "needs no answer."
+)
+
+
+@pure
+def is_master_password_question_raised_by_backups(
+    # The key state of the account the workspace is under; None for a workspace under no account.
+    account_key_state: AccountKeyState | None,
+    is_on_imbue_cloud: bool,
+) -> bool:
+    """Whether backing a workspace up raises the question of setting a master password.
+
+    It does when the workspace is under an account that has none and is not
+    on Imbue Cloud: its backup credentials then stay on this device, and
+    nobody can restore the backups once the device is lost. A create with
+    backups raises it of the workspace it is about to make, and the Backup
+    page of a workspace whose backups are turned on later.
+    """
+    return account_key_state is AccountKeyState.DEFAULT and not is_on_imbue_cloud
+
+
+# Worded for an agent to pass on to the user, as the sentence above is.
+OWN_STORAGE_NEEDS_MASTER_PASSWORD_FOR_CREATE_MESSAGE: Final[str] = (
+    "The backups of a workspace on Imbue Cloud can go to storage of the user's own only if its account has a "
+    "master password, and this account has none: the copy of that storage's keys kept with the account would "
+    "be readable by Imbue. "
+    "The user sets one in Imbue Studio under Settings > Accounts, in this account's card. "
+    "A create that backs up to Imbue Studio's storage (backup_provider IMBUE_CLOUD), or with backups off "
+    "(backup_provider CONFIGURE_LATER), needs none."
+)
+
+
+@pure
+def is_own_storage_refused_by_create(
+    # The key state of the account the workspace is created under; None for a create under no account.
+    account_key_state: AccountKeyState | None,
+    launch_mode: LaunchMode,
+    backup_provider: BackupProvider,
+) -> bool:
+    """Whether a create may not send its backups to storage of the user's own.
+
+    It may not when the workspace is on Imbue Cloud under an account that has
+    no master password: the encrypted part of its record, which carries its
+    backup credentials, is then sealed under a key the connector can derive
+    (``specs/web-desktop-consolidation/phase_5_web_backups.md``, section 4.9).
+    """
+    return (
+        account_key_state is AccountKeyState.DEFAULT
+        and launch_mode is LaunchMode.IMBUE_CLOUD
+        and backup_provider is BackupProvider.API_KEY
+    )
+
+
+def account_key_state_for_backups_question(
+    session_store: MultiAccountSessionStore | None, account_id: str
+) -> AccountKeyState | None:
+    """The key state of the account a workspace is recorded under.
+
+    None for a workspace under no account, and on an app that keeps no
+    account records, where a workspace is recorded under none.
+    """
+    if not account_id or session_store is None or session_store.record_store is None:
+        return None
+    return session_store.record_store.key_state_of_account(account_id)
+
+
+def is_master_password_answer_awaited_for_backups(
+    session_store: MultiAccountSessionStore | None,
+    minds_config: MindsConfig | None,
+    account_id: str,
+    is_on_imbue_cloud: bool,
+) -> bool:
+    """Whether backing up a workspace under the account waits on its owner's answer to the master password question.
+
+    The owner answers by setting a master password, after which the question
+    is no longer raised, or with "Not now", which this device keeps for the
+    account.
+    """
+    account_key_state = account_key_state_for_backups_question(session_store, account_id)
+    if not is_master_password_question_raised_by_backups(account_key_state, is_on_imbue_cloud):
+        return False
+    return minds_config is None or not minds_config.get_is_master_password_declined_for_local_backups(account_id)
+
+
+def is_create_awaiting_master_password_answer(
+    session_store: MultiAccountSessionStore | None,
+    minds_config: MindsConfig | None,
+    account_id: str,
+    launch_mode: LaunchMode,
+    backup_provider: BackupProvider,
+) -> bool:
+    """Whether a create is refused until its account's owner has answered the master password question.
+
+    A create with backups off raises no question: backups that are turned on
+    later raise it then.
+    """
+    return backup_provider is not BackupProvider.CONFIGURE_LATER and is_master_password_answer_awaited_for_backups(
+        session_store, minds_config, account_id, is_on_imbue_cloud=launch_mode is LaunchMode.IMBUE_CLOUD
     )
 
 

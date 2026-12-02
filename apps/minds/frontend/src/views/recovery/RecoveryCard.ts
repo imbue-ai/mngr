@@ -19,6 +19,7 @@
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
+import { getPlatform } from "../../platform/current";
 import { Button } from "../components/Button";
 import { CopyField } from "../components/Layout";
 import { Collapsible } from "../components/Collapsible";
@@ -503,7 +504,7 @@ export function RecoveryCardBody(): m.Component<RecoveryCardAttrs> {
                   m("li", line),
                 ),
               ),
-              errors.length > 0
+              errors.length > 0 || !getPlatform().capabilities.hasOperationLogs
                 ? null
                 : m("div", { class: "type-helper self-start" }, [
                     m(ErrorDetailsToggle, {

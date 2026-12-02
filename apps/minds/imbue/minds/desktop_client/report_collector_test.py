@@ -7,13 +7,22 @@ import pytest
 from pydantic import TypeAdapter
 from sentry_sdk.types import Event
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.sentry.testing import capturing_sentry_client
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
+from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
+from imbue.minds.desktop_client.report_collector import _collect_for_report
 from imbue.minds.desktop_client.report_collector import _report_title
 from imbue.minds.desktop_client.report_collector import build_bug_report
 from imbue.minds.desktop_client.report_collector import parse_attachment_flags
 from imbue.minds.desktop_client.report_collector import submit_bug_report
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
+from imbue.minds.desktop_client.state import get_state
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.workspace_diagnostics import WorkspaceCollectionResult
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.mngr.primitives import AgentId
 
 _REPORT_ADAPTER: Final[TypeAdapter[dict[str, Any]]] = TypeAdapter(dict[str, Any])
 
@@ -210,3 +219,30 @@ def test_parse_attachment_flags_reads_the_two_fields_independently() -> None:
 )
 def test_parse_attachment_flags_reads_a_flag_value(value: Any, expected: bool) -> None:
     assert parse_attachment_flags({"include_logs": value, "include_transcript": value}) == (expected, expected)
+
+
+def test_no_collector_is_run_in_a_workspace_that_is_too_new_and_the_report_carries_the_note_saying_so(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    requests, too_new_routes = too_new_workspace_routes_client()
+    _client, app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        root_concurrency_group=root_concurrency_group,
+        workspace_routes_client=too_new_routes,
+    )
+    staging_dir = tmp_path / "staging"
+    staging_dir.mkdir()
+
+    with app.app_context():
+        result = _collect_for_report(
+            get_state(),
+            workspace_agent_id=str(AgentId.generate()),
+            include_logs=True,
+            include_transcript=True,
+            staging_dir=staging_dir,
+        )
+
+    assert result == WorkspaceCollectionResult(note=NEWER_WORKSPACE_SENTENCE)
+    assert list(staging_dir.iterdir()) == []
+    assert workspace_route_requests(requests) == []

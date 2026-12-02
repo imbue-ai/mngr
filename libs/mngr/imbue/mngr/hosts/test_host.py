@@ -140,7 +140,7 @@ def test_write_file_over_a_real_transport_lands_a_large_file_with_its_mode_throu
     (command,) = server.exec_commands
     shell, flag, chain = shlex.split(command)
     assert (shell, flag) == ("sh", "-c")
-    assert chain.startswith(f"mkdir -p {shlex.quote(str(destination.parent))} && cat > ")
+    assert chain.startswith(f"mkdir -p {shlex.quote(str(destination.parent))} && (umask 077 && cat > ")
     assert chain.endswith(shlex.quote(str(destination)))
 
 
@@ -2070,6 +2070,33 @@ def test_provision_agent_upload_files(host_with_temp_dir: tuple[Host, Path], tmp
     assert remote_path.read_text() == "uploaded content"
 
 
+def test_provision_agent_writes_an_upload_that_names_a_mode_with_that_mode(
+    host_with_temp_dir: tuple[Host, Path], tmp_path: Path
+) -> None:
+    host, temp_dir = host_with_temp_dir
+    agent = _create_minimal_agent(host, temp_dir)
+    local_file = tmp_path / "source" / "token.json"
+    local_file.parent.mkdir(parents=True)
+    local_file.write_text("a credential")
+    # The source is readable by everyone, so the mode on the host is the one the upload names.
+    local_file.chmod(0o644)
+    remote_path = temp_dir / "provision_test" / "token.json"
+
+    options = CreateAgentOptions(
+        name=AgentName("prov-upload-mode"),
+        agent_type=AgentTypeName("generic"),
+        command=CommandString("sleep 1"),
+        provisioning=AgentProvisioningOptions(
+            upload_files=(UploadFileSpec.from_string(f"{local_file}:{remote_path}:0600"),),
+        ),
+    )
+
+    host.provision_agent(agent, options, host.mngr_ctx)
+
+    assert remote_path.read_text() == "a credential"
+    assert stat.S_IMODE(remote_path.stat().st_mode) == 0o600
+
+
 def test_provision_agent_extra_provision_commands(host_with_temp_dir: tuple[Host, Path]) -> None:
     """Test that provision_agent runs extra provision commands."""
     host, temp_dir = host_with_temp_dir
@@ -3741,6 +3768,45 @@ def test_git_transfer_remote_to_remote(
     log_result = target_host.execute_idempotent_command("git log --oneline", cwd=target_path)
     assert log_result.success
     assert "Initial commit" in log_result.stdout
+
+
+@pytest.mark.rsync
+def test_copy_local_directory_carries_a_files_permissions_over(host_with_temp_dir: tuple[Host, Path]) -> None:
+    """An upload that names a mode is staged with it, and relies on the transfer to carry it over."""
+    host, temp_dir = host_with_temp_dir
+    source_path = temp_dir / "staged_with_modes"
+    source_path.mkdir()
+    (source_path / "token.json").write_text("a credential")
+    (source_path / "token.json").chmod(0o600)
+    target_path = temp_dir / "target_with_modes"
+    target_path.mkdir()
+    (target_path / "token.json").write_text("an older credential")
+    (target_path / "token.json").chmod(0o644)
+
+    host.copy_local_directory(source_path, target_path, None)
+
+    assert (target_path / "token.json").read_text() == "a credential"
+    assert stat.S_IMODE((target_path / "token.json").stat().st_mode) == 0o600
+
+
+@pytest.mark.rsync
+def test_copy_local_directory_gives_the_target_directory_the_source_directorys_permissions(
+    host_with_temp_dir: tuple[Host, Path],
+) -> None:
+    """The transfer carries the source directory's own permissions over as well, so the directory a batch
+    upload lands in ends with the mode of the directory its files were staged in."""
+    host, temp_dir = host_with_temp_dir
+    source_path = temp_dir / "staged_in_a_private_directory"
+    source_path.mkdir()
+    source_path.chmod(0o700)
+    (source_path / "document.json").write_text("a document")
+    target_path = temp_dir / "target_others_can_enter"
+    target_path.mkdir()
+    target_path.chmod(0o755)
+
+    host.copy_local_directory(source_path, target_path, None)
+
+    assert stat.S_IMODE(target_path.stat().st_mode) == 0o700
 
 
 @pytest.mark.rsync

@@ -12,3 +12,9 @@ class PermissionsFormatVersion(NonNegativeInt):
     """The format one host's policy is written in; 0 when it was never stamped."""
 
     ...
+
+
+class DebianArchitecture(NonEmptyStr):
+    """A Debian architecture as ``dpkg --print-architecture`` names it, such as ``amd64`` or ``arm64``."""
+
+    ...

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { jsonResponse, memoryStorage } from "../testing";
+import { jsonResponse, memoryStorage, platformOverFetch } from "../testing";
 import {
   HelpModel,
   setPendingHelpLaunch,
@@ -60,7 +60,7 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
     // The user asked to report, so the agent mode is not the default even
     // where it is offered.
     expect(model.mode).toBe("report");
@@ -86,7 +86,7 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
     model.description = "it broke";
 
     await model.submit();
@@ -101,7 +101,7 @@ describe("HelpModel", () => {
       errorDetails: "HTTP 500\nrename failed",
     });
     const { calls, fetcher } = recordingFetcher({ ok: true });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
     model.mode = "agent";
     model.description = "fix the rename";
 
@@ -123,7 +123,7 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
 
     await model.submit();
 
@@ -142,7 +142,7 @@ describe("HelpModel", () => {
       errorDetails: "HTTP 500\nrename failed",
     });
     const { calls, fetcher } = recordingFetcher({ ok: true });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
     model.mode = "agent";
 
     await model.submit();
@@ -163,7 +163,7 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
 
     await model.submit();
 
@@ -180,8 +180,8 @@ describe("HelpModel", () => {
   it("stays open to an arriving report after an empty Send, but not after a failed one", async () => {
     const model = new HelpModel({
       storage: memoryStorage(),
-      fetcher: () =>
-        Promise.resolve(jsonResponse({ error: "upstream down" }, 502)),
+      platform: platformOverFetch(() =>
+        Promise.resolve(jsonResponse({ error: "upstream down" }, 502))),
     });
 
     await model.submit();
@@ -201,7 +201,7 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
     model.description = "it broke";
     model.setRemoteAccessAllowed(true);
 
@@ -221,12 +221,12 @@ describe("HelpModel", () => {
     let fetchCount = 0;
     const model = new HelpModel({
       storage: memoryStorage(),
-      fetcher: () => {
+      platform: platformOverFetch(() => {
         fetchCount += 1;
         return new Promise<Response>((resolve) => {
           resolveResponse = resolve;
         });
-      },
+      }),
     });
     model.description = "it broke";
 
@@ -248,7 +248,7 @@ describe("HelpModel", () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     const model = new HelpModel({
       storage: memoryStorage(),
-      fetcher: (url, init) => {
+      platform: platformOverFetch((url, init) => {
         calls.push({ url, body: JSON.parse(String(init?.body)) });
         if (url === "/help/assist")
           return Promise.resolve(
@@ -262,7 +262,7 @@ describe("HelpModel", () => {
             ),
           );
         return Promise.resolve(jsonResponse({ ok: true, event_id: "abc" }));
-      },
+      }),
     });
     model.description = "help me";
 
@@ -300,7 +300,7 @@ describe("HelpModel", () => {
     });
     const model = new HelpModel({
       storage: memoryStorage(),
-      fetcher: () => (answers.shift() as () => Promise<Response>)(),
+      platform: platformOverFetch(() => (answers.shift() as () => Promise<Response>)()),
     });
     model.description = "help me";
 
@@ -337,7 +337,7 @@ describe("HelpModel", () => {
     });
     const model = new HelpModel({
       storage: memoryStorage(),
-      fetcher: () => Promise.resolve((answers.shift() as () => Response)()),
+      platform: platformOverFetch(() => Promise.resolve((answers.shift() as () => Response)())),
     });
     model.description = "help me";
     const fallback =
@@ -375,10 +375,10 @@ describe("HelpModel", () => {
     let closed = false;
     const model = new HelpModel({
       storage: memoryStorage(),
-      fetcher: (_url, init) => {
+      platform: platformOverFetch((_url, init) => {
         sent.push(JSON.parse(String(init?.body)));
         return Promise.resolve(answers.shift() as Response);
-      },
+      }),
       onClose: () => {
         closed = true;
       },
@@ -403,7 +403,7 @@ describe("HelpModel", () => {
     let closed = false;
     const model = new HelpModel({
       storage: memoryStorage(),
-      fetcher: () => Promise.resolve(jsonResponse({ ok: true })),
+      platform: platformOverFetch(() => Promise.resolve(jsonResponse({ ok: true }))),
       onClose: () => {
         closed = true;
       },
@@ -460,10 +460,10 @@ describe("HelpModel", () => {
     const model = new HelpModel({
       storage: memoryStorage(),
       isWorkspaceOwned: (workspaceAgentId) => workspaceAgentId !== "agent-shared",
-      fetcher: (url, init) => {
+      platform: platformOverFetch((url, init) => {
         calls.push({ url, body: JSON.parse(String(init?.body)) });
         return Promise.resolve(jsonResponse({ ok: true, event_id: "abc123" }));
-      },
+      }),
     });
     model.description = "it broke";
 
@@ -481,7 +481,7 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), fetcher });
+    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
     model.description = "it broke";
     model.setTranscriptIncluded(false);
 

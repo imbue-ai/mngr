@@ -1,7 +1,9 @@
 import pytest
+from pydantic import ValidationError
 
 from imbue.mngr_imbue_cloud.data_types import BoxTierAudit
 from imbue.mngr_imbue_cloud.data_types import LeaseAttributes
+from imbue.mngr_imbue_cloud.data_types import SyncRekeyRequest
 from imbue.mngr_imbue_cloud.data_types import parse_imbue_cloud_build_args
 from imbue.mngr_imbue_cloud.primitives import FastMode
 
@@ -152,3 +154,40 @@ def test_box_tier_audit_is_exclusive_only_with_the_expected_keys_the_tier_ca_and
 def test_box_tier_audit_serializes_the_exclusivity_verdict() -> None:
     # The verdict is what `just server-audit` readers act on, so it must be in the JSON.
     assert _audit().model_dump(mode="json")["is_exclusive_to_tier"] is True
+
+
+_REKEY_REQUEST_NAMING_NO_KEY: dict[str, object] = {
+    "expected_wrapped_dek": "d3JhcHBlZA==",
+    "bundle": None,
+    "records": [{"workspace_id": "agent-1", "revision": 7, "encrypted_secrets": "cmVzZWFsZWQ="}],
+    "documents": [],
+}
+
+
+def test_rekey_request_takes_an_optional_sealing_key_check() -> None:
+    naming_no_key = SyncRekeyRequest.model_validate(_REKEY_REQUEST_NAMING_NO_KEY)
+    naming_its_key = SyncRekeyRequest.model_validate(
+        {**_REKEY_REQUEST_NAMING_NO_KEY, "sealing_key_check": "a2V5LWNoZWNr"}
+    )
+
+    assert naming_no_key.sealing_key_check is None
+    assert naming_its_key.sealing_key_check == "a2V5LWNoZWNr"
+    assert naming_its_key.model_dump(mode="json") == {
+        **_REKEY_REQUEST_NAMING_NO_KEY,
+        "sealing_key_check": "a2V5LWNoZWNr",
+    }
+
+
+@pytest.mark.parametrize("left_out", ["expected_wrapped_dek", "bundle", "records", "documents"])
+def test_rekey_request_still_requires_each_of_its_other_members(left_out: str) -> None:
+    request = {key: value for key, value in _REKEY_REQUEST_NAMING_NO_KEY.items() if key != left_out}
+
+    with pytest.raises(ValidationError) as exc_info:
+        SyncRekeyRequest.model_validate({**request, "sealing_key_check": "a2V5LWNoZWNr"})
+    assert [problem["loc"] for problem in exc_info.value.errors()] == [(left_out,)]
+
+
+def test_rekey_request_rejects_a_member_it_does_not_know() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        SyncRekeyRequest.model_validate({**_REKEY_REQUEST_NAMING_NO_KEY, "sealing_key_chek": "a2V5LWNoZWNr"})
+    assert [problem["loc"] for problem in exc_info.value.errors()] == [("sealing_key_chek",)]

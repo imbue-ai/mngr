@@ -2,7 +2,7 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AskAgentModel } from "../../models/assistChat";
-import { jsonResponse, mountInBody } from "../../testing";
+import { jsonResponse, mountInBody, platformOverFetch } from "../../testing";
 import {
   AskAgentButton,
   AskAgentFailure,
@@ -26,7 +26,7 @@ function mountButton(model: AskAgentModel): HTMLElement {
 
 /** A model whose every start gets `answer` back from the workspace. */
 function modelAnswering(answer: () => Promise<Response>): AskAgentModel {
-  return new AskAgentModel({ fetcher: answer, onStarted: () => undefined });
+  return new AskAgentModel({ platform: platformOverFetch(answer), onStarted: () => undefined });
 }
 
 /** An error notice carrying the ask as its action, with a failed start drawn
@@ -68,10 +68,10 @@ describe("AskAgentButton", () => {
     const requests: Array<{ url: string; body: unknown }> = [];
     const started = vi.fn();
     const model = new AskAgentModel({
-      fetcher: (url, init) => {
+      platform: platformOverFetch((url, init) => {
         requests.push({ url, body: JSON.parse(String(init?.body)) });
         return Promise.resolve(jsonResponse({ ok: true }));
-      },
+      }),
       onStarted: started,
     });
     const root = mountButton(model);
@@ -95,7 +95,7 @@ describe("AskAgentButton", () => {
   it("shows why the start failed under the button, with the workspace's verdict behind See details", async () => {
     const started = vi.fn();
     const model = new AskAgentModel({
-      fetcher: () =>
+      platform: platformOverFetch(() =>
         Promise.resolve(
           jsonResponse(
             {
@@ -104,7 +104,7 @@ describe("AskAgentButton", () => {
             },
             502,
           ),
-        ),
+        )),
       onStarted: started,
     });
     const root = mountButton(model);

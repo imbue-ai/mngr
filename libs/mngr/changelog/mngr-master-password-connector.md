@@ -1,0 +1,1 @@
+- The generated command docs follow the Imbue Cloud plugin: `imbue_cloud sync` lists its new `default-key`, `sealed-blobs` and `rekey` verbs, and `imbue_cloud sync bundle push` its `--if-absent` and `--if-wrapped-dek` options.

@@ -1,16 +1,13 @@
 // First-run onboarding transitions and the install's onboarding progress:
 // answer the error-reporting consent question, mark onboarding complete, and the
 // in-memory copy of "is this install past the start flow?" the home page's
-// redirect reads. Thin wrappers over the /ui/api/onboarding POSTs so the
-// pages stay declarative and the transitions are unit-testable.
+// redirect reads. Thin wrappers over the computer client's onboarding
+// methods so the pages stay declarative and the transitions are unit-testable.
 
-interface FetchLike {
-  (url: string, init?: RequestInit): Promise<Response>;
-}
-
-function defaultFetcher(url: string, init?: RequestInit): Promise<Response> {
-  return fetch(url, { credentials: "same-origin", ...init });
-}
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { jsonOf } from "../platform/answers";
+import { getPlatform } from "../platform/current";
 
 /**
  * Whether this install is past the first-run start flow, as this window knows
@@ -47,18 +44,12 @@ export const REPORTING_MORE_DETAIL = `We want you to know what you're saying yes
  *  it was recorded. */
 export async function recordErrorReportingConsent(
   isReportingAllowed: boolean,
-  fetcher: FetchLike = defaultFetcher,
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<boolean> {
-  try {
-    const response = await fetcher("/ui/api/onboarding/consent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ report_unexpected_errors: isReportingAllowed }),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
+  const result = await askComputer(platform, "hasComputer", (computer) =>
+    computer.onboarding.recordConsent(isReportingAllowed),
+  );
+  return result.ok;
 }
 
 /**
@@ -76,13 +67,11 @@ export interface SigninLanding {
 /** GET the landing answer for the account the existing-login sign-in reported. */
 export async function fetchSigninLanding(
   accountId: string,
-  fetcher: FetchLike = defaultFetcher,
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<SigninLanding> {
-  const response = await fetcher(
-    `/ui/api/onboarding/signin-landing?account=${encodeURIComponent(accountId)}`,
-  );
-  if (!response.ok) throw new Error(`The signin-landing route answered ${response.status}`);
-  const body = (await response.json()) as Partial<SigninLanding>;
+  const result = await askComputer(platform, "hasComputer", (computer) => computer.onboarding.signinLanding(accountId));
+  if (!result.ok) throw new Error(`The signin-landing route answered ${result.status}`);
+  const body = jsonOf(result.body) as Partial<SigninLanding>;
   const state = body.state === "pending" || body.state === "failed" ? body.state : "done";
   return {
     state,
@@ -96,14 +85,10 @@ export async function fetchSigninLanding(
  * failed write only means the next launch may ask again.
  */
 export async function markOnboardingComplete(
-  fetcher: FetchLike = defaultFetcher,
+  platform: PlatformAdapter = getPlatform(),
   progress: OnboardingProgress = onboardingProgress,
 ): Promise<boolean> {
   progress.markComplete();
-  try {
-    const response = await fetcher("/ui/api/onboarding/complete", { method: "POST" });
-    return response.ok;
-  } catch {
-    return false;
-  }
+  const result = await askComputer(platform, "hasComputer", (computer) => computer.onboarding.complete());
+  return result.ok;
 }

@@ -247,12 +247,13 @@ PREVENT_TRAILING_COMMENTS = RegexRatchetRule(
         "`# ty: ignore[code]`, Bandit's `# nosec BNNN` (naming the test it suppresses), and a bare `# noqa` or "
         "`# noqa: CODE` ending its line (a `noqa` followed by an explanation is not) are exempt, since those tools "
         "only honor a directive on the flagged line; so are hex colors, `#NNNN` issue and PR references (in prose or "
-        "in a string literal), and `#{...}` interpolation/format tokens (e.g. tmux format strings), which are not "
+        "in a string literal), `#{...}` interpolation/format tokens (e.g. tmux format strings), and a `#name` that "
+        "runs up to a string literal's closing quote (a CSS id selector, a tmux format token), which are not "
         "comments."
     ),
     pattern_string=(
-        r"[^\s#].*[ \t](?<![Pp][Rr] )#(?!\{)(?!\d+\b)(?![0-9a-fA-F]{3,6}[;\s\"'])(?!\s*ty:\s*ignore\[)"
-        r"(?!\s*nosec B\d{3}\b)"
+        r"[^\s#].*[ \t](?<![Pp][Rr] )#(?!\{)(?!\d+\b)(?![0-9a-fA-F]{3,6}[;\s\"'])(?![A-Za-z_][\w-]*[\"'])"
+        r"(?!\s*ty:\s*ignore\[)(?!\s*nosec B\d{3}\b)"
         r"(?![ \t]*noqa(?::[ \t]*[A-Z]+[0-9]+(?:[ \t]*,[ \t]*[A-Z]+[0-9]+)*)?[ \t]*(?:\n|\Z))"
     ),
 )

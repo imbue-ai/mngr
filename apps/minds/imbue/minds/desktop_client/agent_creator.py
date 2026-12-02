@@ -14,7 +14,6 @@ import os
 import re
 import shlex
 import shutil
-import ssl
 import tempfile
 import threading
 import time
@@ -35,7 +34,6 @@ from typing import assert_never
 from urllib.parse import urlsplit
 from urllib.parse import urlunsplit
 
-import httpx2
 from loguru import logger
 from pydantic import ConfigDict
 from pydantic import Field
@@ -67,10 +65,13 @@ from imbue.minds.desktop_client.backend_resolver import INSTANCE_TYPE_LABEL
 from imbue.minds.desktop_client.backend_resolver import LAUNCH_MODE_LABEL
 from imbue.minds.desktop_client.backend_resolver import NETWORK_RESTRICTED_LABEL
 from imbue.minds.desktop_client.backend_resolver import SYSTEM_SERVICES_AGENT_NAME
+from imbue.minds.desktop_client.backend_resolver import WORKSPACE_COLOR_LABEL
 from imbue.minds.desktop_client.backup_provisioning import BackupSetupRequest
 from imbue.minds.desktop_client.backup_provisioning import configure_backups_for_host
-from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailure
+from imbue.minds.desktop_client.backup_provisioning import run_mngr_exec_on_agent
 from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureKind
+from imbue.minds.desktop_client.backup_storage_supply import BackupStorageSupplyOutcome
+from imbue.minds.desktop_client.backup_storage_supply import supply_awaited_backup_storage
 from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import IMBUE_CLOUD_PROVIDER_NAME_PREFIX
 from imbue.minds.desktop_client.connections.primitives import backend_for_connection_instance_name
@@ -116,9 +117,23 @@ from imbue.minds.desktop_client.template_mngr_pin import internal_mngr_credentia
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_git_url
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_template_ref
 from imbue.minds.desktop_client.workspace_defaults import is_local_workspace_defaults_opt_in
+from imbue.minds.desktop_client.workspace_initial_data import INITIAL_DATA_REMOTE_PATH
+from imbue.minds.desktop_client.workspace_initial_data import WorkspaceInitialData
+from imbue.minds.desktop_client.workspace_initial_data import initial_data_upload_spec
+from imbue.minds.desktop_client.workspace_initial_data import write_initial_data_file
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceInitialDataState
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRouteReach
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_service_route import MNGR_FORWARD_SCHEME
+from imbue.minds.desktop_client.workspace_service_route import WORKSPACE_READY_TIMEOUT_SECONDS
+from imbue.minds.desktop_client.workspace_service_route import make_workspace_probe_client
+from imbue.minds.desktop_client.workspace_service_route import probe_workspace_through_plugin
 from imbue.minds.errors import BackupProvisioningError
+from imbue.minds.errors import CreateNotConfirmedError
 from imbue.minds.errors import CreateOutcomeUnknownError
 from imbue.minds.errors import CreateTargetUnresolvedError
+from imbue.minds.errors import CreatedWorkspaceTooNewError
 from imbue.minds.errors import GitCloneError
 from imbue.minds.errors import GitOperationError
 from imbue.minds.errors import GitRefNotFoundError
@@ -138,6 +153,7 @@ from imbue.minds.utils.secret_redaction import redact_secret_env_assignments
 from imbue.minds.utils.secret_redaction import redact_url_credentials_in_text
 from imbue.mngr.errors import HostNameConflictError
 from imbue.mngr.errors import ProviderUnavailableError
+from imbue.mngr.hosts.file_upload import UPLOAD_STAGING_DIR_PREFIX
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import HostId
@@ -148,7 +164,6 @@ from imbue.mngr.utils.progress import ProgressEvent
 from imbue.mngr.utils.progress import ProgressStep
 from imbue.mngr.utils.progress import parse_progress_event
 from imbue.mngr.utils.thread_cleanup import start_mngr_thread
-from imbue.mngr_forward.primitives import MNGR_FORWARD_SESSION_COOKIE_NAME
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAccountSuspendedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudClientTooOldError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudEmailNotVerifiedError
@@ -160,81 +175,8 @@ from imbue.mngr_latchkey.agent_setup import finalize_host_permissions
 from imbue.mngr_latchkey.agent_setup import prepare_agent_latchkey
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
+from imbue.mngr_latchkey.remote.doorway_package import doorway_machine_marking_command
 from imbue.mngr_latchkey.store import LatchkeyStoreError
-
-# Path the workspace-readiness / health probes hit through the plugin. We probe
-# ``/`` and treat any 200 as "ready" -- deliberately *not* coupled to any
-# particular application running inside the workspace. The probe only confirms
-# that some web server is up and answering on the inner port; it makes no
-# assumption about which app that is or which routes it implements.
-_WORKSPACE_PROBE_PATH: Final[str] = "/"
-
-# Scheme of the `mngr forward` proxy origin. Imbue Studio always runs the proxy with
-# `--use-http2`, so it terminates TLS and the probe/redirect URLs the Python
-# side builds are always `https`.
-MNGR_FORWARD_SCHEME: Final[str] = "https"
-
-
-def make_workspace_probe_client(
-    preauth_cookie: str, probe_timeout_seconds: float, ca_cert_path: Path
-) -> httpx2.Client:
-    """Construct a reusable httpx2.Client preconfigured for workspace probes.
-
-    Callers that probe in a tight poll loop should construct one of these and
-    pass it to ``probe_workspace_through_plugin`` on each iteration.
-
-    The proxy serves TLS (HTTP/2) under a leaf signed by its persistent local
-    CA, whose certificate is at ``ca_cert_path`` (see
-    ``imbue.mngr_forward.tls.local_ca_cert_path``). The client trusts that CA
-    and nothing else, so the preauth cookie, which the plugin accepts as the
-    owner, only ever reaches the proxy that minted the CA. The probes dial
-    ``127.0.0.1``, which the leaf names among its SANs, so hostname
-    verification stays on; the workspace vhost rides the ``Host`` header.
-    """
-    return httpx2.Client(
-        timeout=probe_timeout_seconds,
-        follow_redirects=False,
-        cookies={MNGR_FORWARD_SESSION_COOKIE_NAME: preauth_cookie},
-        verify=ssl.create_default_context(cafile=str(ca_cert_path)),
-    )
-
-
-def probe_workspace_through_plugin(
-    probe_client: httpx2.Client, mngr_forward_port: int, workspace_id: str
-) -> WorkspaceProbeOutcome:
-    """Issue a single probe through the plugin to the workspace's inner web server.
-
-    Probes ``/`` (see ``_WORKSPACE_PROBE_PATH``) with a client from
-    ``make_workspace_probe_client``. Reports the HTTP status observed (a 200
-    means some web server is up and answering on the inner port), or the
-    transport failure that produced no response (connect error, mid-stream
-    EOF, read timeout). This is the one definition of "ready" Imbue Studio
-    has, which is what makes every readiness check in it agree on the answer.
-
-    ``workspace_id`` is the workspace's id (``agent-<hex>``, its services
-    agent's id) -- the canonical vhost the plugin routes workspace origins on.
-    Legacy ``host-<hex>`` vhosts must not be probed: the plugin only ever
-    redirects or refuses those, so they can never answer 200. The vhost rides
-    an explicit ``Host`` header while the URL targets loopback directly, which
-    keeps the probe from depending on ``*.localhost`` name resolution (not
-    available on a bare Linux host, where only ``localhost`` itself reliably
-    resolves).
-
-    A failure at the transport layer is reported by name rather than
-    swallowed: it is the only record of *why* a probe never saw a 200, and a
-    probe that fails while the renderer is connected through the same plugin
-    cannot be diagnosed without it.
-    """
-    probe_url = f"{MNGR_FORWARD_SCHEME}://127.0.0.1:{mngr_forward_port}{_WORKSPACE_PROBE_PATH}"
-    try:
-        response = probe_client.get(probe_url, headers={"Host": f"{workspace_id}.localhost"})
-    except (httpx2.ConnectError, httpx2.RemoteProtocolError, httpx2.ReadError, httpx2.TimeoutException) as e:
-        # httpx2 leaves ReadError and every TimeoutException without a message,
-        # so the class name is all there is to report for those.
-        message = str(e)
-        failure = f"{type(e).__name__}: {message}" if message else type(e).__name__
-        return WorkspaceProbeOutcome(status_code=None, failure=failure)
-    return WorkspaceProbeOutcome(status_code=response.status_code)
 
 
 def _make_child_cg(name: str, parent: ConcurrencyGroup | None) -> ConcurrencyGroup:
@@ -443,6 +385,15 @@ class CreateAttemptErrorKind(UpperCaseStrEnum):
     # The template's settings file could not be read.
     TEMPLATE_UNREADABLE = auto()
 
+    # The workspace was made, and did not confirm that it applied the settings
+    # it was created with (its initial data). The workspace is still there, and
+    # has its record like any other.
+    SETTINGS_NOT_CONFIRMED = auto()
+
+    # The workspace was made, on a template too new for this version of Imbue
+    # Studio, which did nothing more inside it. It is still there too.
+    WORKSPACE_TOO_NEW = auto()
+
     # The clone reached the remote, but it has no branch or tag with the name
     # the create asked for (e.g. ``main`` on a repo whose default branch is
     # ``master``). Not an access problem, so the creating page points at the
@@ -579,14 +530,33 @@ def sweep_orphaned_scratch_clones(temp_dir: Path) -> None:
     *concurrently running* second Imbue Studio instance is never deleted out from under
     it, which is the exact failure this whole change is about.
     """
+    _remove_directories_untouched_for_a_day(temp_dir, SCRATCH_CLONE_DIR_PREFIX, "scratch clone")
+
+
+INITIAL_DATA_DIR_PREFIX: Final = "minds-initial-data-"
+
+
+def sweep_orphaned_initial_data_copies(temp_dir: Path) -> None:
+    """Delete the copies of a create's initial data that a previous session left behind.
+
+    The document is on this computer only while ``mngr create`` uploads it: in a directory of this app's and,
+    for a provider that uploads by rsync, in mngr's staging directory as well. Both are removed when the upload
+    ends, which a force-quit or a kill skips, and the document can hold the credentials of the user's own
+    backup storage. Only directories untouched for a day are removed, as for the scratch clones.
+    """
+    _remove_directories_untouched_for_a_day(temp_dir, INITIAL_DATA_DIR_PREFIX, "initial data directory")
+    _remove_directories_untouched_for_a_day(temp_dir, UPLOAD_STAGING_DIR_PREFIX, "upload staging directory")
+
+
+def _remove_directories_untouched_for_a_day(temp_dir: Path, prefix: str, description: str) -> None:
     cutoff = time.time() - ORPHANED_SCRATCH_CLONE_AGE_SECONDS
-    for path in temp_dir.glob(SCRATCH_CLONE_DIR_PREFIX + "*"):
+    for path in temp_dir.glob(prefix + "*"):
         try:
             if path.is_dir() and path.stat().st_mtime < cutoff:
-                logger.info("Removing orphaned scratch clone {}", path)
+                logger.info("Removing orphaned {} {}", description, path)
                 shutil.rmtree(path, ignore_errors=True)
         except OSError as e:
-            logger.debug("Skipping orphaned scratch clone {}: {}", path, e)
+            logger.debug("Skipping orphaned {} {}: {}", description, path, e)
 
 
 def _is_local_path(repo_source: str) -> bool:
@@ -667,8 +637,9 @@ def classify_create_attempt_error(repo_source: str, error: Exception) -> CreateA
       ssh; a failure at a local step of the clone, or of a local source, is not
       an access problem and stays unclassified.
     - a failed branch checkout, a missing local folder, an unresolvable
-      provider, an unreadable template, and a create with no readable result
-      each have their own exception type.
+      provider, an unreadable template, a create with no readable result, a
+      workspace that did not confirm its settings, and one too new for this
+      build each have their own exception type.
     - a failed ``mngr create`` by the ``error_class`` of its JSONL error event;
       a quota refusal with a zero limit is the waitlist (the guest plan grants
       nothing).
@@ -695,6 +666,10 @@ def classify_create_attempt_error(repo_source: str, error: Exception) -> CreateA
         return CreateAttemptErrorKind.TARGET_UNRESOLVED
     if isinstance(error, CreateOutcomeUnknownError):
         return CreateAttemptErrorKind.OUTCOME_UNKNOWN
+    if isinstance(error, CreatedWorkspaceTooNewError):
+        return CreateAttemptErrorKind.WORKSPACE_TOO_NEW
+    if isinstance(error, CreateNotConfirmedError):
+        return CreateAttemptErrorKind.SETTINGS_NOT_CONFIRMED
     if isinstance(error, MngrCommandError) and error.error_class is not None:
         if error.error_class == QUOTA_EXCEEDED_ERROR_CLASS:
             refusal = quota_refusal_of(error)
@@ -1120,21 +1095,6 @@ _PREBAKED_IMAGE_POLL_INTERVAL_SECONDS: Final[float] = 1.0
 # the create keeps waiting: a second clone in parallel would only split the bandwidth.
 _TEMPLATE_CACHE_STALL_TIMEOUT_SECONDS: Final[float] = 60.0
 
-# How long a cold-booted workspace is given to answer its first HTTP 200 through
-# the plugin. First-boot provisioning (uv sync, npm ci + run build for the
-# system_interface frontend) regularly takes 90-180s on a fresh VM or Docker
-# host, so this is sized for the slow end of a cold boot rather than the typical
-# one; the earlier 60s left users staring at the recovery surface while the
-# workspace was still finishing provisioning. The probe is cheap, so a generous
-# ceiling costs nothing.
-#
-# Every wait for a cold-booted workspace's interface is sized from this one
-# number -- the create attempt's readiness wait (``workspace_ready_timeout_seconds``
-# below) and the recovery worker's post-``mngr start`` wait in
-# :mod:`workspace_recovery` -- so the two can never drift into disagreeing about
-# how long a cold boot takes.
-WORKSPACE_READY_TIMEOUT_SECONDS: Final[float] = 300.0
-
 # Readiness window for a Lima create with no pre-baked image. Such a create
 # builds the whole workspace inside the VM (setup_system.sh +
 # install_dependencies.sh + build_workspace.sh, serially, at 2 vCPU / 4 GB)
@@ -1390,6 +1350,12 @@ def latchkey_gateway_location_for_launch(launch_mode: LaunchMode) -> LatchkeyGat
             assert_never(unreachable)
 
 
+@pure
+def is_doorway_available_for_launch(launch_mode: LaunchMode) -> bool:
+    """Whether a workspace of this mode has a machine of its own, which is what can run the doorway."""
+    return latchkey_gateway_location_for_launch(launch_mode) is LatchkeyGatewayLocation.VPS
+
+
 def _build_arg_flag(value: str) -> list[str]:
     """``-b <value>`` for ``mngr create``, shell-quoted (see ``shell_quoted_create_flag``)."""
     return shell_quoted_create_flag("-b", value)
@@ -1453,6 +1419,8 @@ def _build_mngr_create_command(
     original_branch: str | None = None,
     prebaked_lima_image_raw_path: Path | None = None,
     create_attempt_id_label: str | None = None,
+    is_machine_on_doorway: bool = False,
+    initial_data_path: Path | None = None,
 ) -> list[str]:
     """Build the ``mngr create`` command for a freshly-provisioned workspace.
 
@@ -1508,6 +1476,11 @@ def _build_mngr_create_command(
     every agent that ever runs on the new host inherits the same
     gateway wiring. Pass ``None`` or an empty dict to opt the host out
     of latchkey wiring.
+
+    ``initial_data_path`` is the local file holding the workspace's initial
+    data (see ``workspace_initial_data``), which rides the create as an
+    upload to the new machine's host directory, where the workspace's boot
+    applies it.
     """
     # The provider instance the create targets (and thus the scope its host-name
     # uniqueness check runs in) is derived once here so the create address and the
@@ -1543,7 +1516,7 @@ def _build_mngr_create_command(
         # Pre-normalized by the caller (or the form POST handler) to
         # ``#rrggbb`` lowercase; defended in depth by the same
         # ``normalize_workspace_color`` call on the create-route side.
-        color_label_args = ["--label", f"color={color}"]
+        color_label_args = ["--label", f"{WORKSPACE_COLOR_LABEL}={color}"]
 
     # Stamp the Imbue Studio version the workspace was created at as an immutable
     # label. This is the resolved template ref (a ``minds-v*`` tag in prod,
@@ -1758,6 +1731,18 @@ def _build_mngr_create_command(
             mngr_command.extend(size_args)
         case _ as unreachable:
             assert_never(unreachable)
+
+    if is_machine_on_doorway:
+        if not is_doorway_available_for_launch(launch_mode):
+            raise CreateTargetUnresolvedError(
+                f"{launch_mode.value} mode has no machine of its own for the doorway to run on"
+            )
+        # Run on the new machine itself, before the workspace has an agent a
+        # desktop could discover, so the first provisioning pass already finds
+        # the machine marked and installs the doorway rather than the gateway.
+        mngr_command.extend(["--post-host-create-outer-command", doorway_machine_marking_command()])
+    if initial_data_path is not None:
+        mngr_command.extend(["--upload-file", initial_data_upload_spec(initial_data_path)])
 
     mngr_command.extend(network_restricted_label_args(mngr_command))
     return mngr_command
@@ -1999,10 +1984,12 @@ def run_mngr_create(
     original_branch: str | None = None,
     prebaked_lima_image_raw_path: Path | None = None,
     create_attempt_id_label: str | None = None,
+    is_machine_on_doorway: bool = False,
     *,
     parent_cg: ConcurrencyGroup | None = None,
     on_progress: Callable[[ProgressEvent], None] | None = None,
     on_created: Callable[[], None] | None = None,
+    initial_data_path: Path | None = None,
 ) -> tuple[AgentId, HostId]:
     """Create an mngr agent via ``mngr create --format jsonl``.
 
@@ -2052,6 +2039,8 @@ def run_mngr_create(
         original_branch=original_branch,
         prebaked_lima_image_raw_path=prebaked_lima_image_raw_path,
         create_attempt_id_label=create_attempt_id_label,
+        is_machine_on_doorway=is_machine_on_doorway,
+        initial_data_path=initial_data_path,
     )
 
     capture = _CreateEventCapture(inner_on_output=on_output, on_progress=on_progress, on_created=on_created)
@@ -2295,6 +2284,10 @@ class _MngrCreateAttemptParams(FrozenModel):
     # Opaque pending-create-attempt id stamped on the host as a ``create-attempt-id``
     # label (LIMA / DOCKER only), or None for the other modes.
     create_attempt_id_label: str | None = None
+    # Whether the new machine is marked to run the doorway (the modes with a machine of their own only).
+    is_machine_on_doorway: bool = False
+    # The local file of the workspace's initial data, uploaded by the create; None hands the workspace none.
+    initial_data_path: Path | None = None
 
 
 def _attempt_mngr_create(fast_mode: str | None, params: _MngrCreateAttemptParams) -> tuple[AgentId, HostId]:
@@ -2337,10 +2330,40 @@ def _attempt_mngr_create(fast_mode: str | None, params: _MngrCreateAttemptParams
         original_branch=params.original_branch,
         prebaked_lima_image_raw_path=params.prebaked_lima_image_raw_path,
         create_attempt_id_label=params.create_attempt_id_label,
+        is_machine_on_doorway=params.is_machine_on_doorway,
         parent_cg=params.parent_cg,
         on_progress=params.on_progress,
         on_created=params.on_created,
+        initial_data_path=params.initial_data_path,
     )
+
+
+class _InitialDataOutcome(UpperCaseStrEnum):
+    """What a new workspace's status said of the initial data its create handed it."""
+
+    # The workspace's boot applied the document: nothing is left for this app to write into it.
+    APPLIED = auto()
+    # The workspace's template is from before the initial data and ignored the document, so this app writes
+    # what such a workspace needs by its own commands.
+    FROM_BEFORE_INITIAL_DATA = auto()
+    # This creator has no way to ask a workspace anything, so nothing was confirmed.
+    NOT_ASKED = auto()
+
+
+def _write_record_of_made_workspace(
+    write_record: Callable[[AgentId, HostId], None] | None, agent_id: AgentId, host_id: HostId
+) -> None:
+    """Write the record of a workspace a create has made, where the create has one to write.
+
+    Never raises for a record that could not be written: the machine exists whatever became of its record, so
+    the create ends as it would have, and what failed is logged.
+    """
+    if write_record is None:
+        return
+    try:
+        write_record(agent_id, host_id)
+    except (ImbueCloudCliError, MngrCommandError, ValueError, OSError) as e:
+        logger.warning("Could not write the record of {}, which a create made: {}", agent_id, e)
 
 
 def _log_backup_attempt(agent_id: AgentId, retry_state: RetryCallState) -> None:
@@ -2392,13 +2415,48 @@ class AgentCreator(MutableModel):
             "Other launch modes do not consult this client."
         ),
     )
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Asks a new workspace's status whether it applied its initial data, and hands the workspace its "
+            "backup storage. None is a creator that cannot ask a workspace anything: it confirms nothing and "
+            "does nothing more inside the workspace, which is only appropriate for tests that never exercise that."
+        ),
+    )
     backup_quota_evictor_factory: Callable[[str], Callable[[], bool] | None] | None = Field(
         default=None,
         frozen=True,
         description=(
-            "Given an account email, returns the quota-eviction callback backup provisioning "
-            "retries with when the bucket create hits a quota limit (or None when the account "
-            "is unknown). None disables eviction entirely."
+            "Given an account email, returns the callback that frees room on the account's plan when the "
+            "connector refuses a new workspace's backup repository for want of it (or None when the account "
+            "is unknown). None frees nothing."
+        ),
+    )
+    write_profile_of_older_template: Callable[[AgentId], None] | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Writes into a new workspace whose template is from before the initial data, by this app's own "
+            "command, whichever of the profile snapshot and the timezone the workspace's status names no route "
+            "for; a workspace that serves both routes is written by the front end when it is opened. None writes "
+            "neither"
+        ),
+    )
+    note_backup_credentials_set: Callable[[AgentId], None] | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Tells the record of a new workspace on a template from before workspaces set up their own backups "
+            "that it uses the credentials this app just installed; None for a creator with no records"
+        ),
+    )
+    report_backup_setup_failure: Callable[[AgentId, BackupSetupFailureKind], None] | None = Field(
+        default=None,
+        description=(
+            "Tells the user that this app gave up setting up the backups of a new workspace on a template from "
+            "before workspaces set up their own (the notification feed, in the app). Bound by "
+            "create_desktop_client once the feed exists; None only logs."
         ),
     )
     latchkey: Latchkey | None = Field(
@@ -2424,14 +2482,6 @@ class AgentCreator(MutableModel):
             "the duration of the FastAPI lifespan. Every subprocess and thread spawned by this "
             "creator is tracked under it so the desktop-client shutdown can cleanly wait on "
             "(or cancel) in-flight work."
-        ),
-    )
-    report_backup_setup_failure: Callable[[AgentId, BackupSetupFailure], None] | None = Field(
-        default=None,
-        description=(
-            "Surfaces a detached backup-provisioning task giving up on a workspace to the user "
-            "(the notification feed, in the app). Bound by create_desktop_client once the feed "
-            "exists; None only logs."
         ),
     )
     lima_image_gate: LimaImageCreateGate | None = Field(
@@ -2507,10 +2557,10 @@ class AgentCreator(MutableModel):
         default=WORKSPACE_READY_TIMEOUT_SECONDS,
         frozen=True,
         description=(
-            "Maximum time to wait for the new agent's system_interface to return HTTP 200. "
-            "Defaults to the shared cold-boot budget (``WORKSPACE_READY_TIMEOUT_SECONDS``); "
-            "see that constant for how it is sized. We still publish the redirect anyway "
-            "if it expires."
+            "Maximum time to wait for the new agent's system_interface to return HTTP 200, and then for the "
+            "workspace's status to say what became of its initial data. Defaults to the shared cold-boot "
+            "budget (``WORKSPACE_READY_TIMEOUT_SECONDS``); see that constant for how it is sized. A workspace "
+            "whose status has not answered by then fails the create."
         ),
     )
     workspace_ready_poll_interval_seconds: float = Field(
@@ -2527,16 +2577,14 @@ class AgentCreator(MutableModel):
         default=300.0,
         frozen=True,
         description=(
-            "Total wall-clock budget for retrying backup setup on the detached thread. "
-            "The workspace is ready before this thread runs, but a slow host's mngr exec can "
-            "still race the agent's reachability; we retry transient failures within this budget "
-            "before giving up and notifying the user. Never blocks the create call."
+            "Total wall-clock budget for retrying, on a detached thread, the backup setup of a new workspace on a "
+            "template from before workspaces set up their own. Never blocks the create call."
         ),
     )
     backup_setup_retry_wait_seconds: float = Field(
         default=10.0,
         frozen=True,
-        description="Wait between backup-setup retry attempts.",
+        description="Wait between those backup-setup retry attempts.",
     )
     on_create_attempts_changed: Callable[[], None] | None = Field(
         default=None,
@@ -2547,22 +2595,14 @@ class AgentCreator(MutableModel):
             "chrome SSE rebuilds the workspace-list payload without waiting for a discovery tick."
         ),
     )
-    on_create_attempt_done: Callable[[CreateAttemptId, AgentId], None] | None = Field(
+    app_installer: Callable[[AgentId, AppSource], AppInstallOutcome] | None = Field(
         default=None,
         frozen=True,
         description=(
-            "Run on a thread of its own once a create attempt is DONE, with its workspace's agent id. Wired to "
-            "the welcome-chat seeder, which seeds the workspace its creation page asked a seed for even when "
-            "that page has since been left."
-        ),
-    )
-    app_installer: Callable[[CreateAttemptId, AgentId, AppSource], AppInstallOutcome] | None = Field(
-        default=None,
-        frozen=True,
-        description=(
-            "Installs a create attempt's app into its new workspace once the workspace is ready, and answers "
-            "what the install came to; it never raises for a failed install. None reports every such install "
-            "as failed, which is only appropriate for tests that create no workspace with an app."
+            "Installs a create attempt's app into its new workspace once the workspace is ready, hands it to "
+            "the workspace's first chat, and answers what both came to; it never raises for a failed install. "
+            "None reports every such install as failed, which is only appropriate for tests that create no "
+            "workspace with an app."
         ),
     )
     mngr_binary: str = Field(
@@ -2626,6 +2666,9 @@ class AgentCreator(MutableModel):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        is_machine_on_doorway: bool = False,
+        initial_data: WorkspaceInitialData | None = None,
+        write_record: Callable[[AgentId, HostId], None] | None = None,
         app_source: AppSource | None = None,
     ) -> CreateAttemptId:
         """Start creating an agent from a git URL or local path in a background thread.
@@ -2666,11 +2709,29 @@ class AgentCreator(MutableModel):
         SuperTokens session, so Imbue Studio only needs to know which account to
         ask for.
 
-        When ``on_created`` is provided, it is called with the canonical
-        ``AgentId`` and ``HostId`` once ``mngr create`` returns (immediately
-        after the status flips to ``DONE``, so consumers can rely on the
-        published canonical id). Both ids are parsed from the
-        inner ``mngr create``'s JSONL ``"event": "created"`` line, not
+        ``initial_data`` is what the new workspace is handed (see
+        ``workspace_initial_data``): it rides ``mngr create`` as an upload, the
+        workspace's boot applies it, and the create is DONE only once the
+        workspace's status says so. A status that says the workspace failed to
+        apply it, or found none, fails the create, and so does a workspace
+        whose status does not answer in the readiness window. A workspace on a
+        template from before the initial data ignores the document; this app
+        then removes the document from the machine before the create is DONE,
+        and writes what such a workspace needs by its own commands once it is.
+
+        ``write_record`` is called with the canonical ``AgentId`` and
+        ``HostId`` once the workspace has confirmed, and before the create's
+        last step and DONE: it writes the workspace's record, which the
+        connector needs before it issues the workspace's backup storage. The
+        last step supplies that storage to a workspace that awaits it (see
+        ``backup_storage_supply``), and never fails the create. It is called
+        as well before the create fails for a workspace that did not confirm:
+        the machine is made by then, and what the attempt leaves is a
+        workspace like any other.
+
+        When ``on_created`` is provided, it is called with the same ids
+        immediately after the status flips to ``DONE``. Both ids are parsed
+        from the inner ``mngr create``'s JSONL ``"event": "created"`` line, not
         pre-generated; for imbue_cloud agents they are the leased pool
         host's pre-baked ids.
 
@@ -2784,6 +2845,9 @@ class AgentCreator(MutableModel):
                 docker_runtime,
                 original_minds_version,
                 account_id,
+                is_machine_on_doorway,
+                initial_data,
+                write_record,
                 app_source,
             ),
             daemon=True,
@@ -3117,6 +3181,9 @@ class AgentCreator(MutableModel):
         docker_runtime: DockerRuntime = DockerRuntime.RUNC,
         original_minds_version: str = "",
         account_id: str = "",
+        is_machine_on_doorway: bool = False,
+        initial_data: WorkspaceInitialData | None = None,
+        write_record: Callable[[AgentId, HostId], None] | None = None,
         app_source: AppSource | None = None,
     ) -> None:
         """Background thread that resolves the repo source and creates an mngr agent.
@@ -3361,46 +3428,57 @@ class AgentCreator(MutableModel):
                     if prebaked_lima_image_raw_path is not None:
                         log_sink.put("[Imbue Studio] Using pre-baked Lima image (fast create).")
 
-                # ``fast_mode`` is the only knob that varies between the fast-
-                # path and slow-path attempts; bundle the rest of the per-
-                # create attempt inputs so each attempt takes just it.
-                attempt_params = _MngrCreateAttemptParams(
-                    launch_mode=launch_mode,
-                    workspace_dir=workspace_dir,
-                    host_name=parsed_host,
-                    display_name=display_name or str(parsed_host),
-                    on_output=emit_log,
-                    on_progress=mngr_progress,
-                    on_created=mngr_progress.note_command_answered,
-                    latchkey_env=latchkey_setup.env,
-                    account_id=account_id or None,
-                    repo_source=repo_source,
-                    branch_or_tag=branch_or_tag,
-                    region=region,
-                    cloud_account=cloud_account or None,
-                    instance_type=instance_type or None,
-                    machine_size=machine_size,
-                    modal_sandbox_timeout_seconds=modal_sandbox_timeout_seconds,
-                    parent_cg=self.root_concurrency_group,
-                    color=color,
-                    docker_runtime=docker_runtime,
-                    original_minds_version=original_minds_version or None,
-                    original_branch=branch or None,
-                    prebaked_lima_image_raw_path=prebaked_lima_image_raw_path,
-                    # The pending-create-attempt id rides on LIMA / DOCKER hosts as a
-                    # ``create-attempt-id`` host label so the startup reconcile can
-                    # re-attach an orphaned host to its record. Modal is excluded
-                    # (sandboxes self-expire) and imbue_cloud pool hosts have
-                    # their own reconcile.
-                    create_attempt_id_label=(
-                        str(create_attempt_id) if launch_mode in (LaunchMode.LIMA, LaunchMode.DOCKER) else None
-                    ),
-                )
+                # The document is on this computer only for as long as ``mngr create`` needs it to upload:
+                # it can hold the credentials of the user's own backup storage.
+                with tempfile.TemporaryDirectory(prefix=INITIAL_DATA_DIR_PREFIX) as initial_data_dir:
+                    # ``fast_mode`` is the only knob that varies between the fast-
+                    # path and slow-path attempts; bundle the rest of the per-
+                    # create attempt inputs so each attempt takes just it.
+                    attempt_params = _MngrCreateAttemptParams(
+                        launch_mode=launch_mode,
+                        workspace_dir=workspace_dir,
+                        host_name=parsed_host,
+                        display_name=display_name or str(parsed_host),
+                        on_output=emit_log,
+                        on_progress=mngr_progress,
+                        on_created=mngr_progress.note_command_answered,
+                        latchkey_env=latchkey_setup.env,
+                        account_id=account_id or None,
+                        repo_source=repo_source,
+                        branch_or_tag=branch_or_tag,
+                        region=region,
+                        cloud_account=cloud_account or None,
+                        instance_type=instance_type or None,
+                        machine_size=machine_size,
+                        modal_sandbox_timeout_seconds=modal_sandbox_timeout_seconds,
+                        parent_cg=self.root_concurrency_group,
+                        color=color,
+                        docker_runtime=docker_runtime,
+                        original_minds_version=original_minds_version or None,
+                        original_branch=branch or None,
+                        prebaked_lima_image_raw_path=prebaked_lima_image_raw_path,
+                        is_machine_on_doorway=is_machine_on_doorway,
+                        # The pending-create-attempt id rides on LIMA / DOCKER hosts as a
+                        # ``create-attempt-id`` host label so the startup reconcile can
+                        # re-attach an orphaned host to its record. Modal is excluded
+                        # (sandboxes self-expire) and imbue_cloud pool hosts have
+                        # their own reconcile.
+                        create_attempt_id_label=(
+                            str(create_attempt_id) if launch_mode in (LaunchMode.LIMA, LaunchMode.DOCKER) else None
+                        ),
+                        initial_data_path=(
+                            write_initial_data_file(Path(initial_data_dir), initial_data)
+                            if initial_data is not None
+                            else None
+                        ),
+                    )
 
-                if launch_mode is LaunchMode.IMBUE_CLOUD:
-                    canonical_id, canonical_host_id = self._create_imbue_cloud_with_fallback(attempt_params, log_sink)
-                else:
-                    canonical_id, canonical_host_id = _attempt_mngr_create(None, attempt_params)
+                    if launch_mode is LaunchMode.IMBUE_CLOUD:
+                        canonical_id, canonical_host_id = self._create_imbue_cloud_with_fallback(
+                            attempt_params, log_sink
+                        )
+                    else:
+                        canonical_id, canonical_host_id = _attempt_mngr_create(None, attempt_params)
 
                 # Record the canonical ids as soon as they exist: from here a
                 # crash can no longer lose the workspace<->record association.
@@ -3419,7 +3497,7 @@ class AgentCreator(MutableModel):
                 # Now that we know the canonical host id, point the
                 # opaque permissions handle (which the JWT references)
                 # at the canonical host-keyed permissions file. After
-                # this, ``LatchkeyPermissionGrantHandler`` can write to
+                # this, a grant can be written to
                 # the canonical path and the gateway will see the
                 # changes via the symlink. Keying by host (not agent)
                 # matches the ``--host-env`` injection above: every
@@ -3467,9 +3545,9 @@ class AgentCreator(MutableModel):
                 # this poll, the user gets dropped on a hard error page (404
                 # /503) for the few seconds between ``mngr create`` returning
                 # and the system_interface inside the agent finishing
-                # startup. The probe is best-effort: if it times out, we
-                # publish anyway so the user at least lands on the retry
-                # page rather than spinning forever (PR 1471 part 1).
+                # startup. The workspace's status is asked next, in the same
+                # window: the create is done only once it says the workspace
+                # applied its initial data.
                 with self._lock:
                     self._statuses[cid_str] = AgentCreateAttemptStatus.WAITING_FOR_READY
                 tracker.start_step(_READY_STEP, _DESKTOP_STEP_LABELS[_READY_STEP], None, None)
@@ -3489,8 +3567,9 @@ class AgentCreator(MutableModel):
                     if is_build_in_vm_lima
                     else self.workspace_ready_timeout_seconds
                 )
+                ready_deadline = time.monotonic() + ready_timeout_seconds
                 self.system_interface_health_tracker.begin_probe_grace(
-                    canonical_id, ProbeGracePurpose.CREATE_ATTEMPT, time.monotonic() + ready_timeout_seconds
+                    canonical_id, ProbeGracePurpose.CREATE_ATTEMPT, ready_deadline
                 )
                 try:
                     self._wait_for_workspace_ready(
@@ -3502,16 +3581,43 @@ class AgentCreator(MutableModel):
                         provider_instance_name=provider_instance_name,
                         create_started_at=create_started_at,
                     )
+                    # The workspace applies its initial data during the boot the wait above watched, so its
+                    # status says what became of it as soon as the workspace answers at all.
+                    initial_data_outcome = self._confirm_initial_data(
+                        canonical_id, log_sink, ready_deadline, ready_timeout_seconds
+                    )
+                except CreateNotConfirmedError:
+                    # The machine is made and stays until its owner removes it, so it gets its record as
+                    # any workspace does: one that is kept then belongs to its account, and its key is in
+                    # its record.
+                    # The create still ends as not confirmed, which is what tells the page that a workspace was
+                    # made and offers to keep or to remove it.
+                    _write_record_of_made_workspace(write_record, canonical_id, canonical_host_id)
+                    raise
                 finally:
                     self.system_interface_health_tracker.end_probe_grace(
                         canonical_id, ProbeGracePurpose.CREATE_ATTEMPT
                     )
 
+                if initial_data_outcome is _InitialDataOutcome.FROM_BEFORE_INITIAL_DATA and initial_data is not None:
+                    # CLEANUP: remove this branch with ``_finish_create_on_older_template``, at the release
+                    # its own marker names. The document is removed inside the create, so that an app that
+                    # quits once the create is done leaves none behind.
+                    self._remove_ignored_initial_data(canonical_id, canonical_host_id, provider_instance_name)
+
+                # The record comes before the create's last step: the connector issues backup storage only
+                # for a workspace whose record exists, and a workspace on any provider but Imbue Cloud has
+                # none until this writes it. A record that could not be written does not fail the create of
+                # a workspace that is made and holds its settings.
+                _write_record_of_made_workspace(write_record, canonical_id, canonical_host_id)
+                if initial_data_outcome is _InitialDataOutcome.APPLIED:
+                    self._supply_awaited_backup_storage(canonical_id, backup_request, log_sink)
+
                 if app_source is not None:
                     with self._lock:
                         self._statuses[cid_str] = AgentCreateAttemptStatus.INSTALLING_APP
                     tracker.start_step(_APP_INSTALL_STEP, _DESKTOP_STEP_LABELS[_APP_INSTALL_STEP], None, None)
-                    app_install = self._install_app(create_attempt_id, canonical_id, app_source, log_sink)
+                    app_install = self._install_app(canonical_id, app_source, log_sink)
                     with self._lock:
                         self._app_install_outcomes[cid_str] = app_install
 
@@ -3528,9 +3634,8 @@ class AgentCreator(MutableModel):
                 # Publish DONE + redirect_url atomically so the UI sees both
                 # at once (the canonical agent id was already published when
                 # ``mngr create`` returned, above). ``on_created`` runs after
-                # publication so any downstream consumer (e.g.
-                # ``OnCreatedCallback``, which records the workspace<->account
-                # association) can rely on the canonical id.
+                # publication: what it does (web access, the remembered region)
+                # is not part of the create and must not hold the redirect back.
                 tracker.complete_all()
                 self._record_progress_durations(launch_mode, tracker)
                 with self._lock:
@@ -3541,35 +3646,17 @@ class AgentCreator(MutableModel):
                 if on_created is not None:
                     on_created(canonical_id, canonical_host_id)
 
-                if self.on_create_attempt_done is not None:
+                if initial_data_outcome is _InitialDataOutcome.FROM_BEFORE_INITIAL_DATA:
+                    # CLEANUP: remove this branch, with ``_finish_create_on_older_template`` and everything
+                    # only it reaches, once SECURITY_FLOOR_VERSION reaches the first template release in which
+                    # a workspace applies its own initial data.
                     start_mngr_thread(
                         self.root_concurrency_group,
-                        target=self.on_create_attempt_done,
-                        args=(create_attempt_id, canonical_id),
-                        name=f"create-attempt-done-{create_attempt_id}",
-                        # Like the backup setup below: what it does is not the create, so a failure must not
-                        # poison the root CG.
-                        is_checked=False,
-                    )
-
-                # Configure restic backups asynchronously on a detached
-                # thread: bucket
-                # create attempt + injection is a multi-second round-trip we don't
-                # want to block the redirect on, and a failure here is
-                # non-fatal to the already-created workspace. Skipped (no
-                # thread spawned) for CONFIGURE_LATER.
-                if backup_request is not None and backup_request.backup_provider is not BackupProvider.CONFIGURE_LATER:
-                    self.root_concurrency_group.start_new_thread(
-                        target=self._provision_backups,
-                        kwargs={
-                            "agent_id": canonical_id,
-                            "host_id": str(canonical_host_id),
-                            "backup_request": backup_request,
-                        },
-                        name=f"backup-setup-{canonical_id}",
-                        # is_checked=False so a failing backup task does not
-                        # poison the root CG; failures are surfaced via
-                        # notification + loguru from within _provision_backups.
+                        target=self._finish_create_on_older_template,
+                        kwargs={"agent_id": canonical_id, "backup_request": backup_request},
+                        name=f"older-template-create-{canonical_id}",
+                        # What it does is not the create, so a failure must not poison the root CG; its
+                        # failures reach the user through the notification feed and the log.
                         is_checked=False,
                     )
 
@@ -3580,6 +3667,7 @@ class AgentCreator(MutableModel):
             ImbueCloudCliError,
             InternalMngrCredentialError,
             TemplateMngrPinError,
+            CreateNotConfirmedError,
             ValueError,
             OSError,
         ) as e:
@@ -3587,6 +3675,9 @@ class AgentCreator(MutableModel):
                 # A refusal of the account (the waitlist, an unverified email) is a
                 # correct outcome the creating page explains, not a fault to report.
                 logger.info("Create attempt {} was refused for the account: {}", create_attempt_id, e)
+            elif isinstance(e, CreatedWorkspaceTooNewError):
+                # The template is ahead of this build, which the creating page explains: not a fault to report.
+                logger.info("Create attempt {} made a workspace too new for this build: {}", create_attempt_id, e)
             elif isinstance(e, GitRefNotFoundError) and not is_default_workspace_template_url(repo_source):
                 # The requested branch or tag does not exist on a remote that
                 # answered: a mistake in the create's input, which the creating
@@ -3668,6 +3759,12 @@ class AgentCreator(MutableModel):
         create does not trip mngr's host-name conflict pre-flight. A failed
         cleanup keeps the record (its row stays for a manual discard) and lets
         the create proceed to mngr's own conflict error.
+
+        An attempt whose record names a host is never one of these: ``mngr
+        create`` finished making that machine, so it is a workspace, which its
+        owner may have kept and still carries the attempt's label. Nothing here
+        touches it or its record, and a create under its name fails on mngr's
+        conflict as a create under any taken name does.
         """
         if self.pending_create_attempt_store is None or not provider_instance_name:
             return
@@ -3678,6 +3775,7 @@ class AgentCreator(MutableModel):
             if record.create_attempt_id != current_create_attempt_id_str
             and record.create_attempt_id not in live_create_attempt_ids
             and record.state is not PendingCreateAttemptState.DONE
+            and record.host_id is None
             and record.provider_instance_name == provider_instance_name
             and record.request.host_name.casefold() == host_name.casefold()
         ]
@@ -3796,79 +3894,8 @@ class AgentCreator(MutableModel):
             log_sink.put("[Imbue Studio] Warning: latchkey wiring skipped: {}".format(e))
             return AgentLatchkeySetup(env={}, opaque_permissions_path=None)
 
-    def _provision_backups(
-        self,
-        *,
-        agent_id: AgentId,
-        host_id: str,
-        backup_request: BackupSetupRequest,
-    ) -> None:
-        """Detached-thread entry point: configure restic backups for the new host.
-
-        ``configure_backups_for_host`` is idempotent, so we retry it within a
-        bounded wall-clock budget: by the time this thread runs the workspace
-        readiness probe has already passed, but a slow host's ``mngr exec`` can
-        still race the agent's reachability for a while after that. Transient
-        failures are retried quietly (debug-logged per attempt); only if the
-        whole budget is exhausted do we surface it to the user. Either way
-        this is non-fatal to the already-created workspace -- the user can
-        configure backups later -- and it never blocks the create call.
-        """
-
-        try:
-            # Structured quota and client-too-old refusals are deterministic
-            # (retrying cannot succeed), so they are excluded from the retry
-            # predicate and fall straight through to the notification below.
-            quota_evictor = (
-                self.backup_quota_evictor_factory(backup_request.account_email)
-                if self.backup_quota_evictor_factory is not None and backup_request.account_email
-                else None
-            )
-            for attempt in Retrying(
-                retry=retry_if_exception_type((BackupProvisioningError, ImbueCloudCliError))
-                & retry_if_not_exception_type((ImbueCloudQuotaExceededCliError, ImbueCloudClientTooOldCliError)),
-                stop=stop_after_delay(self.backup_setup_retry_budget_seconds),
-                wait=wait_fixed(self.backup_setup_retry_wait_seconds),
-                reraise=True,
-            ):
-                with attempt:
-                    _log_backup_attempt(agent_id, attempt.retry_state)
-                    configure_backups_for_host(
-                        agent_id=agent_id,
-                        # Discovery has not seen a workspace this new, so there is no host to pin yet.
-                        agent_address=str(agent_id),
-                        request=backup_request,
-                        imbue_cloud_cli=self.imbue_cloud_cli,
-                        paths=self.paths,
-                        parent_cg=self.root_concurrency_group,
-                        quota_evictor=quota_evictor,
-                    )
-        except (BackupProvisioningError, ImbueCloudCliError) as exc:
-            logger.opt(exception=exc).warning(
-                "Failed to configure backups for agent {} after {:.0f}s of retries",
-                agent_id,
-                self.backup_setup_retry_budget_seconds,
-            )
-            if self.report_backup_setup_failure is not None:
-                self.report_backup_setup_failure(
-                    agent_id,
-                    BackupSetupFailure(
-                        kind=(
-                            BackupSetupFailureKind.STORAGE_QUOTA
-                            if isinstance(exc, ImbueCloudQuotaExceededCliError)
-                            else BackupSetupFailureKind.OTHER
-                        ),
-                        detail=str(exc),
-                        request=backup_request,
-                    ),
-                )
-
     def _install_app(
-        self,
-        create_attempt_id: CreateAttemptId,
-        agent_id: AgentId,
-        app_source: AppSource,
-        log_sink: CreateAttemptLogSink,
+        self, agent_id: AgentId, app_source: AppSource, log_sink: CreateAttemptLogSink
     ) -> AppInstallOutcome:
         """Install the attempt's app into its ready workspace and say what came of it in the create log.
 
@@ -3882,7 +3909,7 @@ class AgentCreator(MutableModel):
                 result=AppInstallResult.FAILED, detail="Imbue Studio was started without a way to install apps"
             )
         else:
-            outcome = self.app_installer(create_attempt_id, agent_id, app_source)
+            outcome = self.app_installer(agent_id, app_source)
         detail = f" ({outcome.detail})" if outcome.detail else ""
         log_sink.put(f"[Imbue Studio] {app_install_message(outcome)}{detail}")
         return outcome
@@ -3921,12 +3948,12 @@ class AgentCreator(MutableModel):
         isn't yet listening, or 502 when SSH info hasn't propagated) are
         treated as not-yet-ready and re-polled until the timeout elapses.
 
-        Best-effort: if probing is unconfigured (``mngr_forward_port=0``, empty
+        If probing is unconfigured (``mngr_forward_port=0``, empty
         preauth or no CA certificate, e.g. tests that bypass the plugin) we
         return immediately.
-        On timeout we log + emit to the log queue and let the caller publish
-        the redirect anyway -- the user lands on the plugin's auto-refresh
-        retry page, which is better than spinning forever in the create attempt UI.
+        On timeout we log + emit to the log queue and return: the caller asks
+        the workspace's status next (``_confirm_initial_data``), which is what
+        fails the create of a workspace that never answered.
         """
         ca_cert_path = self.mngr_forward_ca_cert_path
         if self.mngr_forward_port == 0 or not self.mngr_forward_preauth_cookie or ca_cert_path is None:
@@ -3992,12 +4019,199 @@ class AgentCreator(MutableModel):
                     return
                 threading.Event().wait(timeout=self.workspace_ready_poll_interval_seconds)
         logger.warning(
-            "Machine readiness probe for {} timed out after {:.0f}s (last probe: {}); publishing redirect anyway",
+            "Machine readiness probe for {} timed out after {:.0f}s (last probe: {})",
             agent_id,
             timeout_seconds,
             last_outcome.summary if last_outcome is not None else "never probed",
         )
-        log_sink.put(
-            "[Imbue Studio] Warning: workspace did not become ready within "
-            f"{timeout_seconds:.0f}s; you may see a retry page on first load."
+        log_sink.put(f"[Imbue Studio] Warning: workspace did not become ready within {timeout_seconds:.0f}s.")
+
+    def _confirm_initial_data(
+        self,
+        agent_id: AgentId,
+        log_sink: CreateAttemptLogSink,
+        deadline: float,
+        # The whole readiness window, for the sentence that says the workspace never answered within it.
+        timeout_seconds: float,
+    ) -> _InitialDataOutcome:
+        """Ask the new workspace's status, afresh, what became of the initial data its create handed it.
+
+        The workspace's boot applies the document before any of its services run, so the first status the
+        workspace answers settles it. A status that cannot be read is asked again until ``deadline``.
+
+        Raises ``CreateNotConfirmedError`` when the workspace says it could not apply the document (with its
+        reason), when it says it found none, and when it has not answered by ``deadline``. Raises its subclass
+        ``CreatedWorkspaceTooNewError`` when the workspace is too new for this build, which then does nothing
+        inside it.
+        """
+        workspace_routes = self.workspace_routes
+        if workspace_routes is None:
+            logger.debug("This creator cannot ask a workspace its status; not confirming {}'s initial data", agent_id)
+            return _InitialDataOutcome.NOT_ASKED
+        log_sink.put("[Imbue Studio] Checking that the workspace applied its settings...")
+        status = workspace_routes.read_status(agent_id, is_fresh=True)
+        # A workspace once read as too new stays so while its status goes unanswered, so it is not waited on.
+        while (
+            status.reach is WorkspaceRouteReach.NOT_REACHED
+            and not workspace_routes.is_status_too_new(agent_id, status)
+            and time.monotonic() < deadline
+        ):
+            threading.Event().wait(timeout=self.workspace_ready_poll_interval_seconds)
+            status = workspace_routes.read_status(agent_id, is_fresh=True)
+        if workspace_routes.is_status_too_new(agent_id, status):
+            raise CreatedWorkspaceTooNewError(NEWER_WORKSPACE_SENTENCE)
+        if status.reach is WorkspaceRouteReach.NOT_REACHED:
+            raise CreateNotConfirmedError(
+                f"The new workspace did not answer within {timeout_seconds:.0f} seconds, so it never confirmed "
+                f"the settings it was created with ({status.failure_detail})."
+            )
+
+        initial_data = status.status.initial_data if status.status is not None else None
+        if initial_data is None:
+            # No status at all, or one without the member: a template from before the initial data.
+            # CLEANUP: fail the create here as one the workspace did not confirm, and remove the outcome, once
+            # SECURITY_FLOOR_VERSION reaches the first template release in which a workspace applies its own
+            # initial data: a status without the member is then a fault.
+            logger.info("Workspace {} is on a template from before the initial data, which ignores it", agent_id)
+            return _InitialDataOutcome.FROM_BEFORE_INITIAL_DATA
+        if initial_data.state == WorkspaceInitialDataState.APPLIED:
+            log_sink.put("[Imbue Studio] The workspace applied its settings.")
+            return _InitialDataOutcome.APPLIED
+        if initial_data.state == WorkspaceInitialDataState.FAILED:
+            raise CreateNotConfirmedError(
+                "The new workspace could not apply the settings it was created with"
+                + (f": {initial_data.detail}" if initial_data.detail else ".")
+            )
+        raise CreateNotConfirmedError("The new workspace did not take the settings it was created with.")
+
+    def _supply_awaited_backup_storage(
+        self, agent_id: AgentId, backup_request: BackupSetupRequest | None, log_sink: CreateAttemptLogSink
+    ) -> None:
+        """The create's last step: hand a workspace that awaits its Imbue Cloud backup storage that storage.
+
+        The workspace's record is written by now, which the connector needs before it issues a repository.
+        Nothing here fails the create: a workspace left awaiting storage says so itself, and a window
+        supplies it later.
+        """
+        if (
+            backup_request is None
+            or backup_request.backup_provider is not BackupProvider.IMBUE_CLOUD
+            or not backup_request.account_email
+            or self.imbue_cloud_cli is None
+            or self.workspace_routes is None
+        ):
+            return
+        outcome = supply_awaited_backup_storage(
+            agent_id=agent_id,
+            account_email=backup_request.account_email,
+            workspace_routes=self.workspace_routes,
+            imbue_cloud_cli=self.imbue_cloud_cli,
+            quota_evictor=self._backup_quota_evictor_for(backup_request.account_email),
         )
+        match outcome:
+            case BackupStorageSupplyOutcome.SUPPLIED:
+                log_sink.put("[Imbue Studio] Handed the workspace the storage for its backups.")
+            case BackupStorageSupplyOutcome.NOT_AWAITED:
+                pass
+            case BackupStorageSupplyOutcome.NO_ROOM:
+                log_sink.put(
+                    "[Imbue Studio] Your Imbue Cloud plan has no room for this workspace's backups, so they are "
+                    "not running yet."
+                )
+            case BackupStorageSupplyOutcome.NOT_ISSUED | BackupStorageSupplyOutcome.NOT_TAKEN:
+                log_sink.put(
+                    "[Imbue Studio] The workspace was not handed the storage for its backups yet; Imbue Studio "
+                    "supplies it once the workspace is open."
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
+
+    def _backup_quota_evictor_for(self, account_email: str) -> Callable[[], bool] | None:
+        if self.backup_quota_evictor_factory is None or not account_email:
+            return None
+        return self.backup_quota_evictor_factory(account_email)
+
+    def _finish_create_on_older_template(
+        self, *, agent_id: AgentId, backup_request: BackupSetupRequest | None
+    ) -> None:
+        """Detached-thread entry point: what a new workspace on a template from before the initial data still needs.
+
+        Such a workspace ignored the document, which its create has removed from the machine by now, so this
+        app does what it did before a workspace applied its own. By its command it writes whichever of the
+        profile snapshot and the timezone the workspace's status names no route for (a workspace that serves
+        both routes is written by the front end when it is opened), and it sets the backups up from here.
+        """
+        if self.write_profile_of_older_template is not None:
+            self.write_profile_of_older_template(agent_id)
+        if backup_request is not None and backup_request.backup_provider is not BackupProvider.CONFIGURE_LATER:
+            self._provision_backups(agent_id=agent_id, backup_request=backup_request)
+
+    def _remove_ignored_initial_data(self, agent_id: AgentId, host_id: HostId, provider_instance_name: str) -> None:
+        """Delete the document from a machine whose template ignored it: it can hold storage credentials, and
+        nothing on the machine would delete it. A removal that fails is logged and does not fail the create."""
+        # Named by its ids and provider where the create resolved them, so mngr reads that one host.
+        address = f"{agent_id}@{host_id}.{provider_instance_name}" if provider_instance_name else str(agent_id)
+        result = run_mngr_exec_on_agent(
+            address, f"rm -f {shlex.quote(INITIAL_DATA_REMOTE_PATH)}", parent_cg=self.root_concurrency_group
+        )
+        if result.returncode != 0:
+            logger.warning(
+                "Could not remove the initial data document that workspace {} ignored: {}",
+                agent_id,
+                result.stderr.strip() or result.stdout.strip(),
+            )
+
+    def _provision_backups(self, *, agent_id: AgentId, backup_request: BackupSetupRequest) -> None:
+        """Configure restic backups for a new workspace on a template from before workspaces set up their own.
+
+        ``configure_backups_for_host`` is idempotent, so we retry it within a
+        bounded wall-clock budget: by the time this thread runs the workspace
+        readiness probe has already passed, but a slow host's ``mngr exec`` can
+        still race the agent's reachability for a while after that. Transient
+        failures are retried quietly (debug-logged per attempt); only if the
+        whole budget is exhausted do we surface it to the user. Either way
+        this is non-fatal to the already-created workspace -- the user can
+        configure backups later -- and it never blocks the create call.
+        """
+        try:
+            # Structured quota and client-too-old refusals are deterministic
+            # (retrying cannot succeed), so they are excluded from the retry
+            # predicate and fall straight through to the notification below.
+            for attempt in Retrying(
+                retry=retry_if_exception_type((BackupProvisioningError, ImbueCloudCliError))
+                & retry_if_not_exception_type((ImbueCloudQuotaExceededCliError, ImbueCloudClientTooOldCliError)),
+                stop=stop_after_delay(self.backup_setup_retry_budget_seconds),
+                wait=wait_fixed(self.backup_setup_retry_wait_seconds),
+                reraise=True,
+            ):
+                with attempt:
+                    _log_backup_attempt(agent_id, attempt.retry_state)
+                    configure_backups_for_host(
+                        agent_id=agent_id,
+                        # Discovery has not seen a workspace this new, so there is no host to pin yet.
+                        agent_address=str(agent_id),
+                        request=backup_request,
+                        imbue_cloud_cli=self.imbue_cloud_cli,
+                        paths=self.paths,
+                        note_credentials_set=lambda: self._note_backup_credentials_set(agent_id),
+                        parent_cg=self.root_concurrency_group,
+                        quota_evictor=self._backup_quota_evictor_for(backup_request.account_email),
+                        workspace_routes=self.workspace_routes,
+                    )
+        except (BackupProvisioningError, ImbueCloudCliError) as exc:
+            logger.opt(exception=exc).warning(
+                "Failed to configure backups for agent {} after {:.0f}s of retries",
+                agent_id,
+                self.backup_setup_retry_budget_seconds,
+            )
+            if self.report_backup_setup_failure is not None:
+                self.report_backup_setup_failure(
+                    agent_id,
+                    BackupSetupFailureKind.STORAGE_QUOTA
+                    if isinstance(exc, ImbueCloudQuotaExceededCliError)
+                    else BackupSetupFailureKind.OTHER,
+                )
+
+    def _note_backup_credentials_set(self, agent_id: AgentId) -> None:
+        if self.note_backup_credentials_set is not None:
+            self.note_backup_credentials_set(agent_id)

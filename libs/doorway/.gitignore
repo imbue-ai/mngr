@@ -1,0 +1,11 @@
+node_modules/
+# The built JavaScript (pnpm build), and the build it is staged in before it is moved into place
+dist/
+dist.next/
+dist.previous/
+# The machine's package and what travels with it (pnpm package)
+dist-package/
+# What the package's build fetched, kept so a second build fetches nothing
+.package-cache/
+# The repository ignores every lib/ directory, and the package's tree has one.
+!/package/tree/usr/lib/

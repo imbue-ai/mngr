@@ -7,6 +7,7 @@ import {
   chromeMissingOutcome,
   failedImportOutcome,
   mountInBody,
+  platformOverFetch,
   primaryButtonLabels,
   setFailedImport,
   unreadableChromeProfileOutcome,
@@ -22,7 +23,7 @@ function mountFailureNotice(model: BrowserImportModel): HTMLElement {
 
 function importModel(): BrowserImportModel {
   return new BrowserImportModel(
-    () => Promise.reject(new Error("not called")),
+    platformOverFetch(() => Promise.reject(new Error("not called"))),
     () => {},
   );
 }
@@ -61,7 +62,7 @@ describe("browserImportFailureNotice", () => {
       { platform: "darwin", openFullDiskAccessSettings },
       async () => {
         const model = new BrowserImportModel(
-          () => Promise.reject(new Error("not called")),
+          platformOverFetch(() => Promise.reject(new Error("not called"))),
           () => m.redraw.sync(),
         );
         model.outcome = unreadableChromeProfileOutcome();
@@ -100,7 +101,7 @@ describe("browserImportFailureNotice", () => {
         },
         async () => {
           const model = new BrowserImportModel(
-            () => Promise.reject(new Error("not called")),
+            platformOverFetch(() => Promise.reject(new Error("not called"))),
             () => m.redraw.sync(),
           );
           model.outcome = unreadableChromeProfileOutcome();

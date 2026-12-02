@@ -2,15 +2,20 @@
 
 Once the package built by :mod:`imbue.mngr_latchkey.remote.package` is
 installed on a machine, everything this computer does to it goes through the
-five commands the package provides, each one remote command:
+five commands the package provides, each one remote command. A machine that
+runs the doorway (:data:`DOORWAY_MACHINE_GENERATION`) is sent the same five
+documents, and answers them itself: the one remote command reads the machine's
+generation and hands the document to whichever of the two is there
+(:func:`_remote_command`). The five:
 
 * ``mngr-latchkey read-state`` assembles what the machine holds -- the secrets
   its gateway runs under, its config, the policy it enforces, the desktop
   egress rules its curl router reads, the format version the policy is written
   in, a fingerprint of those three, how the agent's container was created
-  (when asked about one), and (when asked) its credential store, still
-  encrypted under the machine's own key -- and prints it as prefixed base64
-  lines (:func:`read_remote_state`).
+  (when asked about one), the owner operations its software serves (a doorway
+  that serves any names them; see :attr:`RemoteMachineState.operations`), and
+  (when asked) its credential store, still encrypted under the machine's own
+  key -- and prints it as prefixed base64 lines (:func:`read_remote_state`).
 * ``mngr-latchkey apply-state`` makes the machine match a document of what this
   computer wants it to hold, applied in one ``set -e`` script on the machine,
   and answers with the fingerprint of the policy it holds afterwards
@@ -44,6 +49,10 @@ generation (:func:`machine_generation_check`), so none of them runs on a
 machine whose software a newer build installed and this one does not drive;
 the command raises :class:`~imbue.mngr_latchkey.remote.errors.MachineNewerError`
 instead.
+
+CLEANUP: the five documents and this module go when the owner's operations of
+the doorway replace them and no supported machine is of generation 1 (phase 14
+of specs/web-desktop-consolidation).
 
 A policy crosses the wire in the machine's projection of it, in both
 directions (:mod:`imbue.mngr_latchkey.remote._machine_policy`): what an update
@@ -129,7 +138,7 @@ _SLOW_REMOTE_COMMAND_WARNING_THRESHOLD_SECONDS: Final[float] = 15.0
 # grows with the agents registered on the host and travels without whitespace
 # for that reason (:mod:`imbue.mngr_latchkey.remote._machine_policy`); a command
 # past this size is refused rather than carried by a second, slower code path.
-_MAX_REMOTE_COMMAND_BYTES: Final[int] = 100_000
+MAX_REMOTE_COMMAND_BYTES: Final[int] = 100_000
 
 # Delimits the document heredoc. The document is keys and base64, so it can
 # never contain this line.
@@ -138,25 +147,62 @@ _DOCUMENT_END_MARKER: Final[str] = "MNGR_LATCHKEY_DOCUMENT_END"
 # A script's last stdout line names its outcome, so a command that finished
 # without running to its end (a shell that died mid-way) is told apart from one
 # that applied everything.
-OUTCOME_DONE_MARKER: Final[str] = "MNGR_LATCHKEY_OUTCOME=DONE"
+_OUTCOME_LINE_PREFIX: Final[str] = "MNGR_LATCHKEY_OUTCOME="
+OUTCOME_DONE_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}DONE"
 
-# The generation of the machine software this build installs and drives. A
-# generation changes only when a machine's software stops serving what a build
-# of the generation before sends it, or can no longer be replaced by that
-# build's package; a new build of the package is not a new generation. The
-# installed package records its generation in the file below, and a machine
-# without the file is generation 1. The path names no package, because whatever
-# replaces this package keeps writing it.
+# A script's last stdout line when it could not do what it was asked, after a
+# line that says why. Only the doorway answers with it: a script of the
+# ``mngr-latchkey`` package reports a failure by its exit status, which an
+# answer to a request has none of.
+OUTCOME_FAILED_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}FAILED"
+
+# The generations of machine software this build drives. A generation changes
+# only when a machine's software stops serving what a build of the generation
+# before sends it, or can no longer be replaced by that build's package; a new
+# build of a package is not a new generation. The file below says which
+# software a machine runs, or is to run: the installed package records its own
+# generation there, and a machine can be marked ahead of an install
+# (:func:`machine_generation_write_command`), which is what has a provisioning
+# pass install that generation's package. A machine without the file is
+# generation 1. The path names no package, because every generation writes it.
+#
+# Generation 1 is the ``mngr-latchkey`` package this plugin builds: a gateway
+# under supervisord, driven by five shell commands. Generation 2 is the
+# doorway (``imbue-doorway``), which serves agents and answers the same five
+# documents from one process.
 MACHINE_GENERATION: Final[int] = 1
+DOORWAY_MACHINE_GENERATION: Final[int] = 2
+NEWEST_DRIVEN_MACHINE_GENERATION: Final[int] = DOORWAY_MACHINE_GENERATION
 MACHINE_GENERATION_FILE: Final[Path] = Path("/etc/mngr-machine/generation")
 
 # The last stdout line of a command that found the machine's generation newer
-# than this build's and so did nothing.
-OUTCOME_MACHINE_NEWER_MARKER: Final[str] = "MNGR_LATCHKEY_OUTCOME=MACHINE_NEWER"
+# than any this build drives and so did nothing.
+OUTCOME_MACHINE_NEWER_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}MACHINE_NEWER"
+
+# The last stdout line of the doorway's installer when it was to install from
+# the doorway's apt repository and could not read it, and so installed nothing.
+OUTCOME_REPOSITORY_NOT_READ_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}REPOSITORY_NOT_READ"
+
+# A stdout line of the doorway's installer when it took back the apt entry it
+# had written, because the repository holds no index apt accepts: the install
+# went on, and the machine follows no repository to update its doorway from.
+NOTE_REPOSITORY_NOT_FOLLOWED_MARKER: Final[str] = "MNGR_LATCHKEY_NOTE=REPOSITORY_NOT_FOLLOWED"
+
+# Where a machine's doorway answers its owner: a socket only root can open,
+# which a remote command reaches with curl. The host of the URL is never
+# resolved, since the request goes to the socket.
+DOORWAY_OWNER_SOCKET_PATH: Final[Path] = Path("/run/imbue-doorway/owner.sock")
+DOORWAY_OWNER_URL_PREFIX: Final[str] = "http://doorway/doorway/v1/"
+_DOORWAY_DOCUMENT_URL_PREFIX: Final[str] = f"{DOORWAY_OWNER_URL_PREFIX}legacy/"
+
+# How long curl gives a doorway to answer one document: inside the time the
+# remote command as a whole is given, so a doorway that does not answer is
+# reported by curl and not by a dropped channel.
+_DOORWAY_DOCUMENT_TIMEOUT_SECONDS: Final[int] = 55
 
 # The last stdout line of an update that found the machine holding another
 # policy than the one it was made from and so applied nothing.
-OUTCOME_POLICY_CHANGED_MARKER: Final[str] = "MNGR_LATCHKEY_OUTCOME=POLICY_CHANGED"
+OUTCOME_POLICY_CHANGED_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}POLICY_CHANGED"
 
 # Prefix of every answer a read prints, one per line, each holding a base64
 # payload. Prefixed rather than positional because anything else the script
@@ -262,6 +308,9 @@ _ANSWER_CREDENTIALS: Final[str] = "CREDENTIALS"
 _ANSWER_DATA_FORMAT_VERSION: Final[str] = "DATA_FORMAT_VERSION"
 _ANSWER_HAS_CONTAINER_TUNNEL_KEY: Final[str] = "HAS_CONTAINER_TUNNEL_KEY"
 _ANSWER_CONTAINER_EXTRA_HOSTS: Final[str] = "CONTAINER_EXTRA_HOSTS"
+# A JSON list of the names of the owner operations the machine's software serves. Only a doorway that serves
+# operations answers it; a machine that gives none is read as naming none.
+_ANSWER_OPERATIONS: Final[str] = "OPERATIONS"
 # The one answer ``list-requests`` prints.
 _ANSWER_FILED_PERMISSION_REQUESTS: Final[str] = "FILED_PERMISSION_REQUESTS"
 _FLAG_TRUE: Final[bytes] = b"1"
@@ -318,7 +367,7 @@ _ANSWERED_PARTS_BY_SUBCOMMAND: Final[Mapping[str, frozenset[ReceivedFromMachine]
 
 # What running a command raises when it never reached the machine or lost it midway. The first command a machine
 # runs is what opens its SSH connection, so a connect that fails is that command's failure.
-_COMMAND_TRANSPORT_FAILURES: Final[tuple[type[Exception], ...]] = (
+COMMAND_TRANSPORT_FAILURES: Final[tuple[type[Exception], ...]] = (
     MngrError,
     OSError,
     paramiko.SSHException,
@@ -383,7 +432,8 @@ class RemoteMachineState(FrozenModel):
     permissions_json: str | None = Field(
         description=(
             "The policy the machine's gateway enforces, restored to the form this computer keeps (see "
-            "``_machine_policy``), or ``None`` when it has none yet."
+            "``_machine_policy``), or ``None`` when it has none yet, and when its doorway keeps the policy as the "
+            "machine's own: the stamp of such a policy is answered, and the policy is not."
         )
     )
     desktop_egress_rules_json: str | None = Field(
@@ -417,6 +467,12 @@ class RemoteMachineState(FrozenModel):
         description=(
             "The ``--add-host`` mappings the asked-about container was created with (empty for one created with "
             "none), or ``None`` when the read asked about no container."
+        )
+    )
+    operations: frozenset[str] = Field(
+        description=(
+            "The owner operations the machine's software serves, by name (``credentials.add``); empty for a "
+            "machine whose software names none, which is every machine that runs the ``mngr-latchkey`` package."
         )
     )
 
@@ -677,13 +733,14 @@ def machine_generation_check(
     # What a command that stops at a newer machine runs before it exits, or ``None`` for nothing.
     command_before_exit: str | None,
 ) -> str:
-    """The POSIX ``sh`` lines that stop a command on a machine whose software is of a newer generation than this build's.
+    """The POSIX ``sh`` lines that stop a command on a machine whose software is of a newer generation than this build drives.
 
     Put at the front of a remote command, so the check costs no round trip. On
     a newer machine the command exits successfully with
     :data:`OUTCOME_MACHINE_NEWER_MARKER` as its last line, having run nothing
     else. A machine with no generation file, an empty one, or one that does not
-    hold a whole number is of generation 1.
+    hold a whole number is of generation 1. What follows the lines can read the
+    generation they found from the shell variable ``_lk_generation``.
     """
     return "\n".join(
         (
@@ -691,11 +748,58 @@ def machine_generation_check(
             'case "$_lk_generation" in',
             "  ''|*[!0-9]*) _lk_generation=1 ;;",
             "esac",
-            f'if [ "$_lk_generation" -gt {MACHINE_GENERATION} ]; then',
+            f'if [ "$_lk_generation" -gt {NEWEST_DRIVEN_MACHINE_GENERATION} ]; then',
             *((f"  {command_before_exit}",) if command_before_exit is not None else ()),
             f"  printf '%s\\n' '{OUTCOME_MACHINE_NEWER_MARKER}'",
             "  exit 0",
             "fi",
+        )
+    )
+
+
+@pure
+def machine_generation_requirement(
+    required_generation: int,
+    # What a command that stops at a machine of another generation runs before it exits, or ``None`` for nothing.
+    command_before_exit: str | None,
+) -> str:
+    """The POSIX ``sh`` lines that fail a command on a machine that is not of ``required_generation``.
+
+    Put after :func:`machine_generation_check`, whose ``_lk_generation`` they
+    read, in a command that is for one generation alone: the script that
+    installs one generation's package. A machine can be moved to another
+    generation while a provisioning pass is under way, and the package of the
+    generation it left must not be installed over the one it moved to.
+    """
+    return "\n".join(
+        (
+            f'if [ "$_lk_generation" -ne {required_generation} ]; then',
+            *((f"  {command_before_exit}",) if command_before_exit is not None else ()),
+            f"  printf '%s\\n' \"this machine is of generation $_lk_generation, and this command is for generation {required_generation}\" >&2",
+            "  exit 1",
+            "fi",
+        )
+    )
+
+
+@pure
+def machine_generation_write_command(generation_file: Path, generation: int) -> str:
+    """The POSIX ``sh`` command that marks a machine as of ``generation``.
+
+    Written as a package's ``postinst`` writes it: a sibling filled and renamed
+    into place, readable by all, in a directory created when missing. Marking a
+    machine ahead of an install is what has the next provisioning pass install
+    that generation's package.
+    """
+    quoted_file = shlex.quote(str(generation_file))
+    quoted_directory = shlex.quote(str(generation_file.parent))
+    return " && ".join(
+        (
+            f"mkdir -p {quoted_directory}",
+            f"chmod 755 {quoted_directory}",
+            f"printf '%s\\n' {generation} > {quoted_file}.tmp.$$",
+            f"chmod 644 {quoted_file}.tmp.$$",
+            f"mv -f {quoted_file}.tmp.$$ {quoted_file}",
         )
     )
 
@@ -708,18 +812,37 @@ def is_machine_newer_outcome(stdout: str) -> bool:
 
 
 @pure
-def _remote_command(subcommand: str, document: Mapping[str, bytes]) -> str:
-    """The one command string that runs ``subcommand`` on the machine with ``document`` on its stdin.
+def document_text(document: Mapping[str, bytes]) -> str:
+    """A document as it travels: one ``<key> <base64>`` line for each entry."""
+    return "\n".join(f"{key} {base64.b64encode(value).decode('ascii')}" for key, value in document.items())
 
-    The generation check goes first, so the subcommand is never run on a
-    machine whose software this build does not drive.
+
+@pure
+def _remote_command(subcommand: str, document: Mapping[str, bytes]) -> str:
+    """The one command string that hands ``document`` to the machine as ``subcommand``.
+
+    The generation check goes first, so nothing is sent to a machine whose
+    software this build does not drive. The document then goes to whichever
+    software the machine's generation says is there: the doorway's owner
+    socket, through ``curl``, or the ``mngr-latchkey`` command. It appears once
+    in the command, as the input of whichever branch runs, and the generation
+    is read where the command runs, so a machine that is moved between
+    generations is followed by the next command without this computer keeping
+    a record of it.
     """
-    lines = [f"{key} {base64.b64encode(value).decode('ascii')}" for key, value in document.items()]
+    document_lines = document_text(document)
+    doorway_url = f"{_DOORWAY_DOCUMENT_URL_PREFIX}{subcommand}"
     return "\n".join(
         (
             machine_generation_check(MACHINE_GENERATION_FILE, None),
-            f"{REMOTE_COMMAND_NAME} {shlex.quote(subcommand)} <<'{_DOCUMENT_END_MARKER}'",
-            *lines,
+            f'if [ "$_lk_generation" -eq {DOORWAY_MACHINE_GENERATION} ]; then',
+            f"  curl -sS --max-time {_DOORWAY_DOCUMENT_TIMEOUT_SECONDS} "
+            f"--unix-socket {shlex.quote(str(DOORWAY_OWNER_SOCKET_PATH))} "
+            f"-X POST -H 'Content-Type: text/plain' --data-binary @- {shlex.quote(doorway_url)}",
+            "else",
+            f"  {REMOTE_COMMAND_NAME} {shlex.quote(subcommand)}",
+            f"fi <<'{_DOCUMENT_END_MARKER}'",
+            *((document_lines,) if document_lines else ()),
             _DOCUMENT_END_MARKER,
         )
     )
@@ -743,23 +866,25 @@ def _run_remote_command(
         MachineTransferError: when the command does not fit one remote
             command, never reaches the machine or loses it midway, is refused
             or failed by the machine, or finishes without reporting an outcome
-            (which means it did not run to its end).
+            (which means it did not run to its end). A doorway reports that it
+            failed a document in the answer itself
+            (:data:`OUTCOME_FAILED_MARKER`), which is the same error.
     """
     parts = _command_parts(subcommand, document)
     command = _remote_command(subcommand, document)
     command_size = len(command.encode("utf-8"))
-    if command_size > _MAX_REMOTE_COMMAND_BYTES:
+    if command_size > MAX_REMOTE_COMMAND_BYTES:
         raise parts.failure(
             host,
             host_id,
-            f"the single command that would carry it is {command_size} bytes, past the {_MAX_REMOTE_COMMAND_BYTES} "
+            f"the single command that would carry it is {command_size} bytes, past the {MAX_REMOTE_COMMAND_BYTES} "
             "a remote shell accepts",
         )
     started_at = time.monotonic()
     try:
         with commands_kept_out_of_logs(SECRET_BEARING_COMMAND_LOG_REASON):
             result = host.execute_idempotent_command(command, timeout_seconds=REMOTE_LATCHKEY_TIMEOUT_SECONDS)
-    except _COMMAND_TRANSPORT_FAILURES as e:
+    except COMMAND_TRANSPORT_FAILURES as e:
         raise parts.failure(host, host_id, str(e)) from e
     elapsed_seconds = time.monotonic() - started_at
     # The answers a read prints before it can fail carry the machine's secrets,
@@ -791,6 +916,10 @@ def _run_remote_command(
         raise MachineNewerError(host.get_name())
     stdout_lines = result.stdout.strip().splitlines()
     last_line = stdout_lines[-1] if stdout_lines else ""
+    if last_line == OUTCOME_FAILED_MARKER:
+        raise parts.failure(
+            host, host_id, summarize_latchkey_failure("\n".join(diagnostic_lines), "the machine reported no reason")
+        )
     if last_line == OUTCOME_POLICY_CHANGED_MARKER:
         raise MachinePolicyChangedError(
             host_id, f"VPS {host.get_name()} holds another policy than the one the push was made from"
@@ -820,7 +949,7 @@ def _parse_answers(stdout: str) -> dict[str, bytes]:
     """
     answers: dict[str, bytes] = {}
     for line in stdout.splitlines():
-        if not line.startswith(ANSWER_PREFIX) or line == OUTCOME_DONE_MARKER:
+        if not line.startswith(ANSWER_PREFIX) or line.startswith(_OUTCOME_LINE_PREFIX):
             continue
         name, _, encoded = line.removeprefix(ANSWER_PREFIX).partition("=")
         try:
@@ -848,6 +977,7 @@ def _machine_state_from_answers(answers: Mapping[str, bytes]) -> RemoteMachineSt
     desktop_egress_rules_json = _optional_text(answers, _ANSWER_DESKTOP_EGRESS_RULES_JSON)
     permissions_format_version = _permissions_format_version(answers)
     policy_fingerprint = _policy_fingerprint(answers)
+    operations = _named_operations(answers)
     credentials = answers.get(_ANSWER_CREDENTIALS)
     if (credentials is None) != (data_format_version is None):
         raise _UnreadableAnswerError(
@@ -873,6 +1003,7 @@ def _machine_state_from_answers(answers: Mapping[str, bytes]) -> RemoteMachineSt
         container_extra_hosts=(
             _container_extra_hosts(container_extra_hosts_json) if container_extra_hosts_json is not None else None
         ),
+        operations=operations,
     )
 
 
@@ -902,6 +1033,26 @@ def _policy_fingerprint(answers: Mapping[str, bytes]) -> MachinePolicyFingerprin
     """
     answer = _optional_text(answers, _ANSWER_POLICY_FINGERPRINT)
     return MachinePolicyFingerprint(answer) if answer else None
+
+
+def _named_operations(answers: Mapping[str, bytes]) -> frozenset[str]:
+    """The owner operations the machine named; none when its software names none.
+
+    Raises:
+        _UnreadableAnswerError: when the answer is not a JSON list of names.
+    """
+    answer = _optional_text(answers, _ANSWER_OPERATIONS)
+    if answer is None:
+        return frozenset()
+    try:
+        names = json.loads(answer)
+    except json.JSONDecodeError as e:
+        raise _UnreadableAnswerError(f"the machine's operations answer is not the JSON list it should be: {e}") from e
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise _UnreadableAnswerError(
+            f"the machine's operations answer is not the list of names it should be: {answer!r}"
+        )
+    return frozenset(names)
 
 
 def _container_extra_hosts(answer: str) -> tuple[str, ...]:

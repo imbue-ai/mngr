@@ -1,0 +1,124 @@
+#!/bin/sh
+# Stands in for apt-get under the updater's tests.
+. "$(dirname "$0")/stand_in_lib.sh"
+record "apt-get $*"
+
+verb=""
+target=""
+is_download_only=0
+is_reinstall=0
+is_without_sources=0
+is_option_value=0
+for argument in "$@"; do
+  if [ "$is_option_value" = 1 ]; then
+    is_option_value=0
+    if [ "$argument" = Dir::Etc::sourcelist=/dev/null ]; then
+      is_without_sources=1
+    fi
+    continue
+  fi
+  case "$argument" in
+    -o) is_option_value=1 ;;
+    --download-only) is_download_only=1 ;;
+    --reinstall) is_reinstall=1 ;;
+    -*) ;;
+    *)
+      if [ -z "$verb" ]; then
+        verb="$argument"
+      else
+        target="$argument"
+      fi
+      ;;
+  esac
+done
+
+# apt fails when dpkg could not configure any package of the machine, whatever it did with the one it was
+# asked for.
+fail_over_another_package() {
+  if [ -e "$scenario/another-package-cannot-be-configured" ]; then
+    printf '%s\n' 'Errors were encountered while processing:' ' other' \
+      'E: Sub-process /usr/bin/dpkg returned an error code (1)'
+    exit 100
+  fi
+}
+
+case "$verb" in
+  update)
+    reach update
+    # Another apt holds the lock on the lists, which apt does not wait for.
+    if [ -e "$scenario/update-locked-once" ]; then
+      rm -f "$scenario/update-locked-once"
+      printf '%s\n' 'E: Could not get lock /var/lib/apt/lists/lock. It is held by process 4242 (apt-get)' \
+        'E: Unable to lock directory /var/lib/apt/lists/'
+      exit 100
+    fi
+    fail_if_told update 100
+    ;;
+  download)
+    reach download
+    fail_if_told download 100
+    version="${target#*=}"
+    if [ ! -e "$scenario/pool/$version" ]; then
+      printf '%s\n' "E: Can't find a source to download version '$version' of 'imbue-doorway:amd64'"
+      exit 100
+    fi
+    printf 'package %s\n' "$version" > "imbue-doorway_${version}_amd64.deb"
+    ;;
+  install)
+    case "$target" in
+      /*)
+        reach rollback
+        fail_if_told rollback 100
+        kept_version="$(sed -n 's/^package //p' "$target")"
+        # With the machine's sources apt takes the repository's copy of a version it lists over the file
+        # it was given, and reads the file, where that copy is gone, as a user that may not.
+        if [ "$is_without_sources" != 1 ] && [ ! -e "$scenario/pool/$kept_version" ]; then
+          printf '%s\n' "E: Failed to fetch file:$target  File not found - $target (13: Permission denied)"
+          exit 100
+        fi
+        # apt takes a version dpkg already holds for installed, whatever state dpkg holds it in, and does
+        # nothing for it unless it is told to install it again.
+        if [ "$(sed -n 2p "$root/installed")" = "$kept_version" ] && [ "$is_reinstall" != 1 ]; then
+          exit 0
+        fi
+        set_installed ii "$kept_version"
+        reach rollback-done
+        fail_over_another_package
+        ;;
+      *)
+        version="${target#*=}"
+        if [ "$is_download_only" = 1 ]; then
+          reach download-only
+          fail_if_told download-only 100
+          # apt keeps what it downloads, for the install that follows and for good.
+          mkdir -p "$DW_UPDATE_APT_ARCHIVES_DIR"
+          printf 'package %s\n' "$version" > "$DW_UPDATE_APT_ARCHIVES_DIR/imbue-doorway_${version}_amd64.deb"
+          exit 0
+        fi
+        reach install
+        fail_if_told install 100
+        # An unpack that is cut short leaves dpkg holding the version from before, as one to install again.
+        if [ -e "$scenario/unpack-is-cut-short" ]; then
+          set_installed iHR "$(sed -n 2p "$root/installed")"
+          reach install-half-unpacked
+          exit 100
+        fi
+        # The package that is unpacked replaces the program the updater was started from.
+        printf 'exit 97\n' > "$root/update"
+        if [ -e "$scenario/install-leaves-unconfigured" ]; then
+          set_installed iF "$version"
+          reach install-unconfigured
+          printf '%s\n' 'E: Sub-process /usr/bin/dpkg returned an error code (1)'
+          exit 100
+        fi
+        set_installed ii "$version"
+        reach install-done
+        fail_over_another_package
+        ;;
+    esac
+    ;;
+  *)
+    printf '%s\n' "the stand-in for apt-get knows no $verb" >&2
+    exit 64
+    ;;
+esac

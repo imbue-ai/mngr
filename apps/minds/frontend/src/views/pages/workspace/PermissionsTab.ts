@@ -13,6 +13,7 @@
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
+import { getPlatform } from "../../../platform/current";
 import { AskAgentModel } from "../../../models/assistChat";
 import { remedyActions } from "../../components/errorRemedies";
 import { AskAgentFailure, askAgentActions } from "../../components/AskAgentButton";
@@ -38,18 +39,17 @@ import { Spinner } from "../../components/Spinner";
 import { electronBridge } from "../../../electron-bridge";
 import type { StatusBadgeVariant } from "../../components/StatusBadge";
 import { StatusBadge } from "../../components/StatusBadge";
+import type { ErrorRemedy, UiClientPermissionRow } from "../../../generated/ui";
 import type {
-  ErrorRemedy,
+  AvailableConnection,
   FileSharingAccess,
   FolderSyncState,
-  UiAvailableConnection,
-  UiClientPermissionRow,
-  UiSharedPath,
-  UiPermissionConnection,
-  UiSelfPermissionToggle,
-  UiWaitingPermissionRequest,
-  UiWorkspacePermissions,
-} from "../../../generated/ui";
+  PermissionConnection,
+  SelfPermissionToggle,
+  SharedPath,
+  WaitingPermissionRequest,
+  WorkspacePermissionsView,
+} from "../../../machine/views";
 import type { PermissionsModel } from "../../../models/workspacePermissions";
 import type { ClientPermissionsModel } from "../../../models/clientPermissions";
 import {
@@ -135,11 +135,13 @@ function isLockedByAnotherWrite(model: PermissionsModel, rowKey: string): boolea
   return model.isWriting() && !model.isRowBusy(rowKey);
 }
 
-/** Why a service offers no action at all: latchkey cannot sign in to it and
- * told us nothing about the credentials it takes, so there is nothing to ask
- * for. Shown on hover, in place of a button that could only fail. */
-function unconnectableTitle(displayName: string): string {
-  return `Imbue Studio can't set up ${displayName} from here yet.`;
+/** Why a service offers no action at all. Either latchkey cannot sign in to
+ * it and told us nothing about the credentials it takes, so there is nothing
+ * to ask for; or it is signed in to through a browser, which this client
+ * cannot run, and takes no typed value in its place. Shown on hover, in
+ * place of a button that could only fail. */
+function unconnectableTitle(service: AvailableConnection): string {
+  return `Imbue Studio can't set up ${service.display_name} from here yet.`;
 }
 
 /** Why Add file and Add folder are greyed out on a desktop with no device id. */
@@ -233,6 +235,8 @@ export function PermissionsTab(): m.Component<PermissionsTabAttrs> {
       // nor blanks the pane.
       vnode.attrs.model.ensureLoaded();
       const { model } = vnode.attrs;
+      void model.recheckGateway();
+      void model.rereadThisComputer();
       // Its own read, started beside the latchkey one rather than after it:
       // the section stands whether or not the gateway answers.
       model.clientPermissions.ensureLoaded();
@@ -265,6 +269,20 @@ export function PermissionsTab(): m.Component<PermissionsTabAttrs> {
  * sentence still reads. */
 function machineLabelFor(machineName: string): string {
   return machineName === "" ? "this workspace" : machineName;
+}
+
+/** How the computer that keeps a sign-in all of its workspaces share is named
+ * in the disconnect copy: in the panel's sentence about the workspace, in the
+ * confirm's heading, and in the confirm's body, which follows the heading. A
+ * client with no computer is not that computer. */
+function sharedSignInComputer(machineLabel: string): { ofWorkspace: string; inHeading: string; afterHeading: string } {
+  if (getPlatform().capabilities.hasComputer)
+    return { ofWorkspace: "this computer", inHeading: "this computer", afterHeading: "this computer" };
+  return {
+    ofWorkspace: "the computer it runs on",
+    inHeading: `the computer ${machineLabel} runs on`,
+    afterHeading: "that computer",
+  };
 }
 
 function renderBody(
@@ -303,6 +321,7 @@ function renderBody(
   };
 
   return [
+    renderGatewayNotice(model),
     renderStaleRefreshNotice(model),
     model.writeError !== null && local.disconnectSectionId === null
       ? m(ErrorNotice, {
@@ -336,7 +355,7 @@ function leaveSection(model: PermissionsModel, local: PermissionsTabLocalState):
  * serve, so an empty tree never reads as "nothing is granted". */
 function renderUnavailableNotice(
   model: PermissionsModel,
-  data: UiWorkspacePermissions | null,
+  data: WorkspacePermissionsView | null,
   extra: string,
 ): m.Children {
   const notice = data?.unavailable_notice ?? null;
@@ -369,8 +388,28 @@ function unavailableActions(remedy: ErrorRemedy | null, tryAgain: ErrorAction): 
 /** The id of a refused change's "Ask the agent to request it again". */
 const ASK_AGENT_ID = "ws-perm-ask-agent";
 
-/** The buttons a refused change offers: the remedy its refusal names. */
+/** The offer to stop the workspace, for a change that took access away and
+ * that its machine did not confirm. */
+function stopWorkspaceActions(model: PermissionsModel): ErrorAction[] {
+  if (!model.isStopOffered) return [];
+  return [
+    {
+      label: "Stop workspace",
+      id: "ws-perm-stop-workspace",
+      isDestructive: true,
+      isBusy: model.isStopping,
+      onclick: () => void model.stopWorkspace(),
+    },
+  ];
+}
+
+/** The buttons a refused change offers: the stop of a workspace whose
+ * machine did not confirm it, and the remedy its refusal names. */
 function writeErrorActions(model: PermissionsModel, local: PermissionsTabLocalState): ErrorAction[] {
+  return [...stopWorkspaceActions(model), ...writeErrorRemedyActions(model, local)];
+}
+
+function writeErrorRemedyActions(model: PermissionsModel, local: PermissionsTabLocalState): ErrorAction[] {
   const sentence = model.writeError?.message ?? "";
   const reason = model.writeErrorReason;
   return remedyActions(model.writeErrorRemedy, {
@@ -385,6 +424,21 @@ function writeErrorActions(model: PermissionsModel, local: PermissionsTabLocalSt
           (reason ? ` Imbue Studio's reason: ${reason}` : ""),
         label: "Ask the agent to request it again",
       }),
+  });
+}
+
+/** Said over the pane of a workspace on the user's own computer whose
+ * gateway serves no agent. The pane under it still reads and changes the
+ * permissions. */
+function renderGatewayNotice(model: PermissionsModel): m.Children {
+  const notice = model.gatewayNotice;
+  if (notice === null) return null;
+  return m(ErrorNotice, {
+    id: "ws-perm-gateway-not-running",
+    error: notice.error,
+    actions: remedyActions(notice.remedy),
+    workspaceAgentId: model.agentId,
+    extra: "shrink-0",
   });
 }
 
@@ -412,7 +466,8 @@ function renderStaleRefreshNotice(model: PermissionsModel): m.Children {
  * on a page of its own, which is the room a dialog needs.
  */
 function renderWaitingPanel(
-  waitingRequests: UiWaitingPermissionRequest[],
+  waitingRequests: WaitingPermissionRequest[],
+  workspaceId: string,
   onReviewRequest: (requestId: string) => void,
 ): m.Children {
   return m("section", { "data-perm-panel": WAITING_SECTION }, [
@@ -430,14 +485,14 @@ function renderWaitingPanel(
     m(
       "div",
       { class: "flex flex-col gap-0.5" },
-      waitingRequests.map((waiting) => renderWaitingRow(waiting, onReviewRequest)),
+      waitingRequests.map((waiting) => renderWaitingRow(waiting, workspaceId, onReviewRequest)),
     ),
   ]);
 }
 
 function renderNav(
-  connections: UiPermissionConnection[],
-  waitingRequests: UiWaitingPermissionRequest[],
+  connections: PermissionConnection[],
+  waitingRequests: WaitingPermissionRequest[],
   selected: string,
   selectSection: (section: string) => void,
 ): m.Children {
@@ -492,60 +547,88 @@ function renderNav(
           ]),
         ),
       ),
-      m(
-        "button",
-        {
-          type: "button",
-          "data-perm-nav": ADD_CONNECTION_SECTION,
-          "aria-pressed": selected === ADD_CONNECTION_SECTION ? "true" : "false",
-          class:
-            selected === ADD_CONNECTION_SECTION ? navEntryClass(true) : ADD_CONNECTION_CLASS,
-          onclick: () => selectSection(ADD_CONNECTION_SECTION),
-        },
-        [m(Icon16, { name: "plus", extra: "shrink-0" }), m("span", { class: "truncate" }, "Add connection")],
-      ),
+      isSectionOffered(ADD_CONNECTION_SECTION)
+        ? m(
+            "button",
+            {
+              type: "button",
+              "data-perm-nav": ADD_CONNECTION_SECTION,
+              "aria-pressed": selected === ADD_CONNECTION_SECTION ? "true" : "false",
+              class: selected === ADD_CONNECTION_SECTION ? navEntryClass(true) : ADD_CONNECTION_CLASS,
+              onclick: () => selectSection(ADD_CONNECTION_SECTION),
+            },
+            [m(Icon16, { name: "plus", extra: "shrink-0" }), m("span", { class: "truncate" }, "Add connection")],
+          )
+        : null,
     ]),
     m("div", { class: "my-1.5 h-px bg-subtle" }),
     m("div", { class: "flex flex-col gap-0.5" }, [
-      navEntry(
-        LOCAL_FILES_SECTION,
-        m(Icon16, { name: "box", extra: "shrink-0" }),
-        m("span", { class: "truncate" }, "Local files"),
-      ),
-      navEntry(
-        OTHER_MACHINES_SECTION,
-        m(Icon16, { name: "panels-top-left", extra: "shrink-0" }),
-        m("span", { class: "truncate" }, "Other workspaces"),
-      ),
-      navEntry(
-        THIS_COMPUTER_SECTION,
-        m(Icon16, { name: "triangle-alert", extra: "shrink-0" }),
-        m("span", { class: "truncate" }, "This computer"),
-      ),
-      navEntry(
-        CLIENT_PERMISSIONS_SECTION,
-        m(Icon16, { name: "monitor", extra: "shrink-0" }),
-        m("span", { class: "truncate" }, "Client permissions"),
-      ),
+      isSectionOffered(LOCAL_FILES_SECTION)
+        ? navEntry(
+            LOCAL_FILES_SECTION,
+            m(Icon16, { name: "box", extra: "shrink-0" }),
+            m("span", { class: "truncate" }, "Local files"),
+          )
+        : null,
+      isSectionOffered(OTHER_MACHINES_SECTION)
+        ? navEntry(
+            OTHER_MACHINES_SECTION,
+            m(Icon16, { name: "panels-top-left", extra: "shrink-0" }),
+            m("span", { class: "truncate" }, "Other workspaces"),
+          )
+        : null,
+      isSectionOffered(THIS_COMPUTER_SECTION)
+        ? navEntry(
+            THIS_COMPUTER_SECTION,
+            m(Icon16, { name: "triangle-alert", extra: "shrink-0" }),
+            m("span", { class: "truncate" }, "This computer"),
+          )
+        : null,
+      isSectionOffered(CLIENT_PERMISSIONS_SECTION)
+        ? navEntry(
+            CLIENT_PERMISSIONS_SECTION,
+            m(Icon16, { name: "monitor", extra: "shrink-0" }),
+            m("span", { class: "truncate" }, "Client permissions"),
+          )
+        : null,
     ]),
   ];
+}
+
+/** The sections for what a workspace may use of the user's computer and of
+ * the app on it, each of which that computer keeps, shows and changes. */
+const COMPUTER_SECTIONS: readonly string[] = [
+  LOCAL_FILES_SECTION,
+  OTHER_MACHINES_SECTION,
+  THIS_COMPUTER_SECTION,
+  CLIENT_PERMISSIONS_SECTION,
+];
+
+/** Whether this platform offers a section. The user's own computer, and
+ * what a workspace may use of it, is what a platform may lack. Add
+ * connection is offered on every platform: one with no browser to sign in
+ * with connects a service by the credentials it takes typed in. */
+function isSectionOffered(section: string): boolean {
+  if (COMPUTER_SECTIONS.includes(section)) return getPlatform().capabilities.hasComputer;
+  return true;
 }
 
 function renderSelectedPanel(
   model: PermissionsModel,
   local: PermissionsTabLocalState,
-  data: UiWorkspacePermissions,
+  data: WorkspacePermissionsView,
   machineName: string,
   selected: string,
   selectSection: (section: string) => void,
   onReviewRequest: (requestId: string) => void,
 ): m.Children {
-  const connections: UiPermissionConnection[] = data.connections;
+  const connections: PermissionConnection[] = data.connections;
+  if (!isSectionOffered(selected)) return null;
   if (selected === CLIENT_PERMISSIONS_SECTION) return renderClientPermissionsPanel(model.clientPermissions);
   // Every section the gateway feeds says it is unreachable; Client
   // permissions, above, needs neither the gateway nor the machine.
   if (data.permissions_unavailable) return renderUnavailableNotice(model, data, "shrink-0");
-  if (selected === WAITING_SECTION) return renderWaitingPanel(data.waiting_requests, onReviewRequest);
+  if (selected === WAITING_SECTION) return renderWaitingPanel(data.waiting_requests, model.agentId, onReviewRequest);
   if (selected === LOCAL_FILES_SECTION) return renderLocalFilesPanel(model);
   if (selected === OTHER_MACHINES_SECTION) return renderOtherMachinesPanel(model);
   if (selected === THIS_COMPUTER_SECTION) return renderThisComputerPanel(model);
@@ -558,7 +641,7 @@ function renderSelectedPanel(
 function renderConnectionPanel(
   model: PermissionsModel,
   local: PermissionsTabLocalState,
-  connection: UiPermissionConnection,
+  connection: PermissionConnection,
   machineName: string,
   isCredentialStoreShared: boolean,
   selectSection: (section: string) => void,
@@ -661,8 +744,8 @@ function renderConnectionPanel(
             "Disconnect from ",
             m("span", { class: "font-semibold" }, `${connection.display_name} · ${connection.account_label}`),
             isCredentialStoreShared
-              ? `. ${machineLabel} shares one sign-in with every other workspace on this computer, so all ` +
-                `of them lose this access. `
+              ? `. ${machineLabel} shares one sign-in with every other workspace on ` +
+                `${sharedSignInComputer(machineLabel).ofWorkspace}, so all of them lose this access. `
               : `. Only ${machineLabel} loses this access — every other workspace keeps its own sign-in. `,
             "Use Revoke all above to drop just this workspace's grants and keep it connected.",
           ]),
@@ -695,7 +778,7 @@ function renderConnectionPanel(
 function renderDisconnectDialog(
   model: PermissionsModel,
   local: PermissionsTabLocalState,
-  connection: UiPermissionConnection,
+  connection: PermissionConnection,
   machineLabel: string,
   isCredentialStoreShared: boolean,
   selectSection: (section: string) => void,
@@ -719,15 +802,16 @@ function renderDisconnectDialog(
             "h2",
             { class: "type-heading-lg text-primary mb-3" },
             isCredentialStoreShared
-              ? `Disconnect ${connection.display_name} · ${connection.account_label} from this computer?`
+              ? `Disconnect ${connection.display_name} · ${connection.account_label} from ` +
+                `${sharedSignInComputer(machineLabel).inHeading}?`
               : `Disconnect ${connection.display_name} · ${connection.account_label} from ${machineLabel}?`,
           ),
           m("p", { class: "type-body text-primary mb-4" }, [
             "This will disconnect ",
             m("strong", `${connection.display_name} · ${connection.account_label}`),
             isCredentialStoreShared
-              ? ` from every workspace on this computer, including ${machineLabel}. Their agents won't be able ` +
-                "to use it until you connect it again."
+              ? ` from every workspace on ${sharedSignInComputer(machineLabel).afterHeading}, including ` +
+                `${machineLabel}. Their agents won't be able to use it until you connect it again.`
               : ` from ${machineLabel}, whose agents won't be able to use it until you connect it again. ` +
                 "Every other workspace keeps its own sign-in.",
           ]),
@@ -738,7 +822,7 @@ function renderDisconnectDialog(
                 m(ErrorNotice, {
                   id: "ws-perm-disconnect-error",
                   error: model.writeError,
-                  actions: remedyActions(model.writeErrorRemedy),
+                  actions: [...stopWorkspaceActions(model), ...remedyActions(model.writeErrorRemedy)],
                   workspaceAgentId: model.agentId,
                 }),
               )
@@ -781,7 +865,7 @@ function renderDisconnectDialog(
 function renderRevokeAllButton(
   model: PermissionsModel,
   local: PermissionsTabLocalState,
-  connection: UiPermissionConnection,
+  connection: PermissionConnection,
 ): m.Children {
   const rowKey = revokeAllRowKey(connection.service_name, connection.account);
   const isArmed = local.armedRevokeRowKey === rowKey;
@@ -838,8 +922,11 @@ function renderAddConnectionPanel(
     m(
       "p",
       { class: "type-body text-secondary mb-4" },
-      "Connect a service to grant agents access to it. Connecting signs you in, or asks for the " +
-        "service's credentials; nothing is allowed until you turn permissions on.",
+      "Connect a service to grant agents access to it. " +
+        (getPlatform().capabilities.hasServiceSignIn
+          ? "Connecting signs you in, or asks for the service's credentials"
+          : "Connecting asks for the service's credentials") +
+        "; nothing is allowed until you turn permissions on.",
     ),
     connected.length === 0
       ? null
@@ -864,7 +951,7 @@ function renderAddConnectionPanel(
 function renderExperimentalConnectors(
   model: PermissionsModel,
   local: PermissionsTabLocalState,
-  services: UiAvailableConnection[],
+  services: AvailableConnection[],
   selectSection: (section: string) => void,
 ): m.Children {
   return m("div", { "data-perm-experimental-connectors": "" }, [
@@ -886,8 +973,8 @@ function renderExperimentalConnectors(
  * several accounts but offers a single row for adding the next one. Every
  * account of a service carries the same sign-in, so the first one speaks for
  * the service. */
-function connectedServices(connections: UiPermissionConnection[]): UiAvailableConnection[] {
-  const services = new Map<string, UiAvailableConnection>();
+function connectedServices(connections: PermissionConnection[]): AvailableConnection[] {
+  const services = new Map<string, AvailableConnection>();
   for (const connection of connections) {
     if (services.has(connection.service_name)) continue;
     services.set(connection.service_name, {
@@ -910,11 +997,12 @@ function connectedServices(connections: UiPermissionConnection[]): UiAvailableCo
  * and the "Connect a new service" list reads grey, matching the left nav.
  *
  * What the action does depends on the service: a browser sign-in POSTs the
- * settings page's route, while a service latchkey cannot sign in to opens its
- * credential form under the row instead. */
+ * settings page's route, while a service connected by typed credentials (one
+ * latchkey cannot sign in to, or any that takes them on a client with no
+ * browser to sign in with) opens its credential form under the row instead. */
 function renderCatalogList(
   model: PermissionsModel,
-  services: UiAvailableConnection[],
+  services: AvailableConnection[],
   actionLabel: string,
   selectSection: (section: string) => void,
   tone: MarkTone,
@@ -941,7 +1029,7 @@ function renderCatalogList(
 
 function renderCatalogAction(
   model: PermissionsModel,
-  service: UiAvailableConnection,
+  service: AvailableConnection,
   actionLabel: string,
   selectSection: (section: string) => void,
 ): m.Children {
@@ -954,7 +1042,7 @@ function renderCatalogAction(
     extra: "shrink-0",
     "data-perm-connect": service.service_name,
     disabled: isBusy || isLockedByAnotherWrite(model, rowKey) || action === "unconnectable",
-    ...(action === "unconnectable" ? { title: unconnectableTitle(service.display_name) } : {}),
+    ...(action === "unconnectable" ? { title: unconnectableTitle(service) } : {}),
   };
   if (action === "credential_form") {
     // Opening is a toggle: a second click closes the form rather than emptying
@@ -981,7 +1069,7 @@ function renderCatalogAction(
       if (section !== null) selectSection(section);
     });
   };
-  return m(
+  const connectButton = m(
     Button,
     {
       ...attrs,
@@ -989,15 +1077,43 @@ function renderCatalogAction(
     },
     isBusy ? "Waiting for sign-in..." : actionLabel,
   );
+  // A sign-in the user gave up on is ended from here: the browser it waits
+  // on may be long gone.
+  if (model.signInServiceName !== service.service_name) return connectButton;
+  return m("div", { class: "flex items-center gap-2 shrink-0" }, [
+    m(
+      Button,
+      {
+        variant: "ghost",
+        size: "md",
+        "data-perm-connect-cancel": service.service_name,
+        onclick: () => void model.cancelSignIn(),
+      },
+      "Cancel",
+    ),
+    connectButton,
+  ]);
 }
 
-/** The credential form for a service with no browser sign-in: one input per
- * value its own command asks for, plus a name for the account when the service
+/** What the credential form opens on: why the values are typed in, and where
+ * they are kept. A client with no computer keeps nothing itself. */
+function credentialFormIntro(service: AvailableConnection): string {
+  const why = service.sign_in.is_browser_sign_in_missing
+    ? `Imbue Studio needs ${service.display_name}'s credentials.`
+    : `${service.display_name} can't be signed in to through a browser, so Imbue Studio needs its credentials.`;
+  const where = getPlatform().capabilities.hasComputer
+    ? "they are stored on this computer."
+    : "they are stored for this workspace, and not in this browser.";
+  return `${why} Get them from the provider and fill them in — ${where}`;
+}
+
+/** The credential form for a service connected by typed credentials: one input
+ * per value its own command asks for, plus a name for the account when the service
  * already has one. The command itself is never shown -- Imbue Studio runs it, so it is
  * not something the user has to know about. */
 function renderCredentialForm(
   model: PermissionsModel,
-  service: UiAvailableConnection,
+  service: AvailableConnection,
   actionLabel: string,
   selectSection: (section: string) => void,
 ): m.Children {
@@ -1013,19 +1129,14 @@ function renderCredentialForm(
       class: "mb-3 rounded-md border border-default bg-fill-subtle p-3 flex flex-col gap-2",
     },
     [
-      m(
-        "p",
-        { class: "type-body text-secondary" },
-        `${service.display_name} can't be signed in to through a browser, so Imbue Studio needs its ` +
-          "credentials. Get them from the provider and fill them in — they are stored on this computer.",
-      ),
+      m("p", { class: "type-body text-secondary" }, credentialFormIntro(service)),
       ...signIn.credential_parameters.map((parameter) =>
         m("label", { class: "flex flex-col gap-1" }, [
           m("span", { class: "type-label text-secondary" }, parameter.label),
           m(TextInput, {
             name: `credential-${parameter.name}`,
             autocomplete: "off",
-            spellcheck: "false",
+            spellcheck: false,
             value: model.credentialValues[parameter.name] ?? "",
             oninput: (event: Event) => {
               model.credentialValues[parameter.name] = (event.target as HTMLInputElement).value;
@@ -1039,7 +1150,7 @@ function renderCredentialForm(
             m(TextInput, {
               name: "account_name",
               autocomplete: "off",
-              spellcheck: "false",
+              spellcheck: false,
               value: model.credentialAccountName,
               oninput: (event: Event) => {
                 model.credentialAccountName = (event.target as HTMLInputElement).value;
@@ -1115,7 +1226,7 @@ const SETTING_BAND_CLASS = "px-4 py-3 border-t border-subtle";
  * it, and a hairline that reaches both edges is what keeps that from reading
  * as a second, unrelated section of the card.
  */
-function renderSharedPathRow(model: PermissionsModel, row: UiSharedPath, isSyncSupported: boolean): m.Children {
+function renderSharedPathRow(model: PermissionsModel, row: SharedPath, isSyncSupported: boolean): m.Children {
   const isRemoving = model.isRowBusy(pathRemoveRowKey(row.path));
   const isSynced = isPathSyncOn(row);
   return m("div", { class: "minds-card overflow-hidden", "data-shared-path": row.path }, [
@@ -1145,7 +1256,7 @@ function renderSharedPathRow(model: PermissionsModel, row: UiSharedPath, isSyncS
  * place that can be said in every case: a path whose copy was already removed
  * draws no notice under the checkbox to carry it. The same distinction holds
  * while the removal runs, so the two halves are never one label apart. */
-function removeButtonLabel(row: UiSharedPath, isRemoving: boolean): string {
+function removeButtonLabel(row: SharedPath, isRemoving: boolean): string {
   if (hasCopyOnMachine(row)) return isRemoving ? "Revoking and removing..." : "Revoke access and remove copy";
   return isRemoving ? "Revoking..." : "Revoke access";
 }
@@ -1156,7 +1267,7 @@ function removeButtonLabel(row: UiSharedPath, isRemoving: boolean): string {
  * not made until that machine has taken it -- so the dropdown showing the new
  * value before the write lands would be showing something that is not true
  * yet. Disabled and spinning says the same thing honestly. */
-function renderAccessChoice(model: PermissionsModel, row: UiSharedPath): m.Children {
+function renderAccessChoice(model: PermissionsModel, row: SharedPath): m.Children {
   const rowKey = pathAccessRowKey(row.path);
   const isBusy = model.isRowBusy(rowKey);
   const isLocked = isLockedByAnotherWrite(model, rowKey);
@@ -1186,7 +1297,7 @@ function renderAccessChoice(model: PermissionsModel, row: UiSharedPath): m.Child
 /** The card's sync band: the shared setting, wired to the model's writes and
  * carrying what only the card has to say -- the live status, the set-aside
  * copy, and a failed sync's reason and retry. */
-function renderSyncChoice(model: PermissionsModel, row: UiSharedPath, isSynced: boolean): m.Children {
+function renderSyncChoice(model: PermissionsModel, row: SharedPath, isSynced: boolean): m.Children {
   const sync = row.sync ?? null;
   const rowKey = folderSyncToggleRowKey(row.path);
   return renderFolderSyncSetting({
@@ -1197,12 +1308,17 @@ function renderSyncChoice(model: PermissionsModel, row: UiSharedPath, isSynced: 
     lockedTitle: isLockedByAnotherWrite(model, rowKey) ? PANE_BUSY_TITLE : null,
     unavailableReason: row.sync_unavailable_reason ?? "",
     conflict: model.syncConflictFor(row),
-    onToggle: (enabled) => void model.toggleSync(row, enabled),
+    onToggle: (enabled) => void (enabled ? model.startSyncAfterConfirming(row) : model.toggleSync(row, false)),
     onConflictChange: (conflict) => void model.setSyncConflict(row, conflict),
+    isLocalDeletionBlocked: model.isLocalDeletionBlockedFor(row),
+    onLocalDeletionBlockedChange: (isBlocked) => void model.setLocalDeletionBlocked(row, isBlocked),
     status: sync === null ? null : renderSyncStatus(sync.state, syncProgressLabel(sync)),
     overlapWarning: row.sync_overlap_warning,
     trailing: [
       isSynced ? null : renderInactiveCopy(model, row),
+      sync === null || (sync.notice ?? "") === ""
+        ? null
+        : m("p", { class: "type-helper text-secondary m-0", "data-sync-notice": row.path }, sync.notice),
       sync === null || sync.message === ""
         ? null
         : m("div", { class: "flex items-start justify-between gap-3" }, [
@@ -1257,7 +1373,7 @@ function syncStateVariant(state: FolderSyncState): StatusBadgeVariant {
  * the whole shared path would do to the copy is left to that button to say,
  * since it has to say it in the case where this row is not drawn at all.
  */
-function renderInactiveCopy(model: PermissionsModel, row: UiSharedPath): m.Children {
+function renderInactiveCopy(model: PermissionsModel, row: SharedPath): m.Children {
   if (!hasInactiveCopy(row)) return null;
   const isDiscarding = model.isRowBusy(folderSyncDiscardCopyRowKey(row.path));
   return m("div", { class: "flex items-start justify-between gap-4" }, [
@@ -1571,7 +1687,7 @@ function renderClientPermissionRow(
 function renderDesktopEgressRow(
   model: PermissionsModel,
   local: PermissionsTabLocalState,
-  connection: UiPermissionConnection,
+  connection: PermissionConnection,
 ): m.Children {
   const serviceName = connection.service_name;
   const rowKey = desktopEgressRowKey(serviceName);
@@ -1623,7 +1739,7 @@ function renderDesktopEgressRow(
 
 function renderSelfSwitch(
   model: PermissionsModel,
-  toggle: UiSelfPermissionToggle,
+  toggle: SelfPermissionToggle,
   ariaLabel: string,
 ): m.Children {
   const rowKey = selfToggleRowKey(toggle.permission);
@@ -1671,7 +1787,8 @@ function renderSwitch(options: SwitchOptions): m.Children {
 
 /** One waiting request: a row that opens it. */
 function renderWaitingRow(
-  waiting: UiWaitingPermissionRequest,
+  waiting: WaitingPermissionRequest,
+  workspaceId: string,
   onReviewRequest: (requestId: string) => void,
 ): m.Children {
   return m(
@@ -1680,11 +1797,11 @@ function renderWaitingRow(
       type: "button",
       "data-perm-waiting-id": waiting.id,
       class: "flex w-full items-center gap-2 rounded-md px-1 py-2 text-left cursor-pointer hover:bg-fill-hover",
-      // Pointing at the row starts fetching what opening it will show. The
-      // detail costs a latchkey probe server-side, so starting it on the way in
-      // is the difference between opening onto the request and onto a spinner.
-      onpointerenter: () => warmRequestDetail(waiting.id),
-      onfocus: () => warmRequestDetail(waiting.id),
+      // Pointing at the row starts reading what opening it will show. That
+      // reaches the workspace's machine, so starting it on the way in is the
+      // difference between opening onto the request and onto a spinner.
+      onpointerenter: () => warmRequestDetail(waiting.id, workspaceId),
+      onfocus: () => warmRequestDetail(waiting.id, workspaceId),
       onclick: () => onReviewRequest(waiting.id),
     },
     [

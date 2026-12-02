@@ -1,0 +1,612 @@
+#!/bin/sh
+# The doorway's updater: the one thing on a machine that runs apt for the
+# doorway. The doorway itself installs nothing. It writes what is wanted to a
+# file, starts the unit that runs this program, and reads what came of it from
+# state.json.
+#
+#   update run     installs the version asked for, and puts the previous one
+#                  back when the new doorway does not come up as the old one did
+#   update resume  takes up, at a boot, the run the machine's last stop cut short
+#
+# What a run is to do is in its environment, which systemd fills from the file
+# the doorway wrote: DOORWAY_UPDATE_CHANNEL (stable, beta or alpha) and
+# DOORWAY_UPDATE_VERSION.
+#
+# A shell script, and no second Node.js process: the machine's memory is the
+# scarcest thing it has.
+set -u
+
+# What apt and dpkg print is read below, and is in English under this locale,
+# in which a range of letters in a pattern is also the same on every machine.
+LC_ALL=C
+DEBIAN_FRONTEND=noninteractive
+export LC_ALL DEBIAN_FRONTEND
+
+DW_PACKAGE='{{ package_name }}'
+
+# Where things are and what is run, each of which a test replaces.
+: "${DW_UPDATE_STATE_DIR:={{ update_state_dir }}}"
+: "${DW_UPDATE_REQUEST_DIR:={{ update_request_dir }}}"
+: "${DW_UPDATE_HEALTH_FILE:={{ health_file }}}"
+: "${DW_UPDATE_SOURCES_FILE:={{ apt_sources_file }}}"
+# Where apt keeps each package it downloads.
+: "${DW_UPDATE_APT_ARCHIVES_DIR:=/var/cache/apt/archives}"
+: "${DW_UPDATE_APT_GET:=apt-get}"
+: "${DW_UPDATE_APT_CACHE:=apt-cache}"
+: "${DW_UPDATE_DPKG:=dpkg}"
+: "${DW_UPDATE_DPKG_QUERY:=dpkg-query}"
+: "${DW_UPDATE_FLOCK:=flock}"
+: "${DW_UPDATE_SYNC:=sync}"
+: "${DW_UPDATE_SH:=/bin/sh}"
+# How long a doorway that was just installed is given to say it is up.
+: "${DW_UPDATE_VERIFY_SECONDS:=60}"
+# How long dpkg's lock and the one on apt's lists are waited for, so that a run
+# that meets the machine's own unattended upgrade waits for it.
+: "${DW_UPDATE_DPKG_LOCK_SECONDS:=120}"
+: "${DW_UPDATE_POLL_SECONDS:=1}"
+
+DW_STATE_FILE="$DW_UPDATE_STATE_DIR/state.json"
+DW_UNFINISHED_FILE="$DW_UPDATE_STATE_DIR/unfinished"
+DW_PREVIOUS_PACKAGE="$DW_UPDATE_STATE_DIR/previous.deb"
+DW_PREVIOUS_FETCH_DIR="$DW_UPDATE_STATE_DIR/previous.fetching"
+DW_LOG_FILE="$DW_UPDATE_STATE_DIR/last.log"
+# Whether the doorway was serving agents before the run's install, which a
+# run that is taken up again after that install can no longer read.
+DW_HEALTH_BEFORE_FILE="$DW_UPDATE_STATE_DIR/health-before"
+DW_COMMAND_OUTPUT_FILE="$DW_UPDATE_STATE_DIR/command-output"
+DW_LOCK_FILE="$DW_UPDATE_STATE_DIR/lock"
+
+case "${1:-}" in
+  run|resume) DW_SUBCOMMAND="$1" ;;
+  *)
+    printf '%s\n' 'usage: update run|resume' >&2
+    exit 2
+    ;;
+esac
+
+# The install this program starts replaces the file it was started from, and a
+# shell reads its script as it goes. So it runs from a copy, which is renamed
+# into place: a copy that is running is the file it was, whatever replaces it.
+if [ "${DW_UPDATE_IS_COPY:-}" != 1 ]; then
+  (umask 077 && mkdir -p "$DW_UPDATE_REQUEST_DIR") || exit 1
+  _dw_copy="$DW_UPDATE_REQUEST_DIR/update.$DW_SUBCOMMAND"
+  cp "$0" "$_dw_copy.tmp.$$" && mv -f "$_dw_copy.tmp.$$" "$_dw_copy" || exit 1
+  DW_UPDATE_IS_COPY=1
+  export DW_UPDATE_IS_COPY
+  exec "$DW_UPDATE_SH" "$_dw_copy" "$@"
+fi
+
+dw_now() {
+  date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+dw_note() {
+  printf '%s %s\n' "$(dw_now)" "$*"
+}
+
+dw_die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+# Put the file $1 in place as $2, whole, and have the disk hold it. A run that
+# a loss of power cut short is taken up from what this program wrote, and a
+# file that was renamed into place and never flushed can be empty after one.
+dw_put_in_place() {
+  "$DW_UPDATE_SYNC" "$1" || dw_note "$1 could not be flushed to the disk"
+  mv -f "$1" "$2" || return 1
+  "$DW_UPDATE_SYNC" "$(dirname "$2")" || dw_note "$(dirname "$2") could not be flushed to the disk"
+}
+
+# What a version, a channel and a time each look like. Nothing reaches a
+# command or state.json before it was held to one of these, so a value needs
+# no quoting in either.
+dw_is_version() {
+  case "$1" in
+    ''|*[!A-Za-z0-9.+~-]*) return 1 ;;
+    [0-9]*) [ "${#1}" -le 64 ] ;;
+    *) return 1 ;;
+  esac
+}
+
+dw_is_channel() {
+  case "$1" in
+    stable|beta|alpha) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+dw_is_time() {
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# What a line of state.json gives its member: the text of a string, and the
+# word of anything else.
+dw_read_member_value() {
+  DW_MEMBER_VALUE="${1#*\": }"
+  DW_MEMBER_VALUE="${DW_MEMBER_VALUE%,}"
+  case "$DW_MEMBER_VALUE" in
+    '"'*'"')
+      DW_MEMBER_VALUE="${DW_MEMBER_VALUE#\"}"
+      DW_MEMBER_VALUE="${DW_MEMBER_VALUE%\"}"
+      ;;
+  esac
+}
+
+# What state.json holds, with nothing for a member it lacks or that is not
+# what this program writes there. This program wrote the file, one member to a
+# line, with those of the last run indented further, and reads it back so.
+dw_load_state() {
+  S_INSTALLED=""
+  S_ACTIVITY=IDLE
+  R_TARGET=""
+  R_FROM=""
+  R_CHANNEL=""
+  R_STARTED=""
+  R_FINISHED=""
+  R_OUTCOME=""
+  R_REASON=""
+  R_WAY_BACK=false
+  [ -f "$DW_STATE_FILE" ] || return 0
+  while IFS= read -r _dw_line; do
+    dw_read_member_value "$_dw_line"
+    case "$_dw_line" in
+      '  "installed_version": '*) S_INSTALLED="$DW_MEMBER_VALUE" ;;
+      '  "activity": '*) S_ACTIVITY="$DW_MEMBER_VALUE" ;;
+      '    "target_version": '*) R_TARGET="$DW_MEMBER_VALUE" ;;
+      '    "from_version": '*) R_FROM="$DW_MEMBER_VALUE" ;;
+      '    "channel": '*) R_CHANNEL="$DW_MEMBER_VALUE" ;;
+      '    "started_at": '*) R_STARTED="$DW_MEMBER_VALUE" ;;
+      '    "finished_at": '*) R_FINISHED="$DW_MEMBER_VALUE" ;;
+      '    "outcome": '*) R_OUTCOME="$DW_MEMBER_VALUE" ;;
+      '    "reason": '*) R_REASON="$DW_MEMBER_VALUE" ;;
+      '    "is_way_back_kept": '*) R_WAY_BACK="$DW_MEMBER_VALUE" ;;
+    esac
+  done < "$DW_STATE_FILE"
+
+  dw_is_version "$S_INSTALLED" || S_INSTALLED=""
+  case "$S_ACTIVITY" in
+    DOWNLOADING|INSTALLING|VERIFYING|ROLLING_BACK) ;;
+    *) S_ACTIVITY=IDLE ;;
+  esac
+  # A last run this program cannot read back whole is none.
+  if ! dw_is_version "$R_TARGET" || ! dw_is_channel "$R_CHANNEL" || ! dw_is_time "$R_STARTED"; then
+    R_TARGET=""
+    return 0
+  fi
+  dw_is_version "$R_FROM" || R_FROM=""
+  dw_is_time "$R_FINISHED" || R_FINISHED=""
+  case "$R_OUTCOME" in
+    UPDATED|ROLLED_BACK|FAILED) ;;
+    *) R_OUTCOME="" ;;
+  esac
+  case "$R_REASON" in
+    REPOSITORY_NOT_REACHED|REPOSITORY_REFUSED|VERSION_NOT_FOUND|NOT_NEWER|INSTALL_FAILED|NOT_SERVING_AFTER_INSTALL|NO_WAY_BACK) ;;
+    *) R_REASON="" ;;
+  esac
+  [ "$R_WAY_BACK" = true ] || R_WAY_BACK=false
+}
+
+dw_json_string() {
+  if [ -n "$1" ]; then
+    printf '"%s"' "$1"
+  else
+    printf 'null'
+  fi
+}
+
+# Write state.json whole, by filling a sibling and renaming it, so the doorway
+# never reads half of one.
+dw_save_state() {
+  {
+    printf '{\n'
+    printf '  "installed_version": "%s",\n' "$S_INSTALLED"
+    printf '  "activity": "%s",\n' "$S_ACTIVITY"
+    if [ -z "$R_TARGET" ]; then
+      printf '  "last_run": null\n'
+    else
+      printf '  "last_run": {\n'
+      printf '    "target_version": "%s",\n' "$R_TARGET"
+      printf '    "from_version": "%s",\n' "$R_FROM"
+      printf '    "channel": "%s",\n' "$R_CHANNEL"
+      printf '    "started_at": "%s",\n' "$R_STARTED"
+      printf '    "finished_at": %s,\n' "$(dw_json_string "$R_FINISHED")"
+      printf '    "outcome": %s,\n' "$(dw_json_string "$R_OUTCOME")"
+      printf '    "reason": %s,\n' "$(dw_json_string "$R_REASON")"
+      printf '    "is_way_back_kept": %s\n' "$R_WAY_BACK"
+      printf '  }\n'
+    fi
+    printf '}\n'
+  } > "$DW_STATE_FILE.tmp.$$" || dw_die "could not write $DW_STATE_FILE"
+  dw_put_in_place "$DW_STATE_FILE.tmp.$$" "$DW_STATE_FILE" || dw_die "could not write $DW_STATE_FILE"
+}
+
+# The doorway's package as dpkg holds it: DW_INSTALLED_STATE is "ii" for a
+# package that is installed whole, and DW_INSTALLED_VERSION its version.
+dw_read_installed() {
+  _dw_answer="$("$DW_UPDATE_DPKG_QUERY" -W -f '${db:Status-Abbrev}\n${Version}\n' "$DW_PACKAGE" 2>/dev/null)" || _dw_answer=""
+  DW_INSTALLED_STATE="$(printf '%s\n' "$_dw_answer" | sed -n '1s/ *$//p')"
+  DW_INSTALLED_VERSION="$(printf '%s\n' "$_dw_answer" | sed -n 2p)"
+  dw_is_version "$DW_INSTALLED_VERSION" || DW_INSTALLED_VERSION=""
+  S_INSTALLED="$DW_INSTALLED_VERSION"
+}
+
+dw_is_installed_whole() {
+  [ "$DW_INSTALLED_STATE" = ii ] && [ "$DW_INSTALLED_VERSION" = "$1" ]
+}
+
+dw_is_newer() {
+  "$DW_UPDATE_DPKG" --compare-versions "$1" gt "$2"
+}
+
+# apt and dpkg are run without this program's lock, which anything an install
+# starts would hold on to. apt gives dpkg no terminal: on one, dpkg draws its
+# progress over and over into the log a failure's reason is read from.
+dw_apt_get() {
+  "$DW_UPDATE_APT_GET" -o "DPkg::Lock::Timeout=$DW_UPDATE_DPKG_LOCK_SECONDS" -o Dpkg::Use-Pty=0 "$@" 9>&-
+}
+
+dw_dpkg_configure() {
+  "$DW_UPDATE_DPKG" --configure -a 9>&-
+}
+
+# Run a command with its output shown and kept, for the reason of a failure to be read from.
+dw_run_kept() {
+  "$@" > "$DW_COMMAND_OUTPUT_FILE" 2>&1
+  _dw_kept_status=$?
+  cat "$DW_COMMAND_OUTPUT_FILE"
+  return "$_dw_kept_status"
+}
+
+# Why apt failed, read from what it printed: it says so in no other way. An
+# index or a package it would not accept is told from one it could not fetch,
+# and $1 is the reason for anything else.
+dw_failure_reason() {
+  if grep -q -i -e 'GPG error' -e 'signature' -e 'is not signed' -e 'NO_PUBKEY' -e 'Hash Sum mismatch' \
+    -e 'unexpected size' "$DW_COMMAND_OUTPUT_FILE"; then
+    printf '%s' REPOSITORY_REFUSED
+  elif grep -q -e 'Failed to fetch' -e 'Could not resolve' -e 'Could not connect' -e 'Temporary failure' \
+    -e 'timed out' -e 'does not have a Release file' "$DW_COMMAND_OUTPUT_FILE"; then
+    printf '%s' REPOSITORY_NOT_REACHED
+  else
+    printf '%s' "$1"
+  fi
+}
+
+dw_sources_suite() {
+  sed -n 's/^Suites:[[:space:]]*\([a-z]*\)[[:space:]]*$/\1/p' "$DW_UPDATE_SOURCES_FILE" 2>/dev/null | sed -n 1p
+}
+
+# Have the sources entry name the channel $1. The sibling it is written to has
+# an ending apt passes over without a word.
+dw_set_suite() {
+  [ "$(dw_sources_suite)" != "$1" ] || return 0
+  sed "s/^Suites:.*\$/Suites: $1/" "$DW_UPDATE_SOURCES_FILE" > "$DW_UPDATE_SOURCES_FILE.dpkg-tmp" \
+    && chmod 644 "$DW_UPDATE_SOURCES_FILE.dpkg-tmp" \
+    && mv -f "$DW_UPDATE_SOURCES_FILE.dpkg-tmp" "$DW_UPDATE_SOURCES_FILE"
+}
+
+# The versions of the doorway the channel's index lists, one to a line. Read
+# from the doorway's entry alone, as the index is, and with no cache of it
+# kept, which would be a cache of the machine's packages without the rest of
+# them.
+dw_index_versions() {
+  "$DW_UPDATE_APT_CACHE" \
+    -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
+    -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+    madison "$DW_PACKAGE" 2>/dev/null | while IFS='|' read -r _dw_name _dw_listed _dw_rest; do
+    _dw_listed="$(printf '%s' "$_dw_listed" | tr -d ' ')"
+    if dw_is_version "$_dw_listed"; then
+      printf '%s\n' "$_dw_listed"
+    fi
+  done
+}
+
+# Read the index of the doorway's entry, which is named as apt's only source,
+# so the read neither waits for nor fails on any other repository of the
+# machine, and leaves the lists of the others in place. apt waits for dpkg's
+# lock and for no other: a read that meets another one of the machine's lists,
+# as its own daily one, is made again for as long as apt would wait for dpkg's.
+dw_read_index() {
+  _dw_deadline=$(( $(date +%s) + DW_UPDATE_DPKG_LOCK_SECONDS ))
+  while :; do
+    if dw_run_kept dw_apt_get update \
+      -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
+      -o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any \
+      -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20; then
+      return 0
+    fi
+    grep -q -e 'Could not get lock' -e 'Unable to lock directory' "$DW_COMMAND_OUTPUT_FILE" || return 1
+    [ "$(date +%s)" -lt "$_dw_deadline" ] || return 1
+    sleep "$DW_UPDATE_POLL_SECONDS"
+  done
+}
+
+# Have the sources entry name the channel $1, read that channel's index, and
+# keep the versions it lists as DW_INDEX_VERSIONS. Where the index could not be
+# read, DW_READ_FAILURE is why.
+dw_read_channel() {
+  DW_INDEX_VERSIONS=""
+  DW_READ_FAILURE=""
+  if [ ! -f "$DW_UPDATE_SOURCES_FILE" ]; then
+    dw_note "$DW_UPDATE_SOURCES_FILE is not there, so no channel can be read"
+    DW_READ_FAILURE=REPOSITORY_NOT_REACHED
+  elif ! dw_set_suite "$1"; then
+    dw_note "$DW_UPDATE_SOURCES_FILE could not be written"
+    DW_READ_FAILURE=REPOSITORY_NOT_REACHED
+  elif dw_read_index; then
+    DW_INDEX_VERSIONS="$(dw_index_versions)"
+  else
+    DW_READ_FAILURE="$(dw_failure_reason REPOSITORY_NOT_REACHED)"
+  fi
+  [ -z "$DW_READ_FAILURE" ]
+}
+
+# The version and the state the doorway's health line names, and nothing for
+# each when no doorway has written one.
+dw_read_health() {
+  read -r DW_HEALTH_VERSION DW_HEALTH_STATE _dw_health_reason <<END_OF_HEALTH_LINE || true
+$(cat "$DW_UPDATE_HEALTH_FILE" 2>/dev/null)
+END_OF_HEALTH_LINE
+}
+
+# Wait for a health line that names the version $1, and that says the doorway
+# is serving agents when $2 is SERVING.
+dw_wait_for_health() {
+  _dw_deadline=$(( $(date +%s) + DW_UPDATE_VERIFY_SECONDS ))
+  while :; do
+    dw_read_health
+    if [ "$DW_HEALTH_VERSION" = "$1" ] && { [ "$2" != SERVING ] || [ "$DW_HEALTH_STATE" = SERVING ]; }; then
+      return 0
+    fi
+    [ "$(date +%s)" -lt "$_dw_deadline" ] || return 1
+    sleep "$DW_UPDATE_POLL_SECONDS"
+  done
+}
+
+# End the run with the outcome $1 and the reason $2. The outcome is recorded
+# before the run stops being unfinished, so a run that is cut short between
+# the two is found ended when it is taken up again.
+dw_finish() {
+  R_OUTCOME="$1"
+  R_REASON="$2"
+  R_FINISHED="$(dw_now)"
+  S_ACTIVITY=IDLE
+  dw_read_installed
+  dw_save_state
+  rm -f "$DW_UNFINISHED_FILE" "$DW_HEALTH_BEFORE_FILE" "$DW_COMMAND_OUTPUT_FILE"
+  # apt never removes a package it downloaded, and each is tens of megabytes.
+  rm -f "$DW_UPDATE_APT_ARCHIVES_DIR/${DW_PACKAGE}_"*.deb
+  dw_note "the update to $R_TARGET ended as $R_OUTCOME${R_REASON:+ ($R_REASON)}"
+  dw_note "the update to $R_TARGET ended as $R_OUTCOME${R_REASON:+ ($R_REASON)}" >&3
+  [ "$R_OUTCOME" = UPDATED ] || exit 1
+  exit 0
+}
+
+# Finish whatever dpkg was left in the middle of. dpkg waits for no lock
+# itself, so it is asked again for as long as apt would wait for one. It names
+# whatever holds the lock, in words that changed between its versions.
+dw_configure_pending() {
+  _dw_deadline=$(( $(date +%s) + DW_UPDATE_DPKG_LOCK_SECONDS ))
+  while :; do
+    if dw_run_kept dw_dpkg_configure; then
+      return 0
+    fi
+    grep -q -e 'was locked by' -e 'is locked by' "$DW_COMMAND_OUTPUT_FILE" || return 1
+    [ "$(date +%s)" -lt "$_dw_deadline" ] || return 1
+    sleep "$DW_UPDATE_POLL_SECONDS"
+  done
+}
+
+dw_download_installed() {
+  (cd "$DW_PREVIOUS_FETCH_DIR" && dw_apt_get download "$DW_PACKAGE=$R_FROM")
+}
+
+# Keep the package that is installed now as previous.deb, fetched from the
+# repository, which apt verifies. A version the repository does not list, as
+# a developer's build is, leaves the run with no way back. One it lists and
+# that could not be kept ends the run here, with nothing changed: an update
+# that can have a way back is not made without it.
+dw_keep_way_back() {
+  R_FROM="$DW_INSTALLED_VERSION"
+  R_WAY_BACK=false
+  rm -rf "$DW_PREVIOUS_PACKAGE" "$DW_PREVIOUS_FETCH_DIR"
+  : > "$DW_COMMAND_OUTPUT_FILE"
+  if [ -n "$R_FROM" ] && (umask 077 && mkdir "$DW_PREVIOUS_FETCH_DIR"); then
+    if dw_run_kept dw_download_installed; then
+      set -- "$DW_PREVIOUS_FETCH_DIR"/*.deb
+      if [ "$#" -eq 1 ] && [ -f "$1" ] && dw_put_in_place "$1" "$DW_PREVIOUS_PACKAGE"; then
+        R_WAY_BACK=true
+      fi
+    fi
+    rm -rf "$DW_PREVIOUS_FETCH_DIR"
+  fi
+  if [ "$R_WAY_BACK" != true ]; then
+    if [ -n "$R_FROM" ] && printf '%s\n' "$DW_INDEX_VERSIONS" | grep -q -x -F -e "$R_FROM"; then
+      dw_note "the package of $R_FROM, which the channel lists, could not be kept, so nothing is installed"
+      dw_finish FAILED "$(dw_failure_reason INSTALL_FAILED)"
+    fi
+    dw_note "the package of ${R_FROM:-the version installed} could not be fetched, so this update has no way back"
+  fi
+  dw_save_state
+}
+
+dw_record_health_before() {
+  [ ! -f "$DW_HEALTH_BEFORE_FILE" ] || return 0
+  dw_read_health
+  [ "$DW_HEALTH_STATE" = SERVING ] || DW_HEALTH_STATE=NOT_SERVING
+  printf '%s\n' "$DW_HEALTH_STATE" > "$DW_HEALTH_BEFORE_FILE.tmp.$$" \
+    && dw_put_in_place "$DW_HEALTH_BEFORE_FILE.tmp.$$" "$DW_HEALTH_BEFORE_FILE" \
+    || dw_note "$DW_HEALTH_BEFORE_FILE could not be written"
+}
+
+dw_health_before() {
+  cat "$DW_HEALTH_BEFORE_FILE" 2>/dev/null || true
+}
+
+# Install the copy that was kept of the previous package, and no other: apt
+# is given no source but the file. With the machine's sources it takes the
+# repository's copy of that version over the file, and fails where that copy
+# cannot be had, since what it then falls back to reads the file as a user
+# that may not enter this program's directory. `--reinstall` has apt unpack
+# that version again where dpkg already holds it, half-installed, which is
+# what an unpack of the newer one leaves when it is cut short: without it apt
+# takes the version for installed and does nothing.
+dw_install_previous() {
+  dw_apt_get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+    -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+    install -y --allow-downgrades --reinstall "$DW_PREVIOUS_PACKAGE"
+}
+
+# Put the previous package back, because of $1, and end the run.
+dw_roll_back() {
+  R_REASON="$1"
+  S_ACTIVITY=ROLLING_BACK
+  dw_save_state
+  if [ "$R_WAY_BACK" != true ] || [ ! -f "$DW_PREVIOUS_PACKAGE" ]; then
+    dw_note 'there is no previous package to put back'
+    dw_finish FAILED NO_WAY_BACK
+  fi
+  dw_note "putting $R_FROM back"
+  # The previous package's preinst refuses a policy its doorway does not know, which fails this install.
+  if ! dw_install_previous; then
+    dw_read_installed
+    if ! dw_is_installed_whole "$R_FROM"; then
+      dw_finish FAILED NO_WAY_BACK
+    fi
+    dw_note "apt failed over another package of the machine, with $R_FROM in place whole"
+  fi
+  if dw_wait_for_health "$R_FROM" "$(dw_health_before)"; then
+    dw_finish ROLLED_BACK "$R_REASON"
+  fi
+  dw_finish FAILED NO_WAY_BACK
+}
+
+# Wait for the doorway of the version asked for to say it is up, and end the run.
+dw_verify() {
+  S_ACTIVITY=VERIFYING
+  dw_save_state
+  if dw_wait_for_health "$R_TARGET" "$(dw_health_before)"; then
+    dw_finish UPDATED ""
+  fi
+  dw_note "the doorway of $R_TARGET did not come up as the one before it"
+  dw_roll_back NOT_SERVING_AFTER_INSTALL
+}
+
+# Each step leaves the machine as it was when the step is repeated, so a run
+# that was cut short is taken up by running it again.
+dw_run() {
+  _dw_channel="${DOORWAY_UPDATE_CHANNEL:-}"
+  _dw_version="${DOORWAY_UPDATE_VERSION:-}"
+  if ! dw_is_channel "$_dw_channel" || ! dw_is_version "$_dw_version"; then
+    dw_die 'the request names no channel of stable, beta and alpha, or no version'
+  fi
+  (umask 077 && mkdir -p "$DW_UPDATE_STATE_DIR") || exit 1
+  exec 9> "$DW_LOCK_FILE" || exit 1
+  if ! "$DW_UPDATE_FLOCK" -n 9; then
+    dw_note 'an update is under way, so this start does nothing'
+    exit 0
+  fi
+
+  dw_load_state
+  _dw_request="DOORWAY_UPDATE_CHANNEL=$_dw_channel
+DOORWAY_UPDATE_VERSION=$_dw_version"
+  # A mark beside the recorded outcome of its run is one of a run that ended,
+  # which an updater did not live to remove. A boot has nothing to take up
+  # there. The doorway answers that run as ended, so a start of the same
+  # request from it is a new run.
+  _dw_is_taken_up=0
+  if [ -f "$DW_UNFINISHED_FILE" ] && [ "$(cat "$DW_UNFINISHED_FILE")" = "$_dw_request" ] && [ "$R_TARGET" = "$_dw_version" ]; then
+    if [ -z "$R_OUTCOME" ]; then
+      _dw_is_taken_up=1
+    elif [ "$DW_SUBCOMMAND" = resume ]; then
+      rm -f "$DW_UNFINISHED_FILE" "$DW_HEALTH_BEFORE_FILE"
+      exit 0
+    fi
+  fi
+
+  dw_read_installed
+  if [ "$_dw_is_taken_up" = 1 ]; then
+    exec 3>&1 >> "$DW_LOG_FILE" 2>&1
+    dw_note "taking up the update to $_dw_version again"
+    _dw_activity_before="$S_ACTIVITY"
+  else
+    exec 3>&1 > "$DW_LOG_FILE" 2>&1
+    dw_note "updating from ${DW_INSTALLED_VERSION:-no version} to $_dw_version on $_dw_channel"
+    _dw_activity_before=IDLE
+    R_TARGET="$_dw_version"
+    R_FROM="$DW_INSTALLED_VERSION"
+    R_CHANNEL="$_dw_channel"
+    R_STARTED="$(dw_now)"
+    R_FINISHED=""
+    R_OUTCOME=""
+    R_REASON=""
+    R_WAY_BACK=false
+    rm -f "$DW_HEALTH_BEFORE_FILE"
+  fi
+  printf '%s\n' "$_dw_request" > "$DW_UNFINISHED_FILE.tmp.$$" || dw_die "could not write $DW_UNFINISHED_FILE"
+  dw_put_in_place "$DW_UNFINISHED_FILE.tmp.$$" "$DW_UNFINISHED_FILE" || dw_die "could not write $DW_UNFINISHED_FILE"
+
+  # A run that was cut short while it put the previous package back goes on
+  # putting it back, and does not install the version that failed once more.
+  if [ "$_dw_activity_before" = ROLLING_BACK ]; then
+    dw_save_state
+    dw_configure_pending || dw_note 'dpkg could not finish what it was in the middle of'
+    dw_roll_back "${R_REASON:-INSTALL_FAILED}"
+  fi
+  S_ACTIVITY=DOWNLOADING
+  dw_save_state
+
+  dw_configure_pending || dw_note 'dpkg could not finish what it was in the middle of'
+  dw_read_installed
+  if dw_is_installed_whole "$R_TARGET"; then
+    dw_note "$R_TARGET is installed"
+    dw_verify
+  fi
+  if [ "$_dw_is_taken_up" = 1 ] && [ "$DW_INSTALLED_STATE" != ii ]; then
+    dw_note 'the install that was cut short could not be finished'
+    dw_roll_back INSTALL_FAILED
+  fi
+
+  dw_read_channel "$R_CHANNEL" || dw_finish FAILED "$DW_READ_FAILURE"
+  if ! printf '%s\n' "$DW_INDEX_VERSIONS" | grep -q -x -F -e "$R_TARGET"; then
+    dw_finish FAILED VERSION_NOT_FOUND
+  fi
+  if ! dw_is_newer "$R_TARGET" "$DW_INSTALLED_VERSION"; then
+    # dpkg names the version of a package it holds in part too, which is no
+    # version the machine runs: a workspace's update goes on past NOT_NEWER.
+    if [ "$DW_INSTALLED_STATE" != ii ]; then
+      dw_note "dpkg holds $DW_INSTALLED_VERSION in part and could not finish its install, so nothing is installed"
+      dw_finish FAILED INSTALL_FAILED
+    fi
+    dw_finish FAILED NOT_NEWER
+  fi
+
+  if ! dw_run_kept dw_apt_get install -y --download-only "$DW_PACKAGE=$R_TARGET"; then
+    dw_finish FAILED "$(dw_failure_reason INSTALL_FAILED)"
+  fi
+  dw_keep_way_back
+  dw_record_health_before
+
+  S_ACTIVITY=INSTALLING
+  dw_save_state
+  if ! dw_apt_get install -y "$DW_PACKAGE=$R_TARGET"; then
+    dw_read_installed
+    if dw_is_installed_whole "$R_FROM"; then
+      dw_note "the install failed before it changed anything, and $R_FROM is still installed"
+      dw_finish FAILED INSTALL_FAILED
+    fi
+    # apt fails for any package of the machine that dpkg could not configure,
+    # the doorway's own or not.
+    if ! dw_is_installed_whole "$R_TARGET"; then
+      dw_roll_back INSTALL_FAILED
+    fi
+    dw_note "apt failed over another package of the machine, with $R_TARGET in place whole"
+  fi
+  dw_verify
+}
+
+dw_run

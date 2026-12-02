@@ -1,6 +1,7 @@
 // Recently destroyed workspaces (/workspaces/destroyed): rows still inside
 // the backup retention window (plus orphan backups on this device), each
-// offering a latest-snapshot Download and an armed-confirm Remove that
+// offering a latest-snapshot Download, or saying where the backup is
+// downloaded on a platform that reads none, and an armed-confirm Remove that
 // frees the backup quota now. Restoring into a new workspace is not offered
 // -- these machines no longer exist; the download is the escape hatch.
 
@@ -28,9 +29,10 @@ interface DestroyedWorkspacesState {
 }
 
 function _rowMetaLine(row: DestroyedWorkspaceRow): string {
-  const parts = [row.account_label];
+  const parts = row.account_label ? [row.account_label] : [];
   if (row.destroyed_at_display) parts.push(`destroyed ${row.destroyed_at_display}`);
   if (row.days_left_display) parts.push(row.days_left_display);
+  if (row.size_display) parts.push(row.size_display);
   return parts.join(" · ");
 }
 
@@ -76,6 +78,7 @@ function DestroyedRow(): m.Component<{
             ? m("div", { class: "type-helper text-tertiary mt-1" }, "No backup was configured for this workspace.")
             : null,
           row.delete_hint ? m("div", { class: "type-helper text-tertiary mt-1" }, row.delete_hint) : null,
+          row.download_hint ? m("div", { class: "type-helper text-tertiary mt-1" }, row.download_hint) : null,
         ]),
         m("div", { class: "flex items-center justify-end gap-2 shrink-0" }, [
           row.can_download
@@ -90,9 +93,9 @@ function DestroyedRow(): m.Component<{
                     m.redraw();
                     // The export route restores the latest snapshot server-side
                     // and streams a zip; "latest" is the shared alias.
-                    void downloadSnapshotExport(row.agent_id, "latest").then((isOk) => {
+                    void downloadSnapshotExport(row.agent_id, "latest").then((download) => {
                       model.downloadingAgentIds.delete(row.agent_id);
-                      if (!isOk) failedDownloadAgentIds.add(row.agent_id);
+                      if (!download.isStarted) failedDownloadAgentIds.add(row.agent_id);
                       m.redraw();
                     });
                   },

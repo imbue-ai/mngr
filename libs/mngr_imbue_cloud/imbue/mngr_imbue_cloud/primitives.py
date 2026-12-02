@@ -212,8 +212,9 @@ class MachineUnits(PositiveInt):
     """A machine's size in units (1 unit = 1GiB of guest RAM; drives vCPUs and bandwidth too).
 
     Deliberately just a positive int: the launch allowed-size set (multiples of
-    ``MACHINE_UNITS_STEP`` up to ``MAX_MACHINE_UNITS``) is validated at the
-    wire/CLI boundary via ``is_allowed_machine_units``, so lowering the
+    ``MACHINE_UNITS_STEP`` up to ``MAX_MACHINE_UNITS``) is validated where a
+    size is granted (the connector's resize routes and the operator's
+    commands) via ``is_allowed_machine_units``, so lowering the
     architectural floor later is a validation change, not a type change.
     """
 

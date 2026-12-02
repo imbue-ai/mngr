@@ -1,15 +1,20 @@
+from collections.abc import Callable
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 
+import pytest
 from pydantic import AnyUrl
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.backup_env_store import archive_canonical_env
+from imbue.minds.desktop_client.backup_env_store import list_archived_envs
 from imbue.minds.desktop_client.backup_env_store import read_canonical_env
 from imbue.minds.desktop_client.backup_env_store import write_canonical_env
+from imbue.minds.desktop_client.backup_provisioning import BackupSetupRequest
+from imbue.minds.desktop_client.backup_provisioning import change_backup_destination_for_host
 from imbue.minds.desktop_client.backup_store_migration import BackupStoreMigrationManager
 from imbue.minds.desktop_client.backup_store_migration import MAX_MIGRATIONS_PER_PASS
 from imbue.minds.desktop_client.backup_store_migration import is_legacy_backup_env
@@ -17,23 +22,36 @@ from imbue.minds.desktop_client.backup_store_migration import run_backup_store_m
 from imbue.minds.desktop_client.conftest import FAKE_CONNECTOR_URL
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
+from imbue.minds.desktop_client.conftest import protect_account_for_test
 from imbue.minds.desktop_client.imbue_cloud_cli import BackupRepositoryInfo
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_USER_ID
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_USER_SEGMENT
+from imbue.minds.desktop_client.testing import FakeLeasingWorkspace
 from imbue.minds.desktop_client.testing import OneMachineBackendResolver
+from imbue.minds.desktop_client.testing import install_fake_leasing_workspace
 from imbue.minds.desktop_client.testing import legacy_restic_env
 from imbue.minds.desktop_client.testing import store_repository_url
 from imbue.minds.desktop_client.testing import store_restic_env
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.workspace_operations import InMemoryWorkspaceOperationRegistry
+from imbue.minds.desktop_client.workspace_operations import OperationFailureReason
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationKind
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationStatus
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.errors import BackupProvisioningError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostState
 from imbue.mngr.utils.polling import poll_for_value
+
+# A migration takes the workspace's backup lease by ``mngr exec``, so every test has a workspace to reach.
+pytestmark = pytest.mark.usefixtures("leasing_workspace")
 
 _OWNER_PREFIX = FAKE_BACKUP_USER_SEGMENT[:16]
 _FOREIGN_OWNER_PREFIX = "fedcba9876543210"
@@ -64,13 +82,29 @@ class _RecordingChangeDestination:
         self.error = error
         self.calls: list[tuple[str, str]] = []
         self.is_rolled_back_on_failure: bool | None = None
+        self.credentials_set_note_count = 0
 
-    def __call__(self, *, agent_id: AgentId, agent_address: str, request: object, **kwargs: object) -> None:
+    def note_credentials_set(self) -> None:
+        self.credentials_set_note_count += 1
+
+    def __call__(
+        self,
+        *,
+        agent_id: AgentId,
+        agent_address: str,
+        request: object,
+        note_credentials_set: Callable[[], None],
+        **kwargs: object,
+    ) -> None:
         self.calls.append((str(agent_id), agent_address))
         self.is_rolled_back_on_failure = bool(kwargs.get("is_rolled_back_on_failure", False))
         if self.error is not None:
             raise self.error
+        renew_backup_lease = kwargs.get("renew_backup_lease")
+        assert callable(renew_backup_lease)
+        renew_backup_lease()
         write_canonical_env(self.paths, agent_id, store_restic_env(str(agent_id)))
+        note_credentials_set()
 
 
 def _run_migration(
@@ -93,6 +127,8 @@ def _run_migration(
         registry=registry,
         parent_cg=None,
         quota_evictor=None,
+        workspace_routes=None,
+        note_credentials_set=change.note_credentials_set,
         change_destination_fn=change,
     )
     return cli, change, registry, agent_id
@@ -102,9 +138,66 @@ def test_run_migration_changes_destination_then_freezes_the_legacy_bucket(tmp_pa
     cli, change, registry, agent_id = _run_migration(tmp_path)
 
     assert change.calls == [(str(agent_id), f"{agent_id}@host")]
+    assert change.credentials_set_note_count == 1
     assert cli.frozen_buckets == [str(agent_id)]
     record = registry.get(agent_id)
     assert record is not None and record.status == WorkspaceOperationStatus.DONE
+
+
+def test_run_migration_holds_the_workspaces_backup_lease_across_the_change_and_gives_it_back(
+    tmp_path: Path, leasing_workspace: FakeLeasingWorkspace
+) -> None:
+    _cli, change, registry, agent_id = _run_migration(tmp_path)
+
+    record = registry.get(agent_id)
+    assert record is not None and record.status == WorkspaceOperationStatus.DONE
+    assert len(change.calls) == 1
+    assert leasing_workspace.exec_log() == [
+        "lease take --holder store-migration",
+        "lease hold --holder store-migration --keep -- true",
+        "lease release --holder store-migration",
+    ]
+    assert leasing_workspace.lease_holder() is None
+
+
+def test_run_migration_gives_the_lease_back_when_the_change_fails(
+    tmp_path: Path, leasing_workspace: FakeLeasingWorkspace
+) -> None:
+    _run_migration(tmp_path, change_error=BackupProvisioningError("restic init failed"))
+
+    assert leasing_workspace.lease_holder() is None
+    assert leasing_workspace.exec_log()[-1] == "lease release --holder store-migration"
+
+
+def test_run_migration_does_not_start_while_the_workspace_is_setting_up_its_own_backups(
+    tmp_path: Path, leasing_workspace: FakeLeasingWorkspace
+) -> None:
+    leasing_workspace.hold_lease_as("setup")
+
+    cli, change, registry, agent_id = _run_migration(tmp_path)
+
+    record = registry.get(agent_id)
+    assert record is not None and record.status == WorkspaceOperationStatus.FAILED
+    assert record.failure_reason == OperationFailureReason.BACKUP_OPERATION_RUNNING
+    assert record.error == "This workspace is setting up its backups. Try again once it has finished."
+    # Nothing was changed, and the lease is still the setup's.
+    assert change.calls == []
+    assert cli.frozen_buckets == []
+    assert leasing_workspace.lease_holder() == "setup"
+
+
+def test_run_migration_runs_without_a_lease_in_a_workspace_on_a_template_from_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older_workspace = install_fake_leasing_workspace(tmp_path / "older", monkeypatch, is_lease_program_present=False)
+
+    _cli, change, registry, agent_id = _run_migration(tmp_path)
+
+    record = registry.get(agent_id)
+    assert record is not None and record.status == WorkspaceOperationStatus.DONE
+    assert len(change.calls) == 1
+    # The take found no lease program, and no renewal or release was sent after it.
+    assert older_workspace.exec_log() == ["absent"]
 
 
 def test_run_migration_fails_the_operation_and_freezes_nothing_when_provisioning_fails(tmp_path: Path) -> None:
@@ -113,6 +206,7 @@ def test_run_migration_fails_the_operation_and_freezes_nothing_when_provisioning
     assert cli.frozen_buckets == []
     # The change must undo a half-applied switch, or the next pass skips the workspace.
     assert change.is_rolled_back_on_failure is True
+    assert change.credentials_set_note_count == 0
     record = registry.get(agent_id)
     assert record is not None and record.status == WorkspaceOperationStatus.FAILED
     assert "store unavailable" in (record.error or "")
@@ -186,7 +280,11 @@ class _MigrationHarness:
         self.registry = InMemoryWorkspaceOperationRegistry()
 
     def start(
-        self, manager: BackupStoreMigrationManager, agent_ids: list[AgentId], parent_cg: ConcurrencyGroup
+        self,
+        manager: BackupStoreMigrationManager,
+        agent_ids: list[AgentId],
+        parent_cg: ConcurrencyGroup,
+        workspace_routes: WorkspaceRoutesClient | None = None,
     ) -> list[AgentId]:
         return manager.maybe_start_migrations(
             agent_ids,
@@ -197,6 +295,7 @@ class _MigrationHarness:
             session_store=self.session_store,
             record_store=self.record_store,
             parent_cg=parent_cg,
+            workspace_routes=workspace_routes,
         )
 
 
@@ -231,6 +330,37 @@ def test_manager_starts_migrations_for_online_legacy_workspaces_only_and_caps_ea
     second = harness.start(manager, legacy_ids, root_concurrency_group)
     assert second == legacy_ids[MAX_MIGRATIONS_PER_PASS:]
     assert _wait_for_terminal_status(harness.registry, second[0]) == WorkspaceOperationStatus.DONE
+
+
+def test_manager_tells_a_migrated_workspaces_record_of_the_stores_credentials(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The record's sync reads nothing about backup credentials from the env files, so the migration
+    says what it installed, and a migration that failed says nothing."""
+    migrated_id = AgentId()
+    failed_id = AgentId()
+    harness = _MigrationHarness(tmp_path, legacy_ids=[migrated_id, failed_id], store_ids=[], offline_ids=[])
+    protect_account_for_test(harness.cli, harness.paths, FAKE_BACKUP_USER_ID, "a@b.com")
+
+    migrating = BackupStoreMigrationManager(change_destination_fn=_RecordingChangeDestination(paths=harness.paths))
+    assert harness.start(migrating, [migrated_id], root_concurrency_group) == [migrated_id]
+    assert _wait_for_terminal_status(harness.registry, migrated_id) == WorkspaceOperationStatus.DONE
+    failing = BackupStoreMigrationManager(
+        change_destination_fn=_RecordingChangeDestination(
+            paths=harness.paths, error=ImbueCloudCliError("store unavailable")
+        )
+    )
+    assert harness.start(failing, [failed_id], root_concurrency_group) == [failed_id]
+    assert _wait_for_terminal_status(harness.registry, failed_id) == WorkspaceOperationStatus.FAILED
+
+    payload_by_agent_id = {
+        record.agent_id: harness.record_store.decrypt_record_secrets(FAKE_BACKUP_USER_ID, record)
+        for record in harness.record_store.list_records(FAKE_BACKUP_USER_ID)
+    }
+    migrated_payload = payload_by_agent_id[str(migrated_id)]
+    assert migrated_payload is not None
+    assert migrated_payload.restic_env == store_restic_env(str(migrated_id))
+    assert payload_by_agent_id[str(failed_id)] is None
 
 
 def _store_repository(agent_id: AgentId) -> BackupRepositoryInfo:
@@ -268,6 +398,7 @@ def test_manager_leaves_a_workspace_another_device_already_moved_alone(
     # Not an attempt: once the other device's env lands, the next pass sees a store env and skips it for good.
     harness.cli.backup_repositories = []
     assert harness.start(manager, [taken_id], root_concurrency_group) == [taken_id]
+    assert _wait_for_terminal_status(harness.registry, taken_id) == WorkspaceOperationStatus.DONE
 
 
 def test_manager_starts_nothing_when_the_store_listing_fails(
@@ -304,6 +435,66 @@ def test_manager_fails_the_operation_when_the_migration_worker_crashes(
     assert record is not None and "boom" in (record.error or "")
 
 
+class _DestinationChangeWithRecordedProvisioning:
+    """The real destination change, with the provisioning it would run recorded in its place."""
+
+    def __init__(self) -> None:
+        self.provisioned_agent_ids: list[AgentId] = []
+
+    def _record_provisioning(self, *, agent_id: AgentId, **kwargs: object) -> None:
+        self.provisioned_agent_ids.append(agent_id)
+
+    def __call__(
+        self,
+        *,
+        agent_id: AgentId,
+        agent_address: str,
+        request: BackupSetupRequest,
+        imbue_cloud_cli: ImbueCloudCli | None,
+        paths: InstallationPaths,
+        note_credentials_set: Callable[[], None],
+        parent_cg: ConcurrencyGroup | None,
+        quota_evictor: Callable[[], bool] | None,
+        is_rolled_back_on_failure: bool,
+        workspace_routes: WorkspaceRoutesClient | None,
+    ) -> None:
+        change_backup_destination_for_host(
+            agent_id=agent_id,
+            agent_address=agent_address,
+            request=request,
+            imbue_cloud_cli=imbue_cloud_cli,
+            paths=paths,
+            note_credentials_set=note_credentials_set,
+            parent_cg=parent_cg,
+            quota_evictor=quota_evictor,
+            is_rolled_back_on_failure=is_rolled_back_on_failure,
+            configure_fn=self._record_provisioning,
+            workspace_routes=workspace_routes,
+        )
+
+
+def test_manager_refuses_to_move_the_backups_of_a_workspace_that_is_too_new_and_leaves_them_as_they_were(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    agent_id = AgentId()
+    harness = _MigrationHarness(tmp_path, legacy_ids=[agent_id], store_ids=[], offline_ids=[])
+    requests, too_new_routes = too_new_workspace_routes_client()
+    change = _DestinationChangeWithRecordedProvisioning()
+    manager = BackupStoreMigrationManager(change_destination_fn=change)
+
+    started = harness.start(manager, [agent_id], root_concurrency_group, workspace_routes=too_new_routes)
+
+    assert started == [agent_id]
+    assert _wait_for_terminal_status(harness.registry, agent_id) == WorkspaceOperationStatus.FAILED
+    record = harness.registry.get(agent_id)
+    assert record is not None and NEWER_WORKSPACE_SENTENCE in (record.error or "")
+    assert change.provisioned_agent_ids == []
+    assert read_canonical_env(harness.paths, agent_id) == _legacy_env(agent_id)
+    assert list_archived_envs(harness.paths, agent_id) == []
+    assert harness.cli.frozen_buckets == []
+    assert workspace_route_requests(requests) == []
+
+
 def test_manager_does_nothing_without_a_cli_session_store_or_concurrency_group(tmp_path: Path) -> None:
     manager = BackupStoreMigrationManager()
     paths = InstallationPaths(data_dir=tmp_path)
@@ -318,6 +509,7 @@ def test_manager_does_nothing_without_a_cli_session_store_or_concurrency_group(t
             session_store=None,
             record_store=None,
             parent_cg=None,
+            workspace_routes=None,
         )
         == []
     )

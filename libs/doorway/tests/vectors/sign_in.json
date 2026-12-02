@@ -1,0 +1,423 @@
+{
+  "cases": [
+    {
+      "name": "A service with a browser sign-in that also takes typed credentials offers both",
+      "service": "slack",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "browser",
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set slack -H \"Authorization: Bearer <token>\""
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "token"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "slack",
+        "-H",
+        "Authorization: Bearer <token>"
+      ]
+    },
+    {
+      "name": "A service that only takes typed credentials offers the fields of its command, in its order",
+      "service": "aws",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set-nocurl aws <access-key-id> <secret-access-key>"
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "access-key-id",
+          "secret-access-key"
+        ]
+      },
+      "command": [
+        "auth",
+        "set-nocurl",
+        "aws",
+        "<access-key-id>",
+        "<secret-access-key>"
+      ]
+    },
+    {
+      "name": "A service with a browser sign-in that names no typed credentials offers no field, whatever command it suggests",
+      "service": "linear",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "browser"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set linear -H \"Authorization: Bearer <token>\""
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A service with a browser sign-in alone, and no command, offers no field",
+      "service": "linear",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "browser"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": null
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A service that names no way to connect it is offered its browser sign-in and no field, whatever command it suggests",
+      "service": "legacy",
+      "credential_header": null,
+      "description": {
+        "auth_options": [],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set legacy -H \"Authorization: Bearer <token>\""
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A service that names no way and suggests no command is offered its browser sign-in and no field",
+      "service": "legacy",
+      "credential_header": null,
+      "description": {
+        "auth_options": [],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": null
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A service that takes typed credentials and suggests no command is asked for a bearer token",
+      "service": "coolify",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": null
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "token"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "coolify",
+        "-H",
+        "Authorization: Bearer <token>"
+      ]
+    },
+    {
+      "name": "A service that suggests an empty command is asked for a bearer token",
+      "service": "coolify",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": ""
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "token"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "coolify",
+        "-H",
+        "Authorization: Bearer <token>"
+      ]
+    },
+    {
+      "name": "A service with a browser sign-in that takes typed credentials and suggests no command is asked for a bearer token too",
+      "service": "github",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "browser",
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": null
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "token"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "github",
+        "-H",
+        "Authorization: Bearer <token>"
+      ]
+    },
+    {
+      "name": "A service whose only way is neither a browser nor typed credentials has no browser sign-in, and is asked for what its command takes",
+      "service": "odd",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "device-code"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set odd -H \"X-Api-Key: <api-key>\""
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "api-key"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "odd",
+        "-H",
+        "X-Api-Key: <api-key>"
+      ]
+    },
+    {
+      "name": "A command with nothing to fill in offers no field",
+      "service": "fixed",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set fixed -H \"X-Fixed: 1\""
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A command that is not latchkey's offers no field",
+      "service": "curl-only",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "curl -H \"Authorization: Bearer <token>\" https://example.com"
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A command that cannot be read as a command line offers no field",
+      "service": "broken",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set broken -H \"Authorization: Bearer <token>"
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A value named twice in a command is one field",
+      "service": "twice",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set twice -H \"X-Key: <key>\" -H \"X-Other: <key>:<secret>\""
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "key",
+          "secret"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "twice",
+        "-H",
+        "X-Key: <key>",
+        "-H",
+        "X-Other: <key>:<secret>"
+      ]
+    },
+    {
+      "name": "A service latchkey says nothing of is offered its browser sign-in and no field",
+      "service": "unanswered",
+      "credential_header": null,
+      "description": null,
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    },
+    {
+      "name": "A sign-in that can run in the user's own browser is said to",
+      "service": "custom_https_mcp_example_com",
+      "credential_header": null,
+      "description": {
+        "auth_options": [
+          "browser",
+          "set"
+        ],
+        "is_system_browser_login_supported": true,
+        "set_credentials_example": "latchkey auth set custom_https_mcp_example_com -H \"Authorization: Bearer <token>\""
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": true,
+        "credential_fields": [
+          "token"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "custom_https_mcp_example_com",
+        "-H",
+        "Authorization: Bearer <token>"
+      ]
+    },
+    {
+      "name": "A registered service that names its own header is asked for the value of that header, whatever command latchkey suggests",
+      "service": "custom_https_api_example_com",
+      "credential_header": "X-Api-Key: {token}",
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set custom_https_api_example_com -H \"Authorization: Bearer <token>\""
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "token"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "custom_https_api_example_com",
+        "-H",
+        "X-Api-Key: <token>"
+      ]
+    },
+    {
+      "name": "A registered service that names the default header keeps the command latchkey suggests",
+      "service": "custom_https_api_example_com",
+      "credential_header": "Authorization: Bearer {token}",
+      "description": {
+        "auth_options": [
+          "set"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": "latchkey auth set custom_https_api_example_com -H \"Authorization: Bearer <token>\""
+      },
+      "sign_in": {
+        "is_browser_supported": false,
+        "is_system_browser_supported": false,
+        "credential_fields": [
+          "token"
+        ]
+      },
+      "command": [
+        "auth",
+        "set",
+        "custom_https_api_example_com",
+        "-H",
+        "Authorization: Bearer <token>"
+      ]
+    },
+    {
+      "name": "A registered service with a sign-in and a header of its own offers no field where latchkey names no typed credentials",
+      "service": "custom_https_app_example_com",
+      "credential_header": "X-Api-Key: {token}",
+      "description": {
+        "auth_options": [
+          "browser"
+        ],
+        "is_system_browser_login_supported": false,
+        "set_credentials_example": null
+      },
+      "sign_in": {
+        "is_browser_supported": true,
+        "is_system_browser_supported": false,
+        "credential_fields": []
+      },
+      "command": null
+    }
+  ]
+}

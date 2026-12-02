@@ -891,6 +891,21 @@ def test_an_agent_whose_hooks_predate_the_turn_hook_reads_its_turn_from_the_daem
     assert _waiting_reason(agent, agent.host) == expected_reason
 
 
+def test_an_agent_whose_hooks_predate_the_turn_hook_reads_its_turn_without_asking_for_the_turns(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    """Every listing probes such an agent, and turns make the daemon rebuild them from its whole rollout."""
+    transport = _status_transport({"type": "active", "activeFlags": []}, _TURN_IN_FLIGHT)
+    agent = _codex_pane_agent(local_provider, tmp_path, transport, hooks_json_text=_HOOKS_BEFORE_THE_TURN_HOOK_TEXT)
+
+    agent.probe_lifecycle()
+    _waiting_reason(agent, agent.host)
+
+    thread_reads = [request for request in map(json.loads, transport.sent) if request.get("method") == "thread/read"]
+    assert len(thread_reads) == 2
+    assert {read["params"]["includeTurns"] for read in thread_reads} == {False}
+
+
 def test_an_agent_whose_hooks_predate_the_turn_hook_keeps_its_turn_end_while_its_daemon_is_idle(
     local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
@@ -957,17 +972,17 @@ def test_status_probe_never_starts_a_thread(local_provider: LocalProviderInstanc
 
     agent = make_codex_agent(_NoPersistLiveAgent, local_provider, tmp_path, CodexAgentConfig(), is_auto_approve=True)
     # No persisted root id and nothing loaded -> nothing to bind.
-    assert agent._read_live_thread_status() is None
+    assert agent._read_live_thread_activity() is None
     assert "thread/start" not in transport.sent_methods()
     assert "thread/read" not in transport.sent_methods()
 
 
-def test_read_live_thread_status_returns_none_on_remote_host(
+def test_read_live_thread_activity_returns_none_on_remote_host(
     local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
     """A remote host's unix socket is unreachable from the mngr process -> None."""
     agent = _make_remote_codex_agent(local_provider, tmp_path, {})
-    assert agent._read_live_thread_status() is None
+    assert agent._read_live_thread_activity() is None
 
 
 # Simple accessors

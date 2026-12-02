@@ -26,11 +26,13 @@ from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStor
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAccountDeletedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAccountSuspendedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudClientTooOldError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudDataKeyError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudEmailNotVerifiedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudPlanRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudQuotaExceededError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudRateLimitedError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSealedBlobsRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudShareRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudUserNotFoundError
 from imbue.mngr_imbue_cloud.errors import RATE_LIMITED_CODE
@@ -156,7 +158,9 @@ def handle_imbue_cloud_errors(func):
     plus entitlement/limit/current) so callers -- e.g. minds' quota-pressure
     eviction -- can key off the code instead of parsing message text.
     Verification rejections likewise keep ``code: email_not_verified`` (plus
-    the email) so callers can prompt the user contextually.
+    the email) so callers can prompt the user contextually. A refusal over the
+    account's data key keeps the connector's ``code``, and the rows it names
+    under ``records`` and ``documents``.
     """
 
     @_functools.wraps(func)
@@ -215,6 +219,19 @@ def handle_imbue_cloud_errors(func):
             # retry once; grants_refused carries the refused entries.
             if exc.refusals:
                 fail_with_json(str(exc), error_class=type(exc).__name__, code=exc.code, refusals=list(exc.refusals))
+            fail_with_json(str(exc), error_class=type(exc).__name__, code=exc.code)
+        except ImbueCloudSealedBlobsRefusedError as exc:
+            # The rows are named in the shape the connector names them, and both
+            # keys are always present, so the desktop reads one shape whether
+            # or not the refusal named any.
+            fail_with_json(
+                str(exc),
+                error_class=type(exc).__name__,
+                code=exc.code,
+                records=[{"workspace_id": workspace_id} for workspace_id in exc.workspace_ids],
+                documents=[{"kind": kind, "doc_id": doc_id} for kind, doc_id in exc.document_keys],
+            )
+        except ImbueCloudDataKeyError as exc:
             fail_with_json(str(exc), error_class=type(exc).__name__, code=exc.code)
         except ImbueCloudError as exc:
             fail_with_json(str(exc), error_class=type(exc).__name__)

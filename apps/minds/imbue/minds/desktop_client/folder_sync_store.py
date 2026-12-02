@@ -55,6 +55,9 @@ class FolderSyncRecord(FrozenModel):
     local_path: str = Field(description="Absolute path of the folder on this computer")
     direction: FolderSyncDirection = Field(description="Which way changes move")
     conflict: FolderSyncConflict = Field(description="Which side wins a conflict (two-way syncs only)")
+    is_local_deletion_blocked: bool = Field(
+        default=False, description="Never delete files in the folder on this computer (two-way syncs only)"
+    )
     device_id: str = Field(description="The computer that asked for this sync, and the one that runs it")
     activity: FolderSyncActivity = Field(
         default=FolderSyncActivity.ACTIVE,

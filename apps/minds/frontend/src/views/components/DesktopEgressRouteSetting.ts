@@ -6,7 +6,7 @@
 // to hold.
 
 import m from "mithril";
-import type { DesktopEgressMode, UiWorkspaceDesktop } from "../../generated/ui";
+import type { DesktopEgressMode, WorkspaceDesktop } from "../../machine/views";
 import {
   HOP_PHRASE_SEPARATOR,
   addDesktopEgressHop,
@@ -85,7 +85,7 @@ export interface DesktopEgressRouteSettingAttrs {
   serviceName: string;
   /** The route the switch and the summary show. */
   route: readonly string[];
-  desktops: readonly UiWorkspaceDesktop[];
+  desktops: readonly WorkspaceDesktop[];
   /** A write of this route is in flight. */
   isBusy?: boolean;
   /** Something else is in flight, so the controls sit out (with a reason on
@@ -272,7 +272,7 @@ function renderEditor(
  * open the line. */
 export function renderDesktopEgressHops(
   route: readonly string[],
-  desktops: readonly UiWorkspaceDesktop[],
+  desktops: readonly WorkspaceDesktop[],
   isMidSentence: boolean,
 ): m.Children {
   return desktopEgressHopPhrases(route, desktops, isMidSentence).map(

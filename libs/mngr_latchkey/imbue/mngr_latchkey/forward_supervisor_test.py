@@ -21,6 +21,9 @@ import pytest
 
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr_latchkey.core import LatchkeyError
+from imbue.mngr_latchkey.doorway_source import DoorwayChannel
+from imbue.mngr_latchkey.doorway_source import DoorwayRepository
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.forward_supervisor import LatchkeyForwardSupervisor
 from imbue.mngr_latchkey.forward_supervisor import _descendant_processes
 from imbue.mngr_latchkey.forward_supervisor import is_forward_owned_by
@@ -34,8 +37,11 @@ from imbue.mngr_latchkey.store import forward_owner_path
 from imbue.mngr_latchkey.store import load_forward_owner
 from imbue.mngr_latchkey.store import plugin_data_dir
 from imbue.mngr_latchkey.store import update_forward_owner_gateway_port
+from imbue.mngr_latchkey.testing import FAKE_MNGR_FORWARD_ARGUMENTS_FILENAME
 from imbue.mngr_latchkey.testing import PROCESS_WAIT_TIMEOUT_SECONDS
+from imbue.mngr_latchkey.testing import wait_for_fake_mngr_forward_ready
 from imbue.mngr_latchkey.testing import wait_for_process_exit
+from imbue.mngr_latchkey.testing import write_fake_mngr_forward_binary
 
 _POLL_INTERVAL_SECONDS: Final[float] = 0.05
 
@@ -50,64 +56,6 @@ def _is_process_alive(pid: int) -> bool:
 def _wait_for_process_alive(pid: int, timeout: float = PROCESS_WAIT_TIMEOUT_SECONDS) -> bool:
     """Poll until ``pid`` is a running process."""
     return poll_until(lambda: _is_process_alive(pid), timeout=timeout, poll_interval=_POLL_INTERVAL_SECONDS)
-
-
-def _make_fake_mngr_binary(tmp_path: Path) -> Path:
-    """Build a shell script that imitates ``mngr`` for the supervisor's purposes.
-
-    Recognised invocations:
-
-    * ``mngr latchkey forward --latchkey-directory <dir> [...]`` -- mirrors
-      the real :func:`_forward_command` to the extent the supervisor's tests
-      care about: takes the directory's ownership lock (exiting 97 when
-      another already holds it), which records it as the directory's owner,
-      then idles until SIGTERM.
-    * Anything else -- exits 99. Lets tests assert that the supervisor
-      only ever spawns the supported subcommand.
-    """
-    script = tmp_path / "mngr"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import os, signal, sys, threading\n"
-        "from pathlib import Path\n"
-        "from imbue.mngr_latchkey.store import acquire_forward_lock\n"
-        'if sys.argv[1:3] != ["latchkey", "forward"]:\n'
-        "    sys.exit(99)\n"
-        "args = sys.argv[3:]\n"
-        "latchkey_directory = None\n"
-        "for i, arg in enumerate(args):\n"
-        '    if arg == "--latchkey-directory" and i + 1 < len(args):\n'
-        "        latchkey_directory = Path(args[i + 1])\n"
-        "        break\n"
-        "if latchkey_directory is None:\n"
-        "    sys.exit(98)\n"
-        'plugin_dir = latchkey_directory / "mngr_latchkey"\n'
-        "plugin_dir.mkdir(parents=True, exist_ok=True)\n"
-        # Take the same ownership lock the real forward takes, so the fake is
-        # bound by the real one-forward-per-directory invariant.
-        "_forward_lock = acquire_forward_lock(plugin_dir)\n"
-        "if _forward_lock is None:\n"
-        "    sys.exit(97)\n"
-        # Record the working directory the supervisor launched us in so a test
-        # can assert the `cwd` field is threaded through to the spawn.
-        '(plugin_dir / "observed_cwd.txt").write_text(os.getcwd())\n'
-        # Written last, so a test that waits for it knows this fake has finished
-        # claiming the directory and stamping itself as its owner.
-        '(plugin_dir / f"ready_{os.getpid()}.txt").write_text("ready")\n'
-        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
-        # Mirror the real forward's SIGHUP observe-bounce handler with a
-        # delivery sentinel, so bounce tests can assert whether the signal was
-        # actually delivered (inherited dispositions make death-on-SIGHUP an
-        # unreliable delivery signal across test environments).
-        "def _on_hup(*_):\n"
-        '    (plugin_dir / f"sighup_received_{os.getpid()}.txt").write_text("1")\n'
-        "signal.signal(signal.SIGHUP, _on_hup)\n"
-        # Block forever (handlers still run) rather than ``signal.pause()``,
-        # which would fall through and exit after the first handled SIGHUP.
-        "threading.Event().wait()\n"
-    )
-    script.chmod(0o755)
-    return script
 
 
 _FORWARD_RECORD_POLL_TIMEOUT: Final[float] = 5.0
@@ -126,26 +74,8 @@ def _wait_for_forward_record(plugin_dir: Path) -> LatchkeyForwardOwner:
     raise AssertionError(f"forward record never appeared at {plugin_dir} within {_FORWARD_RECORD_POLL_TIMEOUT}s")
 
 
-def _wait_for_forward_ready(plugin_dir: Path, pid: int) -> None:
-    """Block until the fake forward ``pid`` has dropped its per-pid ready sentinel.
-
-    The sentinel (``ready_<pid>.txt``) is the fake's last write, so its presence
-    proves that fake has claimed the directory and stamped itself as the owner.
-    A test that stamps a gateway port onto that record has to wait for it, or it
-    stamps a record that is not yet there. Fails the test on timeout.
-    """
-    sentinel = plugin_dir / f"ready_{pid}.txt"
-    deadline = time.monotonic() + _FORWARD_RECORD_POLL_TIMEOUT
-    waiter = threading.Event()
-    while time.monotonic() < deadline:
-        if sentinel.exists():
-            return
-        waiter.wait(timeout=_FORWARD_RECORD_POLL_INTERVAL)
-    raise AssertionError(f"forward pid {pid} never wrote {sentinel} within {_FORWARD_RECORD_POLL_TIMEOUT}s")
-
-
 def test_ensure_running_spawns_when_no_record_exists(tmp_path: Path) -> None:
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     supervisor = LatchkeyForwardSupervisor(
         mngr_binary=str(fake_binary),
         latchkey_binary="/usr/bin/latchkey-unused",
@@ -171,7 +101,7 @@ def test_ensure_running_spawns_forward_in_configured_cwd(tmp_path: Path) -> None
     does not resolve project config from a transient cwd. Here we point it at a
     throwaway directory and assert the spawned child actually ran there.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     spawn_cwd = tmp_path / "spawn-cwd"
     spawn_cwd.mkdir()
     supervisor = LatchkeyForwardSupervisor(
@@ -185,7 +115,7 @@ def test_ensure_running_spawns_forward_in_configured_cwd(tmp_path: Path) -> None
     try:
         # The fake writes its cwd after claiming the directory, so waiting for
         # the claim alone would race the write this reads.
-        _wait_for_forward_ready(supervisor.plugin_data_dir, info.pid)
+        wait_for_fake_mngr_forward_ready(supervisor.plugin_data_dir, info.pid)
         observed_cwd = (supervisor.plugin_data_dir / "observed_cwd.txt").read_text()
         # Resolve both sides: macOS routes tmp through a /private symlink, so the
         # child's getcwd() can differ textually from the path we passed.
@@ -195,9 +125,37 @@ def test_ensure_running_spawns_forward_in_configured_cwd(tmp_path: Path) -> None
         assert wait_for_process_exit(info.pid)
 
 
+def test_ensure_running_tells_the_forward_of_the_callers_gateway_and_the_doorways_package(tmp_path: Path) -> None:
+    """An embedder that runs the gateway itself, and holds the doorway's package, has both named to its forward."""
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
+    package_directory = tmp_path / "doorway-package"
+    supervisor = LatchkeyForwardSupervisor(
+        mngr_binary=str(fake_binary),
+        latchkey_binary="/usr/bin/latchkey-unused",
+        latchkey_directory=tmp_path / f"latchkey-{uuid4().hex}",
+        gateway_port=41877,
+        signed_listener_port=41878,
+        doorway_package_directory=package_directory,
+        doorway_source=DoorwaySource(repository=DoorwayRepository.DEV, channel=DoorwayChannel.ALPHA),
+    )
+
+    info = supervisor.ensure_running()
+    try:
+        wait_for_fake_mngr_forward_ready(supervisor.plugin_data_dir, info.pid)
+        arguments = json.loads((supervisor.plugin_data_dir / FAKE_MNGR_FORWARD_ARGUMENTS_FILENAME).read_text())
+        assert arguments[arguments.index("--gateway-port") + 1] == "41877"
+        assert arguments[arguments.index("--signed-listener-port") + 1] == "41878"
+        assert arguments[arguments.index("--doorway-package-directory") + 1] == str(package_directory)
+        assert arguments[arguments.index("--doorway-repository") + 1] == "dev"
+        assert arguments[arguments.index("--doorway-channel") + 1] == "alpha"
+    finally:
+        supervisor.stop()
+        assert wait_for_process_exit(info.pid)
+
+
 def test_bounce_starts_supervisor_when_none_running(tmp_path: Path) -> None:
     """``bounce()`` with no live supervisor brings one up (start-if-down)."""
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     supervisor = LatchkeyForwardSupervisor(
         mngr_binary=str(fake_binary),
         latchkey_binary="/usr/bin/latchkey-unused",
@@ -216,7 +174,7 @@ def test_bounce_starts_supervisor_when_none_running(tmp_path: Path) -> None:
 
 def test_stop_terminates_running_supervisor_and_leaves_the_directory_unowned(tmp_path: Path) -> None:
     """What ``stop()`` has to leave behind is a directory the next spawn can claim."""
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     supervisor = LatchkeyForwardSupervisor(
         mngr_binary=str(fake_binary),
         latchkey_binary="/usr/bin/latchkey-unused",
@@ -234,7 +192,7 @@ def test_stop_terminates_running_supervisor_and_leaves_the_directory_unowned(tmp
 
 def test_stop_is_no_op_when_nothing_running(tmp_path: Path) -> None:
     """``stop()`` must be safe to call without a running supervisor."""
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     supervisor = LatchkeyForwardSupervisor(
         mngr_binary=str(fake_binary),
         latchkey_binary="/usr/bin/latchkey-unused",
@@ -278,7 +236,7 @@ def test_stop_terminates_a_forward_that_has_only_just_claimed_the_directory(tmp_
     after the gateway is up. The other stop tests wait for the forward to settle
     first, so this is the only one that signals into that window.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     supervisor = LatchkeyForwardSupervisor(
         mngr_binary=str(fake_binary),
         latchkey_binary="/usr/bin/latchkey-unused",
@@ -291,7 +249,7 @@ def test_stop_terminates_a_forward_that_has_only_just_claimed_the_directory(tmp_
 
 def test_restart_terminates_existing_and_spawns_fresh(tmp_path: Path) -> None:
     """``restart()`` always replaces the running supervisor."""
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     latchkey_directory = tmp_path / f"latchkey-{uuid4().hex}"
 
     # Round 1: start a supervisor and let it publish its record. This
@@ -327,7 +285,7 @@ def test_restart_terminates_existing_and_spawns_fresh(tmp_path: Path) -> None:
 
 def test_restart_is_a_clean_spawn_when_no_previous_supervisor(tmp_path: Path) -> None:
     """``restart()`` on a fresh latchkey directory is equivalent to ``ensure_running()``."""
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     supervisor = LatchkeyForwardSupervisor(
         mngr_binary=str(fake_binary),
         latchkey_binary="/usr/bin/latchkey-unused",
@@ -353,7 +311,7 @@ def test_get_forward_owner_returns_none_when_unstarted(tmp_path: Path) -> None:
 def _make_env_dumping_mngr_binary(tmp_path: Path) -> Path:
     """Build a fake ``mngr`` that records selected env vars before idling.
 
-    Behaves like :func:`_make_fake_mngr_binary` (takes the ownership lock,
+    Behaves like :func:`~imbue.mngr_latchkey.testing.write_fake_mngr_forward_binary` (takes the ownership lock,
     idles until SIGTERM) and additionally dumps every env var whose name
     starts with ``MINDS_API_PROXY_TEST_`` plus the
     ``LATCHKEY_EXTENSION_MINDS_API_URL`` value to a JSON file at the
@@ -723,7 +681,7 @@ def test_owning_forward_process_names_the_forward_holding_the_directory(tmp_path
     Marked flaky: it spawns and reaps a real subprocess, and its process-state
     polls have been seen to run out on a heavily loaded machine.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     own_directory = tmp_path / f"own-{uuid4().hex}"
     other_directory = tmp_path / f"other-{uuid4().hex}"
     forward = _spawn_orphan_fake_forward(fake_binary, own_directory)
@@ -893,7 +851,7 @@ def test_owning_forward_process_ignores_an_owner_record_nobody_backs(tmp_path: P
     trusted the record would hand the reaper a sibling profile's supervisor to
     signal.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     owned_directory = tmp_path / f"owned-{uuid4().hex}"
     forward = _spawn_orphan_fake_forward(fake_binary, owned_directory)
     try:
@@ -918,12 +876,12 @@ def test_live_forward_owner_reports_the_holders_record_and_nothing_once_it_depar
     no longer listens, and its absence is how a restart in flight is told from
     a gateway that is up.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     latchkey_directory = tmp_path / f"latchkey-{uuid4().hex}"
     forward = _spawn_orphan_fake_forward(fake_binary, latchkey_directory)
     data_dir = plugin_data_dir(latchkey_directory)
     try:
-        _wait_for_forward_ready(data_dir, forward.pid)
+        wait_for_fake_mngr_forward_ready(data_dir, forward.pid)
         update_forward_owner_gateway_port(data_dir, 54321)
         owner = live_forward_owner(data_dir)
         assert owner is not None
@@ -944,7 +902,7 @@ def test_owning_forward_process_survives_a_directory_containing_a_space(tmp_path
     An embedder may place one under ``~/Library/Application Support/<App>/``, and
     a home directory such as ``/Users/Jane Doe`` produces one unprompted.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     spaced_directory = tmp_path / "Application Support" / f"Example App {uuid4().hex}" / "latchkey"
     forward = _spawn_orphan_fake_forward(fake_binary, spaced_directory)
     try:
@@ -959,7 +917,7 @@ def test_a_second_forward_cannot_start_for_the_same_directory(tmp_path: Path) ->
     Two forwards would put two ``mngr observe`` producers on the shared events
     file.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     latchkey_directory = tmp_path / f"latchkey-{uuid4().hex}"
     first = _spawn_orphan_fake_forward(fake_binary, latchkey_directory)
     try:
@@ -991,7 +949,7 @@ def test_ensure_running_adopts_a_forward_that_already_owns_the_directory(
     make impossible. Parameterised over a directory containing a space, which
     is what the whole ownership change exists to keep working.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     latchkey_directory = tmp_path / directory_template.format(uuid4().hex)
     orphan = _spawn_orphan_fake_forward(fake_binary, latchkey_directory)
     try:
@@ -1009,12 +967,12 @@ def test_ensure_running_adopts_a_forward_that_already_owns_the_directory(
 
 def test_ensure_running_adopts_the_recorded_owner(tmp_path: Path) -> None:
     """When the record points at the forward that owns the directory, it is adopted."""
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     latchkey_directory = tmp_path / f"latchkey-{uuid4().hex}"
     data_dir = plugin_data_dir(latchkey_directory)
     owner = _spawn_orphan_fake_forward(fake_binary, latchkey_directory)
     try:
-        _wait_for_forward_ready(data_dir, owner.pid)
+        wait_for_fake_mngr_forward_ready(data_dir, owner.pid)
         supervisor = LatchkeyForwardSupervisor(
             mngr_binary=str(fake_binary),
             latchkey_binary="/usr/bin/latchkey-unused",
@@ -1034,7 +992,7 @@ def test_ensure_running_does_not_reap_forward_for_a_different_directory(tmp_path
     The safety boundary: a ``.minds`` supervisor must not reap a sibling
     profile's (``.minds-staging`` / ``.minds-dev``) forward.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     other_directory = tmp_path / f"other-{uuid4().hex}"
     own_directory = tmp_path / f"own-{uuid4().hex}"
     other = _spawn_orphan_fake_forward(fake_binary, other_directory)
@@ -1079,12 +1037,12 @@ def test_bounce_skips_sighup_while_forward_is_still_starting(tmp_path: Path) -> 
     sentinel, so an absent sentinel after the settle window proves the signal
     was skipped.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     latchkey_directory = tmp_path / f"latchkey-{uuid4().hex}"
     data_dir = plugin_data_dir(latchkey_directory)
     fake = _spawn_orphan_fake_forward(fake_binary, latchkey_directory)
     try:
-        _wait_for_forward_ready(data_dir, fake.pid)
+        wait_for_fake_mngr_forward_ready(data_dir, fake.pid)
         assert _wait_for_process_alive(fake.pid)
         supervisor = LatchkeyForwardSupervisor(
             mngr_binary=str(fake_binary),
@@ -1115,12 +1073,12 @@ def test_bounce_sighups_forward_once_gateway_port_is_stamped(tmp_path: Path) -> 
     Marked flaky: on a heavily loaded machine the spawned fake forward has been
     seen not to take the ownership lock within the spawn helper's poll.
     """
-    fake_binary = _make_fake_mngr_binary(tmp_path)
+    fake_binary = write_fake_mngr_forward_binary(tmp_path)
     latchkey_directory = tmp_path / f"latchkey-{uuid4().hex}"
     data_dir = plugin_data_dir(latchkey_directory)
     fake = _spawn_orphan_fake_forward(fake_binary, latchkey_directory)
     try:
-        _wait_for_forward_ready(data_dir, fake.pid)
+        wait_for_fake_mngr_forward_ready(data_dir, fake.pid)
         assert _wait_for_process_alive(fake.pid)
         update_forward_owner_gateway_port(data_dir, 45999)
         supervisor = LatchkeyForwardSupervisor(

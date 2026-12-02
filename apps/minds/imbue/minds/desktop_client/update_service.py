@@ -8,7 +8,6 @@ an in-flight run: it moves the row and lands the verdict.
 import shlex
 import threading
 from collections.abc import Callable
-from collections.abc import Sequence
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -47,21 +46,23 @@ from imbue.minds.desktop_client.update_status import UpdateArmOutcome
 from imbue.minds.desktop_client.update_status import UpdateDispatchFailure
 from imbue.minds.desktop_client.update_status import UpdateRunStatus
 from imbue.minds.desktop_client.update_status import UpdateVerdict
+from imbue.minds.desktop_client.update_workspace_calls import UpdateStartWait
+from imbue.minds.desktop_client.update_workspace_calls import arm_update_in_workspace
+from imbue.minds.desktop_client.update_workspace_calls import cancel_update_schedule_in_workspace
+from imbue.minds.desktop_client.update_workspace_calls import read_update_facts_in_workspace
+from imbue.minds.desktop_client.update_workspace_calls import skip_update_in_workspace
+from imbue.minds.desktop_client.update_workspace_calls import start_update_in_workspace
 from imbue.minds.desktop_client.update_workspace_command import UpdateCommandCall
 from imbue.minds.desktop_client.update_workspace_command import UpdateCommandReach
 from imbue.minds.desktop_client.update_workspace_command import UpdateCommandResult
 from imbue.minds.desktop_client.update_workspace_command import UpdateWorkspaceFacts
 from imbue.minds.desktop_client.update_workspace_command import UpdateWorkspaceSettings
-from imbue.minds.desktop_client.update_workspace_command import arm_update
-from imbue.minds.desktop_client.update_workspace_command import cancel_update_schedule
 from imbue.minds.desktop_client.update_workspace_command import parse_update_command_result
-from imbue.minds.desktop_client.update_workspace_command import parse_update_workspace_facts
-from imbue.minds.desktop_client.update_workspace_command import read_update_facts
 from imbue.minds.desktop_client.update_workspace_command import resolve_update_window_zone
-from imbue.minds.desktop_client.update_workspace_command import start_update_now
 from imbue.minds.desktop_client.update_workspace_command import utc_update_window
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.desktop_client.workspace_lifecycle import MindHostActionOutcome
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateDetector
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
 from imbue.minds.errors import MindError
@@ -254,26 +255,28 @@ class UpdateSettingsSource(MutableModel):
 
 def read_workspace_update_facts(
     mngr_caller: MngrCaller,
+    workspace_routes: WorkspaceRoutesClient | None,
+    agent_id: AgentId,
     workspace_address: str,
     settings: UpdateWorkspaceSettings,
+    facts_cache: WorkspaceFactsCache,
     *,
     is_sign_in_checked: bool,
-    fact_write_arguments: Sequence[str],
 ) -> UpdateWorkspaceFacts | None:
     """The detection sweep's one read of a workspace's updates; None when it did not answer.
 
-    ``fact_write_arguments`` rides the read as the facts cache's write-through (spec 7.4).
+    The facts cache's queued skip and dismissals are written through on the way (spec 7.4), and what the
+    workspace answers is adopted into the cache.
     """
-    call = read_update_facts(
+    return read_update_facts_in_workspace(
         mngr_caller,
+        workspace_routes,
+        agent_id,
         workspace_address,
         settings,
+        facts_cache,
         is_sign_in_checked=is_sign_in_checked,
-        fact_write_arguments=fact_write_arguments,
     )
-    if call.reach is not UpdateCommandReach.ANSWERED or call.payload is None:
-        return None
-    return parse_update_workspace_facts(call.payload)
 
 
 def _is_earlier_runs_record(status: UpdateRunStatus, run_started_at: datetime | None) -> bool:
@@ -306,6 +309,16 @@ def build_sign_in_chat_open_script() -> str:
     )
 
 
+def _schedule_refusal_of_unanswered_call(call: UpdateCommandCall) -> UpdateSchedule:
+    """What stopped a cancel or a skip that got no answer: the workspace was not reached, or it did not confirm."""
+    outcome = (
+        UpdateScheduleOutcome.NOT_RUNNING
+        if call.reach is UpdateCommandReach.NOT_REACHED
+        else UpdateScheduleOutcome.UNREACHABLE
+    )
+    return UpdateSchedule(outcome=outcome, failure_detail=call.failure_detail)
+
+
 def _command_result(call: UpdateCommandCall) -> UpdateCommandResult | None:
     if call.reach is not UpdateCommandReach.ANSWERED or call.payload is None:
         return None
@@ -327,6 +340,16 @@ class WorkspaceUpdateService(MutableModel):
     detector: WorkspaceUpdateDetector = Field(frozen=True, description="Re-read a version after a run.")
     apply_window: UpdateApplyWindowManager = Field(frozen=True, description="Probes whether a run is still alive.")
     mngr_caller: MngrCaller = Field(frozen=True, description="Runs every in-workspace command.")
+    workspace_routes: WorkspaceRoutesClient | None = Field(
+        default=None,
+        frozen=True,
+        description="Calls a workspace's own update routes; None runs the update program through mngr exec alone.",
+    )
+    start_wait: UpdateStartWait = Field(
+        default_factory=UpdateStartWait,
+        frozen=True,
+        description="How long a start's outcome is waited for in a workspace that answers the start at once.",
+    )
     backend_resolver: BackendResolverInterface = Field(frozen=True, description="Places each workspace's host.")
     settings_source: UpdateSettingsSource = Field(frozen=True, description="The app's current update values.")
     facts_cache: WorkspaceFactsCache = Field(
@@ -421,7 +444,7 @@ class WorkspaceUpdateService(MutableModel):
         host state.
         """
         settings = self.settings_source.settings_for(agent_id)
-        call = start_update_now(self.mngr_caller, self._address(agent_id), settings, override_ref)
+        call = self._start_now(agent_id, settings, override_ref)
         if call.reach is UpdateCommandReach.NOT_REACHED:
             start = self.start_workspace(agent_id)
             if not start.is_successful:
@@ -430,7 +453,7 @@ class WorkspaceUpdateService(MutableModel):
                     # Led by its verdict, so the head is the part worth keeping.
                     failure_detail=(start.failure_reason or "")[:FAILURE_DETAIL_MAX_CHARS],
                 )
-            call = start_update_now(self.mngr_caller, self._address(agent_id), settings, override_ref)
+            call = self._start_now(agent_id, settings, override_ref)
         match call.reach:
             case UpdateCommandReach.ANSWERED:
                 result = _command_result(call)
@@ -442,6 +465,17 @@ class WorkspaceUpdateService(MutableModel):
                 return UpdateDispatch(outcome=UpdateDispatchOutcome.UNCONFIRMED, failure_detail=call.failure_detail)
             case _ as unreachable:
                 assert_never(unreachable)
+
+    def _start_now(self, agent_id: AgentId, settings: UpdateWorkspaceSettings, override_ref: str) -> UpdateCommandCall:
+        return start_update_in_workspace(
+            self.mngr_caller,
+            self.workspace_routes,
+            agent_id,
+            self._address(agent_id),
+            settings,
+            override_ref,
+            self.start_wait,
+        )
 
     def _dispatch_for_result(self, agent_id: AgentId, result: UpdateCommandResult) -> UpdateDispatch:
         match result.outcome:
@@ -476,14 +510,37 @@ class WorkspaceUpdateService(MutableModel):
             case _ as unreachable:
                 assert_never(unreachable)
 
+    def watch_run(
+        self, agent_id: AgentId, *, chat_agent_name: str, chat_agent_id: str, run_started_at: datetime | None
+    ) -> bool:
+        """Take the run on the front end's row of a workspace it reads for itself as this row's, and say whether
+        it was taken.
+
+        The row is in flight from here on, which is what holds recovery back while the run applies, and the
+        poll follows the run to its end: it adopts the run's record once the run's agent has written one, and
+        reports the run as stalled when the chat's agent is gone with no record. Nothing is taken for a row
+        that already holds a run, or whose machine is restarting onto a new kernel.
+
+        ``run_started_at`` is the run's start as the front end's row holds it, None where the workspace named
+        none. The run may be one the front end found already under way, begun long before this call, so the
+        moment the backend is told says nothing of which record under the chat's name is the run's own.
+        """
+        if not self.state_store.try_begin_run(agent_id, target_override=""):
+            return False
+        return self.state_store.adopt_run_under_way(
+            agent_id, chat_agent_name=chat_agent_name, chat_agent_id=chat_agent_id, run_started_at=run_started_at
+        )
+
     def schedule_update(self, agent_id: AgentId, *, override_ref: str, is_auto_armed: bool) -> UpdateSchedule:
         """Arm ``agent_id``'s update for its next window, through the workspace's own schedule file.
 
         Never starts a stopped workspace: the dispatcher that starts the run lives in the
         workspace's cron, so the workspace has to be running during the window anyway.
         """
-        call = arm_update(
+        call = arm_update_in_workspace(
             self.mngr_caller,
+            self.workspace_routes,
+            agent_id,
             self._address(agent_id),
             self.settings_source.settings_for(agent_id),
             override_ref,
@@ -554,14 +611,11 @@ class WorkspaceUpdateService(MutableModel):
 
     def cancel_schedule(self, agent_id: AgentId) -> UpdateSchedule | None:
         """Delete the workspace's schedule file; None when it landed, else what stopped it."""
-        call = cancel_update_schedule(self.mngr_caller, self._address(agent_id))
+        call = cancel_update_schedule_in_workspace(
+            self.mngr_caller, self.workspace_routes, agent_id, self._address(agent_id)
+        )
         if call.reach is not UpdateCommandReach.ANSWERED:
-            outcome = (
-                UpdateScheduleOutcome.NOT_RUNNING
-                if call.reach is UpdateCommandReach.NOT_REACHED
-                else UpdateScheduleOutcome.UNREACHABLE
-            )
-            return UpdateSchedule(outcome=outcome, failure_detail=call.failure_detail)
+            return _schedule_refusal_of_unanswered_call(call)
         self.state_store.clear_schedule(agent_id)
         # A sweep read that started before the cancel would put the file back on the row.
         self.detector.request_pass()
@@ -575,13 +629,28 @@ class WorkspaceUpdateService(MutableModel):
         while it is stopped); the sweep re-arms the workspace once the app's ceiling moves to a
         newer release.
         """
-        refusal = self.cancel_schedule(agent_id)
-        # Only once the cancel landed: a workspace still armed would run the update it was told to skip.
-        if refusal is not None:
-            return refusal
-        # Queued on the cache and written into the workspace's own skipped-target file by the
-        # sweep's next read, which the cancel above already requested.
-        self.facts_cache.record_skip(agent_id, self.settings_source.read_ceiling())
+        ceiling = self.settings_source.read_ceiling()
+        skipped_at = datetime.now(timezone.utc)
+        skip = skip_update_in_workspace(self.workspace_routes, agent_id, ceiling, skipped_at.timestamp())
+        if skip is None:
+            # CLEANUP: drop this branch once SECURITY_FLOOR_VERSION reaches the first template release
+            # that serves the workspace routes: a workspace on an older template has its schedule
+            # cancelled by command and its skip written by the sweep's next read.
+            refusal = self.cancel_schedule(agent_id)
+            # Only once the cancel landed: a workspace still armed would run the update it was told to skip.
+            if refusal is not None:
+                return refusal
+            # Queued on the cache and written into the workspace's own skipped-target file by the
+            # sweep's next read, which the cancel above already requested.
+            self.facts_cache.record_skip(agent_id, ceiling)
+        elif skip.reach is not UpdateCommandReach.ANSWERED or skip.payload is None:
+            return _schedule_refusal_of_unanswered_call(skip)
+        else:
+            # The workspace cancelled its schedule and recorded the skip in the one request.
+            self.facts_cache.record_written_skip(agent_id, ceiling, skipped_at)
+            self.state_store.clear_schedule(agent_id)
+            # A sweep read that started before the skip would put the file back on the row.
+            self.detector.request_pass()
         if self.state_store.get(agent_id).is_decision_pending:
             self.state_store.dismiss_run_outcome(agent_id)
         return None
@@ -665,11 +734,12 @@ class WorkspaceUpdateService(MutableModel):
         """One pass over every in-flight run, one probe each.
 
         Authority order: a verdict naming this run's chat ends it; apply fields
-        open or extend the window; a recorded hold goes WAITING at once with its
-        detail; otherwise the agent's lifecycle state decides (gone is STALLED,
-        idle for consecutive polls is WAITING, moving again is RUNNING, or
-        FINISHING once the record says the apply landed). An unanswered probe
-        moves nothing.
+        open or extend the window; then a workspace that works out its own run's
+        state is taken at its word. For one probed by command, a recorded hold goes
+        WAITING at once with its detail; otherwise the agent's lifecycle state
+        decides (gone is STALLED, idle for consecutive polls is WAITING, moving
+        again is RUNNING, or FINISHING once the record says the apply landed). An
+        unanswered probe moves nothing.
 
         STARTING is not probed: the chat may not exist yet. STALLED is probed
         now and then, for a lead that came back.
@@ -695,8 +765,9 @@ class WorkspaceUpdateService(MutableModel):
     def _poll_stalled_run(self, agent_id: AgentId, state: UiWorkspaceUpdate) -> None:
         """Report a stalled run as under way again once its lead is back, with no verdict recorded.
 
-        Only an answered probe moves it, and only for a lead listed running, or stopped where the
-        workspace's watchdog restarts it. A verdict landing meanwhile is the sweep's to observe.
+        Only an answered probe moves it: one in which the workspace itself says the run is under way, or,
+        for a workspace probed by command, one that lists the lead running, or stopped where the workspace's
+        watchdog restarts it. A verdict landing meanwhile is the sweep's to observe.
         """
         aid_str = str(agent_id)
         passes = self._stalled_passes_by_agent.get(aid_str, 0) + 1
@@ -706,14 +777,19 @@ class WorkspaceUpdateService(MutableModel):
         self._stalled_passes_by_agent[aid_str] = 0
         probe = self.apply_window.probe_run(agent_id)
         status = probe.run_status
-        if not probe.is_probe_answered or status is None or not _is_records_run(status, state):
+        if not probe.is_probe_answered:
             return
-        if status.verdict is not None:
+        if probe.activity is not None:
+            is_lead_back = probe.activity is not UpdateActivity.STALLED
+            # A run seen applying goes on as preparing: the next pass opens its apply window.
+            resumed_activity = UpdateActivity.RUNNING if probe.activity is UpdateActivity.APPLYING else probe.activity
+        elif status is None or not _is_records_run(status, state) or status.verdict is not None:
             return
-        is_lead_back = probe.agent_liveness is UpdateAgentLiveness.ALIVE or (
-            probe.agent_liveness is UpdateAgentLiveness.STOPPED and probe.is_watchdog_installed
-        )
-        resumed_activity = UpdateActivity.FINISHING if status.is_landed else UpdateActivity.RUNNING
+        else:
+            is_lead_back = probe.agent_liveness is UpdateAgentLiveness.ALIVE or (
+                probe.agent_liveness is UpdateAgentLiveness.STOPPED and probe.is_watchdog_installed
+            )
+            resumed_activity = UpdateActivity.FINISHING if status.is_landed else UpdateActivity.RUNNING
         if is_lead_back and self.state_store.set_activity(
             agent_id, resumed_activity, only_from=frozenset({UpdateActivity.STALLED})
         ):
@@ -729,8 +805,12 @@ class WorkspaceUpdateService(MutableModel):
         status = probe.run_status
         is_records_run = _is_records_run(status, state)
         self.state_store.note_chat_agent_id(agent_id, probe.chat_agent_id)
-        # Unlisted means deleted only for a chat the create named: one it did not may still be landing.
-        if probe.is_probe_answered and probe.agent_liveness is UpdateAgentLiveness.GONE and state.chat_agent_id:
+        # In a listing, unlisted means deleted only for a chat the create named: one it did not may still be
+        # landing.
+        is_chat_listed_gone = (
+            probe.is_probe_answered and probe.agent_liveness is UpdateAgentLiveness.GONE and bool(state.chat_agent_id)
+        )
+        if probe.is_chat_gone or is_chat_listed_gone:
             self.state_store.note_chat_gone(agent_id)
         if is_records_run:
             assert status is not None
@@ -749,6 +829,13 @@ class WorkspaceUpdateService(MutableModel):
             # before its reveal ever fails a probe.
             self._waiting_streak_by_agent.pop(aid_str, None)
             self.apply_window.open_window(agent_id, apply_updated_at=probe.apply_updated_at)
+            return
+        if probe.activity is not None:
+            self._waiting_streak_by_agent.pop(aid_str, None)
+            if self.state_store.set_activity(
+                agent_id, probe.activity, only_from=_POLLED_ACTIVITIES - {probe.activity}
+            ):
+                logger.info("Machine {} says its update run is {}; saying so", agent_id, probe.activity)
             return
         if is_records_run and status is not None and status.is_holding:
             # No debounce for a recorded hold.

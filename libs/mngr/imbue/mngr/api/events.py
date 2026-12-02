@@ -10,6 +10,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Set
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ from imbue.concurrency_group.thread_utils import ObservableThread
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import ROTATED_JSONL_PATTERN
 from imbue.imbue_common.logging import log_span
+from imbue.imbue_common.logging import trace_span
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
@@ -65,6 +67,10 @@ from imbue.mngr.utils.jsonl_warn import split_complete_lines_from_bytes
 # This is the delivery latency for those tails, so it must stay short.
 FOLLOW_POLL_INTERVAL_SECONDS: Final[float] = 1.0
 SOURCE_SCAN_INTERVAL_SECONDS: Final[float] = 10.0
+# How long a follow rescans at FOLLOW_POLL_INTERVAL_SECONDS for a named source that has not
+# appeared, counted from when a new source was last expected (see _source_scan_interval).
+# Long enough for a workspace that just started to register its services.
+NAMED_SOURCE_FAST_SCAN_WINDOW_SECONDS: Final[float] = 60.0
 ONLINE_CHECK_INTERVAL_SECONDS: Final[float] = 30.0
 # Interval between the follow loop's host probes while a tail reports that its reads are failing,
 # in place of the regular online-check interval; each probe re-resolves the host handle.
@@ -181,6 +187,11 @@ class _AllEventsStreamState(MutableModel):
     )
     is_online: bool = Field(default=False, description="Whether the target is currently considered online")
     last_source_scan_time: float = Field(default=0.0, description="Monotonic time of last directory scan")
+    source_expected_since: float = Field(
+        default=0.0,
+        description="Monotonic time a new source was last expected: the follow's start, the last scan that "
+        "found a new source, or the target coming online",
+    )
     warned_incorrect_sources: set[str] = Field(
         default_factory=set,
         description="Original source values for which a mismatch warning has already been emitted",
@@ -741,7 +752,8 @@ def _discover_filtered_event_sources(target: EventsTarget, source_filters: Seque
         return discover_event_sources(target)
     host, events_path = _get_readable_host_and_events_path(target)
     listed_dirs = sorted({events_path / name for name in source_filters if _is_spelled_as_a_source_path(name)})
-    with log_span(
+    # Trace, not debug: the follow rescans this often while a named source has yet to appear.
+    with trace_span(
         "Discovering event sources in [{}] for {}", ", ".join(str(d) for d in listed_dirs), target.display_name
     ):
         # A Modal volume lists a file path as that file, so naming 'services/events.jsonl' lists a
@@ -1151,6 +1163,7 @@ def stream_all_events(
             return
 
         # Follow mode: consume events from queue
+        state.source_expected_since = time.monotonic()
         _consume_event_queue(
             target_holder=target_holder,
             state=state,
@@ -1550,23 +1563,43 @@ def _online_check_interval(is_read_failing: bool) -> float:
 
 
 @pure
+def _source_scan_interval(
+    source_filters: Sequence[str], known_source_paths: Set[str], seconds_since_source_expected: float
+) -> float:
+    """How long the consume loop waits between source scans: short while a named source is likely to appear soon.
+
+    A caller that names a source is waiting on it, so until its directory exists the scan is that
+    source's delivery latency, as the poll is for a tail. A missing source usually appears shortly
+    after the follow starts, another source appears, or the target comes online, so the short
+    interval holds for NAMED_SOURCE_FAST_SCAN_WINDOW_SECONDS after the latest of those.
+    """
+    if seconds_since_source_expected >= NAMED_SOURCE_FAST_SCAN_WINDOW_SECONDS:
+        return SOURCE_SCAN_INTERVAL_SECONDS
+    is_named_source_awaited = any(
+        _is_spelled_as_a_source_path(name) and name not in known_source_paths for name in source_filters
+    )
+    return FOLLOW_POLL_INTERVAL_SECONDS if is_named_source_awaited else SOURCE_SCAN_INTERVAL_SECONDS
+
+
+@pure
 def _seconds_until_next_housekeeping(
     now: float,
     last_source_scan_time: float,
     last_online_check_time: float,
     is_online: bool,
     is_read_failing: bool,
+    source_scan_interval: float,
 ) -> float:
     """How long the consume loop may block on the queue before a periodic duty is due.
 
     The queue get returns the moment an event arrives, so this bounds only the
     housekeeping cadence -- the new-source rescan (online targets only) and the
-    online/offline probe -- never event delivery latency. Clamped at zero so an
-    overdue duty makes the get non-blocking rather than raising.
+    online/offline probe -- never the delivery latency of a source already tailed.
+    Clamped at zero so an overdue duty makes the get non-blocking rather than raising.
     """
     deadlines = [last_online_check_time + _online_check_interval(is_read_failing)]
     if is_online:
-        deadlines.append(last_source_scan_time + SOURCE_SCAN_INTERVAL_SECONDS)
+        deadlines.append(last_source_scan_time + source_scan_interval)
     return max(0.0, min(deadlines) - now)
 
 
@@ -1592,9 +1625,10 @@ def _consume_event_queue(
 
     The queue get blocks until an event arrives or the next housekeeping
     deadline passes, so an idle stream wakes only for housekeeping (every
-    SOURCE_SCAN_INTERVAL_SECONDS / ONLINE_CHECK_INTERVAL_SECONDS, the latter
-    shortened to READ_FAILURE_REPROBE_INTERVAL_SECONDS while a tail reports
-    failing reads) rather than on a short fixed poll. Housekeeping runs
+    SOURCE_SCAN_INTERVAL_SECONDS / ONLINE_CHECK_INTERVAL_SECONDS, the former
+    shortened to FOLLOW_POLL_INTERVAL_SECONDS for a while when a named source
+    has yet to appear, the latter to READ_FAILURE_REPROBE_INTERVAL_SECONDS while a tail
+    reports failing reads) rather than on a short fixed poll. Housekeeping runs
     whenever its deadline has passed -- also under a continuous event stream,
     which a queue-empty-gated design would starve.
     """
@@ -1607,12 +1641,17 @@ def _consume_event_queue(
     is_last_probe_for_failing_reads = False
 
     while not stop_event.is_set():
+        loop_start_time = time.monotonic()
+        source_scan_interval = _source_scan_interval(
+            source_filters, state.known_source_paths, loop_start_time - state.source_expected_since
+        )
         timeout = _seconds_until_next_housekeeping(
-            now=time.monotonic(),
+            now=loop_start_time,
             last_source_scan_time=state.last_source_scan_time,
             last_online_check_time=last_online_check_time,
             is_online=state.is_online,
             is_read_failing=read_failure_event.is_set() or is_last_probe_for_failing_reads,
+            source_scan_interval=source_scan_interval,
         )
         event: EventRecord | _TailSourceFailure | None
         try:
@@ -1634,7 +1673,7 @@ def _consume_event_queue(
         # scan and its per-directory listing cost. When the host returns,
         # _handle_online_offline_transition flips the gate back on and the next
         # scan picks up any genuinely new sources.
-        if state.is_online and now - state.last_source_scan_time > SOURCE_SCAN_INTERVAL_SECONDS:
+        if state.is_online and now - state.last_source_scan_time > source_scan_interval:
             _rescan_and_start_new_tail_threads(
                 target_holder=target_holder,
                 state=state,
@@ -1706,6 +1745,7 @@ def _rescan_and_start_new_tail_threads(
         logger.debug("Discovered new event source during follow: {}", source.source_path)
         state.known_source_paths.add(source.source_path)
         state.known_rotated_files[source.source_path] = set(source.rotated_files)
+        state.source_expected_since = time.monotonic()
 
         end_byte = _size_current_event_files(target, [source])[source.source_path]
         _emit_history(
@@ -1842,6 +1882,7 @@ def _handle_online_offline_transition(
     target_holder[0] = new_target
 
     if is_now_online:
+        state.source_expected_since = time.monotonic()
         online_event.set()
     else:
         online_event.clear()

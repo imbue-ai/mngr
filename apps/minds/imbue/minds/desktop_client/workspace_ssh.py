@@ -186,8 +186,9 @@ def compose_pruned_authorized_keys(
 
 
 # The lock every writer of the workspace's authorized_keys holds around its
-# read-and-write: the share gateway's visiting-agent reconcile takes the same
-# file (``agent_grants.authorized_keys_lock_path`` in the template).
+# read-and-write: the share gateway takes the same file to remove the lines an
+# earlier release wrote for visiting agents (``retired_agent_keys`` in the
+# template).
 AUTHORIZED_KEYS_LOCK_PATH: str = "~/.ssh/authorized_keys.lock"
 AUTHORIZED_KEYS_CHANGED_MARKER: str = "AUTHORIZED_KEYS_CHANGED_SINCE_READ"
 _AUTHORIZED_KEYS_CHANGED_EXIT_CODE: int = 75
@@ -199,11 +200,12 @@ def build_authorized_keys_write_script(existing_content: str, new_content: str) 
     The grant composes the new body from a read made one exec earlier, so the
     write holds the file's lock and compares the file's digest with the read's
     before writing; a mismatch (another writer landed in between, such as the
-    gateway's visiting-agent reconcile) exits with
-    ``AUTHORIZED_KEYS_CHANGED_MARKER`` on stderr instead of overwriting it, and
-    the caller re-reads and composes again. The guarded script sets ``-e`` of its
-    own, since the outer one does not reach into ``sh -c``: a failed write must
-    not be reported as a success by the ``chmod`` after it.
+    share gateway removing the lines an earlier release wrote for visiting
+    agents) exits with ``AUTHORIZED_KEYS_CHANGED_MARKER`` on stderr instead of
+    overwriting it, and the caller re-reads and composes again. The guarded
+    script sets ``-e`` of its own, since the outer one does not reach into
+    ``sh -c``: a failed write must not be reported as a success by the ``chmod``
+    after it.
 
     Both digests are taken with trailing newlines stripped: the read comes back
     through ``mngr exec --format json``, which strips them from the command's

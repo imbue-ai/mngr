@@ -51,9 +51,14 @@ from imbue.minds.desktop_client.imbue_cloud_cli import BackupRepositoryInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
+from imbue.minds.desktop_client.workspace_backup_lease import BackupLeaseHolder
+from imbue.minds.desktop_client.workspace_backup_lease import take_backup_lease_or_end
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationKind
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRegistryInterface
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.errors import BackupProvisioningError
 from imbue.minds.primitives import BackupProvider
 from imbue.mngr.primitives import AgentId
@@ -98,6 +103,11 @@ def _is_migrated_by_another_device(
     return False
 
 
+def _credentials_set_note(session_store: MultiAccountSessionStore, agent_id: AgentId) -> Callable[[], None]:
+    """Tells a migrated workspace's record that the workspace now uses the store's credentials."""
+    return lambda: session_store.set_backup_credentials_in_record(str(agent_id))
+
+
 class BackupStoreMigrationManager(MutableModel):
     """Starts legacy-to-store backup migrations, a few per status batch, one per workspace at a time."""
 
@@ -124,6 +134,8 @@ class BackupStoreMigrationManager(MutableModel):
         session_store: MultiAccountSessionStore | None,
         record_store: WorkspaceRecordStore | None,
         parent_cg: ConcurrencyGroup | None,
+        # Asked only whether a workspace is too new for this build.
+        workspace_routes: WorkspaceRoutesClient | None,
     ) -> list[AgentId]:
         """Start migrations for up to :data:`MAX_MIGRATIONS_PER_PASS` eligible workspaces; returns the ones started.
 
@@ -198,6 +210,8 @@ class BackupStoreMigrationManager(MutableModel):
                         "registry": registry,
                         "parent_cg": parent_cg,
                         "quota_evictor": quota_evictor,
+                        "workspace_routes": workspace_routes,
+                        "note_credentials_set": _credentials_set_note(session_store, agent_id),
                     },
                     name=f"backup-store-migration-{agent_id}",
                     daemon=True,
@@ -241,6 +255,8 @@ class BackupStoreMigrationManager(MutableModel):
         registry: WorkspaceOperationRegistryInterface,
         parent_cg: ConcurrencyGroup,
         quota_evictor: Callable[[], bool] | None,
+        workspace_routes: WorkspaceRoutesClient | None,
+        note_credentials_set: Callable[[], None],
     ) -> None:
         try:
             run_backup_store_migration(
@@ -253,6 +269,8 @@ class BackupStoreMigrationManager(MutableModel):
                 registry=registry,
                 parent_cg=parent_cg,
                 quota_evictor=quota_evictor,
+                workspace_routes=workspace_routes,
+                note_credentials_set=note_credentials_set,
                 change_destination_fn=self.change_destination_fn,
             )
         finally:
@@ -270,16 +288,35 @@ def run_backup_store_migration(
     registry: WorkspaceOperationRegistryInterface,
     parent_cg: ConcurrencyGroup | None,
     quota_evictor: Callable[[], bool] | None,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None,
+    # Tells the workspace's record that the workspace uses the store's credentials.
+    note_credentials_set: Callable[[], None],
     # Injectable (a fake in tests); production passes the real destination change.
     change_destination_fn: Callable[..., None] = change_backup_destination_for_host,
 ) -> None:
     """Migrate one workspace (the caller has registered the operation); ends it via the registry.
 
-    The destination change archives the legacy canonical env, provisions a
+    The workspace's backup lease is held across the destination change, so the
+    workspace's own setup does not change its destination meanwhile. The
+    change archives the legacy canonical env, provisions a
     store repository, and injects the new env; only once that has succeeded
     is the legacy bucket's credential frozen read-only. A freeze failure is
     logged, never fatal: the next legacy reap freezes or deletes the bucket.
     """
+    # Asked before the lease is taken, which is a command run inside the workspace.
+    if is_workspace_too_new(workspace_routes, agent_id):
+        registry.fail(agent_id, f"Could not move the backups to the new storage: {NEWER_WORKSPACE_SENTENCE}")
+        return
+    lease = take_backup_lease_or_end(
+        agent_id=agent_id,
+        agent_address=agent_address,
+        holder=BackupLeaseHolder.STORE_MIGRATION,
+        registry=registry,
+        parent_cg=parent_cg,
+    )
+    if lease is None:
+        return
     registry.append_log(agent_id, "Moving backups to the new backup storage...")
     request = BackupSetupRequest(backup_provider=BackupProvider.IMBUE_CLOUD, account_email=account_email)
     try:
@@ -289,17 +326,22 @@ def run_backup_store_migration(
             request=request,
             imbue_cloud_cli=imbue_cloud_cli,
             paths=paths,
+            note_credentials_set=note_credentials_set,
             parent_cg=parent_cg,
             quota_evictor=quota_evictor,
             # A change that failed at injection must not leave the store env
             # canonical: the next pass would skip the workspace as migrated
             # while its backups still go to the legacy bucket.
             is_rolled_back_on_failure=True,
+            workspace_routes=workspace_routes,
+            renew_backup_lease=lambda: lease.renew(parent_cg),
         )
     except (BackupProvisioningError, ImbueCloudCliError) as exc:
         logger.warning("Backup-store migration for {} failed: {}", agent_id, exc)
         registry.fail(agent_id, f"Could not move the backups to the new storage: {exc}")
         return
+    finally:
+        lease.release(parent_cg)
     legacy_bucket = split_backup_bucket_name_from_env(legacy_env_content)
     if legacy_bucket is not None:
         registry.append_log(agent_id, "Making the previous backup storage read-only...")

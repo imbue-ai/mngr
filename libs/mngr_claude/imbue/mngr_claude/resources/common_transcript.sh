@@ -39,12 +39,14 @@ POLL_INTERVAL=5
 # convert_new_events).
 LOCK_RETRY_DELAY=2
 
-# Size and mtime of the input file as of the last completed conversion pass. A
-# pass re-reads the whole input file and the whole output file, so running one
+# A pass re-reads the whole input file and the whole output file, so running one
 # when nothing was appended costs a python startup plus a full parse of both for
-# no result. Kept in memory only: after a restart it is empty, so the first pass
-# always runs and reconciles against the output exactly as before.
-_LAST_CONVERTED_INPUT_SIGNATURE=""
+# no result. The poll loop runs one only when the input was written since the
+# last pass began (see mngr_common_transcript_changed_since), or when the last
+# pass did not complete. The first pass after a start always runs, so it
+# reconciles against the output whatever the stamp says.
+PASS_STAMP_FILE="$AGENT_DATA_DIR/.common_transcript_pass_stamp"
+_IS_PASS_FORCED=true
 
 # Configure and source the shared logging library
 _MNGR_LOG_TYPE="common_transcript"
@@ -58,14 +60,6 @@ source "$MNGR_AGENT_STATE_DIR/commands/mngr_log.sh"
 # the library header for why duplicates would result without it).
 # shellcheck source=mngr_common_transcript_lib.sh
 source "$MNGR_AGENT_STATE_DIR/commands/mngr_common_transcript_lib.sh"
-
-# Print "<size> <mtime>" for the input file, or nothing when it does not exist.
-# GNU and BSD stat spell these differently and agents run on Linux hosts as well
-# as on a developer's macOS machine under the local provider, so try both. Always
-# succeeds so a missing file is an empty signature rather than a failed pass.
-_input_signature() {
-    stat -c '%s %Y' "$INPUT_FILE" 2>/dev/null || stat -f '%z %m' "$INPUT_FILE" 2>/dev/null || true
-}
 
 # Convert new Claude transcript events to the common format.
 #
@@ -160,18 +154,18 @@ main() {
         return
     fi
 
+    mngr_common_transcript_open_poll_wait
     while true; do
-        # Only pay for a pass when the input actually changed. The signature
-        # advances only after a pass completes, so a pass skipped for a held
-        # lock is retried on the next cycle rather than being lost.
-        local current_signature
-        current_signature=$(_input_signature)
-        if [ "$current_signature" != "$_LAST_CONVERTED_INPUT_SIGNATURE" ]; then
+        if [ "$_IS_PASS_FORCED" = true ] || mngr_common_transcript_changed_since "$PASS_STAMP_FILE" "$INPUT_FILE"; then
+            mngr_common_transcript_mark_pass "$PASS_STAMP_FILE"
+            # A pass skipped for a held lock is retried on the next cycle.
             if convert_new_events false; then
-                _LAST_CONVERTED_INPUT_SIGNATURE="$current_signature"
+                _IS_PASS_FORCED=false
+            else
+                _IS_PASS_FORCED=true
             fi
         fi
-        sleep "$POLL_INTERVAL"
+        mngr_common_transcript_poll_wait "$POLL_INTERVAL"
     done
 }
 

@@ -4,6 +4,7 @@ import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import type { AppContext } from "../../app-context";
 import { REPORTING_DETAIL_BODY } from "../../models/onboarding";
 import { webLogin } from "../../models/webLogin";
+import type { CreateFormDefaults } from "../../models/create";
 import type { AnyVnode } from "../../testing";
 import {
   allText,
@@ -12,6 +13,7 @@ import {
   classTokensOf,
   collectText,
   createFormDefaults,
+  createFormDefaultsWithMasterPassword,
   jsonResponse,
   renderDeep,
   settle,
@@ -348,6 +350,265 @@ describe("StartPage", () => {
     webLogin.state = "idle";
     (page.onupdate as () => void).call(page);
     expect(attrsOf(render())["data-stage"]).toBe("sign-in");
+    (page.onremove as () => void).call(page);
+  });
+});
+
+describe("StartPage's master password question", () => {
+  const SET_PATH = "/ui/api/accounts/user-1/master-password/set";
+  const DECLINE_PATH = "/ui/api/accounts/user-1/master-password/decline-local-backups";
+
+  afterEach(() => {
+    webLogin.state = "idle";
+    webLogin.userId = "";
+    webLogin.email = "";
+    webLogin.activeWorkspaceCount = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearAppContextForTests();
+  });
+
+  /** The local backend of a first run on this computer under an account, as it stands for the account's master
+   * password: it serves that in the form's defaults, and takes the two answers the way the real one does. */
+  class LocalFirstRunBackend {
+    isMasterPasswordSet: boolean;
+    isDeclined: boolean;
+    isFirstRunLocal = true;
+    /** What a set is refused with; null for one that is done. */
+    setRefusal: Response | null = null;
+    /** How many creates are refused for want of an answer before one is accepted. */
+    unansweredCreateCount = 0;
+    readonly sent: string[] = [];
+    readonly setBodies: unknown[] = [];
+
+    constructor(isMasterPasswordSet = false, isDeclined = false) {
+      this.isMasterPasswordSet = isMasterPasswordSet;
+      this.isDeclined = isDeclined;
+    }
+
+    /** The create form's defaults as the backend serves them now. */
+    defaults(): CreateFormDefaults {
+      return createFormDefaultsWithMasterPassword(this.isMasterPasswordSet, this.isDeclined, {
+        is_first_run_local: this.isFirstRunLocal,
+        local_launch_mode: "DOCKER",
+      });
+    }
+
+    /** The answer to any other request; null for one left to the page's usual answers. */
+    answer(url: string, init: RequestInit | undefined): Response | null {
+      if (url === SET_PATH) {
+        this.sent.push("set");
+        this.setBodies.push(JSON.parse(init?.body as string) as unknown);
+        if (this.setRefusal !== null) return this.setRefusal;
+        this.isMasterPasswordSet = true;
+        return jsonResponse({ state: "SET", removal_blockers: [] });
+      }
+      if (url === DECLINE_PATH) {
+        this.sent.push("decline");
+        this.isDeclined = true;
+        return new Response(null, { status: 204 });
+      }
+      if (url === "/api/v1/workspaces") {
+        this.sent.push("create");
+        if (this.unansweredCreateCount > 0) {
+          this.unansweredCreateCount -= 1;
+          return jsonResponse({ error: "A sentence written for an agent.", code: "master_password_required" }, 409);
+        }
+      }
+      return null;
+    }
+  }
+
+  const SIGNED_IN = { user_id: "user-1", email: "gleb@example.com", display_name: "Gleb Denisov" };
+
+  /** The page of a first run against `backend`, signed in to an account with no workspaces. */
+  function signedInPage(backend: LocalFirstRunBackend) {
+    const accounts = { accounts: [SIGNED_IN], hasAccounts: true, signedInAccount: () => null };
+    const routes: string[] = [];
+    const posted: Record<string, unknown>[] = [];
+    registerAppContext({
+      stores: { accounts },
+      shell: { accountId: "", adoptAccount: () => undefined, routeToHub: () => routes.push("hub") },
+    } as unknown as AppContext);
+    vi.spyOn(m, "redraw").mockImplementation(() => undefined);
+    vi.spyOn(m.route, "set").mockImplementation((route: string) => {
+      routes.push(route);
+    });
+    vi.spyOn(webLogin, "dismiss").mockImplementation(() => {
+      webLogin.state = "idle";
+    });
+    vi.spyOn(webLogin, "noteSignedIn").mockImplementation(() => undefined);
+    vi.spyOn(webLogin, "start").mockImplementation(async () => undefined);
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (url.startsWith("/ui/api/onboarding/")) return Promise.resolve(jsonResponse({}));
+      if (url.startsWith("/ui/api/create/form-defaults")) return Promise.resolve(jsonResponse(backend.defaults()));
+      const answered = backend.answer(url, init);
+      if (answered !== null) return Promise.resolve(answered);
+      if (url === "/api/v1/workspaces") {
+        posted.push(JSON.parse(init?.body as string) as Record<string, unknown>);
+        return Promise.resolve(jsonResponse({ operation_id: "attempt-1" }, 202));
+      }
+      return Promise.reject(new Error(`unexpected fetch ${url}`));
+    });
+    const page = StartPage({ attrs: {} } as m.Vnode) as m.Component;
+    (page.oninit as () => void).call(page);
+    const render = (): AnyVnode => renderDeep((page.view as () => m.Vnode).call(page)) as AnyVnode;
+    (attrsOf(byId(render(), "start-sign-in") as AnyVnode).onclick as () => void)();
+    webLogin.state = "done";
+    webLogin.userId = SIGNED_IN.user_id;
+    webLogin.email = SIGNED_IN.email;
+    webLogin.activeWorkspaceCount = 0;
+    (page.onupdate as () => void).call(page);
+    return { page, render, routes, posted };
+  }
+
+  async function untilAsked(render: () => AnyVnode): Promise<AnyVnode> {
+    await vi.waitFor(() => expect(attrsOf(render())["data-stage"]).toBe("asking"));
+    return render();
+  }
+
+  function typeBoth(view: AnyVnode, password: string, confirmation: string): void {
+    (attrsOf(byId(view, "start-backups-question-password") as AnyVnode).oninput as (event: unknown) => void)({
+      target: { value: password },
+    });
+    (attrsOf(byId(view, "start-backups-question-confirm") as AnyVnode).oninput as (event: unknown) => void)({
+      target: { value: confirmation },
+    });
+  }
+
+  function submitStep(view: AnyVnode): void {
+    (attrsOf(byId(view, "start-backups-question") as AnyVnode).onsubmit as (event: unknown) => void)({
+      preventDefault: () => undefined,
+    });
+  }
+
+  it("asks, as a step of its own, before a first workspace on this computer under an account with no master password", async () => {
+    const backend = new LocalFirstRunBackend();
+    const { page, render, routes, posted } = signedInPage(backend);
+
+    const asked = await untilAsked(render);
+
+    expect(allText(byId(asked, "start-welcome"))).toBe("Welcome, Gleb!");
+    expect(allText(byId(asked, "start-backups-question-line"))).toContain(
+      "Without a master password, this workspace's backups can only be restored from this computer.",
+    );
+    // A form of the step's own: Enter in a field sets the password, and Not now is not its submit.
+    const form = byId(asked, "start-backups-question") as AnyVnode;
+    expect(form.tag).toBe("form");
+    expect(attrsOf(byId(form, "start-backups-question-set") as AnyVnode).type).toBe("submit");
+    expect(attrsOf(byId(form, "start-backups-question-decline") as AnyVnode).type).toBe("button");
+    expect(allText(byId(form, "start-backups-question-set"))).toBe("Set a master password");
+    expect(allText(byId(form, "start-backups-question-decline"))).toBe("Not now");
+    expect(backend.sent).toEqual([]);
+    expect(posted).toEqual([]);
+    expect(routes).toEqual([]);
+    (page.onremove as () => void).call(page);
+  });
+
+  it("records Not now, then creates the workspace on this computer", async () => {
+    const backend = new LocalFirstRunBackend();
+    const { page, render, routes, posted } = signedInPage(backend);
+    const asked = await untilAsked(render);
+
+    (attrsOf(byId(asked, "start-backups-question-decline") as AnyVnode).onclick as () => void)();
+
+    await vi.waitFor(() => expect(routes).toEqual(["/creating/attempt-1"]));
+    expect(backend.sent).toEqual(["decline", "create"]);
+    expect(posted[0]).toMatchObject({ account_id: "user-1", launch_mode: "DOCKER", backup_provider: "IMBUE_CLOUD" });
+    (page.onremove as () => void).call(page);
+  });
+
+  it("sets the master password typed twice, then creates the workspace on this computer", async () => {
+    const backend = new LocalFirstRunBackend();
+    const { page, render, routes, posted } = signedInPage(backend);
+    const asked = await untilAsked(render);
+
+    typeBoth(asked, "correct horse battery", "correct horse battery");
+    submitStep(asked);
+
+    await vi.waitFor(() => expect(routes).toEqual(["/creating/attempt-1"]));
+    expect(backend.sent).toEqual(["set", "create"]);
+    expect(backend.setBodies).toEqual([{ password: "correct horse battery" }]);
+    expect(posted[0]).toMatchObject({ launch_mode: "DOCKER" });
+    (page.onremove as () => void).call(page);
+  });
+
+  it("says why a master password was not set, and creates nothing", async () => {
+    const backend = new LocalFirstRunBackend();
+    backend.setRefusal = jsonResponse(
+      { refusal: "PASSWORD_TOO_SHORT", error: "A master password has at least 8 characters", removal_blockers: [] },
+      400,
+    );
+    const { page, render, routes, posted } = signedInPage(backend);
+    const asked = await untilAsked(render);
+
+    typeBoth(asked, "short", "short");
+    submitStep(asked);
+    await vi.waitFor(() =>
+      expect(allText(byId(render(), "start-backups-question-error"))).toBe(
+        "A master password has at least 8 characters",
+      ),
+    );
+
+    expect(attrsOf(render())["data-stage"]).toBe("asking");
+    expect(backend.sent).toEqual(["set"]);
+    expect(posted).toEqual([]);
+    expect(routes).toEqual([]);
+    (page.onremove as () => void).call(page);
+  });
+
+  it("sends nothing while the two fields differ", async () => {
+    const backend = new LocalFirstRunBackend();
+    const { page, render } = signedInPage(backend);
+    const asked = await untilAsked(render);
+
+    typeBoth(asked, "correct horse", "correct house");
+    submitStep(asked);
+    await settle();
+
+    expect(allText(byId(render(), "start-backups-question-error"))).toBe(
+      "The two passwords don't match. Type the same one in both fields.",
+    );
+    expect(backend.sent).toEqual([]);
+    (page.onremove as () => void).call(page);
+  });
+
+  it.each([
+    ["the account answered Not now on this computer before", new LocalFirstRunBackend(false, true)],
+    ["the account has a master password", new LocalFirstRunBackend(true, false)],
+  ])("asks nothing when %s", async (_why, backend) => {
+    const { page, routes, posted } = signedInPage(backend);
+
+    await vi.waitFor(() => expect(routes).toEqual(["/creating/attempt-1"]));
+
+    expect(backend.sent).toEqual(["create"]);
+    expect(posted[0]).toMatchObject({ launch_mode: "DOCKER" });
+    (page.onremove as () => void).call(page);
+  });
+
+  it("asks nothing of a first workspace on Imbue Cloud", async () => {
+    const backend = new LocalFirstRunBackend();
+    backend.isFirstRunLocal = false;
+    const { page, routes, posted } = signedInPage(backend);
+
+    await vi.waitFor(() => expect(routes).toEqual(["/creating/attempt-1"]));
+
+    expect(backend.sent).toEqual(["create"]);
+    expect(posted[0]).toMatchObject({ launch_mode: "IMBUE_CLOUD" });
+    (page.onremove as () => void).call(page);
+  });
+
+  it("asks when the backend says the account has yet to answer, whatever the page last read", async () => {
+    const backend = new LocalFirstRunBackend(true, false);
+    backend.unansweredCreateCount = 1;
+    const { page, render, routes } = signedInPage(backend);
+
+    const asked = await untilAsked(render);
+    expect(byId(asked, "start-refused")).toBeUndefined();
+    (attrsOf(byId(asked, "start-backups-question-decline") as AnyVnode).onclick as () => void)();
+
+    await vi.waitFor(() => expect(routes).toEqual(["/creating/attempt-1"]));
+    expect(backend.sent).toEqual(["create", "decline", "create"]);
     (page.onremove as () => void).call(page);
   });
 });

@@ -51,13 +51,13 @@ def test_resize_help_documents_the_record_then_restart_contract() -> None:
     assert "next restart" in result.output
 
 
-def test_resize_rejects_disallowed_unit_sizes_before_any_network_call() -> None:
-    for bad_units in ("0", "-8", "4", "12", "136"):
+def test_resize_rejects_a_size_that_is_not_positive_before_any_network_call() -> None:
+    for bad_units in ("0", "-8"):
         result = CliRunner().invoke(machines, ["resize", "m", "--units", bad_units])
         assert result.exit_code != 0, bad_units
         payload = json.loads(result.output)
         assert payload["error_class"] == "UsageError"
-        assert "multiple of 8" in payload["error"]
+        assert "--units must be positive" in payload["error"]
 
 
 def test_resize_requires_at_least_one_target() -> None:

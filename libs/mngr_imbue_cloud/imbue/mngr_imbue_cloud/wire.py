@@ -29,9 +29,11 @@ from typing import TypeVar
 
 from loguru import logger
 from pydantic import ConfigDict
+from pydantic import ValidationError
 
 from imbue.imbue_common.enums import LowerCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
+from imbue.imbue_common.pure import pure
 from imbue.mngr_imbue_cloud.errors import WireEnumMissingUnknownMemberError
 
 
@@ -99,6 +101,19 @@ def validate_wire(model_cls: type[WireModelT], body: object) -> WireModelT:
     if isinstance(body, Mapping):
         _log_unknown_fields_once(model_cls, body)
     return parsed
+
+
+@pure
+def describe_problems_without_values(error: ValidationError) -> str:
+    """Which members of an answer could not be read and why, quoting none of the answer.
+
+    An answer can carry a secret (a repository's token, a workspace's whole ``restic.env``), and the error's own
+    text quotes part of what it was given.
+    """
+    return "; ".join(
+        f"{'.'.join(str(part) for part in problem['loc']) or 'the answer'}: {problem['msg']}"
+        for problem in error.errors(include_input=False, include_url=False, include_context=False)
+    )
 
 
 def parse_wire_entries(

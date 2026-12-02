@@ -7,6 +7,8 @@ import { clearAppContextForTests, registerAppContext } from "../../../app-contex
 import type { UiSharedWorkspace } from "../../../generated/ui";
 import { createEmptyStores } from "../../../models/boot";
 import type { SharedEntry } from "../../../models/sharedWithMe";
+import { responseTo, SharedWithMeServers } from "../../../platform/connector/sharedWithMe.testing";
+import { clearPlatformForTests } from "../../../platform/current";
 import type { AnyVnode } from "../../../testing";
 import {
   SHARED_WORKSPACE_DOMAIN,
@@ -14,6 +16,7 @@ import {
   attrsOf,
   byId,
   collectVnodes,
+  forwardedResponse,
   jsonResponse,
   namedSharedOwner,
   renderDeep,
@@ -142,18 +145,20 @@ interface About {
   dismissDialog: () => void;
   shell: ShellState;
   routeSets: string[];
-  requests: { url: string; method: string | undefined }[];
+  /** What the window has changed at the connector so far. */
+  changes: () => string[];
 }
 
-/** The page for `entry`, in a window on user-1, with the remove route answering `respond`. */
-function openAbout(entry: SharedEntry, respond: () => Promise<Response> = () => Promise.resolve(jsonResponse({}))): About {
+/** The page for `entry`, in a window on user-1. The connector lists the entry's share, and answers the account's
+ * response to it with `respond` when one is given. */
+function openAbout(entry: SharedEntry, respond: (() => Promise<Response>) | null = null): About {
   const shell = new ShellState(createEmptyStores());
   shell.accountId = "user-1";
   registerAppContext({ stores: shell.stores, shell });
-  const requests: About["requests"] = [];
+  const servers = new SharedWithMeServers({ accountId: "user-1", shares: [entry.share] });
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
-    requests.push({ url, method: init?.method });
-    return respond();
+    const answered = servers.answer(url, init) ?? jsonResponse({});
+    return respond !== null && url.endsWith("/response") ? respond() : Promise.resolve(answered);
   });
   const routeSets: string[] = [];
   vi.spyOn(m.route, "set").mockImplementation(((path: string) => {
@@ -169,7 +174,7 @@ function openAbout(entry: SharedEntry, respond: () => Promise<Response> = () => 
   // Escape and a click on the dimmed window both reach the confirmation through the Modal's own onClose.
   const dismissDialog = (): void =>
     (attrsOf(required(collectVnodes(view()).find((vnode) => vnode.tag === Modal))).onClose as () => void)();
-  return { draw, dismissDialog, shell, routeSets, requests };
+  return { draw, dismissDialog, shell, routeSets, changes: () => servers.changes() };
 }
 
 function press(root: AnyVnode, id: string): void {
@@ -202,6 +207,8 @@ describe("SharedWorkspaceAbout", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     clearAppContextForTests();
+    // The page's own platform holds what it read of an account for the next call.
+    clearPlatformForTests();
   });
 
   it("shows the owner by display name with their email under it, and what the account reaches", () => {
@@ -265,21 +272,19 @@ describe("SharedWorkspaceAbout", () => {
     (attrsOf(cancelButton(about.draw())).onclick as () => void)();
 
     expect(dialogText(about.draw())).toBeNull();
-    expect(about.requests).toEqual([]);
+    expect(about.changes()).toEqual([]);
     expect(about.routeSets).toEqual([]);
   });
 
-  it("removes the share through the remove route and sends the window to its account's home", async () => {
+  it("removes the share by declining it and sends the window to its account's home", async () => {
     let answer: (response: Response) => void = () => undefined;
     const about = openAbout(workspaceShare(), () => new Promise<Response>((resolve) => (answer = resolve)));
     press(about.draw(), "leave-workspace-btn");
 
     press(about.draw(), "leave-workspace-confirm");
+    await settle();
 
-    const shareKey = workspaceShare().share.share_key;
-    expect(about.requests).toEqual([
-      { url: `/ui/api/shared-with-me/${shareKey}/remove?account=user-1`, method: "POST" },
-    ]);
+    expect(about.changes()).toEqual([responseTo(workspaceShare().share.host_id)]);
     // While the removal runs the dialog holds: both buttons refuse, Escape and the dimmed window do not close it,
     // and the confirming button says what is happening.
     const running = about.draw();
@@ -299,7 +304,12 @@ describe("SharedWorkspaceAbout", () => {
 
   it("stays in the confirmation with the reason when the removal fails", async () => {
     const about = openAbout(workspaceShare(), () =>
-      Promise.resolve(jsonResponse({ error: "The share could not be removed right now." }, 502)),
+      Promise.resolve(
+        forwardedResponse(
+          { detail: { code: "share_busy", message: "The share could not be removed right now." } },
+          409,
+        ),
+      ),
     );
     press(about.draw(), "leave-workspace-btn");
 

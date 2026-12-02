@@ -25,6 +25,7 @@ from imbue.minds.desktop_client.testing import vault_kv_stub_body
 from imbue.minds.desktop_client.testing import write_template_pyproject_pinning_mngr
 from imbue.minds.primitives import GitCommitHash
 from imbue.minds.primitives import LaunchMode
+from imbue.mngr.interfaces.host import UploadFileSpec
 
 
 def test_a_public_pin_parses_as_public() -> None:
@@ -187,9 +188,11 @@ def test_an_ssh_provisioned_mode_also_uploads_the_token_as_a_file_that_is_remove
     ) as credential:
         assert credential.subprocess_env() == {INTERNAL_GIT_TOKEN_ENV_VAR: "tok"}
         assert credential.create_args[0] == "--upload-file"
-        local_path, remote_path = credential.create_args[1].rsplit(":", 1)
-        assert remote_path == INTERNAL_GIT_TOKEN_REMOTE_PATH
-        token_file = Path(local_path)
+        upload = UploadFileSpec.from_string(credential.create_args[1])
+        assert upload.remote_path == Path(INTERNAL_GIT_TOKEN_REMOTE_PATH)
+        # The mode is named, so that the credential is never on the machine readable by anyone but its owner.
+        assert upload.mode == "0600"
+        token_file = upload.local_path
         assert token_file.read_text() == "tok"
         assert token_file.stat().st_mode & 0o777 == 0o600
     assert not token_file.exists()

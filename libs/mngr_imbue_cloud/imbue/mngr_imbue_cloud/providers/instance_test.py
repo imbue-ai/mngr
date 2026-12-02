@@ -521,7 +521,11 @@ class _FakeImbueCloudProvider(_NoWorkspacesMixin, ImbueCloudProvider):
     def _wait_for_container_sshd(self, leased: LeasedHostInfo) -> None:
         self._waited_for.append(leased.vps_address)
 
-    def _build_host_object(self, lease: LeasedHostInfo, is_freshly_leased_by_this_process: bool) -> ImbueCloudHost:
+    def _build_host_object(
+        self,
+        lease: LeasedHostInfo,
+        is_freshly_leased_by_this_process: bool,
+    ) -> ImbueCloudHost:
         assert self._built is not None
         return self._built
 

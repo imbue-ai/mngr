@@ -2,7 +2,7 @@ import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, getAppContext, registerAppContext } from "../../app-context";
 import { createEmptyStores } from "../../models/boot";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import { ShellState } from "../shell/shell-state";
 import type { AnyVnode } from "../../testing";
 import {

@@ -24,8 +24,6 @@ from typing import Final
 
 from flask import Blueprint
 from flask import Response
-from flask import request
-from loguru import logger
 from pydantic import Field
 
 from imbue.imbue_common.frozen_model import FrozenModel
@@ -38,14 +36,6 @@ from imbue.minds.desktop_client.connections.connection_store import ConnectionSt
 from imbue.minds.desktop_client.connections.primitives import IMBUE_CLOUD_PROVIDER_NAME_PREFIX
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
 from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_AUTH_ERROR_CLASS
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
-from imbue.minds.desktop_client.machine_size import ImbueCloudMachineQuotaUsage
-from imbue.minds.desktop_client.machine_size import ImbueCloudResizeBounds
-from imbue.minds.desktop_client.machine_size import compute_imbue_cloud_resize_bounds
-from imbue.minds.desktop_client.machine_size import is_imbue_cloud_machine_running
-from imbue.minds.desktop_client.machine_size import is_imbue_cloud_machine_transitioning
-from imbue.minds.desktop_client.machine_size import is_imbue_cloud_resize_offered_to_plan
 from imbue.minds.desktop_client.machine_size import is_machine_disk_resizable_provider
 from imbue.minds.desktop_client.machine_size import is_machine_resizable_provider
 from imbue.minds.desktop_client.responses import make_response
@@ -55,7 +45,10 @@ from imbue.minds.desktop_client.share_grant_validation import grantable_email_do
 from imbue.minds.desktop_client.share_targets import resolve_share_target_display_names
 from imbue.minds.desktop_client.share_targets import resolve_share_target_labels
 from imbue.minds.desktop_client.share_targets import resolve_share_targets
-from imbue.minds.desktop_client.state import DesktopClientState
+from imbue.minds.desktop_client.sharing_handler import PublicationUnknownReason
+from imbue.minds.desktop_client.sharing_handler import SharingFailureReason
+from imbue.minds.desktop_client.sharing_handler import sharing_owner_absence_of
+from imbue.minds.desktop_client.sharing_handler import sharing_owner_failure_reason
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_api_lifecycle import build_ssh_command
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
@@ -68,9 +61,6 @@ from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIV
 from imbue.minds.desktop_client.workspace_record_store import is_account_synced_provider
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
-from imbue.mngr_imbue_cloud.wire import validate_wire
-from imbue.mngr_imbue_cloud.wire_types import AccountInfo
-from imbue.mngr_imbue_cloud.wire_types import WorkspaceStatus
 
 # App icons are SVG markup authored inside the workspace -- untrusted content
 # headed for the trusted shell's DOM. This is the server-side backstop
@@ -113,6 +103,13 @@ class WorkspaceOptionsData(FrozenModel):
     agent_id: str = Field(description="The workspace's stable identity")
     host_id: str = Field(description="The machine's host-<hex> coordinate (keys the sharing API); '' when unknown")
     name: str = Field(description="Display name, falling back to the agent id")
+    workspace_name: str | None = Field(
+        default=None,
+        description=(
+            "The name its owner gave the workspace, which an invitation and a grantee's listing name it by; "
+            "None when it has none (never the agent's own name, which says nothing to a grantee)"
+        ),
+    )
     color: str = Field(description="Stored color hex, or the default for label-less workspaces")
     palette: dict[str, str] = Field(description="Pickable palette swatches, name -> hex")
     is_stale: bool = Field(description="Whether the owning provider's last discovery poll errored")
@@ -136,6 +133,22 @@ class WorkspaceOptionsData(FrozenModel):
         default=None, description="Public URL of the associated account's profile picture; None when none"
     )
     current_account: WorkspaceOptionsAccount | None = Field(default=None, description="The associated account, if any")
+    sharing_owner_absence: PublicationUnknownReason | None = Field(
+        default=None,
+        description=(
+            "With no associated account to ask Imbue Cloud as, why that leaves the workspace's sharing unknown "
+            "(its owner is signed out, or the accounts could not be read); None when there is such an account, "
+            "and when its absence leaves the workspace plainly unshared"
+        ),
+    )
+    sharing_owner_failure: SharingFailureReason | None = Field(
+        default=None,
+        description=(
+            "With no associated account to share the workspace as, why there is none (nobody is signed in, "
+            "its owner is signed out, it is linked to no account, the accounts could not be read, or this "
+            "build keeps no accounts); None when there is such an account"
+        ),
+    )
     accounts: tuple[WorkspaceOptionsAccount, ...] = Field(description="Every signed-in account (Associate prompt)")
     app_services: tuple[str, ...] = Field(description="Per-app share targets: the apps the workspace offers up front")
     system_services: tuple[str, ...] = Field(
@@ -172,94 +185,51 @@ class WorkspaceOptionsData(FrozenModel):
     ssh_command: str = Field(description="Copy-pasteable SSH command for the machine's host, '' when unknown")
 
 
+class ConnectorMachineReference(FrozenModel):
+    """Where the size of an Imbue Cloud machine is read: at the connector, as the account the workspace is under."""
+
+    account_id: str = Field(description="User id of the signed-in account to ask the connector as")
+    host_id: str = Field(description="The machine's mngr host id, which the connector lists it under")
+
+
 class WorkspaceMachineSizeData(FrozenModel):
-    """The machine-size facts the settings page renders for a workspace, whatever its provider.
+    """The machine-size facts the settings page renders for a workspace whose provider this app asks.
 
     ``is_available`` is False when the size cannot be shown; every size fact
     is then absent/None, only ``is_restart_in_progress`` is still answered,
-    and ``is_read_failed`` tells a size this app failed to read (the
-    imbue_cloud connector lookup failed) from one the provider does not
-    report, so the page says which rather than rendering an error. The
-    pending ``target_*`` facts exist only for imbue_cloud, whose resize
-    applies at the machine's next restart.
+    and ``is_read_failed`` tells a size this app failed to read from one the
+    provider does not report, so the page says which rather than rendering an
+    error.
 
-    An imbue_cloud machine's size and its resize offer come from two connector
-    reads of very different cost (``machines show`` against ``account show``),
-    so the default answer carries the size alone with
-    ``is_resize_offer_pending`` set, and a second read with
-    ``include_resize_offer=1`` adds the offer.
+    An Imbue Cloud machine's size is not this app's to answer: the connector
+    holds it, with the sizes the machine may be given, and the page reads both
+    from the connector itself. ``connector_machine`` then says whom to ask as
+    and for which machine, beside an unavailable size.
     """
 
     is_available: bool = Field(description="Whether machine-size facts could be read for this workspace")
     is_read_failed: bool = Field(
         default=False,
         description=(
-            "Whether an unavailable size is one this app failed to read (the imbue_cloud connector could not "
-            "answer for the machine) rather than one the provider does not report"
+            "Whether an unavailable size is one that could not be read (an Imbue Cloud machine with no "
+            "signed-in account to ask the connector as) rather than one the provider does not report"
         ),
+    )
+    connector_machine: ConnectorMachineReference | None = Field(
+        default=None,
+        description="For an Imbue Cloud machine, where its size is read in place of this answer; None otherwise",
     )
     cpu_count: int | None = Field(default=None, description="CPUs the machine has; None when unknown or not shown")
     memory_gb: float | None = Field(default=None, description="Memory in GB; None when unknown")
     disk_gb: float | None = Field(default=None, description="Data-disk size in GB; None when unknown or uncapped")
     is_resizable: bool = Field(default=False, description="Whether the settings page can change the machine's size")
     is_disk_resizable: bool = Field(default=False, description="Whether the data disk can be grown from the page")
-    is_resize_offer_pending: bool = Field(
-        default=False,
-        description=(
-            "Whether this answer carries the size but not yet whether the page may change it: a second read "
-            "with include_resize_offer=1 answers that (imbue_cloud only; every other provider's offer is known "
-            "from the provider alone)"
-        ),
-    )
     is_restart_in_progress: bool = Field(
         default=False,
         description=(
             "Whether this app is restarting the workspace's host right now (a host recovery is running), "
             "during which the page offers no second restart"
         ),
-    )
-    target_memory_gb: int | None = Field(
-        default=None, description="Pending resize's memory target (applied at the next restart); None when none"
-    )
-    target_disk_gb: int | None = Field(
-        default=None, description="Pending disk grow's GB target (applied at the next restart); None when none"
-    )
-    is_restart_needed_to_apply: bool = Field(
-        default=False, description="Whether a pending size target exists that a restart would apply"
-    )
-    is_running: bool | None = Field(
-        default=None,
-        description="Whether the machine is running (so a restart would apply a pending size now); None when unknown",
-    )
-    is_transitioning: bool = Field(
-        default=False,
-        description="Whether the machine is mid stop or start, during which a resize is refused (imbue_cloud only)",
-    )
-    memory_choices_gb: tuple[int, ...] = Field(
-        default=(),
-        description=(
-            "The RAM sizes an imbue_cloud machine may be set to within its account's quota, its current size "
-            "included; empty for machines sized by free numbers (docker, lima)"
-        ),
-    )
-    is_memory_capped_by_plan: bool = Field(
-        default=False, description="Whether the plan's units quota, not the fleet's largest size, bounds the choices"
-    )
-    plan_memory_limit_gb: int | None = Field(
-        default=None, description="The plan's RAM quota across running machines (imbue_cloud only)"
-    )
-    other_machines_memory_gb: int | None = Field(
-        default=None, description="RAM the account's other running machines use against that quota"
-    )
-    max_disk_gb: int | None = Field(
-        default=None,
-        description="The largest data disk the machine may be grown to within its quota (imbue_cloud only)",
-    )
-    plan_disk_limit_gb: int | None = Field(
-        default=None, description="The plan's data-disk quota across running + stopped machines (imbue_cloud only)"
-    )
-    other_machines_disk_gb: int | None = Field(
-        default=None, description="Data-disk GB the account's other machines use against that quota"
     )
 
 
@@ -350,7 +320,8 @@ def _handle_workspace_options_data(agent_id: str) -> Response:
     accounts = session_store.list_accounts() if session_store else []
 
     info = backend_resolver.get_agent_display_info(parsed_agent_id)
-    name = backend_resolver.get_workspace_name(parsed_agent_id) or ""
+    workspace_name = backend_resolver.get_workspace_name(parsed_agent_id) or None
+    name = workspace_name or ""
     if not name and info is not None:
         name = info.agent_name
     if not name:
@@ -371,6 +342,7 @@ def _handle_workspace_options_data(agent_id: str) -> Response:
         str(service): icon for service, icon in backend_resolver.list_service_icons_for_agent(parsed_agent_id).items()
     }
     share_targets = resolve_share_targets(backend_resolver, parsed_agent_id)
+    sharing_owner_failure = sharing_owner_failure_reason(session_store, parsed_agent_id)
     service_icons = {
         service: accepted
         for service in share_targets.per_app_services
@@ -381,6 +353,7 @@ def _handle_workspace_options_data(agent_id: str) -> Response:
         agent_id=agent_id,
         host_id=_workspace_host_coordinate_for_options(backend_resolver, session_store, agent_id),
         name=name,
+        workspace_name=workspace_name,
         color=stored_color if stored_color is not None else DEFAULT_WORKSPACE_COLOR,
         palette=dict(WORKSPACE_PALETTE),
         is_stale=provider_error is not None,
@@ -396,6 +369,8 @@ def _handle_workspace_options_data(agent_id: str) -> Response:
         account_display_name=current_account.display_name if current_account else None,
         account_profile_picture_url=current_account.profile_picture_url if current_account else None,
         current_account=_account_entry(current_account) if current_account else None,
+        sharing_owner_absence=sharing_owner_absence_of(sharing_owner_failure),
+        sharing_owner_failure=sharing_owner_failure,
         accounts=tuple(_account_entry(account) for account in accounts),
         app_services=share_targets.app_services,
         system_services=share_targets.system_services,
@@ -415,15 +390,9 @@ def _handle_workspace_machine_size(agent_id: str) -> Response:
 
     Served separately from the options data so the settings page renders
     immediately and the size loads lazily. A local or cloud-VM machine's size
-    is what its provider recorded, as discovery carries it; an imbue_cloud
-    machine's comes from ``mngr imbue_cloud machines show`` (a connector round
-    trip), which also knows about a resize pending its next restart. The
-    imbue_cloud vCPU count does not follow a resize, so it is not shown there.
-
-    An imbue_cloud machine's answer carries only its size unless the query
-    names ``include_resize_offer=1``: the offer needs the account's plan and
-    usage, a connector read that can take tens of seconds, and the page shows
-    the size while it waits for it.
+    is what its provider recorded, as discovery carries it. An Imbue Cloud
+    machine's is the connector's to answer, so this names the account and the
+    machine the page asks the connector about.
     """
     if not is_ui_request_authenticated():
         return _json_error_response(401, "Not authenticated")
@@ -431,7 +400,6 @@ def _handle_workspace_machine_size(agent_id: str) -> Response:
         parsed_agent_id = AgentId(agent_id)
     except InvalidRandomIdError:
         return _json_error_response(404, "Unknown workspace")
-    is_resize_offer_included = request.args.get("include_resize_offer", "") == "1"
 
     state = get_state()
     backend_resolver = state.backend_resolver
@@ -441,7 +409,7 @@ def _handle_workspace_machine_size(agent_id: str) -> Response:
     if info is None or not host_id:
         size = WorkspaceMachineSizeData(is_available=False)
     elif provider_name.startswith(IMBUE_CLOUD_PROVIDER_NAME_PREFIX):
-        size = _imbue_cloud_machine_size(state, agent_id, host_id, is_resize_offer_included)
+        size = _imbue_cloud_machine_reference(state.session_store, agent_id, host_id)
     else:
         size = _recorded_machine_size(backend_resolver, HostId(host_id), provider_name)
     # Answered on every path, an unavailable size included: the page follows it
@@ -482,103 +450,17 @@ def _recorded_machine_size(
     )
 
 
-def _imbue_cloud_machine_size(
-    state: DesktopClientState, agent_id: str, host_id: str, is_resize_offer_included: bool
+def _imbue_cloud_machine_reference(
+    session_store: MultiAccountSessionStore | None, agent_id: str, host_id: str
 ) -> WorkspaceMachineSizeData:
-    """The connector's size facts for the leased machine at ``host_id``, read through the plugin (specs/slice-fleet).
-
-    The size controls are offered only to accounts on a plan in
-    ``IMBUE_CLOUD_RESIZE_PLAN_NAMES``, bounded by what the account's quotas
-    would grant; when the account's plan and usage cannot be read, the size
-    is shown read-only rather than hidden. The offer is computed only when
-    asked for: it costs an ``account show`` round trip on top of the
-    ``machines show`` the size needs, and the page reads the two separately.
-    """
-    # Every leased machine has a size, so one that cannot be shown is one that could not be read.
-    unavailable = WorkspaceMachineSizeData(is_available=False, is_read_failed=True)
-    session_store = state.session_store
-    imbue_cloud_cli = state.imbue_cloud_cli
+    """Whom the page asks the connector as for the size of the leased machine at ``host_id``."""
     account = session_store.get_account_for_workspace(agent_id) if session_store else None
-    if account is None or imbue_cloud_cli is None:
-        return unavailable
-    machine = imbue_cloud_cli.show_machine(account.email, host_id)
-    if machine is None:
-        return unavailable
-    status = WorkspaceStatus(machine.status)
-    # One unit is one GiB of machine RAM.
-    size = WorkspaceMachineSizeData(
-        is_available=True,
-        memory_gb=machine.memory_units,
-        disk_gb=machine.disk_gb,
-        target_memory_gb=machine.target_memory_units,
-        target_disk_gb=machine.target_disk_gb,
-        is_restart_needed_to_apply=machine.is_restart_needed_to_apply,
-        is_running=is_imbue_cloud_machine_running(status),
-        is_transitioning=is_imbue_cloud_machine_transitioning(status),
-    )
-    if machine.memory_units is None or machine.disk_gb is None:
-        return size
-    if not is_resize_offer_included:
-        return size.model_copy_update(to_update(size.field_ref().is_resize_offer_pending, True))
-    account_info = _imbue_cloud_account_info(imbue_cloud_cli, str(account.email))
-    if account_info is None or not is_imbue_cloud_resize_offered_to_plan(account_info.plan_name):
-        return size
-    quotas = _machine_quota_usage(account_info)
-    if quotas is None:
-        return size
-    bounds = compute_imbue_cloud_resize_bounds(
-        status=status,
-        memory_units=machine.memory_units,
-        target_memory_units=machine.target_memory_units,
-        disk_gb=machine.disk_gb,
-        target_disk_gb=machine.target_disk_gb,
-        quotas=quotas,
-    )
-    return _with_resize_offer(size, bounds)
-
-
-def _imbue_cloud_account_info(imbue_cloud_cli: ImbueCloudCli, email: str) -> AccountInfo | None:
-    """The account's plan, quotas and usage, or None when the connector cannot be read (the size stays read-only)."""
-    try:
-        raw_info = imbue_cloud_cli.get_account_info(email)
-    except ImbueCloudCliError as exc:
-        logger.debug("Could not read the plan and usage of {} for the machine-size controls: {}", email, exc)
-        return None
-    return validate_wire(AccountInfo, raw_info)
-
-
-@pure
-def _machine_quota_usage(account_info: AccountInfo) -> ImbueCloudMachineQuotaUsage | None:
-    """The machine quotas with their usage, or None against a connector too old to report them."""
-    entitlements = account_info.entitlements
-    usage = account_info.usage
-    if (
-        entitlements.max_active_machine_units is None
-        or entitlements.max_total_machine_disk_gb is None
-        or usage.active_machine_units is None
-        or usage.total_machine_disk_gb is None
-    ):
-        return None
-    return ImbueCloudMachineQuotaUsage(
-        max_active_machine_units=entitlements.max_active_machine_units,
-        active_machine_units=usage.active_machine_units,
-        max_total_machine_disk_gb=entitlements.max_total_machine_disk_gb,
-        total_machine_disk_gb=usage.total_machine_disk_gb,
-    )
-
-
-@pure
-def _with_resize_offer(size: WorkspaceMachineSizeData, bounds: ImbueCloudResizeBounds) -> WorkspaceMachineSizeData:
-    return size.model_copy_update(
-        to_update(size.field_ref().is_resizable, True),
-        to_update(size.field_ref().is_disk_resizable, True),
-        to_update(size.field_ref().memory_choices_gb, bounds.memory_choices_gb),
-        to_update(size.field_ref().is_memory_capped_by_plan, bounds.is_memory_capped_by_plan),
-        to_update(size.field_ref().plan_memory_limit_gb, bounds.plan_memory_limit_gb),
-        to_update(size.field_ref().other_machines_memory_gb, bounds.other_machines_memory_gb),
-        to_update(size.field_ref().max_disk_gb, bounds.max_disk_gb),
-        to_update(size.field_ref().plan_disk_limit_gb, bounds.plan_disk_limit_gb),
-        to_update(size.field_ref().other_machines_disk_gb, bounds.other_machines_disk_gb),
+    if account is None:
+        # Every leased machine has a size, so one with nobody to ask the connector as is one that could not be read.
+        return WorkspaceMachineSizeData(is_available=False, is_read_failed=True)
+    return WorkspaceMachineSizeData(
+        is_available=False,
+        connector_machine=ConnectorMachineReference(account_id=str(account.user_id), host_id=host_id),
     )
 
 

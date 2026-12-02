@@ -1,6 +1,7 @@
 import json
 import queue as queue_mod
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime
@@ -20,6 +21,7 @@ from imbue.mngr.api.events import EventRecord
 from imbue.mngr.api.events import EventSourceInfo
 from imbue.mngr.api.events import EventsTarget
 from imbue.mngr.api.events import FOLLOW_POLL_INTERVAL_SECONDS
+from imbue.mngr.api.events import NAMED_SOURCE_FAST_SCAN_WINDOW_SECONDS
 from imbue.mngr.api.events import ONLINE_CHECK_INTERVAL_SECONDS
 from imbue.mngr.api.events import READ_FAILURE_REPROBE_INTERVAL_SECONDS
 from imbue.mngr.api.events import SOURCE_SCAN_INTERVAL_SECONDS
@@ -45,6 +47,7 @@ from imbue.mngr.api.events import _record_from_event_data
 from imbue.mngr.api.events import _rescan_and_start_new_tail_threads
 from imbue.mngr.api.events import _seconds_until_next_housekeeping
 from imbue.mngr.api.events import _sort_rotated_files_oldest_first
+from imbue.mngr.api.events import _source_scan_interval
 from imbue.mngr.api.events import _start_tail_thread
 from imbue.mngr.api.events import _tail_source_thread
 from imbue.mngr.api.events import discover_event_sources
@@ -90,6 +93,7 @@ from imbue.mngr.utils.cel_utils import compile_cel_filters
 from imbue.mngr.utils.file_watch import DirectoryWatchGroup
 from imbue.mngr.utils.jsonl_warn import MalformedJsonLineWarner
 from imbue.mngr.utils.polling import poll_for_value
+from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import capture_loguru
 
 
@@ -960,12 +964,99 @@ def test_follow_rescan_picks_up_a_named_source_created_after_the_follow_started(
 
     rescan()
     assert emitted == []
+    assert state.source_expected_since == 0.0
 
     _write_event_line(events_dir / "services" / "events.jsonl", "services-late", "2026-01-08T00:00:00Z", "services")
+    time_before_found = time.monotonic()
     rescan()
 
     assert emitted == ["services-late"]
     assert state.known_source_paths == {"services"}
+    assert state.source_expected_since >= time_before_found
+
+
+@contextmanager
+def _running_consume_loop(target: EventsTarget, state: _AllEventsStreamState, on_event) -> Generator[None, None, None]:
+    """Run the real follow consume loop for a follow naming ``services`` until the block exits."""
+    assert target.events_path is not None
+    offset_dir = target.events_path.parent / "offsets"
+    offset_dir.mkdir()
+    stop_event = threading.Event()
+    online_event = threading.Event()
+    online_event.set()
+    event_queue: queue_mod.Queue[EventRecord | _TailSourceFailure] = queue_mod.Queue()
+    watch_group = DirectoryWatchGroup()
+    tail_threads: list[threading.Thread] = []
+    consumer = threading.Thread(
+        target=_consume_event_queue,
+        kwargs={
+            "target_holder": [target],
+            "state": state,
+            "event_queue": event_queue,
+            "on_event": on_event,
+            "cel_include_filters": [],
+            "cel_exclude_filters": [],
+            "stop_event": stop_event,
+            "online_event": online_event,
+            "read_failure_event": threading.Event(),
+            "tail_threads": tail_threads,
+            "offset_dir_path": offset_dir,
+            "watch_group": watch_group,
+            "source_filters": ["services"],
+        },
+    )
+    consumer.start()
+    try:
+        yield
+    finally:
+        stop_event.set()
+        # The consumer only reads the stop between queue gets, so hand it one.
+        event_queue.put(parse_event_line('{"timestamp":"2026-01-09T00:00:00Z","event_id":"wake"}', "services"))
+        consumer.join(timeout=10.0)
+        for thread in tail_threads:
+            thread.join(timeout=5.0)
+        watch_group.stop()
+
+
+@pytest.mark.timeout(30)
+def test_follow_delivers_a_named_source_created_after_it_started_within_the_scan_interval(
+    tmp_path: Path, local_provider
+) -> None:
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    delivered = threading.Event()
+    state = _AllEventsStreamState(is_online=True, source_expected_since=time.monotonic())
+
+    target = _make_local_host_target(local_provider, events_dir)
+    with _running_consume_loop(target, state, lambda event: delivered.set()):
+        _write_event_line(
+            events_dir / "services" / "events.jsonl", "services-late", "2026-01-08T00:00:00Z", "services"
+        )
+        is_delivered = delivered.wait(timeout=SOURCE_SCAN_INTERVAL_SECONDS / 2)
+
+    assert is_delivered
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.parametrize(
+    ("seconds_since_source_expected", "is_rescan_expected"),
+    [(0.0, True), (NAMED_SOURCE_FAST_SCAN_WINDOW_SECONDS, False)],
+    ids=["inside_window", "after_window"],
+)
+def test_follow_rescans_for_a_missing_named_source_every_second_only_inside_the_fast_scan_window(
+    tmp_path: Path, local_provider, seconds_since_source_expected: float, is_rescan_expected: bool
+) -> None:
+    events_dir = tmp_path / "events"
+    events_dir.mkdir()
+    target, reader = _make_listing_recording_target(local_provider, events_dir)
+    state = _AllEventsStreamState(
+        is_online=True, source_expected_since=time.monotonic() - seconds_since_source_expected
+    )
+
+    with _running_consume_loop(target, state, lambda event: None):
+        is_rescanned = poll_until(lambda: len(reader.listing_requests) > 0, timeout=SOURCE_SCAN_INTERVAL_SECONDS / 2)
+
+    assert is_rescanned == is_rescan_expected
 
 
 def _history_event_ids(events_dir: Path, local_provider) -> list[str]:
@@ -1698,6 +1789,7 @@ def test_seconds_until_next_housekeeping_online_uses_earlier_of_both_deadlines()
         last_online_check_time=100.0,
         is_online=True,
         is_read_failing=False,
+        source_scan_interval=SOURCE_SCAN_INTERVAL_SECONDS,
     )
     assert timeout == min(SOURCE_SCAN_INTERVAL_SECONDS, ONLINE_CHECK_INTERVAL_SECONDS)
 
@@ -1711,6 +1803,7 @@ def test_seconds_until_next_housekeeping_probes_sooner_while_reads_fail() -> Non
         last_online_check_time=100.0,
         is_online=True,
         is_read_failing=True,
+        source_scan_interval=SOURCE_SCAN_INTERVAL_SECONDS,
     )
     assert timeout == READ_FAILURE_REPROBE_INTERVAL_SECONDS
     assert timeout < ONLINE_CHECK_INTERVAL_SECONDS
@@ -1724,8 +1817,47 @@ def test_seconds_until_next_housekeeping_offline_ignores_source_scan_deadline() 
         last_online_check_time=100.0,
         is_online=False,
         is_read_failing=False,
+        source_scan_interval=SOURCE_SCAN_INTERVAL_SECONDS,
     )
     assert timeout == ONLINE_CHECK_INTERVAL_SECONDS
+
+
+def test_seconds_until_next_housekeeping_waits_no_longer_than_the_source_scan_interval() -> None:
+    timeout = _seconds_until_next_housekeeping(
+        now=100.0,
+        last_source_scan_time=100.0,
+        last_online_check_time=100.0,
+        is_online=True,
+        is_read_failing=False,
+        source_scan_interval=FOLLOW_POLL_INTERVAL_SECONDS,
+    )
+    assert timeout == FOLLOW_POLL_INTERVAL_SECONDS
+
+
+def test_source_scan_interval_is_the_follow_poll_while_a_named_source_has_not_appeared() -> None:
+    assert _source_scan_interval(["services", "requests"], {"services"}, 0.0) == FOLLOW_POLL_INTERVAL_SECONDS
+
+
+def test_source_scan_interval_stays_the_follow_poll_until_the_window_ends() -> None:
+    seconds = NAMED_SOURCE_FAST_SCAN_WINDOW_SECONDS - 0.1
+    assert _source_scan_interval(["services"], set(), seconds) == FOLLOW_POLL_INTERVAL_SECONDS
+
+
+def test_source_scan_interval_is_the_regular_one_once_the_window_ends_without_the_source() -> None:
+    seconds = NAMED_SOURCE_FAST_SCAN_WINDOW_SECONDS
+    assert _source_scan_interval(["services"], set(), seconds) == SOURCE_SCAN_INTERVAL_SECONDS
+
+
+def test_source_scan_interval_is_the_regular_one_once_every_named_source_is_known() -> None:
+    assert _source_scan_interval(["services"], {"services"}, 0.0) == SOURCE_SCAN_INTERVAL_SECONDS
+
+
+def test_source_scan_interval_is_the_regular_one_when_no_source_is_named() -> None:
+    assert _source_scan_interval([], set(), 0.0) == SOURCE_SCAN_INTERVAL_SECONDS
+
+
+def test_source_scan_interval_ignores_a_name_no_source_can_match() -> None:
+    assert _source_scan_interval(["services/"], set(), 0.0) == SOURCE_SCAN_INTERVAL_SECONDS
 
 
 def test_seconds_until_next_housekeeping_overdue_deadline_clamps_to_zero() -> None:
@@ -1735,6 +1867,7 @@ def test_seconds_until_next_housekeeping_overdue_deadline_clamps_to_zero() -> No
         last_online_check_time=0.0,
         is_online=True,
         is_read_failing=False,
+        source_scan_interval=SOURCE_SCAN_INTERVAL_SECONDS,
     )
     assert timeout == 0.0
 
@@ -1761,6 +1894,7 @@ def test_handle_online_offline_transition_comes_online_sets_gate(
     target_holder = [target]
     # Starts clear (offline).
     online_event = threading.Event()
+    time_before_transition = time.monotonic()
 
     is_transitioned = _handle_online_offline_transition(
         target_holder=target_holder, state=state, online_event=online_event, is_read_failing=False
@@ -1773,6 +1907,8 @@ def test_handle_online_offline_transition_comes_online_sets_gate(
     assert isinstance(target_holder[0].host, OnlineHostInterface)
     # The gate is opened so the persistent tail threads resume reading.
     assert online_event.is_set()
+    # A host that just came online may be about to create the sources the follow names.
+    assert state.source_expected_since >= time_before_transition
 
 
 def test_handle_online_offline_transition_no_change_when_same_state() -> None:

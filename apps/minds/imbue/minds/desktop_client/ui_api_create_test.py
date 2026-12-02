@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import httpx2
 import pytest
 from flask.testing import FlaskClient
 
@@ -26,6 +25,7 @@ from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
+from imbue.minds.desktop_client.conftest import protect_account_for_test
 from imbue.minds.desktop_client.conftest import push_remote_workspace_record
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
@@ -40,23 +40,16 @@ from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAtte
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptStore
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
-from imbue.minds.desktop_client.testing import FIXED_WELCOME_CHAT_SEED_BODY
-from imbue.minds.desktop_client.testing import answering_forward
-from imbue.minds.desktop_client.testing import install_stub_mngr_on_path
-from imbue.minds.desktop_client.testing import make_fake_chat_app_forward_route
-from imbue.minds.desktop_client.testing import mngr_create_stub_body
-from imbue.minds.desktop_client.testing import scripted_workspace_probe_server
-from imbue.minds.desktop_client.testing import welcome_chat_seed_body_sent_through_mngr_exec
+from imbue.minds.desktop_client.testing import DOORWAY_DEFAULT_CLIENT_ENV_CONFIG
+from imbue.minds.desktop_client.testing import DOORWAY_OFFERING_CLIENT_ENV_CONFIG
+from imbue.minds.desktop_client.testing import forward_supervisor_holding_the_doorway_package
 from imbue.minds.desktop_client.testing import write_dead_destroy_marker
 from imbue.minds.desktop_client.ui_api_create import RETRY_CONNECTION_REMOVED_REASON
-from imbue.minds.desktop_client.welcome_chat import WelcomeChatSeeder
 from imbue.minds.desktop_client.workspace_defaults import DEFAULT_WORKSPACE_TEMPLATE_GIT_URL
 from imbue.minds.desktop_client.workspace_defaults import FALLBACK_BRANCH
 from imbue.minds.primitives import CreateAttemptId
 from imbue.minds.primitives import LaunchMode
-from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
-from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.utils.testing import capture_loguru
@@ -71,8 +64,6 @@ def test_create_area_routes_require_a_session_cookie(tmp_path: Path) -> None:
     ):
         response = client.get(path)
         assert response.status_code == 401, path
-    seeded = client.post(f"/ui/api/create/attempts/{CreateAttemptId.generate()}/welcome-chat")
-    assert seeded.status_code == 401
     landed = client.post(
         f"/ui/api/create/attempts/{CreateAttemptId.generate()}/welcome-chat/landing",
         json={"landing": "ON_SCREEN", "waited_ms": 1},
@@ -132,6 +123,55 @@ def _two_cpu_docker_host() -> FakeHostProbe:
             "docker info --format {{.NCPU}}": CommandProbeResult(returncode=0, stdout="2\n"),
         },
     )
+
+
+def test_form_defaults_offer_the_doorway_for_the_modes_with_a_machine_only_where_it_can_be_asked_for(
+    tmp_path: Path,
+) -> None:
+    """The env has to offer it, and the app has to hold the package its forward installs on the machine."""
+    offering_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "offering",
+        is_authenticated=True,
+        client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+    plain_env_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "plain",
+        is_authenticated=True,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+    no_package_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "no-package", is_authenticated=True, client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG
+    )
+
+    offered = json.loads(offering_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+    plain_env = json.loads(plain_env_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+    no_package = json.loads(no_package_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+
+    assert set(offered["doorway_launch_modes"]) == {"VULTR", "IMBUE_CLOUD", "AWS", "GCP", "AZURE"}
+    assert offered["is_doorway_on_by_default"] is False
+    assert plain_env["doorway_launch_modes"] == []
+    assert no_package["doorway_launch_modes"] == []
+
+
+def test_form_defaults_start_the_doorway_on_where_the_env_says_so_and_the_app_can_install_it(tmp_path: Path) -> None:
+    default_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "default",
+        is_authenticated=True,
+        client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG,
+        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
+    )
+    no_package_client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path / "no-package", is_authenticated=True, client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG
+    )
+
+    by_default = json.loads(default_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+    no_package = json.loads(no_package_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
+
+    assert by_default["is_doorway_on_by_default"] is True
+    # A default is never one the app cannot follow: with no package the switch is not offered at all.
+    assert no_package["is_doorway_on_by_default"] is False
+    assert no_package["doorway_launch_modes"] == []
 
 
 def test_form_defaults_lower_the_docker_cpu_default_to_what_the_local_daemon_can_give(tmp_path: Path) -> None:
@@ -349,6 +389,30 @@ def test_form_defaults_report_each_accounts_state_and_whether_it_can_own_a_conne
     assert by_user_id[bare_user_id]["is_connection_owner_eligible"] is False
 
 
+def test_form_defaults_say_whether_the_account_has_a_master_password_and_whether_it_declined_one(
+    tmp_path: Path,
+) -> None:
+    """What the form reads before it submits, to know whether its create raises the master password question."""
+    cli = make_fake_imbue_cloud_cli()
+    client, minds_config = build_desktop_client_with_accounts(tmp_path, ("user-asked", "user-set", "user-new"), cli)
+    protect_account_for_test(
+        cli, InstallationPaths(data_dir=tmp_path / "session-store"), "user-set", "user-set@example.com"
+    )
+    minds_config.set_is_master_password_declined_for_local_backups("user-asked", True)
+
+    account_by_user_id = {
+        user_id: json.loads(client.get(f"/ui/api/create/form-defaults?account={user_id}").get_data(as_text=True))[
+            "account"
+        ]
+        for user_id in ("user-asked", "user-set", "user-new")
+    }
+
+    assert {
+        user_id: (account["is_master_password_set"], account["is_master_password_declined_for_local_backups"])
+        for user_id, account in account_by_user_id.items()
+    } == {"user-asked": (False, True), "user-set": (True, False), "user-new": (False, False)}
+
+
 def test_form_defaults_ignore_an_unknown_retry_id(tmp_path: Path) -> None:
     client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=True)
 
@@ -548,15 +612,13 @@ def _make_client_with_store(
     session_store: MultiAccountSessionStore | None = None,
     connection_store: ConnectionStore | None = None,
     backend_resolver: BackendResolverInterface | None = None,
-    welcome_chat_seeder: WelcomeChatSeeder | None = None,
 ) -> tuple[FlaskClient, PendingCreateAttemptStore, AgentCreator]:
     """A desktop-client test app whose agent creator carries a pending-create-attempt store.
 
     ``mngr_caller`` is what the app reaches workspaces through; the default leaves the app on
-    the process-wide caller, which the routes here never use unless a test seeds a chat.
+    the process-wide caller, which the routes here never use.
     ``session_store`` holds the signed-in accounts; the default has none.
     ``backend_resolver`` is what discovery knows; the default knows no workspace.
-    ``welcome_chat_seeder`` seeds a finished attempt's workspace; the default is the app's own, over ``mngr_caller``.
     """
     store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
     creator = AgentCreator(
@@ -575,7 +637,6 @@ def _make_client_with_store(
         session_store=session_store,
         connection_store=connection_store,
         backend_resolver=backend_resolver,
-        welcome_chat_seeder=welcome_chat_seeder,
     )
     return client, store, creator
 
@@ -1093,54 +1154,6 @@ def test_create_attempt_detail_names_a_live_attempts_account_and_counts_its_work
     assert (seasoned["account_id"], seasoned["is_first_workspace"]) == (seasoned_user_id, False)
 
 
-_WORKSPACE_AGENT_ID = AgentId("agent-0123456789abcdef0123456789abcdef")
-
-
-def _done_record(create_attempt_id: str) -> PendingCreateAttemptRecord:
-    """A finished attempt's record: DONE, naming the workspace it made."""
-    record = _record(create_attempt_id, PendingCreateAttemptState.DONE)
-    return record.model_copy_update(
-        to_update(record.field_ref().agent_id, str(_WORKSPACE_AGENT_ID)),
-        to_update(record.field_ref().host_id, "host-0123456789abcdef0123456789abcdef"),
-    )
-
-
-def _received_welcome_chat_line(create_attempt_id: str) -> str:
-    """The route's log line for the creating page's post once the attempt is done."""
-    return (
-        f"Received the creating page's welcome chat request for finished create attempt {create_attempt_id} "
-        f"(workspace {_WORKSPACE_AGENT_ID})"
-    )
-
-
-def test_the_welcome_chat_is_seeded_in_the_finished_attempts_workspace(
-    tmp_path: Path,
-    root_concurrency_group: ConcurrencyGroup,
-) -> None:
-    """A DONE record names the workspace; the fixed seed goes to it through the template's script, with no body asked of the page."""
-    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout='{"chat_id": "agent-seeded"}\n'))
-    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, mngr_caller=caller)
-    create_attempt_id = str(CreateAttemptId.generate())
-    store.write_record(_done_record(create_attempt_id))
-
-    with capture_loguru(level="DEBUG") as log_output:
-        response = client.post(f"/ui/api/create/attempts/{create_attempt_id}/welcome-chat")
-
-    assert response.status_code == 200
-    assert json.loads(response.get_data(as_text=True)) == {"chat_id": "agent-seeded"}
-    (argv,) = caller.calls
-    assert argv[:3] == ["exec", "--agent", str(_WORKSPACE_AGENT_ID)]
-    assert "system/scripts/seed_welcome_chat.py" in argv[3]
-    assert welcome_chat_seed_body_sent_through_mngr_exec(argv) == FIXED_WELCOME_CHAT_SEED_BODY
-    # The post is the moment the page saw the attempt done, which the hand-off is measured from.
-    lines = log_output.getvalue().splitlines()
-    received = _received_welcome_chat_line(create_attempt_id)
-    assert received in lines
-    assert lines.index(received) < lines.index(
-        f"Seeding the welcome chat for create attempt {create_attempt_id} in workspace {_WORKSPACE_AGENT_ID}"
-    )
-
-
 def test_a_landing_with_the_welcome_chat_on_screen_is_logged_with_its_wait(tmp_path: Path) -> None:
     client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=True)
     create_attempt_id = str(CreateAttemptId.generate())
@@ -1175,7 +1188,7 @@ def test_a_landing_with_the_provider_chooser_on_screen_is_logged_with_its_wait(t
     )
 
 
-@pytest.mark.parametrize("landing", ["SEED_FAILED", "NO_CHAT_REPORT", "TIMED_OUT"])
+@pytest.mark.parametrize("landing", ["NO_CHAT_REPORT", "TIMED_OUT"])
 def test_a_landing_without_the_welcome_chat_on_screen_is_a_warning_naming_why(tmp_path: Path, landing: str) -> None:
     client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=True)
     create_attempt_id = str(CreateAttemptId.generate())
@@ -1204,165 +1217,3 @@ def test_a_landing_report_of_the_wrong_shape_is_refused(tmp_path: Path) -> None:
         "/ui/api/create/attempts/not-an-id/welcome-chat/landing", json={"landing": "ON_SCREEN", "waited_ms": 1}
     )
     assert bad_id.status_code == 400
-
-
-def test_the_welcome_chat_is_refused_while_the_attempt_has_no_workspace(
-    tmp_path: Path,
-    root_concurrency_group: ConcurrencyGroup,
-) -> None:
-    caller = RecordingMngrCaller()
-    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, mngr_caller=caller)
-    in_flight = str(CreateAttemptId.generate())
-    store.write_record(_record(in_flight, PendingCreateAttemptState.IN_FLIGHT))
-
-    assert client.post(f"/ui/api/create/attempts/{in_flight}/welcome-chat").status_code == 409
-    unknown = client.post(f"/ui/api/create/attempts/{CreateAttemptId.generate()}/welcome-chat")
-    assert unknown.status_code == 409
-    assert client.post("/ui/api/create/attempts/not-an-id/welcome-chat").status_code == 409
-    assert caller.calls == []
-
-
-def test_the_welcome_chat_reports_a_workspace_that_would_not_take_the_seed(
-    tmp_path: Path,
-    root_concurrency_group: ConcurrencyGroup,
-) -> None:
-    caller = RecordingMngrCaller(
-        result=MngrCallResult(
-            returncode=1,
-            stderr=(
-                "Could not seed the welcome chat: could not connect\n"
-                f"ERROR: Command failed on agent {_WORKSPACE_AGENT_ID}\n"
-            ),
-            is_mngr_output=True,
-        )
-    )
-    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, mngr_caller=caller)
-    create_attempt_id = str(CreateAttemptId.generate())
-    store.write_record(_done_record(create_attempt_id))
-
-    refused = client.post(f"/ui/api/create/attempts/{create_attempt_id}/welcome-chat")
-
-    assert refused.status_code == 502
-    assert json.loads(refused.get_data(as_text=True)) == {
-        "error": "Couldn't open the welcome chat in the workspace.",
-        "detail": "Could not seed the welcome chat: could not connect",
-    }
-
-
-@pytest.mark.parametrize(
-    "sent_body",
-    [
-        pytest.param({"data": "not json", "content_type": "application/json"}, id="malformed"),
-        pytest.param({"json": {"title": "Mine", "turns": [{"role": "user", "text": "hi"}]}}, id="a-conversation"),
-        pytest.param({"json": []}, id="not-an-object"),
-    ],
-)
-def test_a_body_sent_with_the_welcome_chat_request_is_ignored(
-    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, sent_body: dict[str, Any]
-) -> None:
-    """A page from before the seed was fixed still posts its conversation; the workspace gets the fixed seed."""
-    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout='{"chat_id": "agent-seeded"}\n'))
-    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, mngr_caller=caller)
-    create_attempt_id = str(CreateAttemptId.generate())
-    store.write_record(_done_record(create_attempt_id))
-
-    response = client.post(f"/ui/api/create/attempts/{create_attempt_id}/welcome-chat", **sent_body)
-
-    assert response.status_code == 200
-    (argv,) = caller.calls
-    assert welcome_chat_seed_body_sent_through_mngr_exec(argv) == FIXED_WELCOME_CHAT_SEED_BODY
-
-
-def test_the_fixed_seed_goes_to_the_chat_app_through_the_forward_when_the_app_has_that_route(
-    tmp_path: Path,
-    root_concurrency_group: ConcurrencyGroup,
-) -> None:
-    requests, handler = answering_forward(httpx2.Response(201, json={"chat_id": "agent-over-forward"}))
-    caller = RecordingMngrCaller()
-    seeder = WelcomeChatSeeder(
-        mngr_caller=caller,
-        backend_resolver=MngrCliBackendResolver(),
-        chat_app_route=make_fake_chat_app_forward_route(handler),
-    )
-    client, store, _creator = _make_client_with_store(tmp_path, root_concurrency_group, welcome_chat_seeder=seeder)
-    create_attempt_id = str(CreateAttemptId.generate())
-    store.write_record(_done_record(create_attempt_id))
-
-    response = client.post(f"/ui/api/create/attempts/{create_attempt_id}/welcome-chat")
-
-    assert response.status_code == 200
-    assert json.loads(response.get_data(as_text=True)) == {"chat_id": "agent-over-forward"}
-    (request,) = requests
-    assert json.loads(request.content) == FIXED_WELCOME_CHAT_SEED_BODY
-    assert caller.calls == []
-
-
-def test_a_seed_asked_for_while_the_workspace_is_built_runs_when_it_finishes_without_the_page(
-    tmp_path: Path,
-    root_concurrency_group: ConcurrencyGroup,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The user may leave the creation page and enter the workspace from the list; it must still open on its chat.
-
-    The page asks for the seed while the attempt waits for the workspace (the probe's first request stands in
-    for that moment), and nothing asks again: the attempt finishing is what seeds it. A page that does ask
-    afterwards is answered the same chat rather than seeding a second one.
-    """
-    install_stub_mngr_on_path(
-        tmp_path / "fake-bin", monkeypatch, mngr_create_stub_body(_WORKSPACE_AGENT_ID, HostId.generate())
-    )
-    caller = RecordingMngrCaller(
-        result=MngrCallResult(returncode=0, stdout='{"chat_id": "agent-seeded"}\n', is_mngr_output=True)
-    )
-    seeder = WelcomeChatSeeder(mngr_caller=caller, backend_resolver=MngrCliBackendResolver())
-    asked_statuses: list[int] = []
-    clients: list[FlaskClient] = []
-
-    def ask_for_the_seed_while_waiting_for_the_workspace() -> None:
-        path = f"/ui/api/create/attempts/{create_attempt_id}/welcome-chat"
-        asked_statuses.append(clients[0].post(path).status_code)
-
-    ca_cert_path = tmp_path / "forward-ca.pem"
-    with scripted_workspace_probe_server(
-        not_ready_count=0, ca_cert_path=ca_cert_path, on_first_request=ask_for_the_seed_while_waiting_for_the_workspace
-    ) as port:
-        creator = AgentCreator(
-            paths=InstallationPaths(data_dir=tmp_path / "minds"),
-            root_concurrency_group=root_concurrency_group,
-            system_interface_health_tracker=SystemInterfaceHealthTracker(),
-            mngr_forward_port=port,
-            mngr_forward_preauth_cookie="any-preauth",
-            mngr_forward_ca_cert_path=ca_cert_path,
-            on_create_attempt_done=seeder.seed_if_owed,
-        )
-        client, _app, _auth_store = build_desktop_client_for_test(
-            tmp_path,
-            is_authenticated=True,
-            agent_creator=creator,
-            paths=InstallationPaths(data_dir=tmp_path / "minds"),
-            root_concurrency_group=root_concurrency_group,
-            welcome_chat_seeder=seeder,
-        )
-        clients.append(client)
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        create_attempt_id = creator.start_create_attempt(
-            str(repo), host_name="welcome-held-71003", launch_mode=LaunchMode.DOCKER
-        )
-        assert caller.called_event.wait(timeout=30.0)
-        creator.wait_for_all()
-
-    assert asked_statuses == [202]
-    (argv,) = caller.calls
-    assert argv[:3] == ["exec", "--agent", str(_WORKSPACE_AGENT_ID)]
-    assert welcome_chat_seed_body_sent_through_mngr_exec(argv) == FIXED_WELCOME_CHAT_SEED_BODY
-
-    with capture_loguru(level="DEBUG") as log_output:
-        asked_after = client.post(f"/ui/api/create/attempts/{create_attempt_id}/welcome-chat")
-
-    assert asked_after.status_code == 200
-    assert json.loads(asked_after.get_data(as_text=True)) == {"chat_id": "agent-seeded"}
-    assert len(caller.calls) == 1
-    lines = log_output.getvalue().splitlines()
-    assert _received_welcome_chat_line(create_attempt_id) in lines
-    assert not [line for line in lines if line.startswith("Seeding the welcome chat")]

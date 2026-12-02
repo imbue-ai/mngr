@@ -1,7 +1,7 @@
 Feature: When the backend cannot answer
   On the agent-origin HTTP path the proxy distinguishes backend failures by what the client can usefully do next, keyed on whether the failure struck before or after the backend's response headers arrived.
   A backend that never delivers response headers is a wait-and-retry condition (HTTP 503).
-  A backend whose connection drops after its headers, partway through the body, is a lost response (HTTP 502).
+  A backend whose connection drops after its headers, partway through a body the proxy has not begun to relay, is a lost response (HTTP 502); one that drops partway through a relay cuts the client's transfer short instead.
   A backend that accepts but never answers -- or a proxy with no connection slot left to dial with -- is a gateway timeout (HTTP 504).
 
   Background:
@@ -64,12 +64,22 @@ Feature: When the backend cannot answer
     And the user never has to reload manually
 
   @mid-response-loss-502
-  Scenario: A response lost after its headers yields 502
+  Scenario: A response lost after its headers, before the proxy began relaying it, yields 502
     Once the backend's response headers have arrived, a connection dropped partway through the body cannot fold back into a retry, so it resolves to a distinct lost-response status rather than the 503 loader.
+    The proxy holds the client's status back while the body fits its buffer (see `response-relayed`), so this holds for every body lost before it was declared or grew longer than that buffer.
 
     Given a known agent whose backend is routable
-    When the backend's connection is lost after its headers but before its body is complete
+    When the backend's connection is lost after its headers but before its body is complete or longer than the proxy's buffer
     Then the client receives HTTP 502
+
+  @relayed-response-loss
+  Scenario: A relayed response that loses its backend is cut short
+    Once the proxy has begun relaying a response its status cannot be revised, so a backend lost partway cannot become a 502.
+    The client's transfer instead fails before its end, marked as incomplete in whatever way the protocol in use marks an incomplete response, so the client sees it fail and never receives what looks like a complete, shorter body.
+
+    Given a client receiving a relayed response through the proxy
+    When the backend's connection is lost before the body is complete
+    Then the client's transfer fails short of its end
 
   @wedged-backend-504
   Scenario: A backend that accepts but never answers yields 504

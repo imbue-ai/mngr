@@ -1,0 +1,83 @@
+{
+  "about": [
+    "Whether a restic.env's credentials are for storage of the user's own, which is any repository Imbue",
+    "Cloud did not make. Imbue Cloud makes two kinds: a repository of its backup store, which restic reaches",
+    "over REST at <hyphen-stripped user id>/<workspace id>/, and, before the store, a bucket over S3 at",
+    "Cloudflare R2 named <owner>--<name>.",
+    "A client keeps the keys of the user's own storage out of what Imbue Cloud could read, so the desktop's",
+    "backend (is_own_storage_env in imbue/minds/desktop_client/backup_env_store.py) and the web client",
+    "(isOwnStorageEnv in src/platform/workspace/resticEnv.ts) must judge every env alike."
+  ],
+  "cases": [
+    {
+      "name": "a_backup_store_repository",
+      "env": "RESTIC_REPOSITORY=rest:https://backups.example/0123456789abcdef0123456789abcdef/agent-77777777777777777777777777777777/\nRESTIC_REST_USERNAME=agent-77777777777777777777777777777777\nRESTIC_REST_PASSWORD=token\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": false
+    },
+    {
+      "name": "a_backup_store_repository_exported_quoted_and_with_no_trailing_slash",
+      "env": "export RESTIC_REPOSITORY=\"rest:http://localhost:8787/0123456789abcdef0123456789abcdef/agent-77777777777777777777777777777777\"\nexport RESTIC_PASSWORD=pw\n",
+      "is_own_storage": false
+    },
+    {
+      "name": "a_legacy_bucket",
+      "env": "RESTIC_REPOSITORY=s3:https://0a1b2c.r2.cloudflarestorage.com/alice-example-com--notes\nAWS_ACCESS_KEY_ID=ak\nAWS_SECRET_ACCESS_KEY=as\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": false
+    },
+    {
+      "name": "a_backup_store_repository_quoted_with_blanks_around_it",
+      "env": "RESTIC_REPOSITORY=\" rest:https://backups.example/0123456789abcdef0123456789abcdef/agent-77777777777777777777777777777777/ \"\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": false
+    },
+    {
+      "name": "a_legacy_bucket_quoted_with_a_blank_before_it",
+      "env": "RESTIC_REPOSITORY=\" s3:https://0a1b2c.r2.cloudflarestorage.com/alice-example-com--notes\"\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "a_legacy_bucket_quoted_with_a_blank_after_its_trailing_slash",
+      "env": "RESTIC_REPOSITORY=\"s3:https://0a1b2c.r2.cloudflarestorage.com/alice-example-com--notes/ \"\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "a_rest_server_of_the_users_own",
+      "env": "RESTIC_REPOSITORY=rest:https://alice:secret@rest.example/notes\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "a_rest_server_whose_path_names_a_user_that_is_no_user_id",
+      "env": "RESTIC_REPOSITORY=rest:https://rest.example/alice/agent-77777777777777777777777777777777/\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "a_rest_server_with_a_path_below_the_workspace",
+      "env": "RESTIC_REPOSITORY=rest:https://rest.example/0123456789abcdef0123456789abcdef/agent-77777777777777777777777777777777/more\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "an_s3_bucket",
+      "env": "RESTIC_REPOSITORY=s3:https://s3.example/alice-backups\nAWS_ACCESS_KEY_ID=ak\nAWS_SECRET_ACCESS_KEY=as\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "an_r2_bucket_not_named_as_imbue_cloud_names_one",
+      "env": "RESTIC_REPOSITORY=s3:https://0a1b2c.r2.cloudflarestorage.com/alice-backups\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "a_b2_bucket",
+      "env": "RESTIC_REPOSITORY=b2:alice-backups:notes\nB2_ACCOUNT_ID=id\nB2_ACCOUNT_KEY=key\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "a_directory",
+      "env": "RESTIC_REPOSITORY=/var/tmp/backups\nRESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    },
+    {
+      "name": "no_repository",
+      "env": "RESTIC_PASSWORD=pw\n",
+      "is_own_storage": true
+    }
+  ]
+}

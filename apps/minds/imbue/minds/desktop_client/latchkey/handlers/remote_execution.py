@@ -21,7 +21,6 @@ and a grant posted anyway is refused with 409, so a stale page or a scripted
 post can never grant what the switch has not allowed.
 """
 
-import json
 import os
 import socket
 from collections.abc import Callable
@@ -35,17 +34,16 @@ from pydantic import Field
 
 from imbue.minds.desktop_client.agent_address import build_agent_address
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
-from imbue.minds.desktop_client.backend_resolver import resolve_workspace_display_name
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClient
 from imbue.minds.desktop_client.latchkey.gateway_client import LatchkeyGatewayClientError
 from imbue.minds.desktop_client.latchkey.gateway_client import REQUEST_TYPE_REMOTE_EXECUTION
 from imbue.minds.desktop_client.latchkey.gateway_client import RemoteExecutionRequestPayload
 from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissionRequest
 from imbue.minds.desktop_client.latchkey.handlers.messaging import MngrMessageSender
+from imbue.minds.desktop_client.latchkey.handlers.resolution import answer_verdict
+from imbue.minds.desktop_client.latchkey.handlers.resolution import carry_grant_to_machine
+from imbue.minds.desktop_client.latchkey.handlers.resolution import deny_request
 from imbue.minds.desktop_client.latchkey.handlers.resolution import gateway_approval_failure_response
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_after_failed_push
-from imbue.minds.desktop_client.latchkey.handlers.resolution import resolve_request
-from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.program_resolution import ResolvedProgram
 from imbue.minds.desktop_client.program_resolution import resolve_program
@@ -54,12 +52,12 @@ from imbue.minds.desktop_client.request_handler import RequestEventHandler
 from imbue.minds.desktop_client.request_handler import UiRemoteExecutionPermissionDetail
 from imbue.minds.desktop_client.request_handler import UiUnsupportedDetail
 from imbue.minds.desktop_client.responses import make_json_error_response
-from imbue.minds.desktop_client.responses import make_response
 from imbue.minds.desktop_client.share_materials_injection import ShareInjectionError
-from imbue.minds.desktop_client.share_materials_injection import read_share_grants_from_agent
+from imbue.minds.desktop_client.share_materials_injection import ShareWorkspaceTooNewError
+from imbue.minds.desktop_client.share_materials_injection import read_share_grants_text
 from imbue.minds.desktop_client.sharing_handler import does_grants_document_admit_anyone
 from imbue.minds.desktop_client.state import get_state
-from imbue.minds.desktop_client.ui_api_inbox import workspace_agent_id_for_agent
+from imbue.minds.desktop_client.workspace_routes import bind_workspace_routes
 from imbue.mngr.primitives import AgentId
 
 # Label shown on the inbox list card (lower-case, short).
@@ -80,7 +78,11 @@ def is_agent_command_execution_allowed() -> bool:
     return minds_config is not None and minds_config.get_allow_agent_command_execution()
 
 
-def _is_workspace_shared(agent_id: AgentId, backend_resolver: BackendResolverInterface) -> bool:
+def _is_workspace_shared(
+    # The agent the asking workspace is keyed by, or the empty string when none is known.
+    workspace_agent_id: str,
+    backend_resolver: BackendResolverInterface,
+) -> bool:
     """Whether the asking workspace is published and admits someone besides its owner.
 
     Publishing alone is not sharing: the create form publishes every workspace
@@ -88,13 +90,13 @@ def _is_workspace_shared(agent_id: AgentId, backend_resolver: BackendResolverInt
     nobody. The grants document lives in the workspace, so a published
     workspace is asked for it (a bounded, best-effort exec; a workspace that is
     stopped or does not answer in time reads as not shared, since the warning
-    is advisory).
+    is advisory). A published workspace too new for this build to read the
+    grants of reads as shared: who it admits is not known, which is not nobody.
     """
     state = get_state()
     forward_identity = state.forward_identity
     if forward_identity is None:
         return False
-    workspace_agent_id = workspace_agent_id_for_agent(str(agent_id), backend_resolver)
     if not forward_identity.is_marked_shared(workspace_agent_id):
         return False
     mngr_caller = state.mngr_caller
@@ -102,7 +104,15 @@ def _is_workspace_shared(agent_id: AgentId, backend_resolver: BackendResolverInt
         return False
     agent_address = build_agent_address(AgentId(workspace_agent_id), backend_resolver)
     try:
-        grants_toml_text = read_share_grants_from_agent(agent_address, mngr_caller, _GRANTS_READ_TIMEOUT_SECONDS)
+        grants_toml_text = read_share_grants_text(
+            agent_address,
+            mngr_caller,
+            bind_workspace_routes(state.workspace_routes_client, AgentId(workspace_agent_id)),
+            _GRANTS_READ_TIMEOUT_SECONDS,
+        )
+    except ShareWorkspaceTooNewError as e:
+        logger.debug("Treating {} as shared: its grants are not this build's to read: {}", workspace_agent_id, e)
+        return True
     except ShareInjectionError as e:
         logger.debug("Treating {} as not shared: its grants could not be read: {}", workspace_agent_id, e)
         return False
@@ -181,37 +191,36 @@ class RemoteExecutionGrantHandler(RequestEventHandler):
         self,
         permission_request: StreamedPermissionRequest,
         backend_resolver: BackendResolverInterface,
+        workspace_agent_id: str,
+        workspace_name: str,
     ) -> RequestDetailPayload:
         if not isinstance(permission_request.payload, RemoteExecutionRequestPayload):
             return UiUnsupportedDetail(message="Unsupported request type")
-        parsed_agent_id = AgentId(permission_request.agent_id)
-        ws_name = resolve_workspace_display_name(
-            backend_resolver, parsed_agent_id, fallback=permission_request.agent_id
-        )
         program = permission_request.payload.program
         resolved = _resolve_program_here(program)
         return UiRemoteExecutionPermissionDetail(
             request_id=permission_request.request_id,
             agent_id=permission_request.agent_id,
-            ws_name=ws_name,
+            ws_name=workspace_name,
             rationale=permission_request.rationale,
             device_hostname=socket.gethostname(),
             program=program,
             resolved_program_path=str(resolved.path) if resolved is not None and resolved.path is not None else None,
             is_program_interpreter=resolved is not None and resolved.is_interpreter,
             is_setting_enabled=is_agent_command_execution_allowed(),
-            is_workspace_shared=_is_workspace_shared(parsed_agent_id, backend_resolver),
+            is_workspace_shared=_is_workspace_shared(workspace_agent_id, backend_resolver),
         )
 
     def apply_grant_request(
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
+        workspace_agent_id: str,
     ) -> Response:
         if not isinstance(permission_request.payload, RemoteExecutionRequestPayload):
             return make_json_error_response("Unsupported request type", status_code=500)
         request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
         program = permission_request.payload.program
 
         # The master switch is checked here as well as in the dialog: the dialog
@@ -232,64 +241,46 @@ class RemoteExecutionGrantHandler(RequestEventHandler):
         except LatchkeyGatewayClientError as e:
             logger.warning("Could not approve remote-execution request {} via gateway: {}", request_event_id, e)
             return gateway_approval_failure_response(e)
-        # A remote workspace's machine enforces its own copy of the policy, so
-        # the edit is pushed there before the grant is called done. The gateway
-        # has already consumed the pending record, so a machine that will not
-        # take it ends the request: the agent is told the approval did not reach
-        # it, never that it may do something it may not.
-        try:
-            self.push_permissions_to_machine(str(parsed_agent_id))
-        except MachineOperationError as e:
-            return resolve_after_failed_push(
-                self.mngr_message_sender, self.data_dir, request_event_id, parsed_agent_id, e
-            )
-
-        logger.info("Allowed the agents of {} to {} on this computer", parsed_agent_id, _describe_request(program))
-        message = _format_granted_message(socket.gethostname(), program)
-        resolve_request(
+        failure = carry_grant_to_machine(
+            self.push_permissions_to_machine,
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.GRANTED,
-            message=message,
+            permission_request,
+            is_kept_on_machine,
+            workspace_agent_id,
         )
-        return make_response(
-            content=json.dumps({"outcome": "GRANTED", "message": message}),
-            media_type="application/json",
+        if failure is not None:
+            return failure
+
+        logger.info(
+            "Allowed the agents of workspace {} to {} on this computer",
+            workspace_agent_id or "(unknown)",
+            _describe_request(program),
+        )
+        message = _format_granted_message(socket.gethostname(), program)
+        return answer_verdict(
+            self.mngr_message_sender,
+            self.data_dir,
+            permission_request,
+            RequestStatus.GRANTED,
+            message,
+            is_kept_on_machine,
         )
 
     def apply_deny_request(
         self,
         request: Request,
         permission_request: StreamedPermissionRequest,
+        is_kept_on_machine: bool,
     ) -> Response:
         if not isinstance(permission_request.payload, RemoteExecutionRequestPayload):
             return make_json_error_response("Unsupported request type", status_code=500)
-        request_event_id = permission_request.request_id
-        parsed_agent_id = AgentId(permission_request.agent_id)
-        program = permission_request.payload.program
-        # DELETE tolerates 404: a request already gone still gets its response
-        # event written and its agent told.
-        try:
-            self.gateway_client.delete_permission_request(request_event_id)
-        except LatchkeyGatewayClientError as e:
-            logger.warning(
-                "Could not DELETE remote-execution request {} from gateway; will rely on next-restart cleanup: {}",
-                request_event_id,
-                e,
-            )
-
-        message = _format_denied_message(program)
-        resolve_request(
+        message = _format_denied_message(permission_request.payload.program)
+        return deny_request(
+            self.gateway_client,
             self.mngr_message_sender,
             self.data_dir,
-            request_event_id=request_event_id,
-            agent_id=parsed_agent_id,
-            status=RequestStatus.DENIED,
-            message=message,
-        )
-        return make_response(
-            content=json.dumps({"outcome": "DENIED", "message": message}),
-            media_type="application/json",
+            permission_request,
+            message,
+            is_kept_on_machine,
         )

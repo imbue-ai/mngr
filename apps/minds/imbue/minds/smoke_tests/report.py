@@ -60,6 +60,7 @@ from imbue.minds.smoke_tests.primitives import SMOKE_RUN_ID_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_SENTRY_ORG_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_SHARE_GRANTEE_EMAIL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_SKIP_DWT_TESTS_ENV_VAR
+from imbue.minds.smoke_tests.primitives import SMOKE_TEMPLATE_DIR_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_THROWAWAY_EMAIL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_TIER_ENV_VAR
 from imbue.minds.utils.sentry.core import SentryDeployEnvironment
@@ -105,6 +106,11 @@ SMOKE_RUN_PARAMETER_SPECS: Final[tuple[SmokeRunParameterSpec, ...]] = (
     _parameter_spec(
         SMOKE_EXPECTED_TEMPLATE_REF_ENV_VAR,
         "The template tag the journey's pool row must have been baked at.",
+        is_value_hidden=False,
+    ),
+    _parameter_spec(
+        SMOKE_TEMPLATE_DIR_ENV_VAR,
+        "The template checkout the app under test creates from, on its current branch, in place of the release tag.",
         is_value_hidden=False,
     ),
     _parameter_spec(

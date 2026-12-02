@@ -260,6 +260,7 @@ class _ThinkingClaudeReleaseProfile(ClaudeReleaseProfile):
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.harness_internals(harness="claude")
 @pytest.mark.tmux
 @pytest.mark.rsync

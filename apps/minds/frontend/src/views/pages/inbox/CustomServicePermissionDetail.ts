@@ -15,6 +15,7 @@ import type {
   CustomServicePermissionDetail as Detail,
   InboxModel,
 } from "../../../models/inbox";
+import { getPlatform } from "../../../platform/current";
 import { renderCaptureLoginRisk } from "../../components/ConnectorRisk";
 import { Disclosure } from "../../components/Disclosure";
 import { Icon16 } from "../../components/Icon";
@@ -99,13 +100,15 @@ function summary(
     ),
   ];
   if (detail.is_already_registered) {
-    // Another workspace connected this origin already; what is new is only
-    // this workspace's own copy of the credentials.
+    // The origin is connected already; what is new is only this workspace's
+    // own copy of the credentials. A client with no computer names the
+    // machine that holds the connection.
+    const holder = getPlatform().capabilities.hasComputer ? "This computer" : "This workspace's machine";
     lines.push(
       m(
         "p",
         { class: "type-body text-secondary" },
-        `This computer already has a connection to ${detail.base_api_url}; approving stores credentials for this workspace as well.`,
+        `${holder} already has a connection to ${detail.base_api_url}; approving stores credentials for this workspace as well.`,
       ),
     );
   }

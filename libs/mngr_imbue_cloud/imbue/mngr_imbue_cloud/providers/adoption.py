@@ -847,8 +847,8 @@ def ensure_client_key_current(access: SliceVmAccessInterface, target: SliceAdopt
 
     Subsumes the retired client-side RSA -> Ed25519 migration for slices: hosts
     leased before the Ed25519 keygen switch hold RSA-4096 client keys, which
-    keep working for SSH but cannot sign the owner-exec envelopes the hosted
-    web chrome uses. Rotating through the reconciler desired state (unlike the
+    keep working for SSH but which the hosted web client cannot use: it reads
+    and signs with Ed25519 keys only. Rotating through the reconciler desired state (unlike the
     old raw ``authorized_keys`` append, which cidata replay and the reconciler
     both revert) survives VM restarts, and the retired RSA key is de-authorized
     when done. Runs after adoption/verification so the reconciler is installed;

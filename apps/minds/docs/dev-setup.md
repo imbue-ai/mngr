@@ -112,6 +112,47 @@ without rebasing. viztracer's filters are tuned per investigation:
 `--min_duration` keeps the file small and `--include_files` narrows it to our
 packages.
 
+## Trying the doorway
+
+The doorway (`libs/doorway`) can take the place of the latchkey gateway, behind two switches.
+Both are off by default on production and staging, and on by default on a dev env (`minds-admin env deploy` writes `is_doorway_on_by_default = true`), for a checkout that has built the doorway.
+Both need the doorway built once, and again after a change to it:
+
+```bash
+just doorway-package
+```
+
+That writes three things to `libs/doorway/dist-package`: the doorway's installer for a machine (`install.sh`), a Debian package of this checkout's doorway for `amd64` (a development build, `imbue-doorway_<version>~dev.<time>.<hash>_amd64.deb`), and a manifest that names both.
+Beside them it records a digest of what the build read (`inputs.sha256`), by which a pool bake builds the package again only once the doorway has changed.
+
+- **This computer's gateway.** On a dev env the app runs it as the doorway once the doorway is built, and runs the latchkey gateway, saying so in its log, until then.
+  `MINDS_LOCAL_DOORWAY=1` or `0` (or `use_local_doorway` in the state directory's `config.toml`) says which, whatever the env's default.
+  With the doorway, the backend runs it itself and tells `mngr latchkey forward` its port.
+  Its owner side is a socket file in the state directory (`doorway/owner-<backend pid>.sock`), which only your user can open.
+  It also has a signed listener, on a second loopback port the backend chooses (`DOORWAY_SIGNED_LISTEN_PORT`) and tells the forward (`--signed-listener-port`), which keeps a tunnel from port 1990 of each local workspace's container to it.
+  The doorway signs that listener's answers with a key it makes at its first start and keeps in the state directory (`doorway/answer_key`, named to it as `DOORWAY_ANSWER_KEY_PATH`). Both ports and the socket are in the backend's startup log (`Local doorway: on (...)`).
+  To see whether a local workspace has web access at the doorway, read `hosts/<host id>/web_access.json` under the latchkey directory's `mngr_latchkey/`: publishing the workspace writes it open, with the public half of the host's own client key.
+  Its log lines start with `doorway:` in the app's log, at debug level.
+- **A workspace's machine.** On a dev env (`minds-admin env deploy` writes `is_doorway_offered = true`), the create form's advanced view shows "Run this workspace's machine on the doorway (experimental)" for Vultr, AWS, GCP, Azure and Imbue Cloud, and `POST /api/v1/workspaces` takes `use_doorway`.
+  On a dev env the switch starts on, and a create through the API that leaves `use_doorway` out gets the doorway.
+  An app that has no built installer (`libs/doorway/dist-package/manifest.json`) offers neither, and creates on the gateway's package.
+  An existing machine is moved with `just doorway-set-machine-generation <host-id> <agent-id> <1|2>`, in a shell with the env activated, which runs `mngr latchkey set-machine-generation` over that env's latchkey directory with the built package.
+  A machine whose doorway has rewritten its policy in format 2 is not moved back to the gateway's package.
+- **Which doorway a machine gets.** The app's forward runs the installer on a machine that is marked for the doorway, with each provisioning pass.
+  With the package `just doorway-package` built, it uploads that package and installs it every time, so a change to the doorway reaches a machine once you have built it again and the forward has made its next pass (restart the app to have one made now).
+  That holds for an `amd64` machine; a pass fails on a machine of an architecture no package was built for, and says which.
+  `just doorway-package amd64 arm64` builds for both: a build removes the packages of the one before it, so name every architecture your machines are of.
+  With the installer and no package, which is what a packaged build holds, a machine that has no doorway yet installs one from Imbue's apt repository, and a machine that has one keeps its version: the workspace's own update is what updates it.
+  While that repository cannot be read, as before it is first published ([deploy/setup/doorway-repository.md](./deploy/setup/doorway-repository.md)), such a machine gets no doorway: the pass fails with the machine as it was, and is tried again with each discovery cycle.
+  The repository is the env's (`doorway_repository` in its `client.toml`, which `minds-admin env deploy` writes as `DEV`, the repository of development builds, for a dev or ci env; a file that leaves it out follows the release repository), and the channel is the release channel the app itself is on.
+  An env that was last deployed before `env deploy` wrote that key has none, so the app sets its machines up to follow the release repository: deploy the env again (`minds-admin env deploy`) before the app sets a machine up from it.
+  A machine keeps the entry it was first given, so one that was set up to follow the wrong repository goes on updating from that one until `/etc/apt/sources.list.d/imbue-doorway.sources` is removed on it, after which the next pass writes the entry again.
+  A repository that is not published leaves no entry behind: the installer takes back one apt cannot read, an update asked of the machine ends as `FAILED` with `REPOSITORY_NOT_REACHED`, and the next pass writes the entry for the repository the env then names.
+
+A packaged build carries the doorway, and the installer with no package (`resources/doorway/machine-package/`), staged by `apps/minds/scripts/build.js`.
+The app's build runs the doorway's package build with `--no-packages`, into a directory of its own: it leaves `libs/doorway/dist-package`, and the package you built there, as they are.
+The design is `specs/web-desktop-consolidation/phase_7_the_doorway.md`, the signed listener's is `specs/web-desktop-consolidation/phase_9_signed_path.md`, and how a machine is installed and updated is `specs/web-desktop-consolidation/phase_10_machine_update.md`.
+
 ## Imbue-internal: developing against a dev env
 
 Everything above is what a contributor working from the public repo needs.
@@ -198,6 +239,15 @@ read it directly) for the actual commands. It covers the whole loop:
   opens. Activation is what points the app at a dev or staging env instead
   of production: it exports `MINDS_ROOT_NAME` / `MNGR_HOST_DIR` /
   `MNGR_PREFIX` / `MINDS_CLIENT_CONFIG_PATH` for that env.
+- **The first run is local on that launch.** A fresh install's first sign-in
+  creates a workspace at once, on Imbue Cloud. `just minds-start` points the
+  create at your local template worktree, so there that create runs on this
+  computer, and with backups on it asks a new account "Set a master
+  password?", which the Imbue Cloud first run never asks. To see what a new
+  user sees, bake the worktree into your env's pool
+  (`just pool-bake-from-worktree`) and launch with `just minds-start-pool`,
+  which sets `MINDS_DEV_FIRST_RUN_ON_CLOUD=1`. The launch prints which of the
+  two it does.
 - **Iterate** against a running agent with `apps/minds/scripts/propagate_changes`.
 
 The skill has the exact commands and how to find a running container's SSH port/key.

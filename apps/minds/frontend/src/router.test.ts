@@ -6,9 +6,12 @@
 // and Settings (with everything that page loads) is never mounted.
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearAppContextForTests, registerAppContext } from "./app-context";
 import { createEmptyStores } from "./models/boot";
+import * as current from "./platform/current";
+import { getPlatform } from "./platform/current";
 import { mountRouter } from "./router";
-import { settle } from "./testing";
+import { settle, withoutComputer } from "./testing";
 import { ShellState } from "./views/shell/shell-state";
 
 const AGENT = "agent-ab12";
@@ -25,6 +28,7 @@ function unmountRouter(): void {
 afterEach(async () => {
   await settle();
   unmountRouter();
+  clearAppContextForTests();
   vi.restoreAllMocks();
 });
 
@@ -32,8 +36,11 @@ afterEach(async () => {
  * asked for. */
 async function redirectsFrom(url: string, accountId = "local"): Promise<unknown[][]> {
   unmountRouter();
-  const shell = new ShellState(createEmptyStores());
+  const stores = createEmptyStores();
+  const shell = new ShellState(stores);
   shell.accountId = accountId;
+  // A path that is no route is drawn, as the page that says so, and a page reads the app's context.
+  registerAppContext({ stores, shell });
   const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
   routeSet.mockClear();
   window.history.replaceState(null, "", url);
@@ -167,7 +174,49 @@ describe("the older workspace settings URL", () => {
   });
 });
 
+describe("the path the routes are under", () => {
+  it("is the one the platform's page is served at", async () => {
+    const platform = getPlatform();
+    const prefixed = Object.create(platform, { routePrefix: { value: "/web" } }) as typeof platform;
+    vi.spyOn(current, "getPlatform").mockReturnValue(prefixed);
+
+    // A hub page's bare spelling is sent on to the window's account's hub: the path beneath the base is what
+    // was resolved, and the route the router is asked for names no base.
+    expect(await redirectsFrom("/web/create?git_url=https://example.com/r.git", "user-1")).toEqual([
+      ["/account/user-1/create?git_url=https://example.com/r.git", undefined, { replace: true }],
+    ]);
+    expect(m.route.prefix).toBe("/web");
+  });
+
+  it("is the root on a platform served there", async () => {
+    await redirectsFrom("/accounts");
+
+    expect(m.route.prefix).toBe("");
+  });
+});
+
 describe("the routes beside the redirects", () => {
+  it("has no template page where a create names no repository", async () => {
+    expect(await redirectsFrom("/create/template?git_url=https://example.com/r.git", "user-1")).toEqual([
+      ["/account/user-1/create/template?git_url=https://example.com/r.git", undefined, { replace: true }],
+    ]);
+
+    vi.spyOn(current, "getPlatform").mockReturnValue(withoutComputer(getPlatform()));
+    expect(await redirectsFrom("/create/template?git_url=https://example.com/r.git", "user-1")).toEqual([]);
+    // The plain create form is still a page there.
+    expect(await redirectsFrom("/create", "user-1")).toEqual([
+      ["/account/user-1/create", undefined, { replace: true }],
+    ]);
+  });
+
+  it("lands a hub address that names another account on the open account's, where one account is all the page shows", async () => {
+    vi.spyOn(current, "getPlatform").mockReturnValue(withoutComputer(getPlatform()));
+
+    expect(await redirectsFrom("/account/user-2/workspaces/shared?from=mail", "user-1")).toEqual([
+      ["/account/user-1/workspaces/shared?from=mail", undefined, { replace: true }],
+    ]);
+  });
+
   it("lands a bare hub spelling on the window's account's hub, query intact", async () => {
     expect(await redirectsFrom("/create?git_url=https://example.com/r.git", "user-1")).toEqual([
       ["/account/user-1/create?git_url=https://example.com/r.git", undefined, { replace: true }],

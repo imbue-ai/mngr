@@ -9,7 +9,9 @@ actions claim "update everything that is behind", so they cover only
 import json
 import re
 import threading
+import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Final
 
 from flask import Blueprint
@@ -21,20 +23,20 @@ from pydantic import StrictInt
 from pydantic import ValidationError
 
 from imbue.imbue_common.frozen_model import FrozenModel
-from imbue.imbue_common.model_update import to_update
 from imbue.minds.desktop_client.kernel_fix import FORCEABLE_KERNEL_FIX_OUTCOMES
 from imbue.minds.desktop_client.kernel_fix import KERNEL_FIX_REFUSAL_MESSAGE_BY_OUTCOME
 from imbue.minds.desktop_client.kernel_fix import KernelFixDispatchOutcome
 from imbue.minds.desktop_client.minds_config import WorkspaceAutoUpdateMode
 from imbue.minds.desktop_client.minds_config import WorkspaceAutoUpdateOverride
+from imbue.minds.desktop_client.responses import make_newer_workspace_response
 from imbue.minds.desktop_client.responses import make_response
 from imbue.minds.desktop_client.settings.resolve import SettingsResolutionContext
 from imbue.minds.desktop_client.settings.resolve import resolve_auto_update_workspaces
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
 from imbue.minds.desktop_client.ui_models import UiWorkspaceAutoUpdateOverride
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdate
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFacts
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.update_service import DISPATCH_REFUSAL_MESSAGE_BY_OUTCOME
 from imbue.minds.desktop_client.update_service import SCHEDULE_REFUSAL_MESSAGE_BY_OUTCOME
 from imbue.minds.desktop_client.update_service import UpdateDispatch
@@ -45,6 +47,8 @@ from imbue.minds.desktop_client.update_service import WorkspaceUpdateService
 from imbue.minds.desktop_client.update_status import EMPTY_UPDATE_WINDOW_MESSAGE
 from imbue.minds.desktop_client.update_status import format_update_window
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
+from imbue.minds.desktop_client.workspace_update_state import build_update_row_state
 from imbue.minds.errors import MindError
 from imbue.minds.errors import MindsConfigError
 from imbue.mngr.errors import MngrError
@@ -109,41 +113,76 @@ class UiUpdateTargetRequest(FrozenModel):
     )
 
 
+class UiWatchRunRequest(FrozenModel):
+    """Body of a watch: the run on the front end's row, which it started through the workspace's own routes or
+    found already under way there."""
+
+    chat_agent_name: str = Field(min_length=1, description="The name of the run's chat, as the workspace named it")
+    chat_agent_id: str = Field(default="", description="The id the run's chat is opened by; '' when unknown")
+    run_started_at: datetime | None = Field(
+        description=(
+            "When the run began, as the workspace names it: its record's start, or when its chat was made for "
+            "a chat that has recorded no run yet; None for a run whose start the workspace did not name"
+        )
+    )
+
+
 class UiBulkUpdateRequest(FrozenModel):
     """Body of a bulk now/schedule action: which workspaces it covers."""
 
     agent_ids: tuple[str, ...] = Field(description="Workspaces the action covers")
 
 
-def build_workspace_updates_message(
+def build_workspace_update_facts_message(
     service: WorkspaceUpdateService,
     update_window: tuple[int, int],
     settings_context: SettingsResolutionContext,
     # The per-workspace skipped targets are facts about one workspace, not declared settings:
     # they live in the workspace itself, served from the install's cache while it is stopped.
     facts_cache: WorkspaceFactsCache | None,
-) -> UiWorkspaceUpdatesMessage:
-    """The store's composed state, plus the per-frame facts it does not hold."""
+    # Answers a value that moves when what a workspace should hold of its account's settings moves.
+    held_settings_fingerprint_of: Callable[[AgentId], str],
+    # The wall clock, in seconds, which the window of a handed-over schedule is placed by.
+    clock: Callable[[], float] = time.time,
+) -> UiWorkspaceUpdateFactsMessage:
+    """What the front end composes every workspace's update row from.
+
+    A workspace on a template from before workspaces held their own update settings is handed the state the
+    sweep keeps of it. Every other workspace is handed only what this computer alone knows: the front end
+    reads the rest through the workspace's own routes.
+    """
     ceiling_ref = service.settings_source.read_ceiling()
     is_auto_update_enabled = resolve_auto_update_workspaces(settings_context)
-    updates: dict[str, UiWorkspaceUpdate] = {}
-    for agent_id_str, state in service.state_store.snapshot().items():
+    now = clock()
+    facts: dict[str, UiWorkspaceUpdateFacts] = {}
+    for agent_id_str, known in service.state_store.facts_snapshot().items():
+        agent_id = AgentId(agent_id_str)
         # Each row's values are the workspace's own: its setting over its owning
         # account's, as the sweep that arms it reads them.
-        effective = service.settings_source.read_effective_auto_update(AgentId(agent_id_str))
-        updates[agent_id_str] = state.model_copy_update(
+        effective = service.settings_source.read_effective_auto_update(agent_id)
+        is_backup_configured = service.is_backup_configured(agent_id)
+        is_update_skipped = facts_cache is not None and facts_cache.get_skipped_target_ref(agent_id) == ceiling_ref
+        facts[agent_id_str] = UiWorkspaceUpdateFacts(
+            row_state=build_update_row_state(
+                known.row_slices,
+                is_auto_update_enabled=effective.is_enabled,
+                is_update_skipped=is_update_skipped,
+                is_backup_configured=is_backup_configured,
+                now=now,
+            )
+            if known.row_slices is not None
+            else None,
+            is_applying=known.is_applying,
+            kernel=known.kernel,
             # The SPA's no-backups confirmation keys on this, so the server never refuses.
-            to_update(state.field_ref().is_backup_configured, service.is_backup_configured(AgentId(agent_id_str))),
-            to_update(
-                state.field_ref().is_update_skipped,
-                facts_cache is not None and facts_cache.get_skipped_target_ref(AgentId(agent_id_str)) == ceiling_ref,
-            ),
-            to_update(state.field_ref().is_auto_update_enabled, effective.is_enabled),
-            to_update(state.field_ref().update_window, format_update_window(effective.window)),
-            to_update(state.field_ref().auto_update_override, _ui_override(effective.override)),
+            is_backup_configured=is_backup_configured,
+            is_auto_update_enabled=effective.is_enabled,
+            update_window=format_update_window(effective.window),
+            auto_update_override=_ui_override(effective.override),
+            held_settings_fingerprint=held_settings_fingerprint_of(agent_id),
         )
-    return UiWorkspaceUpdatesMessage(
-        updates=updates,
+    return UiWorkspaceUpdateFactsMessage(
+        facts=facts,
         update_window=format_update_window(update_window),
         update_window_start_hour=update_window[0],
         update_window_end_hour=update_window[1],
@@ -239,6 +278,9 @@ def _resolve_machine_request(agent_id: str) -> tuple[WorkspaceUpdateService, Age
     parsed_id = _parse_agent_id(agent_id)
     if service is None or parsed_id is None:
         return _error_response("Updates are not available", 503 if service is None else 400)
+    # Every one of these routes runs something inside the workspace, or changes what the app will run there.
+    if is_workspace_too_new(get_state().workspace_routes_client, parsed_id):
+        return make_newer_workspace_response()
     return service, parsed_id
 
 
@@ -444,6 +486,8 @@ def _eligible_bulk_ids(service: WorkspaceUpdateService, requested: tuple[str, ..
         if parsed_id is None:
             continue
         state = service.state_store.get(parsed_id)
+        if is_workspace_too_new(get_state().workspace_routes_client, parsed_id):
+            continue
         if state.is_update_offered and not state.is_run_in_flight and not state.is_decision_pending:
             eligible.append(parsed_id)
     return eligible
@@ -535,8 +579,40 @@ def _handle_dismiss_note(agent_id: str) -> Response:
     return _json_response({"ok": True})
 
 
+def _handle_watch_run(agent_id: str) -> Response:
+    """POST /ui/api/updates/<agent_id>/watch: an update is running in a workspace the front end reads for itself.
+
+    The backend holds recovery back while an update applies, which it can only do for a run it knows is in
+    flight. The sweep learns of a run from the run's own record, which the run's agent writes some time after
+    its chat is created, so the run is taken from what the front end says of it and followed from here on.
+    """
+    resolved = _resolve_machine_request(agent_id)
+    if isinstance(resolved, Response):
+        return resolved
+    service, parsed_id = resolved
+    body = request.get_json(silent=True, force=True)
+    try:
+        watch = UiWatchRunRequest.model_validate(body if isinstance(body, dict) else {})
+    except ValidationError as e:
+        logger.debug("Rejected a malformed watch body: {}", e)
+        return _error_response("Invalid JSON body", 400)
+    service.watch_run(
+        parsed_id,
+        chat_agent_name=watch.chat_agent_name,
+        chat_agent_id=watch.chat_agent_id,
+        run_started_at=watch.run_started_at,
+    )
+    return _json_response({"ok": True})
+
+
 def register_update_routes(blueprint: Blueprint) -> None:
     """Register this area's /ui/api routes on the shared /ui blueprint."""
+    # CLEANUP: the window sends each of these to the workspace's own routes, and calls these only for a workspace
+    # on a template from before them. Remove every route below but ``sign-in``, ``kernel-fix``, ``watch`` and the
+    # two that start an update (``now`` and ``bulk/now``), with its handler and the update service's method behind
+    # it, once SECURITY_FLOOR_VERSION reaches the first template release whose workspaces hold their own update
+    # settings. The two that start an update go once OLDEST_IN_PLACE_UPDATABLE_VERSION reaches that release:
+    # until then they are how a workspace on an older template is updated to one that has the routes.
     blueprint.add_url_rule("/api/updates/<agent_id>/now", view_func=_handle_update_now, methods=["POST"])
     blueprint.add_url_rule("/api/updates/<agent_id>/schedule", view_func=_handle_schedule_update, methods=["POST"])
     blueprint.add_url_rule(
@@ -550,5 +626,6 @@ def register_update_routes(blueprint: Blueprint) -> None:
     blueprint.add_url_rule(
         "/api/updates/<agent_id>/auto-update", view_func=_handle_set_auto_update_override, methods=["POST"]
     )
+    blueprint.add_url_rule("/api/updates/<agent_id>/watch", view_func=_handle_watch_run, methods=["POST"])
     blueprint.add_url_rule("/api/updates/bulk/now", view_func=_handle_bulk_now, methods=["POST"])
     blueprint.add_url_rule("/api/updates/bulk/schedule", view_func=_handle_bulk_schedule, methods=["POST"])

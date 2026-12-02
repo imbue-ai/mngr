@@ -1,6 +1,6 @@
 # The Imbue Studio embed contract
 
-Version: 19 (tracks `CONTRACT_VERSION` in
+Version: 20 (tracks `CONTRACT_VERSION` in
 `apps/minds/imbue/minds/desktop_client/static/embed_contract.js`)
 
 The Imbue Studio chrome (the "embedder") displays workspace content in a
@@ -12,9 +12,11 @@ which is the ONLY place either side may touch `postMessage` or register
 default-workspace-template enforce that confinement, so this file plus that
 module are the entire surface to review.
 
-The chrome page loads the module from `/_static/embed_contract.js`; the
-workspace UI (system_interface) bundles the same file, fetched at build time from
-the mngr commit the template pins into
+The chrome's front end bundles the module, importing that file from where it
+lives (`apps/minds/frontend/src/embedContract.ts`), so the chrome needs nothing
+served to it to speak the contract. The backend still serves the same file at
+`/_static/embed_contract.js`. The workspace UI (system_interface) bundles it
+too, fetched at build time from the mngr commit the template pins into
 `system/vendor/mngr-assets/apps/minds/imbue/minds/desktop_client/static/embed_contract.js`,
 so both sides always ship from one source of truth (skew is possible between
 releases; see Compatibility).
@@ -55,7 +57,7 @@ Payloads that carry ids are validated against conservative server-issued
 shapes on receive (and re-validated by anything that builds a URL from them);
 see the `*_PATTERN` constants in the module.
 
-## Message inventory (v19)
+## Message inventory (v20)
 
 ### workspace -> embedder
 
@@ -90,8 +92,8 @@ see the `*_PATTERN` constants in the module.
 | `minds:open-ai-keys-ack` | `{}` | An Imbue Studio chrome is present and has opened (or will open) the mint modal. With no chrome (direct share visit) no ack arrives and the workspace shows its fallback text. |
 | `minds:permission-resolutions` | `{ resolutions }` | Permission-request verdicts, `{ requestId, resolution }` each. Sent as the workspace's recent-verdicts snapshot when its frame (re)loads, and with one entry the moment the user resolves a request. |
 | `minds:provider-sign-in-ack` | `{ relay, reason? }` | Answer to `minds:provider-sign-in`: `relay` is true when the embedder is listening for the callback and opened the page, false when it cannot relay. `reason` says why not: `port_taken` (something already answers on the callback port), `no_forward_channel`, or `no_browser`. With no chrome no ack arrives; the workspace treats that as false and offers its manual flow. |
-| `minds:focus-chat` | `{ chatId? }` | The user opened a chat's notification; show that chat. Which window it lands in is the workspace's choice. Without `chatId`, show the chat root window: a released chrome that enters a new workspace while its welcome chat is still being seeded sends that as the workspace announces itself, so the provider chooser can come up before the welcome chat exists, and only to a workspace whose `minds:workspace-ready` carried `reportsProviderChooserOnScreen: true`. The current chrome seeds the welcome chat before it enters the workspace, so it always names the chat. Sent only after the workspace announces `minds:workspace-ready`; fire-and-forget from there (no ack). |
-| `minds:embedder-capabilities` | `{ canPopOut, opensExternalLinks?, opensCustomSchemeLinks?, opensLocalFiles?, immersive?, washesFirstRunExit?, opensWorkspaceSettings?, showsCoachMarks? }` | What this chrome can do, sent right after `minds:workspace-ready`. `opensExternalLinks: true` says it takes `minds:open-external`, and `opensCustomSchemeLinks: true` that it takes custom-scheme links there too; `false` or absent means the workspace opens those links itself. `opensLocalFiles: true` says it takes `minds:open-local-files`; `false` or absent means it does not. `immersive: true` says it takes `minds:immersive-request`; `false` or absent means the workspace hides its immersive control. `washesFirstRunExit: true` says it covers the window in the workspace's color on `minds:first-run-provider-step`'s `isPending: false`; `false` or absent means the workspace takes its provider page down at once. `opensWorkspaceSettings: true` says it takes `minds:open-workspace-settings`; `false` or absent means it does not. `showsCoachMarks: true` says it draws the bubble `minds:open-share-settings`'s `coachMark` asks for; `false` or absent means it does not. A workspace that never receives it (an older chrome, a plain browser) keeps its pull-out gesture off, opens external links itself, offers no way to reach the Local files settings or the workspace settings, never asks for immersive mode, and offers no suggestion that needs the chrome to draw. |
+| `minds:focus-chat` | `{ chatId? }` | The user opened a chat's notification; show that chat. Which window it lands in is the workspace's choice. Without `chatId`, show the chat root window: a released chrome that enters a new workspace while its welcome chat is still being seeded sends that as the workspace announces itself, so the provider chooser can come up before the welcome chat exists, and only to a workspace whose `minds:workspace-ready` carried `reportsProviderChooserOnScreen: true`. The current chrome sends none as it enters a new workspace: the workspace opens its own first chat and puts it on screen itself. Sent only after the workspace announces `minds:workspace-ready`; fire-and-forget from there (no ack). |
+| `minds:embedder-capabilities` | `{ canPopOut, opensExternalLinks?, opensCustomSchemeLinks?, opensLocalFiles?, immersive?, washesFirstRunExit?, opensWorkspaceSettings?, showsCoachMarks?, declinesProviderRelay? }` | What this chrome can do, sent right after `minds:workspace-ready`. `opensExternalLinks: true` says it takes `minds:open-external`, and `opensCustomSchemeLinks: true` that it takes custom-scheme links there too; `false` or absent means the workspace opens those links itself. `opensLocalFiles: true` says it takes `minds:open-local-files`; `false` or absent means it does not. `immersive: true` says it takes `minds:immersive-request`; `false` or absent means the workspace hides its immersive control. `washesFirstRunExit: true` says it covers the window in the workspace's color on `minds:first-run-provider-step`'s `isPending: false`; `false` or absent means the workspace takes its provider page down at once. `opensWorkspaceSettings: true` says it takes `minds:open-workspace-settings`; `false` or absent means it does not. `showsCoachMarks: true` says it draws the bubble `minds:open-share-settings`'s `coachMark` asks for; `false` or absent means it does not. `declinesProviderRelay: true` says it relays no provider sign-in, so the workspace sends it no `minds:provider-sign-in` and opens the sign-in's page itself; `false` or absent means the workspace asks for a relay of each sign-in. A workspace that never receives it (an older chrome, a plain browser) keeps its pull-out gesture off, opens external links itself, offers no way to reach the Local files settings or the workspace settings, never asks for immersive mode, and offers no suggestion that needs the chrome to draw. |
 | `minds:tear-out` | `{ windowId, phase }` | A step of the title-bar drag the embedder watches: `"out"` (the cursor left the Imbue Studio window by the tear-out distance and a popout follows it; the shell detaches the window, saved at once so the popout's own shell reads it, and hides it), `"in"` (the cursor came back and the popout is gone; the shell brings the window back and shows it again), or `"released"` (the button came up while out; the shell ends its gesture, the detach already saved). A word that lands after the shell's own release of the drag still stands (see `minds:window-drag-ended`). |
 | `minds:reattach-window` | `{ windowId, frame? }` | Return a pulled-out window to the desktop, shown and raised: at `frame` (`{ x, y, width, height }` in fractions of the workspace surface, which is the frame's whole viewport; the receiver maps it onto its own backdrop and clamps it) when given, else at its kept frame. This desktop app sends no `frame`. |
 | `minds:open-link` | `{ url }` | Open this link where the workspace opens it: for a local URL, the window of the app whose `<label>.localhost` host it is on, or of the app registered at its port when its host is `localhost`, `127.0.0.1`, or `[::1]`, else the in-workspace browser; the app's own window for one of this workspace's app addresses, its share addresses included; a refusal notice for another workspace's address; an external link in the app of the workspace registered for it, else back out with `minds:open-external`. `url` is an absolute `http:`, `https:`, `mailto:`, `tel:` or custom-scheme URL of at most `MAX_OPEN_LINK_URL_LENGTH` (8192) characters. The desktop app sends it in place of opening a popup (`target="_blank"`, `window.open`) the workspace's page asked for, or of an external page replacing one of the workspace's frames, and only to a page that announced `opensLinks: true`; a custom-scheme link, only to one that announced `opensCustomSchemeLinks: true` too. |
@@ -123,7 +125,9 @@ flips the workspace's in-chat cards to their verdicts without waiting for the
 agent transcript's own resolution message to make the round trip, and the
 transcript's classified resolution takes over once it lands. The single-entry
 send goes exclusively to the frame showing the workspace that ASKED (the
-chrome knows, from the request's agent id); the load-time snapshot is what
+chrome knows, from the request's card, which names the workspace on the
+request's host and not the agent id the request carries); the load-time
+snapshot is what
 makes missing it harmless: the workspace's verdict cache is page-scoped, so
 whenever the chrome (re)loads a frame it pushes that workspace's newest
 verdicts from the desktop client's response event log
@@ -364,3 +368,12 @@ payloads -- to the console.
   chrome to draw (the phone one, and the one whose card sits under the
   chrome's permissions button, which the chrome rings on `highlight-chrome`);
   a v19 chrome facing an older workspace is never sent a mark.
+- **20** -- added the optional `declinesProviderRelay` field on
+  `embedder-capabilities`: a chrome with no computer behind it (Imbue Studio in
+  a browser) cannot listen for a provider sign-in's callback on the user's
+  computer, and says so before any sign-in. The workspace then sends it no
+  `provider-sign-in`, and opens the sign-in's page in a browser tab itself, at
+  the click that asks for the sign-in. A v20 workspace facing an older chrome
+  never hears the capability and asks for a relay of each sign-in, as before; a
+  v20 chrome facing an older workspace is asked as before and answers that it
+  cannot relay.

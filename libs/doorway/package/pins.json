@@ -1,0 +1,48 @@
+{
+  "node": {
+    "version": "24.22.3",
+    "builds": [
+      {
+        "platform": "linux-x64",
+        "sha256": "061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"
+      },
+      {
+        "platform": "linux-arm64",
+        "sha256": "261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8"
+      }
+    ]
+  },
+  "curl_shims": {
+    "repository": "imbue-ai/latchkey-curl-shims",
+    "version": "v0.7.1",
+    "builds": [
+      {
+        "uname_pattern": "x86_64",
+        "triple": "x86_64-unknown-linux-musl",
+        "sha256": "4fe0d4d5efe8984823433210cfaa41d2a1174c6631a82391f2f8fc3a7e8a659f"
+      },
+      {
+        "uname_pattern": "aarch64|arm64",
+        "triple": "aarch64-unknown-linux-musl",
+        "sha256": "2c80c34094a23fff8c0460cfe24faabe098fb2dfe6f54fe5e206feece1d50080"
+      }
+    ]
+  },
+  "plugins": [
+    {
+      "name": "garmin",
+      "repository": "imbue-ai/latchkey-garmin",
+      "commit": "0928ac064ab8ad33bb365ed492556cc72b736aec"
+    },
+    {
+      "name": "spotify",
+      "repository": "imbue-ai/latchkey-spotify",
+      "commit": "63bfa68f120a54ffa428dc9ad24016b47626eb16"
+    },
+    {
+      "name": "strava",
+      "repository": "imbue-ai/latchkey-strava",
+      "commit": "58a606f352e0bf233133f567df7e2f37eb28cb45"
+    }
+  ]
+}

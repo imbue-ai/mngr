@@ -23,6 +23,8 @@ import {
   recoveryRoute,
 } from "../../models/create";
 import { onboardingProgress } from "../../models/onboarding";
+import { backupBadgeFor } from "../../models/backupState";
+import { isWorkspaceRunning } from "../../models/heldSettings";
 import {
   REPORT_CONFIRMATION,
   type SharedApp,
@@ -47,9 +49,10 @@ import {
 import { showErrorDialog, titledError } from "../../models/errorDialog";
 import { errorFromException, errorFromResponse, fallbackErrorSentence } from "../../models/errors";
 import type { RequestOutcome } from "../../models/errors";
-import { defaultFetchJson } from "../../models/workspaceOptions";
+import { askComputer } from "../../platform/adapter";
+import { getPlatform } from "../../platform/current";
 import { webLogin } from "../../models/webLogin";
-import type { UiAccountEntry, UiWorkspaceEntry } from "../../channel/messages";
+import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messages";
 import type {
   UiAccountProvidersEntry,
   UiConnectionEntry,
@@ -78,7 +81,7 @@ import {
   fetchLocalProfiles,
   redrawingLocalProfilesLoader,
 } from "./create/CloudAccountsModal";
-import { Button } from "../components/Button";
+import { Button, ButtonSubmit } from "../components/Button";
 import { Card } from "../components/Card";
 import { ErrorNotice, restartAppActions, updateAppActions } from "../components/ErrorDisplay";
 import { Icon16 } from "../components/Icon";
@@ -105,6 +108,7 @@ import {
   isSpinningBadgeLabel,
   isOutageExplainedByDevice,
   keyStateChipFor,
+  recordSyncChipFor,
   lifecycleConfirmation,
   lifecycleFailureError,
   livenessBadgeFor,
@@ -311,6 +315,9 @@ export function homeTabsFor(invitationCount: number, hasDeclined: boolean): TabS
 }
 
 function loadExtras(state: LandingState): void {
+  // The extras are what the user's computer keeps beside the list; where
+  // there is none, the list is all the page has.
+  if (!getPlatform().capabilities.hasComputer) return;
   const accountId = getAppContext().shell.accountId;
   state.requestedExtrasAccountId = accountId;
   fetchLandingExtras(accountId)
@@ -449,32 +456,20 @@ export const LandingPage: m.ClosureComponent = () => {
   }
 
   function submitSyncUnlock(): void {
+    if (state.isUnlockPending) return;
     state.isUnlockPending = true;
     state.unlockError = "";
-    fetch("/_chrome/sync-unlock", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: state.unlockPassword }),
-    })
-      .then(async (response) => ({
-        status: response.status,
-        data: (await response.json()) as { ok?: boolean; error?: string },
-      }))
-      .then((result) => {
+    // The banner asks nothing about the device, and the platform that draws it keeps the key there anyway.
+    void getPlatform()
+      .account.masterPassword.unlock(getAppContext().shell.accountId, state.unlockPassword, false)
+      .then((unlocked) => {
         state.isUnlockPending = false;
-        if (result.status === 200 && result.data.ok) {
+        if (unlocked.ok) {
           state.unlockPassword = "";
           loadExtras(state);
         } else {
-          state.unlockError =
-            result.data.error ?? "That password did not unlock any account.";
+          state.unlockError = unlocked.refusal.message;
         }
-        m.redraw();
-      })
-      .catch(() => {
-        state.isUnlockPending = false;
-        state.unlockError = "The unlock request failed (network error).";
         m.redraw();
       });
   }
@@ -483,11 +478,7 @@ export const LandingPage: m.ClosureComponent = () => {
     const hostId = entry.host_id ?? "";
     if (!hostId) return;
     state.removedHostIds.add(hostId);
-    void defaultFetchJson("/_chrome/workspaces/remove-record", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ host_id: hostId }),
-    }).then((outcome) => {
+    void getPlatform().account.workspaceRecords.remove(hostId).then((outcome) => {
       if (!outcome.ok) {
         state.removedHostIds.delete(hostId);
         const failure = removeRecordFailureFor(outcome);
@@ -512,9 +503,9 @@ export const LandingPage: m.ClosureComponent = () => {
   function recheckConnection(entry: UiConnectionEntry): void {
     if (state.recheckingConnectionInstances.has(entry.instance)) return;
     state.recheckingConnectionInstances.add(entry.instance);
-    void defaultFetchJson(`/api/v1/desktop/cloud-accounts/${encodeURIComponent(entry.instance)}/recheck`, {
-      method: "POST",
-    }).then((outcome) => {
+    void askComputer(getPlatform(), "hasLocalProviders", (computer) =>
+      computer.cloudAccounts.recheck(entry.instance),
+    ).then((outcome) => {
       state.recheckingConnectionInstances.delete(entry.instance);
       if (!outcome.ok) {
         console.error("Failed to re-check connection", entry.instance, outcome.status, outcome.body);
@@ -545,9 +536,9 @@ export const LandingPage: m.ClosureComponent = () => {
     if (!isConfirmed || state.removingConnectionInstances.has(entry.instance))
       return;
     state.removingConnectionInstances.add(entry.instance);
-    void defaultFetchJson(`/api/v1/desktop/cloud-accounts/${encodeURIComponent(entry.instance)}`, {
-      method: "DELETE",
-    }).then((outcome) => {
+    void askComputer(getPlatform(), "hasLocalProviders", (computer) =>
+      computer.cloudAccounts.remove(entry.instance),
+    ).then((outcome) => {
       if (!outcome.ok) {
         state.removingConnectionInstances.delete(entry.instance);
         console.error("Failed to remove connection", entry.instance, outcome.status, outcome.body);
@@ -615,16 +606,44 @@ export const LandingPage: m.ClosureComponent = () => {
       getAppContext().stores.updates.isApplying(entry.id),
     );
     if (question !== null && !window.confirm(question)) return;
-    m.route.set(recoveryRoute(entry.id, `/goto/${entry.id}/`, "restart"));
+    m.route.set(recoveryRoute(entry.id, getPlatform().workspace.addresses.entryUrl(entry.id), "restart"));
   }
 
   function openInNewWindow(entry: UiWorkspaceEntry): void {
     if (electronBridge.isDesktop) {
       electronBridge.openWorkspaceInNewWindow(entry.id);
     } else {
-      const forwardOrigin = getAppContext().shell.mngrForwardOrigin;
-      window.open(`${forwardOrigin}/goto/${entry.id}/`, "_blank", "noopener");
+      window.open(getPlatform().workspace.addresses.tabUrl(entry.id), "_blank", "noopener");
     }
+  }
+
+  /** What opening a workspace beside this window is called: outside the desktop app the browser opens a tab. */
+  function newWindowLabel(): string {
+    return electronBridge.isDesktop ? "Open in new window" : "Open in new tab";
+  }
+
+  /** The card's control that opens its workspace beside this window. Outside the desktop app it is a link to a
+   * new tab, so the browser's own ways of opening a link work on it. */
+  function newWindowControl(entry: UiWorkspaceEntry): m.Children {
+    const attrs = { "data-card-action": "new-window" };
+    const label = newWindowLabel();
+    if (electronBridge.isDesktop)
+      return cardIconButton(label, "arrow-up-right", () => openInNewWindow(entry), { attrs });
+    return m(
+      "a",
+      {
+        href: getPlatform().workspace.addresses.tabUrl(entry.id),
+        target: "_blank",
+        rel: "noopener",
+        "aria-label": label,
+        "data-tooltip": label,
+        class: CARD_ICON_BUTTON_CLASS,
+        // The card under the link opens the workspace in this tab.
+        onclick: (event: MouseEvent) => event.stopPropagation(),
+        ...attrs,
+      },
+      m(Icon16, { name: "arrow-up-right" }),
+    );
   }
 
   function openSettings(entry: UiWorkspaceEntry): void {
@@ -684,6 +703,26 @@ export const LandingPage: m.ClosureComponent = () => {
     );
     if (label === null) return null;
     return badge(label, { "data-badge": "health", extra: "landing-health-badge" });
+  }
+
+  /** A workspace whose changes this computer has not been able to sync to its account for some time says so,
+   * with the reason on its tooltip. */
+  function recordSyncBadge(entry: UiWorkspaceEntry): m.Children {
+    const chip = recordSyncChipFor(entry.record_sync_failure ?? "");
+    if (chip === null) return null;
+    return badge(chip.label, { "data-badge": "record-sync", "data-tooltip": chip.tooltip });
+  }
+
+  /** A running workspace whose own setup of its backups failed, or awaits storage, says that they are not
+   * running. A stopped one's last reading says nothing of now. */
+  function backupBadge(entry: UiWorkspaceEntry): m.Children {
+    if (!isWorkspaceRunning(entry)) return null;
+    const notRunning = backupBadgeFor(getPlatform().workspace.readings.backupsOf(entry.id));
+    if (notRunning === null) return null;
+    return badge(notRunning.label, {
+      "data-badge": "backups",
+      "data-tooltip": notRunning.tooltip,
+    });
   }
 
   function rowUpdateBadge(agentId: string): UpdateBadge | null {
@@ -769,25 +808,28 @@ export const LandingPage: m.ClosureComponent = () => {
       [
         m("span", `Updated to ${displayVersion(version)}.`),
         chatAgentId ? openRunChatButton(entry.id, chatAgentId) : null,
-        m(
-          Button,
-          {
-            variant: "ghost",
-            "aria-label": "Dismiss",
-            onclick: () => {
-              state.dismissedNoteKeys.add(noteKey);
-              void updates.dismissNote(entry.id).then((result) => {
-                // Put it back on a refusal rather than have the note vanish this
-                // session and return next launch with nothing said.
-                if (!result.isOk) {
-                  state.dismissedNoteKeys.delete(noteKey);
-                  m.redraw();
-                }
-              });
-            },
-          },
-          "Dismiss",
-        ),
+        // The dismissal is recorded on the user's computer.
+        getPlatform().capabilities.hasComputer
+          ? m(
+              Button,
+              {
+                variant: "ghost",
+                "aria-label": "Dismiss",
+                onclick: () => {
+                  state.dismissedNoteKeys.add(noteKey);
+                  void updates.dismissNote(entry.id).then((result) => {
+                    // Put it back on a refusal rather than have the note vanish this
+                    // session and return next launch with nothing said.
+                    if (!result.isOk) {
+                      state.dismissedNoteKeys.delete(noteKey);
+                      m.redraw();
+                    }
+                  });
+                },
+              },
+              "Dismiss",
+            )
+          : null,
       ],
     );
   }
@@ -947,6 +989,9 @@ export const LandingPage: m.ClosureComponent = () => {
 
   /** The menu's Backups entry for a row, or null when its backups page is not offered. */
   function backupsMenuItem(entry: UiWorkspaceEntry, liveness: MindLiveness | ""): CardMenuItem | null {
+    // A row offers the entry where the workspace cannot be asked for its
+    // backups, which only this computer's own restic then lists.
+    if (!getPlatform().capabilities.hasBackupServiceCheck) return null;
     const backups = backupsControlFor(entry, liveness);
     if (!backups.isShown) return null;
     return {
@@ -1071,7 +1116,7 @@ export const LandingPage: m.ClosureComponent = () => {
     const facts: CardMenuFact[] = entry.provider_label ? [{ label: "Host:", value: entry.provider_label }] : [];
     const menuItems: CardMenuItem[] = [];
     if (isOpenable)
-      menuItems.push({ icon: "arrow-up-right", label: "Open in new window", onSelect: () => openInNewWindow(entry) });
+      menuItems.push({ icon: "arrow-up-right", label: newWindowLabel(), onSelect: () => openInNewWindow(entry) });
     if (runControl !== null)
       menuItems.push({
         icon: runControl.icon,
@@ -1093,19 +1138,17 @@ export const LandingPage: m.ClosureComponent = () => {
                 isDisabled: runControl.isDisabled,
                 attrs: { "data-run-control": runControl.icon },
               }),
-          isOpenable
-            ? cardIconButton("Open in new window", "arrow-up-right", () => openInNewWindow(entry), {
-                attrs: { "data-card-action": "new-window" },
-              })
-            : null,
+          isOpenable ? newWindowControl(entry) : null,
           m(CardMenu, { facts, items: menuItems }),
         ]),
         cardBadges([
           keyChip === null
             ? null
             : badge(keyChip.label, { "data-tooltip": keyChip.tooltip, extra: "landing-key-state-chip" }),
+          recordSyncBadge(entry),
           supportsShutdown ? livenessBadge(liveness, entry.stop_kind ?? "") : null,
           healthBadge(entry, liveness),
+          backupBadge(entry),
           updateBadge(entry),
         ]),
         note,
@@ -1143,7 +1186,11 @@ export const LandingPage: m.ClosureComponent = () => {
           : "Create failed";
     return cardFrame(
       entry,
-      { onOpen: () => m.route.set(`/creating/${entry.id}`), attrs: { "data-row-kind": "create-attempt" } },
+      {
+        // A create this window cannot enter, because another client is making the workspace, offers nothing.
+        onOpen: (entry.is_remote ?? false) ? null : () => m.route.set(`/creating/${entry.id}`),
+        attrs: { "data-row-kind": "create-attempt" },
+      },
       [cardTop(entry.name, [], "text-secondary"), cardBadges([badge(label)])],
     );
   }
@@ -1205,6 +1252,7 @@ export const LandingPage: m.ClosureComponent = () => {
             : chip.error !== null
               ? remoteErrorChip(entry, chip, chip.error, tile.state)
               : badge(chip.label, { "data-tooltip": chip.tooltip, "data-remote-state": tile.state }),
+          recordSyncBadge(entry),
         ]),
       ],
     );
@@ -1545,6 +1593,14 @@ export const LandingPage: m.ClosureComponent = () => {
     );
   }
 
+  /** What a section says in place of its rows while they have not been read. */
+  function loadingLine(id: string, text: string): m.Children {
+    return m("p", { class: "flex items-center justify-center gap-2 text-tertiary py-6", id }, [
+      m(Spinner, { size: "sm" }),
+      text,
+    ]);
+  }
+
   /**
    * The grid's last card: Add workspace, a dashed card the size of the
    * others, or Sign in on a signed-out account's hub, where nothing new can be
@@ -1622,14 +1678,20 @@ export const LandingPage: m.ClosureComponent = () => {
       sectionHead("Workspaces shared with you"),
       workspaceShares.length > 0
         ? m("div", { class: CARD_GRID_CLASS }, workspaceShares.map((entry) => guestCard(entry)))
-        : emptyBox("Nothing has been shared with you yet."),
+        : // A listing nothing has answered yet is not an empty one, and the workspaces list can arrive before it.
+          getAppContext().stores.workspaces.isSharedListingRead
+          ? emptyBox("Nothing has been shared with you yet.")
+          : loadingLine("landing-loading-shared", "Loading workspaces shared with you..."),
       sharedErrorLine(),
       pastedLinkInput("workspace"),
     ]);
   }
 
   function ownAppsSection(liveEntries: readonly UiWorkspaceEntry[]): m.Children {
-    const { shell } = getAppContext();
+    const { shell, stores } = getAppContext();
+    // A row carries its apps once they are known, so one without them is a workspace still being read, and a list
+    // nothing has answered yet holds no rows at all: neither is an account with no apps.
+    const isReading = !stores.workspaces.isLoaded || liveEntries.some((entry) => entry.apps === undefined);
     const icons: m.Children[] = [];
     for (const entry of liveEntries) {
       // The icon follows the card: a workspace whose card is not clickable has no app to open either.
@@ -1654,7 +1716,9 @@ export const LandingPage: m.ClosureComponent = () => {
       sectionHead("Your apps", { isFirst: true }),
       icons.length > 0
         ? m("div", { class: "flex flex-wrap gap-x-4 gap-y-6" }, icons)
-        : emptyBox("No apps yet. Describe an app in a workspace's chat and it appears here.", { id: "landing-no-own-apps" }),
+        : isReading
+          ? loadingLine("landing-loading-own-apps", "Loading your apps...")
+          : emptyBox("No apps yet. Describe an app in a workspace's chat and it appears here.", { id: "landing-no-own-apps" }),
     ]);
   }
 
@@ -1990,7 +2054,10 @@ export const LandingPage: m.ClosureComponent = () => {
     onupdate() {
       // The component instance survives a hub-to-hub navigation (same route
       // pattern, new account segment), so the account change is caught here.
-      if (getAppContext().shell.accountId !== state.requestedExtrasAccountId) {
+      if (
+        getPlatform().capabilities.hasComputer &&
+        getAppContext().shell.accountId !== state.requestedExtrasAccountId
+      ) {
         loadExtras(state);
       }
       redirectToStartFlowIfDue();
@@ -2001,6 +2068,7 @@ export const LandingPage: m.ClosureComponent = () => {
     },
     view() {
       const { stores, shell } = getAppContext();
+      const capabilities = getPlatform().capabilities;
       pickTabForDeepLink();
       const allEntries = stores.workspaces.workspaces;
       // Someone else's workspaces are listed in their own sections, never as
@@ -2036,12 +2104,17 @@ export const LandingPage: m.ClosureComponent = () => {
       // refetch lands, and their restorable answer is that account's.
       const windowExtras =
         state.extrasAccountId === shell.accountId ? extras : null;
+      // Whether discovery has finished is one of the extras: a platform that
+      // keeps none has nothing to wait for, and an empty list is just empty.
       const isDiscovering =
+        capabilities.hasComputer &&
         !hasRows &&
         !state.isExtrasFailed &&
         (windowExtras === null ||
           !windowExtras.is_discovery_complete ||
           windowExtras.has_restorable_workspaces);
+      // A list nothing has answered yet holds no rows, which is not an account with none.
+      const isListUnread = !hasRows && !stores.workspaces.isLoaded;
       const isSignedIn = stores.accounts.isSignedIn(shell.accountId);
 
       const sharedRows = homeSharedRows(allEntries, state.pendingDeclinedKeys);
@@ -2070,9 +2143,11 @@ export const LandingPage: m.ClosureComponent = () => {
         ];
         const yourWorkspaces = m("section", { "data-home-section": "own-workspaces" }, [
           sectionHead("Your workspaces", { isFirst: true }),
-          isDiscovering
-            ? m("p", { class: "text-tertiary text-center py-6", id: "landing-discovering" }, "Discovering workspaces...")
-            : null,
+          isListUnread
+            ? loadingLine("landing-loading-workspaces", "Loading your workspaces...")
+            : isDiscovering
+              ? m("p", { class: "text-tertiary text-center py-6", id: "landing-discovering" }, "Discovering workspaces...")
+              : null,
           m("div", { class: CARD_GRID_CLASS }, [workspaceCards, createCard()]),
           m(
             "div",
@@ -2081,8 +2156,7 @@ export const LandingPage: m.ClosureComponent = () => {
               "a",
               {
                 id: "landing-destroyed",
-                class:
-                  "inline-flex items-center gap-2 type-helper text-tertiary hover:text-primary no-underline",
+                class: "inline-flex items-center gap-2 type-helper text-tertiary hover:text-primary no-underline",
                 ...routeLinkAttrs(shell.hubRoute("/workspaces/destroyed")),
               },
               m("span", "Recently destroyed workspaces"),
@@ -2092,7 +2166,7 @@ export const LandingPage: m.ClosureComponent = () => {
         return [
           yourWorkspaces,
           isSignedIn ? sharedWorkspacesSection(sharedRows.workspaceShares) : null,
-          providersPanel(),
+          capabilities.hasLocalProviders ? providersPanel() : null,
         ];
       }
       function appsTabSections(): m.Children[] {
@@ -2132,32 +2206,42 @@ export const LandingPage: m.ClosureComponent = () => {
                   { class: "type-body text-primary" },
                   `Enter your master password to unlock synced workspaces for ${extras.locked_account_emails.join(", ")}.`,
                 ),
-                m("div", { class: "flex items-center gap-2" }, [
-                  m("input", {
-                    type: "password",
-                    id: "sync-unlock-password",
-                    autocomplete: "current-password",
-                    placeholder: "master password",
-                    class:
-                      "h-[34px] px-3 rounded-full type-body bg-fill-subtle text-primary",
-                    value: state.unlockPassword,
-                    oninput: (event: InputEvent) => {
-                      state.unlockPassword = (
-                        event.target as HTMLInputElement
-                      ).value;
+                m(
+                  "form",
+                  {
+                    id: "sync-unlock-form",
+                    class: "flex items-center gap-2",
+                    onsubmit: (event: Event) => {
+                      event.preventDefault();
+                      submitSyncUnlock();
                     },
-                  }),
-                  m(
-                    Button,
-                    {
-                      variant: "secondary",
-                      id: "sync-unlock-btn",
-                      disabled: state.isUnlockPending,
-                      onclick: submitSyncUnlock,
-                    },
-                    "Unlock",
-                  ),
-                ]),
+                  },
+                  [
+                    m("input", {
+                      type: "password",
+                      id: "sync-unlock-password",
+                      autocomplete: "current-password",
+                      placeholder: "master password",
+                      class:
+                        "h-[34px] px-3 rounded-full type-body bg-fill-subtle text-primary",
+                      value: state.unlockPassword,
+                      oninput: (event: InputEvent) => {
+                        state.unlockPassword = (
+                          event.target as HTMLInputElement
+                        ).value;
+                      },
+                    }),
+                    m(
+                      ButtonSubmit,
+                      {
+                        variant: "secondary",
+                        id: "sync-unlock-btn",
+                        disabled: state.isUnlockPending,
+                      },
+                      "Unlock",
+                    ),
+                  ],
+                ),
                 state.unlockError
                   ? m(
                       "p",
@@ -2171,22 +2255,26 @@ export const LandingPage: m.ClosureComponent = () => {
               ]),
             ])
           : null,
-        hasRows || isDiscovering ? null : otherAccountsNotice(otherAccountsOfWindow()),
+        hasRows || isDiscovering || !capabilities.hasMultipleAccounts
+          ? null
+          : otherAccountsNotice(otherAccountsOfWindow()),
         m("div", { class: "mb-8" }, m(TabStrip, { tabs, selected: tab, onSelect: (id) => pickTab(id as HomeTab), label: "Home" })),
         m(
           "div",
           { class: "flex flex-col gap-12", "data-home-tab-panel": tab },
           tab === "workspaces" ? workspacesTabSections() : tab === "apps" ? appsTabSections() : invitationsTabSections(),
         ),
-        m(CloudAccountsModal, {
-          state: state.connectionModal,
-          regionOptionsByBackend:
-            state.formDefaults?.region_options_by_launch_mode ?? {},
-          backends: state.formDefaults?.connection_backends ?? [],
-          ownerOptions: getAppContext().stores.providers.connectionOwnerOptions(),
-          // The panel re-renders from the next providers frame (the materializer bounces discovery).
-          onAccountAdded: () => m.redraw(),
-        }),
+        capabilities.hasLocalProviders
+          ? m(CloudAccountsModal, {
+              state: state.connectionModal,
+              regionOptionsByBackend:
+                state.formDefaults?.region_options_by_launch_mode ?? {},
+              backends: state.formDefaults?.connection_backends ?? [],
+              ownerOptions: getAppContext().stores.providers.connectionOwnerOptions(),
+              // The panel re-renders from the next providers frame (the materializer bounces discovery).
+              onAccountAdded: () => m.redraw(),
+            })
+          : null,
         m("div", { class: "h-20", "aria-hidden": "true" }),
       ]);
     },

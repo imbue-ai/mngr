@@ -3,8 +3,8 @@
 Workspace-creation tests build their Docker workspace from a DEFAULT_WORKSPACE_TEMPLATE
 working tree. To let an Imbue Studio change be tested against its paired DEFAULT_WORKSPACE_TEMPLATE
 change, this module clones the *paired* DEFAULT_WORKSPACE_TEMPLATE branch (the default-workspace-template-remote
-branch whose name matches the current mngr branch, else DEFAULT_WORKSPACE_TEMPLATE ``main``). The
-workspace container runs the mngr that tree pins.
+branch whose name matches the current mngr branch, else the one matching the pull request's base branch,
+else DEFAULT_WORKSPACE_TEMPLATE ``main``). The workspace container runs the mngr that tree pins.
 
 The materialize step runs where git works -- the CI runner (before the snapshot
 image is staged) or a local machine -- never inside the crippled snapshot
@@ -18,6 +18,7 @@ script can import it on the runner without pulling in the Electron toolchain.
 
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -95,6 +96,24 @@ def _current_mngr_branch() -> str | None:
     if not branch or branch == "HEAD":
         return None
     return branch
+
+
+def _pull_request_base_branch() -> str | None:
+    """The branch a pull request targets, from ``GITHUB_BASE_REF``; None outside a pull_request run."""
+    return os.environ.get("GITHUB_BASE_REF") or None
+
+
+def choose_paired_template_ref(candidates: tuple[str | None, ...], has_branch: Callable[[str], bool]) -> str:
+    """The first of ``candidates`` the template remote has, else ``main``.
+
+    A pull request into an integration branch has no template branch of its own
+    name, and template ``main`` need not work with that integration branch, so
+    the base branch comes before ``main``.
+    """
+    for candidate in candidates:
+        if candidate is not None and has_branch(candidate):
+            return candidate
+    return _DEFAULT_WORKSPACE_TEMPLATE_FALLBACK_BRANCH
 
 
 def _default_workspace_template_remote_has_branch(branch: str) -> bool:
@@ -176,7 +195,8 @@ def materialize_paired_default_workspace_template_worktree(
     """Materialize a paired-branch DEFAULT_WORKSPACE_TEMPLATE working tree at ``destination`` if absent.
 
     Clones the paired DEFAULT_WORKSPACE_TEMPLATE branch (``mngr_branch`` or :func:`_current_mngr_branch`
-    if it exists on the DEFAULT_WORKSPACE_TEMPLATE remote, else ``main``), writes the pytest config
+    if it exists on the DEFAULT_WORKSPACE_TEMPLATE remote, else the pull request's base branch if it
+    exists there, else ``main``), writes the pytest config
     opt-in, and commits it so the create flow's ``git checkout -B <branch> FETCH_HEAD`` transfers
     it into the workspace container cleanly (FETCH_HEAD is aligned to the commit so that checkout
     is a content-preserving no-op). The workspace runs the mngr the template pins.
@@ -195,10 +215,9 @@ def materialize_paired_default_workspace_template_worktree(
         return _read_materialized_worktree(destination, ref=current_worktree_branch(destination))
 
     mngr_branch = mngr_branch if mngr_branch is not None else _current_mngr_branch()
-    if mngr_branch is not None and _default_workspace_template_remote_has_branch(mngr_branch):
-        default_workspace_template_ref = mngr_branch
-    else:
-        default_workspace_template_ref = _DEFAULT_WORKSPACE_TEMPLATE_FALLBACK_BRANCH
+    default_workspace_template_ref = choose_paired_template_ref(
+        (mngr_branch, _pull_request_base_branch()), _default_workspace_template_remote_has_branch
+    )
     logger.info(
         "Materializing DEFAULT_WORKSPACE_TEMPLATE worktree at {} from DEFAULT_WORKSPACE_TEMPLATE branch {!r} (paired mngr branch {!r})",
         destination,

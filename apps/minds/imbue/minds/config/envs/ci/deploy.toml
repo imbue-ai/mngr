@@ -33,6 +33,7 @@ services = [
     "ssh-ca",
     "postmark",
     "turn",
+    "sync",
 ]
 
 # The tier's SSH certificate authority (imbue-ai/mngr-internal#850): the public

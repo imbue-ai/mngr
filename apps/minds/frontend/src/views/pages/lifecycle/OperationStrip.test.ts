@@ -16,20 +16,22 @@ import {
   buttonLabels,
   jsonResponse,
   mountInBody,
+  platformOverLifecycleDeps,
   primaryButtonLabels,
   settle,
+  type LifecycleRequestsFake,
 } from "../../../testing";
 import { ShellState } from "../../shell/shell-state";
 import { OperationStrip, serviceConfigHelpModel } from "./OperationStrip";
 
-interface RecordingDeps extends LifecycleDeps {
+interface RecordingDeps extends LifecycleDeps, LifecycleRequestsFake {
   posts: string[];
   statuses: unknown[];
   logSources: EventSourceLike[];
 }
 
 function recordingDeps(): RecordingDeps {
-  const deps: RecordingDeps = {
+  const deps: Omit<RecordingDeps, "platform"> = {
     posts: [],
     statuses: [],
     logSources: [],
@@ -51,7 +53,7 @@ function recordingDeps(): RecordingDeps {
     schedule: () => {},
     redraw: () => m.redraw(),
   };
-  return deps;
+  return Object.assign(deps, { platform: platformOverLifecycleDeps(deps) });
 }
 
 function mountStrip(controller: BackupOperationController): HTMLElement {

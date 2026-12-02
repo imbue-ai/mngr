@@ -4,6 +4,10 @@ Imbue Studio derives a short, pretty host-name slug from the user's arbitrary
 display name, and falls back to an automatic ``workspace-N`` name when the
 user leaves the create form's "Name" field empty. An operator can replace the
 ``workspace`` base of that automatic name (``MINDS_DEFAULT_WORKSPACE_NAME_BASE``).
+
+The web's lifecycle code makes the same names in TypeScript
+(``frontend/src/platform/web/lifecycle/duplicateName.ts``), and
+``frontend/host-name-cases.json`` holds the two to the same host name for every name.
 """
 
 import re

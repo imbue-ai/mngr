@@ -1,8 +1,7 @@
-// Settings page model: loads the app-level settings payload from
-// /ui/api/settings, tracks the active section, and performs
-// the page's writes (legacy POST routes for the master
-// password; the If-Match-guarded /ui/api endpoints for the error-reporting
-// toggle and the notification prefs).
+// Settings page model: loads the app-level settings payload, tracks the
+// active section, and performs the page's writes (the version-guarded writes
+// of the error-reporting toggle and the notification prefs, through the
+// computer client).
 //
 // It also holds the release-channel state behind the Updates panel
 // (updateState, peekedChannels, pendingChannelSwitch). That comes from the
@@ -11,10 +10,15 @@
 //
 // The response interfaces are hand-written mirrors of the pydantic models in
 // ui_api_settings.py (the generated schema currently covers only channel
-// frames; see the tranche report).
+// frames).
 
 import m from "mithril";
 import { electronBridge } from "../electron-bridge";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { jsonOf } from "../platform/answers";
+import type { ComputerAppSettings } from "../platform/computer/appSettings";
+import { getPlatform } from "../platform/current";
 import type {
   PeekedChannel,
   UpdateChannel,
@@ -30,19 +34,20 @@ import {
   updateStateLoadFailure,
 } from "./appUpdates";
 import { putAccountSettings } from "./accountSettings";
-import type { AccountSettings } from "./accountSettings";
+import type { AccountSettings, AccountSettingsWrite } from "./accountSettings";
 import type { AutoUpdatePromptDecision } from "./autoUpdatePrompt";
 import { BrowserImportModel } from "./browserImport";
 import {
+  TextResponseBody,
   errorFromException,
   errorFromResponse,
   errorMessageFromBody,
   reasonFromBody,
   isRequestFailureReportable,
-  readResponseBody,
   responseDetails,
 } from "./errors";
-import type { RequestOutcome, UserFacingError } from "./errors";
+import type { RequestOutcome, RequestResult, UserFacingError } from "./errors";
+import type { RunningWorkspaceIds } from "./heldSettings";
 import { isReconnectNeeded, reconnectError } from "./reconnect";
 import type { NotificationPrefs, NotificationStyle } from "./notificationsUi";
 import type { UpdateDispatchError, UpdatesStore } from "./updates";
@@ -50,11 +55,9 @@ import { updateActionError } from "./updates";
 import {
   DEFAULT_NOTIFICATION_PREFS,
   applyNotificationPrefs,
-  postNotificationStyleWrite,
 } from "./notificationsUi";
 
 export interface SettingsOverview {
-  is_master_password_set: boolean;
   report_unexpected_errors: boolean;
   /** Optional only for version skew: an already-running backend from before
    * this field existed (a not-yet-restarted process, a stale cached
@@ -97,7 +100,6 @@ export type SettingsSection =
   | "error-reporting"
   | "updates"
   | "sign-ins"
-  | "backups"
   | "this-computer";
 
 export const SETTINGS_SECTIONS: {
@@ -112,7 +114,6 @@ export const SETTINGS_SECTIONS: {
   { name: "error-reporting", label: "Error reporting", group: "Other" },
   { name: "updates", label: "Updates", group: "Other" },
   { name: "sign-ins", label: "Sign-ins", group: "Other" },
-  { name: "backups", label: "Master password", group: "Other" },
   // Last: the section a user visits deliberately, never the first thing Settings shows.
   { name: "this-computer", label: "This computer", group: "Other" },
 ];
@@ -173,14 +174,6 @@ function ensureUpdateStatusRegistered(): void {
   );
 }
 
-export interface MasterPasswordResult {
-  account: string;
-  is_ok: boolean;
-  error?: string;
-}
-
-type FetchLike = typeof fetch;
-
 /** A refused or unanswered settings request, as the panel beside it shows it. */
 export interface SettingsRequestFailure {
   error: UserFacingError;
@@ -202,10 +195,6 @@ function retryable(
   return failure.isExplained || failure.isReconnectNeeded
     ? failure
     : { ...failure, retry };
-}
-
-export async function outcomeOf(response: Response): Promise<RequestOutcome> {
-  return { status: response.status, body: await readResponseBody(response) };
 }
 
 /**
@@ -332,32 +321,43 @@ export class SettingsModel {
    * flight. */
   testNotificationResult = "";
   isTestNotificationBusy = false;
-  /** The two fields differ, or the route refused for a reason of its own. */
-  masterPasswordRefusal = "";
-  masterPasswordFailure: SettingsRequestFailure | null = null;
-  masterPasswordResults: MasterPasswordResult[] | null = null;
-  isMasterPasswordAllOk = false;
-  isMasterPasswordBusy = false;
   /** The Chrome sign-in import the Browser cookies panel runs on demand. */
   readonly browserImport: BrowserImportModel;
 
-  private readonly fetchImpl: FetchLike;
+  private readonly platform: PlatformAdapter;
   private readonly redraw: () => void;
 
-  // The default wraps the global fetch in a plain call: passing `fetch`
-  // itself would invoke it as `this.fetchImpl(...)` with the model as its
-  // receiver, which browsers reject with "Illegal invocation".
+  private readonly runningWorkspaceIds: RunningWorkspaceIds;
+
+  /** `runningWorkspaceIds` answers the workspaces a change to an account's
+   * settings is written into; a model built without it writes into none. */
   constructor(
-    fetchImpl: FetchLike = (input, init) => fetch(input, init),
+    platform: PlatformAdapter = getPlatform(),
     redraw: () => void = m.redraw,
+    runningWorkspaceIds: RunningWorkspaceIds = () => [],
   ) {
-    this.fetchImpl = fetchImpl;
+    this.platform = platform;
     this.redraw = redraw;
-    this.browserImport = new BrowserImportModel(fetchImpl, redraw);
+    this.runningWorkspaceIds = runningWorkspaceIds;
+    this.browserImport = new BrowserImportModel(platform, redraw);
   }
 
   get isLoadFailed(): boolean {
     return this.loadFailure !== null;
+  }
+
+  private putAccountSettings(
+    accountId: string,
+    write: AccountSettingsWrite,
+  ): Promise<RequestResult> {
+    return putAccountSettings(this.platform, accountId, write, this.runningWorkspaceIds);
+  }
+
+  /** Ask for one of the app's own settings, which the user's computer keeps. */
+  private askAppSettings(
+    ask: (appSettings: ComputerAppSettings) => Promise<RequestResult>,
+  ): Promise<RequestResult> {
+    return askComputer(this.platform, "hasComputer", (computer) => ask(computer.appSettings));
   }
 
   /** The account whose account-keyed values the overview resolves for;
@@ -367,32 +367,17 @@ export class SettingsModel {
   async load(accountId?: string): Promise<void> {
     if (accountId !== undefined) this.accountId = accountId;
     this.loadFailure = null;
-    let response: Response;
-    try {
-      response = await this.fetchImpl(
-        `/ui/api/settings?account=${encodeURIComponent(this.accountId)}`,
-        {
-          credentials: "same-origin",
-        },
-      );
-    } catch {
+    const result = await this.askAppSettings((appSettings) => appSettings.get(this.accountId));
+    if (!result.ok) {
       this.loadFailure = settingsRequestFailure(
         "Couldn't load your settings",
-        NO_RESPONSE,
-      );
-      this.redraw();
-      return;
-    }
-    if (!response.ok) {
-      this.loadFailure = settingsRequestFailure(
-        "Couldn't load your settings",
-        await outcomeOf(response),
+        result,
       );
       this.redraw();
       return;
     }
     try {
-      this.overview = (await response.json()) as SettingsOverview;
+      this.overview = jsonOf(result.body) as SettingsOverview;
       // Keep the app-wide applied prefs (which gate notification arrivals)
       // in step with what this window just learned; a no-op when absent.
       applyNotificationPrefs(this.overview.notification_prefs);
@@ -420,46 +405,36 @@ export class SettingsModel {
     this.activeSection = name;
   }
 
-  /** POST one install-keyed flag through its If-Match-guarded endpoint.
+  /** What a version-guarded write of one install-keyed flag came back with.
    * A 412 (another window changed it first) is a conflict for the caller to
    * rebase on by reloading rather than clobbering. A refusal persisted
    * nothing, so the control snaps back and the outcome carries the stated
    * reason (the server's, else the status); so does a network failure. */
-  private async postInstallFlagWrite(
-    url: string,
-    version: string,
-    body: Record<string, boolean>,
+  private async installFlagWriteOutcome(
+    write: Promise<RequestResult>,
     subject: string,
   ): Promise<InstallFlagWriteOutcome> {
-    try {
-      const response = await this.fetchImpl(url, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          "If-Match": version,
-        },
-        body: JSON.stringify(body),
-      });
-      if (response.status === 412) return { kind: "conflict" };
-      if (response.ok) {
-        const result = (await response.json()) as { version: string };
-        return { kind: "ok", version: result.version };
-      }
-      let message = `Could not update ${subject} (HTTP ${response.status}).`;
+    const networkFailure: InstallFlagWriteOutcome = {
+      kind: "refused",
+      message: `Could not update ${subject} (network error).`,
+    };
+    const result = await write;
+    if (result.status === 412) return { kind: "conflict" };
+    if (result.ok) {
       try {
-        const data = (await response.json()) as { error?: string };
-        if (data.error) message = data.error;
+        const answer = jsonOf(result.body) as { version: string };
+        return { kind: "ok", version: answer.version };
       } catch {
-        // Non-JSON error body: keep the status-based message.
+        return networkFailure;
       }
-      return { kind: "refused", message };
-    } catch {
-      return {
-        kind: "refused",
-        message: `Could not update ${subject} (network error).`,
-      };
     }
+    if (result.status === 0) return networkFailure;
+    let message = `Could not update ${subject} (HTTP ${result.status}).`;
+    // A body that is not JSON keeps the status-based message.
+    const data = result.body;
+    if (data !== null && !(data instanceof TextResponseBody) && data.error)
+      message = data.error as string;
+    return { kind: "refused", message };
   }
 
   /** Flip the error-reporting flag through the If-Match-guarded endpoint. */
@@ -467,10 +442,8 @@ export class SettingsModel {
     const overview = this.overview;
     if (overview === null) return;
     this.errorReportingError = "";
-    const outcome = await this.postInstallFlagWrite(
-      "/ui/api/settings/error-reporting",
-      overview.version,
-      { report_unexpected_errors: isEnabled },
+    const outcome = await this.installFlagWriteOutcome(
+      this.askAppSettings((appSettings) => appSettings.setErrorReporting(overview.version, isEnabled)),
       "error reporting",
     );
     if (outcome.kind === "conflict") {
@@ -534,10 +507,10 @@ export class SettingsModel {
     this.remoteExecutionError = "";
     this.isRemoteExecutionBusy = true;
     this.redraw();
-    const outcome = await this.postInstallFlagWrite(
-      "/ui/api/settings/remote-execution",
-      overview.remote_execution_version ?? "",
-      { allow_agent_command_execution: isEnabled },
+    const outcome = await this.installFlagWriteOutcome(
+      this.askAppSettings((appSettings) =>
+        appSettings.setRemoteExecution(overview.remote_execution_version ?? "", isEnabled),
+      ),
       "the setting",
     );
     this.isRemoteExecutionBusy = false;
@@ -565,31 +538,14 @@ export class SettingsModel {
   async setSignInBrowser(browserId: string | null): Promise<void> {
     if (this.overview === null) return;
     this.signInBrowserFailure = null;
-    try {
-      const response = await this.fetchImpl(
-        "/ui/api/settings/sign-in-browser",
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ browser_id: browserId }),
-        },
-      );
-      if (response.ok) {
-        const latest = this.overview;
-        if (latest === null) return;
-        this.overview = { ...latest, sign_in_browser_id: browserId };
-      } else {
-        this.signInBrowserFailure = retryable(
-          settingWriteFailure(await outcomeOf(response), [
-            "BROWSER_NOT_INSTALLED",
-          ]),
-          () => void this.setSignInBrowser(browserId),
-        );
-      }
-    } catch {
+    const result = await this.askAppSettings((appSettings) => appSettings.setSignInBrowser(browserId));
+    if (result.ok) {
+      const latest = this.overview;
+      if (latest === null) return;
+      this.overview = { ...latest, sign_in_browser_id: browserId };
+    } else {
       this.signInBrowserFailure = retryable(
-        settingWriteFailure(NO_RESPONSE),
+        settingWriteFailure(result, ["BROWSER_NOT_INSTALLED"]),
         () => void this.setSignInBrowser(browserId),
       );
     }
@@ -607,30 +563,23 @@ export class SettingsModel {
     const overview = this.overview;
     if (overview === null) return;
     this.updateWindowFailure = null;
-    try {
-      const response = await putAccountSettings(this.fetchImpl, accountId, {
+    const result = await this.putAccountSettings(accountId, {
+      update_window_start_hour: startHour,
+      update_window_end_hour: endHour,
+    });
+    if (result.ok) {
+      // Merge onto the current overview, not the pre-await snapshot: a
+      // concurrent write may have landed while this request was in flight.
+      const latest = this.overview;
+      if (latest === null) return;
+      this.overview = {
+        ...latest,
         update_window_start_hour: startHour,
         update_window_end_hour: endHour,
-      });
-      if (response.ok) {
-        // Merge onto the current overview, not the pre-await snapshot: a
-        // concurrent write may have landed while this request was in flight.
-        const latest = this.overview;
-        if (latest === null) return;
-        this.overview = {
-          ...latest,
-          update_window_start_hour: startHour,
-          update_window_end_hour: endHour,
-        };
-      } else {
-        this.updateWindowFailure = retryable(
-          settingWriteFailure(await outcomeOf(response), ["EMPTY_WINDOW"]),
-          () => void this.setUpdateWindow(accountId, startHour, endHour),
-        );
-      }
-    } catch {
+      };
+    } else {
       this.updateWindowFailure = retryable(
-        settingWriteFailure(NO_RESPONSE),
+        settingWriteFailure(result, ["EMPTY_WINDOW"]),
         () => void this.setUpdateWindow(accountId, startHour, endHour),
       );
     }
@@ -667,25 +616,26 @@ export class SettingsModel {
     this.isAutoUpdateBusy = true;
     this.redraw();
     try {
-      const response = await putAccountSettings(this.fetchImpl, accountId, {
+      const result = await this.putAccountSettings(accountId, {
         auto_update_workspaces: isEnabled,
       });
-      if (response.ok) {
-        const result = (await response.json()) as AccountSettings;
+      if (result.ok) {
+        const settings = jsonOf(result.body) as AccountSettings;
         const latest = this.overview;
         if (latest !== null) {
           this.overview = {
             ...latest,
-            is_auto_update_enabled: result.auto_update_workspaces,
+            is_auto_update_enabled: settings.auto_update_workspaces,
           };
         }
       } else {
         this.autoUpdateFailure = retryable(
-          settingWriteFailure(await outcomeOf(response)),
+          settingWriteFailure(result),
           () => void this.setAutoUpdateEnabled(accountId, isEnabled),
         );
       }
     } catch {
+      // An answer that could not be read is told as no answer at all.
       this.autoUpdateFailure = retryable(
         settingWriteFailure(NO_RESPONSE),
         () => void this.setAutoUpdateEnabled(accountId, isEnabled),
@@ -712,36 +662,38 @@ export class SettingsModel {
     this.notificationPrefsFailure = null;
     const current = overview.notification_prefs ?? DEFAULT_NOTIFICATION_PREFS;
     try {
-      const styleResponse = await postNotificationStyleWrite(
-        this.fetchImpl,
-        current.version,
-        next.style,
+      const styleResult = await this.askAppSettings((appSettings) =>
+        appSettings.setNotificationStyle(current.version, next.style),
       );
-      if (styleResponse.status === 412) {
+      if (styleResult.status === 412) {
         // Another window changed the style first: rebase on the newer state.
         await this.load();
         return;
       }
-      if (!styleResponse.ok) {
+      if (!styleResult.ok) {
         // Persisted nothing; the unchanged model state stands, and the
         // snapped-back control needs a stated reason.
         this.notificationPrefsFailure = retryable(
-          settingWriteFailure(await outcomeOf(styleResponse)),
+          settingWriteFailure(styleResult),
           () => void this.setNotificationPrefs(accountId, next),
         );
         this.redraw();
         return;
       }
-      const result = (await styleResponse.json()) as { version: string };
+      const written = jsonOf(styleResult.body) as { version: string };
       if (next.is_enabled !== current.is_enabled) {
-        const enabledResponse = await putAccountSettings(this.fetchImpl, accountId, {
+        const enabledResult = await this.putAccountSettings(accountId, {
           notifications_enabled: next.is_enabled,
         });
-        if (!enabledResponse.ok) {
+        if (!enabledResult.ok) {
           this.notificationPrefsFailure = retryable(
-            settingWriteFailure(await outcomeOf(enabledResponse)),
+            settingWriteFailure(enabledResult),
             () => void this.setNotificationPrefs(accountId, next),
           );
+          if (enabledResult.status === 0) {
+            this.redraw();
+            return;
+          }
           // The style write landed; reload so the page shows the mixed outcome.
           await this.load();
           return;
@@ -750,7 +702,7 @@ export class SettingsModel {
       const applied: NotificationPrefs = {
         ...current,
         ...next,
-        version: result.version,
+        version: written.version,
       };
       // Merge onto the CURRENT overview, not the pre-await `overview`
       // snapshot: a concurrent write (e.g. setReportUnexpectedErrors) may
@@ -762,7 +714,8 @@ export class SettingsModel {
       this.overview = { ...latest, notification_prefs: applied };
       applyNotificationPrefs(applied);
     } catch {
-      // Network failure: say so rather than snapping the control back silently.
+      // An answer that could not be read is told as no answer at all, rather
+      // than snapping the control back silently.
       this.notificationPrefsFailure = retryable(
         settingWriteFailure(NO_RESPONSE),
         () => void this.setNotificationPrefs(accountId, next),
@@ -781,17 +734,17 @@ export class SettingsModel {
     this.testNotificationResult = "";
     this.redraw();
     try {
-      const response = await this.fetchImpl(
-        "/ui/api/settings/notifications/test",
-        { method: "POST", credentials: "same-origin" },
-      );
-      if (response.ok) {
-        const result = (await response.json()) as { is_electron: boolean };
-        this.testNotificationResult = result.is_electron
+      const result = await this.askAppSettings((appSettings) => appSettings.sendTestNotification());
+      if (result.ok) {
+        const sent = jsonOf(result.body) as { is_electron: boolean };
+        this.testNotificationResult = sent.is_electron
           ? "Sent. If no banner appeared, check your system's notification settings for Imbue Studio."
           : "Nothing to send to: system notifications need the desktop app.";
+      } else if (result.status === 0) {
+        this.testNotificationResult =
+          "Could not send a test notification (network error).";
       } else {
-        this.testNotificationResult = `Could not send a test notification (HTTP ${response.status}).`;
+        this.testNotificationResult = `Could not send a test notification (HTTP ${result.status}).`;
       }
     } catch {
       this.testNotificationResult =
@@ -809,60 +762,6 @@ export class SettingsModel {
     this.notificationOsSettingsOpenFailed = false;
     const opened = await electronBridge.openNotificationSettings();
     this.notificationOsSettingsOpenFailed = !opened;
-    this.redraw();
-  }
-
-  async changeMasterPassword(
-    newPassword: string,
-    confirmPassword: string,
-  ): Promise<void> {
-    this.masterPasswordRefusal = "";
-    this.masterPasswordFailure = null;
-    this.masterPasswordResults = null;
-    if (newPassword !== confirmPassword) {
-      this.masterPasswordRefusal = "The two passwords do not match.";
-      this.redraw();
-      return;
-    }
-    this.isMasterPasswordBusy = true;
-    this.redraw();
-    try {
-      const response = await this.fetchImpl("/_chrome/backup-password", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          new_password: newPassword,
-          new_password_confirm: confirmPassword,
-        }),
-      });
-      const outcome = await outcomeOf(response);
-      if (response.status !== 200) {
-        const failure = settingsRequestFailure(
-          "Couldn't change the master password",
-          outcome,
-          { explainedReasons: ["NO_ACCOUNTS", "ACCOUNTS_UNREADABLE"] },
-        );
-        if (failure.isExplained) {
-          this.masterPasswordRefusal = failure.error.message;
-        } else {
-          this.masterPasswordFailure = failure;
-        }
-      } else {
-        const data = (outcome.body ?? {}) as {
-          ok?: boolean;
-          results?: MasterPasswordResult[];
-        };
-        this.masterPasswordResults = data.results ?? [];
-        this.isMasterPasswordAllOk = data.ok === true;
-      }
-    } catch {
-      this.masterPasswordFailure = settingsRequestFailure(
-        "Couldn't change the master password",
-        NO_RESPONSE,
-      );
-    }
-    this.isMasterPasswordBusy = false;
     this.redraw();
   }
 

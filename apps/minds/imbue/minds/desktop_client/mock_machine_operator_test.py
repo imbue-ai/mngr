@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from pydantic import ConfigDict
 from pydantic import Field
 
@@ -8,11 +10,17 @@ from imbue.minds.desktop_client.latchkey.machine_access import MachineAccess
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_operations import MachinePolicyChangedOperationError
+from imbue.minds.desktop_client.latchkey.machine_operations import WebAccessAnswer
+from imbue.minds.desktop_client.latchkey.machine_operations import WebAccessOutcome
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.primitives import MachinePolicyFingerprint
 from imbue.mngr_latchkey.remote.credentials import _forget_machine_policy_record
 from imbue.mngr_latchkey.remote.credentials import _write_machine_policy_record
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
+from imbue.mngr_latchkey.remote.doorway_owner import DoorwayOwnerRequest
+from imbue.mngr_latchkey.remote.doorway_owner import DoorwayOwnerResponse
 from imbue.mngr_latchkey.store import permissions_path_for_host
 
 
@@ -34,6 +42,9 @@ class RecordingMachineOperator(MachineOperator):
     refreshed_agent_ids: list[str] = Field(
         default_factory=list, description="Workspaces whose machine was read back, one SSH round trip each"
     )
+    read_agent_ids: list[str] = Field(
+        default_factory=list, description="Workspaces whose machine was read without bringing its policy up to date"
+    )
     push_refusal: str = Field(default="", description="When set, the reason every push is refused with")
     refresh_refusal: str = Field(default="", description="When set, the reason every read of a machine fails with")
     is_machine_changed_since_last_read: bool = Field(
@@ -43,6 +54,34 @@ class RecordingMachineOperator(MachineOperator):
     policy_adopted_on_refresh: str | None = Field(
         default=None,
         description="When set, the policy a read puts over this computer's copy, as adopting the machine's does",
+    )
+    operations_named_on_read: frozenset[str] | None = Field(
+        default=None,
+        description="When set, the owner operations a read puts on record as the ones the machine names",
+    )
+    doorway_requests: list[DoorwayOwnerRequest] = Field(
+        default_factory=list, description="The requests sent to the doorway of a workspace's machine"
+    )
+    web_access_calls: list[tuple[str, bool]] = Field(
+        default_factory=list,
+        description="Each telling of a workspace's web access: its agent id, and whether it was opened",
+    )
+    web_access_refusal: str = Field(
+        default="", description="When set, the reason every telling of a workspace's web access fails with"
+    )
+    web_access_outcome: WebAccessOutcome = Field(
+        default=WebAccessOutcome.APPLIED, description="What a telling of web access that does not fail comes to"
+    )
+    on_web_access: Callable[[], None] | None = Field(
+        default=None,
+        description="Called at each telling of web access, for a test of what had happened by then",
+    )
+    machine_answer_key: str | None = Field(
+        default=None,
+        description=(
+            "The key the doorway of each workspace's machine reports that it signs with, as it takes a "
+            "telling of web access; None for workspaces whose web access no machine's doorway takes"
+        ),
     )
 
     def push_permissions(self, workspace_agent_id: str) -> None:
@@ -57,17 +96,57 @@ class RecordingMachineOperator(MachineOperator):
         self.pushed_with_desktop_egress_rules_agent_ids.append(workspace_agent_id)
         self._note_machine_holds_the_copies(workspace_agent_id)
 
+    def read(self, workspace_agent_id: str) -> None:
+        self.read_agent_ids.append(workspace_agent_id)
+        if self.refresh_refusal:
+            raise MachineOperationError(self.refresh_refusal, None)
+        self.is_machine_changed_since_last_read = False
+        if self._is_policy_this_computers_own_once_read(workspace_agent_id):
+            return
+        self._note_machine_holds_the_copies(workspace_agent_id)
+
     def refresh(self, workspace_agent_id: str) -> None:
         self.refreshed_agent_ids.append(workspace_agent_id)
         if self.refresh_refusal:
             raise MachineOperationError(self.refresh_refusal, None)
         self.is_machine_changed_since_last_read = False
+        if self._is_policy_this_computers_own_once_read(workspace_agent_id):
+            return
         host_id = self.access.machine_host_for(workspace_agent_id)
         if host_id is not None and self.policy_adopted_on_refresh is not None:
             permissions_path_for_host(self.access.latchkey.plugin_data_dir, host_id).write_text(
                 self.policy_adopted_on_refresh
             )
         self._note_machine_holds_the_copies(workspace_agent_id)
+
+    def _send_web_access(self, workspace_agent_id: str, is_open: bool) -> WebAccessAnswer:
+        self.web_access_calls.append((workspace_agent_id, is_open))
+        if self.on_web_access is not None:
+            self.on_web_access()
+        if self.web_access_refusal:
+            raise MachineOperationError(self.web_access_refusal, None)
+        is_applied = self.web_access_outcome is WebAccessOutcome.APPLIED
+        return WebAccessAnswer(
+            outcome=self.web_access_outcome, machine_answer_key=self.machine_answer_key if is_applied else None
+        )
+
+    def send_doorway_request(self, workspace_agent_id: str, request: DoorwayOwnerRequest) -> DoorwayOwnerResponse:
+        """Answer as a doorway whose snapshot holds nothing from before the grants became each computer's own."""
+        self.doorway_requests.append(request)
+        return DoorwayOwnerResponse(status_code=200, content_type="application/json", body=b"{}")
+
+    def _is_policy_this_computers_own_once_read(self, workspace_agent_id: str) -> bool:
+        """What a real read does first: record what the machine names, which says whose the policy here is.
+
+        A real read leaves the policy and its record alone for a machine that keeps a policy of its own.
+        """
+        host_id = self.access.machine_host_for(workspace_agent_id)
+        if host_id is None:
+            return False
+        data_dir = self.access.latchkey.plugin_data_dir
+        if self.operations_named_on_read is not None:
+            record_operations_named_by_machine(data_dir, host_id, self.operations_named_on_read)
+        return is_host_policy_this_computers_own(data_dir, host_id)
 
     def _refuse_when_the_machine_has_changed(self, workspace_agent_id: str) -> None:
         """What a real push to a machine that has moved on comes to: nothing applied, and nothing left on record."""

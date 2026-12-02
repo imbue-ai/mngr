@@ -116,23 +116,6 @@ def is_system_browser_login_flow(flow: LoginFlow) -> bool:
             assert_never(flow)
 
 
-def is_capture_login_flow(flow: LoginFlow) -> bool:
-    """Whether ``flow`` signs in by capturing the credential the service's own website ends up holding.
-
-    A captured cookie or token is what the website uses for itself, so what it
-    reaches may be an API the service neither documents nor supports for
-    anyone else. The MCP flow is an OAuth authorization the service publishes
-    for exactly this use.
-    """
-    match flow:
-        case LoginFlow.COOKIE_CAPTURE | LoginFlow.TOKEN_CAPTURE:
-            return True
-        case LoginFlow.MCP:
-            return False
-        case _:
-            assert_never(flow)
-
-
 class CookieCaptureParams(FrozenModel):
     """The ``--login-flow-params`` of ``cookie-capture``, keyed as latchkey keys them.
 
@@ -199,6 +182,18 @@ _GATEWAY_HEADER_PREFIX: Final[str] = "x-latchkey-"
 # header line is one line: a CR or LF after the checked name would carry a
 # second header behind it.
 _HEADER_CONTROL_CHARACTER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+# What a browser's and latchkey's URL parser drops or rewrites as it reads: a backslash becomes a slash, and
+# white space and control characters go. ``urlsplit`` keeps a backslash in the host, so a URL that holds one names
+# another host here than where the request goes.
+_URL_REWRITTEN_CHARACTER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[\\\s\x00-\x1f\x7f\ufeff]")
+# A host a browser's and latchkey's URL parser reads as an IPv4 address: one whose last label is a number, decimal
+# or hexadecimal. It reads ``3.4`` as 3.0.0.4, where ``urlsplit`` keeps the text.
+_HOST_ENDING_IN_A_NUMBER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)\Z")
+# A path segment that a URL parser or a server resolves away: ``.`` or ``..``, with a dot written ``%2e`` and a
+# separator written ``%2f`` or ``%5c`` counted too.
+_RESOLVED_PATH_SEGMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|/|%2f|%5c)(?:\.|%2e){1,2}(?:/|%2f|%5c|\Z)", re.IGNORECASE
+)
 
 
 class Scheme(LowerCaseStrEnum):
@@ -243,7 +238,7 @@ def validate_domain(raw_domain: str) -> str:
         raise CustomServiceError("A domain is required.")
     if len(domain) > MAX_DOMAIN_LENGTH:
         raise CustomServiceError(f"Domain is longer than {MAX_DOMAIN_LENGTH} characters: {raw_domain!r}.")
-    if not _DOMAIN_RE.match(domain):
+    if not _DOMAIN_RE.fullmatch(domain):
         raise CustomServiceError(
             f"Domain {raw_domain!r} is not a bare hostname: expected dot-separated labels of ASCII letters, "
             "digits and hyphens (no scheme, port, path, underscore or wildcard; non-ASCII names in punycode)."
@@ -251,57 +246,6 @@ def validate_domain(raw_domain: str) -> str:
     if domain == GATEWAY_SELF_HOST:
         raise CustomServiceError(f"Domain {raw_domain!r} is the latchkey gateway's own address.")
     return domain
-
-
-class DomainWarning(LowerCaseStrEnum):
-    """Why a valid domain still deserves a second look before it is approved.
-
-    None of these is a refusal: a private network calls its services what it
-    likes, and the dialog shows exactly which origin is being approved. They
-    are the names an agent is most likely to ask for by mistake, or that could
-    reach something other than what the user pictures, so the dialog says so.
-    """
-
-    # Reserved names nothing answers to (RFC 2606/6761), and Tor's ``.onion``,
-    # which the gateway has no proxy for.
-    UNREACHABLE = auto()
-    # Resolved by the workspace machine's own network -- loopback, mDNS,
-    # private-use suffixes, a single label -- so it may reach a different host
-    # on each machine.
-    LOCAL_NAME = auto()
-    # An address rather than a name: whatever machine holds it gets the
-    # credentials.
-    IP_ADDRESS = auto()
-    # A punycode label, which can render as a look-alike of another site.
-    LOOKALIKE = auto()
-
-
-_UNREACHABLE_SUFFIXES: Final[frozenset[str]] = frozenset({"invalid", "test", "example", "onion"})
-_UNREACHABLE_DOMAINS: Final[tuple[str, ...]] = ("example.com", "example.net", "example.org")
-_LOCAL_SUFFIXES: Final[frozenset[str]] = frozenset({"localhost", "local", "internal", "lan", "corp", "home"})
-_PUNYCODE_LABEL_PREFIX: Final[str] = "xn--"
-
-
-def domain_warning(domain: str) -> DomainWarning | None:
-    """Return why ``domain`` (already valid) deserves a warning in the dialog, or ``None``.
-
-    Checked from most to least certain: a reserved name is a mistake whatever
-    else it looks like, a punycode label is worth flagging even on a public
-    suffix, and an all-numeric last label is an address rather than a name
-    (no top-level domain is numeric), before the local-name shapes.
-    """
-    labels = domain.split(".")
-    if labels[-1] in _UNREACHABLE_SUFFIXES or any(
-        domain == reserved or domain.endswith(f".{reserved}") for reserved in _UNREACHABLE_DOMAINS
-    ):
-        return DomainWarning.UNREACHABLE
-    if any(label.startswith(_PUNYCODE_LABEL_PREFIX) for label in labels):
-        return DomainWarning.LOOKALIKE
-    if labels[-1].isdigit():
-        return DomainWarning.IP_ADDRESS
-    if len(labels) == 1 or labels[-1] in _LOCAL_SUFFIXES or domain.endswith(".home.arpa"):
-        return DomainWarning.LOCAL_NAME
-    return None
 
 
 def custom_service_name(domain: str, scheme: str) -> str:
@@ -416,8 +360,16 @@ def _is_related_domain(hostname: str, domain: str) -> bool:
     telling one from an unrelated domain needs a public-suffix list, since
     counting labels would read ``co.uk`` as a shared parent. Mirrored by
     ``isRelatedDomain`` in the gateway extension.
+
+    A host that is read as an IPv4 address is related to nothing but itself:
+    ``3.4`` is the address 3.0.0.4, and no parent of ``1.2.3.4``. The
+    extension is handed the host its URL parser read, which is that address.
     """
-    if hostname == domain or hostname.endswith(f".{domain}"):
+    if hostname == domain:
+        return True
+    if _HOST_ENDING_IN_A_NUMBER_PATTERN.search(hostname) is not None:
+        return False
+    if hostname.endswith(f".{domain}"):
         return True
     return domain.endswith(f".{hostname}") and hostname.count(".") >= 1
 
@@ -436,6 +388,11 @@ def _validate_http_url(raw_url: str, field: str) -> SplitResult:
         raise CustomServiceError(f"{field} is not a valid URL: {raw_url!r}.") from None
     if parsed.scheme.lower() not in SCHEMES or parsed.hostname is None:
         raise CustomServiceError(f"{field} must be an http or https URL. Got {raw_url!r}.")
+    # What stands before an ``@`` reads as the host to the eye, and a URL with credentials is one nothing can fetch.
+    if "@" in parsed.netloc:
+        raise CustomServiceError(f"{field} must not hold a username or a password. Got {raw_url!r}.")
+    if _URL_REWRITTEN_CHARACTER_PATTERN.search(raw_url) is not None:
+        raise CustomServiceError(f"{field} is not a valid URL: {raw_url!r}.")
     return parsed
 
 
@@ -452,8 +409,8 @@ def _validate_url_on_domain(raw_url: str, field: str, domain: str) -> None:
         )
 
 
-def _validate_url_on_origin(raw_url: str, field: str, domain: str, scheme: str) -> None:
-    """Require ``raw_url`` to be on the origin a custom service is registered under, ``scheme://domain``.
+def _validate_url_on_origin(raw_url: str, field: str, domain: str, scheme: str) -> SplitResult:
+    """Require ``raw_url`` to be on the origin a custom service is registered under, and return it split.
 
     Stricter than :func:`_validate_url_on_domain`: latchkey only injects a
     service's credentials into requests that start with its ``baseApiUrl``,
@@ -470,6 +427,7 @@ def _validate_url_on_origin(raw_url: str, field: str, domain: str, scheme: str) 
         raise CustomServiceError(
             f"{field} must be on the origin {custom_service_label(domain, scheme)} itself. Got {raw_url!r}."
         )
+    return parsed
 
 
 def _validate_cookie_capture_params(params: CookieCaptureParams, domain: str) -> None:
@@ -532,7 +490,13 @@ def _validate_token_capture_params(params: TokenCaptureParams, domain: str) -> N
 
 
 def _validate_mcp_params(params: McpParams, domain: str, scheme: str) -> None:
-    _validate_url_on_origin(params.mcp_endpoint, "login_flow_params.mcpEndpoint", domain, scheme)
+    mcp_endpoint = _validate_url_on_origin(params.mcp_endpoint, "login_flow_params.mcpEndpoint", domain, scheme)
+    # What the origin publishes about the sign-in is read at this path behind a well-known prefix, and a path that
+    # climbs out of the prefix would have any file on the origin vouch for the sign-in's endpoints.
+    if _RESOLVED_PATH_SEGMENT_PATTERN.search(mcp_endpoint.path) is not None:
+        raise CustomServiceError(
+            f"login_flow_params.mcpEndpoint must not hold a '.' or '..' path segment. Got {params.mcp_endpoint!r}."
+        )
     _validate_http_url(params.token_endpoint, "login_flow_params.tokenEndpoint")
     _validate_http_url(params.registration_endpoint, "login_flow_params.registrationEndpoint")
     if params.scopes is not None and any(not scope for scope in params.scopes):
@@ -660,15 +624,6 @@ def is_mcp_login_registration(registration: Mapping[str, JsonValue]) -> bool:
     return isinstance(login_flow, dict) and login_flow.get("name") == LoginFlow.MCP
 
 
-def is_capture_login_registration(registration: Mapping[str, JsonValue]) -> bool:
-    """Whether a registration signs in through one of latchkey's capture login flows."""
-    login_flow = registration.get("loginFlow")
-    if not isinstance(login_flow, dict):
-        return False
-    flow_name = login_flow.get("name")
-    return any(flow_name == flow and is_capture_login_flow(flow) for flow in LoginFlow)
-
-
 def registration_credential_header(registration: Mapping[str, JsonValue]) -> str | None:
     """Return the header a registration sends a pasted token as, or ``None`` when it names none.
 
@@ -678,6 +633,36 @@ def registration_credential_header(registration: Mapping[str, JsonValue]) -> str
     """
     header = registration.get(CREDENTIAL_HEADER_REGISTRATION_KEY)
     return header if isinstance(header, str) else None
+
+
+def _registration_login_flow_name(registration: Mapping[str, JsonValue]) -> str | None:
+    login_flow = registration.get("loginFlow")
+    name = login_flow.get("name") if isinstance(login_flow, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def _comparable_description(registration: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+    header: str | None = None
+    if _registration_login_flow_name(registration) is None:
+        named_header = registration_credential_header(registration)
+        header = DEFAULT_CREDENTIAL_HEADER if named_header is None else named_header
+    return {
+        "baseApiUrl": registration.get("baseApiUrl"),
+        "loginUrl": registration.get("loginUrl"),
+        "loginFlow": registration.get("loginFlow"),
+        "header": header,
+    }
+
+
+def is_same_custom_service_description(left: Mapping[str, JsonValue], right: Mapping[str, JsonValue]) -> bool:
+    """Whether two registrations describe one service the same way.
+
+    What a registration describes is its base URL, the page its sign-in opens,
+    that sign-in's flow, and the header a typed value is sent under. A service
+    with no sign-in that names no header sends the default one, so naming the
+    default is no other description. A key neither side reads describes nothing.
+    """
+    return _comparable_description(left) == _comparable_description(right)
 
 
 def custom_service_credential_header(registered_services: Mapping[str, JsonValue], service_name: str) -> str | None:

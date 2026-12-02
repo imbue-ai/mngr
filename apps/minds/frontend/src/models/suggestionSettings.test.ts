@@ -1,20 +1,23 @@
 import { describe, expect, it } from "vitest";
+import type { ClientResult } from "../platform/result";
+import type { SuggestionSwitches } from "../platform/workspace/suggestionSettings";
 import type { RequestResult } from "./errors";
 import type { SuggestionSettings } from "./suggestionSettings";
 import { SuggestionSettingsModel, suggestionSettingsFromBody } from "./suggestionSettings";
 
 const AGENT = "agent-" + "c".repeat(8);
-const URL = `/ui/api/workspaces/${AGENT}/suggestion-settings`;
 const ALL_ON: SuggestionSettings = {
   is_next_step_suggestions_enabled: true,
   is_new_chat_suggestions_enabled: true,
 };
 
 interface Sent {
-  url: string;
+  workspaceId: string;
   method: string;
   body: unknown;
 }
+
+type SwitchesResult = ClientResult<SuggestionSwitches>;
 
 /** A model whose requests are answered by hand, in the order they were sent. */
 function harness(): {
@@ -28,15 +31,19 @@ function harness(): {
   let redrawCount = 0;
   const model = new SuggestionSettingsModel(
     AGENT,
-    (url, init) => {
-      sent.push({
-        url,
-        method: init?.method ?? "GET",
-        body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
-      });
-      return new Promise<RequestResult>((resolve) => {
-        resolvers.push(resolve);
-      });
+    {
+      get: (workspaceId) => {
+        sent.push({ workspaceId, method: "GET", body: null });
+        return new Promise<SwitchesResult>((resolve) => {
+          resolvers.push(resolve as (result: RequestResult) => void);
+        });
+      },
+      put: (workspaceId, change) => {
+        sent.push({ workspaceId, method: "PUT", body: change });
+        return new Promise<SwitchesResult>((resolve) => {
+          resolvers.push(resolve as (result: RequestResult) => void);
+        });
+      },
     },
     () => {
       redrawCount += 1;
@@ -86,7 +93,7 @@ describe("SuggestionSettingsModel", () => {
     const loading = model.load();
     expect(model.status).toBe("loading");
     expect(model.settings).toBeNull();
-    expect(sent).toEqual([{ url: URL, method: "GET", body: null }]);
+    expect(sent).toEqual([{ workspaceId: AGENT, method: "GET", body: null }]);
 
     await answer({ ok: true, status: 200, body: { ...ALL_ON, is_new_chat_suggestions_enabled: false } });
     await loading;
@@ -120,7 +127,11 @@ describe("SuggestionSettingsModel", () => {
     expect(model.settings?.is_new_chat_suggestions_enabled).toBe(false);
     expect(model.isWriting("is_new_chat_suggestions_enabled")).toBe(true);
     expect(model.isWriting("is_next_step_suggestions_enabled")).toBe(false);
-    expect(sent.at(-1)).toEqual({ url: URL, method: "PUT", body: { is_new_chat_suggestions_enabled: false } });
+    expect(sent.at(-1)).toEqual({
+      workspaceId: AGENT,
+      method: "PUT",
+      body: { is_new_chat_suggestions_enabled: false },
+    });
 
     await answer({ ok: true, status: 200, body: { ...ALL_ON, is_new_chat_suggestions_enabled: false } });
     await flipping;

@@ -21,6 +21,7 @@ from pydantic import Field
 
 from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
+from imbue.imbue_common.model_update import to_update
 
 
 class UpdateVerdict(UpperCaseStrEnum):
@@ -109,8 +110,14 @@ class UpdateUnknownReason(UpperCaseStrEnum):
 
     NO_APP_VERSION = auto()
     """This build names no supported release, so nothing can be compared against it."""
+    NO_CHANNEL_VERSION = auto()
+    """The workspace holds its own update settings and has read no version for its release channel. Only the
+    front end says so, of a workspace whose row it composes from the workspace's own routes."""
     NO_MACHINE_VERSION = auto()
     """No ``minds-v*`` version could be read for the machine itself."""
+    NEWER_WORKSPACE = auto()
+    """The workspace is too new for the client to read its update state; the name is ``NEWER_WORKSPACE_CODE``. Only
+    the front end says so, of a workspace whose row it composes from the workspace's own routes."""
 
 
 class UpdateActivity(UpperCaseStrEnum):
@@ -220,17 +227,22 @@ class UpdateArmOutcome(UpperCaseStrEnum):
     """The workspace predates the update-self skill; there is nothing to run."""
 
 
-def describe_skip_reason(recorded_reason: str) -> str:
-    """The Updates tab's line for a recorded skip; '' for none, or for one only a newer build knows."""
+def parse_update_skip_reason(recorded_reason: str) -> UpdateSkipReason | None:
+    """A recorded skip as its reason; None for none, or for one only a newer build knows."""
     if not recorded_reason:
-        return ""
+        return None
     try:
-        reason = UpdateSkipReason(recorded_reason)
+        return UpdateSkipReason(recorded_reason)
     except ValueError:
         # Debug, not warning: this runs on every composed read of the row, not once per record.
         logger.debug("Dropping an update-schedule skip reason this build does not know: {!r}", recorded_reason)
-        return ""
-    return SKIP_REASON_MESSAGES[reason]
+        return None
+
+
+def describe_skip_reason(recorded_reason: str) -> str:
+    """The Updates tab's line for a recorded skip; '' for none, or for one only a newer build knows."""
+    reason = parse_update_skip_reason(recorded_reason)
+    return SKIP_REASON_MESSAGES[reason] if reason is not None else ""
 
 
 class UpdateDispatchFailure(FrozenModel):
@@ -445,3 +457,88 @@ def parse_update_last_dispatch(raw: object) -> UpdateLastDispatch | None:
         started_by=_parse_started_by(record.get("started_by")),
         target_ref=str(record.get("target_ref") or ""),
     )
+
+
+class UpdateDetectionFacts(FrozenModel):
+    """The detection-sweep half of a workspace's update state."""
+
+    availability: UpdateAvailability = Field(default=UpdateAvailability.UNKNOWN)
+    unknown_reason: UpdateUnknownReason | None = Field(default=None)
+    current_version: str = Field(default="")
+    supported_version: str = Field(default="")
+    is_readable: bool = Field(default=False)
+
+
+class UpdateRunFacts(FrozenModel):
+    """A workspace's run as the app knows it: the run's own record, plus what only the app tracks."""
+
+    activity: UpdateActivity = Field(default=UpdateActivity.IDLE)
+    record: UpdateRunStatus = Field(
+        default_factory=UpdateRunStatus,
+        description="The run's own record (``run.json``), or the dispatch's claim until the poll has read one",
+    )
+    target_override: str = Field(default="")
+    success_note_version: str = Field(default="")
+    success_note_at: datetime | None = Field(default=None)
+    # The note outlives the record once a newer run starts, so a dismissal must
+    # name the run that earned it rather than the one on the record.
+    success_note_run_started_at: datetime | None = Field(default=None)
+    dispatch_failure: UpdateDispatchFailure | None = Field(
+        default=None, description="Why the last run asked for never went out; None once one has, or was dismissed"
+    )
+    # A run record started after this is a run the failed attempt did not account for.
+    dispatch_attempted_at: datetime | None = Field(default=None)
+    chat_agent_id: str = Field(
+        default="",
+        description="The run's chat's id, for opening it: from the create, the poll's listing, or the sweep's",
+    )
+    is_chat_gone: bool = Field(
+        default=False, description="Whether a listing found the run's chat deleted, so there is no chat left to open"
+    )
+    is_sign_in_refused: bool = Field(
+        default=False, description="Whether the last arm or start was refused because no account is signed in"
+    )
+
+    def with_record(self, status: UpdateRunStatus) -> "UpdateRunFacts":
+        """These facts with ``status`` as the run's record; a verdict ends the run and may earn the note.
+
+        A record with no readable start keeps the one already held: ``started_at`` is what tells
+        this run's record apart from the next's.
+        """
+        if status.started_at is None:
+            status = status.model_copy_update(to_update(status.field_ref().started_at, self.record.started_at))
+        if status.verdict is None:
+            return self.model_copy_update(to_update(self.field_ref().record, status))
+        is_note_earned = status.verdict in LANDED_UPDATE_VERDICTS
+        completed_at = status.verdict_at if status.verdict_at is not None else datetime.now(timezone.utc)
+        return self.model_copy_update(
+            to_update(self.field_ref().activity, UpdateActivity.IDLE),
+            to_update(self.field_ref().record, status),
+            to_update(
+                self.field_ref().success_note_version,
+                status.resulting_ref if is_note_earned else self.success_note_version,
+            ),
+            to_update(self.field_ref().success_note_at, completed_at if is_note_earned else self.success_note_at),
+            to_update(
+                self.field_ref().success_note_run_started_at,
+                status.started_at if is_note_earned else self.success_note_run_started_at,
+            ),
+        )
+
+
+class UpdateScheduleFacts(FrozenModel):
+    """The schedule half of a workspace's update state: its schedule file and its last dispatch, as last read."""
+
+    record: UpdateScheduleRecord | None = Field(default=None, description="The armed schedule; None when none is")
+    last_dispatch: UpdateLastDispatch | None = Field(default=None, description="The update chat last created there")
+    is_signed_in: bool | None = Field(
+        default=None, description="Whether an account is signed in, when the read asked; None when it did not"
+    )
+
+    @property
+    def is_sign_in_skip_standing(self) -> bool:
+        """Whether the dispatcher's last attempt found no account, and nothing has said one is signed in since."""
+        if self.record is None or self.is_signed_in is True:
+            return False
+        reason = UpdateSkipReason.NEEDS_SIGN_IN.value
+        return reason in (self.record.pending_skip_reason, self.record.last_skip_reason)

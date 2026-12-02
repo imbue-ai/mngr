@@ -3,12 +3,11 @@ import {
   browserImportOutcome,
   chromeMissingOutcome,
   jsonResponse,
+  platformOverFetch,
   unreadableChromeProfileOutcome,
   withMindsNative,
 } from "../testing";
 import {
-  BROWSER_IMPORT_OFFERED_URL,
-  BROWSER_IMPORT_URL,
   BrowserImportModel,
   isBrowserImportOfferDue,
   isChromeProfileUnreadable,
@@ -18,28 +17,28 @@ import {
 describe("isBrowserImportOfferDue", () => {
   it("is due while the offer has not been made and there is a latchkey to import into", async () => {
     await expect(
-      isBrowserImportOfferDue(async () =>
+      isBrowserImportOfferDue(platformOverFetch(async () =>
         jsonResponse({ is_offered: false, is_available: true }),
-      ),
+      )),
     ).resolves.toBe(true);
   });
 
   it("is not due once made, nor without a latchkey, nor when the backend cannot say", async () => {
     await expect(
-      isBrowserImportOfferDue(async () =>
+      isBrowserImportOfferDue(platformOverFetch(async () =>
         jsonResponse({ is_offered: true, is_available: true }),
-      ),
+      )),
     ).resolves.toBe(false);
     await expect(
-      isBrowserImportOfferDue(async () =>
+      isBrowserImportOfferDue(platformOverFetch(async () =>
         jsonResponse({ is_offered: false, is_available: false }),
-      ),
+      )),
     ).resolves.toBe(false);
     await expect(
-      isBrowserImportOfferDue(async () => new Response("", { status: 503 })),
+      isBrowserImportOfferDue(platformOverFetch(async () => new Response("", { status: 503 }))),
     ).resolves.toBe(false);
     await expect(
-      isBrowserImportOfferDue(() => Promise.reject(new Error("offline"))),
+      isBrowserImportOfferDue(platformOverFetch(() => Promise.reject(new Error("offline")))),
     ).resolves.toBe(false);
   });
 });
@@ -47,11 +46,11 @@ describe("isBrowserImportOfferDue", () => {
 describe("markBrowserImportOffered", () => {
   it("posts the mark and swallows a failure to do so", async () => {
     const urls: string[] = [];
-    await markBrowserImportOffered((url, init) => {
+    await markBrowserImportOffered(platformOverFetch((url, init) => {
       urls.push(`${init?.method ?? "GET"} ${url}`);
       return Promise.reject(new Error("offline"));
-    });
-    expect(urls).toEqual([`POST ${BROWSER_IMPORT_OFFERED_URL}`]);
+    }));
+    expect(urls).toEqual(["POST /ui/api/settings/browser-import/offered"]);
   });
 });
 
@@ -59,12 +58,12 @@ describe("BrowserImportModel", () => {
   it("is busy for the run and keeps the outcome latchkey reported", async () => {
     let resolveResponse: (response: Response) => void = () => undefined;
     const model = new BrowserImportModel(
-      (url, init) => {
-        expect(`${init?.method} ${url}`).toBe(`POST ${BROWSER_IMPORT_URL}`);
+      platformOverFetch((url, init) => {
+        expect(`${init?.method} ${url}`).toBe("POST /ui/api/settings/browser-import");
         return new Promise((resolve) => {
           resolveResponse = resolve;
         });
-      },
+      }),
       () => {},
     );
 
@@ -83,7 +82,7 @@ describe("BrowserImportModel", () => {
 
   it("shows the server's sentence for a failed import, with latchkey's reason behind See details", async () => {
     const model = new BrowserImportModel(
-      async () => jsonResponse(chromeMissingOutcome()),
+      platformOverFetch(async () => jsonResponse(chromeMissingOutcome())),
       () => {},
     );
 
@@ -97,11 +96,12 @@ describe("BrowserImportModel", () => {
 
   it("words a refusal and a network failure as ours, with what came back behind See details", async () => {
     const refused = new BrowserImportModel(
-      async () =>
+      platformOverFetch(async () =>
         jsonResponse(
           { error: "Browser cookies are not configured on this desktop" },
           503,
         ),
+      ),
       () => {},
     );
     await expect(refused.run()).resolves.toBe(false);
@@ -118,7 +118,7 @@ describe("BrowserImportModel", () => {
     );
 
     const offline = new BrowserImportModel(
-      () => Promise.reject(new Error("offline")),
+      platformOverFetch(() => Promise.reject(new Error("offline"))),
       () => {},
     );
     await expect(offline.run()).resolves.toBe(false);
@@ -128,7 +128,7 @@ describe("BrowserImportModel", () => {
 
   it("keeps a plain-text refusal behind See details, never as the sentence", async () => {
     const model = new BrowserImportModel(
-      async () => new Response("Internal Server Error: KeyError('latchkey')", { status: 500 }),
+      platformOverFetch(async () => new Response("Internal Server Error: KeyError('latchkey')", { status: 500 })),
       () => {},
     );
 
@@ -143,10 +143,10 @@ describe("BrowserImportModel", () => {
   it("does not start a second run while one is in flight", async () => {
     let callCount = 0;
     const model = new BrowserImportModel(
-      () => {
+      platformOverFetch(() => {
         callCount += 1;
         return new Promise(() => undefined);
-      },
+      }),
       () => {},
     );
     void model.run();
@@ -160,7 +160,7 @@ describe("BrowserImportModel", () => {
       { platform: "darwin", openFullDiskAccessSettings },
       async () => {
         const model = new BrowserImportModel(
-          async () => jsonResponse({}),
+          platformOverFetch(async () => jsonResponse({})),
           () => {},
         );
         await model.openFullDiskAccessSettings();
@@ -176,8 +176,9 @@ describe("BrowserImportModel", () => {
 
   it("forgets a failed settings open when a new run starts", async () => {
     const model = new BrowserImportModel(
-      async () =>
+      platformOverFetch(async () =>
         jsonResponse(browserImportOutcome()),
+      ),
       () => {},
     );
     model.isFullDiskAccessSettingsOpenFailed = true;

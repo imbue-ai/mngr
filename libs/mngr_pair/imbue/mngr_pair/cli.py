@@ -65,6 +65,7 @@ class PairCliOptions(CommonCliOptions):
     require_git: bool
     ignore_archives: bool
     links: bool
+    local_deletions: bool
     start: bool
     sync_direction: str
     conflict: str
@@ -358,6 +359,17 @@ def _resolve_source(
     ),
 )
 @optgroup.option(
+    "--local-deletions/--no-local-deletions",
+    "local_deletions",
+    default=True,
+    show_default=True,
+    help=(
+        "Carry deletions into the local target. With --no-local-deletions nothing in the local "
+        "target is ever deleted: a file deleted on the agent's side stays here, and a file moved "
+        "there leaves its old name here too."
+    ),
+)
+@optgroup.option(
     "--ignore-archives/--no-ignore-archives",
     "ignore_archives",
     default=False,
@@ -490,6 +502,7 @@ def pair(ctx: click.Context, **kwargs) -> None:
             cg=mngr_ctx.concurrency_group,
             is_ignoring_archives=opts.ignore_archives,
             is_syncing_links=opts.links,
+            is_local_deletion_blocked=not opts.local_deletions,
             on_transfer_change=PairActivityReporter(output_opts=output_opts).on_transfer_change,
         ) as syncer:
             stop_signal = SyncStopSignal(syncer=syncer)
@@ -519,7 +532,7 @@ def pair(ctx: click.Context, **kwargs) -> None:
 CommandHelpMetadata(
     key="pair",
     one_line_description="Continuously sync files between an agent and local directory [experimental]",
-    synopsis="mngr pair [SOURCE] [--source <SOURCE>] [--target <DIR>] [--sync-direction <DIR>] [--conflict <MODE>] [--include PATTERN] [--exclude PATTERN] [--[no-]start] [--[no-]ignore-archives] [--[no-]links]",
+    synopsis="mngr pair [SOURCE] [--source <SOURCE>] [--target <DIR>] [--sync-direction <DIR>] [--conflict <MODE>] [--include PATTERN] [--exclude PATTERN] [--[no-]start] [--[no-]ignore-archives] [--[no-]links] [--[no-]local-deletions]",
     description="""This command establishes a bidirectional file sync between an agent's working
 directory and a local directory. Changes are watched and synced in real-time.
 
@@ -545,6 +558,7 @@ During rapid concurrent edits, changes will be debounced to avoid partial writes
         ("Pair to specific local directory", "mngr pair my-agent --target ./local-dir"),
         ("One-way sync (source to target)", "mngr pair my-agent --sync-direction=forward"),
         ("Prefer source on conflicts", "mngr pair my-agent --conflict=source"),
+        ("Never delete local files", "mngr pair my-agent --no-local-deletions"),
         ("Filter to specific host", "mngr pair my-agent --source-host localhost"),
         ("Pair with an agent on a remote host", "mngr pair my-agent@my-vps"),
         ("Use --source-agent flag", "mngr pair --source-agent my-agent --target ./local-copy"),

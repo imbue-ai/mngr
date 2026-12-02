@@ -867,6 +867,22 @@ class SyncWorkspaceRecord(WireModel):
     )
 
 
+class SyncWorkspaceRecordPush(SyncWorkspaceRecord):
+    """A workspace record as a push sends it: the record, and the key its encrypted part was sealed under.
+
+    The connector never stores or answers the added member, so it is kept off
+    the record that answers are parsed into.
+    """
+
+    sealing_key_check: str | None = Field(
+        default=None,
+        description=(
+            "Base64 of the check value of the key ``encrypted_secrets`` was sealed under (opaque here). The "
+            "connector refuses a push that names a key other than the account's (409 key_not_current)."
+        ),
+    )
+
+
 class SyncRecordsListing(WireModel):
     """GET /sync/records: the caller's records plus the workspace ids of their active shares.
 
@@ -902,7 +918,89 @@ class SyncKeyBundle(WireModel):
     kdf_parallelism: int = Field(description="argon2id lane count")
     wrapped_dek: str = Field(description="Base64 password-wrapped DEK (opaque here)")
     key_epoch: int = Field(description="Bumped only on compromise recovery")
+    key_check: str | None = Field(
+        default=None,
+        description=(
+            "Base64 of the check value of the data key the bundle wraps (opaque here). The connector leaves it "
+            "out of a bundle that carries none, and a bundle stored without it is stored with none."
+        ),
+    )
     updated_at: str = Field(default="", description="Server timestamp (response only)")
+
+
+class SyncDefaultKey(WireModel):
+    """What ``GET /sync/default-key`` answers: the data key of an account that has no master password."""
+
+    default_key: SecretStr = Field(description="Base64 of the 32-byte key the connector derives for the account")
+
+
+class SyncSealedRecordBlob(WireModel):
+    """One workspace record that holds an encrypted part, as ``GET /sync/sealed-blobs`` lists it."""
+
+    workspace_id: str = Field(description="The record's workspace id (its agent_id), which a rekey names it by")
+    revision: int = Field(description="The record's revision")
+    provider_kind: str = Field(
+        description="The record's provider, which says whether a master password must protect its encrypted part"
+    )
+    encrypted_secrets: str = Field(description="Base64 of the encrypted part, as stored (opaque here)")
+
+
+class SyncSealedDocumentBlob(WireModel):
+    """One account document that holds an encrypted payload, as ``GET /sync/sealed-blobs`` lists it."""
+
+    kind: str = Field(description="The document's kind")
+    doc_id: str = Field(description="The document's id within its kind")
+    revision: int = Field(description="The document's revision")
+    encrypted_payload: str = Field(description="Base64 of the encrypted payload, as stored (opaque here)")
+
+
+class SyncSealedBlobs(WireModel):
+    """What ``GET /sync/sealed-blobs`` answers: every sealed blob the account holds, which is what a rekey must list.
+
+    Both members are required and parsed whole: an entry dropped from the
+    listing would be a row a rekey leaves out.
+    """
+
+    records: tuple[SyncSealedRecordBlob, ...] = Field(
+        description="Every record that holds an encrypted part, destroyed ones included"
+    )
+    documents: tuple[SyncSealedDocumentBlob, ...] = Field(
+        description="Every document that holds an encrypted payload, of every kind"
+    )
+
+
+class SyncRekeyedRecord(WireModel):
+    """A record whose encrypted part a rekey replaced."""
+
+    workspace_id: str = Field(description="The record's workspace id")
+    revision: int = Field(description="The record's revision after the rekey")
+
+
+class SyncRekeyedDocument(WireModel):
+    """A document whose payload a rekey replaced."""
+
+    kind: str = Field(description="The document's kind")
+    doc_id: str = Field(description="The document's id within its kind")
+    revision: int = Field(description="The document's revision after the rekey")
+
+
+class SyncRekeyResult(WireModel):
+    """What ``POST /sync/rekey`` answers: the rows whose blob it replaced, each at the revision it now has."""
+
+    records: tuple[SyncRekeyedRecord, ...] = Field(description="The records whose encrypted part was replaced")
+    documents: tuple[SyncRekeyedDocument, ...] = Field(description="The documents whose payload was replaced")
+
+
+class DefaultKeyRotationSweepBatch(WireModel):
+    """What ``POST /admin/sweep/default-key-rotation`` answers: what one batch of the rotation sweep did."""
+
+    accounts_examined: int = Field(description="Accounts the batch took up, failed ones included")
+    accounts_failed: int = Field(description="Accounts whose parts could not be sealed again and were left as stored")
+    parts_resealed: int = Field(description="Encrypted parts sealed again under the current default key")
+    parts_left: int = Field(description="Encrypted parts the previous default key does not open, left as stored")
+    next_after_user_id: str | None = Field(
+        description="The account id the next batch is asked to start after; null once no account is left"
+    )
 
 
 class SyncDocument(WireModel):
@@ -945,6 +1043,22 @@ class SyncDocument(WireModel):
     updated_at: str = Field(default="", description="Server timestamp (response only)")
     deleted_at: str | None = Field(
         default=None, description="Server tombstone stamp (response only; set while state is 'deleted')"
+    )
+
+
+class SyncDocumentPush(SyncDocument):
+    """An account document as a push sends it: the document, and the key its payload was sealed under.
+
+    The connector never stores or answers the added member, so it is kept off
+    the document that answers are parsed into.
+    """
+
+    sealing_key_check: str | None = Field(
+        default=None,
+        description=(
+            "Base64 of the check value of the key ``encrypted_payload`` was sealed under (opaque here). The "
+            "connector refuses a push that names a key other than the account's (409 key_not_current)."
+        ),
     )
 
 

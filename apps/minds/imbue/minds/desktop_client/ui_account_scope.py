@@ -31,7 +31,7 @@ from imbue.minds.desktop_client.ui_models import UiProvidersMessage
 from imbue.minds.desktop_client.ui_models import UiRequestsMessage
 from imbue.minds.desktop_client.ui_models import UiSnapshot
 from imbue.minds.desktop_client.ui_models import UiWorkspaceEntry
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspacesMessage
 from imbue.minds.desktop_client.update_status import format_update_window
 
@@ -115,7 +115,12 @@ def account_workspace_scope(workspaces: UiWorkspacesMessage, account_id: str) ->
 
 
 @pure
-def project_workspaces(message: UiWorkspacesMessage, account_id: str) -> UiWorkspacesMessage:
+def project_workspaces(
+    message: UiWorkspacesMessage,
+    account_id: str,
+    # Whether what is shared with the account has been listed at all.
+    is_shared_listing_read: bool,
+) -> UiWorkspacesMessage:
     """The account's rows alone, named as its, with every account's count of workspaces of its own.
 
     The install-wide id lists stay, since restore and destroy span accounts.
@@ -136,6 +141,7 @@ def project_workspaces(message: UiWorkspacesMessage, account_id: str) -> UiWorks
             message.field_ref().remote_workspace_states,
             {agent_id: state for agent_id, state in message.remote_workspace_states.items() if agent_id in kept_ids},
         ),
+        to_update(message.field_ref().is_shared_listing_read, is_shared_listing_read),
     )
 
 
@@ -208,17 +214,17 @@ def project_health(health: tuple[UiHealthMessage, ...], scope: AccountWorkspaceS
 
 @pure
 def project_workspace_updates(
-    message: UiWorkspaceUpdatesMessage,
+    message: UiWorkspaceUpdateFactsMessage,
     scope: AccountWorkspaceScope,
     # The account's own resolved settings: its windows must see its update
     # window and auto-update choice, not another account's.
     update_window: tuple[int, int],
     is_auto_update_enabled: bool,
-) -> UiWorkspaceUpdatesMessage:
+) -> UiWorkspaceUpdateFactsMessage:
     return message.model_copy_update(
         to_update(
-            message.field_ref().updates,
-            {agent_id: update for agent_id, update in message.updates.items() if scope.includes(agent_id)},
+            message.field_ref().facts,
+            {agent_id: facts for agent_id, facts in message.facts.items() if scope.includes(agent_id)},
         ),
         to_update(message.field_ref().update_window, format_update_window(update_window)),
         to_update(message.field_ref().update_window_start_hour, update_window[0]),
@@ -234,11 +240,13 @@ def project_snapshot(
     # The account's resolved update settings, for the updates frame's fields.
     update_window: tuple[int, int],
     is_auto_update_enabled: bool,
+    # Whether what is shared with the account has been listed at all, for the workspaces frame.
+    is_shared_listing_read: bool,
 ) -> UiSnapshot:
     """The install's snapshot as one account's window receives it."""
     scope = account_workspace_scope(snapshot.workspaces, account_id)
     return UiSnapshot(
-        workspaces=project_workspaces(snapshot.workspaces, account_id),
+        workspaces=project_workspaces(snapshot.workspaces, account_id, is_shared_listing_read),
         accounts=project_accounts(snapshot.accounts, account_id),
         providers=project_providers(snapshot.providers, account_id),
         requests=project_requests(snapshot.requests, scope),

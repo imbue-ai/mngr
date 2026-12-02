@@ -140,7 +140,7 @@ def test_sweep_confirmed_records_deletes_only_discovery_confirmed_create_attempt
     store.mark_done(confirmed_id, agent_id="agent-confirmed", host_id="host-1")
     store.mark_done(unconfirmed_id, agent_id="agent-unconfirmed", host_id="host-2")
 
-    deleted = store.sweep_confirmed_records(frozenset({"agent-confirmed", "agent-unrelated"}))
+    deleted = store.sweep_confirmed_records(frozenset({"agent-confirmed", "agent-unrelated"}), frozenset())
 
     assert deleted == [confirmed_id]
     assert store.read_record(confirmed_id) is None
@@ -148,6 +148,35 @@ def test_sweep_confirmed_records_deletes_only_discovery_confirmed_create_attempt
     assert store.read_record(unconfirmed_id) is not None
     assert store.read_record(in_flight_id) is not None
     assert store.has_done_records() is True
+
+
+def test_the_sweep_leaves_the_record_of_an_attempt_that_is_still_running_until_it_has_ended(tmp_path: Path) -> None:
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+    create_attempt_id = f"create-attempt-{uuid4().hex}"
+    store.write_record(_make_record(create_attempt_id))
+    store.mark_done(create_attempt_id, agent_id="agent-made", host_id="host-made")
+
+    # Discovery knows the machine while the create still waits for the workspace.
+    assert store.sweep_confirmed_records(frozenset({"agent-made"}), frozenset({create_attempt_id})) == []
+
+    # The create ended as failed: its record still names the machine, which is what a discard destroys.
+    store.mark_failed(create_attempt_id, "The workspace did not take its settings.", "SETTINGS_NOT_CONFIRMED", ())
+    assert store.sweep_confirmed_records(frozenset({"agent-made"}), frozenset()) == []
+    record = store.read_record(create_attempt_id)
+    assert record is not None
+    assert record.state is PendingCreateAttemptState.FAILED
+    assert (record.agent_id, record.host_id) == ("agent-made", "host-made")
+
+
+def test_the_sweep_deletes_a_confirmed_record_once_its_attempt_has_ended(tmp_path: Path) -> None:
+    store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
+    create_attempt_id = f"create-attempt-{uuid4().hex}"
+    store.write_record(_make_record(create_attempt_id))
+    store.mark_done(create_attempt_id, agent_id="agent-made", host_id="host-made")
+    assert store.sweep_confirmed_records(frozenset({"agent-made"}), frozenset({create_attempt_id})) == []
+
+    assert store.sweep_confirmed_records(frozenset({"agent-made"}), frozenset()) == [create_attempt_id]
+    assert store.read_record(create_attempt_id) is None
 
 
 def test_done_records_are_reloaded_across_store_instances(tmp_path: Path) -> None:
@@ -160,7 +189,7 @@ def test_done_records_are_reloaded_across_store_instances(tmp_path: Path) -> Non
     # confirmation, so the discovery sweep keeps working across restarts.
     second_store = PendingCreateAttemptStore(records_dir=tmp_path / "pending")
     assert second_store.has_done_records() is True
-    deleted = second_store.sweep_confirmed_records(frozenset({"agent-xyz"}))
+    deleted = second_store.sweep_confirmed_records(frozenset({"agent-xyz"}), frozenset())
     assert deleted == [create_attempt_id]
     assert second_store.has_done_records() is False
 

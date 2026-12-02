@@ -9,11 +9,17 @@ the account DEK, the local profile (``local.json``) holds unsynced connections
 with a plaintext payload and is never pushed, and an in-place credential
 update is fenced from sync by its validation rollback until the route settles
 it.
+
+A push carries a connection's encrypted payload only when it means to change
+it (:meth:`ConnectionStore._is_payload_included_on_push`), and then names the
+key the payload is sealed under. A push that changes the metadata alone leaves
+the payload out, and the connector keeps the one it stores.
 """
 
 import json
 from base64 import b64decode
 from base64 import b64encode
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
@@ -27,6 +33,7 @@ from pydantic import ValidationError
 
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.secret_wrapping import SecretWrappingError
+from imbue.imbue_common.secret_wrapping import compute_key_check
 from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.imbue_common.secret_wrapping import encrypt_secrets
 from imbue.minds.config.data_types import InstallationPaths
@@ -53,6 +60,8 @@ from imbue.minds.desktop_client.connections.primitives import connection_instanc
 from imbue.minds.desktop_client.connections.primitives import mngr_backend_name
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_connection
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyNotCurrentCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudMasterPasswordRequiredCliError
 from imbue.minds.errors import ConnectionNotFoundError
 from imbue.minds.errors import ConnectionRemovedElsewhereError
 from imbue.minds.errors import ConnectionRequiresMasterPasswordError
@@ -62,6 +71,11 @@ from imbue.minds.errors import WorkspaceSyncError
 from imbue.mngr_imbue_cloud.wire_types import SUPPORTED_DOCUMENT_FORMAT
 
 _CONNECTIONS_DIRNAME: Final[str] = "connections"
+
+_NO_MASTER_PASSWORD_AT_THE_CONNECTOR_MESSAGE: Final[str] = (
+    "Syncing a connection needs this account to have a master password; "
+    "add it to this device only (the local profile) instead."
+)
 
 CONNECTION_TOO_NEW_MESSAGE: Final[str] = (
     "This connection was added by a newer version of the app; update the app to manage it."
@@ -88,6 +102,10 @@ def parse_connection_metadata(record: ConnectionReplicaRecord) -> ConnectionMeta
 def _encode_encrypted_payload(dek: bytes, plaintext: Mapping[str, object]) -> str:
     canonical = json.dumps(dict(plaintext), sort_keys=True, separators=(",", ":")).encode("utf-8")
     return b64encode(encrypt_secrets(dek, canonical)).decode("ascii")
+
+
+def _key_check_text(dek: bytes) -> str:
+    return b64encode(compute_key_check(dek)).decode("ascii")
 
 
 def _decode_encrypted_payload(dek: bytes, encrypted: str, doc_id: str) -> dict[str, Any] | None:
@@ -161,6 +179,14 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
 
     paths: InstallationPaths = Field(frozen=True, description="Minds data dir (replica + keys live under it)")
     device_label: str = Field(frozen=True, description="This device's human-readable name")
+    check_account_key: Callable[[str, str], None] | None = Field(
+        default=None,
+        description=(
+            "Given a user id and its account email, checks that the key this device holds is the account's; "
+            "called when the connector refuses a push for the key it names. Wired post-construction, once the "
+            "record store that makes the check exists; None leaves the check to the next sync pass"
+        ),
+    )
 
     # The generic store's kind configuration
     def _document_kind(self) -> str:
@@ -197,11 +223,51 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
         """Mid-update: the route settles the row (clears or restores) before any sync touches it."""
         return local.validation_rollback is not None
 
-    def _is_payload_included_on_push(self) -> bool:
-        """Always: a pasted row carries its blob, while a tombstone and a local-profile row send an
-        explicit null so the server clears any blob it holds (an update that switched a connection
-        from pasted keys to a local profile must not leave the old secret stored)."""
-        return True
+    def _is_payload_included_on_push(self, record: ConnectionReplicaRecord) -> bool:
+        """A push carries the payload only when it means to change what the connector stores.
+
+        - A payload this device has sealed since the connector last
+          acknowledged the row is carried, and names its key.
+        - A tombstone, and a row whose credentials are a local login, send an
+          explicit null: the connector must hold no secret for either, and an
+          update that switched a connection from pasted keys to a local login
+          must not leave the old one stored.
+        - A row the connector never acknowledged carries what it holds: the
+          connector stores nothing of it to keep.
+
+        Any other push changes the metadata alone and leaves the member out,
+        so the connector keeps the payload it stores. The copy in such a row
+        may only have been pulled, and may be sealed under a key that is no
+        longer the account's: sent again, naming no key, it would be compared
+        with nothing and could replace a payload sealed under the current one.
+        """
+        if record.state == CONNECTION_STATE_DELETED or record.revision == 0:
+            return True
+        if record.sealed_under_key_check is not None:
+            return True
+        return credential_source_of_raw_metadata(record.metadata) is ConnectionCredentialSource.LOCAL_PROFILE
+
+    def _sealing_key_check_of(self, user_id: str, record: ConnectionReplicaRecord) -> str | None:
+        """The key the row's payload is sealed under: the one noted when this device sealed it.
+
+        A row the connector never acknowledged that carries no note was
+        sealed on this device by a build that kept none. The key this device
+        holds is named for it where the payload opens under that key, which
+        shows it to be the one it is sealed under.
+        """
+        if record.sealed_under_key_check is not None or record.revision != 0 or record.encrypted_payload is None:
+            return record.sealed_under_key_check
+        dek = dek_store.load_dek(self.paths, user_id)
+        if dek is None or _decode_encrypted_payload(dek, record.encrypted_payload, record.doc_id) is None:
+            return None
+        return _key_check_text(dek)
+
+    def _on_key_not_current(self, user_id: str, account_email: str) -> None:
+        if self.check_account_key is not None:
+            self.check_account_key(user_id, account_email)
+
+    def _row_once_acknowledged(self, acked: ConnectionReplicaRecord) -> ConnectionReplicaRecord:
+        return acked.model_copy_update(to_update(acked.field_ref().sealed_under_key_check, None))
 
     def retain_unpushed_removals(self, user_id: str) -> None:
         """Forget an account's replica on signout, except the removals its session could not push.
@@ -290,15 +356,6 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
 
     def list_active_connections(self, user_id: str) -> list[ConnectionReplicaRecord]:
         return [record for record in self.list_connections(user_id) if record.state == CONNECTION_STATE_ACTIVE]
-
-    def has_encrypted_connections(self, user_id: str) -> bool:
-        """Whether any of the account's connections carries credentials encrypted under its DEK.
-
-        Such a record proves a master password was set for the account somewhere,
-        so a device without the DEK counts the account as locked even before any
-        workspace record or key-bundle mirror reaches it.
-        """
-        return any(record.encrypted_payload is not None for record in self.list_connections(user_id))
 
     def list_all_connections(self) -> dict[str, list[ConnectionReplicaRecord]]:
         """Every replica row keyed by owner user id (the local profile included)."""
@@ -439,7 +496,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
 
     # Credentials
     def _raw_credentials(self, user_id: str, record: ConnectionReplicaRecord) -> dict[str, Any] | None:
-        """The connection's plaintext payload with unknown keys intact, or None when locked, scrubbed, or undecryptable."""
+        """The connection's plaintext payload with unknown keys intact, or None when locked, stripped, or undecryptable."""
         if user_id == LOCAL_PROFILE_USER_ID:
             return dict(record.payload) if record.payload is not None else None
         if record.encrypted_payload is None:
@@ -450,7 +507,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
         return _decode_encrypted_payload(dek, record.encrypted_payload, record.doc_id)
 
     def decrypt_credentials(self, user_id: str, record: ConnectionReplicaRecord) -> ConnectionCredentials | None:
-        """The connection's credentials, or None when locked, scrubbed, unparseable, or written by a newer app."""
+        """The connection's credentials, or None when locked, stripped, unparseable, or written by a newer app."""
         raw = self._raw_credentials(user_id, record)
         if raw is None:
             return None
@@ -524,6 +581,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
                 doc_id=str(connection_id),
                 metadata=metadata.model_dump(mode="json"),
                 encrypted_payload=_encode_encrypted_payload(dek, plaintext) if plaintext is not None else None,
+                sealed_under_key_check=_key_check_text(dek) if plaintext is not None else None,
                 is_dirty=True,
             )
         with self._lock:
@@ -597,6 +655,10 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
                 to_update(
                     existing.field_ref().encrypted_payload,
                     _encode_encrypted_payload(dek, plaintext) if plaintext is not None else None,
+                ),
+                to_update(
+                    existing.field_ref().sealed_under_key_check,
+                    _key_check_text(dek) if plaintext is not None else None,
                 ),
                 to_update(existing.field_ref().is_dirty, True),
                 to_update(existing.field_ref().validation_rollback, existing),
@@ -675,48 +737,22 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
         """Push one connection now (the add route's synchronous push after the credentials validated).
 
         Raises ``WorkspaceSyncError`` when the push fails, leaving the row dirty
-        (``ConnectionRemovedElsewhereError`` when another device removed it).
+        (``ConnectionRemovedElsewhereError`` when another device removed it, and
+        ``ConnectionRequiresMasterPasswordError`` when the connector holds no
+        master password for the account, which this device had yet to learn).
         """
         record = self.get_record(user_id, doc_id)
         if record is None:
             raise ConnectionNotFoundError(f"No connection {doc_id} for owner {user_id[:8]}")
         try:
             return self._push_document(user_id, account_email, record)
+        except ImbueCloudMasterPasswordRequiredCliError as e:
+            raise ConnectionRequiresMasterPasswordError(_NO_MASTER_PASSWORD_AT_THE_CONNECTOR_MESSAGE) from e
+        except ImbueCloudKeyNotCurrentCliError as e:
+            # The check the refusal set off has run: a device that then holds no mirror
+            # learned from it that the account's master password was removed.
+            if not dek_store.is_master_password_set_for_account(self.paths, user_id):
+                raise ConnectionRequiresMasterPasswordError(_NO_MASTER_PASSWORD_AT_THE_CONNECTOR_MESSAGE) from e
+            raise WorkspaceSyncError(f"could not push the connection to the connector: {e}") from e
         except ImbueCloudCliError as e:
             raise WorkspaceSyncError(f"could not push the connection to the connector: {e}") from e
-
-    # Clear-password re-homing
-    def rehome_account_connections_to_local(self, user_id: str, account_email: str) -> list[str]:
-        """Move every decryptable connection of the account into the local profile, keeping its id.
-
-        Run by the clear-master-password flow before the server-side scrub,
-        which would otherwise strip the credentials from every device
-        including this one. Returns the ids re-homed. The account documents
-        are tombstoned (best-effort push) so other devices drop them.
-        """
-        rehomed: list[str] = []
-        for record in self.list_active_connections(user_id):
-            if is_connection_metadata_too_new(record) or record.validation_rollback is not None:
-                continue
-            if credential_source_of_raw_metadata(record.metadata) is ConnectionCredentialSource.LOCAL_PROFILE:
-                # Nothing to decrypt: the row moves as it is, so its instance survives the scrub too.
-                raw = None
-            else:
-                raw = self._raw_credentials(user_id, record)
-                if raw is None:
-                    continue
-                # The typed parse gates on a supported, well-formed payload; the raw
-                # dict is what moves, so keys a newer client added survive.
-                if _credentials_from_raw(raw, record.doc_id) is None:
-                    continue
-            local_record = ConnectionReplicaRecord(
-                doc_id=record.doc_id,
-                metadata=dict(record.metadata),
-                payload=raw,
-                is_dirty=False,
-            )
-            with self._lock:
-                self._set_record_unlocked(LOCAL_PROFILE_USER_ID, local_record)
-            self.remove_connection(user_id, account_email, record.doc_id)
-            rehomed.append(record.doc_id)
-        return rehomed

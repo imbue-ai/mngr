@@ -3,6 +3,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -216,3 +217,14 @@ def test_pid_death_watcher_exits_when_watched_pid_dies(tmp_path: Path) -> None:
         if probe.poll() is None:
             probe.kill()
             probe.wait(timeout=10)
+
+
+def test_a_group_holding_death_watchers_exits_without_waiting_out_their_poll() -> None:
+    """The exit waits for every strand, so a watcher asleep until its next poll would hold it for that long."""
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        start_parent_death_watcher(cg)
+        start_grandparent_death_watcher(cg)
+        start_pid_death_watcher(os.getpid(), "This process", cg)
+        exit_began_at = time.monotonic()
+
+    assert time.monotonic() - exit_began_at < _PARENT_POLL_INTERVAL_SECONDS / 2

@@ -30,7 +30,7 @@ Feature: Showing a machine's size
 
   @imbue-cloud-size-shown-before-the-offer
   Scenario: An Imbue Cloud machine's size is shown before whether it can be changed is known
-    An Imbue Cloud machine's size and whether the page may change it come from two connector reads, the second of which can take far longer than the first.
+    An Imbue Cloud machine's size and whether the page may change it come from two connector reads, and the size is shown without waiting for the second.
     Given an Imbue Cloud workspace whose machine has 8 GB of memory and a 28 GB disk
     When the user opens the workspace's General settings
     Then the Machine size section reads "8 GB RAM · 28 GB disk" as soon as the size is read

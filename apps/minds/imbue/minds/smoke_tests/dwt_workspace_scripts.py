@@ -1,7 +1,8 @@
-"""The text the smoke suite runs inside a workspace to run default-workspace-template's CI suites there.
+"""The text the smoke suite runs inside a workspace to check it there: its CPU at rest, then
+default-workspace-template's CI suites.
 
 Nothing here runs in the suite's own process: all of it is executed in the workspace.
-:mod:`imbue.minds.smoke_tests.dwt_suites` fills in the per-run parts.
+:mod:`imbue.minds.smoke_tests.idle_cpu` and :mod:`imbue.minds.smoke_tests.dwt_suites` fill in the per-run parts.
 """
 
 from typing import Final
@@ -59,4 +60,70 @@ run_group() {
 
 wait_for_env_converge
 cd "$repo_root" || exit 1
+"""
+
+# Runs under the workspace's plain python3 with the proc root, the cgroup dir, the settle and the window as
+# arguments, and prints the two walks as one JSON object shaped like ``IdleCpuWalks``.
+IDLE_CPU_PROGRAM: Final[str] = r"""
+import json
+import os
+import sys
+import time
+
+proc_root, cgroup_dir = sys.argv[1], sys.argv[2]
+settle_seconds, window_seconds = float(sys.argv[3]), float(sys.argv[4])
+
+
+def walk():
+    processes = []
+    for name in os.listdir(proc_root):
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "stat")) as stat_file:
+                stat = stat_file.read()
+            with open(os.path.join(proc_root, name, "cmdline"), "rb") as cmdline_file:
+                cmdline = cmdline_file.read()
+        except OSError:
+            continue
+        head, _, rest = stat.rpartition(")")
+        fields = rest.split()
+        if len(fields) < 15:
+            continue
+        command = cmdline.replace(b"\0", b" ").decode(errors="replace").strip() or head.partition("(")[2]
+        processes.append(
+            {
+                "pid": int(name),
+                "ppid": int(fields[1]),
+                "ticks": sum(int(fields[index]) for index in (11, 12, 13, 14)),
+                "command": command[:200],
+            }
+        )
+    return processes
+
+
+try:
+    with open(os.path.join(cgroup_dir, "cpu.max")) as cpu_max_file:
+        cpu_max = cpu_max_file.read().strip()
+except OSError:
+    cpu_max = None
+
+time.sleep(settle_seconds)
+before = walk()
+started = time.monotonic()
+time.sleep(window_seconds)
+after = walk()
+print(
+    json.dumps(
+        {
+            "clk_tck": os.sysconf("SC_CLK_TCK"),
+            "cpu_count": os.cpu_count() or 1,
+            "cpu_max": cpu_max,
+            "self_pid": os.getpid(),
+            "elapsed_seconds": time.monotonic() - started,
+            "before": before,
+            "after": after,
+        }
+    )
+)
 """

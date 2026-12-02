@@ -6,11 +6,10 @@ whose coordinates arrive via the ``MINDS_SYNC_E2E_*`` env vars -- forwarded
 into the sandbox only on ``run_minds_release_tests`` CI runs (the
 ``sync_e2e_env`` fixture skips otherwise). Everything after per-test setup is
 driven through the real Electron app over Playwright/CDP: sign-in, workspace
-association, the master-password settings panel, the landing unlock banner,
-and the backups page's snapshot table and download control. The one exception
-is backup configuration, which posts the product's own /api/v1
-backup-service/configure request from the page because the SPA's Machine
-settings Backup group is still a placeholder (see _configure_backups_via_app).
+association, the Backup page's storage form and its notice of backups that
+stay on this computer, the "Master password" section of the account's card in
+Settings, the landing unlock banner, and the backups page's snapshot table and
+download control.
 Direct connector reads (via the plugin client) are used only to *wait* for
 server-side convergence, never to mutate.
 
@@ -63,7 +62,7 @@ from imbue.minds.bootstrap import minds_dir_for_role
 from imbue.minds.bootstrap import mngr_host_dir_for
 from imbue.minds.bootstrap import mngr_prefix_for
 from imbue.minds.config.data_types import InstallationPaths
-from imbue.minds.desktop_client import dek_store
+from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backup_export import export_zip_path_for_host
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
 from imbue.minds.desktop_client.connections.data_types import CONNECTION_STATE_ACTIVE
@@ -85,8 +84,12 @@ from imbue.minds.desktop_client.e2e_workspace_runner import find_free_port
 from imbue.minds.desktop_client.e2e_workspace_runner import resolve_default_workspace_template_path
 from imbue.minds.desktop_client.e2e_workspace_runner import workspace_coordinate_from_subdomain
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
+from imbue.minds.desktop_client.master_password import set_master_password
+from imbue.minds.desktop_client.master_password import unlock_with_master_password
 from imbue.minds.desktop_client.ui_account_scope import ACCOUNTS_SETTINGS_ROUTE
+from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.mngr_settings.profile_paths import read_active_profile_dir
+from imbue.minds.primitives import DeviceId
 from imbue.minds.testing import SyncE2EAccount
 from imbue.minds.testing import SyncE2EEnv
 from imbue.minds.utils.mngr_caller import MngrCaller
@@ -110,7 +113,9 @@ _DOCKER_STATE_MARKER: Final[str] = "docker-state"
 _SIGN_IN_TIMEOUT_SECONDS: Final[int] = 90
 # The account reaching the Owner section's "Link to <email>" button: measured ~7s.
 _ACCOUNT_VISIBLE_TIMEOUT_SECONDS: Final[int] = 90
-# A real R2 bucket + scoped key + restic init: measured ~31s.
+# Save on the Backup page's storage form, until the page says the change was
+# taken; for Imbue Studio's storage, Imbue Cloud issues the workspace's
+# repository first. Issuing the storage and a restic init together: measured ~31s.
 _BACKUP_CONFIGURE_TIMEOUT_SECONDS: Final[int] = 180
 # The first backup reaching the backups page's snapshot table: measured ~10s,
 # with two full status-fetch cycles of headroom.
@@ -321,6 +326,14 @@ def _wait_for_synced_secrets(
         return None
 
     return _wait_until(f"synced record with secrets for {agent_id}", timeout_seconds, probe)
+
+
+def _wait_for_synced_record(
+    runtime: _SyncE2ERuntime, account: SyncE2EAccount, agent_id: str, timeout_seconds: float
+) -> SyncWorkspaceRecord:
+    return _wait_until(
+        f"a synced record for {agent_id}", timeout_seconds, lambda: _record_for_agent(runtime, account, agent_id)
+    )
 
 
 def _wait_for_bundle(runtime: _SyncE2ERuntime, account: SyncE2EAccount, timeout_seconds: float) -> SyncKeyBundle:
@@ -554,87 +567,268 @@ def _associate_workspace_via_ui(page: Page, origin: str, agent_id: str, email: s
     logger.info("Associated {} with {}", agent_id, email)
 
 
+def _backup_settings_url(origin: str, agent_id: str) -> str:
+    """Settings on the workspace's Backup page (BackupGroup.ts)."""
+    return f"{origin}/settings?workspace={agent_id}&tab=workspace&group=backup"
+
+
+# The Backup page's storage form offers "My own storage", or says why it does
+# not, once the page has read where the workspace's account stands. The same
+# read tells Save whether to ask about a master password first.
+_STORAGE_FORM_SETTLED_SELECTOR: Final[str] = (
+    '#backup-provider-select option[value="API_KEY"]:not([disabled]), #backup-own-storage-needs-master-password'
+)
+# What the page says once a change of the storage was taken (OPERATION_SUCCESS_MESSAGES in models/backups.ts).
+_BACKUP_SETTINGS_SAVED_SENTENCE: Final[str] = "Your backup settings were updated."
+# The closed "See details" of each error notice on the Backup page (ErrorDisplay.ts), which holds what failed.
+_BACKUP_FAILURE_DETAILS_SELECTOR: Final[str] = (
+    '#backup-section button[aria-controls$="-details-panel"][aria-expanded="false"]'
+)
+
+
+def _backup_page_text(page: Page) -> str:
+    """Best-effort text of the Backup page, with the details of its failure notices opened (for failures)."""
+    try:
+        for details_toggle in page.query_selector_all(_BACKUP_FAILURE_DETAILS_SELECTOR):
+            details_toggle.dispatch_event("click")
+        # One beat for the page to draw the details.
+        page.wait_for_timeout(1_000)
+        section = page.query_selector("#backup-section")
+        text = section.inner_text() if section is not None else page.inner_text("body")
+        return " ".join(text.split())[:2000]
+    except PlaywrightError as e:
+        return f"(page unavailable: {e})"
+
+
+def _wait_for_backups_kept_on_this_computer(page: Page, origin: str, agent_id: str) -> str:
+    """Load the Backup page until it says the workspace's backups stay on this computer; returns that notice's text.
+
+    The notice rides the page's snapshot listing, which runs restic before it
+    answers, and is drawn only once this device holds the workspace's backup
+    credentials, which the record sync mirrors from the workspace. Each load
+    is therefore given the listing's own worst case before the page is loaded
+    again.
+    """
+
+    def notice_text() -> str | None:
+        page.goto(_backup_settings_url(origin, agent_id), wait_until="domcontentloaded")
+        page.wait_for_selector("#backup-restorable-here-only", timeout=_STATUS_FETCH_SETTLE_SECONDS * 1000)
+        return page.inner_text("#backup-restorable-here-only")
+
+    try:
+        return _wait_until(
+            f"the Backup page of {agent_id} to say its backups stay on this computer",
+            _FIRST_BACKUP_TIMEOUT_SECONDS,
+            notice_text,
+        )
+    except AssertionError as e:
+        raise AssertionError(f"{e}; the Backup page reads: {_backup_page_text(page)}") from None
+
+
 def _configure_backups_via_app(
     page: Page, origin: str, agent_id: str, provider: str, api_key_env: str | None = None
 ) -> None:
-    """Configure backups through the app's backup-service API and wait for provisioning.
+    """Send the workspace's backups to ``provider`` from the Backup page's storage form, as its owner does.
 
-    Backups are setup for the sync tests, not their subject, so this drives the
-    ``/api/v1/.../backup-service/configure`` request Machine settings' storage
-    form posts rather than the form itself -- from the app's own page, on its
-    real session cookies -- and then polls the dispatched ``backup_configure``
-    operation the same way the backups page's operation strip does. Every phase
-    these tests are actually about stays reachable when that form's markup
-    moves.
+    ``provider`` is a value of the form's choice: ``IMBUE_CLOUD``, or ``API_KEY``
+    with the storage's ``KEY=value`` lines in ``api_key_env``. The workspace is
+    on this computer under an account with no master password, so Save may ask
+    whether to set one first: "Not now" goes on to save, and sets none.
+
+    The workspace then sets its backups up itself, and the record sync copies
+    the credentials it made to this computer. A master password set before
+    that copy would seal the record's secrets without them and again with
+    them, so this returns only once the page says the backups stay here.
     """
-    page.goto(f"{origin}/", wait_until="domcontentloaded")
-    body: dict[str, str] = {"backup_provider": provider}
-    if api_key_env is not None:
-        body["api_key_env"] = api_key_env
-    dispatch = page.evaluate(
-        """(args) => fetch(`/api/v1/workspaces/${encodeURIComponent(args.agentId)}/backup-service/configure`, {
-               method: 'POST',
-               credentials: 'same-origin',
-               headers: {'Content-Type': 'application/json'},
-               body: JSON.stringify(args.body),
-           }).then((resp) => resp.text().then((text) => ({status: resp.status, body: text.slice(0, 1000)})))""",
-        {"agentId": agent_id, "body": body},
-    )
-    assert dispatch["status"] == 202, f"Backup configure dispatch for {agent_id} failed: {dispatch}"
 
-    def provisioned() -> bool | None:
-        payload = page.evaluate(
-            """(aid) => fetch(`/api/v1/workspaces/operations/backup/${encodeURIComponent(aid)}`, {
-                   credentials: 'same-origin',
-               }).then((resp) => resp.json().then((body) => ({status: resp.status, body})))""",
-            agent_id,
+    def storage_form_submitted() -> bool | None:
+        page.goto(_backup_settings_url(origin, agent_id), wait_until="domcontentloaded")
+        page.click("#backup-configure-toggle-btn")
+        page.wait_for_selector(
+            _STORAGE_FORM_SETTLED_SELECTOR, state="attached", timeout=_STATUS_FETCH_SETTLE_SECONDS * 1000
         )
-        if payload["status"] != 200:
-            return None
-        operation = payload["body"]
-        if operation.get("status") == "RUNNING":
-            return None
-        if operation.get("is_done") is not True:
-            raise AssertionError(f"Backup configuration failed for {agent_id}: {operation}")
+        page.select_option("#backup-provider-select", provider)
+        if api_key_env is not None:
+            page.fill("#backup-api-key-env-input", api_key_env)
+        page.click("#backup-configure-submit-btn")
         return True
 
-    _wait_until(
-        f"backup provisioning ({provider}) to finish for {agent_id}",
-        _BACKUP_CONFIGURE_TIMEOUT_SECONDS,
-        provisioned,
-    )
+    # The change runs from the page itself, so its outcome is awaited in place: loading the page again would abort it.
+    def storage_change_taken() -> bool | None:
+        if page.query_selector("#backups-question-error") is not None:
+            raise AssertionError('The master password question did not take "Not now"')
+        not_now_button = page.query_selector("#backups-question-decline:not([disabled])")
+        if not_now_button is not None:
+            not_now_button.click()
+            return None
+        if page.query_selector("#backup-operation-error") is not None:
+            raise AssertionError(f"The change of {agent_id}'s backup storage to {provider} failed")
+        return True if _BACKUP_SETTINGS_SAVED_SENTENCE in page.inner_text("#backup-section") else None
+
+    try:
+        _wait_until(
+            f"the Backup page's storage form to take {provider} and its Save to be pressed for {agent_id}",
+            _BACKUP_CONFIGURE_TIMEOUT_SECONDS,
+            storage_form_submitted,
+        )
+        _wait_until(
+            f"the Backup page to say the change of storage to {provider} was taken for {agent_id}",
+            _BACKUP_CONFIGURE_TIMEOUT_SECONDS,
+            storage_change_taken,
+        )
+    except AssertionError as e:
+        raise AssertionError(f"{e}; the Backup page reads: {_backup_page_text(page)}") from None
+    _wait_for_backups_kept_on_this_computer(page, origin, agent_id)
     logger.info("Backups configured ({}) for {}", provider, agent_id)
 
 
-def _set_master_password_via_ui(page: Page, origin: str, new_password: str) -> None:
-    """Change (or clear, with an empty string) the master password on /settings.
+# The "Master password" section of an account's card (AccountCard.ts). Its
+# `data-master-password-state` reads LOADING until the status is read, then
+# NOT_SET, SET or LOCKED.
+_MASTER_PASSWORD_SECTION_SELECTOR: Final[str] = "#master-password-section"
+# One operation of the section, awaited in place: a set makes a new key and
+# seals every blob the account holds under it (argon2id plus a connector round trip).
+_MASTER_PASSWORD_OPERATION_TIMEOUT_MS: Final[int] = 120_000
 
-    ``?section=backups`` opens the Master password panel directly (the same
-    deep link the menu bar uses; SettingsPage.selectRequestedSection). The
-    panel has no result-element ids, so the probe reads the panel's error
-    alert and per-account results list (SettingsSections.masterPasswordPanel).
+
+def _account_card_url(origin: str, account_id: str) -> str:
+    """Settings on the Accounts tab, at one account's card (settings-route.ts)."""
+    return f"{origin}{ACCOUNTS_SETTINGS_ROUTE}&settings_account={account_id}"
+
+
+def _master_password_section_selector(state: str) -> str:
+    return f'{_MASTER_PASSWORD_SECTION_SELECTOR}[data-master-password-state="{state}"]'
+
+
+def _master_password_section_text(page: Page) -> str:
+    """Best-effort text of the card's Master password section (for failures)."""
+    try:
+        return " ".join(page.inner_text(_MASTER_PASSWORD_SECTION_SELECTOR).split())[:600]
+    except PlaywrightError as e:
+        return f"(section unavailable: {e})"
+
+
+def _open_master_password_section(page: Page, origin: str, account_id: str, state: str) -> None:
+    """Open the account's card and wait until its Master password section reads ``state``.
+
+    The section reads this device's own copy of the account's key state, which
+    a sync pass keeps current, so the card is loaded again until it agrees.
     """
-    panel_scope = "section:has(#backup-new-password)"
-    page.goto(f"{origin}/settings?section=backups", wait_until="domcontentloaded")
-    page.wait_for_selector("#backup-new-password", state="visible", timeout=15_000)
-    page.fill("#backup-new-password", new_password)
-    page.fill("#backup-new-password-confirm", new_password)
-    page.click("#backup-change-password-btn")
 
-    def change_reported() -> bool | None:
-        error_element = page.query_selector(f'{panel_scope} [role="alert"]')
-        error_text = error_element.inner_text() if error_element is not None else ""
-        if error_text.strip():
-            raise AssertionError(f"Master password change surfaced an error: {error_text.strip()}")
-        results = page.query_selector(f'{panel_scope} ul[aria-live="polite"]')
-        if results is None:
-            return None
-        results_text = results.inner_text()
-        assert "couldn't" not in results_text.lower(), f"Master password change reported a failure: {results_text}"
+    def section_in_state() -> bool | None:
+        page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
+        page.wait_for_selector(_master_password_section_selector(state), timeout=10_000)
         return True
 
-    _wait_until("the master password change to report success", 120, change_reported)
-    logger.info("Master password {} via settings", "cleared" if new_password == "" else "updated")
+    try:
+        _wait_until(
+            f"the account card's Master password section to read {state}",
+            _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
+            section_in_state,
+        )
+    except AssertionError as e:
+        raise AssertionError(f"{e}; the section reads: {_master_password_section_text(page)}") from None
+
+
+def _await_master_password_section(page: Page, selector: str, operation: str) -> None:
+    """Wait, without navigating, for the section to show ``selector`` once ``operation`` is done.
+
+    The operation's request runs from the page itself, so loading the page
+    again would abort it. A refusal is drawn in the section's alert, which is
+    part of what a failure here reports.
+    """
+    try:
+        page.wait_for_selector(selector, timeout=_MASTER_PASSWORD_OPERATION_TIMEOUT_MS)
+    except PlaywrightError as e:
+        raise AssertionError(
+            f"{operation} did not finish ({e}); the section reads: {_master_password_section_text(page)}"
+        ) from None
+
+
+def _type_new_master_password_and_press_enter(page: Page, new_password: str) -> None:
+    """Type a new password into both fields of the section's form and submit it with Enter, as a person does."""
+    page.fill("#master-password-new", new_password)
+    page.fill("#master-password-confirm", new_password)
+    page.press("#master-password-confirm", "Enter")
+
+
+def _set_master_password_on_open_card(page: Page, new_password: str) -> None:
+    """Give the account its first master password through the set form of the card that is on screen."""
+    page.wait_for_selector("#master-password-set-form", state="visible", timeout=15_000)
+    _type_new_master_password_and_press_enter(page, new_password)
+    _await_master_password_section(page, _master_password_section_selector("SET"), "Setting the master password")
+    assert page.query_selector("#master-password-error") is None, (
+        f"Setting the master password surfaced an error: {_master_password_section_text(page)}"
+    )
+    logger.info("Master password set from the account's card")
+
+
+def _set_master_password_via_account_card(page: Page, origin: str, account_id: str, new_password: str) -> None:
+    """Open the card of an account that has no master password and set one there."""
+    _open_master_password_section(page, origin, account_id, "NOT_SET")
+    _set_master_password_on_open_card(page, new_password)
+
+
+def _change_master_password_via_account_card(page: Page, origin: str, account_id: str, new_password: str) -> None:
+    """Change the master password through the card's change form, which asks for no old one."""
+    _open_master_password_section(page, origin, account_id, "SET")
+    page.wait_for_selector("#master-password-change-form", state="visible", timeout=15_000)
+    _type_new_master_password_and_press_enter(page, new_password)
+    # A change that is done empties the two fields; one that is refused keeps them and draws the reason.
+    try:
+        page.wait_for_function(
+            """() => {
+                const field = document.querySelector('#master-password-new');
+                const error = document.querySelector('#master-password-error');
+                return error !== null || (field !== null && !field.disabled && field.value === '');
+            }""",
+            timeout=_MASTER_PASSWORD_OPERATION_TIMEOUT_MS,
+        )
+    except PlaywrightError as e:
+        raise AssertionError(
+            f"Changing the master password did not finish ({e}); the section reads: "
+            f"{_master_password_section_text(page)}"
+        ) from None
+    assert page.query_selector("#master-password-error") is None, (
+        f"Changing the master password surfaced an error: {_master_password_section_text(page)}"
+    )
+    logger.info("Master password changed from the account's card")
+
+
+def _unlock_via_account_card(page: Page, origin: str, account_id: str, password: str) -> None:
+    """Enter the master password through the unlock form of the account's card."""
+    _open_master_password_section(page, origin, account_id, "LOCKED")
+    page.fill("#master-password-unlock", password)
+    page.press("#master-password-unlock", "Enter")
+    _await_master_password_section(page, _master_password_section_selector("SET"), "Unlocking the account")
+    logger.info("Unlocked the account from its card")
+
+
+def _removal_blocked_text(page: Page, origin: str, account_id: str) -> str:
+    """The card's account of what keeps the master password from being removed, once it lists something."""
+
+    def blocked() -> str | None:
+        page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
+        page.wait_for_selector("#master-password-removal-blocked", timeout=10_000)
+        return page.inner_text("#master-password-removal-blocked")
+
+    try:
+        return _wait_until(
+            "the account's card to list what the master password protects",
+            _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
+            blocked,
+        )
+    except AssertionError as e:
+        raise AssertionError(f"{e}; the section reads: {_master_password_section_text(page)}") from None
+
+
+def _follow_backup_notice_to_account_card(page: Page, origin: str, agent_id: str) -> None:
+    """Read the Backup page's notice of backups that stay on this computer, and follow its link to the account's card."""
+    text = _wait_for_backups_kept_on_this_computer(page, origin, agent_id)
+    assert "These backups can be restored from this computer only." in text, text
+    page.click("#backup-set-master-password-link")
+    page.wait_for_selector(_master_password_section_selector("NOT_SET"), timeout=30_000)
+    logger.info("The Backup page's notice led to the account's card")
 
 
 def _goto_landing(page: Page, origin: str, account_id: str) -> None:
@@ -769,6 +963,19 @@ def _wait_for_unlock_banner(page: Page, origin: str, account_id: str) -> None:
         raise AssertionError(f"{e}; {_landing_state_snapshot(page)}") from None
 
 
+def _assert_no_unlock_banner(page: Page, origin: str, account_id: str, why: str) -> None:
+    """The account's home page asks for no master password: its extras name no locked account, and it draws no banner."""
+    # The banner rides the landing extras, which the page reads as it mounts.
+    with page.expect_response(
+        lambda response: "/ui/api/create/landing-extras" in response.url, timeout=60_000
+    ) as extras:
+        _goto_landing(page, origin, account_id)
+    assert extras.value.json()["locked_account_emails"] == [], f"{why}; {_landing_state_snapshot(page)}"
+    # One beat for the page to draw from that answer.
+    page.wait_for_timeout(1_000)
+    assert page.query_selector("#sync-unlock-banner") is None, f"{why}; {_landing_state_snapshot(page)}"
+
+
 def _unlock_via_banner(page: Page, origin: str, account_id: str, password: str, expect_success: bool = True) -> None:
     """Drive the landing unlock banner; asserts the expected outcome.
 
@@ -779,7 +986,8 @@ def _unlock_via_banner(page: Page, origin: str, account_id: str, password: str, 
     """
     _wait_for_unlock_banner(page, origin, account_id)
     page.fill("#sync-unlock-password", password)
-    page.click("#sync-unlock-btn")
+    # The banner is a form: Enter in its field submits it, as its Unlock button does.
+    page.press("#sync-unlock-password", "Enter")
     if expect_success:
         page.wait_for_selector("#sync-unlock-banner", state="detached", timeout=60_000)
 
@@ -902,9 +1110,12 @@ def test_amnesia_and_recover_full_lifecycle_via_electron(
 ) -> None:
     """Total machine loss and recovery, end to end through the product.
 
-    Create a local docker workspace, sign in, configure imbue-cloud backups
-    (real R2 bucket + restic repo), set a master password, and let backups +
-    sync converge. Then simulate losing the machine (quit the app, delete the
+    Create a local docker workspace, sign in, and configure imbue-cloud backups
+    (real R2 bucket + restic repo). The account has no master password, so the
+    workspace's Backup page says its backups can be restored from this
+    computer only, and its record carries no secrets. Follow the notice's link
+    to the account's card, set a master password there, and let backups + sync
+    converge. Then simulate losing the machine (quit the app, delete the
     entire local data root and mngr host dir, remove the docker containers),
     reinstall (fresh app), sign back in, unlock with the master password via
     the landing banner, and download the old workspace's backup from its
@@ -933,7 +1144,16 @@ def test_amnesia_and_recover_full_lifecycle_via_electron(
             )
             _associate_workspace_via_ui(page, origin, agent_id, sync_e2e_account.email)
             _configure_backups_via_app(page, origin, agent_id, "IMBUE_CLOUD")
-            _set_master_password_via_ui(page, origin, master_password)
+            # With no master password, a workspace on this computer keeps its backup credentials here.
+            _follow_backup_notice_to_account_card(page, origin, agent_id)
+            unprotected_record = _wait_for_synced_record(
+                runtime, sync_e2e_account, agent_id, _SYNC_CONVERGENCE_TIMEOUT_SECONDS
+            )
+            assert unprotected_record.encrypted_secrets is None, (
+                "A record of a workspace that is not on Imbue Cloud must carry no secrets without a master password"
+            )
+            assert runtime.connector.get_key_bundle(sync_e2e_account.access_token) is None
+            _set_master_password_on_open_card(page, master_password)
             _wait_for_first_backup_listed(page, origin, agent_id, container_name)
 
         # Convergence gates before pulling the plug: the record's secrets and
@@ -978,16 +1198,18 @@ def test_legacy_association_files_migrate_into_synced_records(
     snapshot_sandbox_dockerd: None,
     xvfb_display: str,
 ) -> None:
-    """A pre-sync install's local files convert into server records on first sign-in.
+    """A pre-sync install's association file converts into a server record on first sign-in, and nothing else does.
 
     Fabricates the legacy layout (``workspace_associations.json`` naming a
     real local workspace, ``backup_password`` + ``backup_password_hash``, and
-    a canonical restic env) before the app starts; then signs in through the
-    real UI and asserts the one-time migration pushed a record with encrypted
-    secrets, pushed a bundle that unwraps with the legacy password, retired
-    every legacy file with the ``.pre-sync`` suffix, and settled (no revision
-    churn). Finally proves the legacy password IS the master password by
-    unlocking a fresh install with it.
+    a canonical restic env) before the app starts; then signs in and asserts
+    the one-time migration pushed a record for the workspace, retired every
+    legacy file with the ``.pre-sync`` suffix, and settled (no revision
+    churn). The legacy password is not carried over: the account has no
+    master password afterwards, so the connector holds no key bundle, the
+    record of this workspace (which is not on Imbue Cloud) carries no
+    secrets, the account's card says so, and a fresh install is asked for no
+    password at all.
     """
     runtime = _prepare_runtime(tmp_path, monkeypatch, sync_e2e_env)
     legacy_password = f"legacy-{get_short_random_string()}"
@@ -1016,11 +1238,7 @@ def test_legacy_association_files_migrate_into_synced_records(
                 runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
             )
 
-            record = _wait_for_synced_secrets(runtime, sync_e2e_account, agent_id, _SYNC_CONVERGENCE_TIMEOUT_SECONDS)
-            bundle = _wait_for_bundle(runtime, sync_e2e_account, _SYNC_CONVERGENCE_TIMEOUT_SECONDS)
-            _unwrapped_dek(bundle, legacy_password)
-            with pytest.raises(SecretWrappingError):
-                _unwrapped_dek(bundle, "not-the-legacy-password")
+            record = _wait_for_synced_record(runtime, sync_e2e_account, agent_id, _SYNC_CONVERGENCE_TIMEOUT_SECONDS)
 
             # The legacy files were retired, not deleted.
             assert not (runtime.state_root / "workspace_associations.json").exists()
@@ -1051,6 +1269,11 @@ def test_legacy_association_files_migrate_into_synced_records(
                 "The associate prompt should be gone post-migration"
             )
 
+            # No master password was made from the legacy one: the card offers to set a first one.
+            _open_master_password_section(page, origin, sync_e2e_account.user_id, "NOT_SET")
+            assert "Your account has no master password." in page.inner_text(_MASTER_PASSWORD_SECTION_SELECTOR)
+            assert page.query_selector("#master-password-set-form") is not None
+
             # Reconcile settles: the revision must not creep while we watch.
             settled_revision = record.revision
             threading.Event().wait(timeout=_REVISION_QUIET_SECONDS)
@@ -1059,8 +1282,14 @@ def test_legacy_association_files_migrate_into_synced_records(
             assert record_after.revision == settled_revision, (
                 f"Revision churn after migration: {settled_revision} -> {record_after.revision}"
             )
+            assert record_after.encrypted_secrets is None, (
+                "A record of a workspace that is not on Imbue Cloud must carry no secrets without a master password"
+            )
+            assert runtime.connector.get_key_bundle(sync_e2e_account.access_token) is None, (
+                "The legacy password must not become the account's master password"
+            )
 
-        # The legacy password is now the master password: a fresh install unlocks with it.
+        # With no master password, a fresh install opens the account with no question asked.
         _wipe_local_install(runtime)
         with electron_app_session(runtime.template_path, find_free_port(), runtime.host_config_root) as (
             _browser,
@@ -1069,8 +1298,13 @@ def test_legacy_association_files_migrate_into_synced_records(
             origin = _sign_in_headless(
                 runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
             )
-            _unlock_via_banner(page, origin, sync_e2e_account.user_id, legacy_password)
             _assert_remote_row_visible(page, origin, sync_e2e_account.user_id, agent_id)
+            _assert_no_unlock_banner(
+                page,
+                origin,
+                sync_e2e_account.user_id,
+                "An account with no master password must not be asked for one on a new device",
+            )
     finally:
         _destroy_test_containers_best_effort(runtime)
 
@@ -1079,7 +1313,7 @@ def test_legacy_association_files_migrate_into_synced_records(
 @pytest.mark.docker
 @pytest.mark.rsync
 @pytest.mark.timeout(900, func_only=False)
-def test_master_password_lifecycle_rewraps_scrubs_and_restores(
+def test_master_password_lifecycle_sets_changes_and_holds_while_it_protects(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     sync_e2e_env: SyncE2EEnv,
@@ -1087,15 +1321,15 @@ def test_master_password_lifecycle_rewraps_scrubs_and_restores(
     snapshot_sandbox_dockerd: None,
     xvfb_display: str,
 ) -> None:
-    """The master password's whole lifecycle against the real connector.
+    """The master password's whole lifecycle against the real connector, through the account's card.
 
-    With a workspace synced under password P1: changing to P2 is rewrap-only
-    (the server's secrets blob is byte-identical, its revision unchanged, P1
-    stops unwrapping and P2 unwraps the SAME key); clearing the password
-    deletes the server bundle and scrubs every record's secrets while this
-    (hosting, unlocked) install keeps working; setting P3 pushes a fresh
-    bundle and re-pushes the pending secrets. A fresh install then unlocks
-    with P3 via the landing banner.
+    A workspace on this computer syncs no secrets while its account has no
+    master password. Setting P1 from the card stores a key bundle and fills
+    the record's secrets; changing to P2 wraps the SAME key (the server's
+    secrets blob is byte-identical, P1 stops unwrapping); and the card then
+    holds Remove, listing the workspace, because the record carries what only
+    a master password may protect. A fresh install then unlocks with P2 via
+    the landing banner.
 
     Backups use the API_KEY provider against a local restic repository --
     password mechanics are independent of the storage backend, and this keeps
@@ -1105,7 +1339,6 @@ def test_master_password_lifecycle_rewraps_scrubs_and_restores(
     _ensure_restic_on_sandbox_host(tmp_path, monkeypatch)
     password_one = f"first-{get_short_random_string()}"
     password_two = f"second-{get_short_random_string()}"
-    password_three = f"third-{get_short_random_string()}"
 
     try:
         agent_id = _create_unassociated_workspace(runtime)
@@ -1121,7 +1354,7 @@ def test_master_password_lifecycle_rewraps_scrubs_and_restores(
             _configure_backups_via_app(
                 page, origin, agent_id, "API_KEY", api_key_env=f"RESTIC_REPOSITORY={tmp_path / 'pw-repo'}"
             )
-            _set_master_password_via_ui(page, origin, password_one)
+            _set_master_password_via_account_card(page, origin, sync_e2e_account.user_id, password_one)
 
             record_one = _wait_for_synced_secrets(
                 runtime, sync_e2e_account, agent_id, _SYNC_CONVERGENCE_TIMEOUT_SECONDS
@@ -1130,7 +1363,7 @@ def test_master_password_lifecycle_rewraps_scrubs_and_restores(
             dek = _unwrapped_dek(bundle_one, password_one)
 
             # P1 -> P2 is a rewrap: P1 stops unwrapping, P2 unwraps the SAME DEK.
-            _set_master_password_via_ui(page, origin, password_two)
+            _change_master_password_via_account_card(page, origin, sync_e2e_account.user_id, password_two)
             bundle_two = _wait_for_rewrapped_bundle(
                 runtime, sync_e2e_account, bundle_one.wrapped_dek, _SYNC_CONVERGENCE_TIMEOUT_SECONDS
             )
@@ -1154,34 +1387,21 @@ def test_master_password_lifecycle_rewraps_scrubs_and_restores(
                 record_one.record_format,
             ), "A password rewrap must not change the record's identity or lifecycle"
 
-            # Clearing the password deletes the bundle and scrubs the secrets.
-            _set_master_password_via_ui(page, origin, "")
-
-            def scrubbed() -> bool | None:
-                if runtime.connector.get_key_bundle(sync_e2e_account.access_token) is not None:
-                    return None
-                record = _record_for_agent(runtime, sync_e2e_account, agent_id)
-                if record is None or record.encrypted_secrets is not None:
-                    return None
-                return True
-
-            _wait_until(
-                "the bundle to disappear and the secrets to scrub", _SYNC_CONVERGENCE_TIMEOUT_SECONDS, scrubbed
+            # The record holds what only a master password may protect, so the card holds Remove and says why.
+            blocked_text = _removal_blocked_text(page, origin, sync_e2e_account.user_id)
+            assert "The master password protects these, so it cannot be removed" in blocked_text, blocked_text
+            assert record_one.display_name in blocked_text, blocked_text
+            assert page.is_disabled("#master-password-remove-btn"), (
+                "Remove must be held while the workspace's record carries its backup credentials"
             )
-            record_scrubbed = _record_for_agent(runtime, sync_e2e_account, agent_id)
-            assert record_scrubbed is not None
-            assert record_scrubbed.display_name == record_one.display_name, "Metadata must survive the scrub"
-            # This hosting install keeps its key: the landing shows no unlock banner.
-            _goto_landing(page, origin, sync_e2e_account.user_id)
-            assert page.query_selector("#sync-unlock-banner") is None, (
-                "Clearing the password must not lock the device that holds the key"
+            assert runtime.connector.get_key_bundle(sync_e2e_account.access_token) is not None
+            # This device holds the key throughout: the landing shows no unlock banner.
+            _assert_no_unlock_banner(
+                page,
+                origin,
+                sync_e2e_account.user_id,
+                "Changing the password must not lock the device that holds the key",
             )
-
-            # Setting P3 restores the bundle and re-pushes the pending secrets.
-            _set_master_password_via_ui(page, origin, password_three)
-            bundle_three = _wait_for_bundle(runtime, sync_e2e_account, _SYNC_CONVERGENCE_TIMEOUT_SECONDS)
-            assert _unwrapped_dek(bundle_three, password_three) == dek
-            _wait_for_synced_secrets(runtime, sync_e2e_account, agent_id, _SYNC_CONVERGENCE_TIMEOUT_SECONDS)
 
         # A fresh install (machine loss) unlocks with the final password.
         _wipe_local_install(runtime)
@@ -1192,7 +1412,7 @@ def test_master_password_lifecycle_rewraps_scrubs_and_restores(
             origin = _sign_in_headless(
                 runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
             )
-            _unlock_via_banner(page, origin, sync_e2e_account.user_id, password_three)
+            _unlock_via_banner(page, origin, sync_e2e_account.user_id, password_two)
             _assert_remote_row_visible(page, origin, sync_e2e_account.user_id, agent_id)
     finally:
         _destroy_test_containers_best_effort(runtime)
@@ -1277,16 +1497,16 @@ def test_cloud_connection_syncs_across_devices(
     connection_id = ConnectionId.generate()
     paths_a = InstallationPaths(data_dir=tmp_path / "device-a")
     paths_b = InstallationPaths(data_dir=tmp_path / "device-b")
-    # Device A mints the account key and wraps it under the master password;
-    # device B unlocks with that bundle (the bundle's own push/pull is covered
-    # by the master-password lifecycle test above).
-    bundle = dek_store.set_master_password_for_account(paths_a, user_id, password)
-    assert bundle is not None
-    dek_store.unlock_account_with_bundle(paths_b, user_id, bundle, password)
     connector = ImbueCloudConnectorClient(base_url=AnyUrl(sync_e2e_env.connector_url))
 
     with _initialized_mngr_caller() as mngr_caller:
         cli = ImbueCloudCli(mngr_caller=mngr_caller, connector_url=AnyUrl(sync_e2e_env.connector_url))
+        # Device A sets the account's master password, which the connector must hold
+        # before it takes a connection's credentials; device B enters it.
+        set_master_password(
+            _record_store_of_device(cli, paths_a, "device-a"), MngrCliBackendResolver(), user_id, email, password
+        )
+        unlock_with_master_password(_record_store_of_device(cli, paths_b, "device-b"), user_id, email, password)
         store_a = ConnectionStore(paths=paths_a, cli=cli, device_label="device-a")
         store_b = ConnectionStore(paths=paths_b, cli=cli, device_label="device-b")
 
@@ -1341,26 +1561,9 @@ def test_cloud_connection_syncs_across_devices(
         assert store_a.list_connections(user_id) == []
 
 
-def _unlock_via_api(page: Page, origin: str, account_id: str, password: str) -> None:
-    """Enter the master password through the app's unlock API, from the app's own page.
-
-    Posts the same ``/_chrome/sync-unlock`` request the landing banner sends
-    (on the app's real session cookies), so the unlock does not wait on the
-    banner's render; the banner's own flow is what ``_unlock_via_banner``
-    drives in the other tests here.
-    """
-    _goto_landing(page, origin, account_id)
-    result = page.evaluate(
-        """(password) => fetch('/_chrome/sync-unlock', {
-               method: 'POST',
-               credentials: 'same-origin',
-               headers: {'Content-Type': 'application/json'},
-               body: JSON.stringify({password}),
-           }).then((resp) => resp.text().then((text) => ({status: resp.status, body: text.slice(0, 1000)})))""",
-        password,
-    )
-    assert result["status"] == 200, f"Unlock failed: {result}"
-    logger.info("Unlocked the account through the unlock API")
+def _record_store_of_device(cli: ImbueCloudCli, paths: InstallationPaths, device_label: str) -> WorkspaceRecordStore:
+    """The record store of a device that hosts no workspace, which holds the account's key files."""
+    return WorkspaceRecordStore(paths=paths, cli=cli, device_id=DeviceId.generate(), device_label=device_label)
 
 
 # One Playwright wait per poll of the providers panel; the timeout counts as
@@ -1447,8 +1650,9 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
     pushes a Modal connection under the account. Device B is the real Electron
     app on a fresh install: it signs in, its providers panel lists the
     connection under the account (locked) beside this device's docker
-    provider, it unlocks, and then its mngr profile carries the connection's
-    provider block and ``mngr list`` on that profile names the instance. The
+    provider, it unlocks from the account's card, and then its mngr profile
+    carries the connection's provider block and ``mngr list`` on that profile
+    names the instance. The
     token is fake, so discovery reports the instance as errored (not
     authorized) rather than healthy; what is under test is that the
     connection reached the other device and became a provider there.
@@ -1470,11 +1674,15 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
         device_a_env.setenv("MNGR_PREFIX", mngr_prefix_a)
         _initialize_mngr_profile_and_sign_in(mngr_host_dir_a, mngr_prefix_a, sync_e2e_env, sync_e2e_account)
         paths_a = InstallationPaths(data_dir=tmp_path / "device-a")
-        bundle = dek_store.set_master_password_for_account(paths_a, user_id, SecretStr(master_password))
-        assert bundle is not None
         with _initialized_mngr_caller() as mngr_caller:
             cli_a = ImbueCloudCli(mngr_caller=mngr_caller, connector_url=AnyUrl(sync_e2e_env.connector_url))
-            cli_a.sync_bundle_push(email, bundle)
+            set_master_password(
+                _record_store_of_device(cli_a, paths_a, "device-a"),
+                MngrCliBackendResolver(),
+                user_id,
+                email,
+                SecretStr(master_password),
+            )
             store_a = ConnectionStore(paths=paths_a, cli=cli_a, device_label="device-a")
             store_a.add_connection(
                 user_id,
@@ -1506,7 +1714,7 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
         assert "Modal" in row_text
         # The device section lists this device's docker provider alongside the account's connection.
         _wait_for_device_provider_ok(page, "docker")
-        _unlock_via_api(page, origin, user_id, master_password)
+        _unlock_via_account_card(page, origin, user_id, master_password)
 
         mngr_host_dir_b = mngr_host_dir_for(runtime.root_name)
         block = _wait_until(

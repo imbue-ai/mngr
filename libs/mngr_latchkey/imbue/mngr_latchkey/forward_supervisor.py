@@ -35,6 +35,7 @@ from imbue.mngr.utils.polling import poll_for_value
 from imbue.mngr_latchkey._spawn import spawn_mngr_latchkey_forward
 from imbue.mngr_latchkey.core import LATCHKEY_BINARY
 from imbue.mngr_latchkey.core import LatchkeyError
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.store import LatchkeyForwardOwner
 from imbue.mngr_latchkey.store import forward_log_path
 from imbue.mngr_latchkey.store import load_forward_owner
@@ -293,6 +294,41 @@ class LatchkeyForwardSupervisor(MutableModel):
             "so a forward it spawned cannot outlive it; ``None`` leaves the forward running until stopped."
         ),
     )
+    gateway_port: int | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The loopback port of a gateway the embedder runs over the directory itself, passed as "
+            "``--gateway-port``: the forward then starts no gateway and prepares nothing for one. An embedder "
+            "that started the doorway passes its port. ``None`` has the forward run ``latchkey gateway``."
+        ),
+    )
+    signed_listener_port: int | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The loopback port of the signed listener of the doorway the embedder runs, passed as "
+            "``--signed-listener-port``: the forward then keeps a second reverse tunnel to it in every agent "
+            "that gateway serves. ``None`` wires no signed listener into any agent."
+        ),
+    )
+    doorway_package_directory: Path | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Where the doorway's installer for a machine is, passed as ``--doorway-package-directory``. A remote "
+            "host's machine that runs the doorway is installed from it; ``None`` leaves such a machine alone."
+        ),
+    )
+    doorway_source: DoorwaySource | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The apt repository and the channel a machine takes the doorway from, passed as "
+            "``--doorway-repository`` and ``--doorway-channel``. ``None`` leaves the forward to its defaults, "
+            "the release repository's stable channel."
+        ),
+    )
 
     spawn_ownership_timeout_seconds: float = Field(
         default=_SPAWN_OWNERSHIP_TIMEOUT_SECONDS,
@@ -367,6 +403,10 @@ class LatchkeyForwardSupervisor(MutableModel):
                         cwd=self.cwd,
                         device_id=self.device_id,
                         parent_pid=self.parent_pid,
+                        gateway_port=self.gateway_port,
+                        signed_listener_port=self.signed_listener_port,
+                        doorway_package_directory=self.doorway_package_directory,
+                        doorway_source=self.doorway_source,
                     )
                 except OSError as e:
                     raise LatchkeyError(f"Failed to spawn 'mngr latchkey forward': {e}") from e

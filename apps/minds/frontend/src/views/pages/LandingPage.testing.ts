@@ -4,7 +4,7 @@
 
 import m from "mithril";
 import { vi } from "vitest";
-import type { UiWorkspaceEntry } from "../../channel/messages";
+import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { AnyVnode } from "../../testing";
 import {
   accountEntry,
@@ -56,16 +56,22 @@ export function initLandingPage(fetchImpl: FetchImpl) {
  * and `fetchImpl` answers the page's fetches (the settled extras by default).
  */
 export function initPageOnAlicesHub(
-  options: { workspaces?: readonly UiWorkspaceEntry[]; fetchImpl?: FetchImpl } = {},
+  options: {
+    workspaces?: readonly UiWorkspaceEntry[];
+    fetchImpl?: FetchImpl;
+    /** False for a page whose list of workspaces nothing has answered yet. */
+    isListRead?: boolean;
+  } = {},
 ) {
   const shell = updatesShell({}, false);
   shell.stores.accounts.applyAccountsMessage(accountsMessage([ALICE], ALICE.user_id));
   shell.accountId = ALICE.user_id;
   const message = workspacesMessage();
-  shell.stores.workspaces.applyWorkspacesMessage({
-    ...message,
-    workspaces: [...(options.workspaces ?? message.workspaces)],
-  });
+  if (options.isListRead ?? true)
+    shell.stores.workspaces.applyWorkspacesMessage({
+      ...message,
+      workspaces: [...(options.workspaces ?? message.workspaces)],
+    });
   const fetchImpl =
     options.fetchImpl ?? recordingFetch(() => Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS))).fetchImpl;
   return { shell, ...initLandingPage(fetchImpl) };

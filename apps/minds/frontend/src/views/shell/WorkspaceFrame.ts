@@ -9,15 +9,24 @@
 
 import m from "mithril";
 import { electronBridge } from "../../electron-bridge";
-import { fetchJson } from "../../models/create";
+import { embedContract } from "../../embedContract";
+import type { EmbedContractModule } from "../../embedContract";
+import type { PlatformAdapter } from "../../platform/adapter";
+import { getPlatform } from "../../platform/current";
 import {
   armProviderRelay,
   type ProviderRelayAnswer,
   stopProviderRelay,
 } from "../../models/providerRelay";
-import { isWorkspaceOrigin } from "../../models/workspaces";
-import type { ForwardPageActionKind, ForwardPageReport } from "../../models/forwardPages";
-import { ForwardPageTracker, forwardPageNotice, isNoticeSpinnerOnly } from "../../models/forwardPages";
+import type { ForwardPageActionKind, ForwardPageNotice, ForwardPageReport } from "../../models/forwardPages";
+import {
+  FORWARD_PAGE_SPINNER_ONLY_MS,
+  ForwardPageTracker,
+  directFrameNotice,
+  forwardPageNotice,
+  isNoticeSpinnerOnly,
+} from "../../models/forwardPages";
+import { isOwnerStartableStopKind } from "../pages/landing-controls";
 import { ForwardPageOverlay } from "./ForwardPageOverlay";
 import { SharedFrameOverlay, sharedStallDelayMs } from "./SharedFrameOverlay";
 import type { ImmersiveChange } from "./immersive";
@@ -40,6 +49,7 @@ import { SETTINGS_PATH, isAppOverlayPath } from "./classify";
 import { isHostOfShare, isSharedEntry } from "../../models/sharedWithMe";
 import type { SharedEntry } from "../../models/sharedWithMe";
 import { requestWallpaperRefresh } from "../../models/workspaceAssets";
+import { writeHeldSettings } from "../../models/heldSettings";
 import type {
   PopoutOpenRequest,
   TearOutReport,
@@ -50,52 +60,6 @@ import type {
 import { firstRunChrome } from "../../models/firstRunChrome";
 import { welcomeChatArrival } from "../../models/welcomeChatArrival";
 import type { WorkspaceReporting } from "../../models/welcomeChatArrival";
-
-// The embed contract module is served verbatim at /_static/embed_contract.js
-// (single shared source with the workspace side; see docs/embed-contract.md).
-interface EmbedContractModule {
-  OPEN_REQUEST_MODAL: string;
-  OPEN_HELP: string;
-  OPEN_AI_KEYS_PAGE: string;
-  OPEN_AI_KEYS_ACK: string;
-  BRING_APP_TO_FRONT: string;
-  PROVIDER_SIGN_IN: string;
-  PROVIDER_SIGN_IN_ACK: string;
-  PROVIDER_SIGN_IN_END: string;
-  OPEN_SHARE_SETTINGS: string;
-  CLOSE_ACTIVE_TAB: string;
-  PERMISSION_RESOLUTIONS: string;
-  FOCUS_CHAT: string;
-  WORKSPACE_READY: string;
-  CHAT_ON_SCREEN: string;
-  PROVIDER_CHOOSER_ON_SCREEN: string;
-  FIRST_RUN_PROVIDER_STEP: string;
-  FIRST_RUN_EXIT_COVER_MS: number;
-  POP_OUT_WINDOW: string;
-  WINDOW_DRAG_STARTED: string;
-  WINDOW_DRAG_ENDED: string;
-  DETACHED_WINDOWS: string;
-  EMBEDDER_CAPABILITIES: string;
-  REATTACH_WINDOW: string;
-  TEAR_OUT: string;
-  OPEN_LINK: string;
-  OPEN_EXTERNAL: string;
-  IMMERSIVE_REQUEST: string;
-  IMMERSIVE_CHANGED: string;
-  OPEN_LOCAL_FILES: string;
-  OPEN_WORKSPACE_SETTINGS: string;
-  HIGHLIGHT_CHROME: string;
-  CHROME_ANCHORS: readonly string[];
-  REQUEST_ID_PATTERN: RegExp;
-  createEmbedderEndpoint(options: {
-    getFrameWindow: () => Window | null;
-    isExpectedOrigin: (origin: string) => boolean;
-    handlers: Record<string, (message: Record<string, unknown>) => void>;
-  }): {
-    send(type: string, payload?: Record<string, unknown>): void;
-    dispose(): void;
-  };
-}
 
 /** One answered permission request, as relayed back into the asking frame. */
 export interface PermissionResolutionEntry {
@@ -109,13 +73,6 @@ export interface PermissionResolutionEntry {
 // on the audio port, a USB interface); the OS still asks the user first.
 export const WORKSPACE_FRAME_ALLOW =
   "clipboard-read *; clipboard-write *; fullscreen *; microphone *";
-
-async function loadEmbedContract(): Promise<EmbedContractModule> {
-  // Runtime URL import (the module is served by Flask, not bundled); the
-  // variable specifier keeps both Vite and tsc from trying to resolve it.
-  const moduleUrl = "/_static/embed_contract.js";
-  return (await import(/* @vite-ignore */ moduleUrl)) as EmbedContractModule;
-}
 
 export interface WorkspaceFrameAttrs {
   shell: ShellState;
@@ -226,12 +183,18 @@ export function buildEmbedHandlers(
   } = deps;
   const handlers: Record<string, (message: Record<string, unknown>) => void> =
     {};
+  // A workspace may ask for a surface this platform does not have: the ask is
+  // then dropped, and the capabilities it is told below say not to make it.
+  const capabilities = getPlatform().capabilities;
+  const hasLocalFiles = capabilities.hasComputer && capabilities.hasMachinePermissions;
   handlers[contract.OPEN_REQUEST_MODAL] = (message) => {
+    if (!capabilities.hasMachinePermissions) return;
     openRequestPopup(
       requestIdFromMessage(message, contract.REQUEST_ID_PATTERN),
     );
   };
   handlers[contract.OPEN_HELP] = () => {
+    if (!capabilities.hasComputer) return;
     // Float Get help over this machine (kept mounted), matching the titlebar
     // bug button, rather than tearing the frame down to a page.
     navigate("/help", { workspace: workspaceAgentId() });
@@ -283,7 +246,7 @@ export function buildEmbedHandlers(
     navigate(SETTINGS_PATH, place);
   };
   handlers[contract.OPEN_LOCAL_FILES] = () => {
-    if (isSharedWorkspace()) return;
+    if (isSharedWorkspace() || !hasLocalFiles) return;
     // Float Settings over this machine, at Permissions' Local files.
     navigate(SETTINGS_PATH, {
       workspace: workspaceAgentId(),
@@ -316,21 +279,24 @@ export function buildEmbedHandlers(
     // What this chrome can do, so the workspace's pull-out gesture turns on
     // only where a desktop window can be made, and it hands over the
     // external links it does not open itself only where main opens them.
-    // Every chrome that runs these handlers has Settings, so each takes
-    // OPEN_LOCAL_FILES and OPEN_WORKSPACE_SETTINGS and draws Sharing's coach
-    // marks. Someone else's workspace (specs/shared-with-me, S12) gets none of
-    // them: its windows are not this device's to pull out, and its local
-    // files, its settings and its sharing are its owner's.
+    // A chrome that can show a workspace's settings takes OPEN_LOCAL_FILES
+    // and OPEN_WORKSPACE_SETTINGS and draws Sharing's coach marks. Someone
+    // else's workspace (specs/shared-with-me, S12) gets none of them: its
+    // windows are not this device's to pull out, and its local files, its
+    // settings and its sharing are its owner's.
     const isShared = isSharedWorkspace();
     sendAck(contract.EMBEDDER_CAPABILITIES, {
       canPopOut: deps.popout !== null && !isShared,
       opensExternalLinks: deps.openExternalLink !== null,
       immersive: deps.immersive !== null,
       opensCustomSchemeLinks: deps.openExternalLink !== null,
-      opensLocalFiles: !isShared,
+      opensLocalFiles: !isShared && hasLocalFiles,
       washesFirstRunExit: !isShared,
       opensWorkspaceSettings: !isShared,
       showsCoachMarks: !isShared,
+      // A sign-in's callback goes to a port on the user's computer, which only
+      // a chrome with a computer behind it can listen on.
+      declinesProviderRelay: !capabilities.hasComputer,
     });
   };
   handlers[contract.CHAT_ON_SCREEN] = (message) =>
@@ -402,19 +368,45 @@ export function buildEmbedHandlers(
   return handlers;
 }
 
-/** GET the mounted workspace's recorded verdicts from the desktop client,
- * mapped onto the contract's entry shape; null on any failure (network,
- * non-200, or an off-shape body). Exported for the frame's wiring and tests. */
+/** Open the review a workspace's chat asked for, once the stores hold the
+ * request it names. A card can be on screen before the stores were told of
+ * its request, where the platform's feed reads the pending requests and is
+ * not sent them: the requests of the card's workspace are then read first,
+ * so the review opens on a request it can find. `open` is called at once for
+ * a request the stores hold, and on a platform whose feed is sent each
+ * request as it is filed. A read can outlast the workspace's page, so after
+ * one `open` is called only while `isStillShown` says the card's workspace is
+ * the one on screen. */
+export function openRequestOnceHeld(
+  requestId: string | null,
+  workspaceAgentId: string,
+  isHeld: (requestId: string) => boolean,
+  feed: Pick<PlatformAdapter["feed"], "readPendingRequestsNow">,
+  isStillShown: () => boolean,
+  open: () => void,
+): void {
+  const reading =
+    requestId === null || isHeld(requestId) ? undefined : feed.readPendingRequestsNow?.(workspaceAgentId);
+  if (reading === undefined) {
+    open();
+    return;
+  }
+  const openIfStillShown = (): void => {
+    if (isStillShown()) open();
+  };
+  void reading.then(openIfStillShown, openIfStillShown);
+}
+
+/** The mounted workspace's recorded verdicts, read through the platform's
+ * machine client and mapped onto the contract's entry shape; null on any
+ * failure (a read that did not succeed, or an off-shape body). */
 export async function fetchPermissionResolutionEntries(
   workspaceAgentId: string,
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<PermissionResolutionEntry[] | null> {
-  const url = `/ui/api/inbox/resolutions?workspace=${encodeURIComponent(workspaceAgentId)}`;
-  let body: { resolutions?: { request_id?: unknown; resolution?: unknown }[] };
-  try {
-    body = await fetchJson(url);
-  } catch {
-    return null;
-  }
+  const result = await platform.machine.requests.resolutions(workspaceAgentId);
+  if (!result.ok || result.body === null || typeof result.body !== "object") return null;
+  const body = result.body as { resolutions?: { request_id?: unknown; resolution?: unknown }[] };
   if (!Array.isArray(body.resolutions)) return null;
   const entries: PermissionResolutionEntry[] = [];
   for (const raw of body.resolutions) {
@@ -580,14 +572,11 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     send(type: string, payload?: Record<string, unknown>): void;
     dispose(): void;
   } | null = null;
-  let contract: EmbedContractModule | null = null;
   let armedWorkspaceAnyId: string | null = null;
   let unsubscribeWorkspaces: (() => void) | null = null;
   let closeActiveTabForwarder: (() => void) | null = null;
   let onFrameLoad: (() => void) | null = null;
-  // Stamped by a listener of its own, attached at mount: `onFrameLoad` waits
-  // for the embed contract and is also invoked by hand, so it cannot say when
-  // a page actually loaded.
+  // When the page the frame holds finished loading.
   let lastLoadedAtMs: number | null = null;
   const stampFrameLoad = (): void => {
     lastLoadedAtMs = Date.now();
@@ -601,11 +590,10 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
   const linkHandling = new FrameLinkHandling(
     (report) => electronBridge.reportWorkspaceLinkHandling(report),
     (url) => {
-      if (contract !== null) endpoint?.send(contract.OPEN_LINK, { url });
+      endpoint?.send(embedContract.OPEN_LINK, { url });
     },
   );
   let frameHandle: WorkspaceFrameHandle | null = null;
-  let isRemoved = false;
   // Immersive mode for the mounted frame (immersive.ts); built at mount so
   // the frame element exists, and told about every navigation and the
   // document's fullscreenchange, which is where it ends.
@@ -632,6 +620,15 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
   // Armed from view(), so a redraw re-arms it for an open that is still
   // connecting and not yet stalled; a stalled open arms nothing more.
   let sharedStallTimer: ReturnType<typeof setTimeout> | null = null;
+  // Since when the frame has had nothing to load at the workspace's own
+  // address (directNoticeFor), and the redraw that ends its spinner-only
+  // seconds.
+  let directNoticeSinceMs: number | null = null;
+  let directNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  // The frame was last drawn while the list said nothing answers at its
+  // address (isAddressUnanswered): what it holds was loaded there, so it loads
+  // again once the workspace may answer.
+  let isReloadOwedToDirectNotice = false;
 
   function armSharedStallTimer(shell: ShellState): void {
     if (sharedStallTimer !== null) return;
@@ -747,6 +744,25 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     );
   }
 
+  function actOnNotice(shell: ShellState, workspaceAnyId: string, kind: ForwardPageActionKind): void {
+    switch (kind) {
+      case "try-again":
+        reloadFrame(shell);
+        return;
+      case "restart-app":
+        electronBridge.restartApp();
+        return;
+      case "back-to-workspaces":
+        m.route.set("/");
+        return;
+      case "start-workspace": {
+        const entry = shell.stores.workspaces.entryByAnyId(workspaceAnyId);
+        if (entry !== null) shell.enterWorkspaceOrRecover(entry, entry.liveness ?? "");
+        return;
+      }
+    }
+  }
+
   function forwardPageOverlay(
     shell: ShellState,
     workspaceAnyId: string,
@@ -756,24 +772,58 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       isRestartAppAvailable: electronBridge.isDesktop,
       isWorkspaceListed: shell.stores.workspaces.entryByAnyId(workspaceAnyId) !== null,
     });
-    const onAction = (kind: ForwardPageActionKind): void => {
-      switch (kind) {
-        case "try-again":
-          reloadFrame(shell);
-          return;
-        case "restart-app":
-          electronBridge.restartApp();
-          return;
-        case "back-to-workspaces":
-          m.route.set("/");
-          return;
-      }
-    };
     return m(ForwardPageOverlay, {
       notice,
       isSpinnerOnly: isNoticeSpinnerOnly(notice, forwardPage.msUntilExplained()),
       workspaceAgentId: shell.stores.workspaces.toAgentScopedId(workspaceAnyId),
-      onAction,
+      onAction: (kind) => actOnNotice(shell, workspaceAnyId, kind),
+    });
+  }
+
+  /** What the frame says for a workspace with nothing to load at its own
+   * address, or null. Only where the frame loads that address: a frame that
+   * goes through this device's connection is spoken for by its pages. */
+  function directNoticeFor(shell: ShellState, workspaceAnyId: string): ForwardPageNotice | null {
+    if (getPlatform().capabilities.hasComputer) return null;
+    const entry = shell.stores.workspaces.entryByAnyId(workspaceAnyId);
+    // A shared row's open reports itself (SharedFrameOverlay).
+    if (entry !== null && isSharedEntry(entry)) return null;
+    return directFrameNotice({
+      isListLoaded: shell.stores.workspaces.isLoaded,
+      liveness: entry === null ? null : (entry.liveness ?? ""),
+      isStartOffered: entry !== null && isOwnerStartableStopKind(entry.stop_kind ?? ""),
+    });
+  }
+
+  /** Whether the list says nothing answers at the frame's address. A list
+   * that has not been read says nothing of it. */
+  function isAddressUnanswered(shell: ShellState, workspaceAnyId: string): boolean {
+    return shell.stores.workspaces.isLoaded && directNoticeFor(shell, workspaceAnyId) !== null;
+  }
+
+  function clearDirectNotice(): void {
+    directNoticeSinceMs = null;
+    if (directNoticeTimer !== null) {
+      clearTimeout(directNoticeTimer);
+      directNoticeTimer = null;
+    }
+  }
+
+  function directNoticeOverlay(shell: ShellState, workspaceAnyId: string, notice: ForwardPageNotice): m.Children {
+    directNoticeSinceMs ??= Date.now();
+    const msUntilExplained = Math.max(0, directNoticeSinceMs + FORWARD_PAGE_SPINNER_ONLY_MS - Date.now());
+    const isSpinnerOnly = isNoticeSpinnerOnly(notice, msUntilExplained);
+    if (isSpinnerOnly && directNoticeTimer === null) {
+      directNoticeTimer = setTimeout(() => {
+        directNoticeTimer = null;
+        m.redraw();
+      }, msUntilExplained);
+    }
+    return m(ForwardPageOverlay, {
+      notice,
+      isSpinnerOnly,
+      workspaceAgentId: shell.stores.workspaces.toAgentScopedId(workspaceAnyId),
+      onAction: (kind) => actOnNotice(shell, workspaceAnyId, kind),
     });
   }
 
@@ -785,11 +835,11 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       frameElement?.addEventListener("load", stampFrameLoad);
       window.addEventListener("message", onWindowMessage);
       immersive = buildImmersiveController(frameElement, document, (change) => {
-        if (contract !== null)
-          endpoint?.send(contract.IMMERSIVE_CHANGED, { ...change });
+        endpoint?.send(embedContract.IMMERSIVE_CHANGED, { ...change });
       });
       document.addEventListener("fullscreenchange", onFullscreenChange);
       armFrame(shell, workspaceAnyId, soloWindowId, isSoloReopened);
+      isReloadOwedToDirectNotice = isAddressUnanswered(shell, workspaceAnyId);
       // The armed id, not the attr, is what the shell asks about: this frame is
       // re-armed by onupdate, and it is mounted for the workspace an app modal
       // floats over as well as for the routed workspace surface.
@@ -814,235 +864,248 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
         }
       });
 
-      void loadEmbedContract().then((loaded) => {
-        // The module load can outlive the frame: registering the endpoint
-        // after onremove would leak a window message listener that still
-        // routes for an abandoned workspace.
-        if (isRemoved) return;
-        contract = loaded;
-        const mountedAnyId = (): string =>
-          armedWorkspaceAnyId ?? workspaceAnyId;
-        const handlers = buildEmbedHandlers({
-          contract: loaded,
-          // An overlay floated over the frame carries the window's account,
-          // so a reload keeps it; a workspace sub-page names the workspace.
-          navigate: (path, params) =>
-            m.route.set(
-              path,
-              isAppOverlayPath(path) ? shell.overlayQuery(params ?? {}) : params,
-            ),
-          sendAck: (type, payload) => endpoint?.send(type, payload),
-          bringAppToFront: () => electronBridge.bringAppToFront(),
-          armProviderRelay: (flowId, url) =>
-            armProviderRelay(
-              shell.stores.workspaces.toAgentScopedId(mountedAnyId()),
-              flowId,
-              url,
-            ),
-          stopProviderRelay: (flowId) =>
-            stopProviderRelay(
-              shell.stores.workspaces.toAgentScopedId(mountedAnyId()),
-              flowId,
-            ),
-          workspaceAgentId: () =>
+      const mountedAnyId = (): string =>
+        armedWorkspaceAnyId ?? workspaceAnyId;
+      const handlers = buildEmbedHandlers({
+        contract: embedContract,
+        // An overlay floated over the frame carries the window's account,
+        // so a reload keeps it; a workspace sub-page names the workspace.
+        navigate: (path, params) =>
+          m.route.set(
+            path,
+            isAppOverlayPath(path) ? shell.overlayQuery(params ?? {}) : params,
+          ),
+        sendAck: (type, payload) => endpoint?.send(type, payload),
+        bringAppToFront: () => electronBridge.bringAppToFront(),
+        armProviderRelay: (flowId, url) =>
+          armProviderRelay(
             shell.stores.workspaces.toAgentScopedId(mountedAnyId()),
-          isSharedWorkspace: () => {
-            const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
-            return mounted !== null && isSharedEntry(mounted);
-          },
-          openRequestPopup: (requestId) => {
-            shell.openInbox(requestId === null ? {} : { selected: requestId });
-            m.redraw();
-          },
-          onWorkspaceReady: (promises) => {
-            isMountedPageReady = true;
-            // The workspace's own page is up, so no proxy page is left to
-            // speak for, whether or not its going-away message arrived.
-            if (clearForwardPage()) m.redraw();
-            linkHandling.pageReady(promises);
-            // A message held while the page was not listening -- a fresh
-            // mount, or a click from another workspace -- goes now.
-            shell.flushPendingWorkspaceMessage();
-            // The workspace is up and serving its shell: the one moment its
-            // wallpaper can be read for the home page's card
-            // (specs/home-screen-redesign, 4.12). Someone else's workspace
-            // cannot be read by the desktop.
-            const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
-            if (mounted !== null && !isSharedEntry(mounted)) void requestWallpaperRefresh(mounted.id);
-            // A shared workspace's page being up is its open succeeding: the
-            // connecting overlay comes down (specs/shared-with-me, 4.7).
-            if (mounted !== null && isSharedEntry(mounted)) {
-              shell.sharedFrameReady(mounted.share.share_key);
+            flowId,
+            url,
+          ),
+        stopProviderRelay: (flowId) =>
+          stopProviderRelay(
+            shell.stores.workspaces.toAgentScopedId(mountedAnyId()),
+            flowId,
+          ),
+        workspaceAgentId: () =>
+          shell.stores.workspaces.toAgentScopedId(mountedAnyId()),
+        isSharedWorkspace: () => {
+          const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
+          return mounted !== null && isSharedEntry(mounted);
+        },
+        openRequestPopup: (requestId) => {
+          const askedAgentId = shell.stores.workspaces.toAgentScopedId(mountedAnyId());
+          openRequestOnceHeld(
+            requestId,
+            askedAgentId,
+            (id) => shell.stores.requests.requestIds.includes(id),
+            getPlatform().feed,
+            () =>
+              frameHandle !== null &&
+              shell.workspaceFrame === frameHandle &&
+              shell.stores.workspaces.toAgentScopedId(mountedAnyId()) === askedAgentId,
+            () => {
+              shell.openInbox(requestId === null ? {} : { selected: requestId });
               m.redraw();
-            }
-          },
-          onReportingKnown: (reporting) =>
-            welcomeChatArrival.noteWorkspaceReady(reporting),
-          onChatOnScreen: (chatId) => welcomeChatArrival.noteChatOnScreen(chatId),
-          onProviderChooserOnScreen: () =>
-            welcomeChatArrival.noteProviderChooserOnScreen(),
-          onFirstRunProviderStep: (isPending) => {
-            // The provider page is the owner's; someone else's workspace never holds this chrome.
-            const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
-            if (mounted !== null && isSharedEntry(mounted)) return;
-            const agentId = shell.stores.workspaces.toAgentScopedId(mountedAnyId());
-            if (isPending) {
-              firstRunChrome.hold(agentId);
-            } else {
-              const accent = shell.stores.workspaces.accentEntry(agentId)?.accent ?? null;
-              firstRunChrome.exit(agentId, accent, loaded.FIRST_RUN_EXIT_COVER_MS);
-            }
-          },
-          openExternalLink: electronBridge.opensExternalLinks
-            ? (url) => electronBridge.openExternalLink(url)
-            : null,
-          immersive:
-            immersive === null
-              ? null
-              : { request: (on) => immersive?.request(on) },
-          highlightChrome: (anchor) => {
-            shell.highlightedChromeAnchor = anchor;
-            m.redraw();
-          },
-          popout: electronBridge.canPopOut
-            ? {
-                open: (request) => electronBridge.openPopoutWindow(request),
-                beginDrag: (request) =>
-                  electronBridge.beginWorkspaceWindowDrag(request),
-                endDrag: (workspaceId, windowId, isDetached, isCancelled) =>
-                  electronBridge.endWorkspaceWindowDrag(
-                    workspaceId,
-                    windowId,
-                    isDetached,
-                    isCancelled,
-                  ),
-                detachedWindows: (windows) =>
-                  shell.handleDetachedWindows(
-                    windows,
-                    (title) => electronBridge.setPopoutTitle(title),
-                    () => electronBridge.closePopout(),
-                  ),
-              }
-            : null,
-        });
-        endpoint = loaded.createEmbedderEndpoint({
-          getFrameWindow: () => {
-            if (frameElement === null) return null;
-            try {
-              return frameElement.contentWindow;
-            } catch {
-              return null;
-            }
-          },
-          isExpectedOrigin: (origin: string) => {
-            if (isWorkspaceOrigin(origin)) return true;
-            // A shared workspace's frame is on the share's relay origin, a
-            // label under the share's domain (specs/shared-with-me, S11).
-            try {
-              const hostname = new URL(origin).hostname;
-              const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
-              return mounted !== null && isSharedEntry(mounted) && isHostOfShare(hostname, mounted.share);
-            } catch {
-              return false;
-            }
-          },
-          handlers,
-        });
-        closeActiveTabForwarder = () => {
-          if (contract !== null) endpoint?.send(contract.CLOSE_ACTIVE_TAB);
-        };
-        activeCloseActiveTabForwarder = closeActiveTabForwarder;
-        ensureCloseActiveTabRegistered();
-        permissionResolvedSender = (requestId, verdict) => {
-          // The same message type as the load-time snapshot, with one
-          // unsolicited entry: the workspace keeps a single verdict code path.
-          endpoint?.send(loaded.PERMISSION_RESOLUTIONS, {
-            resolutions: [{ requestId, resolution: verdict }],
-          });
-        };
-        shell.registerPermissionResolvedSender(permissionResolvedSender);
-        workspaceMessageSender = (workspaceAgentId, message) => {
-          if (
-            shell.stores.workspaces.toAgentScopedId(mountedAnyId()) !==
-            workspaceAgentId
-          )
-            return false;
-          if (!isMountedPageReady) return false;
-          switch (message.kind) {
-            case "focus-chat":
-              endpoint?.send(loaded.FOCUS_CHAT, {
-                chatId: message.chatAgentId,
-              });
-              return true;
-            case "app-message":
-              // The workspace shell routes the type to the app whose
-              // manifest registers it; the fields ride beside the type.
-              endpoint?.send(message.type, message.fields);
-              return true;
-            case "open-link":
-              // The app's own window, for one of the workspace's app
-              // addresses (an own app opened from the home page).
-              endpoint?.send(loaded.OPEN_LINK, { url: message.url });
-              return true;
-          }
-        };
-        shell.registerWorkspaceMessageSender(workspaceMessageSender);
-        reattachWindowSender = (windowId) => {
-          endpoint?.send(loaded.REATTACH_WINDOW, { windowId });
-        };
-        shell.registerReattachWindowSender(reattachWindowSender);
-        tearOutSender = (report: TearOutReport) => {
-          if (
-            report.workspaceId !==
-            shell.stores.workspaces.toAgentScopedId(mountedAnyId())
-          )
-            return;
-          endpoint?.send(loaded.TEAR_OUT, {
-            windowId: report.windowId,
-            phase: report.phase,
-          });
-        };
-        shell.registerTearOutSender(tearOutSender);
-        openLinkSender = (url) => linkHandling.openLink(url);
-        shell.registerOpenLinkSender(openLinkSender);
-        // Every (re)load of the workspace page starts it with an empty verdict
-        // cache; push its snapshot so no card offers Approve/Deny for a
-        // request decided while the page was not live. Sent twice (idempotent)
-        // in case the page registers its endpoint a beat after its load event.
-        const sendSnapshot = () => {
-          void pushResolutionSnapshot(
-            fetchPermissionResolutionEntries,
-            (entries) =>
-              endpoint?.send(loaded.PERMISSION_RESOLUTIONS, {
-                resolutions: entries,
-              }),
-            shell.stores.workspaces.toAgentScopedId(mountedAnyId()),
+            },
           );
-        };
-        onFrameLoad = () => {
-          // A page the workspace itself reloaded is a fresh page with no tour on it. The load listener is
-          // a DOM one, outside Mithril's redraw, so the ring is redrawn away here.
-          if (shell.highlightedChromeAnchor !== null) {
-            shell.highlightedChromeAnchor = null;
+        },
+        onWorkspaceReady: (promises) => {
+          isMountedPageReady = true;
+          // The workspace's own page is up, so no proxy page is left to
+          // speak for, whether or not its going-away message arrived.
+          if (clearForwardPage()) m.redraw();
+          linkHandling.pageReady(promises);
+          // A message held while the page was not listening -- a fresh
+          // mount, or a click from another workspace -- goes now.
+          shell.flushPendingWorkspaceMessage();
+          // The workspace is up and serving its shell: the one moment its
+          // wallpaper can be read for the home page's card
+          // (specs/home-screen-redesign, 4.12). Someone else's workspace
+          // cannot be read by the desktop.
+          const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
+          if (mounted !== null && !isSharedEntry(mounted)) {
+            void requestWallpaperRefresh(mounted.id);
+            // The same moment is the workspace being opened: it is given what it holds of its account's
+            // settings, which may have changed while no window was on it.
+            writeHeldSettings(getPlatform(), mounted.id);
+          }
+          // A shared workspace's page being up is its open succeeding: the
+          // connecting overlay comes down (specs/shared-with-me, 4.7).
+          if (mounted !== null && isSharedEntry(mounted)) {
+            shell.sharedFrameReady(mounted.share.share_key);
             m.redraw();
           }
-          sendSnapshot();
-          if (snapshotResendTimer !== null) clearTimeout(snapshotResendTimer);
-          snapshotResendTimer = setTimeout(sendSnapshot, 2000);
-        };
-        frameElement?.addEventListener("load", onFrameLoad);
-        // The frame usually finished loading before the contract module did;
-        // that load event predates the listener, so push once now as well.
-        onFrameLoad();
+        },
+        onReportingKnown: (reporting) =>
+          welcomeChatArrival.noteWorkspaceReady(reporting),
+        onChatOnScreen: () => welcomeChatArrival.noteChatOnScreen(),
+        onProviderChooserOnScreen: () =>
+          welcomeChatArrival.noteProviderChooserOnScreen(),
+        onFirstRunProviderStep: (isPending) => {
+          // The provider page is the owner's; someone else's workspace never holds this chrome.
+          const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
+          if (mounted !== null && isSharedEntry(mounted)) return;
+          const agentId = shell.stores.workspaces.toAgentScopedId(mountedAnyId());
+          if (isPending) {
+            firstRunChrome.hold(agentId);
+          } else {
+            const accent = shell.stores.workspaces.accentEntry(agentId)?.accent ?? null;
+            firstRunChrome.exit(agentId, accent, embedContract.FIRST_RUN_EXIT_COVER_MS);
+          }
+        },
+        openExternalLink: electronBridge.opensExternalLinks
+          ? (url) => electronBridge.openExternalLink(url)
+          : null,
+        immersive:
+          immersive === null
+            ? null
+            : { request: (on) => immersive?.request(on) },
+        highlightChrome: (anchor) => {
+          shell.highlightedChromeAnchor = anchor;
+          m.redraw();
+        },
+        popout: electronBridge.canPopOut
+          ? {
+              open: (request) => electronBridge.openPopoutWindow(request),
+              beginDrag: (request) =>
+                electronBridge.beginWorkspaceWindowDrag(request),
+              endDrag: (workspaceId, windowId, isDetached, isCancelled) =>
+                electronBridge.endWorkspaceWindowDrag(
+                  workspaceId,
+                  windowId,
+                  isDetached,
+                  isCancelled,
+                ),
+              detachedWindows: (windows) =>
+                shell.handleDetachedWindows(
+                  windows,
+                  (title) => electronBridge.setPopoutTitle(title),
+                  () => electronBridge.closePopout(),
+                ),
+            }
+          : null,
       });
+      endpoint = embedContract.createEmbedderEndpoint({
+        getFrameWindow: () => {
+          if (frameElement === null) return null;
+          try {
+            return frameElement.contentWindow;
+          } catch {
+            return null;
+          }
+        },
+        isExpectedOrigin: (origin: string) => {
+          if (getPlatform().workspace.addresses.isFrameOrigin(origin)) return true;
+          // A shared workspace's frame is on the share's relay origin, a
+          // label under the share's domain (specs/shared-with-me, S11).
+          try {
+            const hostname = new URL(origin).hostname;
+            const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
+            return mounted !== null && isSharedEntry(mounted) && isHostOfShare(hostname, mounted.share);
+          } catch {
+            return false;
+          }
+        },
+        handlers,
+      });
+      closeActiveTabForwarder = () => {
+        endpoint?.send(embedContract.CLOSE_ACTIVE_TAB);
+      };
+      activeCloseActiveTabForwarder = closeActiveTabForwarder;
+      ensureCloseActiveTabRegistered();
+      permissionResolvedSender = (requestId, verdict) => {
+        // The same message type as the load-time snapshot, with one
+        // unsolicited entry: the workspace keeps a single verdict code path.
+        endpoint?.send(embedContract.PERMISSION_RESOLUTIONS, {
+          resolutions: [{ requestId, resolution: verdict }],
+        });
+      };
+      shell.registerPermissionResolvedSender(permissionResolvedSender);
+      workspaceMessageSender = (workspaceAgentId, message) => {
+        if (
+          shell.stores.workspaces.toAgentScopedId(mountedAnyId()) !==
+          workspaceAgentId
+        )
+          return false;
+        if (!isMountedPageReady) return false;
+        switch (message.kind) {
+          case "focus-chat":
+            endpoint?.send(embedContract.FOCUS_CHAT, {
+              chatId: message.chatAgentId,
+            });
+            return true;
+          case "app-message":
+            // The workspace shell routes the type to the app whose
+            // manifest registers it; the fields ride beside the type.
+            endpoint?.send(message.type, message.fields);
+            return true;
+          case "open-link":
+            // The app's own window, for one of the workspace's app
+            // addresses (an own app opened from the home page).
+            endpoint?.send(embedContract.OPEN_LINK, { url: message.url });
+            return true;
+        }
+      };
+      shell.registerWorkspaceMessageSender(workspaceMessageSender);
+      reattachWindowSender = (windowId) => {
+        endpoint?.send(embedContract.REATTACH_WINDOW, { windowId });
+      };
+      shell.registerReattachWindowSender(reattachWindowSender);
+      tearOutSender = (report: TearOutReport) => {
+        if (
+          report.workspaceId !==
+          shell.stores.workspaces.toAgentScopedId(mountedAnyId())
+        )
+          return;
+        endpoint?.send(embedContract.TEAR_OUT, {
+          windowId: report.windowId,
+          phase: report.phase,
+        });
+      };
+      shell.registerTearOutSender(tearOutSender);
+      openLinkSender = (url) => linkHandling.openLink(url);
+      shell.registerOpenLinkSender(openLinkSender);
+      // Every (re)load of the workspace page starts it with an empty verdict
+      // cache; push its snapshot so no card offers Approve/Deny for a
+      // request decided while the page was not live. Sent twice (idempotent)
+      // in case the page registers its endpoint a beat after its load event.
+      const sendSnapshot = () => {
+        void pushResolutionSnapshot(
+          fetchPermissionResolutionEntries,
+          (entries) =>
+            endpoint?.send(embedContract.PERMISSION_RESOLUTIONS, {
+              resolutions: entries,
+            }),
+          shell.stores.workspaces.toAgentScopedId(mountedAnyId()),
+        );
+      };
+      onFrameLoad = () => {
+        // A page the workspace itself reloaded is a fresh page with no tour on it. The load listener is
+        // a DOM one, outside Mithril's redraw, so the ring is redrawn away here.
+        if (shell.highlightedChromeAnchor !== null) {
+          shell.highlightedChromeAnchor = null;
+          m.redraw();
+        }
+        sendSnapshot();
+        if (snapshotResendTimer !== null) clearTimeout(snapshotResendTimer);
+        snapshotResendTimer = setTimeout(sendSnapshot, 2000);
+      };
+      frameElement?.addEventListener("load", onFrameLoad);
     },
     onupdate(vnode) {
       const { shell, workspaceAnyId, soloWindowId, isSoloReopened } =
         vnode.attrs;
+      const addressBefore = armedWorkspaceAnyId === workspaceAnyId ? frameElement?.getAttribute("src") : null;
       armFrame(shell, workspaceAnyId, soloWindowId, isSoloReopened);
+      const isUnanswered = isAddressUnanswered(shell, workspaceAnyId);
+      // Not a frame the arming just sent somewhere new, which is loading already.
+      const isHoldingTheSameAddress = addressBefore != null && addressBefore === frameElement?.getAttribute("src");
+      if (isReloadOwedToDirectNotice && !isUnanswered && isHoldingTheSameAddress) reloadFrame(shell);
+      isReloadOwedToDirectNotice = isUnanswered;
     },
     onremove(vnode) {
-      isRemoved = true;
       // Leaving the workspace while its provider page is up leaves the chrome to the page it goes to.
       firstRunChrome.release(
         vnode.attrs.shell.stores.workspaces.toAgentScopedId(armedWorkspaceAnyId ?? vnode.attrs.workspaceAnyId),
@@ -1104,15 +1167,18 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
         clearTimeout(sharedStallTimer);
         sharedStallTimer = null;
       }
+      clearDirectNotice();
       // Home unmounts the frame; a frame mounted again on the share without
       // a fresh open must load the share itself, never the spent redeem.
       if (armedWorkspaceAnyId !== null) vnode.attrs.shell.stores.workspaces.forgetSharedLoadUrl(armedWorkspaceAnyId);
       frameElement = null;
     },
     view(vnode) {
-      const { shell } = vnode.attrs;
+      const { shell, workspaceAnyId } = vnode.attrs;
       const sharedEntry = sharedProgressEntry(shell);
       if (sharedEntry !== null) armSharedStallTimer(shell);
+      const directNotice = forwardPage.report === null ? directNoticeFor(shell, workspaceAnyId) : null;
+      if (directNotice === null) clearDirectNotice();
       // Health is reported by the shell's band, which shrinks this surface
       // rather than covering it: an unresponsive machine's last frame is
       // often the thing the user needs to read, and the band sits clear of it.
@@ -1135,6 +1201,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
         forwardPage.report === null || armedWorkspaceAnyId === null
           ? null
           : forwardPageOverlay(shell, armedWorkspaceAnyId, forwardPage.report),
+        directNotice === null ? null : directNoticeOverlay(shell, workspaceAnyId, directNotice),
         sharedEntry === null || shell.sharedFrameProgress === null
           ? null
           : m(SharedFrameOverlay, {

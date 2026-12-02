@@ -7,11 +7,11 @@ import {
 } from "../../../app-context";
 import { createEmptyStores } from "../../../models/boot";
 import { WINDOW_LOGIN_LAPSED_SENTENCE } from "../../../models/errors";
-import type { UiWorkspaceUpdate } from "../../../channel/messages";
-import type {
-  WorkspaceMachineSizeData,
-  WorkspaceOptionsData,
-} from "../../../models/workspaceOptions";
+import type { PlatformAdapter } from "../../../platform/adapter";
+import { getPlatform } from "../../../platform/current";
+import type { UiWorkspaceUpdate } from "../../../platform/feed/messages";
+import type { WorkspaceMachineSizeData } from "../../../models/workspaceOptions";
+import type { WorkspaceSettingsOptions } from "../../../platform/workspace/settingsOptions";
 import { WorkspaceOptionsModel } from "../../../models/workspaceOptions";
 import { ShellState } from "../../shell/shell-state";
 import type { AnyVnode } from "../../../testing";
@@ -34,6 +34,44 @@ import { BackupGroup } from "./BackupGroup";
 import { WorkspaceSettingsGroup, updatesNavDot } from "./SettingsGroups";
 import { SuggestionsGroup } from "./SuggestionsGroup";
 import { UpdatesGroup } from "./UpdatesGroup";
+
+// The adapter the page finds as the running app's, for a test that replaces a
+// part of it; null leaves the real one.
+const running = vi.hoisted(() => ({
+  platform: null as PlatformAdapter | null,
+}));
+vi.mock("../../../platform/current", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../../platform/current")>();
+  return { getPlatform: () => running.platform ?? original.getPlatform() };
+});
+
+/** The running app's adapter with each closer reading of a workspace, and
+ * its end, written to `events` and asked of nothing. */
+function recordingWatches(events: string[]): PlatformAdapter {
+  const platform = getPlatform();
+  const real = platform.workspace.readings;
+  const workspace: PlatformAdapter["workspace"] = Object.create(
+    platform.workspace,
+    {
+      readings: {
+        value: {
+          refreshAll: () => real.refreshAll(),
+          refresh: (workspaceId) => real.refresh(workspaceId),
+          watch: (workspaceId) => {
+            events.push(`watch ${workspaceId}`);
+            return () => events.push(`stop ${workspaceId}`);
+          },
+          subscribe: (listener) => real.subscribe(listener),
+          backupsOf: (workspaceId) => real.backupsOf(workspaceId),
+        } satisfies PlatformAdapter["workspace"]["readings"],
+      },
+    },
+  );
+  return Object.create(platform, {
+    workspace: { value: workspace },
+  }) as PlatformAdapter;
+}
 
 // Two machines, one without backups: the pane's state must be keyed on which
 // is being drawn.
@@ -58,7 +96,7 @@ interface Harness {
   draw: (
     agentId: string,
     group?: WorkspaceOwnSettingsGroup,
-    data?: Partial<WorkspaceOptionsData>,
+    data?: Partial<WorkspaceSettingsOptions>,
   ) => m.Children;
   requests: string[];
   /** The per-machine model the page draws against, keyed by agent id. */
@@ -70,6 +108,8 @@ interface Harness {
     group: WorkspaceOwnSettingsGroup,
     isOwnerSectionAsked: boolean,
   ) => void;
+  /** Take the page away, as leaving Settings does. */
+  remove: () => void;
 }
 
 function pressableWithLabel(
@@ -120,7 +160,7 @@ function harness(
   const instance = WorkspaceSettingsGroup() as unknown as m.Component;
   function modelFor(
     agentId: string,
-    data: Partial<WorkspaceOptionsData> = {},
+    data: Partial<WorkspaceSettingsOptions> = {},
   ): WorkspaceOptionsModel {
     let model = models.get(agentId);
     if (model === undefined) {
@@ -143,7 +183,7 @@ function harness(
     agentId: string,
     group: WorkspaceOwnSettingsGroup,
     isOwnerSectionAsked: boolean,
-    data: Partial<WorkspaceOptionsData> = {},
+    data: Partial<WorkspaceSettingsOptions> = {},
   ): m.Vnode {
     const attrs = { model: modelFor(agentId, data), group, isOwnerSectionAsked };
     return m(instance, attrs as unknown as m.Attributes) as m.Vnode;
@@ -151,7 +191,7 @@ function harness(
   function draw(
     agentId: string,
     group: WorkspaceOwnSettingsGroup = "updates",
-    data: Partial<WorkspaceOptionsData> = {},
+    data: Partial<WorkspaceSettingsOptions> = {},
   ): m.Children {
     return (instance.view as unknown as (v: m.Vnode) => m.Children).call(
       instance,
@@ -169,7 +209,13 @@ function harness(
       vnodeFor(agentId, group, isOwnerSectionAsked),
     );
   }
-  return { draw, requests, models, runHook };
+  function remove(): void {
+    (instance.onremove as unknown as (v: m.Vnode) => void).call(
+      instance,
+      vnodeFor(BACKED, "general", false),
+    );
+  }
+  return { draw, requests, models, runHook, remove };
 }
 
 /** A dispatch answers over several promise hops: the request, its body parse,
@@ -182,6 +228,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   clearAppContextForTests();
+  running.platform = null;
 });
 
 describe("a workspace's settings pages", () => {
@@ -228,6 +275,47 @@ describe("a workspace's settings pages", () => {
     model.data = null;
 
     expect(draw(BACKED, "general")).toBeNull();
+  });
+});
+
+describe("the closer reading of the workspace whose settings are open", () => {
+  it("is held once for the workspace drawn, follows the page to another workspace, and ends when the page is left", () => {
+    const events: string[] = [];
+    running.platform = recordingWatches(events);
+    const { draw, remove } = harness();
+
+    draw(BACKED, "general");
+    draw(BACKED, "updates");
+    expect(events).toEqual([`watch ${BACKED}`]);
+
+    draw(UNBACKED, "updates");
+    expect(events).toEqual([
+      `watch ${BACKED}`,
+      `stop ${BACKED}`,
+      `watch ${UNBACKED}`,
+    ]);
+
+    remove();
+    expect(events).toEqual([
+      `watch ${BACKED}`,
+      `stop ${BACKED}`,
+      `watch ${UNBACKED}`,
+      `stop ${UNBACKED}`,
+    ]);
+  });
+
+  it("ends once the workspace's options are no longer loaded, with no workspace read in its place", () => {
+    const events: string[] = [];
+    running.platform = recordingWatches(events);
+    const { draw, models } = harness();
+    draw(BACKED, "general");
+    const model = models.get(BACKED);
+    if (model === undefined) throw new Error("the machine's model was not built");
+
+    model.data = null;
+    draw(BACKED, "general");
+
+    expect(events).toEqual([`watch ${BACKED}`, `stop ${BACKED}`]);
   });
 });
 

@@ -1,12 +1,14 @@
 // One signed-in account's card on Settings' Accounts tab: identity row, the log-out
-// action, and the asynchronously-loaded plan/usage section. Port of the
+// action, the asynchronously-loaded plan/usage section, and the account's
+// master password. Port of the
 // account loop in templates/pages/Accounts.jinja + AccountPlanSection.jinja +
 // accounts.js. Which account a window shows is the titlebar switcher's
 // business, so the card has no default control.
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
-import type { UiAccountEntry } from "../../../channel/messages";
+import { getPlatform } from "../../../platform/current";
+import type { UiAccountEntry } from "../../../platform/feed/messages";
 import type {
   AccountReadFailure,
   AccountSection,
@@ -14,13 +16,24 @@ import type {
 } from "../../../models/accountsDetail";
 import { accountReadError } from "../../../models/accountsDetail";
 import type { ErrorAction } from "../../../models/errors";
-import { Button } from "../../components/Button";
+import type { MasterPasswordSectionModel, NewPasswordDraft } from "../../../models/masterPassword";
+import {
+  LOCKED_SENTENCE,
+  MASTER_PASSWORD_SET_SENTENCE,
+  NO_MASTER_PASSWORD_SENTENCE,
+  REMOVAL_BLOCKED_SENTENCE,
+  REMOVE_CONFIRMATION,
+  masterPasswordReadError,
+  removalBlockerLabel,
+} from "../../../models/masterPassword";
+import { Button, ButtonSubmit } from "../../components/Button";
 import { ErrorNotice, restartAppActions, updateAppActions } from "../../components/ErrorDisplay";
 import { webLogin } from "../../../models/webLogin";
 import { Card } from "../../components/Card";
 import { Link } from "../../components/Link";
 import { routeLinkAttrs } from "../../components/route-link";
-import { Select } from "../../components/FormControls";
+import { FormLabel, Select, TextInput } from "../../components/FormControls";
+import { InlineError } from "../../components/errorDesign";
 import { Spinner } from "../../components/Spinner";
 import { renderSwitch, renderSwitchWord } from "../../components/Switch";
 
@@ -317,7 +330,10 @@ function planSection(
         ),
       ),
     ),
-    isTrimUnfinished
+    // Backups are trimmed from the user's computer, which holds what reads them.
+    !getPlatform().capabilities.hasComputer
+      ? null
+      : isTrimUnfinished
       ? m(ErrorNotice, {
           id: `trim-error-${account.user_id}`,
           error: { message: trim.detail, details: trim.error_detail },
@@ -434,10 +450,199 @@ function notificationSection(
   ]);
 }
 
+/** A new password's two fields, which a set and a change both take. */
+function newPasswordFields(draft: NewPasswordDraft, passwordLabel: string, isBusy: boolean): m.Children {
+  const field = (id: string, name: keyof NewPasswordDraft, label: string): m.Children =>
+    m("div", [
+      m(FormLabel, { target: id }, label),
+      m(TextInput, {
+        id,
+        name,
+        type: "password",
+        autocomplete: "new-password",
+        required: true,
+        disabled: isBusy,
+        value: draft[name],
+        oninput: (event: InputEvent) => {
+          draft[name] = (event.target as HTMLInputElement).value;
+        },
+      }),
+    ]);
+  return [
+    field("master-password-new", "password", passwordLabel),
+    field("master-password-confirm", "confirmation", "Type it again"),
+  ];
+}
+
+/** A form of the section: it submits on Enter, and what it sends is the model's to hold. */
+function sectionForm(id: string, submit: () => void, children: m.Children): m.Children {
+  return m(
+    "form",
+    {
+      id,
+      class: "flex flex-col gap-2 max-w-sm",
+      onsubmit: (event: Event) => {
+        event.preventDefault();
+        submit();
+      },
+    },
+    children,
+  );
+}
+
+function setForm(section: MasterPasswordSectionModel): m.Children {
+  return sectionForm("master-password-set-form", () => void section.set(), [
+    newPasswordFields(section.draft, "Master password", section.isBusy),
+    m(
+      "div",
+      m(
+        ButtonSubmit,
+        { id: "master-password-set-btn", variant: "secondary", disabled: section.isBusy },
+        section.isBusy ? [m(Spinner, { size: "sm" }), "Setting…"] : "Set master password",
+      ),
+    ),
+  ]);
+}
+
+function changeForm(section: MasterPasswordSectionModel): m.Children {
+  return sectionForm("master-password-change-form", () => void section.change(), [
+    newPasswordFields(section.draft, "New master password", section.isBusy),
+    m(
+      "div",
+      m(
+        ButtonSubmit,
+        { id: "master-password-change-btn", variant: "secondary", disabled: section.isBusy },
+        "Change master password",
+      ),
+    ),
+  ]);
+}
+
+/** The Remove button, held while anything stands in the way of a removal, with what does listed beside it. */
+function removal(section: MasterPasswordSectionModel): m.Children {
+  const blockers = section.removalBlockers;
+  return m("div", { class: "mt-3" }, [
+    blockers.length > 0
+      ? m("div", { id: "master-password-removal-blocked", class: "mb-2 type-helper text-tertiary" }, [
+          m("p", REMOVAL_BLOCKED_SENTENCE),
+          m(
+            "ul",
+            { class: "m-0 mt-1 list-disc pl-4" },
+            blockers.map((blocker) =>
+              m("li", { key: `${blocker.kind}:${blocker.id}` }, removalBlockerLabel(blocker)),
+            ),
+          ),
+        ])
+      : null,
+    m(
+      Button,
+      {
+        id: "master-password-remove-btn",
+        variant: "danger",
+        disabled: section.isBusy || blockers.length > 0,
+        onclick: () => {
+          if (window.confirm(REMOVE_CONFIRMATION)) void section.remove();
+        },
+      },
+      "Remove master password",
+    ),
+  ]);
+}
+
+function unlockForm(section: MasterPasswordSectionModel): m.Children {
+  return sectionForm("master-password-unlock-form", () => void section.unlock(), [
+    m("div", [
+      m(FormLabel, { target: "master-password-unlock" }, "Master password"),
+      m(TextInput, {
+        id: "master-password-unlock",
+        name: "password",
+        type: "password",
+        autocomplete: "current-password",
+        required: true,
+        disabled: section.isBusy,
+        value: section.unlockPassword,
+        oninput: (event: InputEvent) => {
+          section.unlockPassword = (event.target as HTMLInputElement).value;
+        },
+      }),
+    ]),
+    getPlatform().capabilities.hasKeyRememberChoice
+      ? m("label", { class: "flex items-center gap-2 type-body text-secondary" }, [
+          m("input", {
+            id: "master-password-remember",
+            type: "checkbox",
+            checked: section.isRemembered,
+            onchange: (event: Event) => {
+              section.isRemembered = (event.target as HTMLInputElement).checked;
+            },
+          }),
+          "Remember on this device",
+        ])
+      : null,
+    m(
+      "div",
+      m(
+        ButtonSubmit,
+        { id: "master-password-unlock-btn", variant: "secondary", disabled: section.isBusy },
+        section.isBusy ? [m(Spinner, { size: "sm" }), "Unlocking…"] : "Unlock",
+      ),
+    ),
+  ]);
+}
+
+/** The account's master password: whether it has one, and the forms that set, change, remove and enter it. */
+function masterPasswordSection(section: MasterPasswordSectionModel): m.Children {
+  const status = section.status;
+  const sentence = (text: string): m.Children => m("p", { class: "type-helper text-tertiary mb-2" }, text);
+  let body: m.Children;
+  if (!section.isLoaded) {
+    body = m("div", { class: "flex items-center gap-2 type-helper text-tertiary" }, [
+      m(Spinner, { size: "sm" }),
+      "Loading master password…",
+    ]);
+  } else if (status === null) {
+    body =
+      section.readRefusal === null
+        ? null
+        : m(ErrorNotice, {
+            id: "master-password-read-error",
+            error: masterPasswordReadError(section.readRefusal),
+            actions: [{ label: "Try again", onclick: () => void section.read() }],
+          });
+  } else if (status.state === "NOT_SET") {
+    body = [sentence(NO_MASTER_PASSWORD_SENTENCE), setForm(section)];
+  } else if (status.state === "SET") {
+    body = [sentence(MASTER_PASSWORD_SET_SENTENCE), changeForm(section), removal(section)];
+  } else {
+    body = [sentence(LOCKED_SENTENCE), unlockForm(section)];
+  }
+  return m(
+    "div",
+    {
+      id: "master-password-section",
+      "data-master-password-state": !section.isLoaded ? "LOADING" : (status?.state ?? "UNREADABLE"),
+    },
+    [
+      m("div", { class: "type-label text-secondary mb-1" }, "Master password"),
+      body,
+      section.error
+        ? m(
+            "div",
+            { id: "master-password-error", role: "alert", class: "mt-2" },
+            m(InlineError, { message: section.error }),
+          )
+        : null,
+    ],
+  );
+}
+
 export function AccountCard(): m.Component<AccountCardAttrs> {
   const selectedPlanByUserId = new Map<string, string>();
   const isExplorerAgreementCheckedByUserId = new Map<string, boolean>();
   return {
+    oninit(vnode) {
+      void vnode.attrs.model.masterPasswordFor(vnode.attrs.account.user_id).open();
+    },
     view(vnode) {
       const { model, account } = vnode.attrs;
       const workspaceNoun = "workspace(s)";
@@ -498,6 +703,11 @@ export function AccountCard(): m.Component<AccountCardAttrs> {
                 notificationSection(model, account),
               ),
             ],
+        m(
+          "div",
+          { class: "mt-3 pt-3 border-t border-default" },
+          masterPasswordSection(model.masterPasswordFor(account.user_id)),
+        ),
       ]);
     },
   };

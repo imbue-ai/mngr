@@ -9,6 +9,7 @@ import { getAppContext } from "../../app-context";
 import type { ErrorAction } from "../../models/errors";
 import type { ShareFailure } from "../../models/shareFailures";
 import { webLogin } from "../../models/webLogin";
+import { getPlatform } from "../../platform/current";
 import {
   browserSharedWorkspacesDeps,
   SharedWorkspacesModel,
@@ -55,6 +56,9 @@ function SharedRow(): m.Component<{
       const isArmed = model.armedHostId === row.host_id;
       const isRemoving = model.removingHostIds.has(row.host_id);
       const actionLabel = row.is_hosted_here ? "Stop sharing" : "Remove";
+      // Removing the share of a workspace that is still in use takes away its address on the web, which only a
+      // platform that can give one back may offer.
+      const isRemoveOffered = getPlatform().capabilities.hasPublishing || row.record_state !== "active";
       return m(Card, { layout: "row-spread" }, [
         m("div", { class: "min-w-0" }, [
           m("div", { class: "flex items-center gap-2 flex-wrap" }, [
@@ -74,7 +78,7 @@ function SharedRow(): m.Component<{
           m("div", { class: "type-helper text-tertiary break-all" }, row.workspace_domain),
           m("div", { class: "type-helper text-tertiary" }, rowMetaLine(row)),
         ]),
-        m("div", { class: "flex items-center justify-end gap-2 shrink-0" }, [
+        !isRemoveOffered ? null : m("div", { class: "flex items-center justify-end gap-2 shrink-0" }, [
           !isArmed
             ? m(
                 Button,

@@ -39,7 +39,7 @@ from pydantic import Field
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.frozen_model import FrozenModel
-from imbue.imbue_common.ids import InvalidRandomIdError
+from imbue.imbue_common.pure import pure
 from imbue.imbue_common.sentry.core import flush_sentry_on_shutdown
 from imbue.mngr.api.discovery_events import resolve_hosts_for_identifiers
 from imbue.mngr.api.providers import get_provider_instance
@@ -52,6 +52,7 @@ from imbue.mngr.cli.output_helpers import write_json_line
 from imbue.mngr.config.data_types import CommonCliOptions
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import MngrError
+from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import PluginName
@@ -66,6 +67,7 @@ from imbue.mngr_latchkey.agent_setup import finalize_host_permissions
 from imbue.mngr_latchkey.agent_setup import prepare_agent_latchkey
 from imbue.mngr_latchkey.agent_setup import register_agent_for_host
 from imbue.mngr_latchkey.config import LatchkeyPluginConfig
+from imbue.mngr_latchkey.core import AGENT_SIDE_SIGNED_LISTENER_PORT
 from imbue.mngr_latchkey.core import LATCHKEY_BINARY
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
@@ -74,20 +76,34 @@ from imbue.mngr_latchkey.devices import DesktopDeviceIdentity
 from imbue.mngr_latchkey.discovery import LatchkeyDestructionHandler
 from imbue.mngr_latchkey.discovery import LatchkeyDiscoveryHandler
 from imbue.mngr_latchkey.discovery_stream import DiscoveryStreamConsumer
-from imbue.mngr_latchkey.migrations.interface import PermissionsFormatNewerError
+from imbue.mngr_latchkey.doorway_source import DEFAULT_DOORWAY_SOURCE
+from imbue.mngr_latchkey.doorway_source import DOORWAY_CHANNEL_WORDS
+from imbue.mngr_latchkey.doorway_source import DOORWAY_REPOSITORY_WORDS
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
+from imbue.mngr_latchkey.doorway_source import doorway_channel_of_word
+from imbue.mngr_latchkey.doorway_source import doorway_channel_word
+from imbue.mngr_latchkey.doorway_source import doorway_repository_of_word
+from imbue.mngr_latchkey.doorway_source import doorway_repository_word
+from imbue.mngr_latchkey.gateway_preparation import install_service_plugins_before_gateway_start
+from imbue.mngr_latchkey.gateway_preparation import migrate_hosts_without_a_machine
 from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationContext
 from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationError
-from imbue.mngr_latchkey.migrations.runner import migrate_permissions
+from imbue.mngr_latchkey.remote._machine import COMMAND_TRANSPORT_FAILURES
+from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
+from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
 from imbue.mngr_latchkey.remote.credentials import has_machine_of_its_own
+from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers_own
 from imbue.mngr_latchkey.remote.credentials import is_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote.credentials import read_host_permissions
+from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
+from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
+from imbue.mngr_latchkey.remote.provisioning import DEFAULT_REMOTE_PACKAGE_LAYOUT
+from imbue.mngr_latchkey.remote.provisioning import set_machine_generation
 from imbue.mngr_latchkey.sentry import setup_forward_sentry
-from imbue.mngr_latchkey.service_plugins import install_known_service_plugins
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import acquire_forward_lock
-from imbue.mngr_latchkey.store import list_host_permissions_paths
 from imbue.mngr_latchkey.store import load_forward_owner
 from imbue.mngr_latchkey.store import probe_forward_lock
 from imbue.mngr_latchkey.store import update_forward_owner_gateway_port
@@ -156,12 +172,64 @@ class _RegisterAgentCliOptions(_LatchkeyCommonCliOptions):
     agent_id: str
 
 
+class _SetMachineGenerationCliOptions(_LatchkeyCommonCliOptions):
+    """Backing options object for ``mngr latchkey set-machine-generation``."""
+
+    host_id: str
+    agent_id: str
+    generation: int
+    doorway_package_directory: str | None = None
+    doorway_repository: str = doorway_repository_word(DEFAULT_DOORWAY_SOURCE.repository)
+    doorway_channel: str = doorway_channel_word(DEFAULT_DOORWAY_SOURCE.channel)
+
+
 class _ForwardCliOptions(_LatchkeyCommonCliOptions):
     """Backing options object for ``mngr latchkey forward``."""
 
     mngr_binary: str = "mngr"
     device_id: str | None = None
     parent_pid: int | None = None
+    gateway_port: int | None = None
+    signed_listener_port: int | None = None
+    doorway_package_directory: str | None = None
+    doorway_repository: str = doorway_repository_word(DEFAULT_DOORWAY_SOURCE.repository)
+    doorway_channel: str = doorway_channel_word(DEFAULT_DOORWAY_SOURCE.channel)
+
+
+def _doorway_source_options(command: Callable[..., Any]) -> Callable[..., Any]:
+    """Attach ``--doorway-repository`` and ``--doorway-channel``: where a machine takes the doorway from."""
+    with_channel = click.option(
+        "--doorway-channel",
+        "doorway_channel",
+        type=click.Choice(DOORWAY_CHANNEL_WORDS),
+        default=doorway_channel_word(DEFAULT_DOORWAY_SOURCE.channel),
+        show_default=True,
+        help=(
+            "The release channel a machine that runs the doorway is set to follow in that repository: the suite "
+            "its apt source names, which it installs from, and follows until its workspace's update names "
+            "another. A machine that already holds an apt source for the doorway keeps it, and one whose "
+            "repository apt cannot read is given none."
+        ),
+    )(command)
+    return click.option(
+        "--doorway-repository",
+        "doorway_repository",
+        type=click.Choice(DOORWAY_REPOSITORY_WORDS),
+        default=doorway_repository_word(DEFAULT_DOORWAY_SOURCE.repository),
+        show_default=True,
+        help=(
+            "The apt repository a machine that runs the doorway is set to follow, and takes the doorway from "
+            "when --doorway-package-directory holds no package: Imbue's releases, or its development builds."
+        ),
+    )(with_channel)
+
+
+@pure
+def _doorway_source_of_options(doorway_repository: str, doorway_channel: str) -> DoorwaySource:
+    """What ``--doorway-repository`` and ``--doorway-channel`` came to."""
+    return DoorwaySource(
+        repository=doorway_repository_of_word(doorway_repository), channel=doorway_channel_of_word(doorway_channel)
+    )
 
 
 def _add_common_latchkey_options(command: click.Command) -> click.Command:
@@ -248,6 +316,8 @@ def _build_initialized_latchkey(
     # The desktop the shared gateway reports itself as; only ``forward``, which
     # spawns that gateway, has one to give.
     device: DesktopDeviceIdentity | None = None,
+    # The port of a gateway the caller of ``forward`` runs for this directory, in place of the one it would spawn.
+    external_gateway_port: int | None = None,
 ) -> Latchkey:
     """Build a :class:`Latchkey`, run ``initialize()``, translate failures to ``ClickException``.
 
@@ -258,7 +328,12 @@ def _build_initialized_latchkey(
     :class:`LatchkeyError` and is translated to ``ClickException`` below.
     """
     directory, binary = _resolve_latchkey_settings(mngr_ctx, cli_directory, cli_binary)
-    latchkey = Latchkey(latchkey_binary=binary, latchkey_directory=directory, device=device)
+    latchkey = Latchkey(
+        latchkey_binary=binary,
+        latchkey_directory=directory,
+        device=device,
+        external_gateway_port=external_gateway_port,
+    )
     try:
         latchkey.initialize()
     except LatchkeyError as e:
@@ -477,6 +552,11 @@ def _register_agent_command(ctx: click.Context, **kwargs: Any) -> None:
     the desktop gateway's own per-agent gate reads, and the exit says so. So
     does a machine recorded as running software of a newer generation than
     this build's, which is not contacted at all.
+
+    A host whose machine keeps a policy of its own is the exception: the file
+    here is this computer's own, which its gateway checks the machine's
+    forwarded requests against, so the agent is registered in it and nothing
+    is read from the machine or sent to it.
     """
     del kwargs
     mngr_ctx, _output_opts, opts = setup_command_context(
@@ -498,7 +578,11 @@ def _register_agent_command(ctx: click.Context, **kwargs: Any) -> None:
         raise click.UsageError(f"--agent-id is not a valid agent ID: {e}") from e
 
     try:
-        is_machine_to_update = has_machine_of_its_own(latchkey.plugin_data_dir, host_id)
+        # CLEANUP: register locally alone, and drop every read and push below, in phase 14 of
+        # specs/web-desktop-consolidation/spec.md, once every machine keeps a policy of its own.
+        is_machine_to_update = has_machine_of_its_own(
+            latchkey.plugin_data_dir, host_id
+        ) and not is_host_policy_this_computers_own(latchkey.plugin_data_dir, host_id)
     except LatchkeyStoreError as e:
         _register_agent_locally(latchkey, host_id, agent_id)
         raise click.ClickException(
@@ -517,14 +601,42 @@ def _register_agent_command(ctx: click.Context, **kwargs: Any) -> None:
 
     try:
         with _machine_of_host(mngr_ctx, latchkey, host_id, agent_id) as machine:
-            _read_machine_policy(mngr_ctx, machine)
-            is_file_changed = _register_agent_locally(latchkey, host_id, agent_id)
-            if is_file_changed:
-                _push_host_permissions(latchkey, machine)
-                logger.info("Pushed the updated permissions of host {} to its machine", host_id)
+            _register_agent_with_machine(mngr_ctx, latchkey, machine, agent_id)
     except _MachineUnavailableError as e:
         _register_agent_locally(latchkey, host_id, agent_id)
         raise click.ClickException(f"Registered locally, but {e}") from e
+
+
+def _register_agent_with_machine(
+    mngr_ctx: MngrContext, latchkey: Latchkey, machine: MachineCredentials, agent_id: AgentId
+) -> None:
+    """Register ``agent_id`` on the copy just read from ``machine``, and hand the copy back when it is one.
+
+    The read is what settles whether the file here is a copy of the machine's
+    policy: a machine it finds keeping a policy of its own takes none, and the
+    registration here is then the whole change.
+
+    Raises:
+        _MachineUnavailableError: when the machine's policy cannot be read first.
+        click.ClickException: when the agent is registered here and the
+            machine did not take the file, or it cannot be told whether the
+            machine is to take it.
+    """
+    _read_machine_policy(mngr_ctx, machine)
+    is_file_changed = _register_agent_locally(latchkey, machine.host_id, agent_id)
+    if not is_file_changed:
+        return
+    try:
+        is_policy_this_computers_own = is_host_policy_this_computers_own(latchkey.plugin_data_dir, machine.host_id)
+    except LatchkeyStoreError as e:
+        raise click.ClickException(
+            f"Registered locally, but could not tell whether the machine of host {machine.host_id} takes the "
+            f"updated permissions: {e}"
+        ) from e
+    if is_policy_this_computers_own:
+        return
+    _push_host_permissions(latchkey, machine)
+    logger.info("Pushed the updated permissions of host {} to its machine", machine.host_id)
 
 
 def _register_agent_locally(latchkey: Latchkey, host_id: HostId, agent_id: AgentId) -> bool:
@@ -542,14 +654,14 @@ class _MachineUnavailableError(LatchkeyError):
 
 
 @contextmanager
-def _machine_of_host(
-    mngr_ctx: MngrContext, latchkey: Latchkey, host_id: HostId, agent_id: AgentId
-) -> Generator[MachineCredentials, None, None]:
-    """Open ``host_id``'s machine for one exchange, reached through the provider that owns the host.
+def _outer_host_of_agent(
+    mngr_ctx: MngrContext, host_id: HostId, agent_id: AgentId
+) -> Generator[OuterHostInterface, None, None]:
+    """Open the outer host ``host_id``'s container runs on, reached through the provider that owns the host.
 
     The provider is what the SSH-free discovery event stream records against
     the agent. Raises :class:`_MachineUnavailableError` when there is no
-    machine to open, so the caller can say the local registration stands.
+    machine to open.
     """
     try:
         resolved = resolve_hosts_for_identifiers(mngr_ctx, [str(agent_id)])[str(agent_id)]
@@ -576,12 +688,25 @@ def _machine_of_host(
                     f"provider {resolved.provider_name} offers no remote machine for host {host_id}"
                 )
             is_machine_handed_over = True
-            yield MachineCredentials(host=outer, latchkey=latchkey, host_id=host_id)
+            yield outer
     except (MngrError, OSError) as e:
         # Past the handover the caller's exchange owns the failure and reports it itself.
         if is_machine_handed_over:
             raise
         raise _MachineUnavailableError(f"the machine of host {host_id} could not be reached: {e}") from e
+
+
+@contextmanager
+def _machine_of_host(
+    mngr_ctx: MngrContext, latchkey: Latchkey, host_id: HostId, agent_id: AgentId
+) -> Generator[MachineCredentials, None, None]:
+    """Open ``host_id``'s machine for one exchange (see :func:`_outer_host_of_agent`).
+
+    Raises :class:`_MachineUnavailableError` when there is no machine to open,
+    so the caller can say the local registration stands.
+    """
+    with _outer_host_of_agent(mngr_ctx, host_id, agent_id) as outer:
+        yield MachineCredentials(host=outer, latchkey=latchkey, host_id=host_id)
 
 
 def _read_machine_policy(mngr_ctx: MngrContext, machine: MachineCredentials) -> None:
@@ -646,7 +771,11 @@ back and adopted here first, the agent is registered on that fresh copy,
 and when that changed the file it is pushed to the machine, since its
 gateway enforces its own copy. A machine that cannot be read or will not
 take the file still gets the agent registered in the copy here, and the
-command fails saying so.""",
+command fails saying so.
+
+A host whose machine keeps a policy of its own is the exception: the file
+here is this computer's own, so the agent is registered in it and nothing
+is read from the machine or sent to it.""",
     examples=(
         (
             "Register an agent for the Minds API proxy",
@@ -656,6 +785,154 @@ command fails saying so.""",
 ).register()
 
 add_pager_help_option(_register_agent_command)
+
+
+def _move_machine(
+    outer: OuterHostInterface,
+    opts: _SetMachineGenerationCliOptions,
+    host_id: HostId,
+    latchkey: Latchkey,
+    desktop_gateway_password: str,
+    device: DesktopDeviceIdentity,
+    doorway_package: DoorwayMachinePackage | None,
+) -> None:
+    """Move the machine ``outer`` is to the generation the command line names, with what it says of a doorway's source."""
+    set_machine_generation(
+        outer,
+        host_id=host_id,
+        target_generation=opts.generation,
+        latchkey=latchkey,
+        desktop_gateway_password=desktop_gateway_password,
+        package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
+        migration_context=PermissionsMigrationContext(device_id=device.device_id),
+        doorway_package=doorway_package,
+        doorway_source=_doorway_source_of_options(opts.doorway_repository, opts.doorway_channel),
+    )
+
+
+@click.command(name="set-machine-generation")
+@click.option(
+    "--host-id",
+    "host_id",
+    required=True,
+    help="Canonical mngr host id (``host-<32 hex>``) of the host whose machine is moved.",
+)
+@click.option(
+    "--agent-id",
+    "agent_id",
+    required=True,
+    help="Canonical mngr agent id (``agent-<32 hex>``) of an agent on that host, which names its provider.",
+)
+@click.option(
+    "--generation",
+    "generation",
+    type=click.IntRange(min=MACHINE_GENERATION, max=DOORWAY_MACHINE_GENERATION),
+    required=True,
+    help=(
+        f"The generation of software the machine is to run: {MACHINE_GENERATION} for the ``mngr-latchkey`` "
+        f"package (a gateway driven by shell commands), {DOORWAY_MACHINE_GENERATION} for the doorway."
+    ),
+)
+@click.option(
+    "--doorway-package-directory",
+    "doorway_package_directory",
+    type=click.Path(),
+    default=None,
+    help=(
+        "The directory holding the doorway's installer for a machine, and any package built beside it. "
+        f"Required to move a machine to generation {DOORWAY_MACHINE_GENERATION}."
+    ),
+)
+@_doorway_source_options
+@add_common_options
+@click.pass_context
+def _set_machine_generation_command(ctx: click.Context, **kwargs: Any) -> None:
+    """Move a remote host's machine to another generation of its software."""
+    del kwargs
+    mngr_ctx, _output_opts, opts = setup_command_context(
+        ctx=ctx,
+        command_name="latchkey.set-machine-generation",
+        command_class=_SetMachineGenerationCliOptions,
+        is_format_template_supported=False,
+    )
+    try:
+        host_id = HostId(opts.host_id)
+    except ValueError as e:
+        raise click.UsageError(f"--host-id is not a valid host ID: {e}") from e
+    try:
+        agent_id = AgentId(opts.agent_id)
+    except ValueError as e:
+        raise click.UsageError(f"--agent-id is not a valid agent ID: {e}") from e
+    latchkey = _build_initialized_latchkey(mngr_ctx, opts.latchkey_directory, opts.latchkey_binary)
+    device = _resolve_device_identity(mngr_ctx, None)
+    try:
+        doorway_package = (
+            load_doorway_machine_package(Path(opts.doorway_package_directory).expanduser())
+            if opts.doorway_package_directory is not None
+            else None
+        )
+        with _outer_host_of_agent(mngr_ctx, host_id, agent_id) as outer:
+            _move_machine(outer, opts, host_id, latchkey, latchkey.derive_gateway_password(), device, doorway_package)
+    except (_MachineUnavailableError, LatchkeyError, LatchkeyStoreError, *COMMAND_TRANSPORT_FAILURES) as e:
+        raise click.ClickException(
+            f"Failed to move the machine of host {host_id} to generation {opts.generation}: {e}"
+        ) from e
+    write_human_line(f"The machine of host {host_id} runs generation {opts.generation}.")
+
+
+_add_common_latchkey_options(_set_machine_generation_command)
+
+CommandHelpMetadata(
+    key="latchkey.set-machine-generation",
+    one_line_description="Move a remote host's machine to another generation of its software",
+    synopsis=(
+        "mngr latchkey set-machine-generation --host-id <host_id> --agent-id <agent_id> "
+        "--generation <1|2> [--doorway-package-directory <dir>] [--doorway-repository <release|dev>] "
+        "[--doorway-channel <stable|beta|alpha>]"
+    ),
+    description="""A remote host's machine runs one of two generations of
+software: the ``mngr-latchkey`` package (generation 1: a gateway under
+supervisord, driven by shell commands) or the doorway (generation 2: one
+process that serves agents and answers the same requests itself). The
+machine records which in ``/etc/mngr-machine/generation``, and every
+provisioning pass installs the software of the generation it finds there.
+
+This command marks the machine as the generation given and then provisions
+it, so the software changes with the command. The move keeps the machine's
+key, its gateway's password and its credential store. A doorway rewrites the
+machine's policy as it starts, in format 2: the grants for the user's
+computers leave it for ``device_grants_before_split.json``. A running ``mngr latchkey forward`` that drives the
+machine follows it without being told, because every command it sends reads
+the generation. One that left the machine alone, having no doorway package
+for a machine marked generation 2, looks at it again when it is restarted or
+the host stops and starts.
+
+A machine whose container reaches the gateway over the reverse tunnel is not
+moved to the doorway, which has no tunnel. Moving a machine to the doorway
+needs the doorway's installer (--doorway-package-directory), which installs
+the doorway as a provisioning pass does: a package built beside the installer
+when there is one, and otherwise the version --doorway-channel names in the
+apt repository --doorway-repository names.
+
+A machine is not moved back to the ``mngr-latchkey`` package once its doorway
+has rewritten its policy in the format a machine keeps from then on (format
+2), which that package's side does not read.
+
+This command is for moving one machine by hand.""",
+    examples=(
+        (
+            "Move a machine to the doorway",
+            "mngr latchkey set-machine-generation --host-id $HOST_ID --agent-id $AGENT_ID --generation 2 "
+            "--doorway-package-directory libs/doorway/dist-package",
+        ),
+        (
+            "Take a machine back to the mngr-latchkey package",
+            "mngr latchkey set-machine-generation --host-id $HOST_ID --agent-id $AGENT_ID --generation 1",
+        ),
+    ),
+).register()
+
+add_pager_help_option(_set_machine_generation_command)
 
 
 # Subcommand: forward
@@ -688,6 +965,42 @@ add_pager_help_option(_register_agent_command)
         "so a forward never outlives the app that started it. Without it the forward runs until signalled."
     ),
 )
+@click.option(
+    "--gateway-port",
+    "gateway_port",
+    type=click.IntRange(min=1, max=65535),
+    default=None,
+    help=(
+        "The loopback port of a gateway the caller runs over this latchkey directory, and has prepared the "
+        "directory for. The forward then starts, watches and stops no gateway of its own, migrates nothing "
+        "and installs no plugin: it records the port and wires it into every discovered agent."
+    ),
+)
+@click.option(
+    "--signed-listener-port",
+    "signed_listener_port",
+    type=click.IntRange(min=1, max=65535),
+    default=None,
+    help=(
+        "The loopback port of the signed listener of the doorway the caller runs as the gateway of "
+        "--gateway-port. The forward then keeps a second reverse tunnel in every agent that gateway serves, "
+        f"from port {AGENT_SIDE_SIGNED_LISTENER_PORT} of the agent's loopback to this port. Without it no "
+        "signed listener is wired into any agent."
+    ),
+)
+@click.option(
+    "--doorway-package-directory",
+    "doorway_package_directory",
+    type=click.Path(),
+    default=None,
+    help=(
+        "The directory holding what installs the doorway on a machine: the doorway's installer, a manifest, "
+        "and a .deb for each architecture a package was built for. A remote host's machine that runs the "
+        "doorway is installed from it: with the .deb for its architecture on every pass, or, when the "
+        "directory holds no .deb, from the apt repository, once. Without it such a machine is left alone."
+    ),
+)
+@_doorway_source_options
 @add_common_options
 @click.pass_context
 def _forward_command(ctx: click.Context, **kwargs: Any) -> None:
@@ -700,6 +1013,16 @@ def _forward_command(ctx: click.Context, **kwargs: Any) -> None:
         is_format_template_supported=False,
         max_log_size_mb=_FORWARD_LOG_MAX_SIZE_MB,
     )
+
+    if opts.signed_listener_port is not None and opts.gateway_port is None:
+        raise click.UsageError(
+            "--signed-listener-port names the signed listener of the gateway --gateway-port names, so it "
+            "needs --gateway-port."
+        )
+    if opts.signed_listener_port is not None and opts.signed_listener_port == opts.gateway_port:
+        raise click.UsageError(
+            "--signed-listener-port and --gateway-port name two listeners, so they cannot name one port."
+        )
 
     # Must run before the forward record is published (in
     # ``_run_forward_supervisor``): from that point an embedder may SIGHUP this
@@ -717,7 +1040,13 @@ def _forward_command(ctx: click.Context, **kwargs: Any) -> None:
     if opts.parent_pid is not None:
         start_pid_death_watcher(opts.parent_pid, "Embedder process", mngr_ctx.concurrency_group)
     device = _resolve_device_identity(mngr_ctx, opts.device_id)
-    latchkey = _build_initialized_latchkey(mngr_ctx, opts.latchkey_directory, opts.latchkey_binary, device=device)
+    latchkey = _build_initialized_latchkey(
+        mngr_ctx,
+        opts.latchkey_directory,
+        opts.latchkey_binary,
+        device=device,
+        external_gateway_port=opts.gateway_port,
+    )
 
     # Initialize Sentry for this long-running daemon now that ``setup_command_context``
     # has wired up the loguru sinks and the latchkey paths are known. Off unless opted
@@ -754,53 +1083,6 @@ def _resolve_device_identity(mngr_ctx: MngrContext, cli_device_id: str | None) -
     return DesktopDeviceIdentity(device_id=device_id, hostname=socket.gethostname())
 
 
-def _migrate_hosts_without_a_machine(latchkey: Latchkey, migration_context: PermissionsMigrationContext) -> None:
-    """Bring the policy of every host whose only copy is here to the format this build reads, in place.
-
-    A host with a machine of its own is migrated when its machine is next
-    read, since the machine owns its policy (see
-    :func:`~imbue.mngr_latchkey.remote.credentials.migrate_permissions_and_push`).
-    A host without one -- a local host, or a remote one no provisioning pass
-    from this computer has reached -- has its only copy here, read by the
-    gateway this supervisor is about to start, so it is migrated before that.
-
-    A host whose policy cannot be migrated is logged and left as it is rather
-    than failing the whole supervisor, which serves every other host too.
-    """
-    data_dir = latchkey.plugin_data_dir
-    for permissions_path in list_host_permissions_paths(data_dir):
-        try:
-            host_id = HostId(permissions_path.parent.name)
-        except InvalidRandomIdError as e:
-            logger.warning("Skipping the data at {}, which is not a host's: {}", permissions_path.parent, e)
-            continue
-        try:
-            _migrate_permissions_unless_its_machine_owns_it(latchkey, host_id, migration_context)
-        except PermissionsFormatNewerError as e:
-            logger.warning(
-                "Leaving the permissions of host {} as they are; this build cannot migrate them: {}", host_id, e
-            )
-        except (PermissionsMigrationError, LatchkeyStoreError) as e:
-            logger.opt(exception=e).error(
-                "Failed to migrate the permissions of host {}; leaving them as they are", host_id
-            )
-
-
-def _migrate_permissions_unless_its_machine_owns_it(
-    latchkey: Latchkey, host_id: HostId, migration_context: PermissionsMigrationContext
-) -> None:
-    """Migrate the host's policy in place, unless a machine of its own owns it (and migrates it when next read).
-
-    Raises:
-        PermissionsMigrationError: when the policy cannot be migrated.
-        LatchkeyStoreError: when it cannot be told whether the host has a
-            machine of its own.
-    """
-    if has_machine_of_its_own(latchkey.plugin_data_dir, host_id):
-        return
-    migrate_permissions(latchkey.plugin_data_dir, host_id, migration_context)
-
-
 def _run_forward_with_error_reporting(run_supervisor: Callable[[], None]) -> None:
     """Run the supervisor body, reporting an unhandled error to Sentry with logs, and always flushing.
 
@@ -821,6 +1103,28 @@ def _run_forward_with_error_reporting(run_supervisor: Callable[[], None]) -> Non
         raise
     finally:
         flush_sentry_on_shutdown()
+
+
+def _build_discovery_handler(
+    mngr_ctx: MngrContext,
+    opts: _ForwardCliOptions,
+    latchkey: Latchkey,
+    device: DesktopDeviceIdentity,
+    tunnel_manager: SSHTunnelManager,
+) -> LatchkeyDiscoveryHandler:
+    """The handler of discovered agents, holding what the forward's options say of a machine's doorway."""
+    return LatchkeyDiscoveryHandler(
+        latchkey=latchkey,
+        tunnel_manager=tunnel_manager,
+        concurrency_group=mngr_ctx.concurrency_group,
+        mngr_ctx=mngr_ctx,
+        device=device,
+        signed_listener_port=opts.signed_listener_port,
+        doorway_package_directory=(
+            Path(opts.doorway_package_directory).expanduser() if opts.doorway_package_directory is not None else None
+        ),
+        doorway_source=_doorway_source_of_options(opts.doorway_repository, opts.doorway_channel),
+    )
 
 
 def _run_forward_supervisor(
@@ -848,32 +1152,7 @@ def _run_forward_supervisor(
             f"{owner_description}; refusing to start a second supervisor.",
         )
 
-    # Under the lock, so no second forward migrates the same files, and before
-    # the gateway starts reading them.
-    _migrate_hosts_without_a_machine(latchkey, PermissionsMigrationContext(device_id=device.device_id))
-
-    # Before the gateway starts, which is the only time it loads plugins.
-    plugin_names_not_installed = install_known_service_plugins(latchkey.latchkey_directory, mngr_ctx.concurrency_group)
-    if plugin_names_not_installed:
-        logger.warning(
-            "The shared gateway starts without the latchkey plugins {}; the next start tries again.",
-            ", ".join(plugin_names_not_installed),
-        )
-
-    # Eagerly ensure the gateway is up so users see startup failures
-    # immediately, not on the first agent discovery. The discovery
-    # handler will idempotently re-ensure on every fire. The gateway
-    # subprocess is owned by ``mngr_ctx.concurrency_group`` and gets
-    # terminated when this command's click context exits.
-    try:
-        gateway_port = latchkey.start_gateway(mngr_ctx.concurrency_group)
-    except LatchkeyError as e:
-        raise click.ClickException(f"Failed to start shared Latchkey gateway: {e}") from e
-    logger.info(
-        "Started shared Latchkey gateway at http://{}:{}",
-        latchkey.listen_host,
-        gateway_port,
-    )
+    _bring_up_gateway(mngr_ctx, latchkey, device)
     # A baseline for the snapshot create_pyinfra_host logs if pyinfra later loses a connector.
     logger.info(
         "mngr install mode: {}; pyinfra install at startup: {}",
@@ -881,21 +1160,10 @@ def _run_forward_supervisor(
         take_pyinfra_install_snapshot(),
     )
 
-    try:
-        update_forward_owner_gateway_port(latchkey.plugin_data_dir, gateway_port)
-    except LatchkeyStoreError as e:
-        raise click.ClickException(f"Failed to publish gateway port: {e}") from e
-
     tunnel_manager = SSHTunnelManager()
     tunnel_manager.start_reverse_tunnel_health_check()
 
-    discovery_handler = LatchkeyDiscoveryHandler(
-        latchkey=latchkey,
-        tunnel_manager=tunnel_manager,
-        concurrency_group=mngr_ctx.concurrency_group,
-        mngr_ctx=mngr_ctx,
-        device=device,
-    )
+    discovery_handler = _build_discovery_handler(mngr_ctx, opts, latchkey, device, tunnel_manager)
     destruction_handler = LatchkeyDestructionHandler(tunnel_manager=tunnel_manager)
 
     # This forward's `mngr observe --discovery-only` is the single discovery
@@ -953,6 +1221,45 @@ def _run_forward_supervisor(
         # Released last, so the directory stays claimed until everything this
         # forward owns is torn down and a replacement cannot overlap it.
         forward_lock.release()
+
+
+def _bring_up_gateway(mngr_ctx: MngrContext, latchkey: Latchkey, device: DesktopDeviceIdentity) -> None:
+    """Start the shared gateway, or take the one this forward's caller runs, and publish its port.
+
+    Called with the directory's ownership lock held. A gateway the caller runs
+    (``--gateway-port``) is the caller's to prepare for, start and stop: nothing
+    is migrated, no plugin is installed, and its port is what is published.
+
+    Raises ``click.ClickException`` when the gateway cannot be started or its
+    port cannot be published.
+    """
+    if latchkey.external_gateway_port is None:
+        # Under the lock, so no second forward migrates the same files, and before
+        # the gateway starts reading them.
+        migrate_hosts_without_a_machine(latchkey, PermissionsMigrationContext(device_id=device.device_id))
+
+        # Before the gateway starts, which is the only time it loads plugins.
+        install_service_plugins_before_gateway_start(latchkey, mngr_ctx.concurrency_group)
+
+    # Eagerly ensure the gateway is up so users see startup failures
+    # immediately, not on the first agent discovery. The discovery
+    # handler will idempotently re-ensure on every fire. The gateway
+    # subprocess is owned by ``mngr_ctx.concurrency_group`` and gets
+    # terminated when this command's click context exits.
+    try:
+        gateway_port = latchkey.start_gateway(mngr_ctx.concurrency_group)
+    except LatchkeyError as e:
+        raise click.ClickException(f"Failed to start shared Latchkey gateway: {e}") from e
+    if latchkey.external_gateway_port is None:
+        logger.info("Started shared Latchkey gateway at http://{}:{}", latchkey.listen_host, gateway_port)
+    else:
+        logger.info(
+            "Wiring the gateway this forward's caller runs at http://{}:{}", latchkey.listen_host, gateway_port
+        )
+    try:
+        update_forward_owner_gateway_port(latchkey.plugin_data_dir, gateway_port)
+    except LatchkeyStoreError as e:
+        raise click.ClickException(f"Failed to publish gateway port: {e}") from e
 
 
 class _ShutdownSignalHandler(FrozenModel):
@@ -1161,6 +1468,16 @@ CommandHelpMetadata(
    every reverse tunnel stay up) so a provider-set change made by an
    embedder takes effect without a full restart.
 
+With ``--gateway-port`` the gateway is the caller's, which has prepared the
+latchkey directory for it: this command installs no plugin (step 1), spawns
+and supervises no gateway (step 2) and terminates none (step 5). It records
+the port it was given and wires that gateway into every discovered agent.
+
+With ``--signed-listener-port`` as well, that gateway is a doorway with a
+signed listener on the port given. Every agent that reaches the gateway
+through a reverse tunnel then gets a second one beside it, from port 1990 of
+its own loopback to that port, set up and removed with the first.
+
 No filtering flags: every discovered agent gets its gateway wired. The
 plugin emits stderr-only logs; stdout stays empty for the lifetime of
 the process.""",
@@ -1320,6 +1637,7 @@ add_pager_help_option(_gateway_info_command)
 latchkey.add_command(_create_agent_env_command)
 latchkey.add_command(_link_permissions_command)
 latchkey.add_command(_register_agent_command)
+latchkey.add_command(_set_machine_generation_command)
 latchkey.add_command(_forward_command)
 latchkey.add_command(_admin_jwt_command)
 latchkey.add_command(_gateway_info_command)

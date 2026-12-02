@@ -10,6 +10,7 @@ from flask.testing import FlaskClient
 
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import SHARED_TEST_HOST_ID
 from imbue.minds.desktop_client.conftest import SHARED_TEST_WORKSPACE_ID
 from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
@@ -17,6 +18,7 @@ from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.conftest import make_shared_share
 from imbue.minds.desktop_client.conftest import make_shared_with_me_store_for_test
+from imbue.minds.desktop_client.conftest import seed_shared_with_me_entry
 from imbue.minds.desktop_client.conftest import seed_shared_with_me_listing
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
@@ -198,8 +200,13 @@ def test_route_account_names_the_recipient_of_a_shared_workspace_by_any_of_its_i
     """A shared workspace's page belongs to the account it was listed for, which no record names (specs/shared-with-me, 4.7)."""
     client, session_store, shared_store = _client_with_a_workspace_shared_to_bob(tmp_path)
     shared_store.refresh("user-bob", "bob@example.com", datetime.now(timezone.utc))
-    shared_store.add_manual_link("user-bob", "https://pasted.shares.example/", "")
-    pasted_key = next(row.share_key for row in shared_store.list_rows("user-bob") if row.is_manual)
+    pasted_key = "c" * 40
+    cli = shared_store.cli
+    assert isinstance(cli, FakeImbueCloudCli)
+    seed_shared_with_me_entry(
+        cli, "bob@example.com", pasted_key, {"kind": "manual", "link": "https://pasted.shares.example/", "label": ""}
+    )
+    shared_store.sync_documents("user-bob", "bob@example.com")
 
     assert _route_account(client, f"/workspace/{SHARED_TEST_WORKSPACE_ID}") == (200, {"account_id": "user-bob"})
     assert _route_account(client, f"/workspace/{SHARED_TEST_HOST_ID}/options") == (200, {"account_id": "user-bob"})

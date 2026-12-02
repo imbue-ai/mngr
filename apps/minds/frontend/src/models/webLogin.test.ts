@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { jsonResponse } from "../testing";
+import { jsonResponse, platformOverFetch } from "../testing";
 import { POLL_INTERVAL_MS, WebLoginModel, consumeWebLoginParams } from "./webLogin";
 
 /** A model whose start request stays pending until the test settles it, so
@@ -14,11 +14,11 @@ function makeModelWithDeferredStart(): {
     reject: (_reason: Error) => {},
   };
   const model = new WebLoginModel(
-    () =>
+    platformOverFetch(() =>
       new Promise<Response>((resolve, reject) => {
         settlers.resolve = resolve;
         settlers.reject = reject;
-      }),
+      })),
     () => {},
   );
   return { model, resolve: (r) => settlers.resolve(r), reject: (e) => settlers.reject(e) };
@@ -34,12 +34,12 @@ function makeModelWithStatusScript(states: readonly string[]): {
   const remaining = [...states];
   let raises = 0;
   const model = new WebLoginModel(
-    (input) =>
+    platformOverFetch((input) =>
       Promise.resolve(
         String(input).includes("/web-login/start")
           ? jsonResponse({ flow_id: "flow-1" })
           : jsonResponse({ state: remaining.shift() ?? "waiting" }),
-      ),
+      )),
     () => {},
     () => {
       raises += 1;
@@ -296,12 +296,12 @@ describe("WebLoginModel a failed sign-in", () => {
   /** A model whose flow starts and then reports `failure` as its status. */
   async function failedWith(failure: Record<string, unknown>): Promise<WebLoginModel> {
     const model = new WebLoginModel(
-      (input) =>
+      platformOverFetch((input) =>
         Promise.resolve(
           String(input).includes("/web-login/start")
             ? jsonResponse({ flow_id: "flow-1" })
             : jsonResponse({ state: "error", ...failure }),
-        ),
+        )),
       () => {},
       () => {},
     );
@@ -360,10 +360,10 @@ describe("WebLoginModel's landed account", () => {
         { state: "waiting" },
       ];
       const model = new WebLoginModel(
-        (input) =>
+        platformOverFetch((input) =>
           Promise.resolve(
             String(input).includes("/web-login/start") ? jsonResponse({ flow_id: "flow-1" }) : jsonResponse(bodies.shift()),
-          ),
+          )),
         () => {},
         () => {},
       );
@@ -391,10 +391,10 @@ describe("WebLoginModel.start joining a waiting sign-in", () => {
   function makeModel(startBody: object): { model: WebLoginModel; openedUrls: string[] } {
     const openedUrls: string[] = [];
     const model = new WebLoginModel(
-      (input) =>
+      platformOverFetch((input) =>
         Promise.resolve(
           String(input).includes("/web-login/start") ? jsonResponse(startBody) : jsonResponse({ state: "waiting" }),
-        ),
+        )),
       () => {},
       () => {},
       (url) => openedUrls.push(url),

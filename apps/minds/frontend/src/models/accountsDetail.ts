@@ -9,25 +9,45 @@
 // held in memory rather than localStorage: the backend takes a new port each
 // launch, so the page's origin (and its storage) changes with it.
 //
-// The mutating account actions reuse the legacy form-POST routes unchanged
-// (logout, plan switch, trim); their 303-redirect success responses are
-// followed by fetch and land on the SPA index, so response.ok is the success
-// signal. The server republishes the accounts frame after logout, which is
-// what updates the list.
+// Logging out and trimming backups are posts of form fields whose success is
+// a redirect to the SPA index, so the result's `ok` is the success signal.
+// The server republishes the accounts frame after logout, which is what
+// updates the list.
+//
+// The notification preferences and the plan switch go to the connector under
+// the account, and what its answers mean to the page is read here.
+//
+// Each account's "Master password" section has a model of its own
+// (`masterPassword.ts`), which this one hands the card.
 
 import m from "mithril";
-import type { UiAccountEntry } from "../channel/messages";
-import type { ResponseBody, UserFacingError } from "./errors";
+import type { UiAccountEntry } from "../platform/feed/messages";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { noAnswerReasonOf } from "../platform/answers";
+import type { ConnectorClient } from "../platform/connector/client";
+import {
+  connectorFailureOf,
+  connectorReadFailureKindOf,
+} from "../platform/connector/failure";
+import type { NotificationPreferences } from "../platform/connector/notificationPreferences";
+import { planSwitchRefusalReasonOf } from "../platform/connector/plan";
+import { getPlatform } from "../platform/current";
+import { outcomeOf } from "../platform/result";
+import type { ClientResult } from "../platform/result";
+import type {
+  RequestOutcome,
+  RequestResult,
+  UserFacingError,
+} from "./errors";
 import {
   TextResponseBody,
   WINDOW_LOGIN_LAPSED_SENTENCE,
-  errorCodeFromBody,
   errorFromSentenceResponse,
   fallbackErrorSentence,
-  readResponseBody,
-  reasonFromBody,
   responseDetails,
 } from "./errors";
+import { MasterPasswordSectionModel } from "./masterPassword";
 import { isReconnectNeeded } from "./reconnect";
 
 export interface PlanUsageRow {
@@ -57,8 +77,9 @@ export interface TrimStatus {
 }
 
 /** Why an account's plan or notification settings could not be read. All
- * but WINDOW_LOGIN_LAPSED come from the route; that one is the route refusing
- * this window because its own login on this computer has lapsed. */
+ * but WINDOW_LOGIN_LAPSED say what Imbue Cloud did with the read; that one is
+ * the app on this computer refusing this window because its own login has
+ * lapsed. */
 export type AccountReadFailureKind = RouteFailureKind | "WINDOW_LOGIN_LAPSED";
 
 const ROUTE_FAILURE_KINDS = [
@@ -126,7 +147,6 @@ export function clearAccountPlanCacheForTests(): void {
   cachedPlanByUserId.clear();
 }
 
-type FetchLike = typeof fetch;
 type ScheduleLike = (callback: () => void, delayMs: number) => void;
 
 export class AccountsDetailModel {
@@ -140,8 +160,9 @@ export class AccountsDetailModel {
   >();
   loggingOutUserIds = new Set<string>();
   switchingPlanUserIds = new Set<string>();
+  private masterPasswordByUserId = new Map<string, MasterPasswordSectionModel>();
 
-  private readonly fetchImpl: FetchLike;
+  private readonly platform: PlatformAdapter;
   private readonly redraw: () => void;
   private readonly schedule: ScheduleLike;
   private isDisposed = false;
@@ -149,15 +170,13 @@ export class AccountsDetailModel {
   private listedUserIds = new Set<string>();
 
   constructor(
-    // A plain-call wrapper: passing the global `fetch` itself would invoke it
-    // with the model as its receiver ("Illegal invocation" in browsers).
-    fetchImpl: FetchLike = (input, init) => fetch(input, init),
+    platform: PlatformAdapter = getPlatform(),
     redraw: () => void = m.redraw,
     schedule: ScheduleLike = (callback, delayMs) => {
       setTimeout(callback, delayMs);
     },
   ) {
-    this.fetchImpl = fetchImpl;
+    this.platform = platform;
     this.redraw = redraw;
     this.schedule = schedule;
   }
@@ -210,13 +229,11 @@ export class AccountsDetailModel {
   async loadNotificationPreferences(userId: string): Promise<void> {
     if (this.isDisposed) return;
     const state = this.notificationPreferencesFor(userId);
-    const read = await readAccountSection<{
-      preferences?: NotificationChannels | null;
-    }>(this.fetchImpl, notificationPreferencesUrl(userId));
-    const channels = read.body?.preferences ?? null;
-    state.channels = channels;
-    state.readFailure =
-      channels === null ? (read.failure ?? failureInBody(read.body)) : null;
+    const read = await this.askForNotificationChannels(userId, (connector) =>
+      connector.notificationPreferences.get(),
+    );
+    state.channels = read.channels;
+    state.readFailure = read.failure;
     state.isLoaded = true;
     this.redraw();
   }
@@ -229,20 +246,21 @@ export class AccountsDetailModel {
   ): Promise<void> {
     const state = this.notificationPreferencesFor(userId);
     if (state.isWriting || state.channels === null) return;
+    // The connector takes every channel at once, and only email is switched
+    // from here.
+    const isInAppEnabled = state.channels.in_app_enabled;
     state.isWriting = true;
     this.actionError = null;
     this.actionErrorRetry = null;
     this.redraw();
-    const read = await readAccountSection<{
-      preferences?: NotificationChannels | null;
-    }>(this.fetchImpl, notificationPreferencesUrl(userId), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email_enabled: isEnabled }),
-    });
-    const channels = read.body?.preferences ?? null;
-    const failure =
-      channels === null ? (read.failure ?? failureInBody(read.body)) : null;
+    const { channels, failure } = await this.askForNotificationChannels(
+      userId,
+      (connector) =>
+        connector.notificationPreferences.set({
+          email_enabled: isEnabled,
+          in_app_enabled: isInAppEnabled,
+        }),
+    );
     if (failure === null) {
       state.channels = channels;
     } else if (failure.kind === "FAILED") {
@@ -260,6 +278,34 @@ export class AccountsDetailModel {
     }
     state.isWriting = false;
     this.redraw();
+  }
+
+  /** One call for an account's notification channels, read into the channels
+   * it answered or why it answered none. */
+  private async askForNotificationChannels(
+    userId: string,
+    ask: (
+      connector: ConnectorClient,
+    ) => Promise<ClientResult<NotificationPreferences>>,
+  ): Promise<NotificationChannelsAnswer> {
+    const connector = this.platform.connector(userId);
+    if (connector === null) {
+      return {
+        channels: null,
+        failure: { kind: "NOT_SIGNED_IN", details: NOT_SIGNED_IN_DETAILS },
+      };
+    }
+    return notificationChannelsAnswer(await ask(connector));
+  }
+
+  /** The account's "Master password" section. The card opens it each time
+   * it is mounted, which reads its status, so nothing is read here. */
+  masterPasswordFor(userId: string): MasterPasswordSectionModel {
+    const existing = this.masterPasswordByUserId.get(userId);
+    if (existing !== undefined) return existing;
+    const fresh = new MasterPasswordSectionModel(userId, this.platform, this.redraw);
+    this.masterPasswordByUserId.set(userId, fresh);
+    return fresh;
   }
 
   planStateFor(userId: string): AccountPlanState {
@@ -282,11 +328,11 @@ export class AccountsDetailModel {
   async loadPlan(userId: string): Promise<void> {
     if (this.isDisposed) return;
     const state = this.planStateFor(userId);
-    const read = await readAccountSection<{
+    const read = accountSectionRead<{
       plan_view: AccountPlanView | null;
       trim_status: TrimStatus | null;
       privacy_policy_url?: string;
-    }>(this.fetchImpl, `/ui/api/accounts/${encodeURIComponent(userId)}/plan`);
+    }>(await this.platform.account.plan.get(userId));
     const payload = read.body;
     if (payload === null) {
       markReadFailed(state, read.failure ?? failureInBody(null));
@@ -315,42 +361,26 @@ export class AccountsDetailModel {
     this.redraw();
   }
 
-  /** POST one of the legacy form routes, reporting whether it succeeded.
+  /** Send one of the account actions, reporting whether it succeeded.
    * `whatFailed` names the action for the page error ("Couldn't log out
-   * <email>"); a refusal the route words itself replaces it. `onFailure` may
-   * consume a non-OK response (returning true suppresses the page error). */
-  async submitAccountForm(
-    url: string,
-    fields: Record<string, string>,
+   * <email>"); a refusal the route words itself replaces it. */
+  private async submitAccountAction(
+    send: () => Promise<RequestResult>,
     whatFailed: string,
-    onFailure?: (status: number, body: ResponseBody) => boolean,
   ): Promise<boolean> {
     this.actionError = null;
     this.actionErrorRetry = null;
-    let response: Response;
-    try {
-      response = await this.fetchImpl(url, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams(fields).toString(),
-      });
-    } catch (thrown) {
+    const result = await send();
+    if (result.ok) return true;
+    if (result.status === 0) {
       this.actionError = {
         message: fallbackErrorSentence(whatFailed),
-        details: `No response. ${thrown instanceof Error ? thrown.message : String(thrown)}`,
+        details: `No response. ${noAnswerReasonOf(result)}`,
       };
       this.redraw();
       return false;
     }
-    if (response.ok) return true;
-    const body = await readResponseBody(response);
-    if (onFailure === undefined || !onFailure(response.status, body)) {
-      this.actionError = errorFromSentenceResponse(whatFailed, {
-        status: response.status,
-        body,
-      });
-    }
+    this.actionError = errorFromSentenceResponse(whatFailed, result);
     this.redraw();
     return false;
   }
@@ -362,9 +392,8 @@ export class AccountsDetailModel {
     this.loggingOutUserIds.add(userId);
     this.redraw();
     try {
-      await this.submitAccountForm(
-        `/accounts/${encodeURIComponent(userId)}/logout`,
-        {},
+      await this.submitAccountAction(
+        () => this.platform.account.sessions.signOut(userId),
         `Couldn't log out ${email}`,
       );
     } finally {
@@ -391,22 +420,34 @@ export class AccountsDetailModel {
     this.switchingPlanUserIds.add(userId);
     this.redraw();
     try {
-      const isSwitched = await this.submitAccountForm(
-        `/accounts/${encodeURIComponent(userId)}/plan`,
-        { plan },
-        `Couldn't switch ${email} to the ${planLabel} plan`,
-        (status, body) => {
-          const planRefusal = parsePlanRefused(status, body);
-          if (planRefusal === null) return false;
-          // Imbue Cloud's stated reason, which no retry changes.
-          this.actionError = {
-            message: `Imbue Cloud won't switch ${email} to the ${planLabel} plan. It said: "${planRefusal}"`,
-            details: `HTTP ${status}`,
-          };
-          return true;
-        },
-      );
-      if (isSwitched) await this.loadPlan(userId);
+      this.actionError = null;
+      this.actionErrorRetry = null;
+      const whatFailed = `Couldn't switch ${email} to the ${planLabel} plan`;
+      const connector = this.platform.connector(userId);
+      if (connector === null) {
+        this.actionError = {
+          message: fallbackErrorSentence(whatFailed),
+          details: NOT_SIGNED_IN_DETAILS,
+        };
+        return;
+      }
+      const result = await connector.plan.set(plan);
+      if (result.ok) {
+        await this.loadPlan(userId);
+        return;
+      }
+      const refusalReason = planSwitchRefusalReasonOf(result);
+      // A stated reason is Imbue Cloud's own, which no retry changes.
+      this.actionError =
+        refusalReason === null
+          ? {
+              message: fallbackErrorSentence(whatFailed),
+              details: responseDetails(result),
+            }
+          : {
+              message: `Imbue Cloud won't switch ${email} to the ${planLabel} plan. It said: "${refusalReason}"`,
+              details: `HTTP ${result.status}`,
+            };
     } finally {
       this.switchingPlanUserIds.delete(userId);
       this.redraw();
@@ -418,9 +459,8 @@ export class AccountsDetailModel {
   }
 
   async trimBackups(userId: string): Promise<void> {
-    await this.submitAccountForm(
-      `/accounts/${encodeURIComponent(userId)}/trim-backups`,
-      {},
+    await this.submitAccountAction(
+      () => askComputer(this.platform, "hasComputer", (computer) => computer.backupTrim.start(userId)),
       "Couldn't start freeing up backup space",
     );
     await this.loadPlan(userId);
@@ -450,33 +490,27 @@ interface AccountSectionRead<T> {
   failure: AccountReadFailure | null;
 }
 
-/** Read (or, with `init`, write) one of an account card's sections. A
- * refusal of the window's own login is told apart, since only a restart
- * fixes it. */
-async function readAccountSection<T>(
-  fetchImpl: FetchLike,
-  url: string,
-  init: RequestInit = {},
-): Promise<AccountSectionRead<T>> {
-  let response: Response;
-  try {
-    response = await fetchImpl(url, { ...init, credentials: "same-origin" });
-  } catch (thrown) {
+/** The answer to a read of one of an account card's sections from the app on
+ * this computer. A refusal of the window's own login is told apart, since
+ * only a restart fixes it. */
+function accountSectionRead<T>(result: RequestResult): AccountSectionRead<T> {
+  if (!result.ok && result.status === 0) {
     return {
       body: null,
       failure: {
         kind: "FAILED",
-        details: `No response. ${thrown instanceof Error ? thrown.message : String(thrown)}`,
+        details: `No response. ${noAnswerReasonOf(result)}`,
       },
     };
   }
-  const body = await readResponseBody(response);
-  if (!response.ok) {
+  const outcome = outcomeOf(result);
+  const body = outcome.body;
+  if (!result.ok) {
     return {
       body: null,
       failure: {
-        kind: isReconnectNeeded({ status: response.status, body }) ? "WINDOW_LOGIN_LAPSED" : "FAILED",
-        details: responseDetails({ status: response.status, body }),
+        kind: isReconnectNeeded(outcome) ? "WINDOW_LOGIN_LAPSED" : "FAILED",
+        details: responseDetails(outcome),
       },
     };
   }
@@ -489,11 +523,54 @@ async function readAccountSection<T>(
       body: null,
       failure: {
         kind: "FAILED",
-        details: responseDetails({ status: response.status, body }),
+        details: responseDetails(outcome),
       },
     };
   }
   return { body: body as T, failure: null };
+}
+
+/** What a read or a write of an account's notification channels came to. */
+type NotificationChannelsAnswer =
+  | { channels: NotificationChannels; failure: null }
+  | { channels: null; failure: AccountReadFailure };
+
+/** Behind See details for an account the connector cannot be asked about
+ * from here. */
+const NOT_SIGNED_IN_DETAILS = "This account is not signed in on this computer.";
+
+/** Why a call to the connector for one of the card's sections failed. A
+ * refusal of the window's own login is told apart, since only a restart
+ * fixes it. */
+function connectorSectionFailure(outcome: RequestOutcome): AccountReadFailure {
+  const sentence = connectorFailureOf(outcome).message;
+  const status =
+    outcome.status === 0 ? "No response." : `HTTP ${outcome.status}`;
+  return {
+    kind: isReconnectNeeded(outcome)
+      ? "WINDOW_LOGIN_LAPSED"
+      : connectorReadFailureKindOf(outcome),
+    details: sentence || status,
+  };
+}
+
+function notificationChannelsAnswer(
+  result: ClientResult<NotificationPreferences>,
+): NotificationChannelsAnswer {
+  if (!result.ok)
+    return { channels: null, failure: connectorSectionFailure(result) };
+  const body: Partial<NotificationPreferences> | null = result.body ?? null;
+  const isEmailEnabled = body?.email_enabled;
+  const isInAppEnabled = body?.in_app_enabled;
+  if (typeof isEmailEnabled !== "boolean" || typeof isInAppEnabled !== "boolean")
+    return {
+      channels: null,
+      failure: { kind: "FAILED", details: `HTTP ${result.status}` },
+    };
+  return {
+    channels: { email_enabled: isEmailEnabled, in_app_enabled: isInAppEnabled },
+    failure: null,
+  };
 }
 
 /** The failure a section's answer carries alongside its empty value. */
@@ -567,15 +644,4 @@ export function accountReadError(
         details,
       };
   }
-}
-
-function notificationPreferencesUrl(userId: string): string {
-  return `/ui/api/accounts/${encodeURIComponent(userId)}/notification-preferences`;
-}
-
-/** Imbue Cloud's reason from a structured plan_refused 403, or null when the
- * response is not that refusal. */
-function parsePlanRefused(status: number, body: ResponseBody): string | null {
-  if (status !== 403 || errorCodeFromBody(body) !== "plan_refused") return null;
-  return reasonFromBody(body);
 }

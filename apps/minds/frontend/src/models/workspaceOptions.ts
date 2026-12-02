@@ -1,9 +1,15 @@
-// Model for a workspace's pages in Settings: the options-data load, the
-// workspace's own settings actions (rename / color / account / lifecycle),
-// and the Sharing pages' model, which this load constructs.
+// Model for a workspace's pages in Settings: the load of what they show (the
+// platform's `workspace.settings.options`), the workspace's own settings
+// actions (rename / color / account / lifecycle), and the Sharing pages'
+// model, which this load constructs.
 
 import m from "mithril";
 import type { ErrorRemedy } from "../generated/ui";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { NEWER_WORKSPACE_CODE } from "../platform/workspace/refusals";
+import type { WorkspaceSettingsOptions } from "../platform/workspace/settingsOptions";
+import { getPlatform } from "../platform/current";
 import {
   NO_RESPONSE_SENTENCE,
   TextResponseBody,
@@ -13,15 +19,12 @@ import {
   errorMessageFromBody,
   fallbackErrorSentence,
   isRequestFailureReportable,
-  jsonFromText,
-  readResponseBody,
   reasonFromBody,
   responseDetails,
 } from "./errors";
 import { isReconnectNeeded, reconnectError } from "./reconnect";
 import type {
   RequestOutcome,
-  RequestResult,
   ResponseBody,
   UserFacingError,
 } from "./errors";
@@ -34,49 +37,10 @@ import { parseMachineSizeNumber } from "./machineSize";
 import { SharePanelModel } from "./sharePanel";
 import type { SharePanelModelOptions } from "./sharePanel";
 
-export interface WorkspaceOptionsAccount {
-  user_id: string;
-  email: string;
-  display_name: string | null;
-}
-
-/** Response shape of GET /ui/api/workspaces/<id>/options (ui_api_options.py). */
-export interface WorkspaceOptionsData {
-  agent_id: string;
-  host_id: string;
-  name: string;
-  color: string;
-  palette: Record<string, string>;
-  is_stale: boolean;
-  /** Whether that error is an expired Imbue Cloud sign-in; false when not stale. */
-  is_provider_signed_out: boolean;
-  is_account_owned_provider: boolean;
-  /** The account an account-owned machine belongs to; '' when not account-owned or not known. */
-  leased_owner_email: string;
-  has_account: boolean;
-  account_email: string;
-  account_display_name: string | null;
-  account_profile_picture_url: string | null;
-  current_account: WorkspaceOptionsAccount | null;
-  accounts: WorkspaceOptionsAccount[];
-  app_services: string[];
-  system_services?: string[];
-  service_labels: Record<string, string>;
-  service_icons?: Record<string, string>;
-  service_display_names?: Record<string, string>;
-  whole_service: string;
-  /** The mail providers a domain grant may never name, so the panel can refuse
-   * one before the row. */
-  public_email_domains: string[];
-  /** The one domain the window's account may grant as a whole (its own
-   * address's); "" when it may grant none: no account, or one at a public
-   * email provider. */
-  grantable_email_domain: string;
-  /** "" when discovery reports no SSH endpoint for the machine. */
-  ssh_command: string;
-}
-
-/** Response shape of GET /ui/api/workspaces/<id>/machine-size (ui_api_options.py). */
+/** What `lifecycle.workspaces.machineSize` answers: the local backend's
+ * GET /ui/api/workspaces/<id>/machine-size (ui_api_options.py) for a machine
+ * on the computer's own providers, and the connector's own account of an
+ * Imbue Cloud machine (platform/lifecycle/machineSize.ts). */
 export interface WorkspaceMachineSizeData extends MachineSizeNumbers {
   is_available: boolean;
   /** Whether an unavailable size is one the app failed to read (the connector
@@ -90,14 +54,16 @@ export interface WorkspaceMachineSizeData extends MachineSizeNumbers {
   /** Whether the data disk can be grown from this page (lima and Imbue Cloud). */
   is_disk_resizable: boolean;
   /** Whether this answer carries the size but not yet whether it can be changed:
-   * a second read with include_resize_offer=1 says (Imbue Cloud, whose offer
-   * needs the account's plan and usage, a slow connector read). */
+   * a second read that asks for the resize offer says (Imbue Cloud, whose
+   * offer is a further connector read). */
   is_resize_offer_pending?: boolean;
   /** Whether the app is restarting the machine right now (a host recovery is running). */
   is_restart_in_progress?: boolean;
-  target_memory_gb: number | null;
-  target_disk_gb: number | null;
-  is_restart_needed_to_apply: boolean;
+  /** A size recorded for the machine's next restart (Imbue Cloud); absent
+   * for a machine whose provider applies a resize at once. */
+  target_memory_gb?: number | null;
+  target_disk_gb?: number | null;
+  is_restart_needed_to_apply?: boolean;
   /** Whether the machine is running, so a restart would apply a pending size now; absent when unknown. */
   is_running?: boolean | null;
   /** Whether the machine is mid stop or start, during which a resize is refused (Imbue Cloud). */
@@ -268,15 +234,45 @@ export interface SharingGrantsDocument {
   services: Record<string, SharingGrantList>;
 }
 
+/** One app of a workspace that can be shared by itself, as the workspace
+ * names it. */
+export interface ShareableApp {
+  /** The app's registered name, which its grants are keyed by. */
+  name: string;
+  /** The app's origin label; "" for an app that has none yet. */
+  label: string;
+  /** What a person reads for the app; "" when it registered without one. */
+  display_name: string;
+  /** Whether the app is part of the workspace itself, which the panel lists
+   * apart from the apps it offers up front. */
+  is_system: boolean;
+}
+
 export interface MachineSharingResponse {
+  /** What Imbue Cloud knows the workspace's share by. */
+  host_id?: string;
+  /** The apps that can be shared by themselves, as the workspace itself
+   * lists them; absent from a document that was not read from the workspace's
+   * own route. */
+  shareable_apps?: ShareableApp[];
   enabled: boolean;
   /** The share's base URL (https://<workspace domain>/). The bare domain does
    * not route: a target's link is https://<label>.<workspace domain>/. */
   url: string | null;
+  workspace_domain?: string | null;
+  region?: string | null;
+  last_tunnel_login_at?: string | null;
+  cert_not_after?: string | null;
+  /** Whether the share stands on an address its tier has left, so that it
+   * has to be moved before its links work again. */
+  needs_reshare?: boolean;
   grants: SharingGrantsDocument | null;
   /** Public origin label per share target, as the backend currently knows
    * them; a target absent here has no link yet. */
   service_labels?: Record<string, string>;
+  /** Registered SVG icon markup per app share target, from a platform whose
+   * read of the workspace's options names none. */
+  service_icons?: Record<string, string>;
   /** Identity record per granted account id the backend knows; an id absent
    * here renders as the bare id. */
   identities?: Record<string, IdentityRecord>;
@@ -304,7 +300,7 @@ export interface MachineSharingResponse {
   invitation_outcomes?: InvitationOutcomeEntry[] | null;
 }
 
-/** One row of GET /api/v1/workspace-sharing/<id>/invitation-outcomes: what the
+/** One row of Imbue Cloud's GET /shares/{host_id}/invitation-outcomes: what the
  * granter may learn about an open user or email grant. */
 export interface InvitationOutcomeEntry {
   kind: string;
@@ -319,18 +315,14 @@ export interface InvitationOutcomeEntry {
   last_visited_at?: string | null;
 }
 
-export interface InvitationOutcomesResponse {
-  outcomes: InvitationOutcomeEntry[];
-}
-
-/** Response shape of POST /api/v1/workspace-sharing/<id>/invitations. */
+/** What Imbue Cloud answers POST /shares/{host_id}/invitations. */
 export interface InvitationResultResponse {
   /** invited, could_not_invite, over_allowance, or too_soon. */
   outcome: string;
   invited_at?: string | null;
 }
 
-/** Response shape of POST /api/v1/workspace-sharing/<id>/mobile-access-link. */
+/** What Imbue Cloud answers POST /shares/{host_id}/mobile-access-link. */
 export interface MobileAccessLinkResponse {
   /** sent or failed. */
   outcome: string;
@@ -366,9 +358,6 @@ export interface VisitingAgentInviteResponse {
   instructions: string;
 }
 
-/** The route that resolves a typed address to an account (a 404 means "store an invite"). */
-export const RESOLVE_USER_URL = "/ui/api/users/resolve";
-
 /** Response shape of GET /api/v1/workspace-sharing/<id>/readiness. */
 export interface SharingReadinessResponse {
   ready?: boolean;
@@ -383,10 +372,6 @@ export interface SharingReadinessResponse {
 }
 
 export type ShareLoadStatus = "idle" | "loading" | "load_failed" | "ready";
-export interface FetchJson {
-  (url: string, init?: RequestInit): Promise<RequestResult>;
-}
-
 /** Schedules `refresh` for later and returns how to cancel it. */
 export type ScheduleRefresh = (refresh: () => void) => () => void;
 
@@ -396,33 +381,6 @@ const MACHINE_SIZE_REFRESH_MS = 10_000;
 function defaultScheduleRefresh(refresh: () => void): () => void {
   const timer = setTimeout(refresh, MACHINE_SIZE_REFRESH_MS);
   return () => clearTimeout(timer);
-}
-
-export async function defaultFetchJson(
-  url: string,
-  init?: RequestInit,
-): Promise<RequestResult> {
-  try {
-    const response = await fetch(url, { credentials: "same-origin", ...init });
-    // A success whose body cannot be read carried no answer, so its read
-    // failure falls to the catch below; a refusal's status stands without its body.
-    if (response.ok) {
-      const body = jsonFromText(await response.text());
-      return { ok: true, status: response.status, body };
-    }
-    const body = await readResponseBody(response);
-    return { ok: false, status: response.status, body };
-  } catch {
-    // A network-level failure must resolve (not reject): callers await this
-    // inside void'd async model methods, so a rejection would be unhandled
-    // and their busy flags would stick forever. Status 0 mirrors the
-    // browser's "no HTTP response" convention.
-    return {
-      ok: false,
-      status: 0,
-      body: { error: "Could not reach the app server." },
-    };
-  }
 }
 
 /** Our sentence for a resize refusal whose reason the route names; null
@@ -515,7 +473,7 @@ export function destroyDispatchFailureFor(
 export class WorkspaceOptionsModel {
   readonly agentId: string;
   status: "loading" | "load_failed" | "ready" = "loading";
-  data: WorkspaceOptionsData | null = null;
+  data: WorkspaceSettingsOptions | null = null;
   share: SharePanelModel | null = null;
   /** The machine's size as last read; null until (and unless) it loads. */
   machineSize: WorkspaceMachineSizeData | null = null;
@@ -582,10 +540,8 @@ export class WorkspaceOptionsModel {
   isAccountBusy = false;
   destroyFailure: DestroyRefusal | null = null;
   isDestroyPending = false;
-  lifecycleErrorMessage = "";
-  isLifecycleBusy = false;
 
-  private readonly fetchJsonImpl: FetchJson;
+  private readonly platform: PlatformAdapter;
   private readonly redrawImpl: () => void;
   private readonly shareOverrides: Partial<SharePanelModelOptions>;
   private readonly scheduleRefreshImpl: ScheduleRefresh;
@@ -593,7 +549,7 @@ export class WorkspaceOptionsModel {
   constructor(
     agentId: string,
     dependencies: {
-      fetchJson?: FetchJson;
+      platform?: PlatformAdapter;
       redraw?: () => void;
       shareOverrides?: Partial<SharePanelModelOptions>;
       /** How a later re-read of the size is scheduled while the machine restarts (a timer by default). */
@@ -601,7 +557,7 @@ export class WorkspaceOptionsModel {
     } = {},
   ) {
     this.agentId = agentId;
-    this.fetchJsonImpl = dependencies.fetchJson ?? defaultFetchJson;
+    this.platform = dependencies.platform ?? getPlatform();
     this.redrawImpl = dependencies.redraw ?? m.redraw;
     this.shareOverrides = dependencies.shareOverrides ?? {};
     this.scheduleRefreshImpl =
@@ -619,9 +575,7 @@ export class WorkspaceOptionsModel {
   async load(): Promise<void> {
     this.status = "loading";
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/ui/api/workspaces/${encodeURIComponent(this.agentId)}/options`,
-    );
+    const result = await this.platform.workspace.settings.options(this.agentId);
     if (!result.ok) {
       this.status = "load_failed";
       this.isLoadReconnectNeeded = isReconnectNeeded(result);
@@ -633,14 +587,18 @@ export class WorkspaceOptionsModel {
       this.redrawImpl();
       return;
     }
-    const data = result.body as WorkspaceOptionsData;
+    const data = result.body;
     this.data = data;
     this.lastSavedColor = data.color;
     this.share?.dispose();
     this.share = new SharePanelModel({
-      hostId: data.host_id || data.agent_id,
+      hostId: data.host_id,
       agentId: data.agent_id || this.agentId,
       granterEmail: data.account_email,
+      ownerAccountId: data.current_account?.user_id ?? null,
+      ownerAbsence: data.sharing_owner_absence ?? null,
+      ownerFailure: data.sharing_owner_failure ?? null,
+      workspaceName: data.workspace_name ?? null,
       publicEmailDomains: data.public_email_domains,
       grantableEmailDomain: data.grantable_email_domain,
       wholeService: data.whole_service,
@@ -649,7 +607,7 @@ export class WorkspaceOptionsModel {
       serviceLabels: data.service_labels,
       serviceIcons: data.service_icons,
       serviceDisplayNames: data.service_display_names,
-      fetchJson: this.fetchJsonImpl,
+      platform: this.platform,
       redraw: this.redrawImpl,
       ...this.shareOverrides,
     });
@@ -661,8 +619,8 @@ export class WorkspaceOptionsModel {
 
   /**
    * Fetch the machine's size lazily, in two reads when the second is slow:
-   * the size itself first, then (for an Imbue Cloud machine) whether the
-   * account may change it, which waits on the connector's plan and usage.
+   * the size itself first, then (for an Imbue Cloud machine) what it may be
+   * resized to, which is a further read of the connector.
    * The section shows the size as soon as the first read lands and a
    * loading state in place of the controls until the second does. A failed
    * read leaves whatever was last known; before anything is known it says
@@ -690,8 +648,7 @@ export class WorkspaceOptionsModel {
 
   /** The one or two fetches of a read; resolves to whether `readId` is still the current read. */
   private async readMachineSize(readId: number): Promise<boolean> {
-    const sizeUrl = `/ui/api/workspaces/${encodeURIComponent(this.agentId)}/machine-size`;
-    const result = await this.fetchJsonImpl(sizeUrl);
+    const result = await this.platform.lifecycle.workspaces.machineSize(this.agentId, false);
     if (!this.isCurrentMachineSizeRead(readId)) return false;
     const size = result.ok ? (result.body as WorkspaceMachineSizeData) : null;
     if (size === null || !size.is_available) {
@@ -717,7 +674,7 @@ export class WorkspaceOptionsModel {
     if (size.is_resize_offer_pending !== true) return true;
     this.isResizeOfferLoading = true;
     this.redrawImpl();
-    const offer = await this.fetchJsonImpl(`${sizeUrl}?include_resize_offer=1`);
+    const offer = await this.platform.lifecycle.workspaces.machineSize(this.agentId, true);
     if (!this.isCurrentMachineSizeRead(readId)) return false;
     this.isResizeOfferLoading = false;
     const offered = offer.ok ? (offer.body as WorkspaceMachineSizeData) : null;
@@ -725,9 +682,10 @@ export class WorkspaceOptionsModel {
       this.takeMachineSize(offered);
       return true;
     }
-    // An offer that cannot be read leaves the size read-only, as the server
-    // itself answers when the account's plan cannot be read; a size the
-    // server cannot show still says whether the app is restarting the machine.
+    // An offer that cannot be read leaves the size read-only, as the
+    // platform's read itself answers when the connector does not say what
+    // the machine may be resized to; a size that cannot be shown still says
+    // whether the app is restarting the machine.
     this.takeMachineSize({ ...size, is_resize_offer_pending: false });
     if (offered !== null) this.followRestartReport(offered);
     return true;
@@ -787,14 +745,7 @@ export class WorkspaceOptionsModel {
     }
     this.isResizeBusy = true;
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/machine-size`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      },
-    );
+    const result = await this.platform.lifecycle.workspaces.resize(this.agentId, body);
     this.isResizeBusy = false;
     if (!result.ok) {
       const reason = reasonFromBody(result.body);
@@ -843,14 +794,7 @@ export class WorkspaceOptionsModel {
     this.clearResizeError();
     this.resizeNotice = "";
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/restart`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope: "host" }),
-      },
-    );
+    const result = await this.platform.lifecycle.workspaces.restart(this.agentId);
     this.isRestartBusy = false;
     if (!result.ok) {
       // A 409 is another operation on this workspace, which the route names.
@@ -899,14 +843,7 @@ export class WorkspaceOptionsModel {
     this.renameRefusal = "";
     this.isRenameSaving = true;
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/rename`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed }),
-      },
-    );
+    const result = await this.platform.lifecycle.workspaces.rename(this.agentId, trimmed);
     this.isRenameSaving = false;
     if (!result.ok) {
       const refusal = renameRefusalFor(result.status, result.body);
@@ -947,14 +884,7 @@ export class WorkspaceOptionsModel {
     const pick = ++this.colorPickCount;
     this.pendingColor = normalizedHex;
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ color: normalizedHex }),
-      },
-    );
+    const result = await this.platform.lifecycle.workspaces.recolour(this.agentId, normalizedHex);
     if (pick !== this.colorPickCount) return;
     if (result.ok) {
       this.lastSavedColor = normalizedHex;
@@ -979,13 +909,8 @@ export class WorkspaceOptionsModel {
     this.isAccountBusy = true;
     this.accountError = null;
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ account_id: accountId }),
-      },
+    const result = await askComputer(this.platform, "hasComputer", (computer) =>
+      computer.workspaceSettings.linkAccount(this.agentId, accountId),
     );
     this.isAccountBusy = false;
     if (!result.ok) {
@@ -1013,14 +938,7 @@ export class WorkspaceOptionsModel {
     this.isDestroyPending = true;
     this.destroyFailure = null;
     this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/destroy`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      },
-    );
+    const result = await this.platform.lifecycle.workspaces.destroy(this.agentId);
     this.isDestroyPending = false;
     if (!result.ok) {
       this.destroyFailure = destroyDispatchFailureFor(result);
@@ -1029,36 +947,12 @@ export class WorkspaceOptionsModel {
     }
     return true;
   }
-
-  async setLifecycle(action: "start" | "stop"): Promise<boolean> {
-    this.isLifecycleBusy = true;
-    this.lifecycleErrorMessage = "";
-    this.redrawImpl();
-    const result = await this.fetchJsonImpl(
-      `/api/v1/workspaces/${encodeURIComponent(this.agentId)}/${action}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      },
-    );
-    this.isLifecycleBusy = false;
-    if (!result.ok) {
-      this.lifecycleErrorMessage = errorMessageFromBody(
-        result.body,
-        `HTTP ${result.status}`,
-      );
-      this.redrawImpl();
-      return false;
-    }
-    this.redrawImpl();
-    return true;
-  }
 }
 
-/** The sentence for a name the user can fix: another workspace has it (the
- * route names it as stored), or the route refused the name field itself. Both
- * sentences are already plain. */
+/** The sentence for a rename the route refused in words of its own: another
+ * workspace has the name (the route names it as stored), a newer version of
+ * the app wrote the workspace's record, or the route refused the name field
+ * itself. Each sentence is already plain. */
 function renameRefusalFor(status: number, body: ResponseBody): string | null {
   if (status === 409)
     return (
@@ -1076,6 +970,9 @@ function renameRefusalFor(status: number, body: ResponseBody): string | null {
 /** The sentence for a color the route refused with a code it names; null
  * for any other failure. */
 function colorRefusalFor(body: ResponseBody): string | null {
+  // The refusal of a workspace this build is too old for says what to do.
+  if (errorCodeFromBody(body) === NEWER_WORKSPACE_CODE)
+    return errorMessageFromBody(body, "") || null;
   switch (errorMessageFromBody(body, "")) {
     case "invalid_hex":
       return INVALID_HEX_SENTENCE;
@@ -1085,6 +982,8 @@ function colorRefusalFor(body: ResponseBody): string | null {
       return "This workspace is currently unreachable; try again later.";
     case "host_unreachable":
       return "Could not reach the machine host. Try again in a moment.";
+    case "record_too_new":
+      return "This workspace was set up by a newer version of Imbue Studio. *Update Imbue Studio to change its color.*";
     default:
       return null;
   }

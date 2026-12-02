@@ -574,6 +574,7 @@ class SystemInterfaceHealthTracker(MutableModel):
     _on_change_callbacks: list[OnChangeCallback] = PrivateAttr(default_factory=list)
     _on_recovery_callbacks: list[OnRecoveryCallback] = PrivateAttr(default_factory=list)
     _on_stuck_edge_callbacks: list[OnStuckEdgeCallback] = PrivateAttr(default_factory=list)
+    _backend_shutdown_began_event: threading.Event = PrivateAttr(default_factory=threading.Event)
     _on_failure_run_onset_callbacks: list[OnFailureRunOnsetCallback] = PrivateAttr(default_factory=list)
     # agent_id_str -> purpose -> time.monotonic() deadline of a probe-grace window.
     _probe_grace_deadlines_by_agent: dict[str, dict[ProbeGracePurpose, float]] = PrivateAttr(default_factory=dict)
@@ -944,6 +945,13 @@ class SystemInterfaceHealthTracker(MutableModel):
                 return None
             return record.connection_failure
 
+    def note_backend_shutdown_began(self) -> None:
+        """Stop reading probe failures as evidence, from the backend's exit signal on.
+
+        Called from the signal handler, so it takes no lock.
+        """
+        self._backend_shutdown_began_event.set()
+
     def record_probe_failure(self, agent_id: AgentId) -> None:
         """Record that a background probe observed ``agent_id`` as unreachable.
 
@@ -966,7 +974,13 @@ class SystemInterfaceHealthTracker(MutableModel):
         ``post_wake_grace_seconds`` instead: every probe fails until the forward
         has rebuilt its transport, and the run can open at any point in the shadow
         because it opens with the first post-wake traffic rather than with the wake.
+
+        A failure seen once the backend has begun to shut down is no evidence
+        about the machine: the forward the probe goes through is being torn
+        down. Convicting on it would dispatch a start that outlives the app.
         """
+        if self._backend_shutdown_began_event.is_set():
+            return
         aid_str = str(agent_id)
         fire_health: AgentHealth | None = None
         stuck_after_seconds: float | None = None

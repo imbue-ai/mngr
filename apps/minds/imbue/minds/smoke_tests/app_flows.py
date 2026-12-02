@@ -15,6 +15,7 @@ They are the routes behind the chooser's "Sign in with Imbue" lane; driving
 that lane's own controls is a follow-up recorded in the spec.
 """
 
+import json
 import re
 import threading
 import time
@@ -34,6 +35,7 @@ from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from imbue.imbue_common.pure import pure
+from imbue.minds.desktop_client.ai_keys import build_credential_blob
 from imbue.minds.desktop_client.e2e_workspace_runner import FIRST_RUN_ACCOUNT_SELECTOR_TEMPLATE
 from imbue.minds.desktop_client.e2e_workspace_runner import FIRST_RUN_PROVIDERS_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.e2e_workspace_runner import PageFetchAnswer
@@ -49,6 +51,7 @@ from imbue.minds.desktop_client.e2e_workspace_runner import stop_workspace_from_
 from imbue.minds.desktop_client.e2e_workspace_runner import wait_for_workspace_ready_or_failure
 from imbue.minds.desktop_client.e2e_workspace_runner import wait_out_first_run_cover
 from imbue.minds.desktop_client.e2e_workspace_runner import workspace_coordinate_from_subdomain
+from imbue.minds.desktop_client.ui_auth import PASSTHROUGH_REQUEST_HEADER
 from imbue.minds.smoke_tests.data_types import StudioAppSession
 from imbue.minds.smoke_tests.primitives import SmokeAppError
 
@@ -119,8 +122,17 @@ _DESTROY_BUTTON: Final[str] = "#destroy-btn"
 _DESTROY_CONFIRM: Final[str] = "#destroy-confirm-btn"
 # The app's own routes the journey reads to confirm what the UI did.
 _WORKSPACES_PATH: Final[str] = "/api/v1/workspaces"
-# The desktop's AI-keys mint: the account's LiteLLM key for one workspace, as an env-file blob.
-_MINT_AI_KEY_PATH: Final[str] = "/settings/ai-keys/mint"
+# The AI-keys dialog's requests: which account a workspace's key is created under, and the
+# connector's mint of that account's LiteLLM key for the workspace, reached through the desktop.
+_AI_KEYS_CONTEXT_PATH: Final[str] = "/ui/api/ai-keys?workspace={agent_id}"
+_MINT_AI_KEY_PATH: Final[str] = "/ui/api/passthrough/connector/{account_id}/keys/workspace-mint"
+# What the connector answers a mint for a workspace whose record has not reached it yet. A create
+# uploads the record as it finishes; one whose upload failed waits for the next sync pass, which runs
+# once a minute and is held while a create is in flight and briefly after it.
+_UNSYNCED_RECORD_MINT_STATUS: Final[int] = 403
+_UNSYNCED_RECORD_MINT_DETAIL: Final[str] = "No active workspace record for this workspace"
+_MINT_RECORD_SYNC_TIMEOUT_SECONDS: Final[float] = 180.0
+_MINT_RETRY_SECONDS: Final[float] = 5.0
 # The workspace chat app's own route for that blob, and the mode it reports for a key
 # paired with a base URL (which is what makes the workspace talk through Imbue's proxy).
 _SUBMIT_CREDENTIALS_PATH: Final[str] = "/api/claude-auth/submit-credentials"
@@ -181,9 +193,19 @@ def fetch_from_app(
     session: StudioAppSession, method: HTTPMethod, path: str, body: Mapping[str, Any] | None
 ) -> PageFetchAnswer:
     """Call one of the app's own routes from its chrome page, so its cookie session authenticates the call."""
+    return _fetch_from_app_with_headers(session, method, path, body, {})
+
+
+def _fetch_from_app_with_headers(
+    session: StudioAppSession,
+    method: HTTPMethod,
+    path: str,
+    body: Mapping[str, Any] | None,
+    headers: Mapping[str, str],
+) -> PageFetchAnswer:
     page = session.page
     try:
-        return fetch_from_page(page, str(session.backend_origin), method, path, body)
+        return fetch_from_page(page, str(session.backend_origin), method, path, body, headers)
     except PlaywrightError as exc:
         raise SmokeAppError(f"The page at {page.url} could not fetch {method.value} {path}: {exc}") from exc
 
@@ -366,24 +388,54 @@ def list_workspaces(session: StudioAppSession) -> list[dict[str, Any]]:
 
 
 def open_welcome_chat(workspace_frame: Frame) -> Frame:
-    """The chat a workspace's desktop shows once its first run is behind it: the conversation the creation
-    page's seed opened. A page of the chat app's own, which is the journey's way onto that app's origin."""
+    """The chat a workspace's desktop shows once its first run is behind it: the conversation the workspace
+    opened at its first boot. A page of the chat app's own, which is the journey's way onto that app's origin."""
     chat = chat_frame(workspace_frame, _CHAT_FRAME_TIMEOUT_SECONDS)
     logger.info("The workspace's welcome chat is framed at {}", chat.url)
     return chat
 
 
+def is_mint_refused_for_unsynced_record(answer: PageFetchAnswer) -> bool:
+    """Whether a mint was refused because the connector holds no active record of the workspace yet."""
+    if answer.status != _UNSYNCED_RECORD_MINT_STATUS:
+        return False
+    try:
+        body = answer.json_body()
+    except json.JSONDecodeError as exc:
+        logger.warning("A refused mint's body is not JSON, so it is not the connector's refusal: {}", exc)
+        return False
+    return isinstance(body, dict) and body.get("detail") == _UNSYNCED_RECORD_MINT_DETAIL
+
+
+def _mint_from_app(session: StudioAppSession, mint_path: str, agent_id: str) -> PageFetchAnswer:
+    return _fetch_from_app_with_headers(
+        session, HTTPMethod.POST, mint_path, {"workspace_id": agent_id}, {PASSTHROUGH_REQUEST_HEADER: "1"}
+    )
+
+
 def mint_workspace_llm_credentials(session: StudioAppSession, agent_id: str) -> str:
-    """Mint the account's LiteLLM key for the workspace through the desktop, as the AI-keys modal does."""
-    answer = fetch_from_app(session, HTTPMethod.POST, _MINT_AI_KEY_PATH, {"workspace": agent_id})
+    """Mint the account's LiteLLM key for the workspace as the AI-keys modal does, and write its credentials."""
+    context = fetch_json_from_app(session, _AI_KEYS_CONTEXT_PATH.format(agent_id=agent_id))
+    account_id = context.get("account_id") if isinstance(context, dict) else None
+    if not isinstance(account_id, str) or not account_id:
+        raise SmokeAppError(f"The AI-keys dialog names no account for workspace {agent_id}: {str(context)[:300]!r}")
+    mint_path = _MINT_AI_KEY_PATH.format(account_id=account_id)
+    deadline = time.monotonic() + _MINT_RECORD_SYNC_TIMEOUT_SECONDS
+    answer = _mint_from_app(session, mint_path, agent_id)
+    while is_mint_refused_for_unsynced_record(answer) and time.monotonic() < deadline:
+        threading.Event().wait(timeout=_MINT_RETRY_SECONDS)
+        answer = _mint_from_app(session, mint_path, agent_id)
     if answer.status != 200:
-        raise SmokeAppError(f"POST {_MINT_AI_KEY_PATH} answered {answer.status}: {answer.body[:300]!r}")
+        raise SmokeAppError(f"POST {mint_path} answered {answer.status}: {answer.body[:300]!r}")
     body = answer.json_body()
-    credentials = body.get("credentials") if isinstance(body, dict) else None
-    if not isinstance(credentials, str) or not credentials.strip():
-        raise SmokeAppError(f"POST {_MINT_AI_KEY_PATH} answered no credentials: {answer.body[:300]!r}")
+    key = body.get("key") if isinstance(body, dict) else None
+    base_url = body.get("base_url") if isinstance(body, dict) else None
+    if not isinstance(key, str) or not key or not isinstance(base_url, str) or not base_url:
+        # Only the shape: a body that got this far may hold the key itself.
+        shape = sorted(body) if isinstance(body, dict) else type(body).__name__
+        raise SmokeAppError(f"POST {mint_path} answered no key and base URL: {shape}")
     logger.info("Minted the workspace's LLM credentials through the desktop")
-    return credentials
+    return build_credential_blob(api_key=key, base_url=base_url)
 
 
 def adopt_imbue_credentials(chat: Frame, credential_blob: str) -> str:

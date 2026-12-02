@@ -13,8 +13,13 @@ from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
 from imbue.minds.desktop_client.error_notifications import ACCOUNT_SIGNED_OUT_TITLE
 from imbue.minds.desktop_client.error_notifications import AccountSignedOutReporter
 from imbue.minds.desktop_client.error_notifications import ErrorNotificationGate
+from imbue.minds.desktop_client.error_notifications import FOLDER_SYNC_LARGE_GROWTH_TITLE
+from imbue.minds.desktop_client.error_notifications import FolderSyncLargeGrowthReporter
 from imbue.minds.desktop_client.error_notifications import WORKSPACE_RECOVERY_FAILED_TITLE
 from imbue.minds.desktop_client.error_notifications import WorkspaceRecoveryFailureReporter
+from imbue.minds.desktop_client.folder_sync import FolderSyncSpec
+from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
+from imbue.minds.desktop_client.folder_sync_settings import FolderSyncDirection
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.system_interface_health import HostRecoveryKind
 from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCause
@@ -169,6 +174,35 @@ def test_recovery_failure_reporter_notifies_a_new_outage_once_the_cooldown_has_p
     _fail_recovery(tracker, agent_id)
 
     assert len(dispatcher.dispatched) == 2
+
+
+def test_folder_sync_large_growth_is_a_read_feed_entry_that_names_the_folder() -> None:
+    dispatcher = RecordingNotificationDispatcher(is_electron=True)
+    feed = make_notification_feed_for_test(dispatcher=dispatcher, is_main_window_focused=False)
+    reporter = FolderSyncLargeGrowthReporter(
+        notification_feed=feed,
+        backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        home_dir="/Users/someone",
+    )
+    agent_id = AgentId()
+    spec = FolderSyncSpec(
+        agent_id=str(agent_id),
+        host_id=f"host-{uuid4().hex}",
+        local_path="/Users/someone/notes",
+        workspace_path="device/Users/someone/notes",
+        direction=FolderSyncDirection.BOTH,
+        conflict=FolderSyncConflict.NEWER,
+    )
+    notice = "42,000 files (659 MB) added since 2:02 PM, on this computer and in the workspace."
+
+    reporter(spec, notice)
+
+    message = feed.reconcile((), {})
+    assert [(entry.kind, entry.title, entry.body, entry.is_resolved) for entry in message.entries] == [
+        (NotificationKind.SYSTEM_EVENT, FOLDER_SYNC_LARGE_GROWTH_TITLE, f"~/notes: {notice}", True)
+    ]
+    assert message.unresolved_count == 0
+    assert dispatcher.dispatched == []
 
 
 @pytest.mark.parametrize(

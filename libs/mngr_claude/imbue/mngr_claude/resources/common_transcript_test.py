@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
+from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,11 @@ import pytest
 from imbue.mngr import resources as mngr_resources
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
 from imbue.mngr.utils.polling import poll_until
+from imbue.mngr.utils.testing import assert_poll_loop_stays_idle
+from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import running_in_own_process_group
+from imbue.mngr.utils.testing import wait_for_a_pass_after_the_first
+from imbue.mngr.utils.testing import write_spawn_logging_path
 from imbue.mngr_claude.resources import common_transcript_convert
 from imbue.mngr_claude.resources.testing import DEFAULT_MODEL
 from imbue.mngr_claude.resources.testing import DEFAULT_PROMPT_TOKENS
@@ -154,7 +159,9 @@ class ScriptRunner:
         )
 
     @contextmanager
-    def running_watcher(self) -> Generator[None, None, None]:
+    def running_watcher(
+        self, extra_env: Mapping[str, str] | None = None
+    ) -> Generator[subprocess.Popen[bytes], None, None]:
         """Run the real watcher (no --single-pass) for the block; its poll loop never exits on its own.
 
         The watcher runs the converter as a child, and the converter is the one using the
@@ -163,9 +170,11 @@ class ScriptRunner:
         or ignore it. Only then is the lock directory deleted, which a killed converter
         leaves behind.
         """
-        env = {**os.environ, "MNGR_AGENT_STATE_DIR": str(self.agent_state_dir)}
-        with running_in_own_process_group(command=["bash", str(self.script_path)], env=env, stdout=subprocess.DEVNULL):
-            yield
+        env = {**os.environ, "MNGR_AGENT_STATE_DIR": str(self.agent_state_dir), **(extra_env or {})}
+        with running_in_own_process_group(
+            command=["bash", str(self.script_path)], env=env, stdout=subprocess.DEVNULL
+        ) as watcher:
+            yield watcher
         shutil.rmtree(self.lock_dir, ignore_errors=True)
 
 
@@ -725,6 +734,61 @@ def test_running_watcher_defers_the_open_trailing_inference(tmp_path: Path, stub
     result = runner.run_single_pass()
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert [s["message"] for s in runner.get_steps("agent")] == ["closed", "still writing"]
+
+
+def test_an_idle_watcher_starts_no_process_until_its_input_grows(tmp_path: Path, stub_mngr_log_sh: str) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh)
+    runner.write_input([make_user_record("u1", timestamp="2026-01-01T00:00:00Z", text="go")])
+    spawn_log = tmp_path / "spawned"
+
+    with runner.running_watcher({"PATH": write_spawn_logging_path(tmp_path / "bin", spawn_log)}) as watcher:
+        # A pass ends by removing its stderr capture, after it releases the lock.
+        converted = poll_until(
+            condition=lambda: (
+                runner.get_steps("user") != []
+                and not runner.lock_dir.exists()
+                and read_spawned_commands(spawn_log)[-1:] == ["rm"]
+            ),
+            timeout=_WATCHER_CONVERSION_TIMEOUT,
+            poll_interval=_WATCHER_POLL_INTERVAL,
+        )
+        assert converted, "the watcher never converted the first record"
+        assert_poll_loop_stays_idle(watcher, spawn_log, seconds=6.0)
+
+        spawned_while_idle = len(read_spawned_commands(spawn_log))
+        runner.append_input([make_user_record("u2", timestamp="2026-01-01T00:00:01Z", text="and again")])
+        converted_again = poll_until(
+            condition=lambda: len(runner.get_steps("user")) == 2,
+            timeout=_WATCHER_CONVERSION_TIMEOUT,
+            poll_interval=_WATCHER_POLL_INTERVAL,
+        )
+        assert converted_again, "the watcher never converted the appended record"
+
+    assert "python3" in read_spawned_commands(spawn_log)[spawned_while_idle:]
+
+
+def test_a_watcher_pass_deferred_by_a_held_lock_converts_once_the_lock_frees(
+    tmp_path: Path, stub_mngr_log_sh: str
+) -> None:
+    """The input does not change again, so only the deferral itself can make the watcher try again."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh)
+    runner.write_input([make_user_record("u1", timestamp="2026-01-01T00:00:00Z", text="waiting on the lock")])
+    an_hour_ago = time.time() - 3600
+    os.utime(runner.input_file, (an_hour_ago, an_hour_ago))
+    runner.lock_dir.mkdir()
+
+    with runner.running_watcher({"MNGR_CONVERT_LOCK_TIMEOUT": "0"}):
+        assert wait_for_a_pass_after_the_first(
+            runner.agent_state_dir / ".common_transcript_pass_stamp", timeout=_WATCHER_CONVERSION_TIMEOUT
+        ), "the watcher never retried the pass the lock deferred"
+        assert runner.get_steps("user") == []
+        runner.lock_dir.rmdir()
+        converted = poll_until(
+            condition=lambda: runner.get_steps("user") != [],
+            timeout=_WATCHER_CONVERSION_TIMEOUT,
+            poll_interval=_WATCHER_POLL_INTERVAL,
+        )
+        assert converted, "the watcher never retried the pass the lock deferred"
 
 
 def test_stopping_a_watcher_kills_the_converter_that_outlived_it(tmp_path: Path) -> None:

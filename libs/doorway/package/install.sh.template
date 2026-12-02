@@ -1,0 +1,401 @@
+# Installs the doorway on a machine from Imbue's package repository, or from a
+# package that was uploaded beside it. Sent as the text of one remote command,
+# after lines that set what it reads:
+#
+#   _dw_repository             the repository the machine is to follow: release or dev
+#   _dw_channel                the suite of it to follow: stable, beta or alpha
+#   _dw_local_package          the path a package was uploaded to, or nothing
+#   _dw_local_package_version  the version of that package, or nothing
+#
+# It carries the public key of each repository, and writes the one the machine
+# is to trust with the entry that names the repository to apt.
+set -e
+export DEBIAN_FRONTEND=noninteractive
+# What apt prints is read below, and is in English under this locale.
+LC_ALL=C
+export LC_ALL
+: "${_dw_repository:?the repository to follow is not set}"
+: "${_dw_channel:?the channel to follow is not set}"
+_dw_local_package="${_dw_local_package:-}"
+_dw_local_package_version="${_dw_local_package_version:-}"
+
+_dw_sources_file='{{ apt_sources_file }}'
+_dw_updater='{{ updater_path }}'
+_dw_update_lock='{{ update_state_dir }}/lock'
+
+# Stop with the status $1, with what was uploaded removed: each run is sent an
+# upload of its own.
+_dw_stop() {
+  if [ -n "$_dw_local_package" ]; then
+    rm -f "$_dw_local_package"
+  fi
+  exit "$1"
+}
+
+# apt takes a name with no slash in it for a package of its sources. Held to
+# this before anything stops the run, which removes what the path names.
+case "$_dw_local_package" in
+  ''|/*) ;;
+  *)
+    printf '%s\n' 'the path of the uploaded package is not absolute' >&2
+    exit 1
+    ;;
+esac
+case "$_dw_repository" in
+  release)
+    _dw_repository_url='{{ release_repository_url }}'
+    _dw_keyring_path='{{ release_keyring_path }}'
+    ;;
+  dev)
+    _dw_repository_url='{{ dev_repository_url }}'
+    _dw_keyring_path='{{ dev_keyring_path }}'
+    ;;
+  *)
+    printf '%s\n' 'the repository to follow is neither release nor dev' >&2
+    _dw_stop 1
+    ;;
+esac
+case "$_dw_channel" in
+  stable|beta|alpha) ;;
+  *)
+    printf '%s\n' 'the channel to follow is not stable, beta or alpha' >&2
+    _dw_stop 1
+    ;;
+esac
+
+# The public key of the repository the machine is to follow.
+_dw_print_keyring() {
+  case "$_dw_repository" in
+    release)
+      cat <<'_DW_END_OF_KEYRING'
+{{ release_keyring }}
+_DW_END_OF_KEYRING
+      ;;
+    dev)
+      cat <<'_DW_END_OF_KEYRING'
+{{ dev_keyring }}
+_DW_END_OF_KEYRING
+      ;;
+  esac
+}
+
+# apt, waiting for dpkg's lock where the machine's own upgrade holds it.
+_dw_apt_get() {
+  apt-get -o DPkg::Lock::Timeout=120 "$@"
+}
+
+# Read the lists of apt's sources. apt waits for dpkg's lock and for no other:
+# a read that meets another one of the machine's lists, as its own daily one
+# or a new machine's first, is made again for as long as apt would wait for
+# dpkg's. What apt says of a failure is read for that, and shown afterwards.
+_dw_apt_get_update() {
+  _dw_update_deadline=$(( $(date +%s) + 120 ))
+  while :; do
+    _dw_update_status=0
+    { _dw_update_said="$(_dw_apt_get update "$@" 2>&1 >&3)" || _dw_update_status=$?; } 3>&1
+    if [ -n "$_dw_update_said" ]; then
+      printf '%s\n' "$_dw_update_said" >&2
+    fi
+    if [ "$_dw_update_status" = 0 ]; then
+      return 0
+    fi
+    case "$_dw_update_said" in
+      *'Could not get lock'*|*'Unable to lock directory'*) ;;
+      *) return "$_dw_update_status" ;;
+    esac
+    if [ "$(date +%s)" -ge "$_dw_update_deadline" ]; then
+      return "$_dw_update_status"
+    fi
+    sleep 1
+  done
+}
+
+# Whether the machine holds a doorway that can update itself: one that is
+# installed whole, from a package that carries the updater.
+_dw_is_updating_doorway_installed() {
+  [ -x "$_dw_updater" ] \
+    && [ "$(dpkg-query -W -f '${db:Status-Abbrev}' '{{ package_name }}' 2>/dev/null | cut -c1-2)" = ii ]
+}
+
+# Whether the doorway's updater is in the middle of a run. It holds its lock
+# for as long as it lives, and dpkg holds the package in part while the run
+# installs.
+_dw_is_update_under_way() {
+  [ -x "$_dw_updater" ] && [ -e "$_dw_update_lock" ] || return 1
+  _dw_lock_status=0
+  flock -n -E 75 "$_dw_update_lock" true 2>/dev/null || _dw_lock_status=$?
+  [ "$_dw_lock_status" = 75 ]
+}
+
+# Whether the doorway the machine holds is of the version of the package that
+# was uploaded. A sender that named no version is answered that it is not.
+_dw_is_uploaded_version_installed() {
+  [ -n "$_dw_local_package_version" ] \
+    && [ "$(dpkg-query -W -f '${Version}' '{{ package_name }}' 2>/dev/null)" = "$_dw_local_package_version" ]
+}
+
+# Only a machine that is marked for the doorway gets it: nothing below may run
+# on a machine of another generation, whatever sent this script.
+_dw_generation="$(cat '{{ generation_file }}' 2>/dev/null || true)"
+case "$_dw_generation" in
+  ''|*[!0-9]*) _dw_generation=1 ;;
+esac
+if [ "$_dw_generation" -gt {{ machine_generation }} ]; then
+  printf '%s\n' '{{ outcome_machine_newer }}'
+  _dw_stop 0
+fi
+# Written as "not equal" so that a number the shell cannot compare, which
+# fails the test, is refused too.
+if ! [ "$_dw_generation" -eq {{ machine_generation }} ]; then
+  printf '%s\n' "this machine is of generation $_dw_generation and is not marked for the doorway" >&2
+  _dw_stop 1
+fi
+
+# A machine whose policy is in a format this build's doorway does not know is
+# a newer build's, and is left as a machine of a newer generation is. The
+# package's own preinst refuses such a policy too, with a failure: this
+# answers the sender what it is. A policy with no stamp is from before stamps,
+# and is read as the first format.
+_dw_policy_format=""
+if [ -e '{{ policy_format_file }}' ]; then
+  _dw_policy_format="$(cat '{{ policy_format_file }}')" || _dw_stop 1
+fi
+case "$_dw_policy_format" in
+  '') _dw_policy_format=1 ;;
+  *[!0-9]*)
+    printf '%s\n' 'the stamp of the policy format at {{ policy_format_file }} is not a whole number' >&2
+    _dw_stop 1
+    ;;
+esac
+# Written as "not at most" so that a number the shell cannot compare, which
+# fails the test, leaves the machine alone too.
+if ! [ "$_dw_policy_format" -le {{ known_policy_format }} ]; then
+  printf '%s\n' '{{ outcome_machine_newer }}'
+  _dw_stop 0
+fi
+
+# CLEANUP: drop this block once no supported machine was set up by a build
+# that ran the owner-exec daemon.
+# An earlier build ran an owner-exec daemon on this machine, which nothing
+# calls. The package installed below carries no firewall rule for its port, so
+# a daemon that cannot be removed stops the install here, before anything that
+# is running is replaced.
+if [ -e /etc/systemd/system/owner-exec-vm.service ] || [ -e /usr/local/bin/owner-exec ] \
+  || [ -e /usr/local/bin/.owner-exec-version ] || [ -e /etc/owner-exec ]; then
+  systemctl disable --now owner-exec-vm >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/owner-exec-vm.service /usr/local/bin/owner-exec /usr/local/bin/.owner-exec-version
+  rm -rf /etc/owner-exec
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [ -e /etc/systemd/system/owner-exec-vm.service ] || [ -e /usr/local/bin/owner-exec ] \
+    || systemctl is-active --quiet owner-exec-vm 2>/dev/null; then
+    printf '%s\n' 'the owner-exec daemon an earlier build left on this machine could not be removed' >&2
+    _dw_stop 1
+  fi
+fi
+
+# The key the machine trusts the repository by, and the entry that names the
+# repository to apt, each written whole: a sibling is filled and renamed. The
+# sibling of the entry has an ending apt passes over without a word.
+#
+# Each is written only where the machine holds none. A keyring that is there
+# may be a later package's, which holds a key this script's build never knew,
+# and the suite an entry names is the one the machine's workspace last had it
+# follow.
+_dw_is_keyring_written=0
+_dw_is_entry_written=0
+_dw_trust_repository() {
+  mkdir -p "$(dirname "$_dw_keyring_path")" "$(dirname "$_dw_sources_file")"
+  if [ ! -e "$_dw_keyring_path" ]; then
+    _dw_print_keyring > "$_dw_keyring_path.tmp.$$"
+    chmod 644 "$_dw_keyring_path.tmp.$$"
+    mv -f "$_dw_keyring_path.tmp.$$" "$_dw_keyring_path"
+    _dw_is_keyring_written=1
+  fi
+  if [ ! -e "$_dw_sources_file" ]; then
+    cat > "$_dw_sources_file.dpkg-tmp" <<_DW_END_OF_SOURCES
+Types: deb
+URIs: $_dw_repository_url
+Suites: $_dw_channel
+Components: main
+Signed-By: $_dw_keyring_path
+_DW_END_OF_SOURCES
+    chmod 644 "$_dw_sources_file.dpkg-tmp"
+    mv -f "$_dw_sources_file.dpkg-tmp" "$_dw_sources_file"
+    _dw_is_entry_written=1
+  fi
+}
+
+# Take back what this run wrote for apt. An entry whose repository answers
+# with no index, or with one its key does not verify, fails every read of the
+# machine's lists, its own upgrades' among them.
+_dw_distrust_repository() {
+  if [ "$_dw_is_entry_written" = 1 ]; then
+    rm -f "$_dw_sources_file"
+    _dw_is_entry_written=0
+  fi
+  if [ "$_dw_is_keyring_written" = 1 ]; then
+    rm -f "$_dw_keyring_path"
+    _dw_is_keyring_written=0
+  fi
+}
+
+# The read names the doorway's entry as apt's only source, so it neither waits
+# for nor fails on any other repository of the machine, and leaves the lists
+# of the others in place.
+_dw_read_repository() {
+  _dw_apt_get_update \
+    -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
+    -o APT::Get::List-Cleanup=0 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 "$@"
+}
+
+# A machine that holds a doorway able to update itself is left with the
+# version it has, which its workspace's update changes: this script replaces
+# it only with a package that was uploaded for it. An uploaded package that is
+# gone, on a machine whose doorway is of that package's version, is one an
+# earlier run of this command installed, and removed, before the connection to
+# it was lost. One that is gone beside any other version is one whose install
+# failed: this command sent again then fails too, and installs nothing.
+#
+# A doorway whose updater is in the middle of a run is one that can update
+# itself too, whatever dpkg holds of its package at this moment: an install
+# from the repository beside that run would replace what the run installs.
+_dw_is_install_wanted=1
+if _dw_is_updating_doorway_installed; then
+  if [ -z "$_dw_local_package" ]; then
+    _dw_is_install_wanted=0
+  elif [ ! -f "$_dw_local_package" ] && _dw_is_uploaded_version_installed; then
+    _dw_is_install_wanted=0
+  fi
+elif [ -z "$_dw_local_package" ] && _dw_is_update_under_way; then
+  _dw_is_install_wanted=0
+fi
+if [ "$_dw_is_install_wanted" = 1 ] && [ -n "$_dw_local_package" ] && [ ! -f "$_dw_local_package" ]; then
+  printf '%s\n' "the package that was uploaded to $_dw_local_package is not there" >&2
+  exit 1
+fi
+
+_dw_trust_repository
+# An install from the repository needs its index, and stops here without it,
+# before anything is removed. Any other run reads the repository only through
+# an entry it has just written, to learn whether the machine can keep that
+# entry: apt fails such a read for a repository that is not there and passes
+# one that it could not reach, which is how it will take the entry in every
+# later read of the machine's lists. A machine left without an entry is given
+# one by the next run that can read the repository.
+if [ "$_dw_is_install_wanted" = 1 ] && [ -z "$_dw_local_package" ]; then
+  if ! _dw_read_repository -o APT::Update::Error-Mode=any; then
+    _dw_distrust_repository
+    printf '%s\n' "the doorway's repository at $_dw_repository_url could not be read, so nothing was installed" >&2
+    # Says to whatever sent this script that a later run may well succeed.
+    printf '%s\n' '{{ outcome_repository_not_read }}'
+    exit 1
+  fi
+elif [ "$_dw_is_entry_written" = 1 ] && ! _dw_read_repository; then
+  _dw_distrust_repository
+  printf '%s\n' "the doorway's repository at $_dw_repository_url holds no index apt accepts, so apt was not given it" >&2
+  # Says to whatever sent this script that the machine follows no repository,
+  # and so installs no update of its doorway.
+  printf '%s\n' '{{ note_repository_not_followed }}'
+fi
+if [ "$_dw_is_install_wanted" = 0 ]; then
+  printf '%s\n' '{{ outcome_done }}'
+  exit 0
+fi
+
+# A dpkg that was ended in the middle of its work, as an install is by a
+# connection that was lost, leaves a journal apt refuses to install anything
+# over until dpkg has been through it. A dpkg that cannot finish some
+# package's install does not stop this run: apt says what still stands in the
+# way of the doorway's own.
+dpkg --configure -a || printf '%s\n' 'dpkg could not finish what it was left in the middle of' >&2
+
+# The package's dependencies come from the sources the machine already has,
+# whether the package was uploaded or comes from the repository. A machine
+# that lacks one may hold no list of what those sources offer, as an image
+# whose lists were removed does, so its lists are read first.
+_dw_is_dependency_missing=0
+for _dw_dependency in {{ debian_dependencies }}; do
+  if [ "$(dpkg-query -W -f '${db:Status-Abbrev}' "$_dw_dependency" 2>/dev/null | cut -c1-2)" != ii ]; then
+    _dw_is_dependency_missing=1
+  fi
+done
+if [ "$_dw_is_dependency_missing" = 1 ]; then
+  _dw_apt_get_update || _dw_stop 1
+fi
+
+# CLEANUP: drop this block once no machine holds the package of phase 9 of
+# specs/web-desktop-consolidation, which only machines of a development tier do.
+# That package carries no updater, and filled its directory with what it
+# downloaded when it was installed, which no package owns. Purged, it removes
+# that directory whole, so the package installed below starts from none of it.
+# A package that was removed and not purged has left no directory, and may be
+# one that carried the updater, whose purge takes the entry and a dev key with
+# it: it is left as it is. An entry the purge took is written again, as the
+# purge of a package with the updater takes it when that package's removal
+# was cut short after its files had gone.
+#
+# A package dpkg holds as one to install again is not purged either: dpkg
+# refuses to remove it. That is what an unpack that was cut short leaves of a
+# package with the updater, none of whose files are in place yet, and the
+# install below installs it again.
+#
+# The purge leaves the machine with no doorway, so the package that takes its
+# place from the repository is fetched first: one that cannot be had stops the
+# run here, with the doorway the machine has still running. apt is told which
+# version, since that package's own sorts after every build of this one, and
+# apt would take the machine for up to date and fetch nothing.
+_dw_newest_listed_version() {
+  _dw_newest=''
+  for _dw_listed in $(apt-cache \
+    -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
+    -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+    madison '{{ package_name }}' 2>/dev/null | cut -d'|' -f2); do
+    if [ -z "$_dw_newest" ] || dpkg --compare-versions "$_dw_listed" gt "$_dw_newest"; then
+      _dw_newest="$_dw_listed"
+    fi
+  done
+  printf '%s' "$_dw_newest"
+}
+_dw_package_to_install='{{ package_name }}'
+case "$(dpkg-query -W -f '${db:Status-Abbrev}' '{{ package_name }}' 2>/dev/null | cut -c2-3)" in
+  ''|n*|c*|?R) ;;
+  *)
+    if [ ! -e "$_dw_updater" ]; then
+      if [ -z "$_dw_local_package" ]; then
+        _dw_listed_version="$(_dw_newest_listed_version)"
+        if [ -z "$_dw_listed_version" ]; then
+          printf '%s\n' "the doorway's repository at $_dw_repository_url lists no {{ package_name }}, so nothing was installed" >&2
+          exit 1
+        fi
+        _dw_package_to_install="{{ package_name }}=$_dw_listed_version"
+        _dw_apt_get install -y --download-only --allow-downgrades "$_dw_package_to_install"
+      fi
+      _dw_is_entry_kept=0
+      if [ -e "$_dw_sources_file" ]; then
+        _dw_is_entry_kept=1
+      fi
+      dpkg --purge '{{ package_name }}' || _dw_stop 1
+      if [ "$_dw_is_entry_kept" = 1 ]; then
+        _dw_trust_repository
+      fi
+    fi
+    ;;
+esac
+
+# apt takes a version dpkg holds for installed, in whatever state dpkg holds
+# it, and does nothing for a package whose unpack was cut short unless it is
+# told to install it again.
+_dw_reinstall=''
+case "$(dpkg-query -W -f '${db:Status-Abbrev}' '{{ package_name }}' 2>/dev/null | cut -c2)" in
+  H|U|F) _dw_reinstall=--reinstall ;;
+esac
+
+if [ -n "$_dw_local_package" ]; then
+  _dw_apt_get install -y --allow-downgrades $_dw_reinstall "$_dw_local_package" || _dw_stop 1
+  rm -f "$_dw_local_package"
+else
+  _dw_apt_get install -y $_dw_reinstall "$_dw_package_to_install"
+fi
+# apt never removes a package it downloaded, and this one is tens of megabytes.
+rm -f /var/cache/apt/archives/'{{ package_name }}'_*.deb
+printf '%s\n' '{{ outcome_done }}'

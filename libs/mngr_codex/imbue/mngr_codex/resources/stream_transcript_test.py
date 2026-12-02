@@ -36,6 +36,7 @@ import json
 import os
 import signal
 import subprocess
+import time
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timedelta
@@ -49,7 +50,11 @@ import pytest
 from imbue.mngr import resources as mngr_resources
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.utils.polling import poll_until
+from imbue.mngr.utils.testing import assert_poll_loop_stays_idle
+from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import read_turn_end_in
+from imbue.mngr.utils.testing import wait_for_a_pass_after_the_first
+from imbue.mngr.utils.testing import write_spawn_logging_path
 from imbue.mngr_codex.codex_config import ACTIVE_MARKER_FILENAME
 from imbue.mngr_codex.codex_config import PERMISSIONS_WAITING_FILENAME
 
@@ -258,6 +263,20 @@ def test_streamer_appends_lines_with_spaces_in_rollout_path(tmp_path: Path, stub
     assert events[0]["payload"]["content"][0]["text"] == "spaced"
 
 
+def _start_daemon(state_dir: Path, **extra_env: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        ["bash", str(_SCRIPT_PATH)],
+        env={**os.environ, "MNGR_AGENT_STATE_DIR": str(state_dir), **extra_env},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _stop_daemon(daemon: subprocess.Popen[bytes]) -> None:
+    daemon.kill()
+    daemon.wait(timeout=10)
+
+
 def _wait_for_output_lines(state_dir: Path, expected_count: int, daemon: subprocess.Popen[bytes]) -> None:
     """Block until the raw output has at least expected_count lines (30s cap)."""
 
@@ -277,7 +296,7 @@ def _suspend_daemon_outside_lock(daemon: subprocess.Popen[bytes], state_dir: Pat
     Stopping it mid-critical-section would leave the lock dir behind and stall
     the interleaved --single-pass on lock acquisition instead of exercising the
     offset re-read; the critical section is a few milliseconds per cycle, so a
-    retry almost always lands in the daemon's sleep.
+    retry almost always lands in the daemon's wait between cycles.
     """
 
     def _stopped_outside_lock() -> bool:
@@ -312,12 +331,7 @@ def test_daemon_and_turn_end_single_pass_emit_each_line_exactly_once(tmp_path: P
     rollout = _write_rollout(tmp_path, "rollout-real.jsonl", fixture_lines[:10])
     _set_transcript_path(state_dir, rollout)
 
-    daemon = subprocess.Popen(
-        ["bash", str(_SCRIPT_PATH)],
-        env={**os.environ, "MNGR_AGENT_STATE_DIR": str(state_dir)},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    daemon = _start_daemon(state_dir)
     try:
         _wait_for_output_lines(state_dir, 10, daemon)
         _suspend_daemon_outside_lock(daemon, state_dir)
@@ -340,8 +354,7 @@ def test_daemon_and_turn_end_single_pass_emit_each_line_exactly_once(tmp_path: P
         _wait_for_output_lines(state_dir, len(fixture_lines), daemon)
     finally:
         daemon.send_signal(signal.SIGCONT)
-        daemon.kill()
-        daemon.wait(timeout=10)
+        _stop_daemon(daemon)
 
     assert _output_file(state_dir).read_text().splitlines() == fixture_lines
 
@@ -696,3 +709,61 @@ def test_a_turn_the_hook_marked_keeps_its_marker_when_an_earlier_task_starts(
     _run_streamer(state_dir, _started_at(_REAL_0163_TURN_ENDS[0]))
 
     assert _active_turn(state_dir) == "turn-the-hook-opened"
+
+
+def _wait_for_pass_to_settle(state_dir: Path, rollout: Path, line_count: int) -> None:
+    """Wait until a pass has streamed ``line_count`` lines, saved its offset and released the lock."""
+    offset_file = _offset_dir(state_dir) / rollout.name
+
+    def _is_settled() -> bool:
+        return (
+            offset_file.exists()
+            and offset_file.read_text().strip() == str(line_count)
+            and not _lock_dir(state_dir).exists()
+        )
+
+    assert poll_until(_is_settled, timeout=30.0, poll_interval=0.05), "the daemon's pass never settled"
+
+
+def test_an_idle_daemon_starts_no_process_until_its_rollout_grows(tmp_path: Path, stub_mngr_log_sh: str) -> None:
+    state_dir = _state_dir(tmp_path, stub_mngr_log_sh)
+    rollout = _write_rollout(tmp_path, "rollout-idle.jsonl", [_user_line("first"), _assistant_line("reply")])
+    _set_transcript_path(state_dir, rollout)
+    spawn_log = tmp_path / "spawned"
+
+    daemon = _start_daemon(state_dir, PATH=write_spawn_logging_path(tmp_path / "bin", spawn_log))
+    try:
+        _wait_for_pass_to_settle(state_dir, rollout, 2)
+        assert_poll_loop_stays_idle(daemon, spawn_log, seconds=3.5)
+
+        spawned_while_idle = len(read_spawned_commands(spawn_log))
+        with rollout.open("a") as f:
+            f.write(_user_line("second") + "\n")
+        _wait_for_output_lines(state_dir, 3, daemon)
+    finally:
+        _stop_daemon(daemon)
+
+    assert "wc" in read_spawned_commands(spawn_log)[spawned_while_idle:]
+
+
+def test_a_daemon_pass_deferred_by_a_held_lock_streams_once_the_lock_frees(
+    tmp_path: Path, stub_mngr_log_sh: str
+) -> None:
+    """The rollout does not change again, so only the deferral itself can make the daemon try again."""
+    state_dir = _state_dir(tmp_path, stub_mngr_log_sh)
+    rollout = _write_rollout(tmp_path, "rollout-deferred.jsonl", [_user_line("waiting on the lock")])
+    an_hour_ago = time.time() - 3600
+    os.utime(rollout, (an_hour_ago, an_hour_ago))
+    _set_transcript_path(state_dir, rollout)
+    _lock_dir(state_dir).mkdir()
+
+    daemon = _start_daemon(state_dir, MNGR_CONVERT_LOCK_TIMEOUT="0")
+    try:
+        assert wait_for_a_pass_after_the_first(_offset_dir(state_dir) / ".daemon_pass_stamp", timeout=30.0), (
+            "the daemon never retried the pass the lock deferred"
+        )
+        assert _read_raw_events(state_dir) == []
+        _lock_dir(state_dir).rmdir()
+        _wait_for_output_lines(state_dir, 1, daemon)
+    finally:
+        _stop_daemon(daemon)

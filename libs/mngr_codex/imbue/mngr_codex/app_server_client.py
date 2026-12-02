@@ -252,20 +252,18 @@ class ThreadInfo(BaseModel):
         )
 
 
-class ThreadStatusSnapshot(BaseModel):
-    """A point-in-time read of a thread's live status (from ``thread/read``).
+class ThreadActivity(BaseModel):
+    """A point-in-time read of a thread's live ``ThreadStatus`` (from ``thread/read``).
 
     ``status_type`` is the ``ThreadStatus`` tag (``idle`` / ``active`` /
     ``notLoaded`` / ``systemError``); ``active_flags`` are the ``activeFlags`` an
-    ``active`` thread carries (``waitingOnApproval`` / ``waitingOnUserInput``);
-    ``active_turn_id`` is the id of the in-progress turn, or ``None`` when idle.
+    ``active`` thread carries (``waitingOnApproval`` / ``waitingOnUserInput``).
     """
 
     model_config = ConfigDict(frozen=True)
 
     status_type: str
     active_flags: tuple[str, ...] = ()
-    active_turn_id: str | None = None
 
     @property
     def is_blocked_on_input(self) -> bool:
@@ -273,6 +271,12 @@ class ThreadStatusSnapshot(BaseModel):
         return self.status_type == "active" and bool(
             set(self.active_flags) & {"waitingOnApproval", "waitingOnUserInput"}
         )
+
+
+class ThreadStatusSnapshot(ThreadActivity):
+    """A thread's live status with the id of its in-progress turn, or ``None`` when idle."""
+
+    active_turn_id: str | None = None
 
 
 class ReasoningEffortOption(BaseModel):
@@ -615,19 +619,17 @@ class CodexAppServerClient(MutableModel):
         so this retries with ``includeTurns:false`` and reads status only (``active_turn_id``
         is then ``None``, which is correct -- nothing is running yet).
         """
-        result = self._read_thread_tolerating_unmaterialized()
-        thread = result.get("thread")
-        thread_map: Mapping[str, Any] = thread if isinstance(thread, Mapping) else {}
-        status = thread_map.get("status")
-        status_map: Mapping[str, Any] = status if isinstance(status, Mapping) else {}
-        status_type = str(status_map.get("type", "notLoaded"))
-        raw_flags = status_map.get("activeFlags")
-        active_flags = (
-            tuple(flag for flag in raw_flags if isinstance(flag, str)) if isinstance(raw_flags, list) else ()
-        )
+        thread_map = _thread_map_of(self._read_thread_tolerating_unmaterialized())
+        activity = _parse_thread_activity(thread_map)
         active_turn_id = _find_in_progress_turn_id(thread_map.get("turns"))
         self.active_turn_id = active_turn_id
-        return ThreadStatusSnapshot(status_type=status_type, active_flags=active_flags, active_turn_id=active_turn_id)
+        return ThreadStatusSnapshot(
+            status_type=activity.status_type, active_flags=activity.active_flags, active_turn_id=active_turn_id
+        )
+
+    def read_thread_activity(self) -> ThreadActivity:
+        """Read the bound thread's live status without its turns, which the daemon rebuilds from the whole rollout."""
+        return _parse_thread_activity(_thread_map_of(self.thread_read(include_turns=False)))
 
     def _read_thread_tolerating_unmaterialized(self) -> Mapping[str, Any]:
         """``thread/read{includeTurns:true}``, retried without turns for an unmaterialized thread."""
@@ -812,6 +814,19 @@ class CodexAppServerClient(MutableModel):
 def _drop_none(params: Mapping[str, Any]) -> dict[str, Any]:
     """Return ``params`` without keys whose value is ``None`` (an omitted optional)."""
     return {key: value for key, value in params.items() if value is not None}
+
+
+def _thread_map_of(thread_read_result: Mapping[str, Any]) -> Mapping[str, Any]:
+    thread = thread_read_result.get("thread")
+    return thread if isinstance(thread, Mapping) else {}
+
+
+def _parse_thread_activity(thread_map: Mapping[str, Any]) -> ThreadActivity:
+    status = thread_map.get("status")
+    status_map: Mapping[str, Any] = status if isinstance(status, Mapping) else {}
+    raw_flags = status_map.get("activeFlags")
+    active_flags = tuple(flag for flag in raw_flags if isinstance(flag, str)) if isinstance(raw_flags, list) else ()
+    return ThreadActivity(status_type=str(status_map.get("type", "notLoaded")), active_flags=active_flags)
 
 
 def _find_in_progress_turn_id(turns: Any) -> str | None:

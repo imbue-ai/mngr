@@ -304,7 +304,12 @@ def test_build_request_detail_payload_mirrors_the_fragment_data(tmp_path: Path) 
         workspace_name_by_agent={str(target): "Target WS"},
     )
 
-    payload = handler.build_request_detail_payload(permission_request=event, backend_resolver=resolver)
+    payload = handler.build_request_detail_payload(
+        permission_request=event,
+        backend_resolver=resolver,
+        workspace_agent_id=event.agent_id,
+        workspace_name="asking-ws",
+    )
 
     if not isinstance(payload, UiWorkspacePermissionDetail):
         pytest.fail(f"expected a workspace detail payload, got {payload!r}")
@@ -331,6 +336,8 @@ def test_build_request_detail_payload_without_target_disables_target_choice(tmp_
     payload = handler.build_request_detail_payload(
         permission_request=event,
         backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        workspace_agent_id=event.agent_id,
+        workspace_name="asking-ws",
     )
 
     if not isinstance(payload, UiWorkspacePermissionDetail):

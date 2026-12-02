@@ -7,13 +7,13 @@
 // a checkbox value, never visible text.
 
 import m from "mithril";
+import { describeCredentialInputs } from "../../../machine/credentialsForm";
 import type {
-  UiPermissionGrantGroup,
-  UiPermissionGrantRow,
-} from "../../../generated/ui";
+  PermissionGrantGroup,
+  PermissionGrantRow,
+} from "../../../machine/views";
 import type {
   InboxModel,
-  ManualCredentialParameter,
   PredefinedPermissionDetail as Detail,
 } from "../../../models/inbox";
 import {
@@ -23,6 +23,7 @@ import {
 } from "../../../models/inbox";
 import { renderExperimentalConnectorRisk } from "../../components/ConnectorRisk";
 import { Select } from "../../components/FormControls";
+import { Spinner } from "../../components/Spinner";
 import { Icon16 } from "../../components/Icon";
 import { renderImplicitPermissionsHint } from "../../components/ImplicitPermissionsHint";
 import { serviceMark } from "../../components/ServiceMark";
@@ -44,7 +45,7 @@ const TEXT_LINK_CLASS = "type-helper text-accent hover:underline cursor-pointer"
 function summaryRows(
   detail: Detail,
   checked: ReadonlySet<string>,
-): UiPermissionGrantRow[] {
+): PermissionGrantRow[] {
   const submitted = new Set(
     submittedPermissions(checked, detail.wildcard_permission),
   );
@@ -68,27 +69,38 @@ function accountPicker(model: InboxModel, detail: Detail): m.Children {
   if (isOnlyNewAccountOffered(detail)) return null;
   return m("div", { id: "permissions-account", class: "flex flex-col gap-1.5" }, [
     m("h3", { class: "type-section text-tertiary" }, "Account"),
-    m(
-      Select,
-      {
-        name: "account",
-        "aria-label": "Account",
-        width: "w-[280px] max-w-full",
-        value: model.selectedAccount,
-        onchange: (event: Event) => {
-          model.selectedAccount = (event.target as HTMLSelectElement).value;
+    m("div", { class: "flex items-center gap-2" }, [
+      m(
+        Select,
+        {
+          name: "account",
+          "aria-label": "Account",
+          width: "w-[280px] max-w-full",
+          value: model.selectedAccount,
+          onchange: (event: Event) => {
+            model.selectedAccount = (event.target as HTMLSelectElement).value;
+          },
         },
-      },
-      // Server order, so the new-account sentinel is naturally last. An
-      // <option> carries one text style, so a hint rides in parentheses.
-      detail.account_choices.map((choice) =>
-        m(
-          "option",
-          { value: choice.value },
-          choice.hint ? `${choice.label} (${choice.hint})` : choice.label,
+        // The dialog's order, so the new-account sentinel is naturally last. An
+        // <option> carries one text style, so a hint rides in parentheses.
+        detail.account_choices.map((choice) =>
+          m(
+            "option",
+            { value: choice.value },
+            choice.hint ? `${choice.label} (${choice.hint})` : choice.label,
+          ),
         ),
       ),
-    ),
+      // The stored accounts are offered as they are while the machine is
+      // asked whether each still works; Approve waits for the answer.
+      model.isAccountCheckRunning
+        ? m(
+            "span",
+            { id: "permissions-account-check", class: "inline-flex", "aria-label": "Checking this account" },
+            m(Spinner, { size: "sm" }),
+          )
+        : null,
+    ]),
   ]);
 }
 
@@ -154,7 +166,7 @@ function summaryView(model: InboxModel, detail: Detail): m.Children {
 function editorRow(
   model: InboxModel,
   detail: Detail,
-  row: UiPermissionGrantRow,
+  row: PermissionGrantRow,
 ): m.Children {
   const checked = model.checkedPermissions;
   const isDisabled = isPermissionRowDisabled(
@@ -205,7 +217,7 @@ function editorRow(
 function editorGroup(
   model: InboxModel,
   detail: Detail,
-  group: UiPermissionGrantGroup,
+  group: PermissionGrantGroup,
   // The scope's implicit-permissions hint, carried by the first group so it
   // leads the editor the way it leads the summary.
   hint: m.Children,
@@ -255,24 +267,6 @@ function editorView(model: InboxModel, detail: Detail): m.Children {
       ),
     ),
   ]);
-}
-
-/** How the copy names what the credential form asks for: its inputs, as the
- * user would call them ("a token", "the access key id and secret access key").
- * Never "credentials", which reads as a username and password the dialog does
- * not ask for. */
-function describeCredentialInputs(parameters: readonly ManualCredentialParameter[]): {
-  nounPhrase: string;
-  pronoun: string;
-  verb: string;
-} {
-  const names = parameters.map((parameter) => parameter.label.charAt(0).toLowerCase() + parameter.label.slice(1));
-  if (names.length === 1) {
-    const article = "aeiou".includes(names[0].charAt(0)) ? "an" : "a";
-    return { nounPhrase: `${article} ${names[0]}`, pronoun: "it", verb: "Paste" };
-  }
-  const joined = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return { nounPhrase: `the ${joined}`, pronoun: "them", verb: "Enter" };
 }
 
 /** The offer to type instead of signing in, for a service that takes both. A

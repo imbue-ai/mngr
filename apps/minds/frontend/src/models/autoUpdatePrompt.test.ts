@@ -7,6 +7,7 @@ import {
   byId,
   collectVnodes,
   jsonResponse,
+  platformOverFetch,
   renderRoot,
   settingsOverview,
   settle,
@@ -57,7 +58,7 @@ function backend(
     return Promise.resolve(writeAnswer());
   }) as typeof fetch;
   const model = new AutoUpdatePromptModel(
-    fetchImpl,
+    platformOverFetch(fetchImpl),
     () => Promise.resolve(isFirstLaunchAfterAppUpdate),
     () => undefined,
   );
@@ -109,7 +110,7 @@ describe("the auto-update prompt's triggers", () => {
         isBackendUp ? jsonResponse(settingsOverview()) : jsonResponse({}, 503),
       )) as typeof fetch;
     const model = new AutoUpdatePromptModel(
-      fetchImpl,
+      platformOverFetch(fetchImpl),
       () => Promise.resolve(true),
       () => undefined,
     );

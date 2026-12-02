@@ -48,6 +48,8 @@ import subprocess
 import sys
 import threading
 import zlib
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 from typing import Final
@@ -86,12 +88,21 @@ from imbue.minds.desktop_client.ui_models import UiProvidersMessage
 from imbue.minds.desktop_client.ui_models import UiRequestsMessage
 from imbue.minds.desktop_client.ui_models import UiSnapshot
 from imbue.minds.desktop_client.ui_models import UiWorkspaceEntry
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdate
-from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdatesMessage
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFacts
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFactsMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspacesMessage
 from imbue.minds.desktop_client.update_status import UpdateActivity
 from imbue.minds.desktop_client.update_status import UpdateAvailability
+from imbue.minds.desktop_client.update_status import UpdateDetectionFacts
+from imbue.minds.desktop_client.update_status import UpdateRunFacts
+from imbue.minds.desktop_client.update_status import UpdateRunStatus
+from imbue.minds.desktop_client.update_status import UpdateScheduleFacts
+from imbue.minds.desktop_client.update_status import UpdateScheduleRecord
+from imbue.minds.desktop_client.update_status import UpdateSkipReason
+from imbue.minds.desktop_client.update_status import UpdateUnknownReason
 from imbue.minds.desktop_client.update_status import UpdateVerdict
+from imbue.minds.desktop_client.workspace_update_state import UpdateRowSlices
+from imbue.minds.desktop_client.workspace_update_state import build_update_row_state
 from imbue.minds.errors import MindError
 
 
@@ -241,6 +252,41 @@ def _slug_for_spa_route(route: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", route.strip("/").lower()).strip("_")
 
 
+_FIXTURE_SUPPORTED_VERSION: Final[str] = "minds-v0.4.1"
+_FIXTURE_RUN_STARTED_AT: Final[datetime] = datetime(2026, 1, 15, 3, 0, tzinfo=timezone.utc)
+
+
+def _update_facts(
+    availability: UpdateAvailability,
+    current_version: str,
+    run: UpdateRunFacts | None = None,
+    schedule: UpdateScheduleFacts | None = None,
+) -> UiWorkspaceUpdateFacts:
+    """One fixture workspace's update facts, its row's state handed over whole."""
+    return UiWorkspaceUpdateFacts(
+        row_state=build_update_row_state(
+            UpdateRowSlices(
+                detected=UpdateDetectionFacts(
+                    availability=availability,
+                    unknown_reason=(
+                        UpdateUnknownReason.NO_MACHINE_VERSION if availability is UpdateAvailability.UNKNOWN else None
+                    ),
+                    current_version=current_version,
+                    supported_version=_FIXTURE_SUPPORTED_VERSION,
+                    is_readable=True,
+                ),
+                run=run if run is not None else UpdateRunFacts(),
+                schedule=schedule if schedule is not None else UpdateScheduleFacts(),
+            ),
+            is_auto_update_enabled=False,
+            is_update_skipped=False,
+            is_backup_configured=False,
+            now=_FIXTURE_RUN_STARTED_AT.timestamp(),
+        ),
+        update_window="2:00 AM-5:00 AM",
+    )
+
+
 def build_spa_fixture_bootstrap() -> UiBootstrap:
     """A deterministic bootstrap document exercising the main visual states.
 
@@ -322,6 +368,7 @@ def build_spa_fixture_bootstrap() -> UiBootstrap:
             remote_workspace_states={
                 "agent-00000000000000000000000000000004": RemoteTileState(state="", detail=None),
             },
+            is_shared_listing_read=True,
         ),
         accounts=UiAccountsMessage(
             account_id="user-alice",
@@ -405,50 +452,66 @@ def build_spa_fixture_bootstrap() -> UiBootstrap:
         ),
         health=(UiHealthMessage(agent_id="agent-00000000000000000000000000000002", status=AgentHealth.STUCK),),
         discovery_health=UiDiscoveryHealthMessage(state=DiscoveryHealth.HEALTHY),
-        # One machine per update badge state; two out of date raises the bulk strip.
-        workspace_updates=UiWorkspaceUpdatesMessage(
-            updates={
-                "agent-00000000000000000000000000000001": UiWorkspaceUpdate(
-                    availability=UpdateAvailability.OUT_OF_DATE,
-                    current_version="minds-v0.3.9",
-                    supported_version="minds-v0.4.1",
-                    activity=UpdateActivity.IDLE,
+        # One machine per update badge state; two out of date raises the bulk strip. Each row's state is
+        # handed over whole, as the backend hands over a workspace on a template from before workspaces held
+        # their own update settings, so the page composes every row without a workspace to ask.
+        workspace_updates=UiWorkspaceUpdateFactsMessage(
+            facts={
+                "agent-00000000000000000000000000000001": _update_facts(
+                    UpdateAvailability.OUT_OF_DATE, "minds-v0.3.9"
                 ),
-                "agent-00000000000000000000000000000002": UiWorkspaceUpdate(
-                    availability=UpdateAvailability.OUT_OF_DATE,
-                    current_version="minds-v0.3.1",
-                    supported_version="minds-v0.4.1",
-                    activity=UpdateActivity.IDLE,
-                    is_scheduled=True,
-                    last_skip_reason="Agents were still working in this machine during the last update window.",
+                "agent-00000000000000000000000000000002": _update_facts(
+                    UpdateAvailability.OUT_OF_DATE,
+                    "minds-v0.3.1",
+                    schedule=UpdateScheduleFacts(
+                        record=UpdateScheduleRecord(
+                            armed_at=_FIXTURE_RUN_STARTED_AT,
+                            ceiling_ref=_FIXTURE_SUPPORTED_VERSION,
+                            window_start_minute_utc=2 * 60,
+                            window_length_minutes=3 * 60,
+                            override_ref="",
+                            is_auto_armed=False,
+                            marked_chat_name="",
+                            pending_skip_reason="",
+                            last_skip_reason=UpdateSkipReason.LEASE_HELD.value,
+                            last_skip_at=_FIXTURE_RUN_STARTED_AT,
+                        )
+                    ),
                 ),
-                "agent-00000000000000000000000000000005": UiWorkspaceUpdate(
-                    availability=UpdateAvailability.OUT_OF_DATE,
-                    current_version="minds-v0.4.0",
-                    supported_version="minds-v0.4.1",
-                    activity=UpdateActivity.APPLYING,
+                "agent-00000000000000000000000000000005": _update_facts(
+                    UpdateAvailability.OUT_OF_DATE,
+                    "minds-v0.4.0",
+                    run=UpdateRunFacts(
+                        activity=UpdateActivity.APPLYING,
+                        record=UpdateRunStatus(chat_agent_name="update-105412", started_at=_FIXTURE_RUN_STARTED_AT),
+                    ),
                 ),
-                "agent-00000000000000000000000000000008": UiWorkspaceUpdate(
-                    availability=UpdateAvailability.OUT_OF_DATE,
-                    current_version="minds-v0.4.0",
-                    supported_version="minds-v0.4.1",
-                    activity=UpdateActivity.RUNNING,
-                    chat_agent_name="update-108129",
+                "agent-00000000000000000000000000000008": _update_facts(
+                    UpdateAvailability.OUT_OF_DATE,
+                    "minds-v0.4.0",
+                    run=UpdateRunFacts(
+                        activity=UpdateActivity.RUNNING,
+                        record=UpdateRunStatus(chat_agent_name="update-108129", started_at=_FIXTURE_RUN_STARTED_AT),
+                    ),
                 ),
-                "agent-00000000000000000000000000000006": UiWorkspaceUpdate(
-                    availability=UpdateAvailability.UP_TO_DATE,
-                    current_version="minds-v0.4.1",
-                    supported_version="minds-v0.4.1",
-                    activity=UpdateActivity.IDLE,
-                    verdict=UpdateVerdict.UPDATED,
-                    success_note_version="minds-v0.4.1",
+                "agent-00000000000000000000000000000006": _update_facts(
+                    UpdateAvailability.UP_TO_DATE,
+                    _FIXTURE_SUPPORTED_VERSION,
+                    run=UpdateRunFacts(
+                        activity=UpdateActivity.IDLE,
+                        record=UpdateRunStatus(
+                            chat_agent_name="update-101877",
+                            started_at=_FIXTURE_RUN_STARTED_AT,
+                            verdict=UpdateVerdict.UPDATED,
+                            resulting_ref=_FIXTURE_SUPPORTED_VERSION,
+                            verdict_at=_FIXTURE_RUN_STARTED_AT,
+                        ),
+                        success_note_version=_FIXTURE_SUPPORTED_VERSION,
+                        success_note_at=_FIXTURE_RUN_STARTED_AT,
+                        success_note_run_started_at=_FIXTURE_RUN_STARTED_AT,
+                    ),
                 ),
-                "agent-00000000000000000000000000000007": UiWorkspaceUpdate(
-                    availability=UpdateAvailability.UNKNOWN,
-                    current_version="",
-                    supported_version="minds-v0.4.1",
-                    activity=UpdateActivity.IDLE,
-                ),
+                "agent-00000000000000000000000000000007": _update_facts(UpdateAvailability.UNKNOWN, ""),
             },
             update_window="2:00 AM-5:00 AM",
         ),
@@ -495,7 +558,6 @@ def render_spa_index_html(bootstrap: UiBootstrap) -> str:
         '    <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         "    <title>Imbue Studio</title>\n"
         f"    <script>window.__MINDS_BOOTSTRAP__ = {bootstrap_json};</script>\n"
-        '    <link rel="modulepreload" href="/_static/embed_contract.js">\n'
         f"    {entry_tags}\n"
         "  </head>\n"
         '  <body><div id="app"></div></body>\n'

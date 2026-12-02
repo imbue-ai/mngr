@@ -293,9 +293,10 @@ from that page, completing the hosted login page in the test's own browser; let
 the app create the account's first Imbue Cloud workspace by itself and wait for
 its cover to lower itself; connect the account's AI provider on the workspace's
 provider page and press Next;
-run default-workspace-template's CI test suites inside it, then its OOM drill
-(see "The template's CI suites in the workspace" and "The template's OOM drill
-in the workspace" below);
+check that its CPU stays low at rest, then run default-workspace-template's CI
+test suites inside it and its OOM drill (see "An idle workspace's CPU", "The
+template's CI suites in the workspace" and "The template's OOM drill in the
+workspace" below);
 send the chat a prompt that builds a hello-world scaffolding app (a web server
 with a route that answers 200, registered as a workspace app; the prompt is
 optimized to be minimally expensive while still building that server); stop the
@@ -463,9 +464,11 @@ its desktop until its owner connects a provider and presses Next, or presses
 Skip. A user gives it the account's own through the chooser a tile opens: its
 "Sign in with Imbue" lane floats the desktop's AI-keys dialog, whose button
 mints a LiteLLM key and shows a two-line credential blob to paste back into the
-lane. The suite calls the two routes behind that lane directly -- `POST
-/settings/ai-keys/mint` on the desktop, then `POST
-/api/claude-auth/submit-credentials` from the provider page's own frame,
+lane. The suite sends the requests behind that lane directly -- the dialog's
+own two (`GET /ui/api/ai-keys` for the account the workspace's key is created
+under, then the connector's `POST /keys/workspace-mint` through the desktop's
+connector pass-through), then `POST /api/claude-auth/submit-credentials` from
+the provider page's own frame,
 requiring the workspace to report back the proxied `imbue` auth mode -- without
 driving the lane's own controls; exercising those is a follow-up recorded in
 the spec. It then requires the page to list that account under "Connected" and
@@ -478,6 +481,23 @@ The prompt is none of them, so the agent takes it as an ordinary request. The
 suite reads the main chat's id from the chat app's own `GET /api/chats`
 (`main_chat_id`) before pressing Enter, then waits for that chat's page to show
 the prompt and the reply.
+
+**An idle workspace's CPU.** Once the journey has connected its new
+workspace's AI provider, and before the template's suites touch it, step 3a2
+checks that the workspace costs little CPU when nobody uses it. It waits for
+the workspace's first-boot `env-converge` to end, lets it settle for a minute,
+then has a program in the workspace walk `/proc` twice two minutes apart. gVisor's `/proc/stat` reads as zero, so CPU is
+the change in every process's own plus reaped-children time, the way the
+template's resource sampler counts it; the program and the exec session that
+started it are left out. The CPU in use, as a share of the workspace's cores,
+must stay under 3%; idle dev-tier workspaces measured about 1.8% of their 9
+cores in November 2026. The measurement and the busiest processes go to
+`.test_output/smoke/<test name>/idle-cpu.md`, which the workflow adds to the
+job's summary page, and into the failure text when it is over the limit. The
+check against the limit is the `dwt:idle-cpu` subtest, so the run's verdict
+counts its failure with the template's; the step's own failure (the workspace
+could not be reached, never settled, or printed unreadable walks) is the step's
+subtest.
 
 **Stopping and starting the workspace.** Step 4b, after the agent's first
 reply and before the share is visited: the workspace is shared from its create,
@@ -544,11 +564,11 @@ the invitation the grant sends:
   rest, before it presses Add, so the grant is not saved alongside that read.
 
 - The step is done when the card says where the invitation stands ("Invited
-  just now", "Could not invite") or shows the sentence it was refused with. An
-  invitation the tier refused, for the allowance or the cooldown, or could not
-  send is an answer rather than a failure: the grant is saved by then. An entry
-  the page will not take, or a grant it cannot save, fails the step with the
-  page's own sentence.
+  just now", "Invite email failed: send the link to them yourself") or shows
+  the sentence it was refused with. An invitation the tier refused, for the
+  allowance or the cooldown, or could not send is an answer rather than a
+  failure: the grant is saved by then. An entry the page will not take, or a
+  grant it cannot save, fails the step with the page's own sentence.
 
 - A profiled run (`MINDS_SMOKE_PROFILE_FILE`, below) then holds the grant in
   the backend's lane: `POST /ui/api/users/resolve`, the page's account lookup
@@ -583,8 +603,9 @@ of its agent, step 3b runs those suites inside it:
   the configs it read, and `summary.md`.
 
 - The suites run one after another, where CI spreads them over twenty sandboxes,
-  so they get 75 minutes; past that the runner is stopped and every unfinished
-  group is reported as such. The journey's timeout, one session's
+  so they get 75 minutes, less however long step 3a2 took (its first-boot wait
+  included); past that the runner is stopped and every unfinished group is
+  reported as such. The journey's timeout, one session's
   `PYTEST_MAX_DURATION_SECONDS` and the CI job's timeout all grow to fit.
 
 - The template under test is the one the build under test pins: the first
@@ -611,11 +632,11 @@ counting failed template tests apart from every other failure: the workflow
 skips its rerun when those are the only failures, and adds each `summary.md` to
 the job's summary page.
 
-`MINDS_SMOKE_SKIP_DWT_TESTS=1` skips step 3b and step 3c (the OOM drill,
+`MINDS_SMOKE_SKIP_DWT_TESTS=1` skips steps 3a2, 3b and 3c (the OOM drill,
 below): the journey reports each as a `SUBSKIPPED` subtest and goes on. Unset or
-`0` runs them, and any other value
-errors the journey before the app launches. A dispatch of the workflow sets it
-through the `skip_dwt_tests` input, where `true` skips and the default is
+`0` runs them, and any other value errors the journey before the app launches.
+A dispatch of the workflow sets it through the `skip_dwt_tests` input, where
+`true` skips and the default is
 `false`. The dispatch `minds-admin env deploy` starts after a production deploy
 passes `skip_dwt_tests=true`: a services deploy changes neither the template
 nor the pool hosts, which is what these tests exercise. These tests run in
@@ -754,6 +775,45 @@ starts) unless `MINDS_SMOKE_MANIFEST_PATH` names a place;
 live in `apps/minds/imbue/minds/smoke_tests/`; the tooling is
 `apps/minds_admin/scripts/smoke_tests.py` (`setup`, `teardown`,
 `create-persistent-account`), each with its own `just` recipe.
+
+**Against a dev env.** The same recipes take a deployed dev env's name in place
+of the tier (`just minds-smoke dev-<you>`), with the dev tier's Vault token
+(`vault login -method=oidc`, the default role's login, which reads the dev
+tier) and the dev-checkout build. What differs from a tier:
+
+- Accounts. A dev env's accounts are its own, in a SuperTokens app of its own,
+  while `secrets/minds/dev/smoke` is one Vault entry for every env of the tier.
+  `just minds-smoke-create-persistent-account dev-<you>` therefore keeps the
+  env's persistent account in `smoke_account.json` (owner-readable only) beside
+  the env's `client.toml` under its state root, and the suite and
+  `minds-smoke-teardown` read it there. The admin key is still the tier's
+  (`secrets/minds/dev/supertokens/MINDS_ADMIN_KEY`). The stale sweep reads the
+  env's SuperTokens app and pool database from the env's own `secrets.toml`:
+  the tier's Vault entries name the core's default app and the box registry.
+- The template. A dev env's pool is baked from a template checkout
+  (`just pool-bake-from-worktree`) and stamped with that checkout's branch, so
+  it holds no row at the release tag the build pins, and the journey's create
+  would take the slow path and rebuild a row at that tag.
+  `MINDS_SMOKE_TEMPLATE_DIR=<absolute path of the checkout>` launches the app
+  the way `just minds-start-pool` does: its creates ask for the checkout's
+  `origin` remote at its current branch, which leases a baked row on the fast
+  path, and the first run's own create still goes to Imbue Cloud.
+- The probes. A dev env declares no `[origins]` block and publishes no release
+  feed, so the legacy-hosts probe and the seven feed probes skip, and the web
+  chrome probe runs against the connector's own host, which serves the chrome
+  there.
+- The display. On a Linux desktop the app opens its window on `DISPLAY`; run
+  the recipe under `env -u DISPLAY` to have the suite start an Xvfb of its own.
+
+```bash
+just minds-smoke-create-persistent-account dev-<you>                  # once per env; writes smoke_account.json under its state root
+just minds-smoke-setup dev-<you> <run-id> /tmp/smoke-<run-id>.json
+export MINDS_SMOKE_HANDOFF_FILE=/tmp/smoke-<run-id>.json
+MINDS_SMOKE_DEV_CHECKOUT=1 MINDS_SMOKE_SKIP_DWT_TESTS=1 MINDS_SMOKE_RUN_ID=<run-id> \
+  MINDS_SMOKE_TEMPLATE_DIR="$PWD/.external_worktrees/default-workspace-template" \
+  just minds-smoke dev-<you>
+just minds-smoke-teardown dev-<you> <run-id> --state /tmp/smoke-<run-id>.json
+```
 
 **The run report.** Every session writes `.test_output/smoke/report.html`
 beside `verdict.json` and names it at the end of its output; a collect-only

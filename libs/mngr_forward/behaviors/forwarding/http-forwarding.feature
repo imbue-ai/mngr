@@ -25,12 +25,36 @@ Feature: HTTP byte-forwarding
     And the client's copy of the named header was replaced, not passed through
 
   @response-preserved
-  Scenario: A buffered backend answer returns to the client unchanged
-    The proxy re-derives only the transport framing headers (transfer-encoding, content-encoding, content-length); the status, remaining headers, and body pass back untouched, duplicate headers included.
-    This fidelity is for ordinary buffered responses; on an event stream the proxy owns the response framing, so a stream's headers do not pass through unchanged (see `sse-streamed`).
+  Scenario: A backend answer returns to the client unchanged
+    The status, the headers, and the body bytes pass back as the backend sent them, duplicate headers included, so a declared length and a content encoding describe exactly the bytes the client receives.
+    Only the transfer framing is the proxy's own.
+    This fidelity is for every answer that is not an event stream; on an event stream the proxy owns the response framing, so a stream's headers do not pass through unchanged (see `sse-streamed`).
 
     When the backend answers a forwarded request that is not an event stream
-    Then the client receives the backend's status code, remaining headers, and body unchanged
+    Then the client receives the backend's status code, its headers other than the transfer framing, and its body bytes unchanged
+
+  @head-length-preserved
+  Scenario: A HEAD answer declares the length the backend declared
+    A HEAD answer has no body, so its length is the backend's account of the body a GET would carry, and the proxy passes that on rather than deriving a length from the empty body.
+
+    When the client sends HEAD for a resource the backend answers with a declared length
+    Then the client's response declares the length the backend declared
+    And a GET of the same resource declares that same length
+
+  @response-relayed
+  Scenario: A long answer reaches the client as it arrives
+    The proxy holds a backend's body in a buffer of fixed size before the client receives anything, and sends a body that fits the buffer whole.
+    A body that outgrows the buffer, or whose declared length is longer than the buffer, is relayed as it arrives from then on, so a long download costs the proxy no more than the buffer and starts reaching the client before the backend has sent all of it.
+
+    When the backend answers with a body longer than the proxy's buffer
+    Then the client receives the first part of the body before the backend has sent the rest
+
+  @encodings-as-accepted
+  Scenario: The backend is offered only the content encodings the client accepts
+    The proxy relays the backend's bytes as encoded, so it adds no accepted content encoding of its own to a forwarded request.
+
+    When the user's client sends a request that names no accepted content encoding
+    Then the forwarded request names no accepted content encoding either
 
   @frame-ancestors-appended
   Scenario: The proxy appends its own framing policy to every agent response

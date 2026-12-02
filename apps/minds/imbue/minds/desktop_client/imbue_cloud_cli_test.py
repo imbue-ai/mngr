@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 
@@ -10,10 +11,16 @@ from imbue.minds.desktop_client.imbue_cloud_cli import AuthRefreshOutcome
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudAuthFailedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudDefaultKeyUnavailableCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudEmailNotVerifiedCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyBundleChangedCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyNotCurrentCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudLeaseActiveCliError
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudPlanRefusedCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudMasterPasswordRequiredCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudRecordFormatTooNewCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSealedBlobsChangedCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSealedBlobsRefusedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudShareRefusedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudWebLoginIncompleteCliError
@@ -22,13 +29,13 @@ from imbue.minds.desktop_client.imbue_cloud_cli import WEB_LOGIN_SUBPROCESS_TIME
 from imbue.minds.desktop_client.imbue_cloud_cli import WebLoginIncompleteReason
 from imbue.minds.desktop_client.imbue_cloud_cli import _ACCOUNTS_URL_SUBPROCESS_ENV
 from imbue.minds.desktop_client.imbue_cloud_cli import _CONNECTOR_URL_SUBPROCESS_ENV
-from imbue.minds.desktop_client.imbue_cloud_cli import _parse_conflict_stored
 from imbue.minds.desktop_client.imbue_cloud_cli import _parse_stderr_error_message
 from imbue.minds.desktop_client.imbue_cloud_cli import classify_incomplete_web_login
 from imbue.minds.desktop_client.supertokens_routes import _WEB_LOGIN_FLOW_TTL_SECONDS
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.minds.utils.testing import ScriptedMngrCaller
+from imbue.mngr_imbue_cloud.connector.client import KEY_OP_TIMEOUT_SECONDS
 
 
 def test_expect_success_keeps_traceback_out_of_message_but_on_stderr() -> None:
@@ -77,19 +84,6 @@ def test_expect_success_raises_typed_quota_error_with_server_message() -> None:
     assert "bucket create" in str(exc_info.value)
     # The cap and its use ride the error, so a caller can say them in its own words.
     assert (exc_info.value.limit, exc_info.value.current) == (5.0, 5.0)
-
-
-def test_expect_success_raises_the_typed_plan_refusal_carrying_the_connectors_reason() -> None:
-    cli = make_fake_imbue_cloud_cli()
-    reason = "The 'ally' plan requires partner access (a paid-listed email)"
-    body = json.dumps(
-        {"error": reason, "error_class": "ImbueCloudPlanRefusedError", "code": "plan_refused"},
-        indent=2,
-    )
-    result = MngrCallResult(returncode=1, stdout="", stderr="some log line\n" + body + "\n")
-    with pytest.raises(ImbueCloudPlanRefusedCliError) as exc_info:
-        cli._expect_success(result, "account set-plan")
-    assert exc_info.value.reason == reason
 
 
 def test_expect_success_raises_typed_auth_error_carrying_the_connector_status() -> None:
@@ -283,24 +277,6 @@ def test_run_passes_the_accounts_origin_env_when_configured() -> None:
         _CONNECTOR_URL_SUBPROCESS_ENV: "https://connector.example",
         _ACCOUNTS_URL_SUBPROCESS_ENV: "https://accounts.example.com",
     }
-
-
-def test_parse_conflict_stored_survives_surrounding_log_lines() -> None:
-    """The indent-formatted error body may be preceded by log lines containing
-    braces and followed by trailing output; the stored row must still parse."""
-    body = json.dumps({"error": "conflict", "error_class": "X", "stored": {"host_id": "h1", "revision": 4}}, indent=2)
-    stderr = (
-        "2026-07-12 10:00:00 | WARNING | retrying {attempt 1} after HTTP 409\n" + body + "\nsome trailing log line\n"
-    )
-    assert _parse_conflict_stored(stderr) == {"host_id": "h1", "revision": 4}
-
-
-def test_parse_conflict_stored_returns_none_without_a_stored_row() -> None:
-    # The active-agent-conflict shape carries no stored row.
-    body = json.dumps({"error": "another ACTIVE record exists", "stored": None}, indent=2)
-    assert _parse_conflict_stored(body) is None
-    # Brace-free stderr (no JSON document at all) parses to None too.
-    assert _parse_conflict_stored("plain traceback text\nwithout any json\n") is None
 
 
 def test_get_share_status_parses_the_per_relay_login_stamps() -> None:
@@ -823,34 +799,22 @@ def test_send_mobile_access_link_names_the_app_only_when_asked_for_one() -> None
     ]
 
 
-def test_notification_preferences_round_trip_through_the_plugin() -> None:
-    caller = ScriptedMngrCaller(
-        results=(
-            MngrCallResult(returncode=0, stdout=json.dumps({"email_enabled": True, "in_app_enabled": True})),
-            MngrCallResult(returncode=0, stdout=json.dumps({"email_enabled": False, "in_app_enabled": True})),
-        )
-    )
-    cli = ImbueCloudCli(connector_url=AnyUrl("https://connector.example"), mngr_caller=caller)
-
-    before = cli.get_notification_preferences(account="owner@example.com")
-    after = cli.set_notification_preferences(account="owner@example.com", email_enabled=False, in_app_enabled=True)
-
-    assert before.email_enabled is True
-    assert after.email_enabled is False
-    assert caller.calls[0][:5] == ["imbue_cloud", "account", "notification-preferences", "show", "--account"]
-    assert caller.calls[1][:6] == [
-        "imbue_cloud",
-        "account",
-        "notification-preferences",
-        "set",
-        "--no-email",
-        "--in-app",
-    ]
-
-
 def _cli_with_result(result: MngrCallResult) -> tuple[ImbueCloudCli, RecordingMngrCaller]:
     caller = RecordingMngrCaller(result=result)
     return ImbueCloudCli(mngr_caller=caller, connector_url=AnyUrl("https://connector.example/")), caller
+
+
+def test_a_repository_create_answered_with_no_credentials_is_a_cli_error_that_quotes_none_of_the_answer() -> None:
+    answer = {"workspace_id": "agent-1", "repository_url": "rest:https://store.example/a/", "rest_password": "t0ken"}
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps(answer)))
+
+    with pytest.raises(ImbueCloudCliError) as raised:
+        cli.create_backup_repository(account="alice@example.com", workspace_id="agent-1")
+
+    assert not isinstance(raised.value, ImbueCloudQuotaExceededCliError)
+    assert "rest_username" in str(raised.value)
+    assert "t0ken" not in str(raised.value)
+    assert raised.value.__cause__ is None
 
 
 def test_auth_refresh_outcome_reports_a_refreshed_session() -> None:
@@ -1044,33 +1008,6 @@ def test_list_shared_with_me_relays_an_old_connectors_refusal_as_unavailable() -
     assert exc_info.value.code == "shared_with_me_unavailable"
 
 
-def test_respond_to_share_and_clear_share_response_pass_the_host_and_parse_the_result() -> None:
-    body = {"host_id": "host-1", "share_key": "agent-1", "response": "declined"}
-    caller = RecordingMngrCaller(result=MngrCallResult(returncode=0, stdout=json.dumps(body)))
-    cli = ImbueCloudCli(connector_url=AnyUrl("https://connector.example"), mngr_caller=caller)
-
-    responded = cli.respond_to_share(account="viewer@example.com", host_id="host-1", response="declined")
-    caller.result = MngrCallResult(returncode=0, stdout=json.dumps({**body, "response": None}))
-    cleared = cli.clear_share_response(account="viewer@example.com", host_id="host-1")
-
-    assert (responded.share_key, responded.response) == ("agent-1", "declined")
-    assert cleared.response is None
-    assert caller.calls[0][:5] == ["imbue_cloud", "shares", "respond", "host-1", "--response"]
-    assert caller.calls[0][5] == "declined"
-    assert caller.calls[1][:4] == ["imbue_cloud", "shares", "clear-response", "host-1"]
-
-
-@pytest.mark.parametrize("code", ["already_reported", "rate_limited"])
-def test_respond_to_share_raises_the_typed_refusal_for_the_recipient_codes(code: str) -> None:
-    caller = RecordingMngrCaller(result=_refusal_result(code))
-    cli = ImbueCloudCli(connector_url=AnyUrl("https://connector.example"), mngr_caller=caller)
-
-    with pytest.raises(ImbueCloudShareRefusedCliError) as exc_info:
-        cli.respond_to_share(account="viewer@example.com", host_id="host-1", response="reported")
-
-    assert exc_info.value.code == code
-
-
 def test_mint_browser_session_code_reads_the_code() -> None:
     caller = RecordingMngrCaller(
         result=MngrCallResult(returncode=0, stdout=json.dumps({"code": "abc", "expires_in_seconds": 60}))
@@ -1110,3 +1047,222 @@ def test_run_records_a_span_named_by_the_cg_name_and_never_by_the_arguments(prof
     assert span["name"] == "imbue_cloud_cli.run"
     assert span["args"] == {"cg_name": "imbue-cloud-auth-signin", "returncode": 3, "is_timed_out": False}
     assert "hunter2" not in json.dumps(span)
+
+
+_SYNC_ACCOUNT = "alice@example.com"
+
+
+def _refusing_cli(error_class: str, **body_members: object) -> tuple[ImbueCloudCli, RecordingMngrCaller]:
+    """A CLI whose every command fails as the plugin fails: exit 1, with one indented JSON object on stderr."""
+    body = json.dumps({"error": f"refused as {error_class}", "error_class": error_class, **body_members}, indent=2)
+    return _cli_with_result(MngrCallResult(returncode=1, stdout="", stderr=body + "\n"))
+
+
+def test_a_record_push_conflict_carries_the_stored_row_past_surrounding_log_lines() -> None:
+    """The indented error body may follow log lines that hold braces and be followed by more output."""
+    stored = {"host_id": "h1", "revision": 4}
+    body = json.dumps({"error": "conflict", "error_class": "ImbueCloudSyncConflictError", "stored": stored}, indent=2)
+    stderr = "2026-07-12 10:00:00 | WARNING | retrying {attempt 1} after HTTP 409\n" + body + "\ntrailing log line\n"
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=1, stdout="", stderr=stderr))
+
+    with pytest.raises(ImbueCloudSyncConflictCliError) as raised:
+        cli.sync_record_push(_SYNC_ACCOUNT, {"agent_id": "agent-1", "revision": 2})
+
+    assert raised.value.stored_record == stored
+
+
+def test_a_record_push_conflict_over_an_active_agent_carries_no_stored_row() -> None:
+    cli, _caller = _refusing_cli("ImbueCloudSyncConflictError", stored=None)
+
+    with pytest.raises(ImbueCloudSyncConflictCliError) as raised:
+        cli.sync_record_push(_SYNC_ACCOUNT, {"agent_id": "agent-1", "revision": 1})
+
+    assert raised.value.stored_record is None
+
+
+@pytest.mark.parametrize("stored", [{"agent_id": "agent-1", "revision": 7, "record_format": 9}, None])
+def test_a_push_refused_for_a_row_a_newer_client_wrote_is_typed_and_carries_that_row(
+    stored: dict[str, object] | None,
+) -> None:
+    cli, _caller = _refusing_cli("ImbueCloudRecordFormatTooNewError", stored=stored)
+
+    with pytest.raises(ImbueCloudRecordFormatTooNewCliError) as record_refusal:
+        cli.sync_record_push(_SYNC_ACCOUNT, {"agent_id": "agent-1", "revision": 2})
+    with pytest.raises(ImbueCloudRecordFormatTooNewCliError) as document_refusal:
+        cli.sync_document_push(_SYNC_ACCOUNT, {"kind": "connection", "doc_id": "conn-1", "revision": 2})
+
+    assert record_refusal.value.stored_record == stored
+    assert document_refusal.value.stored_record == stored
+
+
+def test_a_push_sealed_under_a_key_that_is_not_the_accounts_is_typed() -> None:
+    cli, _caller = _refusing_cli("ImbueCloudKeyNotCurrentError", code="key_not_current")
+
+    with pytest.raises(ImbueCloudKeyNotCurrentCliError):
+        cli.sync_record_push(_SYNC_ACCOUNT, {"agent_id": "agent-1", "revision": 2, "sealing_key_check": "a2V5"})
+    with pytest.raises(ImbueCloudKeyNotCurrentCliError):
+        cli.sync_document_push(_SYNC_ACCOUNT, {"kind": "connection", "doc_id": "conn-1", "revision": 1})
+
+
+def test_a_push_refused_for_want_of_a_master_password_is_typed_and_names_no_rows() -> None:
+    cli, _caller = _refusing_cli(
+        "ImbueCloudMasterPasswordRequiredError", code="master_password_required", records=[], documents=[]
+    )
+
+    with pytest.raises(ImbueCloudMasterPasswordRequiredCliError) as raised:
+        cli.sync_record_push(_SYNC_ACCOUNT, {"agent_id": "agent-1", "revision": 2})
+
+    assert (raised.value.workspace_ids, raised.value.document_keys) == ((), ())
+
+
+def test_the_default_key_is_decoded_from_the_plugins_answer() -> None:
+    default_key = bytes(range(32))
+    answer = json.dumps({"default_key": base64.b64encode(default_key).decode("ascii")})
+    cli, caller = _cli_with_result(MngrCallResult(returncode=0, stdout=answer))
+
+    assert cli.sync_default_key(_SYNC_ACCOUNT) == default_key
+    assert caller.recorded_calls[0].argv == ("imbue_cloud", "sync", "default-key", "--account", _SYNC_ACCOUNT)
+
+
+def test_a_connector_that_cannot_derive_the_default_key_is_a_typed_refusal() -> None:
+    cli, _caller = _refusing_cli("ImbueCloudDefaultKeyUnavailableError", code="default_key_unavailable")
+
+    with pytest.raises(ImbueCloudDefaultKeyUnavailableCliError):
+        cli.sync_default_key(_SYNC_ACCOUNT)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"default_key": "not base64 at all!"},
+        {"default_key": base64.b64encode(b"a key that is too short").decode("ascii")},
+        {"default_key": 7},
+        {},
+    ],
+)
+def test_a_default_key_answer_that_holds_no_key_is_an_error_that_quotes_none_of_it(answer: dict[str, object]) -> None:
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps(answer)))
+
+    with pytest.raises(ImbueCloudCliError) as raised:
+        cli.sync_default_key(_SYNC_ACCOUNT)
+
+    assert not isinstance(raised.value, ImbueCloudDefaultKeyUnavailableCliError)
+    assert str(answer.get("default_key", "no key")) not in str(raised.value)
+
+
+def test_a_default_key_answer_beside_a_stray_line_is_an_error_that_quotes_none_of_it() -> None:
+    encoded_key = base64.b64encode(bytes(range(32))).decode("ascii")
+    stdout = json.dumps({"default_key": encoded_key}) + "\na line some plugin printed\n"
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=stdout))
+
+    with pytest.raises(ImbueCloudCliError) as raised:
+        cli.sync_default_key(_SYNC_ACCOUNT)
+
+    assert encoded_key not in str(raised.value)
+    assert encoded_key not in raised.value.stdout
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
+
+
+def test_the_sealed_blobs_listing_is_read_with_every_row() -> None:
+    listing = {
+        "records": [
+            {"workspace_id": "agent-1", "revision": 7, "provider_kind": "docker", "encrypted_secrets": "c2VjcmV0"}
+        ],
+        "documents": [{"kind": "connection", "doc_id": "conn-1", "revision": 3, "encrypted_payload": "cGF5bG9hZA=="}],
+    }
+    cli, caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps(listing)))
+
+    blobs = cli.sync_sealed_blobs(_SYNC_ACCOUNT)
+
+    assert blobs.model_dump() == {
+        "records": (listing["records"][0],),
+        "documents": (listing["documents"][0],),
+    }
+    assert caller.recorded_calls[0].argv == ("imbue_cloud", "sync", "sealed-blobs", "--account", _SYNC_ACCOUNT)
+
+
+def test_a_sealed_blobs_listing_that_does_not_read_is_not_taken_for_an_account_with_nothing_sealed() -> None:
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps({"records": []})))
+
+    with pytest.raises(ImbueCloudCliError):
+        cli.sync_sealed_blobs(_SYNC_ACCOUNT)
+
+
+def test_a_rekey_is_sent_from_a_file_and_a_conditional_bundle_push_names_the_wrapped_key_it_expects() -> None:
+    cli, caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps({"records": [], "documents": []})))
+
+    cli.sync_rekey(_SYNC_ACCOUNT, {"expected_wrapped_dek": None, "bundle": None, "records": [], "documents": []})
+
+    rekey_argv = caller.recorded_calls[0].argv
+    assert rekey_argv[:5] == ("imbue_cloud", "sync", "rekey", "--account", _SYNC_ACCOUNT)
+    assert rekey_argv[5] == "--input-file"
+    # The plugin never sends a rekey again, so it is not killed while it still waits for the connector's answer.
+    rekey_timeout = caller.recorded_calls[0].timeout
+    assert rekey_timeout is not None and rekey_timeout > KEY_OP_TIMEOUT_SECONDS
+
+    push_cli, push_caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps({"status": "ok"})))
+
+    push_cli.sync_bundle_push(_SYNC_ACCOUNT, {"wrapped_dek": "bmV3"}, expected_wrapped_dek="b2xk")
+
+    push_argv = push_caller.recorded_calls[0].argv
+    assert push_argv[:8] == (
+        "imbue_cloud",
+        "sync",
+        "bundle",
+        "push",
+        "--account",
+        _SYNC_ACCOUNT,
+        "--if-wrapped-dek",
+        "b2xk",
+    )
+    assert "--if-absent" not in push_argv
+
+
+def test_a_bundle_that_is_not_the_one_expected_is_a_typed_refusal_of_a_push_and_of_a_rekey() -> None:
+    cli, _caller = _refusing_cli("ImbueCloudKeyBundleChangedError", code="bundle_changed")
+
+    with pytest.raises(ImbueCloudKeyBundleChangedCliError):
+        cli.sync_bundle_push(_SYNC_ACCOUNT, {"wrapped_dek": "bmV3"}, expected_wrapped_dek="b2xk")
+    with pytest.raises(ImbueCloudKeyBundleChangedCliError):
+        cli.sync_rekey(_SYNC_ACCOUNT, {"expected_wrapped_dek": None, "bundle": None, "records": [], "documents": []})
+
+
+@pytest.mark.parametrize(
+    ("error_class", "code", "error_type"),
+    [
+        ("ImbueCloudSealedBlobsChangedError", "blobs_changed", ImbueCloudSealedBlobsChangedCliError),
+        (
+            "ImbueCloudMasterPasswordRequiredError",
+            "master_password_required",
+            ImbueCloudMasterPasswordRequiredCliError,
+        ),
+    ],
+)
+def test_a_rekey_refused_over_sealed_blobs_names_the_rows_concerned(
+    error_class: str, code: str, error_type: type[ImbueCloudSealedBlobsRefusedCliError]
+) -> None:
+    cli, _caller = _refusing_cli(
+        error_class,
+        code=code,
+        records=[{"workspace_id": "agent-1"}, {"workspace_id": "agent-2"}],
+        documents=[{"kind": "connection", "doc_id": "conn-1"}],
+    )
+
+    with pytest.raises(error_type) as raised:
+        cli.sync_rekey(_SYNC_ACCOUNT, {"expected_wrapped_dek": None, "bundle": None, "records": [], "documents": []})
+
+    assert raised.value.workspace_ids == ("agent-1", "agent-2")
+    assert raised.value.document_keys == (("connection", "conn-1"),)
+
+
+def test_a_pulled_bundle_carries_its_key_check_only_when_the_stored_one_does() -> None:
+    bundle = {"kdf_salt": "c2FsdA==", "wrapped_dek": "d3JhcHBlZA==", "key_epoch": 1}
+    without_check, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps({"bundle": bundle})))
+    with_check, _caller = _cli_with_result(
+        MngrCallResult(returncode=0, stdout=json.dumps({"bundle": {**bundle, "key_check": "Y2hlY2s="}}))
+    )
+    with_none, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps({"bundle": None})))
+
+    assert without_check.sync_bundle_pull(_SYNC_ACCOUNT) == bundle
+    assert with_check.sync_bundle_pull(_SYNC_ACCOUNT) == {**bundle, "key_check": "Y2hlY2s="}
+    assert with_none.sync_bundle_pull(_SYNC_ACCOUNT) is None

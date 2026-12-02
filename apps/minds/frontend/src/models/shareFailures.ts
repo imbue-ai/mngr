@@ -1,12 +1,16 @@
 // What the share panel tells the user when a sharing request fails: one
-// sentence of ours per reason the desktop names (sharing_handler.py's
-// SharingFailureReason), worded for the operation that failed, with the
-// route's own account behind "See details" and the buttons that fit it.
+// sentence of ours per reason a sharing method names (the shared methods'
+// `SharingFailureReason` in platform/workspace/sharingFailures.ts, and the
+// desktop backend's in sharing_handler.py), worded for the operation that
+// failed, with the route's own account behind "See details" and the buttons
+// that fit it.
 
 import type { ErrorRemedy } from "../generated/ui";
+import { NEWER_WORKSPACE_SENTENCE } from "../platform/workspace/routes";
 import {
   NO_RESPONSE_SENTENCE,
   TextResponseBody,
+  errorMessageFromBody,
   fallbackErrorSentence,
   reasonFromBody,
   responseDetails,
@@ -17,6 +21,7 @@ import type {
   ResponseBody,
   UserFacingError,
 } from "./errors";
+import { isReconnectNeeded, reconnectError } from "./reconnect";
 
 /** What the panel was doing when the request failed. */
 export type SharingOperation =
@@ -113,6 +118,15 @@ export function shareFailureFrom(
   context: ShareFailureContext,
 ): ShareFailure {
   const reason = outcome.status === 0 ? null : reasonFromBody(outcome.body);
+  // Trying again cannot help a window whose own login with the app has lapsed.
+  if (reason === null && isReconnectNeeded(outcome))
+    return {
+      error: reconnectError(outcome),
+      remedies: ["RESTART_APP"],
+      isBugReportOffered: false,
+      remedyPath: "",
+      isWorkspaceUnreachable: false,
+    };
   const wording: Wording =
     outcome.status === 0
       ? {
@@ -274,6 +288,12 @@ function wordingForReason(
         message:
           "This workspace is too old to be shared. *Update it, then try again.*",
         remedies: ["update_workspace"],
+      };
+    case "NEWER_WORKSPACE":
+      // Asking again changes nothing until the app itself is newer.
+      return {
+        message: errorMessageFromBody(body, NEWER_WORKSPACE_SENTENCE),
+        remedies: ["UPDATE_APP"],
       };
     case "GRANTS_UNREADABLE":
       return {

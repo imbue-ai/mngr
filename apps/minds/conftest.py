@@ -274,8 +274,8 @@ class _XvfbStartupError(RuntimeError):
 
 
 @pytest.fixture(scope="session")
-def xvfb_display() -> Iterator[str]:
-    """Provide an X display for Electron tests, starting Xvfb if none is set.
+def xvfb_server_display() -> Iterator[str]:
+    """An X display for the session's Electron tests, from an Xvfb started here if none is set.
 
     Two contexts:
     - Local runs go through ``xvfb-run -a`` (the ``just minds-test-electron``
@@ -283,13 +283,15 @@ def xvfb_display() -> Iterator[str]:
     - The snapshot offload stage runs ``uv run pytest`` directly (no
       ``xvfb-run`` wrapper) in a sandbox booted from the snapshot image, which
       has the ``Xvfb`` binary baked in but no running display server. There this
-      fixture starts ``Xvfb`` and points ``DISPLAY`` at it so the Electron
-      renderer has somewhere to draw.
+      fixture starts ``Xvfb`` so the Electron renderer has somewhere to draw.
 
     Uses Xvfb's ``-displayfd`` so there is no poll/sleep: Xvfb picks a free
     display itself and writes its number to the pipe once the server is ready
     (and EOFs if it dies first), so a single blocking read both waits for
     readiness and learns the display number.
+
+    The display is yielded, not exported: ``xvfb_display`` puts it in
+    ``DISPLAY`` for each test.
     """
     existing = os.environ.get("DISPLAY")
     if existing:
@@ -314,17 +316,26 @@ def xvfb_display() -> Iterator[str]:
         process.terminate()
         raise _XvfbStartupError("Xvfb exited before reporting a display number; cannot run the Electron test")
 
-    display = f":{display_number}"
-    os.environ["DISPLAY"] = display
     try:
-        yield display
+        yield f":{display_number}"
     finally:
-        os.environ.pop("DISPLAY", None)
         process.terminate()
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
+
+
+@pytest.fixture
+def xvfb_display(xvfb_server_display: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The session's X display, exported as ``DISPLAY`` for the Electron this test launches to inherit.
+
+    Exported per test: the resource guards restore ``os.environ`` after every
+    test to what it was before that test's fixtures ran, so a variable a
+    session-scoped fixture wrote there would reach only the first test.
+    """
+    monkeypatch.setenv("DISPLAY", xvfb_server_display)
+    return xvfb_server_display
 
 
 @pytest.fixture

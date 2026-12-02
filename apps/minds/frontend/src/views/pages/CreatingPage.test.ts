@@ -8,6 +8,7 @@ import type { ErrorAction, UserFacingError } from "../../models/errors";
 import { SETTING_UP_LINE, SETTING_UP_LONG_LINE } from "../../models/firstRun";
 import { firstRunCover } from "../../models/firstRunCover";
 import { WELCOME_CHAT_WAIT_BOUND_MS, welcomeChatArrival } from "../../models/welcomeChatArrival";
+import * as current from "../../platform/current";
 import type { AnyVnode } from "../../testing";
 import {
   InertEventSource,
@@ -20,6 +21,7 @@ import {
   jsonResponse,
   renderDeep,
   withAttr,
+  withCapabilities,
   withMindsNative,
 } from "../../testing";
 import { ShellState } from "../shell/shell-state";
@@ -161,10 +163,7 @@ describe("CreatingPage", () => {
 
   const GLEB = { user_id: "user-1", email: "gleb@example.com", display_name: "Gleb Denisov" };
 
-  /**
-   * A live attempt under Gleb's account whose status polls answer `status`, with every welcome-chat post held
-   * open until the returned `settleSeed` or `failSeed` is called.
-   */
+  /** A live attempt under Gleb's account whose status polls answer `status`. */
   function mountLiveAttempt(
     createAttemptId: string,
     status: string,
@@ -175,27 +174,21 @@ describe("CreatingPage", () => {
     page: m.Component;
     render: () => m.Vnode;
     entered: string[];
-    focusRequests: [string, string][];
     landings: unknown[];
-    seedPosts: (RequestInit | undefined)[];
+    /** Every request the page made that is not a read of the attempt or of its status. */
+    otherRequests: string[];
     logSources: LogSource[];
-    settleSeed: () => void;
-    failSeed: () => void;
   } {
     vi.useFakeTimers();
     const entered: string[] = [];
-    const focusRequests: [string, string][] = [];
     const landings: unknown[] = [];
+    const otherRequests: string[] = [];
     const logSources: LogSource[] = [];
     const workspaces = { toAgentScopedId: (id: string) => id };
     const stores = { workspaces, accounts: { accounts: [GLEB] } };
     registerAppContext({
       stores,
-      shell: {
-        stores,
-        enterWorkspace: (id: string) => entered.push(id),
-        requestFocusChat: (workspaceId: string, chatId: string) => focusRequests.push([workspaceId, chatId]),
-      },
+      shell: { stores, enterWorkspace: (id: string) => entered.push(id) },
     } as unknown as AppContext);
     vi.stubGlobal(
       "EventSource",
@@ -206,21 +199,14 @@ describe("CreatingPage", () => {
         }
       },
     );
-    const seedPosts: (RequestInit | undefined)[] = [];
-    const seedResolvers: ((response: Response) => void)[] = [];
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
-      if (url.endsWith("/welcome-chat")) {
-        seedPosts.push(init);
-        return new Promise<Response>((resolve) => {
-          seedResolvers.push(resolve);
-        });
-      }
       if (url.endsWith("/welcome-chat/landing")) {
         landings.push(JSON.parse(init?.body as string));
         return Promise.resolve(new Response(null, { status: 204 }));
       }
-      if (url.startsWith("/ui/api/create/attempts/"))
+      if (url === `/ui/api/create/attempts/${createAttemptId}`)
         return Promise.resolve(jsonResponse(liveDetail(createAttemptId, isFirstWorkspace, GLEB.user_id)));
+      if (!url.includes("/operations/create/")) otherRequests.push(url);
       return Promise.resolve(
         jsonResponse({
           status,
@@ -239,33 +225,21 @@ describe("CreatingPage", () => {
       page,
       render: () => (page.view as (v: m.Vnode) => m.Vnode).call(page, vnodeFor(createAttemptId)),
       entered,
-      focusRequests,
       landings,
-      seedPosts,
+      otherRequests,
       logSources,
-      settleSeed: () => {
-        for (const resolve of seedResolvers)
-          resolve(jsonResponse({ chat_id: "agent-seeded" }));
-      },
-      failSeed: () => {
-        for (const resolve of seedResolvers)
-          resolve(new Response(JSON.stringify({ error: "no chat app" }), { status: 502 }));
-      },
     };
   }
 
-  /** Run a mounted, finished attempt to its entry: seeded, the workspace mounted under the cover, the page gone. */
+  /** Run a mounted, finished attempt to its entry: the workspace mounted under the cover, the page gone. */
   async function runToEntry(mounted: ReturnType<typeof mountLiveAttempt>): Promise<void> {
-    await vi.waitFor(() => expect(mounted.seedPosts).toHaveLength(2));
-    mounted.settleSeed();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(mounted.entered).toEqual(["agent-0123abcd"]);
+    await vi.waitFor(() => expect(mounted.entered).toEqual(["agent-0123abcd"]));
     (mounted.page.onremove as () => void).call(mounted.page);
   }
 
-  it("welcomes the owner of a first workspace with its progress alone, and asks for the seed with no body", async () => {
-    const { page, render, seedPosts } = mountLiveAttempt("create-attempt-w", "CREATING_WORKSPACE");
-    await vi.waitFor(() => expect(seedPosts).toHaveLength(1));
+  it("welcomes the owner of a first workspace with its progress alone, and asks nothing of the workspace", async () => {
+    const { page, render, logSources, otherRequests } = mountLiveAttempt("create-attempt-w", "CREATING_WORKSPACE");
+    await vi.waitFor(() => expect(logSources).toHaveLength(1));
 
     const building = renderDeep(render());
     expect(attrsOf(building as AnyVnode)["data-first-run"]).toBe("true");
@@ -278,15 +252,15 @@ describe("CreatingPage", () => {
     const buttons = collectVnodes(building).filter((node) => node.tag === "button");
     expect(buttons.map((button) => allText(button))).toEqual(["Show details"]);
     expect(collectVnodes(building).filter((node) => node.tag === "input")).toEqual([]);
-    // The seed's body is the desktop client's, so the ask carries none.
-    expect(seedPosts[0]?.method).toBe("POST");
-    expect(seedPosts[0]?.body).toBeUndefined();
+    // The workspace opens its first chat itself.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(otherRequests).toEqual([]);
     (page.onremove as () => void).call(page);
   });
 
   it("names a later workspace in its heading, over the bar alone", async () => {
-    const { page, render, seedPosts } = mountLiveAttempt("create-attempt-l", "CREATING_WORKSPACE", false);
-    await vi.waitFor(() => expect(seedPosts).toHaveLength(1));
+    const { page, render, logSources } = mountLiveAttempt("create-attempt-l", "CREATING_WORKSPACE", false);
+    await vi.waitFor(() => expect(logSources).toHaveLength(1));
 
     const building = renderDeep(render());
     expect(allText(byId(building, "creating-welcome"))).toBe("Setting up workspace-create-attempt-l");
@@ -297,33 +271,20 @@ describe("CreatingPage", () => {
 
   it("draws the same page when the same attempt is mounted again, as after a reload", async () => {
     const first = mountLiveAttempt("create-attempt-r", "CREATING_WORKSPACE");
-    await vi.waitFor(() => expect(first.seedPosts).toHaveLength(1));
+    await vi.waitFor(() => expect(first.logSources).toHaveLength(1));
     const firstText = shownText(first.render());
     (first.page.onremove as () => void).call(first.page);
 
     const second = mountLiveAttempt("create-attempt-r", "CREATING_WORKSPACE");
-    await vi.waitFor(() => expect(second.seedPosts).toHaveLength(1));
+    await vi.waitFor(() => expect(second.logSources).toHaveLength(1));
     expect(shownText(second.render())).toBe(firstText);
     expect(firstText).toContain("Welcome, Gleb!");
     (second.page.onremove as () => void).call(second.page);
   });
 
-  it("enters under the cover only once the workspace has its seed, and says it is ready when its chat is on screen", async () => {
-    const { page, entered, focusRequests, landings, seedPosts, settleSeed } = mountLiveAttempt(
-      "create-attempt-d",
-      "DONE",
-    );
-    // Asked once the page knew the attempt was live, and again once it was done.
-    await vi.waitFor(() => expect(seedPosts).toHaveLength(2));
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(entered).toEqual([]);
-    expect(firstRunCover.state).toBeNull();
-
-    // The seed is what tells the workspace to play its arrival, so the workspace is entered only after it.
-    settleSeed();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(entered).toEqual(["agent-0123abcd"]);
-    expect(focusRequests).toEqual([["agent-0123abcd", "agent-seeded"]]);
+  it("enters under the cover as soon as the create is done, and says it is ready when a chat of the workspace's is on screen", async () => {
+    const { page, entered, landings, otherRequests } = mountLiveAttempt("create-attempt-d", "DONE");
+    await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
     expect(firstRunCover.state).toEqual({
       createAttemptId: "create-attempt-d",
       heading: "Welcome, Gleb!",
@@ -332,17 +293,34 @@ describe("CreatingPage", () => {
     });
     (page.onremove as () => void).call(page);
 
-    // Only the seeded chat's own report makes the cover ready.
-    welcomeChatArrival.noteChatOnScreen("agent-99999999");
-    await vi.advanceTimersByTimeAsync(0);
+    // The workspace's desktop is drawn well before its first chat, and the cover stays over it.
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(firstRunCover.state?.isReady).toBe(false);
-    welcomeChatArrival.noteChatOnScreen("agent-seeded");
+    welcomeChatArrival.noteChatOnScreen();
     await vi.advanceTimersByTimeAsync(0);
     expect(firstRunCover.state?.isReady).toBe(true);
     expect(landings).toEqual([{ landing: "ON_SCREEN", waited_ms: expect.any(Number) }]);
+    expect(otherRequests).toEqual([]);
   });
 
-  it("hands what installing the workspace's app came to on to the cover, and asks for the seed with no body still", async () => {
+  it("keeps the cover of a platform with no computer up until the workspace reports its provider page, and records no landing", async () => {
+    const real = current.getPlatform();
+    vi.spyOn(current, "getPlatform").mockReturnValue(withCapabilities(real, { hasComputer: false }));
+    const { page, entered, landings } = mountLiveAttempt("create-attempt-own", "DONE");
+    await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
+    expect(firstRunCover.state).toMatchObject({ createAttemptId: "create-attempt-own", isReady: false });
+    (page.onremove as () => void).call(page);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(firstRunCover.state?.isReady).toBe(false);
+    welcomeChatArrival.noteProviderChooserOnScreen();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstRunCover.state?.isReady).toBe(true);
+    // The landing is the user's computer's to record.
+    expect(landings).toEqual([]);
+  });
+
+  it("hands what installing the workspace's app came to on to the cover", async () => {
     const appInstall = {
       result: "COLLISION",
       message: "The app wasn't installed: something in the workspace already uses a name it needs.",
@@ -358,24 +336,6 @@ describe("CreatingPage", () => {
       appInstall,
       isReady: false,
     });
-    // The seed's body is the desktop client's: it adds the app's turn and first message itself.
-    expect(mounted.seedPosts.map((post) => post?.body)).toEqual([undefined, undefined]);
-  });
-
-  it("says it is ready at once when the seed definitively fails, and records why", async () => {
-    const { page, entered, focusRequests, landings, seedPosts, failSeed } = mountLiveAttempt(
-      "create-attempt-s",
-      "DONE",
-    );
-    await vi.waitFor(() => expect(seedPosts).toHaveLength(2));
-
-    failSeed();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(entered).toEqual(["agent-0123abcd"]);
-    expect(firstRunCover.state?.isReady).toBe(true);
-    expect(focusRequests).toEqual([]);
-    expect(landings).toEqual([{ landing: "SEED_FAILED", waited_ms: expect.any(Number) }]);
-    (page.onremove as () => void).call(page);
   });
 
   it("says it is ready once the provider chooser is on screen", async () => {
@@ -393,20 +353,20 @@ describe("CreatingPage", () => {
     const mounted = mountLiveAttempt("create-attempt-t", "DONE");
     await runToEntry(mounted);
 
-    await vi.advanceTimersByTimeAsync(WELCOME_CHAT_WAIT_BOUND_MS - 1000);
+    // The wait began as the workspace was entered, a moment before this.
+    await vi.advanceTimersByTimeAsync(WELCOME_CHAT_WAIT_BOUND_MS - 5_000);
     expect(firstRunCover.state?.isReady).toBe(false);
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(firstRunCover.state?.isReady).toBe(true);
     expect(mounted.landings).toEqual([{ landing: "TIMED_OUT", waited_ms: expect.any(Number) }]);
   });
 
-  it("asks for the seed while the workspace is still being built, so leaving the page cannot lose it", async () => {
-    const { page, entered, seedPosts } = mountLiveAttempt("create-attempt-f", "CREATING_WORKSPACE");
+  it("neither enters a workspace nor raises the cover when the page is left while the workspace is being built", async () => {
+    const { page, entered, logSources } = mountLiveAttempt("create-attempt-f", "CREATING_WORKSPACE");
 
-    await vi.waitFor(() => expect(seedPosts).toHaveLength(1));
+    await vi.waitFor(() => expect(logSources).toHaveLength(1));
     await vi.advanceTimersByTimeAsync(30_000);
     (page.onremove as () => void).call(page);
-    expect(seedPosts).toHaveLength(1);
     expect(entered).toEqual([]);
     expect(firstRunCover.state).toBeNull();
   });
@@ -689,6 +649,85 @@ describe("CreatingPage", () => {
     );
   });
 
+  it("says a workspace that did not take its settings was made, offers to keep or remove it, and removes it on Discard", async () => {
+    vi.useFakeTimers();
+    const requested: string[] = [];
+    const { render } = await mountRecord(
+      "create-attempt-s",
+      recordWith("create-attempt-s", {
+        error: "The new workspace could not apply the settings it was created with: timezone: 'Nowhere' is not a timezone",
+        error_kind: "SETTINGS_NOT_CONFIRMED",
+      }),
+      (url, init) => {
+        requested.push(`${init?.method ?? "GET"} ${url}`);
+        if (url.endsWith("/discard")) return jsonResponse({ operation_id: "create-attempt-s" }, 202);
+        // The backend destroys the workspace as any workspace is destroyed and
+        // forgets the attempt at once, so the discard has nothing left to read.
+        return jsonResponse({ error: "Unknown operation create-attempt-s" }, 404);
+      },
+    );
+    const shell = registerShell();
+    const routed = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+
+    const view = render();
+    expect(allText(shownById(view, "error-message"))).toBe(
+      "workspace-create-attempt-s was created, but it didn't take the settings it was created with.  " +
+        "Select Dismiss to keep it : Imbue Studio writes its settings when you open it, and its Backups page " +
+        "turns its backups on.  Select Discard to remove it. ",
+    );
+    // The workspace's own reason is behind See details, not in the sentence.
+    expect(failureDetailsIn(view, "failure-view")).toContain("'Nowhere' is not a timezone");
+    // No Retry: the workspace exists, and holds its name.
+    expect([...failureActions(view).keys()]).toEqual(["Dismiss", "Discard"]);
+
+    failureActions(view).get("Discard")?.onclick();
+    expect(shownText(render())).toContain("Removing workspace-create-attempt-s…");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(routed).toHaveBeenCalledWith(shell.hubRoute(), undefined, undefined);
+    expect(requested).toEqual([
+      "POST /api/v1/workspaces/create-attempts/create-attempt-s/discard",
+      "GET /api/v1/workspaces/operations/create-attempt-discard/create-attempt-s",
+    ]);
+  });
+
+  it("keeps a made workspace's ways forward beside the report of a discard that could not start", async () => {
+    const { render } = await mountRecord(
+      "create-attempt-u",
+      recordWith("create-attempt-u", { error_kind: "SETTINGS_NOT_CONFIRMED" }),
+      (url) =>
+        url.endsWith("/discard")
+          ? jsonResponse({ error: "CreateAttempt management not configured" }, 501)
+          : jsonResponse({}),
+    );
+    const routed = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+
+    failureActions(render()).get("Discard")?.onclick();
+    await vi.waitFor(() => expect(failureNoticeIn(render(), "discard-failed")).toBeDefined());
+    expect(shownText(render())).toContain("Imbue Studio couldn't remove what was left of workspace-create-attempt-u");
+    const actions = (attrsOf(failureNoticeIn(render(), "discard-failed") ?? {}).actions ?? []) as ErrorAction[];
+    expect(actions.map((action) => action.label)).toEqual(["Dismiss", "Discard"]);
+    expect(routed).not.toHaveBeenCalled();
+  });
+
+  it("says a workspace too new for this app was made, and offers the update before keeping or removing it", async () => {
+    await withMindsNative({}, async () => {
+      const { render } = await mountRecord(
+        "create-attempt-v",
+        recordWith("create-attempt-v", {
+          error: "This workspace is on a newer version than this copy of Imbue Studio can work with.",
+          error_kind: "WORKSPACE_TOO_NEW",
+        }),
+      );
+      const view = render();
+      expect(allText(shownById(view, "error-message"))).toContain(
+        "workspace-create-attempt-v was created. This workspace is on a newer version than this copy of " +
+          "Imbue Studio can work with. Update Imbue Studio, then try again.",
+      );
+      expect([...failureActions(view).keys()]).toEqual(["Update Imbue Studio", "Dismiss", "Discard"]);
+    });
+  });
+
   it("stays on the page through a discard and leaves only once the discard has finished", async () => {
     vi.useFakeTimers();
     const statuses = [
@@ -881,7 +920,6 @@ describe("CreatingPage", () => {
     };
     vi.stubGlobal("EventSource", InertEventSource);
     vi.stubGlobal("fetch", (url: string) => {
-      if (url.endsWith("/welcome-chat")) return Promise.resolve(jsonResponse({ chat_id: "" }, 202));
       if (url.startsWith("/ui/api/create/attempts/"))
         return Promise.resolve(jsonResponse(liveDetail(createAttemptId, isFirstWorkspace)));
       return Promise.resolve(jsonResponse({ status: "CREATING_WORKSPACE", progress }));
@@ -939,17 +977,5 @@ describe("CreatingPage", () => {
 
     expect(routed).toHaveBeenCalledWith("/creating/create-attempt-z");
     expect(retryFormAttrs(render())).toBeUndefined();
-  });
-
-  it("neither enters the workspace nor raises the cover when the page is left before the seed answers", async () => {
-    const { page, entered, seedPosts, settleSeed } = mountLiveAttempt("create-attempt-g", "DONE");
-    await vi.waitFor(() => expect(seedPosts).toHaveLength(2));
-    (page.onremove as () => void).call(page);
-
-    settleSeed();
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(entered).toEqual([]);
-    expect(firstRunCover.state).toBeNull();
   });
 });

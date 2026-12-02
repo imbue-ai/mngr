@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# mngr_common_transcript_lib.sh -- Shared primitives for common-transcript converters.
+# mngr_common_transcript_lib.sh -- Shared primitives for transcript poll loops.
 #
 # Sourced by per-agent common_transcript.sh converters (claude, antigravity,
-# codex) and by the turn-end hooks that flush them (claude's
+# codex), by the claude, antigravity and codex stream_transcript.sh raw
+# streamers, and by the turn-end hooks that flush them (claude's
 # wait_for_stop_hook.sh, antigravity's statusline.sh, codex's
-# clear_active_marker.sh and subagent_stopped.sh). Centralizes the parts of
-# common-transcript
-# handling that are structurally identical regardless of the agent's native
-# session schema:
+# clear_active_marker.sh and subagent_stopped.sh). Centralizes the parts of transcript handling that are
+# structurally identical regardless of the agent's native session schema:
 #
 #   - mngr_common_transcript_acquire_lock
 #       Block until the per-agent convert lock is held, then return 0. Returns 1
@@ -40,11 +39,28 @@
 #       as a per-pass MNGR_CONVERT_LOCK_TIMEOUT rather than a `timeout(1)`
 #       wrapper so it stays portable to macOS, which has no `timeout` binary.
 #
+#   - mngr_common_transcript_mark_pass STAMP_FILE
+#   - mngr_common_transcript_changed_since STAMP_FILE FILE...
+#       Let a poll loop skip a pass when nothing it reads has changed, without
+#       starting a process. A pass marks STAMP_FILE before it reads anything;
+#       the next cycle runs a pass only if some FILE is not strictly older than
+#       that mark. Under gVisor every process start costs tens of milliseconds of
+#       CPU, so a loop that forks on every idle cycle costs an agent a steady
+#       slice of a core while it does nothing.
+#
+#   - mngr_common_transcript_open_poll_wait
+#   - mngr_common_transcript_poll_wait SECONDS
+#       Wait SECONDS (a whole number) between poll cycles without starting a
+#       process: a timed `read` on a FIFO nobody writes to, falling back to
+#       `sleep` where the FIFO cannot be used. A loop opens the FIFO before its
+#       first cycle (the first wait opens it otherwise), which starts the only
+#       processes the waits need.
+#
 # Requires MNGR_AGENT_STATE_DIR. The lock is per-agent (exactly one converter
 # runs per agent), so a single lock dir under the state dir is sufficient.
-# Nothing runs at source time and the env is only read inside the functions, so
-# sourcing this lib can never fail -- even from a context that has not yet
-# validated MNGR_AGENT_STATE_DIR.
+# Sourcing only defines functions and the poll wait's state variable, and the
+# env is only read inside the functions, so sourcing this lib can never fail --
+# even from a context that has not yet validated MNGR_AGENT_STATE_DIR.
 
 _mngr_common_transcript_lock_dir() {
     printf '%s/.common_transcript_convert.lock' "${MNGR_AGENT_STATE_DIR}"
@@ -71,6 +87,66 @@ mngr_common_transcript_acquire_lock() {
 
 mngr_common_transcript_release_lock() {
     rmdir "$(_mngr_common_transcript_lock_dir)" 2>/dev/null || true
+}
+
+mngr_common_transcript_mark_pass() {
+    # Written with data rather than only truncated: a truncate that leaves the
+    # size unchanged need not move the mtime on every filesystem.
+    printf '\n' > "$1"
+}
+
+mngr_common_transcript_changed_since() {
+    local stamp_file="$1"
+    shift
+    if [ ! -e "$stamp_file" ]; then
+        return 0
+    fi
+    # Only a strictly older file counts as unchanged. A write in the same
+    # mtime tick as the mark (filesystems under gVisor keep coarse mtimes) reads
+    # as changed, and the pass that follows re-marks in a later tick.
+    local watched_file
+    for watched_file in "$@"; do
+        if [ -e "$watched_file" ] && ! [ "$stamp_file" -nt "$watched_file" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Whether mngr_common_transcript_poll_wait has its FIFO open on descriptor 7 (a
+# literal: macOS's bash 3.2 cannot redirect a descriptor held in a variable):
+# "" until the first wait, then "yes" or "no".
+_MNGR_POLL_WAIT_FD_OPEN=""
+
+mngr_common_transcript_open_poll_wait() {
+    # Private to this process and unlinked once open, so no FIFO is left in the
+    # state dir for a copy or backup of it to trip over.
+    local fifo="${MNGR_AGENT_STATE_DIR}/.poll_wait.$$.fifo"
+    _MNGR_POLL_WAIT_FD_OPEN=no
+    # Opened read-write, so this process holds a writer and a read can only end
+    # by timing out, never at end-of-file.
+    if mkfifo "$fifo" && exec 7<>"$fifo"; then
+        _MNGR_POLL_WAIT_FD_OPEN=yes
+    fi 2>/dev/null
+    rm -f "$fifo"
+}
+
+mngr_common_transcript_poll_wait() {
+    local seconds="$1"
+    if [ -z "$_MNGR_POLL_WAIT_FD_OPEN" ]; then
+        mngr_common_transcript_open_poll_wait
+    fi
+    if [ "$_MNGR_POLL_WAIT_FD_OPEN" = yes ]; then
+        local started_at="$SECONDS"
+        read -r -t "$seconds" -u 7 _ || true
+        if [ "$SECONDS" -ne "$started_at" ]; then
+            return 0
+        fi
+        # The read returned before a second boundary passed, so it did not wait:
+        # stop trusting the FIFO rather than spin.
+        _MNGR_POLL_WAIT_FD_OPEN=no
+    fi
+    sleep "$seconds"
 }
 
 mngr_common_transcript_flush() {

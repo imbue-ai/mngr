@@ -4,14 +4,13 @@
 // the workspace is mounted, and the answer only comes from the workspace's
 // frame after that.
 
-/** Far above a healthy create's seed and first paint, so only a chat that is not coming waits this long. */
+/** Far above a healthy create's first paint, so only a chat that is not coming waits this long. */
 export const WELCOME_CHAT_WAIT_BOUND_MS = 45_000;
 
 /** How the wait ended; the values are what the desktop client's landing route takes. */
 export type WelcomeChatLanding =
   | "ON_SCREEN"
   | "PROVIDER_CHOOSER_ON_SCREEN"
-  | "SEED_FAILED"
   | "NO_CHAT_REPORT"
   | "TIMED_OUT";
 
@@ -22,9 +21,6 @@ export interface WorkspaceReporting {
 }
 
 interface ArrivalWait {
-  chatId: string | null;
-  isWorkspaceSilent: boolean;
-  readonly onScreenChatIds: Set<string>;
   readonly settle: (landing: WelcomeChatLanding | null) => void;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -44,63 +40,40 @@ export class WelcomeChatArrival {
   }
 
   /**
-   * Wait for the chat `seed` names, or the provider chooser, to be reported on screen. `seed`
-   * answers null for a seed that failed. Resolves with how the wait ended, or null when it was
-   * cancelled or a later one took over.
+   * Wait for a new workspace's provider chooser, or the first chat it opens, to be reported on screen. Nobody here
+   * knows that chat's id, so any chat of the workspace's on screen is it. A workspace that announces it reports
+   * neither ends the wait, since nothing more will come from it. Resolves with how the wait ended, or null when it
+   * was cancelled or a later one took over.
    */
-  begin(seed: Promise<string | null>): Promise<WelcomeChatLanding | null> {
-    this.cancel();
+  begin(): Promise<WelcomeChatLanding | null> {
     return new Promise((resolve) => {
-      const wait: ArrivalWait = {
-        chatId: null,
-        isWorkspaceSilent: false,
-        onScreenChatIds: new Set<string>(),
-        settle: resolve,
-        timer: null,
-      };
+      this.cancel();
+      const wait: ArrivalWait = { settle: resolve, timer: null };
       this.wait = wait;
       wait.timer = this.setTimer(() => this.finish(wait, "TIMED_OUT"), WELCOME_CHAT_WAIT_BOUND_MS);
-      void seed.then((chatId) => {
-        if (chatId === null) {
-          this.finish(wait, "SEED_FAILED");
-          return;
-        }
-        wait.chatId = chatId;
-        this.finishIfAnswered(wait);
-      });
     });
   }
 
-  noteChatOnScreen(chatId: string): void {
-    if (this.wait === null) return;
-    this.wait.onScreenChatIds.add(chatId);
-    this.finishIfAnswered(this.wait);
+  noteChatOnScreen(): void {
+    if (this.wait !== null) this.finish(this.wait, "ON_SCREEN");
   }
 
   /**
    * The provider chooser is on screen. The user's next step is to pick a provider whichever chat is
-   * behind it, so the wait ends without the seed's answer.
+   * behind it, so the wait ends without a chat's report.
    */
   noteProviderChooserOnScreen(): void {
     if (this.wait !== null) this.finish(this.wait, "PROVIDER_CHOOSER_ON_SCREEN");
   }
 
-  /** The workspace's page announced itself; one that does not promise the chat report will never send it. */
+  /** The workspace's page announced itself; one that promises neither report will never send one. */
   noteWorkspaceReady(reporting: WorkspaceReporting): void {
-    const wait = this.wait;
-    if (wait === null || reporting.reportsChatOnScreen) return;
-    wait.isWorkspaceSilent = true;
-    this.finishIfAnswered(wait);
+    if (this.wait === null || reporting.reportsChatOnScreen || reporting.reportsProviderChooserOnScreen) return;
+    this.finish(this.wait, "NO_CHAT_REPORT");
   }
 
   cancel(): void {
     if (this.wait !== null) this.finish(this.wait, null);
-  }
-
-  private finishIfAnswered(wait: ArrivalWait): void {
-    if (wait.chatId === null) return;
-    if (wait.onScreenChatIds.has(wait.chatId)) this.finish(wait, "ON_SCREEN");
-    else if (wait.isWorkspaceSilent) this.finish(wait, "NO_CHAT_REPORT");
   }
 
   private finish(wait: ArrivalWait, landing: WelcomeChatLanding | null): void {

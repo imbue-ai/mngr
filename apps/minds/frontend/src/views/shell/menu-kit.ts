@@ -140,3 +140,23 @@ export function menuActionRow(
     [m(Icon16, { name: options.icon, extra: "shrink-0" }), m("span", { class: "flex-1 truncate" }, options.label)],
   );
 }
+
+/** An icon-and-label row that leaves the app for another page of its site. `onclick` runs as the browser follows
+ * the link. */
+export function menuLinkRow(
+  highlight: MenuHighlight,
+  options: { id: string; navKey: string; icon: IconName; label: string; href: string; onclick: () => void },
+): m.Children {
+  return m(
+    "a",
+    {
+      role: "menuitem",
+      id: options.id,
+      href: options.href,
+      ...highlight.rowAttrs(options.navKey),
+      class: highlight.rowClass(MENU_ROW_CLASS + " no-underline", options.navKey),
+      onclick: options.onclick,
+    },
+    [m(Icon16, { name: options.icon, extra: "shrink-0" }), m("span", { class: "flex-1 truncate" }, options.label)],
+  );
+}

@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from imbue.minds.desktop_client.default_workspace_template_worktree import _current_mngr_branch
+from imbue.minds.desktop_client.default_workspace_template_worktree import choose_paired_template_ref
 from imbue.minds.desktop_client.default_workspace_template_worktree import (
     materialize_paired_default_workspace_template_worktree,
 )
@@ -63,3 +64,21 @@ def test_materialize_names_a_detached_tree_by_its_commit(tmp_path: Path) -> None
 
     assert materialized.ref == head
     assert materialized.commit == head
+
+
+@pytest.mark.parametrize(
+    ("template_branches", "expected"),
+    [
+        ({"mngr/feature", "mngr/web-testing", "main"}, "mngr/feature"),
+        ({"mngr/web-testing", "main"}, "mngr/web-testing"),
+        ({"main"}, "main"),
+    ],
+)
+def test_the_paired_template_is_the_feature_branch_then_the_base_branch_then_main(
+    template_branches: set[str], expected: str
+) -> None:
+    assert choose_paired_template_ref(("mngr/feature", "mngr/web-testing"), template_branches.__contains__) == expected
+
+
+def test_outside_a_pull_request_the_paired_template_falls_back_to_main() -> None:
+    assert choose_paired_template_ref(("mngr/feature", None), {"mngr/web-testing", "main"}.__contains__) == "main"

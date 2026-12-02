@@ -55,6 +55,8 @@ SYSTEM_SERVICES_AGENT_NAME: Final[str] = "system-services"
 # It lives on the ``system-services`` (primary) agent. The host's normalized
 # slug name lives on the host itself, not in a label.
 WORKSPACE_DISPLAY_NAME_LABEL: Final[str] = "workspace_display_name"
+# The label on a workspace's primary agent that holds its accent colour.
+WORKSPACE_COLOR_LABEL: Final[str] = "color"
 # Stamped ``true`` on a workspace's primary agent when its create restricted the host's outbound
 # network (Modal's ``--offline`` / ``--cidr-allowlist``); the desktop's relay broker refuses such
 # a workspace a TURN credential (specs/turn-relay/spec.md, section 3).
@@ -72,6 +74,22 @@ INSTANCE_TYPE_LABEL: Final[str] = "instance_type"
 # chat's newest member.
 CHAT_ID_LABEL: Final[str] = "chat_id"
 CHAT_SEQ_LABEL: Final[str] = "chat_seq"
+
+# The states in which a host's machine is not there to be opened. A host that could not be observed
+# (``UNKNOWN``, ``UNAUTHENTICATED``) is not among them, since it may well be up, and whatever fails against it
+# says what is wrong.
+DOWN_HOST_STATES: Final[frozenset[HostState]] = frozenset(
+    {
+        HostState.BUILDING,
+        HostState.STARTING,
+        HostState.STOPPING,
+        HostState.STOPPED,
+        HostState.PAUSED,
+        HostState.CRASHED,
+        HostState.FAILED,
+        HostState.DESTROYED,
+    }
+)
 
 
 class AgentDisplayInfo(FrozenModel):
@@ -147,8 +165,8 @@ class ServiceLogRecord(FrozenModel):
     display_name: str = Field(
         default="",
         description=(
-            "What users read for the app, from its manifest. Empty for a service registered without one "
-            "(owner-exec, the vm exec service), and for a workspace whose template predates the field; "
+            "What users read for the app, from its manifest. Empty for a service registered without one, "
+            "and for a workspace whose template predates the field; "
             "callers fall back to the service name."
         ),
     )
@@ -1933,7 +1951,7 @@ class MngrCliBackendResolver(BackendResolverInterface):
     def _discovery_workspace_color_locked(self, agent_id: AgentId) -> str | None:
         """Return the color from the discovery snapshot alone (ignoring any override). Must hold self._lock."""
         for agent in agents_named_by_id(self._agents_result.discovered_agents, agent_id):
-            raw = agent.labels.get("color")
+            raw = agent.labels.get(WORKSPACE_COLOR_LABEL)
             if raw is None:
                 return None
             normalized = normalize_workspace_color(raw)
@@ -1982,7 +2000,7 @@ class MngrCliBackendResolver(BackendResolverInterface):
             for agent in self._agents_result.discovered_agents:
                 if agent.agent_id == agent_id:
                     found = True
-                    new_labels = {**agent.labels, "color": color_hex}
+                    new_labels = {**agent.labels, WORKSPACE_COLOR_LABEL: color_hex}
                     new_certified_data = {**agent.certified_data, "labels": new_labels}
                     updated_agents.append(
                         agent.model_copy_update(to_update(agent.field_ref().certified_data, new_certified_data))

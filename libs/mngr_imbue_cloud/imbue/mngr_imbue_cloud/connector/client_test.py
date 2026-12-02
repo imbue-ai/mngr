@@ -9,6 +9,7 @@ import ast
 import inspect
 import json as _json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx2
@@ -33,6 +34,7 @@ from imbue.mngr_imbue_cloud.connector.client import create_litellm_key_rotating_
 from imbue.mngr_imbue_cloud.connector.testing import make_jwt_expiring_in
 from imbue.mngr_imbue_cloud.connector.testing import make_jwt_with_payload
 from imbue.mngr_imbue_cloud.data_types import LeaseAttributes
+from imbue.mngr_imbue_cloud.data_types import SyncRekeyRequest
 from imbue.mngr_imbue_cloud.data_types import VerificationEmailSendResult
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAccountDeletedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAccountError
@@ -49,15 +51,24 @@ from imbue.mngr_imbue_cloud.errors import ImbueCloudBucketNotFoundError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudCleanupGrantBudgetError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudClientTooOldError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudConnectorError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudDataKeyError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudDefaultKeyRotationNotInProgressError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudDefaultKeyUnavailableError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudDocumentLimitError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudDocumentNotFoundError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudEmailNotVerifiedError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyBundleChangedError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyBundleExistsError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudKeyNotCurrentError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudLeaseUnavailableError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudMasterPasswordRequiredError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudPlanRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudQuotaExceededError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudRateLimitedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudRecordFormatTooNewError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSealedBlobsChangedError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSealedBlobsRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudShareError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudShareRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudSyncConflictError
@@ -74,7 +85,9 @@ from imbue.mngr_imbue_cloud.errors import WorkspaceHasNoStopError
 from imbue.mngr_imbue_cloud.errors import WorkspaceStopKindRouteUnavailableError
 from imbue.mngr_imbue_cloud.errors import WorkspacesEndpointUnavailableError
 from imbue.mngr_imbue_cloud.errors import workspace_hold_message_in
+from imbue.mngr_imbue_cloud.wire_types import BackupRepositoryCredentials
 from imbue.mngr_imbue_cloud.wire_types import BackupStorageMode
+from imbue.mngr_imbue_cloud.wire_types import DefaultKeyRotationSweepBatch
 from imbue.mngr_imbue_cloud.wire_types import InvitationOutcome
 from imbue.mngr_imbue_cloud.wire_types import LiteLLMKeyInfo
 from imbue.mngr_imbue_cloud.wire_types import LiteLLMKeyMaterial
@@ -85,8 +98,10 @@ from imbue.mngr_imbue_cloud.wire_types import ShareGrantedVia
 from imbue.mngr_imbue_cloud.wire_types import ShareResponseKind
 from imbue.mngr_imbue_cloud.wire_types import ShareStatus
 from imbue.mngr_imbue_cloud.wire_types import SyncDocument
+from imbue.mngr_imbue_cloud.wire_types import SyncDocumentPush
 from imbue.mngr_imbue_cloud.wire_types import SyncKeyBundle
 from imbue.mngr_imbue_cloud.wire_types import SyncWorkspaceRecord
+from imbue.mngr_imbue_cloud.wire_types import SyncWorkspaceRecordPush
 from imbue.mngr_imbue_cloud.wire_types import WorkspaceStatus
 from imbue.mngr_imbue_cloud.wire_types import WorkspaceStopKind
 
@@ -1450,6 +1465,29 @@ def test_put_sync_record_uses_the_workspace_keyed_route(monkeypatch: pytest.Monk
     assert stored.revision == 1
 
 
+def test_put_sync_record_sends_only_the_fields_the_record_was_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The connector keeps its stored value for a field a request leaves out, and clears one sent as null."""
+    sent_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json=_sync_record_json())
+
+    client = _install_mock_httpx(monkeypatch, handler)
+    given = {
+        "host_id": "host-1",
+        "agent_id": "agent-1",
+        "display_name": "renamed",
+        "provider_kind": "lima",
+        "state": "active",
+        "color": None,
+        "revision": 2,
+    }
+    client.put_sync_record(SecretStr("tok"), SyncWorkspaceRecord.model_validate(given))
+
+    assert sent_bodies == [given]
+
+
 def test_put_sync_record_falls_back_to_the_host_route_on_an_older_connector(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1685,6 +1723,7 @@ def test_put_sync_document_maps_the_format_refusal_to_its_typed_error(monkeypatc
     with pytest.raises(ImbueCloudRecordFormatTooNewError) as exc_info:
         client.put_sync_document(SecretStr("tok"), SyncDocument.model_validate(_sync_document_json(revision=2)))
     assert str(exc_info.value) == "update the app to modify it"
+    assert exc_info.value.stored_record == _sync_document_json()
 
 
 def test_put_sync_document_maps_the_limit_refusal_to_its_typed_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1787,6 +1826,469 @@ def test_sync_records_auth_error_raises(monkeypatch: pytest.MonkeyPatch) -> None
     client = _install_mock_httpx(monkeypatch, handler)
     with pytest.raises(ImbueCloudAuthError):
         client.list_sync_records(SecretStr("bad"))
+
+
+# The account's data key (the default key, the bundle's conditions, sealed blobs, the rekey)
+
+_KEY_CHECK = "a2V5LWNoZWNrLXZhbHVlLW9mLXRoZS1kYXRhLWtleS0zMg=="
+# A wrapped key whose base64 holds every character a query string would mangle unencoded.
+_WRAPPED_DEK_WITH_RESERVED_CHARACTERS = "d3Jh+cHBl/ZA=="
+
+
+def _key_bundle_json() -> dict[str, object]:
+    return {
+        "kdf_salt": "c2FsdHNhbHRzYWx0c2FsdA==",
+        "kdf_time_cost": 3,
+        "kdf_memory_kib": 65536,
+        "kdf_parallelism": 4,
+        "wrapped_dek": "d3JhcHBlZA==",
+        "key_epoch": 1,
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }
+
+
+def _data_key_refusal(code: str, **named: object) -> httpx2.Response:
+    return httpx2.Response(409, json={"detail": {"code": code, "message": f"refused: {code}", **named}})
+
+
+def test_get_key_bundle_parses_a_bundle_with_and_without_a_key_check() -> None:
+    answers = [_key_bundle_json(), {**_key_bundle_json(), "key_check": _KEY_CHECK}]
+    client = _make_transport_client(lambda request: httpx2.Response(200, json=answers.pop(0)))
+
+    without_check = client.get_key_bundle(SecretStr("tok"))
+    with_check = client.get_key_bundle(SecretStr("tok"))
+
+    assert without_check is not None and without_check.key_check is None
+    assert with_check is not None and with_check.key_check == _KEY_CHECK
+
+
+def test_put_key_bundle_sends_the_key_check_it_was_given() -> None:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json={"status": "ok"})
+
+    client = _make_transport_client(handler)
+    client.put_key_bundle(
+        SecretStr("tok"), SyncKeyBundle.model_validate({**_key_bundle_json(), "key_check": _KEY_CHECK})
+    )
+    client.put_key_bundle(SecretStr("tok"), SyncKeyBundle.model_validate(_key_bundle_json()))
+
+    assert seen_bodies[0]["key_check"] == _KEY_CHECK
+    # A bundle that names no check value must store none, which a null does as well as an absent member.
+    assert seen_bodies[1].get("key_check") is None
+
+
+def test_put_key_bundle_sends_no_condition_unless_asked() -> None:
+    seen_queries: list[bytes] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_queries.append(request.url.query)
+        return httpx2.Response(200, json={"status": "ok"})
+
+    _make_transport_client(handler).put_key_bundle(SecretStr("tok"), SyncKeyBundle.model_validate(_key_bundle_json()))
+
+    assert seen_queries == [b""]
+
+
+def test_put_key_bundle_create_only_sends_if_absent_and_types_the_refusal() -> None:
+    seen_queries: list[bytes] = []
+    answers = [httpx2.Response(200, json={"status": "ok"}), _data_key_refusal("bundle_exists")]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "PUT"
+        assert request.url.path == "/sync/bundle"
+        seen_queries.append(request.url.query)
+        return answers.pop(0)
+
+    client = _make_transport_client(handler)
+    bundle = SyncKeyBundle.model_validate(_key_bundle_json())
+    client.put_key_bundle(SecretStr("tok"), bundle, is_create_only=True)
+    with pytest.raises(ImbueCloudKeyBundleExistsError) as exc_info:
+        client.put_key_bundle(SecretStr("tok"), bundle, is_create_only=True)
+
+    assert seen_queries == [b"if_absent=true", b"if_absent=true"]
+    assert str(exc_info.value) == "refused: bundle_exists"
+    assert exc_info.value.code == "bundle_exists"
+
+
+def test_put_key_bundle_sends_the_expected_wrapped_key_percent_encoded_and_types_the_refusal() -> None:
+    seen_urls: list[httpx2.URL] = []
+    answers = [httpx2.Response(200, json={"status": "ok"}), _data_key_refusal("bundle_changed")]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_urls.append(request.url)
+        return answers.pop(0)
+
+    client = _make_transport_client(handler)
+    bundle = SyncKeyBundle.model_validate(_key_bundle_json())
+    client.put_key_bundle(SecretStr("tok"), bundle, expected_wrapped_dek=_WRAPPED_DEK_WITH_RESERVED_CHARACTERS)
+    with pytest.raises(ImbueCloudKeyBundleChangedError) as exc_info:
+        client.put_key_bundle(SecretStr("tok"), bundle, expected_wrapped_dek=_WRAPPED_DEK_WITH_RESERVED_CHARACTERS)
+
+    # A "+" left bare would reach the connector as a space, and the comparison would never match.
+    assert seen_urls[0].query == b"if_wrapped_dek=d3Jh%2BcHBl%2FZA%3D%3D"
+    assert seen_urls[0].params["if_wrapped_dek"] == _WRAPPED_DEK_WITH_RESERVED_CHARACTERS
+    assert exc_info.value.code == "bundle_changed"
+
+
+def test_a_conditional_bundle_write_is_not_sent_again_after_a_read_error() -> None:
+    attempts: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        attempts.append(request.url.query.decode())
+        raise httpx2.ReadError("connection reset after the request was sent")
+
+    client = _make_transport_client(handler)
+    with pytest.raises(ImbueCloudSyncError, match="could not reach"):
+        client.put_key_bundle(SecretStr("tok"), SyncKeyBundle.model_validate(_key_bundle_json()), is_create_only=True)
+
+    # A second attempt would meet the bundle its own first attempt stored and be refused as bundle_exists.
+    assert attempts == ["if_absent=true"]
+
+
+def test_get_default_key_returns_the_key_the_connector_derives() -> None:
+    default_key = "ZGVmYXVsdC1rZXktb2YtdGhlLWFjY291bnQtMzItYnl0ZXM="
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/sync/default-key"
+        assert request.headers["authorization"] == "Bearer tok"
+        return httpx2.Response(200, json={"default_key": default_key}, headers={"Cache-Control": "no-store"})
+
+    answer = _make_transport_client(handler).get_default_key(SecretStr("tok"))
+
+    assert answer.default_key.get_secret_value() == default_key
+    # The key never appears where a model is printed or logged.
+    assert default_key not in repr(answer)
+
+
+def test_get_default_key_types_the_refusal_of_a_connector_with_no_secret() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            503,
+            json={
+                "detail": {
+                    "code": "default_key_unavailable",
+                    "message": "This server cannot derive the account's default key.",
+                }
+            },
+        )
+
+    with pytest.raises(ImbueCloudDefaultKeyUnavailableError) as exc_info:
+        _make_transport_client(handler).get_default_key(SecretStr("tok"))
+    assert str(exc_info.value) == "This server cannot derive the account's default key."
+    assert exc_info.value.code == "default_key_unavailable"
+
+
+def test_get_default_key_keeps_an_auth_outage_apart_from_a_missing_secret() -> None:
+    client = _make_transport_client(lambda request: _auth_upstream_unavailable_response("core down"))
+
+    with pytest.raises(ImbueCloudUnreachableError):
+        client.get_default_key(SecretStr("tok"))
+
+
+def test_get_default_key_quotes_nothing_of_an_answer_it_cannot_read() -> None:
+    client = _make_transport_client(lambda request: httpx2.Response(200, json={"default_key": ["not-a-string-7741"]}))
+
+    with pytest.raises(ImbueCloudSyncError) as exc_info:
+        client.get_default_key(SecretStr("tok"))
+    assert "default_key" in str(exc_info.value)
+    assert "not-a-string-7741" not in str(exc_info.value)
+
+
+def _sealed_blobs_json() -> dict[str, object]:
+    return {
+        "records": [
+            {
+                "workspace_id": "agent-1",
+                "revision": 7,
+                "provider_kind": "imbue_cloud_alice",
+                "encrypted_secrets": "c2VhbGVkLXJlY29yZA==",
+            }
+        ],
+        "documents": [
+            {"kind": "connection", "doc_id": "conn-1", "revision": 3, "encrypted_payload": "c2VhbGVkLWRvYw=="}
+        ],
+    }
+
+
+def test_list_sealed_blobs_parses_every_row_the_connector_lists() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/sync/sealed-blobs"
+        return httpx2.Response(200, json={**_sealed_blobs_json(), "added_later": True})
+
+    sealed_blobs = _make_transport_client(handler).list_sealed_blobs(SecretStr("tok"))
+
+    # The exact JSON object `mngr imbue_cloud sync sealed-blobs` prints.
+    assert sealed_blobs.model_dump(mode="json") == _sealed_blobs_json()
+
+
+def test_list_sealed_blobs_accepts_an_account_that_holds_none() -> None:
+    client = _make_transport_client(lambda request: httpx2.Response(200, json={"records": [], "documents": []}))
+
+    sealed_blobs = client.list_sealed_blobs(SecretStr("tok"))
+
+    assert sealed_blobs.records == ()
+    assert sealed_blobs.documents == ()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"records": []},
+        {"records": [{"workspace_id": "agent-1", "revision": 7}], "documents": []},
+    ],
+    ids=["a_member_missing", "one_entry_unreadable"],
+)
+def test_list_sealed_blobs_raises_rather_than_answer_a_partial_listing(body: dict[str, object]) -> None:
+    """A row missing from the listing would be a row a rekey leaves under the old key."""
+    client = _make_transport_client(lambda request: httpx2.Response(200, json=body))
+
+    with pytest.raises(ImbueCloudSyncError, match="GET /sync/sealed-blobs"):
+        client.list_sealed_blobs(SecretStr("tok"))
+
+
+def _rekey_request_json() -> dict[str, object]:
+    return {
+        "expected_wrapped_dek": None,
+        "bundle": {**_key_bundle_json(), "key_check": _KEY_CHECK},
+        "records": [{"workspace_id": "agent-1", "revision": 7, "encrypted_secrets": "cmVzZWFsZWQ="}],
+        "documents": [{"kind": "connection", "doc_id": "conn-1", "revision": 3, "encrypted_payload": None}],
+    }
+
+
+def test_rekey_account_sends_the_request_whole_and_returns_the_replaced_rows() -> None:
+    seen_bodies: list[dict[str, object]] = []
+    answer = {
+        "records": [{"workspace_id": "agent-1", "revision": 8}],
+        "documents": [{"kind": "connection", "doc_id": "conn-2", "revision": 5}],
+    }
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/sync/rekey"
+        seen_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json=answer)
+
+    result = _make_transport_client(handler).rekey_account(
+        SecretStr("tok"), SyncRekeyRequest.model_validate(_rekey_request_json())
+    )
+
+    # Every member rides the request, the nulls included: each of them means something to the connector.
+    assert seen_bodies == [_rekey_request_json()]
+    assert result.model_dump(mode="json") == answer
+
+
+def test_rekey_account_sends_a_null_bundle_to_leave_the_account_with_none() -> None:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json={"records": [], "documents": []})
+
+    request = SyncRekeyRequest.model_validate(
+        {"expected_wrapped_dek": "d3JhcHBlZA==", "bundle": None, "records": [], "documents": []}
+    )
+    result = _make_transport_client(handler).rekey_account(SecretStr("tok"), request)
+
+    assert seen_bodies == [{"expected_wrapped_dek": "d3JhcHBlZA==", "bundle": None, "records": [], "documents": []}]
+    assert result.records == ()
+    assert result.documents == ()
+
+
+def test_rekey_account_sends_the_sealing_key_check_of_a_request_that_names_its_key() -> None:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json={"records": [], "documents": []})
+
+    client = _make_transport_client(handler)
+    naming_its_key = {**_rekey_request_json(), "sealing_key_check": _KEY_CHECK}
+    client.rekey_account(SecretStr("tok"), SyncRekeyRequest.model_validate(naming_its_key))
+    client.rekey_account(SecretStr("tok"), SyncRekeyRequest.model_validate(_rekey_request_json()))
+    client.rekey_account(
+        SecretStr("tok"), SyncRekeyRequest.model_validate({**_rekey_request_json(), "sealing_key_check": None})
+    )
+
+    # A request that names no key carries no member, whether it left the member out or gave it as null.
+    assert seen_bodies == [naming_its_key, _rekey_request_json(), _rekey_request_json()]
+
+
+def test_rekey_account_types_a_changed_bundle() -> None:
+    client = _make_transport_client(lambda request: _data_key_refusal("bundle_changed"))
+
+    with pytest.raises(ImbueCloudKeyBundleChangedError) as exc_info:
+        client.rekey_account(SecretStr("tok"), SyncRekeyRequest.model_validate(_rekey_request_json()))
+    assert str(exc_info.value) == "refused: bundle_changed"
+
+
+def test_rekey_account_types_blobs_sealed_under_a_key_the_account_is_not_left_with() -> None:
+    client = _make_transport_client(lambda request: _data_key_refusal("key_not_current"))
+    request = SyncRekeyRequest.model_validate({**_rekey_request_json(), "sealing_key_check": _KEY_CHECK})
+
+    with pytest.raises(ImbueCloudKeyNotCurrentError) as exc_info:
+        client.rekey_account(SecretStr("tok"), request)
+    assert type(exc_info.value) is ImbueCloudKeyNotCurrentError
+    assert exc_info.value.code == "key_not_current"
+    assert str(exc_info.value) == "refused: key_not_current"
+
+
+@pytest.mark.parametrize(
+    ("code", "error_cls"),
+    [
+        ("blobs_changed", ImbueCloudSealedBlobsChangedError),
+        ("master_password_required", ImbueCloudMasterPasswordRequiredError),
+    ],
+)
+def test_rekey_account_types_a_refusal_over_sealed_blobs_and_carries_the_rows_it_names(
+    code: str, error_cls: type[ImbueCloudSealedBlobsRefusedError]
+) -> None:
+    client = _make_transport_client(
+        lambda request: _data_key_refusal(
+            code,
+            records=[{"workspace_id": "agent-1"}, {"workspace_id": "agent-2", "added_later": True}],
+            documents=[{"kind": "connection", "doc_id": "conn-1"}],
+        )
+    )
+
+    with pytest.raises(error_cls) as exc_info:
+        client.rekey_account(SecretStr("tok"), SyncRekeyRequest.model_validate(_rekey_request_json()))
+    assert type(exc_info.value) is error_cls
+    assert exc_info.value.code == code
+    assert str(exc_info.value) == f"refused: {code}"
+    assert exc_info.value.workspace_ids == ("agent-1", "agent-2")
+    assert exc_info.value.document_keys == (("connection", "conn-1"),)
+
+
+def test_a_sealed_blob_refusal_skips_the_named_rows_it_cannot_read() -> None:
+    client = _make_transport_client(
+        lambda request: _data_key_refusal(
+            "blobs_changed",
+            records=[{"workspace_id": "agent-1"}, {"agent_id": "agent-2"}, "agent-3"],
+            documents=[{"kind": "connection"}, {"kind": "connection", "doc_id": "conn-1"}],
+        )
+    )
+
+    with capture_loguru(level="WARNING") as log_output:
+        with pytest.raises(ImbueCloudSealedBlobsChangedError) as exc_info:
+            client.rekey_account(SecretStr("tok"), SyncRekeyRequest.model_validate(_rekey_request_json()))
+
+    assert exc_info.value.workspace_ids == ("agent-1",)
+    assert exc_info.value.document_keys == (("connection", "conn-1"),)
+    assert log_output.getvalue().count("Skipped an unreadable") == 3
+
+
+def test_rekey_account_is_not_sent_again_after_a_read_error() -> None:
+    attempt_count = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempt_count
+        attempt_count += 1
+        raise httpx2.ReadError("connection reset after the request was sent")
+
+    client = _make_transport_client(handler)
+    with pytest.raises(ImbueCloudSyncError, match="could not reach"):
+        client.rekey_account(SecretStr("tok"), SyncRekeyRequest.model_validate(_rekey_request_json()))
+
+    # A second attempt would meet the bundle its own first attempt stored and be refused as bundle_changed.
+    assert attempt_count == 1
+
+
+def test_rekey_account_reports_an_answer_it_cannot_read_as_accepted() -> None:
+    client = _make_transport_client(lambda request: httpx2.Response(200, json={"records": [{"revision": 8}]}))
+
+    with pytest.raises(ImbueCloudSyncError, match="accepted the request"):
+        client.rekey_account(SecretStr("tok"), SyncRekeyRequest.model_validate(_rekey_request_json()))
+
+
+def test_put_sync_record_sends_the_sealing_key_check_of_a_push() -> None:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json=_sync_record_json(revision=2))
+
+    client = _make_transport_client(handler)
+    given = {
+        "host_id": "host-1",
+        "agent_id": "agent-1",
+        "provider_kind": "imbue_cloud_alice",
+        "state": "active",
+        "revision": 2,
+        "encrypted_secrets": "c2VhbGVk",
+    }
+    stored = client.put_sync_record(
+        SecretStr("tok"), SyncWorkspaceRecordPush.model_validate({**given, "sealing_key_check": _KEY_CHECK})
+    )
+    client.put_sync_record(SecretStr("tok"), SyncWorkspaceRecordPush.model_validate(given))
+
+    assert seen_bodies == [{**given, "sealing_key_check": _KEY_CHECK}, given]
+    # The connector never answers the member, and the stored record has no place for it.
+    assert "sealing_key_check" not in stored.model_dump(mode="json")
+
+
+def test_put_sync_document_sends_the_sealing_key_check_of_a_push() -> None:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_bodies.append(_json.loads(request.content))
+        return httpx2.Response(200, json=_sync_document_json())
+
+    given = {
+        "kind": "connection",
+        "doc_id": "conn-1",
+        "metadata": {"alias": "work"},
+        "encrypted_payload": "c2VhbGVk",
+        "state": "active",
+        "revision": 1,
+        "sealing_key_check": _KEY_CHECK,
+    }
+    stored = _make_transport_client(handler).put_sync_document(
+        SecretStr("tok"), SyncDocumentPush.model_validate(given)
+    )
+
+    assert seen_bodies == [given]
+    assert "sealing_key_check" not in stored.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    ("code", "error_cls"),
+    [
+        ("key_not_current", ImbueCloudKeyNotCurrentError),
+        ("master_password_required", ImbueCloudMasterPasswordRequiredError),
+    ],
+)
+def test_a_record_or_document_push_types_a_blob_that_does_not_fit_the_accounts_key(
+    code: str, error_cls: type[ImbueCloudDataKeyError]
+) -> None:
+    client = _make_transport_client(lambda request: _data_key_refusal(code))
+    record = SyncWorkspaceRecordPush.model_validate({**_sync_record_json(), "encrypted_secrets": "c2VhbGVk"})
+    document = SyncDocumentPush.model_validate({**_sync_document_json(), "encrypted_payload": "c2VhbGVk"})
+
+    for push in (
+        lambda: client.put_sync_record(SecretStr("tok"), record),
+        lambda: client.put_sync_document(SecretStr("tok"), document),
+    ):
+        with pytest.raises(error_cls) as exc_info:
+            push()
+        # Not a revision conflict: a caller that merged and retried would send the same blob again.
+        assert not isinstance(exc_info.value, ImbueCloudSyncConflictError)
+        assert type(exc_info.value) is error_cls
+        assert exc_info.value.code == code
+        assert str(exc_info.value) == f"refused: {code}"
+
+
+def test_a_write_refused_for_want_of_a_master_password_names_no_rows() -> None:
+    client = _make_transport_client(lambda request: _data_key_refusal("master_password_required"))
+
+    with pytest.raises(ImbueCloudMasterPasswordRequiredError) as exc_info:
+        client.put_sync_document(SecretStr("tok"), SyncDocumentPush.model_validate(_sync_document_json()))
+    assert exc_info.value.workspace_ids == ()
+    assert exc_info.value.document_keys == ()
 
 
 # create_litellm_key_rotating_on_exists
@@ -2540,6 +3042,24 @@ def test_stop_workspace_404_with_specific_detail_is_not_the_old_connector_fallba
     assert "No such workspace" in str(excinfo.value)
 
 
+def test_resize_machine_raises_the_connectors_own_sentence_for_a_size_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = "target_memory_units must be a multiple of 8 between 8 and 128, got 12"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/machines/00000000-0000-0000-0000-000000000042/resize"
+        return httpx2.Response(400, json={"detail": refusal})
+
+    client = _install_mock_httpx(monkeypatch, handler)
+    with pytest.raises(ImbueCloudConnectorError) as excinfo:
+        client.resize_machine(
+            SecretStr("tok"), "00000000-0000-0000-0000-000000000042", target_memory_units=12, target_disk_gb=None
+        )
+
+    assert str(excinfo.value) == refusal
+
+
 def test_stop_workspace_returns_wire_status(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/workspaces/00000000-0000-0000-0000-000000000042/stop"
@@ -2865,7 +3385,13 @@ def test_record_push_maps_the_format_conflict_to_its_typed_error(monkeypatch: py
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
             409,
-            json={"detail": {"code": "record_format_too_new", "message": "update the app to modify it", "stored": {}}},
+            json={
+                "detail": {
+                    "code": "record_format_too_new",
+                    "message": "update the app to modify it",
+                    "stored": {**_sync_record_json(revision=4), "record_format": 2},
+                }
+            },
         )
 
     _install_fake_transport(monkeypatch, handler)
@@ -2879,6 +3405,8 @@ def test_record_push_maps_the_format_conflict_to_its_typed_error(monkeypatch: py
     # The typed error carries the connector's human message alone, not the
     # repr of the whole detail dict (stored row included).
     assert str(exc_info.value) == "update the app to modify it"
+    # The stored row is what the caller marks its own copy as too new from.
+    assert exc_info.value.stored_record == {**_sync_record_json(revision=4), "record_format": 2}
 
 
 def test_listing_with_every_entry_unparseable_raises_instead_of_reporting_empty(
@@ -3092,6 +3620,165 @@ def test_admin_finalize_account_surfaces_not_deleted_as_an_account_error() -> No
 
     with pytest.raises(ImbueCloudAccountError, match="not_deleted"):
         _make_transport_client(handler).admin_finalize_account(SecretStr("adm"), "alice@imbue.com")
+
+
+def test_admin_reset_master_password_posts_to_its_route_and_returns_what_was_discarded() -> None:
+    seen: list[tuple[str, str, bytes]] = []
+    answer = {"user_id": "user-1", "bundle_deleted": True, "records_stripped": 2, "documents_stripped": 1}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.headers["authorization"] == "Bearer adm"
+        seen.append((request.method, request.url.path, request.content))
+        return httpx2.Response(200, json=answer)
+
+    assert _make_transport_client(handler).admin_reset_master_password(SecretStr("adm"), "alice@imbue.com") == answer
+    assert seen == [("POST", "/admin/accounts/alice@imbue.com/reset-master-password", b"")]
+
+
+def test_admin_reset_master_password_maps_an_unknown_email_to_user_not_found() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(404, json={"detail": "No account found for email 'nobody@imbue.com'"})
+
+    with pytest.raises(ImbueCloudUserNotFoundError, match="nobody@imbue.com"):
+        _make_transport_client(handler).admin_reset_master_password(SecretStr("adm"), "nobody@imbue.com")
+
+
+def test_admin_reset_master_password_on_a_connector_without_the_route_is_a_connector_error() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(404, json={"detail": "Not Found"})
+
+    with pytest.raises(ImbueCloudConnectorError, match="does not serve"):
+        _make_transport_client(handler).admin_reset_master_password(SecretStr("adm"), "alice@imbue.com")
+
+
+def test_admin_reset_master_password_is_not_sent_again_after_a_read_error() -> None:
+    attempt_count = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempt_count
+        attempt_count += 1
+        raise httpx2.ReadError("connection reset after the request was sent")
+
+    with pytest.raises(ImbueCloudAccountError, match="could not reach"):
+        _make_transport_client(handler).admin_reset_master_password(SecretStr("adm"), "alice@imbue.com")
+
+    # A second attempt would answer zeros, hiding what the first one discarded.
+    assert attempt_count == 1
+
+
+def test_admin_run_default_key_rotation_sweep_posts_one_batch_and_reads_its_answer() -> None:
+    seen: list[tuple[str, str, dict[str, str], str | None]] = []
+    answers = iter(
+        [
+            {
+                "accounts_examined": 2,
+                "accounts_failed": 1,
+                "parts_resealed": 3,
+                "parts_left": 4,
+                "next_after_user_id": "user-b",
+                "a_member_a_newer_connector_adds": True,
+            },
+            {
+                "accounts_examined": 0,
+                "accounts_failed": 0,
+                "parts_resealed": 0,
+                "parts_left": 0,
+                "next_after_user_id": None,
+            },
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append((request.method, request.url.path, dict(request.url.params), request.headers.get("authorization")))
+        return httpx2.Response(200, json=next(answers))
+
+    client = _make_transport_client(handler)
+    first = client.admin_run_default_key_rotation_sweep(SecretStr("adm"), after_user_id=None, limit=None)
+    last = client.admin_run_default_key_rotation_sweep(SecretStr("adm"), after_user_id="user-b", limit=2)
+
+    assert first == DefaultKeyRotationSweepBatch(
+        accounts_examined=2, accounts_failed=1, parts_resealed=3, parts_left=4, next_after_user_id="user-b"
+    )
+    assert last.next_after_user_id is None
+    assert seen == [
+        ("POST", "/admin/sweep/default-key-rotation", {}, "Bearer adm"),
+        ("POST", "/admin/sweep/default-key-rotation", {"after_user_id": "user-b", "limit": "2"}, "Bearer adm"),
+    ]
+
+
+def test_admin_run_default_key_rotation_sweep_types_the_refusal_of_a_connector_that_is_not_rotating() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            409,
+            json={
+                "detail": {
+                    "code": "rotation_not_in_progress",
+                    "message": "No rotation of the default-key secret is in progress: this server holds no "
+                    "previous default-key secret. Nothing was changed.",
+                }
+            },
+        )
+
+    with pytest.raises(ImbueCloudDefaultKeyRotationNotInProgressError, match="holds no previous") as refusal:
+        _make_transport_client(handler).admin_run_default_key_rotation_sweep(SecretStr("adm"), None, None)
+
+    assert refusal.value.code == "rotation_not_in_progress"
+
+
+def test_admin_run_default_key_rotation_sweep_on_a_connector_without_the_route_is_a_connector_error() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(404, json={"detail": "Not Found"})
+
+    with pytest.raises(ImbueCloudConnectorError, match="does not serve the default-key rotation sweep"):
+        _make_transport_client(handler).admin_run_default_key_rotation_sweep(SecretStr("adm"), None, None)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "error_class"),
+    [
+        pytest.param(401, {"detail": "Invalid admin API key"}, ImbueCloudAuthError, id="wrong-key"),
+        pytest.param(400, {"detail": "limit must be between 1 and 1000"}, ImbueCloudSyncError, id="limit-refused"),
+        pytest.param(
+            409, {"detail": {"code": "another_refusal", "message": "no"}}, ImbueCloudSyncError, id="other-409"
+        ),
+    ],
+)
+def test_admin_run_default_key_rotation_sweep_surfaces_any_other_refusal(
+    status_code: int, body: dict[str, object], error_class: type[Exception]
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status_code, json=body)
+
+    with pytest.raises(error_class) as refusal:
+        _make_transport_client(handler).admin_run_default_key_rotation_sweep(SecretStr("adm"), None, 5000)
+
+    assert not isinstance(refusal.value, ImbueCloudDefaultKeyRotationNotInProgressError)
+
+
+def test_admin_run_default_key_rotation_sweep_sends_a_batch_again_after_a_read_error() -> None:
+    attempt_count = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal attempt_count
+        attempt_count += 1
+        if attempt_count == 1:
+            raise httpx2.ReadError("connection reset after the request was sent")
+        return httpx2.Response(
+            200,
+            json={
+                "accounts_examined": 1,
+                "accounts_failed": 0,
+                "parts_resealed": 0,
+                "parts_left": 2,
+                "next_after_user_id": None,
+            },
+        )
+
+    batch = _make_transport_client(handler).admin_run_default_key_rotation_sweep(SecretStr("adm"), None, None)
+
+    # A batch the first attempt already ran seals nothing again, so sending it twice is safe.
+    assert attempt_count == 2
+    assert (batch.parts_resealed, batch.parts_left) == (0, 2)
 
 
 def test_account_suspended_403_raises_the_typed_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3694,6 +4381,46 @@ def test_create_backup_repository_bad_workspace_raises_generic_error() -> None:
 
     with pytest.raises(ImbueCloudBackupRepositoryError, match="agent-zzz"):
         _make_backup_client(handler).create_backup_repository(SecretStr("tok"), "agent-zzz")
+
+
+# this tests: IF the connector answers 200 with credentials that lack a member
+# THEN: the client raises its own backup repository error, and neither its text nor a chained cause holds the token
+@pytest.mark.parametrize(
+    "ask_for_credentials",
+    [ImbueCloudConnectorClient.create_backup_repository, ImbueCloudConnectorClient.roll_backup_repository_token],
+)
+def test_backup_repository_credentials_the_client_cannot_read_raise_without_the_token(
+    ask_for_credentials: Callable[[ImbueCloudConnectorClient, SecretStr, str], BackupRepositoryCredentials],
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = _backup_credentials_response()
+        del body["repository_url"]
+        return httpx2.Response(200, json=body)
+
+    with pytest.raises(ImbueCloudBackupRepositoryError, match="repository_url") as exc_info:
+        ask_for_credentials(_make_backup_client(handler), SecretStr("tok"), "agent-abc")
+
+    assert "tok-secret" not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
+
+
+@pytest.mark.parametrize(
+    "ask_for_credentials",
+    [ImbueCloudConnectorClient.create_backup_repository, ImbueCloudConnectorClient.roll_backup_repository_token],
+)
+def test_backup_repository_credentials_cut_short_raise_without_the_token(
+    ask_for_credentials: Callable[[ImbueCloudConnectorClient, SecretStr, str], BackupRepositoryCredentials],
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, content=b'{"rest_username": "agent-abc", "rest_password": "tok-secret')
+
+    with pytest.raises(ImbueCloudBackupRepositoryError, match="non-JSON") as exc_info:
+        ask_for_credentials(_make_backup_client(handler), SecretStr("tok"), "agent-abc")
+
+    assert "tok-secret" not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__ is True
 
 
 def test_list_backup_repositories_parses_entries() -> None:

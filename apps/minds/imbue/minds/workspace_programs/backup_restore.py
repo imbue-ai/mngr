@@ -8,7 +8,14 @@ snapshot (so any restore is undoable), then
 rewritten, and a failed restore converges when simply re-run. It excludes
 ``.ssh/authorized_keys`` and the downloaded fallback restic, so ``--delete``
 leaves them in place though the snapshot lacks them. The current
-``restic.env`` is written back afterwards, a ``restored`` snapshot of the
+``restic.env`` is written back afterwards, with the copies of it the workspace
+kept aside since the snapshot (``restic.env.<timestamp>``, where the password
+of a repository it used before is found), and what the workspace's own backup
+setup had been asked and had not finished is cleared, whether the workspace
+held it when the restore began or the snapshot brought it (the snapshot may
+have been taken in the middle of a change of destination, which must not be
+taken up again); credentials of such a setup that name a repository and a
+password are kept aside as one more such copy. Then a ``restored`` snapshot of the
 restored state is appended (tagged with the source snapshot's time, so the
 timeline shows the restored version as a new "Restored from ..." entry), then
 ``uv sync --all-packages`` and a ``supervisorctl reload``, which brings the
@@ -40,9 +47,11 @@ stdout so the desktop can show a live accounting.
 
 import bz2
 import hashlib
+import itertools
 import json
 import os
 import platform
+import re
 import select
 import subprocess
 import sys
@@ -59,6 +68,7 @@ from typing import TypedDict
 from imbue.minds.workspace_programs.backup_protocol import BackupProgramFailureReason
 from imbue.minds.workspace_programs.backup_protocol import BackupProgramStatus
 from imbue.minds.workspace_programs.backup_protocol import RESTORE_RESULT_MARKER
+from imbue.minds.workspace_programs.backup_support import ENV_ARCHIVE_TIMESTAMP_FORMAT
 from imbue.minds.workspace_programs.backup_support import RESTIC_ENV_PATH
 from imbue.minds.workspace_programs.backup_support import SERVICE_VERIFY_TIMEOUT_SECONDS
 from imbue.minds.workspace_programs.backup_support import SHORT_COMMAND_TIMEOUT_SECONDS
@@ -134,6 +144,19 @@ _DEFAULT_SNAPSHOT_EXCLUDES: Final[tuple[str, ...]] = (
     "**/data/.state/isolated-instances/*/copies",
     "**/data/.state/isolated-instances/*/scratch",
 )
+# What the workspace's own backup setup (the template's ``backup-setup`` program) keeps of a setup it has
+# not finished: the request, and the credentials of the destination it asked for. Relative to the code dir.
+_UNFINISHED_BACKUP_SETUP_RECORD_PATH: Final[str] = "data/.state/backup_setup/state.json"
+_PENDING_ENV_PATH: Final[str] = RESTIC_ENV_PATH + ".pending"
+# Printed when the restore step begins. A run that printed it may have left the snapshot's backup state in
+# the tree, which the app reads off the output of a run that died without reporting.
+RESTORE_STEP_PROGRESS_LINE: Final[str] = "Restoring the selected backup into place..."
+# A ``restic.env`` the workspace replaced or turned off, kept beside it (the template's
+# ``workspace_backup_setup.env_files``). One may hold the only password of a repository the workspace used before.
+_KEPT_ENV_NAME: Final[re.Pattern[str]] = re.compile(
+    re.escape(os.path.basename(RESTIC_ENV_PATH)) + r"\.\d{8}T\d{6}Z(?:-\d+)?"
+)
+_SECRET_FILE_MODE: Final[int] = 0o600
 # Paths the in-place restore never touches, whatever the snapshot holds.
 # Snapshots never carry authorized_keys, so a restore would delete it; on
 # remote workspaces it holds Imbue Studio's key for the container's sshd (root's home
@@ -159,6 +182,14 @@ _RESTORE_CRITICAL_SERVICES: Final[tuple[str, ...]] = ("system_interface",)
 _SERVICE_SETTLE_POLL_SECONDS: Final[float] = 2.0
 
 
+class _BackupStateToPutBack(TypedDict):
+    """The backup credentials the workspace held when the restore step began, which that step may replace or delete."""
+
+    code_dir: str
+    env_content: bytes
+    kept_env_content_by_name: dict[str, bytes]
+
+
 class _RestoreObligations(TypedDict):
     """The cleanup one restore run owes, which _finish pays (best-effort) before reporting.
 
@@ -172,6 +203,10 @@ class _RestoreObligations(TypedDict):
     # The `--source-env-path` file (a previous destination's credentials),
     # removed once the restore step has read it, or on any earlier exit.
     source_env_path_to_remove: str | None
+    # Owed from the restore step on: the step may leave the snapshot's
+    # restic.env and its unfinished backup setup in the tree, and delete the
+    # kept copies the snapshot lacks, also when it fails midway.
+    backup_state_to_put_back: _BackupStateToPutBack | None
 
 
 def _all_service_states() -> dict[str, str]:
@@ -284,6 +319,10 @@ def _resume_services(result: dict[str, object]) -> tuple[str, subprocess.Complet
 def _finish(
     result: dict[str, object], obligations: _RestoreObligations, status: BackupProgramStatus, detail: str
 ) -> NoReturn:
+    # Before the services come back: they act on what the tree holds.
+    write_back_error = _put_backup_state_back(obligations)
+    if write_back_error:
+        write_progress_line("Warning: could not re-write %s: %s" % (RESTIC_ENV_PATH, write_back_error))
     if obligations["is_resume_owed"]:
         _resume_services(result)
         obligations["is_resume_owed"] = False
@@ -293,6 +332,69 @@ def _finish(
         result["detail"] = detail
     emit_marker_json(RESTORE_RESULT_MARKER, result)
     sys.exit(0)
+
+
+def _put_backup_state_back(obligations: _RestoreObligations) -> str:
+    """Write the workspace's restic.env and its kept copies back and drop the snapshot's unfinished backup setup.
+
+    Does nothing where none of it is owed. Answers why restic.env could not be written; '' when it was, or
+    nothing was owed.
+    """
+    owed = obligations["backup_state_to_put_back"]
+    if owed is None:
+        return ""
+    obligations["backup_state_to_put_back"] = None
+    code_dir = owed["code_dir"]
+    env_path = os.path.join(code_dir, RESTIC_ENV_PATH)
+    error = ""
+    try:
+        _write_secret_file(env_path, owed["env_content"])
+    except OSError as e:
+        error = str(e)
+    _put_kept_envs_back(code_dir, owed["kept_env_content_by_name"])
+    _clear_unfinished_backup_setup(code_dir)
+    return error
+
+
+def _read_kept_envs(code_dir: str) -> dict[str, bytes]:
+    """The copies of restic.env the workspace keeps aside, by file name."""
+    secrets_dir = os.path.dirname(os.path.join(code_dir, RESTIC_ENV_PATH))
+    try:
+        names = os.listdir(secrets_dir)
+    except OSError:
+        return {}
+    kept_env_content_by_name: dict[str, bytes] = {}
+    for name in names:
+        if _KEPT_ENV_NAME.fullmatch(name) is None:
+            continue
+        try:
+            with open(os.path.join(secrets_dir, name), "rb") as kept_env_file:
+                kept_env_content_by_name[name] = kept_env_file.read()
+        except OSError as e:
+            write_progress_line("Warning: could not read %s, which the restore may delete: %s" % (name, e))
+    return kept_env_content_by_name
+
+
+def _put_kept_envs_back(code_dir: str, kept_env_content_by_name: Mapping[str, bytes]) -> None:
+    """Write back the kept copies of restic.env the tree lacks: the ones made after the snapshot was taken."""
+    secrets_dir = os.path.dirname(os.path.join(code_dir, RESTIC_ENV_PATH))
+    for name, content in kept_env_content_by_name.items():
+        kept_env_path = os.path.join(secrets_dir, name)
+        if os.path.lexists(kept_env_path):
+            continue
+        try:
+            _write_secret_file(kept_env_path, content)
+        except OSError as e:
+            write_progress_line("Warning: could not re-write %s: %s" % (name, e))
+
+
+def _write_secret_file(path: str, content: bytes) -> None:
+    """Write ``content`` to ``path``, readable by its owner alone whatever the process's umask."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _SECRET_FILE_MODE)
+    with os.fdopen(descriptor, "wb") as secret_file:
+        os.fchmod(descriptor, _SECRET_FILE_MODE)
+        secret_file.write(content)
 
 
 def _remove_source_env(obligations: _RestoreObligations) -> None:
@@ -592,6 +694,84 @@ def _is_lock_write_failure(output: str) -> bool:
     return "unable to create lock" in output
 
 
+def _clear_unfinished_backup_setup(code_dir: str) -> None:
+    """Drop what the snapshot held of a backup setup the workspace had not finished.
+
+    Run while the services are stopped, ``backup_setup`` among them. Without the setup's record the workspace
+    takes the ``restic.env`` just written back as its destination, which is what a restore leaves it with.
+    Pending credentials that name a repository and a password are kept aside instead of deleted: the
+    repository may already be initialised with that password, which is then its only key.
+    """
+    if not _keep_pending_env_aside(code_dir):
+        _remove_if_present(code_dir, _PENDING_ENV_PATH)
+    _remove_if_present(code_dir, _UNFINISHED_BACKUP_SETUP_RECORD_PATH)
+
+
+def _keep_pending_env_aside(code_dir: str) -> bool:
+    """Rename the pending credentials to one more kept copy of restic.env where they name a repository and a password.
+
+    Answers whether they name both. Pending credentials that do not, or that are absent, are left as they are.
+    """
+    pending_env_path = os.path.join(code_dir, _PENDING_ENV_PATH)
+    if not _is_naming_a_repository_and_a_password(pending_env_path):
+        return False
+    try:
+        os.chmod(pending_env_path, _SECRET_FILE_MODE)
+        os.replace(pending_env_path, _unused_kept_env_path(code_dir))
+    except OSError as e:
+        write_progress_line("Warning: could not keep %s aside: %s" % (_PENDING_ENV_PATH, e))
+    return True
+
+
+# _clear_unfinished_backup_setup as one shell command run from the code dir, which the app runs before its
+# resume when this program dies past its restore step without reporting. Keep the two in step. Where this
+# program warns of a step that failed, the command goes on to its last step and then exits non-zero.
+CLEAR_UNFINISHED_BACKUP_SETUP_COMMAND: Final[str] = (
+    f"pending={_PENDING_ENV_PATH}; failed=0; "
+    "if grep -q '^RESTIC_REPOSITORY=.' \"$pending\" 2>/dev/null "
+    "&& grep -q '^RESTIC_PASSWORD=.' \"$pending\" 2>/dev/null; then "
+    f"kept={RESTIC_ENV_PATH}.$(date -u +{ENV_ARCHIVE_TIMESTAMP_FORMAT}); "
+    'target=$kept; sequence=0; while [ -e "$target" ]; do sequence=$((sequence + 1)); target=$kept-$sequence; done; '
+    f'chmod {_SECRET_FILE_MODE:o} "$pending" && mv "$pending" "$target" || failed=1; '
+    'else rm -f "$pending" || failed=1; fi; '
+    f"rm -f {_UNFINISHED_BACKUP_SETUP_RECORD_PATH} || failed=1; "
+    '[ "$failed" -eq 0 ]'
+)
+
+
+def _is_naming_a_repository_and_a_password(env_path: str) -> bool:
+    try:
+        with open(env_path, "rb") as env_file:
+            env_map = _parse_env_lines(env_file.read().decode("utf-8", "replace"))
+    except OSError:
+        return False
+    return bool(env_map.get("RESTIC_REPOSITORY")) and bool(env_map.get("RESTIC_PASSWORD"))
+
+
+def _unused_kept_env_path(code_dir: str) -> str:
+    """A name the workspace's setup reads its kept copies of restic.env by, which no kept copy has yet."""
+    stamped_path = "%s.%s" % (
+        os.path.join(code_dir, RESTIC_ENV_PATH),
+        time.strftime(ENV_ARCHIVE_TIMESTAMP_FORMAT, time.gmtime()),
+    )
+    if not os.path.lexists(stamped_path):
+        return stamped_path
+    return next(
+        numbered_path
+        for numbered_path in ("%s-%d" % (stamped_path, sequence) for sequence in itertools.count(1))
+        if not os.path.lexists(numbered_path)
+    )
+
+
+def _remove_if_present(code_dir: str, relative_path: str) -> None:
+    try:
+        os.remove(os.path.join(code_dir, relative_path))
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        write_progress_line("Warning: could not remove %s: %s" % (relative_path, e))
+
+
 def _resolve_backup_root() -> str:
     return backup_root_for_host_dir(os.environ.get("MNGR_HOST_DIR", "/home/user/.mngr"))
 
@@ -636,7 +816,7 @@ def _restore_snapshot_in_place(
     re-run. The subpath maps the snapshot's layout onto the backup root;
     Imbue Studio resolved and validated it before dispatch.
     """
-    write_progress_line("Restoring the selected backup into place...")
+    write_progress_line(RESTORE_STEP_PROGRESS_LINE)
     # The restore may rewrite or delete this process's original cwd entries.
     os.chdir("/")
     restore_args = [
@@ -731,7 +911,11 @@ def main(argv: Sequence[str]) -> None:
         "restored_snapshot_taken": False,
         "restic_downloaded": False,
     }
-    obligations: _RestoreObligations = {"is_resume_owed": False, "source_env_path_to_remove": None}
+    obligations: _RestoreObligations = {
+        "is_resume_owed": False,
+        "source_env_path_to_remove": None,
+        "backup_state_to_put_back": None,
+    }
     if not snapshot_id:
         _finish(result, obligations, BackupProgramStatus.FAILED, "no --snapshot-id provided")
     if not snapshot_subpath:
@@ -815,23 +999,30 @@ def main(argv: Sequence[str]) -> None:
             )
         result["safety_snapshot_taken"] = True
 
+    # The snapshot carries whatever restic.env it had at backup time (possibly
+    # none) and only the kept copies made before it; the current credentials
+    # must keep working and no kept password may be lost, so they are written
+    # back however the restore step ends. The password of a setup the
+    # workspace has not finished is one of them: kept aside here, it is read
+    # with the other kept copies, where the restore step would delete it.
+    _keep_pending_env_aside(code_dir)
+    obligations["backup_state_to_put_back"] = {
+        "code_dir": code_dir,
+        "env_content": env_content,
+        "kept_env_content_by_name": _read_kept_envs(code_dir),
+    }
     _restore_snapshot_in_place(
         result, obligations, snapshot_id, snapshot_subpath, backup_root, source_env_map, restic_binary
     )
     _remove_source_env(obligations)
 
-    # The snapshot carries whatever restic.env it had at backup time (possibly
-    # none); the current credentials must keep working, so write them back.
-    try:
-        os.makedirs(os.path.dirname(env_path), exist_ok=True)
-        with open(env_path, "wb") as env_file:
-            env_file.write(env_content)
-    except OSError as e:
+    write_back_error = _put_backup_state_back(obligations)
+    if write_back_error:
         _finish(
             result,
             obligations,
             BackupProgramStatus.FAILED,
-            "restored, but could not re-write %s: %s" % (RESTIC_ENV_PATH, e),
+            "restored, but could not re-write %s: %s" % (RESTIC_ENV_PATH, write_back_error),
         )
 
     # Append a snapshot of the restored state, tagged with its lineage, so the
@@ -870,8 +1061,11 @@ def main(argv: Sequence[str]) -> None:
 
 # No catch-all here: an unexpected crash prints its traceback to stderr and
 # produces no marker, which the desktop side treats as "program died" -- it
-# surfaces the stderr tail and dispatches its own best-effort resume command
-# (the same backstop that covers an exec timeout, which no in-program handler
-# could survive anyway).
+# surfaces the stderr tail, writes its own copy of restic.env back and clears
+# the unfinished backup setup where the restore step had begun, and dispatches
+# its own best-effort resume command (the same backstop that covers an exec
+# timeout, which no in-program handler could survive anyway). The kept copies
+# of restic.env this program had read are not written back then: they were
+# held by the process that died.
 if __name__ == "__main__":
     main(sys.argv[1:])

@@ -8,6 +8,7 @@
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
+import { getPlatform } from "../../../platform/current";
 import type { ErrorAction, UserFacingError } from "../../../models/errors";
 import { detailsPanel } from "../../components/ErrorDisplay";
 import {
@@ -61,7 +62,9 @@ export function CreateFailure(): m.Component<CreateFailureAttrs> {
   let isDetailsOpen = false;
   return {
     view(vnode) {
-      const { id, error, tone = "error", actions = [], isBugReportOffered = true, textId } = vnode.attrs;
+      const { id, error, tone = "error", actions = [], textId } = vnode.attrs;
+      // A bug report is filed from the user's computer.
+      const isBugReportOffered = (vnode.attrs.isBugReportOffered ?? true) && getPlatform().capabilities.hasComputer;
       const detailsId = `${id}-details`;
       const fixes = actions.filter((action) => action.isDismissal !== true);
       const dismissals = actions.filter((action) => action.isDismissal === true);

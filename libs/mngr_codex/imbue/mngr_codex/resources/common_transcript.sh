@@ -32,23 +32,25 @@ INPUT_FILE="$AGENT_DATA_DIR/logs/codex_transcript/events.jsonl"
 OUTPUT_FILE="$AGENT_DATA_DIR/events/codex/common_transcript/events.jsonl"
 POLL_INTERVAL=5
 
-# Size and mtime of the input file as of the last completed conversion pass. A
-# pass re-reads the whole input file and the whole output file, so running one
+# A pass re-reads the whole input file and the whole output file, so running one
 # when nothing was appended costs a python startup plus a full parse of both for
-# no result. Kept in memory only: after a restart it is empty, so the first pass
-# always runs and reconciles against the output exactly as before.
-_LAST_CONVERTED_INPUT_SIGNATURE=""
+# no result. The poll loop runs one only when the input was written since the
+# last pass began (see mngr_common_transcript_changed_since), or when the last
+# pass did not complete. The first pass after a start always runs, so it
+# reconciles against the output whatever the stamp says.
+PASS_STAMP_FILE="$AGENT_DATA_DIR/.common_transcript_pass_stamp"
+_IS_PASS_FORCED=true
 
-# Signature of the input as of the last pass that told the converter its input was
-# complete. The converter holds a trailing agent step back until the token usage
-# that measures it lands, and codex installs no turn-end hook that could release a
-# step whose usage never arrives (an interrupted response) -- so the poll loop has
-# to recognize completion itself. An input that has not grown for a whole poll
-# cycle is not waiting on a line that is still coming, except while a tool call is
-# still running -- the converter itself keeps such a step held. Keying the
-# completing pass on the signature runs it once per quiescent period rather than
-# once per cycle.
-_LAST_COMPLETED_INPUT_SIGNATURE=""
+# Whether the input has had a pass since it last grew but not yet one that told
+# the converter it was complete. The converter holds a trailing agent step back
+# until the token usage that measures it lands, and codex installs no turn-end
+# hook that could release a step whose usage never arrives (an interrupted
+# response) -- so the poll loop has to recognize completion itself. An input that
+# has not grown for a whole poll cycle is not waiting on a line that is still
+# coming, except while a tool call is still running -- the converter itself keeps
+# such a step held. The completing pass runs once per quiescent period rather
+# than once per cycle.
+_IS_COMPLETING_PASS_PENDING=false
 
 _MNGR_LOG_TYPE="common_transcript"
 _MNGR_LOG_SOURCE="logs/common_transcript"
@@ -61,14 +63,6 @@ source "$MNGR_AGENT_STATE_DIR/commands/mngr_log.sh"
 # the library header for why duplicates would result without it).
 # shellcheck source=mngr_common_transcript_lib.sh
 source "$MNGR_AGENT_STATE_DIR/commands/mngr_common_transcript_lib.sh"
-
-# Print "<size> <mtime>" for the input file, or nothing when it does not exist.
-# GNU and BSD stat spell these differently and agents run on Linux hosts as well
-# as on a developer's macOS machine under the local provider, so try both. Always
-# succeeds so a missing file is an empty signature rather than a failed pass.
-_input_signature() {
-    stat -c '%s %Y' "$INPUT_FILE" 2>/dev/null || stat -f '%z %m' "$INPUT_FILE" 2>/dev/null || true
-}
 
 # Convert new codex rollout lines to the common format.
 #
@@ -148,26 +142,25 @@ main() {
         return
     fi
 
+    mngr_common_transcript_open_poll_wait
     while true; do
-        # Only pay for a pass when the input actually changed. The signature
-        # advances only after a pass completes, so a pass skipped for a held
-        # lock is retried on the next cycle rather than being lost.
-        local current_signature
-        current_signature=$(_input_signature)
-        if [ "$current_signature" != "$_LAST_CONVERTED_INPUT_SIGNATURE" ]; then
+        if [ "$_IS_PASS_FORCED" = true ] || mngr_common_transcript_changed_since "$PASS_STAMP_FILE" "$INPUT_FILE"; then
+            mngr_common_transcript_mark_pass "$PASS_STAMP_FILE"
+            # A pass skipped for a held lock is retried on the next cycle.
             if convert_new_events false; then
-                _LAST_CONVERTED_INPUT_SIGNATURE="$current_signature"
+                _IS_PASS_FORCED=false
+                _IS_COMPLETING_PASS_PENDING=true
+            else
+                _IS_PASS_FORCED=true
             fi
-        elif [ "$current_signature" != "$_LAST_COMPLETED_INPUT_SIGNATURE" ]; then
+        elif [ "$_IS_COMPLETING_PASS_PENDING" = true ]; then
             # The input has not grown since the previous pass, so whatever that
-            # pass held back is not waiting on a line that is still coming. One
-            # completing pass releases it; the signature guard stops this from
-            # repeating every cycle on an idle agent.
+            # pass held back is not waiting on a line that is still coming.
             if convert_new_events true; then
-                _LAST_COMPLETED_INPUT_SIGNATURE="$current_signature"
+                _IS_COMPLETING_PASS_PENDING=false
             fi
         fi
-        sleep "$POLL_INTERVAL"
+        mngr_common_transcript_poll_wait "$POLL_INTERVAL"
     done
 }
 

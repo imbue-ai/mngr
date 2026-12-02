@@ -26,6 +26,57 @@ class MachineNewerError(RemoteGatewayError):
         )
 
 
+class DoorwayPackageUnavailableError(MachineNewerError):
+    """Raised when a machine runs the doorway and this process was not given the doorway's package to install.
+
+    Such a machine is left alone as a machine of a newer generation is: it is
+    not this process's to install on, and what installs the doorway there is
+    the app that ships its package.
+    """
+
+    def __init__(self, machine_name: str) -> None:
+        self.machine_name = machine_name
+        RemoteGatewayError.__init__(
+            self,
+            f"Machine {machine_name} runs the doorway, and this mngr was not told where the doorway's package is "
+            "(--doorway-package-directory), so it leaves the machine alone: the app that ships the package "
+            "manages the machine",
+        )
+
+
+class DoorwayRepositoryNotReadError(RemoteGatewayError):
+    """Raised when a machine could not read the apt repository it was to install the doorway from.
+
+    Nothing was installed and the machine is as it was. Nothing wrong with
+    the machine or with this computer: the repository is not there yet, or
+    could not be reached, and a later pass may find it.
+    """
+
+
+class MachineHasNoDoorwayError(RemoteGatewayError):
+    """Raised when a request for the owner side of a machine's doorway finds a machine that runs none.
+
+    Nothing wrong with the machine: it is of the generation whose owner side
+    is the ``mngr-latchkey`` command, which has no such request.
+    """
+
+    def __init__(self, machine_name: str) -> None:
+        self.machine_name = machine_name
+        super().__init__(f"Machine {machine_name} runs no doorway")
+
+
+class DoorwayOwnerRequestError(RemoteGatewayError):
+    """Raised when a request for the owner side of a machine's doorway got no answer from it."""
+
+
+class DoorwayOwnerRequestTimeoutError(DoorwayOwnerRequestError):
+    """Raised when a machine's doorway was reached and did not answer a request for its owner side in time."""
+
+
+class DoorwayPackageError(RemoteGatewayError):
+    """Raised when the doorway's machine package cannot be read from the directory this process was given."""
+
+
 @pure
 def is_caused_by_newer_machine(error: BaseException) -> bool:
     """Whether ``error``, or any error it was explicitly raised from, is a :class:`MachineNewerError`."""
@@ -52,6 +103,26 @@ class MachinePolicyChangedError(RemoteGatewayError):
         super().__init__(f"The policy of host {host_id} was not pushed to its machine: {reason}")
 
 
+# CLEANUP: drop this error with the pushes it stops, when the desktop's own path to a machine is deleted (phase 14
+# of specs/web-desktop-consolidation/spec.md).
+class MachineOperationOwnedError(RemoteGatewayError):
+    """Raised when this library is asked to push a change that the machine's doorway makes through an operation.
+
+    A machine that names an operation takes the change that operation makes
+    through its doorway alone, so nothing was sent. Nothing is wrong with the
+    machine: the caller chose the wrong path to it, and an embedder sends such
+    a machine the operation instead.
+    """
+
+    def __init__(self, host_id: HostId, operation: str) -> None:
+        self.host_id = host_id
+        self.operation = operation
+        super().__init__(
+            f"Nothing was sent to the machine of host {host_id}: it names the operation {operation}, so this "
+            "change is made through the machine's doorway"
+        )
+
+
 class SentToMachine(UpperCaseStrEnum):
     """A part of what one machine command hands the machine to hold or act on."""
 
@@ -70,6 +141,7 @@ class SentToMachine(UpperCaseStrEnum):
     GATEWAY_RESTART = auto()
     DEVICE_RECORD = auto()
     PERMISSION_REQUEST_WITHDRAWAL = auto()
+    WEB_ACCESS = auto()
 
 
 class ReceivedFromMachine(UpperCaseStrEnum):
@@ -123,3 +195,12 @@ class MachineTransferError(RemoteGatewayError):
         super().__init__(
             f"Failed to {describe_machine_transfer(sent, expected)} VPS {vps_name} for host {host_id}: {reason}"
         )
+
+
+class DoorwayOperationNotServedError(MachineTransferError):
+    """Raised when a machine's doorway answers that it serves nothing at an owner operation's path.
+
+    Nothing wrong with the machine: its doorway is one that does not serve
+    the operation, whatever this computer's last read of it named, and takes
+    the change the way a machine that names no such operation does.
+    """

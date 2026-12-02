@@ -36,7 +36,6 @@ from typing import Final
 from typing import IO
 from typing import Literal
 from typing import assert_never
-from urllib.parse import urlsplit
 
 import httpx2
 from loguru import logger
@@ -47,10 +46,8 @@ from playwright.sync_api import Frame
 from playwright.sync_api import Page
 from playwright.sync_api import Playwright
 from playwright.sync_api import Position
-from playwright.sync_api import Response
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
-from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import PrivateAttr
 from pydantic import SecretStr
@@ -64,8 +61,11 @@ from imbue.minds.bootstrap import STUDIO_ROOTS_OVERRIDE_ENV_VAR
 from imbue.minds.config.loader import repo_tier_client_config_path
 from imbue.minds.desktop_client.default_workspace_template_worktree import DEFAULT_WORKSPACE_TEMPLATE_EXTERNAL_WORKTREE
 from imbue.minds.desktop_client.default_workspace_template_worktree import current_worktree_branch
-from imbue.minds.desktop_client.welcome_chat import SEED_TIMEOUT_SECONDS
+from imbue.minds.desktop_client.workspace_defaults import LOCAL_WORKSPACE_DEFAULTS_ENV_VAR
+from imbue.minds.desktop_client.workspace_defaults import WORKSPACE_BRANCH_ENV_VAR
+from imbue.minds.desktop_client.workspace_defaults import WORKSPACE_GIT_URL_ENV_VAR
 from imbue.minds.utils.secret_redaction import REDACTED_PLACEHOLDER
+from imbue.mngr.utils.polling import poll_until
 
 # This file lives at apps/minds/imbue/minds/desktop_client/e2e_workspace_runner.py,
 # so parents[5] hops up over desktop_client, minds, imbue, minds, apps to the repo
@@ -204,14 +204,6 @@ _CREATE_OUTCOME_POLL_INTERVAL_MS: Final[int] = 500
 # (docs/system/blueprint/desktop-interface/contracts.md section 12 in default-workspace-template).
 DESKTOP_BACKDROP_SELECTOR: Final[str] = "[data-desktop-id]"
 
-# The creating page's request for the welcome chat's seed, whose statuses ``_handle_seed_welcome_chat``
-# documents (``ui_api_create.py``).
-_WELCOME_CHAT_SEED_PATH_PATTERN: Final[re.Pattern[str]] = re.compile(r"/ui/api/create/attempts/[^/]+/welcome-chat$")
-_WELCOME_CHAT_OWED_STATUS: Final[int] = 202
-_WELCOME_CHAT_SEEDED_STATUS: Final[int] = 200
-# Past the desktop client's own bound on the seed, so a slow seed ends in its verdict rather than this wait's.
-_WELCOME_CHAT_SEED_TIMEOUT_SECONDS: Final[float] = SEED_TIMEOUT_SECONDS + 30.0
-
 
 def configure_logging() -> None:
     """Route loguru to stderr at DEBUG with a compact format for operator runs."""
@@ -318,14 +310,14 @@ def _ensure_paired_workspace_env(setenv: Callable[[str, str], None]) -> None:
         and (DEFAULT_WORKSPACE_TEMPLATE_EXTERNAL_WORKTREE / ".git").exists()
     ):
         return
-    if not os.environ.get("MINDS_USE_LOCAL_WORKSPACE_DEFAULTS"):
-        setenv("MINDS_USE_LOCAL_WORKSPACE_DEFAULTS", "1")
-    if not os.environ.get("MINDS_WORKSPACE_GIT_URL"):
-        setenv("MINDS_WORKSPACE_GIT_URL", str(DEFAULT_WORKSPACE_TEMPLATE_EXTERNAL_WORKTREE))
-    if not os.environ.get("MINDS_WORKSPACE_BRANCH"):
+    if not os.environ.get(LOCAL_WORKSPACE_DEFAULTS_ENV_VAR):
+        setenv(LOCAL_WORKSPACE_DEFAULTS_ENV_VAR, "1")
+    if not os.environ.get(WORKSPACE_GIT_URL_ENV_VAR):
+        setenv(WORKSPACE_GIT_URL_ENV_VAR, str(DEFAULT_WORKSPACE_TEMPLATE_EXTERNAL_WORKTREE))
+    if not os.environ.get(WORKSPACE_BRANCH_ENV_VAR):
         branch = current_worktree_branch(DEFAULT_WORKSPACE_TEMPLATE_EXTERNAL_WORKTREE)
         if branch is not None:
-            setenv("MINDS_WORKSPACE_BRANCH", branch)
+            setenv(WORKSPACE_BRANCH_ENV_VAR, branch)
         else:
             logger.warning(
                 "DEFAULT_WORKSPACE_TEMPLATE worktree at {} has no resolvable branch; leaving MINDS_WORKSPACE_BRANCH unset",
@@ -365,9 +357,9 @@ def _build_electron_env(
     if extra_env is not None:
         env.update(extra_env)
     if workspace_git_url is not None:
-        env["MINDS_WORKSPACE_GIT_URL"] = str(workspace_git_url)
+        env[WORKSPACE_GIT_URL_ENV_VAR] = str(workspace_git_url)
         # Opt into the local-worktree create-form defaults (see just minds-start).
-        env["MINDS_USE_LOCAL_WORKSPACE_DEFAULTS"] = "1"
+        env[LOCAL_WORKSPACE_DEFAULTS_ENV_VAR] = "1"
     # Pin MNGR_ROOT_NAME back to "mngr" for the Electron child so the
     # spawned `mngr create` subprocess finds DEFAULT_WORKSPACE_TEMPLATE's .mngr/settings.toml
     # (which defines the `main` + `docker` create templates). The Imbue Studio
@@ -536,6 +528,8 @@ def _stream_electron_output(process: subprocess.Popen[bytes], output_tail: _Elec
 
 
 _ELECTRON_SIGTERM_GRACE_SECONDS: Final[int] = 30
+# How long what Electron spawned (its backend, its renderers) gets to follow it out before being killed.
+_PROCESS_GROUP_EXIT_GRACE_SECONDS: Final[float] = 5.0
 
 
 def _signal_process_group(process_group_id: int, sig: int) -> None:
@@ -546,14 +540,47 @@ def _signal_process_group(process_group_id: int, sig: int) -> None:
         pass
 
 
-def _terminate_electron_process_tree(process: subprocess.Popen[bytes]) -> None:
+def _is_process_group_alive(process_group_id: int) -> bool:
+    try:
+        os.killpg(process_group_id, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _kill_what_outlived_electron(
+    process_group_id: int, grace_seconds: float = _PROCESS_GROUP_EXIT_GRACE_SECONDS
+) -> None:
+    """SIGKILL the members of Electron's group that are still there once Electron itself has exited.
+
+    The backend can outlive the Electron that spawned it, and one still answering on the app's socket makes the
+    next launch refuse to start a second.
+    """
+    if poll_until(lambda: not _is_process_group_alive(process_group_id), timeout=grace_seconds):
+        return
+    logger.warning(
+        "Electron's process group {} outlived it by {}s; sending SIGKILL to the group", process_group_id, grace_seconds
+    )
+    _signal_process_group(process_group_id, signal.SIGKILL)
+    if not poll_until(lambda: not _is_process_group_alive(process_group_id), timeout=grace_seconds):
+        # A member nothing has reaped yet still counts as there, and holds nothing.
+        logger.warning("Electron's process group {} is still listed after SIGKILL", process_group_id)
+
+
+def _terminate_electron_process_tree(
+    process: subprocess.Popen[bytes], sigterm_grace_seconds: float = _ELECTRON_SIGTERM_GRACE_SECONDS
+) -> None:
     """SIGTERM (then SIGKILL) the Electron process group, so no child survives.
 
     Electron is launched as a session leader (``start_new_session=True``), so
     its renderer/GPU/utility children and the backend it spawns share its
     process group. Signalling the group -- rather than just ``process.pid`` --
-    guarantees the whole tree dies; a leftover child would otherwise keep the
-    profile's single-instance lock held and wedge the next relaunch.
+    reaches the whole tree; a leftover child would otherwise keep the profile's
+    single-instance lock held and wedge the next relaunch. Electron exiting
+    does not mean its children have, so whatever is left of the group once it
+    has is killed, whether it exited under this teardown or before it.
     """
     # Whether Electron was still alive when teardown began, and how it exited,
     # separates "the app was killed mid-teardown" from "the app had already died
@@ -563,6 +590,10 @@ def _terminate_electron_process_tree(process: subprocess.Popen[bytes]) -> None:
         logger.info(
             "Electron (pid {}) had already exited before teardown (returncode={})", process.pid, early_returncode
         )
+        # A session leader's pid is its group's id, and still names the group once the leader is gone. An
+        # Electron that died on its own stopped nothing it spawned, so the group is asked to exit first.
+        _signal_process_group(process.pid, signal.SIGTERM)
+        _kill_what_outlived_electron(process.pid, grace_seconds=sigterm_grace_seconds)
         return
     try:
         process_group_id = os.getpgid(process.pid)
@@ -572,12 +603,12 @@ def _terminate_electron_process_tree(process: subprocess.Popen[bytes]) -> None:
     logger.info("Electron (pid {}) still running at teardown; sending SIGTERM to process group", process.pid)
     _signal_process_group(process_group_id, signal.SIGTERM)
     try:
-        returncode = process.wait(timeout=_ELECTRON_SIGTERM_GRACE_SECONDS)
+        returncode = process.wait(timeout=sigterm_grace_seconds)
         logger.info("Electron (pid {}) exited after SIGTERM (returncode={})", process.pid, returncode)
     except subprocess.TimeoutExpired:
         logger.warning(
             "Electron did not exit on SIGTERM within {}s; sending SIGKILL",
-            _ELECTRON_SIGTERM_GRACE_SECONDS,
+            sigterm_grace_seconds,
         )
         _signal_process_group(process_group_id, signal.SIGKILL)
         try:
@@ -585,6 +616,7 @@ def _terminate_electron_process_tree(process: subprocess.Popen[bytes]) -> None:
             logger.info("Electron (pid {}) exited after SIGKILL (returncode={})", process.pid, returncode)
         except subprocess.TimeoutExpired:
             logger.warning("Electron process group did not exit within 5s of SIGKILL")
+    _kill_what_outlived_electron(process_group_id)
 
 
 @contextmanager
@@ -895,10 +927,6 @@ class WorkspaceCreateAttemptFailedError(RuntimeError):
     """
 
 
-class WelcomeChatSeedFailedError(RuntimeError):
-    """Raised when the desktop client answers the new workspace's welcome-chat seed with a failure."""
-
-
 def _read_failure_message(page: Page) -> str:
     """Return the failure view's sentence ('#error-message') and the raw cause behind its See details.
 
@@ -990,42 +1018,11 @@ def _find_workspace_frame(browser: Browser) -> Frame | None:
     return None
 
 
-def _is_welcome_chat_seed_answer(response: Response) -> bool:
-    return (
-        response.request.method == "POST"
-        and _WELCOME_CHAT_SEED_PATH_PATTERN.search(urlsplit(response.url).path) is not None
-        and response.status != _WELCOME_CHAT_OWED_STATUS
-    )
-
-
-def _wait_for_welcome_chat_seed(page: Page, responses_so_far: Sequence[Response], timeout_seconds: float) -> None:
-    """Block until the desktop client answers the new workspace's welcome-chat seed; raise if it failed.
-
-    The creation page enters the workspace once the seed has answered, whichever way it answered, so
-    the workspace being on screen does not say the seed landed: a seed that failed leaves a workspace
-    with no first run to go through.
-
-    ``responses_so_far`` are the responses ``page`` received from the create form's submission on: the
-    seed is answered before the workspace is entered.
-    """
-    answer: Response | None = next(
-        (response for response in responses_so_far if _is_welcome_chat_seed_answer(response)), None
-    )
-    if answer is None:
-        answer = page.wait_for_event(
-            "response", predicate=_is_welcome_chat_seed_answer, timeout=timeout_seconds * 1000
-        )
-    if answer.status != _WELCOME_CHAT_SEEDED_STATUS:
-        raise WelcomeChatSeedFailedError(
-            f"The new workspace's welcome chat was not seeded ({answer.status}): {answer.text()}"
-        )
-
-
 @contextmanager
 def _page_listener(
     page: Page,
-    # Literals rather than an enum: Playwright types ``Page.on`` per literal event name, which an enum's value is not.
-    event: Literal["dialog", "response"],
+    # A literal rather than an enum: Playwright types ``Page.on`` per literal event name, which an enum's value is not.
+    event: Literal["dialog"],
     listener: Callable[[Any], None],
 ) -> Generator[None, None, None]:
     """Have ``listener`` hear every ``event`` ``page`` raises inside the block, and none after it.
@@ -1040,17 +1037,6 @@ def _page_listener(
         page.remove_listener(event, listener)
 
 
-class _ResponseLog(MutableModel):
-    """The responses a page received while ``record`` listened for them."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    responses: list[Response] = Field(default_factory=list, description="The responses, in the order they arrived.")
-
-    def record(self, response: Response) -> None:
-        self.responses.append(response)
-
-
 def drive_create_flow(
     browser: Browser,
     page: Page,
@@ -1061,7 +1047,7 @@ def drive_create_flow(
     *,
     first_run_provider_choice: FirstRunProviderChoice,
 ) -> Frame:
-    """Drive the create form to a ready workspace, seeded and past its first run; return the workspace frame.
+    """Drive the create form to a ready workspace, past its first run; return the workspace frame.
 
     ``page`` is the chrome page the form is driven on; the ready workspace
     opens inside that page's sandboxed content iframe, whose frame this
@@ -1116,26 +1102,23 @@ def drive_create_flow(
         page.wait_for_selector("#region:visible", timeout=5_000)
         page.select_option("#region", region)
 
-    response_log = _ResponseLog()
-    with _page_listener(page, "response", response_log.record):
-        logger.info("Submitting create form")
-        page.click("#create-submit")
+    logger.info("Submitting create form")
+    page.click("#create-submit")
 
-        # Submitting starts create attempt in the background and lands on the
-        # creating/loading page, which streams progress and redirects into
-        # the workspace once the create attempt completes.
-        page.wait_for_selector("#creating", state="attached", timeout=10_000)
+    # Submitting starts create attempt in the background and lands on the
+    # creating/loading page, which streams progress and redirects into
+    # the workspace once the create attempt completes.
+    page.wait_for_selector("#creating", state="attached", timeout=10_000)
 
-        # Race the workspace-ready content page against the create flow's failure
-        # view, so a `mngr create` failure (e.g. an unregistered docker runtime)
-        # fails this run fast with the surfaced error rather than blocking the whole
-        # navigation budget. The ready workspace opens inside the chrome page's
-        # content iframe once the page routes onto /workspace/<id>.
-        workspace_page = wait_for_workspace_ready_or_failure(browser, page, _CREATE_FORM_TIMEOUT_SECONDS)
-        logger.info("Machine ready at {}; waiting for the welcome chat's seed", workspace_page.url)
-        _wait_for_welcome_chat_seed(page, response_log.responses, _WELCOME_CHAT_SEED_TIMEOUT_SECONDS)
+    # Race the workspace-ready content page against the create flow's failure
+    # view, so a `mngr create` failure (e.g. an unregistered docker runtime)
+    # fails this run fast with the surfaced error rather than blocking the whole
+    # navigation budget. The ready workspace opens inside the chrome page's
+    # content iframe once the page routes onto /workspace/<id>.
+    workspace_page = wait_for_workspace_ready_or_failure(browser, page, _CREATE_FORM_TIMEOUT_SECONDS)
+    logger.info("Machine ready at {}; going through the first run the workspace opens on", workspace_page.url)
     complete_first_run(page, workspace_page, first_run_provider_choice, label="create")
-    logger.info("Welcome chat seeded and first run completed; machine create attempt complete")
+    logger.info("First run completed; machine create attempt complete")
     return workspace_page
 
 
@@ -1179,7 +1162,7 @@ def _attempt_create_workspace_via_electron(
     are not retried.
 
     ``on_workspace_ready``, if given, is called with the workspace (content-iframe)
-    page once its welcome chat is seeded, its first run is behind it and its
+    page once its first run is behind it and its
     ``system_interface`` has rendered, while the browser is still connected
     (e.g. to send a chat message). Its exceptions propagate unchanged -- they
     are real failures, not launch flakes, so they are not retried.
@@ -1291,10 +1274,10 @@ def create_workspace_via_electron(
     ``complete_first_run``).
 
     ``on_workspace_ready`` is called with the workspace (content-view) page once
-    the workspace is seeded, past its first run and rendered, before teardown --
+    the workspace is past its first run and rendered, before teardown --
     e.g. to send a chat message and await the reply on the same Electron session.
 
-    Returns once the workspace's welcome chat is seeded, its first run is
+    Returns once the workspace's first run is
     behind it and its ``system_interface`` desktop has rendered through the
     desktop client proxy, so the caller may close the app at once. Does NOT clean up the
     resulting mngr agent or its Docker container -- the caller decides
@@ -1357,7 +1340,7 @@ USER_TURN_SELECTOR: Final[str] = ".pending-message, .message.message-user"
 # from another.
 CHAT_PAGE_URL_PATTERN: Final[re.Pattern[str]] = re.compile(r"/(agent-[0-9a-f]+)/?$")
 _CHAT_FRAME_POLL_INTERVAL_MS: Final[int] = 500
-# A fresh workspace shows the welcome chat the creation page seeds; the desktop's launcher
+# A fresh workspace shows the welcome chat it opens at its first boot; the desktop's launcher
 # (the menu behind the taskbar's field) carries one row per app launch path, each marked
 # ``data-launch="<app>:<launch>"``. The chat's ``new`` is the menu's primary free-text row, which
 # with nothing typed runs the launch path with no text and starts an empty chat in the chat's
@@ -1481,7 +1464,7 @@ def _chat_frame_other_than(workspace: Page | Frame, known_chat_ids: frozenset[st
 def chat_frame(workspace: Page | Frame, timeout_seconds: float) -> Frame:
     """The first chat page's frame inside the workspace, once the workspace has opened one.
 
-    A fresh workspace shows the welcome chat the creation page seeds, so that is
+    A fresh workspace shows the welcome chat it opens at its first boot, so that is
     the frame this returns -- and it returns before the composer renders, which
     a workspace with no provider account never shows.
 
@@ -1762,15 +1745,15 @@ _CHAT_MODEL_CHOICE_AXES: Final[tuple[str, ...]] = ("model", "effort")
 _CHAT_API_POLL_INTERVAL_MS: Final[int] = 1000
 _CHAT_API_ANSWER_EXCERPT_LENGTH: Final[int] = 300
 # One same-origin request from a page to ``origin + path``; a null origin means the base path the page's meta tag
-# names. A request that gets no answer reads as status 0.
+# names. ``headers`` go beside the content type a body is sent with. A request that gets no answer reads as status 0.
 _PAGE_FETCH_SCRIPT: Final[str] = """
-async ({origin, path, method, body}) => {
+async ({origin, path, method, body, headers}) => {
     const meta = document.querySelector('meta[name="system-interface-base-path"]');
     const base = origin ?? ((meta && meta.getAttribute('content')) || '').replace(/\\/+$/, '');
     try {
         const response = await fetch(base + path, {
             method,
-            headers: body === null ? {} : {'Content-Type': 'application/json'},
+            headers: {...(body === null ? {} : {'Content-Type': 'application/json'}), ...headers},
             body: body === null ? undefined : JSON.stringify(body),
         });
         return {status: response.status, body: await response.text()};
@@ -1792,20 +1775,28 @@ class PageFetchAnswer(FrozenModel):
 
 
 def fetch_from_page(
-    target: Page | Frame, origin: str | None, method: HTTPMethod, path: str, body: Mapping[str, object] | None
+    target: Page | Frame,
+    origin: str | None,
+    method: HTTPMethod,
+    path: str,
+    body: Mapping[str, object] | None,
+    headers: Mapping[str, str],
 ) -> PageFetchAnswer:
     """Request ``path`` from a page the app already has open, so that page's session authenticates it.
 
     ``origin`` prefixes the path; None takes the base path the page declares.
     """
     return PageFetchAnswer.model_validate(
-        target.evaluate(_PAGE_FETCH_SCRIPT, {"origin": origin, "path": path, "method": method.value, "body": body})
+        target.evaluate(
+            _PAGE_FETCH_SCRIPT,
+            {"origin": origin, "path": path, "method": method.value, "body": body, "headers": dict(headers)},
+        )
     )
 
 
 def request_chat_api(chat: Frame, method: HTTPMethod, path: str, body: Mapping[str, object] | None) -> PageFetchAnswer:
     """Call one of the chat app's routes from the chat's own page, under the base path it declares."""
-    return fetch_from_page(chat, None, method, path, body)
+    return fetch_from_page(chat, None, method, path, body, {})
 
 
 def _chat_id_of_chat_page(chat: Frame) -> str:

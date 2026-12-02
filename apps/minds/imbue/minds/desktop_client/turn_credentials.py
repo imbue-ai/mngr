@@ -31,17 +31,11 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.api_models import IceServer
+from imbue.minds.desktop_client.connector_http import ConnectorSessionUnavailableError
+from imbue.minds.desktop_client.connector_http import connector_request_headers
+from imbue.minds.desktop_client.connector_http import load_connector_session_with_live_token
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
-from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.errors import MindError
-from imbue.mngr_imbue_cloud.config import get_active_profile_dir
-from imbue.mngr_imbue_cloud.config import get_sessions_dir
-from imbue.mngr_imbue_cloud.connector.client import CLIENT_ID_HEADER
-from imbue.mngr_imbue_cloud.connector.client import get_client_identifier
-from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStore
-from imbue.mngr_imbue_cloud.data_types import AuthSession
-from imbue.mngr_imbue_cloud.errors import ImbueCloudError
-from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 from imbue.mngr_imbue_cloud.wire import WireModel
 
 # The connector route that mints a credential for the signed-in session.
@@ -140,9 +134,8 @@ class TurnCredentialClientInterface(MutableModel, ABC):
 class ConnectorTurnCredentialClient(TurnCredentialClientInterface):
     """Mints through the connector's ``GET /turn/ice-servers`` with the account's session token.
 
-    The token is the plugin's (``mngr imbue_cloud``'s session store under the active mngr profile);
-    one near its expiry is refreshed through the plugin's own ``auth refresh`` first, so the connector
-    sees the live session rather than a stale one.
+    The token is the plugin's, refreshed first when it is near its expiry (``connector_http``), so the
+    connector sees the live session rather than a stale one.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -158,13 +151,11 @@ class ConnectorTurnCredentialClient(TurnCredentialClientInterface):
     )
 
     def mint_credential(self, user_id: str, workspace_id: str | None) -> TurnCredential:
-        session = self._session_with_live_token(user_id)
-        identifier = get_client_identifier()
-        headers = {
-            CLIENT_ID_HEADER: identifier,
-            "User-Agent": identifier,
-            "Authorization": f"Bearer {session.access_token.get_secret_value()}",
-        }
+        try:
+            session = load_connector_session_with_live_token(self.mngr_host_dir, self.imbue_cloud_cli, user_id)
+        except ConnectorSessionUnavailableError as e:
+            raise TurnCredentialUnavailableError(str(e)) from e
+        headers = connector_request_headers(session)
         url = str(self.connector_url).rstrip("/") + TURN_ICE_SERVERS_PATH
         # The connector records the workspace against the mint (its ledger's attribution);
         # the account stays the customIdentifier it meters by.
@@ -175,31 +166,6 @@ class ConnectorTurnCredentialClient(TurnCredentialClientInterface):
         except httpx2.HTTPError as e:
             raise TurnCredentialUnavailableError(f"could not reach the connector: {e}") from e
         return credential_from_connector_response(response.status_code, response.text, datetime.now(timezone.utc))
-
-    def _session_with_live_token(self, user_id: str) -> AuthSession:
-        """The account's session, refreshed first when its token is about to expire; raises when there is none."""
-        store = self._session_store()
-        typed_user_id = SuperTokensUserId(user_id)
-        session = store.load_by_user_id(typed_user_id)
-        if session is None:
-            raise TurnCredentialUnavailableError(f"no session is signed in for account {user_id}")
-        if self.imbue_cloud_cli is None or not store.is_access_token_near_expiry(session):
-            return session
-        try:
-            self.imbue_cloud_cli.auth_refresh(str(session.email))
-        except ImbueCloudCliError as e:
-            raise TurnCredentialUnavailableError(f"could not refresh the session for account {user_id}: {e}") from e
-        refreshed = store.load_by_user_id(typed_user_id)
-        if refreshed is None:
-            raise TurnCredentialUnavailableError(f"the session for account {user_id} went away while refreshing")
-        return refreshed
-
-    def _session_store(self) -> ImbueCloudSessionStore:
-        try:
-            profile_dir = get_active_profile_dir(self.mngr_host_dir)
-        except ImbueCloudError as e:
-            raise TurnCredentialUnavailableError(f"no mngr profile holds a session yet: {e}") from e
-        return ImbueCloudSessionStore(sessions_dir=get_sessions_dir(profile_dir))
 
 
 class TurnCredentialBroker(MutableModel):

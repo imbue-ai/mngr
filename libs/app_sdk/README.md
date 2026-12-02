@@ -13,7 +13,7 @@ pip install imbue-app-sdk
 
 | Module | What it is for |
 | --- | --- |
-| `imbue.app_sdk.request_guard` | `install_request_guard(app, exempt_rules)`: refuses, ahead of every route, a request made by a page of another origin, and a request with no identity header that did not come from loopback. |
+| `imbue.app_sdk.request_guard` | `install_request_guard(app, exempt_rules)`: refuses, ahead of every route, a request made by a page of another origin, and a request with no identity header that did not come from loopback. `install_request_guard_with_web_client_routes(app, exempt_rules, web_client_rules)` is the same guard for an app with routes the hosted web client's page may call: a request to one of those routes from another origin is admitted when its identity carries the share gateway's word that the web client's page sent it. |
 | `imbue.app_sdk.identity` | The `X-Imbue-Identity` header a proxy stamps on each request, parsed into a `RequestIdentity`, and the rule the guard applies. |
 | `imbue.app_sdk.api_schema` | `register_api_schema_route(...)`: serves an OpenAPI 3.1 document built from the app's Flask routes and its route table. |
 | `imbue.app_sdk.routes` | `parse_request_body`, `model_response`, and `error_response`, which check every parse and every answer against the route table, so the document cannot drift from the routes. |

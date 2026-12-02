@@ -1,0 +1,193 @@
+#!/bin/sh
+# Runs after every install of the package, an update and the reinstall of an
+# earlier version among them. Idempotent: each step leaves a machine it has
+# already been run on as it is. It downloads nothing: everything the doorway
+# runs is in the package.
+#
+# apt is never run here: dpkg holds its lock while this runs.
+set -eu
+
+case "${1:-}" in
+  configure) ;;
+  *) exit 0 ;;
+esac
+
+DW_INSTALL_DIR='{{ install_dir }}'
+DW_PACKAGED_PLUGINS_DIR='{{ packaged_plugins_dir }}'
+DW_HOME="${HOME:-/root}"
+DW_LATCHKEY_DIR="$DW_HOME/.latchkey"
+DW_PLUGINS_DIR="$DW_LATCHKEY_DIR/plugins"
+DW_RUNTIME_DIR='{{ runtime_dir }}'
+DW_ENCRYPTION_KEY_FILE="$DW_LATCHKEY_DIR/machine_encryption_key"
+DW_LISTEN_PASSWORD_FILE="$DW_LATCHKEY_DIR/machine_gateway_password"
+
+dw_fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+# Wait for the socket $1 to be there, for at most $2 fifths of a second.
+dw_wait_for_socket() {
+  _dw_socket_tries=0
+  while [ ! -S "$1" ]; do
+    [ "$_dw_socket_tries" -lt "$2" ] || return 1
+    sleep 0.2
+    _dw_socket_tries=$((_dw_socket_tries + 1))
+  done
+}
+
+# A complete file readable by its owner only: a sibling is filled first and
+# renamed over the destination.
+dw_install_file() {
+  cp "$2" "$1.tmp.$$"
+  chmod 600 "$1.tmp.$$"
+  mv -f "$1.tmp.$$" "$1"
+}
+
+# What should not outlive a boot lives in RAM: the records of the connected
+# desktops, each carrying the secrets presented on the hop back to that
+# desktop. The directory is created here so the check below can read it; the
+# doorway refuses it when it is not on a RAM-backed filesystem.
+mkdir -p "$DW_RUNTIME_DIR"
+chmod 700 "$DW_RUNTIME_DIR"
+
+# CLEANUP: drop this block once none of the user's computers runs a build that
+# kept the machine's secrets in RAM. The secrets such a build's gateway ran
+# under are copied to the latchkey directory, where the doorway reads them and
+# a reboot leaves them. A key in RAM replaces the one on disk: it is the key
+# the gateway last wrote the store under. A password in RAM is kept only by a
+# machine with none on disk: the one on disk is what the agents on the machine
+# were created with.
+_dw_ram_key="$DW_RUNTIME_DIR/gateway_encryption_key"
+_dw_ram_password="$DW_RUNTIME_DIR/gateway_listen_password"
+if [ -s "$_dw_ram_key" ] || [ -s "$_dw_ram_password" ]; then
+  (umask 077 && mkdir -p "$DW_LATCHKEY_DIR")
+fi
+if [ -s "$_dw_ram_key" ]; then
+  dw_install_file "$DW_ENCRYPTION_KEY_FILE" "$_dw_ram_key"
+fi
+if [ -s "$_dw_ram_password" ] && ! [ -s "$DW_LISTEN_PASSWORD_FILE" ]; then
+  dw_install_file "$DW_LISTEN_PASSWORD_FILE" "$_dw_ram_password"
+fi
+
+# The policy keeping the ports of the agent listener and the signed listener
+# on the docker bridge, loaded now and at every boot by the shipped oneshot,
+# before the doorway is started: binding the bridge address alone would still
+# deliver a packet for it that arrived on the public interface. "restart"
+# re-runs the oneshot so a changed policy is applied now, not only at the next
+# boot.
+systemctl daemon-reload
+systemctl enable --now '{{ firewall_unit_name }}'
+systemctl restart '{{ firewall_unit_name }}'
+
+# The keepalive drop-in for the desktops' tunnel sessions is in place; a
+# running sshd is told to re-read its configuration. Checked first: sshd
+# refusing its configuration is what would lock this machine out at the next
+# boot, so it is never reloaded into that.
+if ! sshd -t; then
+  dw_fail "sshd rejects its configuration with the doorway's drop-in in place; not reloading it"
+fi
+for _dw_sshd_unit in ssh sshd; do
+  if systemctl is-active --quiet "$_dw_sshd_unit"; then
+    systemctl reload "$_dw_sshd_unit"
+  fi
+done
+
+# The latchkey plugins the package carries, each copied into the latchkey
+# directory when the commit stamped in the copy there is another. Copied under
+# a name latchkey skips and renamed into place, and the copy it replaces
+# renamed out under such a name before it is deleted, so a doorway that starts
+# meanwhile never loads a half-written or half-removed plugin.
+_dw_doorway_needs_restart=0
+_dw_install_plugin() {
+  _dw_packaged_plugin="$DW_PACKAGED_PLUGINS_DIR/$1"
+  _dw_plugin_dir="$DW_PLUGINS_DIR/$1"
+  _dw_packaged_commit="$(cat "$_dw_packaged_plugin/{{ plugin_commit_stamp_filename }}")"
+  if [ -L "$_dw_plugin_dir" ] || [ "$(cat "$_dw_plugin_dir/{{ plugin_commit_stamp_filename }}" 2>/dev/null)" = "$_dw_packaged_commit" ]; then
+    return 0
+  fi
+  (umask 077 && mkdir -p "$DW_PLUGINS_DIR")
+  chmod 700 "$DW_PLUGINS_DIR"
+  _dw_plugin_staging="$DW_PLUGINS_DIR/.$1.installing"
+  rm -rf "$_dw_plugin_staging"
+  cp -R "$_dw_packaged_plugin" "$_dw_plugin_staging"
+  _dw_plugin_doomed="$DW_PLUGINS_DIR/.$1.removing"
+  rm -rf "$_dw_plugin_doomed"
+  [ ! -e "$_dw_plugin_dir" ] || mv "$_dw_plugin_dir" "$_dw_plugin_doomed"
+  rm -rf "$_dw_plugin_doomed"
+  # A copy the doorway set aside because it could not be loaded is replaced by
+  # the one just installed.
+  rm -rf "$DW_PLUGINS_DIR/.$1.set-aside"
+  mv "$_dw_plugin_staging" "$_dw_plugin_dir"
+  _dw_doorway_needs_restart=1
+}
+for _dw_packaged_plugin_dir in "$DW_PACKAGED_PLUGINS_DIR"/*/; do
+  if [ -d "$_dw_packaged_plugin_dir" ]; then
+    _dw_install_plugin "$(basename "$_dw_packaged_plugin_dir")"
+  fi
+done
+
+# CLEANUP: drop this block, and the unmasking in postrm, once no supported
+# machine has run the mngr-latchkey package (phase 14 of
+# specs/web-desktop-consolidation).
+# supervisord ran the gateway the doorway takes the place of. A desktop on a
+# build from before the doorway starts supervisord before it reaches the
+# package install that this package then refuses, and a masked unit does not
+# start. Left alone when supervisord runs anything of anyone else's.
+if command -v supervisorctl >/dev/null 2>&1; then
+  supervisorctl stop latchkey-gateway latchkey-tunnel >/dev/null 2>&1 || true
+fi
+_dw_other_programs="$(ls /etc/supervisor/conf.d/*.conf 2>/dev/null | grep -v '/latchkey-' || true)"
+if [ -z "$_dw_other_programs" ]; then
+  systemctl disable --now supervisor >/dev/null 2>&1 || true
+  systemctl mask supervisor >/dev/null 2>&1 || true
+fi
+
+# Where the updater keeps what a run came to, and the package it puts back. Root's alone: it holds a package that is installed as root.
+mkdir -p '{{ update_state_dir }}'
+chown root:root '{{ update_state_dir }}'
+chmod 700 '{{ update_state_dir }}'
+
+# The doorway itself: started at every boot, and restarted now when this
+# install changed what it runs. The package version it was last started under
+# is recorded beside it, since the unit's file carries no trace of that.
+systemctl enable imbue-doorway >/dev/null 2>&1 || dw_fail 'imbue-doorway could not be enabled'
+_dw_started_stamp="$DW_INSTALL_DIR/.started-package-version"
+if [ "$(cat "$_dw_started_stamp" 2>/dev/null)" != '{{ package_version }}' ]; then
+  _dw_doorway_needs_restart=1
+fi
+# The record is there only while the doorway it names has opened its socket
+# and nothing was unpacked since: the preinst removes it before an unpack.
+# An install that fails before then leaves none, so the install that follows
+# it restarts the doorway: the previous package, put back after such an
+# install, would otherwise find its own version recorded and leave the
+# process of the version that failed running.
+rm -f "$_dw_started_stamp"
+if [ "$_dw_doorway_needs_restart" = 1 ]; then
+  systemctl restart imbue-doorway
+else
+  systemctl start imbue-doorway
+fi
+# systemctl answers once the process is started, which is before it has opened
+# its owner socket, and what installed this package sends its next command to
+# that socket.
+dw_wait_for_socket '{{ owner_socket_dir }}/owner.sock' 75 \
+  || dw_fail 'imbue-doorway did not open {{ owner_socket_dir }}/owner.sock within 15 seconds of being started; see: journalctl -u imbue-doorway'
+printf '%s\n' '{{ package_version }}' > "$_dw_started_stamp"
+
+# The unit that takes up, at a boot, an update the machine's last stop cut
+# short.
+systemctl enable imbue-doorway-update-resume.service >/dev/null 2>&1 \
+  || dw_fail 'imbue-doorway-update-resume.service could not be enabled'
+
+# The generation of the software now installed, which a build of an older
+# generation reads to leave this machine alone. Last, so the file never names
+# software whose install did not finish, and renamed into place, so a reader
+# never sees a half-written number. Readable by all: it is no secret, and the
+# check that reads it need not run as root.
+_dw_generation_file='{{ generation_file }}'
+mkdir -p "$(dirname "$_dw_generation_file")"
+chmod 755 "$(dirname "$_dw_generation_file")"
+printf '%s\n' '{{ machine_generation }}' > "$_dw_generation_file.tmp.$$"
+chmod 644 "$_dw_generation_file.tmp.$$"
+mv -f "$_dw_generation_file.tmp.$$" "$_dw_generation_file"

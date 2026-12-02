@@ -1,0 +1,63 @@
+[Unit]
+Description=The doorway: the latchkey gateway and the owner side of this machine
+# The agent listener and the signed listener bind the docker bridge address,
+# behind the policy that keeps their ports on that bridge.
+After=docker.service {{ firewall_unit_name }}.service
+Wants={{ firewall_unit_name }}.service
+
+[Service]
+Type=simple
+User=root
+Environment=HOME=/root
+# Where the curl router looks for the machine's own curl.
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LATCHKEY_DIRECTORY={{ latchkey_directory }}
+Environment=LATCHKEY_APP_NAME_PREFIX={{ app_name_prefix }}
+# Requests carrying the X-Imbue-Impersonate marker header get Chrome TLS
+# impersonation through the curl router, which runs the curl-impersonate
+# beside it; everything else uses system curl.
+Environment=LATCHKEY_CURL={{ curl_router_path }}
+# The router reads these two from the environment it inherits: the routes of
+# the services that leave through a desktop, and the desktops' records.
+Environment=LATCHKEY_DESKTOP_PROXY_CONFIG={{ latchkey_directory }}/proxyRules.json
+Environment=LATCHKEY_EXTENSION_DEVICES_DIR={{ runtime_dir }}/devices
+Environment=LATCHKEY_EXTENSION_DEVICE_ANNOUNCEMENT_INTERVAL_SECONDS={{ device_announcement_interval_seconds }}
+Environment=DOORWAY_RUNTIME_DIRECTORY={{ runtime_dir }}
+Environment=DOORWAY_OWNER_SOCKET_PATH={{ owner_socket_dir }}/owner.sock
+Environment=DOORWAY_AGENT_LISTEN_PORT={{ agent_port }}
+# The signed listener is bound only while the workspace has web access. A
+# request on it is signed by a key that can log in to this machine as root,
+# and its answer by a key of the doorway's own, which it creates on its first
+# start. The key is in the latchkey directory, so it is kept wherever the
+# credential store is kept.
+Environment=DOORWAY_SIGNED_LISTEN_PORT={{ signed_port }}
+Environment=DOORWAY_AUTHORIZED_KEYS_PATH={{ authorized_keys_path }}
+Environment=DOORWAY_ANSWER_KEY_PATH={{ latchkey_directory }}/doorway_answer_key
+Environment=DOORWAY_GENERATION_FILE={{ generation_file }}
+Environment=DOORWAY_PACKAGE_VERSION={{ package_version }}
+Environment=DOORWAY_MAX_BODY_SIZE_BYTES={{ max_body_size_bytes }}
+# The doorway installs nothing itself. It writes what an update is to do under
+# the request directory, starts the unit that does it, and reads what came of
+# it from the state directory. Its health line tells that unit whether a
+# doorway it installed came up.
+Environment=DOORWAY_UPDATE_STATE_DIRECTORY={{ update_state_dir }}
+Environment=DOORWAY_UPDATE_REQUEST_DIRECTORY={{ update_request_dir }}
+Environment=DOORWAY_HEALTH_FILE={{ health_file }}
+Environment=DOORWAY_SYSTEMCTL_PATH={{ systemctl_path }}
+# The owner side's socket and the health line live here, where only root can
+# reach them, and are gone whenever the doorway is stopped.
+RuntimeDirectory=imbue-doorway
+RuntimeDirectoryMode=0700
+# The request directory outlives a stop of the doorway, which every update is.
+ExecStartPre=/usr/bin/install -d -m 0700 -o root -g root {{ update_request_dir }}
+ExecStart={{ node_path }} {{ install_dir }}/dist/main.js machine
+Restart=always
+RestartSec=5
+# The doorway gives the requests it is serving ten seconds when it is stopped.
+# The stop signal goes to the doorway alone, so that the curl of a request in
+# flight is not ended ahead of that; what the doorway leaves is killed after it.
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

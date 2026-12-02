@@ -28,6 +28,8 @@ import { OverlayBackdrop } from "./OverlayBackdrop";
 import { DialogCloseButton } from "../components/Modal";
 import type { CardBox } from "./card-resize";
 import { animateCardResize, measureCardBox } from "./card-resize";
+import { electronBridge } from "../../electron-bridge";
+import { takeFocusFromFrame } from "./frame-focus";
 
 export type OverlayPlacement = "centered" | "anchored";
 
@@ -224,18 +226,26 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
     );
   }
 
+  /** Gives focus back to the frame it was taken from when the overlay opened. */
+  let giveFocusBack: ((closing: Node | null) => void) | null = null;
+
   return {
     oncreate(vnode) {
       anchors.remeasure();
       stepBoxAnimation(vnode.attrs);
+      // The desktop app's main process hands it the Escape of a focused
+      // frame, which keeps focus there.
+      if (!electronBridge.isDesktop) giveFocusBack = takeFocusFromFrame(document);
     },
     onupdate(vnode) {
       anchors.remeasure();
       stepBoxAnimation(vnode.attrs);
     },
-    onremove() {
+    onremove(vnode) {
       if (resize !== null) resize.cancel();
       resize = null;
+      giveFocusBack?.(vnode.dom ?? null);
+      giveFocusBack = null;
     },
     view(vnode) {
       const attrs = vnode.attrs;

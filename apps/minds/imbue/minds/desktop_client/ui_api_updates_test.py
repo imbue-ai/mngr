@@ -41,13 +41,17 @@ from imbue.minds.desktop_client.testing import exec_error_stdout
 from imbue.minds.desktop_client.testing import host_offline_exec_result
 from imbue.minds.desktop_client.testing import landed_verdict
 from imbue.minds.desktop_client.testing import services_agent_listing_line
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
 from imbue.minds.desktop_client.testing import update_command_answer
 from imbue.minds.desktop_client.testing import update_program_invocation
 from imbue.minds.desktop_client.testing import update_run_probe_stdout
+from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.testing import write_stub_mngr
-from imbue.minds.desktop_client.ui_api_updates import build_workspace_updates_message
+from imbue.minds.desktop_client.ui_api_updates import build_workspace_update_facts_message
 from imbue.minds.desktop_client.ui_api_updates import run_bulk_action
+from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdate
+from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFacts
 from imbue.minds.desktop_client.update_apply_window import AGENTS_BEGIN_SENTINEL
 from imbue.minds.desktop_client.update_service import DISPATCH_REFUSAL_MESSAGE_BY_OUTCOME
 from imbue.minds.desktop_client.update_service import SCHEDULE_REFUSAL_MESSAGE_BY_OUTCOME
@@ -66,6 +70,9 @@ from imbue.minds.desktop_client.update_status import describe_skip_reason
 from imbue.minds.desktop_client.update_status import format_update_window
 from imbue.minds.desktop_client.update_status import parse_update_schedule_record
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_template_ref
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_update_state import AutoUpdatePolicy
 from imbue.minds.desktop_client.workspace_update_state import UpdateDetection
 from imbue.minds.desktop_client.workspace_update_state import should_auto_arm
@@ -141,6 +148,7 @@ def _build_client(
     mngr_binary: str | None = None,
     minds_config: MindsConfig | None = None,
     account_settings_store: AccountSettingsStore | None = None,
+    workspace_routes_client: WorkspaceRoutesClient | None = None,
 ) -> tuple[FlaskClient, Flask]:
     """An app with the update machinery wired over exactly one of ``mngr_result`` / ``mngr_caller``.
 
@@ -166,6 +174,7 @@ def _build_client(
         root_concurrency_group=root_concurrency_group,
         minds_config=minds_config,
         account_settings_store=account_settings_store,
+        workspace_routes_client=workspace_routes_client,
     )
     return client, app
 
@@ -252,12 +261,34 @@ def _post(client: FlaskClient, path: str, body: dict[str, Any] | None = None) ->
     return client.post(path, json=body if body is not None else {})
 
 
-def _published(app: Flask, agent_id: AgentId) -> UiWorkspaceUpdate:
-    """The machine's row as the next ``workspace_updates`` frame carries it, which every surface reads."""
+def _unknown_fingerprint(_agent_id: AgentId) -> str:
+    """No account settings to hold: these tests are about a workspace's updates."""
+    return ""
+
+
+def _handed_over(app: Flask, agent_id: AgentId) -> UiWorkspaceUpdateFacts:
+    """What the next ``workspace_update_facts`` frame hands the front end about the machine."""
     service = _service(app)
-    return build_workspace_updates_message(
-        service, (2, 5), load_settings_context(None, None, LOCAL_PROFILE_USER_ID), service.facts_cache
-    ).updates[str(agent_id)]
+    return build_workspace_update_facts_message(
+        service,
+        (2, 5),
+        load_settings_context(None, None, LOCAL_PROFILE_USER_ID),
+        service.facts_cache,
+        _unknown_fingerprint,
+    ).facts[str(agent_id)]
+
+
+def _is_handed_over_as_skipped(app: Flask, agent_id: AgentId) -> bool:
+    """Whether the state that frame hands over says the machine's release is skipped."""
+    row_state = _handed_over(app, agent_id).row_state
+    assert row_state is not None
+    return row_state.state.is_update_skipped
+
+
+def _published(app: Flask, agent_id: AgentId) -> UiWorkspaceUpdate:
+    """The machine's row as the state the next frame hands over composes to, which every surface reads."""
+    assert _handed_over(app, agent_id).row_state is not None
+    return _service(app).state_store.get(agent_id)
 
 
 @pytest.mark.witnesses("workspace-updates.unknown-workspace-is-dispatchable")
@@ -646,11 +677,48 @@ def test_the_frame_says_whether_each_machine_has_backups(
     _client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
     _mark_out_of_date(app, agent_id)
 
-    message = build_workspace_updates_message(
-        _service(app), (2, 5), load_settings_context(None, None, LOCAL_PROFILE_USER_ID), None
+    message = build_workspace_update_facts_message(
+        _service(app), (2, 5), load_settings_context(None, None, LOCAL_PROFILE_USER_ID), None, _unknown_fingerprint
     )
 
-    assert message.updates[str(agent_id)].is_backup_configured is False
+    assert message.facts[str(agent_id)].is_backup_configured is False
+
+
+def test_the_frame_carries_what_says_a_workspaces_held_settings_moved(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    _client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+    _mark_out_of_date(app, agent_id)
+
+    frame = build_workspace_update_facts_message(
+        _service(app),
+        (2, 5),
+        load_settings_context(None, None, LOCAL_PROFILE_USER_ID),
+        None,
+        lambda asked: f"of-{asked}",
+    )
+
+    assert frame.facts[str(agent_id)].held_settings_fingerprint == f"of-{agent_id}"
+
+
+def test_the_frame_hands_over_no_row_state_for_a_workspace_the_front_end_reads_for_itself(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    """Such a workspace's frame carries only what this computer alone knows of it."""
+    _client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+    _mark_out_of_date(app, agent_id)
+    store = _service(app).state_store
+    store.leave_to_front_end(agent_id, is_run_kept=True)
+
+    before_the_apply = _handed_over(app, agent_id)
+    assert store.try_begin_run(agent_id, target_override="")
+    store.adopt_dispatched_chat(agent_id, chat_agent_name=UPDATE_CHAT_NAME, chat_agent_id=UPDATE_CHAT_ID)
+    store.set_activity(agent_id, UpdateActivity.APPLYING)
+    during_the_apply = _handed_over(app, agent_id)
+
+    assert (before_the_apply.row_state, before_the_apply.is_applying) == (None, False)
+    assert (during_the_apply.row_state, during_the_apply.is_applying) == (None, True)
+    assert during_the_apply.is_backup_configured is False
 
 
 @pytest.mark.witnesses("workspace-updates.no-backup-confirmation", partial="the go-ahead reaching the workspace")
@@ -736,7 +804,15 @@ def test_scheduling_arms_the_workspace_and_shows_on_the_row_at_once(
     assert response.status_code == 200
     published = _published(app, agent_id)
     assert published.is_scheduled is True
-    assert (published.schedule_window_start_minute_utc, published.schedule_window_length_minutes) == (9 * 60, 3 * 60)
+    assert published.schedule_window_opens_at is not None and published.schedule_window_closes_at is not None
+    assert published.schedule_window_opens_at % (24 * 60 * 60) == 9 * 60 * 60
+    assert published.schedule_window_closes_at - published.schedule_window_opens_at == 3 * 60 * 60
+    handed_over = _handed_over(app, agent_id).row_state
+    assert handed_over is not None and handed_over.state.schedule is not None
+    assert (handed_over.state.schedule.target_ref, handed_over.state.schedule.window_opens_at) == (
+        _CEILING,
+        published.schedule_window_opens_at,
+    )
     mode, flags = update_program_invocation(_recording_caller(app).calls[0])
     assert (mode, flags["--ceiling"], flags["--override"]) == ("arm", _CEILING, "")
 
@@ -797,7 +873,7 @@ def test_a_cancel_or_skip_that_cannot_reach_the_workspace_says_so_and_leaves_the
     published = _published(app, agent_id)
     assert published.is_scheduled is True
     # A skip that did not reach the workspace is not recorded: the workspace will still run it.
-    assert published.is_update_skipped is False
+    assert _is_handed_over_as_skipped(app, agent_id) is False
 
 
 @pytest.mark.witnesses("workspace-updates.skip-this-update", partial="the route, the recorded skip, and the row")
@@ -816,7 +892,7 @@ def test_skipping_an_update_cancels_its_schedule_and_marks_the_row_skipped_for_t
     assert (skip_record.skipped_target_ref, skip_record.is_skip_dirty) == (_CEILING, True)
     published = _published(app, agent_id)
     assert published.is_scheduled is False
-    assert published.is_update_skipped is True
+    assert _is_handed_over_as_skipped(app, agent_id) is True
     assert update_program_invocation(caller.calls[1])[0] == "cancel"
 
 
@@ -834,7 +910,8 @@ def test_skipping_a_release_whose_run_awaits_a_decision_clears_the_decision_and_
 
     assert response.status_code == 200
     published = _published(app, agent_id)
-    assert (published.is_decision_pending, published.verdict, published.is_update_skipped) == (False, None, True)
+    assert (published.is_decision_pending, published.verdict) == (False, None)
+    assert _is_handed_over_as_skipped(app, agent_id) is True
     policy = AutoUpdatePolicy(
         is_enabled=True, skipped_target_ref=_service(app).facts_cache.get_skipped_target_ref(agent_id)
     )
@@ -859,11 +936,82 @@ def test_the_frame_says_a_machine_is_skipped_only_for_the_release_the_app_is_on_
         _service(app).facts_cache.record_skip(agent_id, skipped_target)
     _mark_out_of_date(app, agent_id)
 
-    frame = build_workspace_updates_message(
-        _service(app), (2, 5), load_settings_context(None, None, LOCAL_PROFILE_USER_ID), _service(app).facts_cache
+    frame = build_workspace_update_facts_message(
+        _service(app),
+        (2, 5),
+        load_settings_context(None, None, LOCAL_PROFILE_USER_ID),
+        _service(app).facts_cache,
+        _unknown_fingerprint,
     )
 
-    assert frame.updates[str(agent_id)].is_update_skipped is is_update_skipped
+    row_state = frame.facts[str(agent_id)].row_state
+    assert row_state is not None and row_state.state.is_update_skipped is is_update_skipped
+
+
+def test_a_frame_built_later_of_a_row_that_has_not_moved_is_the_same_frame(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    """The publisher leaves a frame that says nothing new unsent, so the time a frame is built at is no part of it."""
+    settings_store = AccountSettingsStore(data_dir=tmp_path / "minds-config")
+    _client, app = _build_client(
+        tmp_path,
+        root_concurrency_group,
+        mngr_result=CREATED_UPDATE_COMMAND_RESULT,
+        minds_config=MindsConfig(data_dir=tmp_path / "minds-config"),
+        account_settings_store=settings_store,
+    )
+    _mark_out_of_date(app, agent_id)
+
+    frames = [
+        build_workspace_update_facts_message(
+            _service(app),
+            (2, 5),
+            load_settings_context(None, settings_store, LOCAL_PROFILE_USER_ID),
+            _service(app).facts_cache,
+            _unknown_fingerprint,
+            clock=clock,
+        )
+        for clock in (lambda: 1_795_000_000.0, lambda: 1_795_000_060.0)
+    ]
+
+    assert frames[0].facts[str(agent_id)].row_state is not None
+    assert frames[0] == frames[1]
+
+
+@pytest.mark.parametrize("is_auto_update_enabled", (True, False))
+def test_the_row_state_the_frame_hands_over_is_built_from_what_only_the_frame_knows(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId, is_auto_update_enabled: bool
+) -> None:
+    """The sweep keeps neither the auto-update setting nor the skip, so the frame builds the row's state with them."""
+    settings_store = AccountSettingsStore(data_dir=tmp_path / "minds-config")
+    settings_store.apply_settings_values(LOCAL_PROFILE_USER_ID, {"auto_update_workspaces": is_auto_update_enabled})
+    _client, app = _build_client(
+        tmp_path,
+        root_concurrency_group,
+        mngr_result=CREATED_UPDATE_COMMAND_RESULT,
+        minds_config=MindsConfig(data_dir=tmp_path / "minds-config"),
+        account_settings_store=settings_store,
+    )
+    skipped_agent_id = AgentId.generate()
+    _mark_out_of_date(app, agent_id)
+    _mark_out_of_date(app, skipped_agent_id)
+    _service(app).facts_cache.record_skip(skipped_agent_id, _CEILING)
+
+    frame = build_workspace_update_facts_message(
+        _service(app),
+        (2, 5),
+        load_settings_context(None, settings_store, LOCAL_PROFILE_USER_ID),
+        _service(app).facts_cache,
+        _unknown_fingerprint,
+        clock=lambda: 1_795_000_000.0,
+    )
+
+    row_state = frame.facts[str(agent_id)].row_state
+    skipped_row_state = frame.facts[str(skipped_agent_id)].row_state
+    assert row_state is not None and skipped_row_state is not None
+    assert (row_state.state.will_self_arm, row_state.state.is_update_skipped) == (is_auto_update_enabled, False)
+    assert (skipped_row_state.state.will_self_arm, skipped_row_state.state.is_update_skipped) == (False, True)
+    assert row_state.state.is_backup_configured is frame.facts[str(agent_id)].is_backup_configured is False
 
 
 @pytest.mark.parametrize("is_auto_update_enabled", (True, False, None), ids=("on", "off", "no_settings_storage"))
@@ -877,8 +1025,12 @@ def test_the_frame_carries_the_auto_update_setting(
     _client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
     _mark_out_of_date(app, agent_id)
 
-    frame = build_workspace_updates_message(
-        _service(app), (2, 5), load_settings_context(None, settings_store, LOCAL_PROFILE_USER_ID), None
+    frame = build_workspace_update_facts_message(
+        _service(app),
+        (2, 5),
+        load_settings_context(None, settings_store, LOCAL_PROFILE_USER_ID),
+        None,
+        _unknown_fingerprint,
     )
 
     assert frame.is_auto_update_enabled is bool(is_auto_update_enabled)
@@ -1150,9 +1302,8 @@ class _OneMachineOfflineMngrCaller(RecordingMngrCaller):
         timeout: float | None = None,
         env_overrides: Mapping[str, str] | None = None,
         cwd: Path | None = None,
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
-        super().call(argv, timeout, env_overrides, cwd, on_process_claimed)
+        super().call(argv, timeout, env_overrides, cwd)
         return _HOST_OFFLINE if argv[2] == self.offline_agent else self.result
 
 
@@ -1235,9 +1386,8 @@ class _RaisingMngrCaller(RecordingMngrCaller):
         timeout: float | None = None,
         env_overrides: Mapping[str, str] | None = None,
         cwd: Path | None = None,
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
-        super().call(argv, timeout, env_overrides, cwd, on_process_claimed)
+        super().call(argv, timeout, env_overrides, cwd)
         raise self.raised_type("the command did not come back")
 
 
@@ -1342,6 +1492,139 @@ def test_a_machine_whose_start_fails_hands_the_run_slot_back(
     assert _service(app).state_store.get(agent_id).activity is UpdateActivity.IDLE
 
 
+@pytest.mark.parametrize(
+    "route",
+    (
+        "now",
+        "schedule",
+        "schedule/cancel",
+        "skip",
+        "sign-in",
+        "dismiss",
+        "note/dismiss",
+        "auto-update",
+        "kernel-fix",
+        "watch",
+    ),
+)
+def test_every_route_that_acts_in_a_workspace_refuses_one_too_new_for_this_build(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId, route: str
+) -> None:
+    requests, too_new_routes = too_new_workspace_routes_client()
+    caller = RecordingMngrCaller(result=CREATED_UPDATE_COMMAND_RESULT)
+    client, app = _build_client(
+        tmp_path,
+        root_concurrency_group,
+        mngr_caller=caller,
+        workspace_routes_client=too_new_routes,
+    )
+    _mark_out_of_date(app, agent_id)
+
+    response = _post(client, f"/ui/api/updates/{agent_id}/{route}", {"target_ref": "minds-v9.9.9"})
+
+    assert response.status_code == 409
+    assert response.get_json() == {
+        "error": NEWER_WORKSPACE_SENTENCE,
+        "code": NEWER_WORKSPACE_CODE,
+        "remedy": str(ErrorRemedy.UPDATE_APP),
+    }
+    assert caller.calls == []
+    assert workspace_route_requests(requests) == []
+
+
+def test_a_bulk_action_leaves_out_a_workspace_too_new_for_this_build(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    _, too_new_routes = too_new_workspace_routes_client()
+    client, app = _build_client(
+        tmp_path,
+        root_concurrency_group,
+        mngr_result=CREATED_UPDATE_COMMAND_RESULT,
+        workspace_routes_client=too_new_routes,
+    )
+    _mark_out_of_date(app, agent_id)
+
+    response = _post(client, "/ui/api/updates/bulk/now", {"agent_ids": [str(agent_id)]})
+
+    assert response.get_json() == {"ok": True, "dispatching": []}
+
+
+def test_a_run_the_front_end_started_is_in_flight_as_soon_as_the_backend_is_told_of_it(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+
+    response = _post(
+        client,
+        f"/ui/api/updates/{agent_id}/watch",
+        {"chat_agent_name": "update-chat", "chat_agent_id": "chat-1", "run_started_at": "2026-03-04T05:06:07.000Z"},
+    )
+
+    assert (response.status_code, response.get_json()) == (200, {"ok": True})
+    # No run record has been read: the run's agent may not have written one yet.
+    state = _service(app).state_store.get(agent_id)
+    assert (state.activity, state.chat_agent_name, state.chat_agent_id) == (
+        UpdateActivity.RUNNING,
+        "update-chat",
+        "chat-1",
+    )
+    assert state.is_run_in_flight
+    # The run's start is the one the front end's row holds, not the moment the backend was told.
+    assert state.run_started_at == datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
+
+
+def test_a_watch_of_a_run_whose_start_the_workspace_did_not_name_is_taken_with_no_start(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+
+    response = _post(
+        client, f"/ui/api/updates/{agent_id}/watch", {"chat_agent_name": "update-chat", "run_started_at": None}
+    )
+
+    assert response.status_code == 200
+    state = _service(app).state_store.get(agent_id)
+    assert (state.activity, state.run_started_at) == (UpdateActivity.RUNNING, None)
+
+
+def test_a_watch_that_names_no_start_is_refused(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+
+    response = _post(client, f"/ui/api/updates/{agent_id}/watch", {"chat_agent_name": "update-chat"})
+
+    assert response.status_code == 400
+    assert not _service(app).state_store.get(agent_id).is_run_in_flight
+
+
+def test_a_watch_leaves_a_run_the_backend_already_holds_alone(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+    store = _service(app).state_store
+    assert store.try_begin_run(agent_id, target_override="")
+    assert store.adopt_dispatched_chat(agent_id, chat_agent_name="earlier-chat", chat_agent_id="chat-0")
+
+    response = _post(
+        client, f"/ui/api/updates/{agent_id}/watch", {"chat_agent_name": "update-chat", "run_started_at": None}
+    )
+
+    assert response.status_code == 200
+    assert store.get(agent_id).chat_agent_name == "earlier-chat"
+
+
+def test_a_watch_that_names_no_chat_is_refused(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+
+    response = _post(client, f"/ui/api/updates/{agent_id}/watch")
+
+    assert response.status_code == 400
+    assert not _service(app).state_store.get(agent_id).is_run_in_flight
+
+
 def test_every_update_route_needs_a_session(
     tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
 ) -> None:
@@ -1355,7 +1638,7 @@ def test_every_update_route_needs_a_session(
         root_concurrency_group=root_concurrency_group,
     )
 
-    for route in ("now", "schedule", "schedule/cancel", "skip", "sign-in", "dismiss", "note/dismiss"):
+    for route in ("now", "schedule", "schedule/cancel", "skip", "sign-in", "dismiss", "note/dismiss", "watch"):
         assert client.post(f"/ui/api/updates/{agent_id}/{route}", json={}).status_code == 401, route
     for route in ("now", "schedule"):
         assert client.post(f"/ui/api/updates/bulk/{route}", json={"agent_ids": [str(agent_id)]}).status_code == 401
@@ -1399,11 +1682,15 @@ def test_the_update_state_rides_the_bootstrap_document_into_first_paint(
 
     bootstrap = json.loads(html.split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0])
     updates = bootstrap["snapshot"]["workspace_updates"]
-    assert updates["type"] == "workspace_updates"
+    assert updates["type"] == "workspace_update_facts"
     assert updates["update_window"] == "2:00 AM-5:00 AM"
-    assert updates["updates"][str(agent_id)]["availability"] == "OUT_OF_DATE"
-    assert updates["updates"][str(agent_id)]["current_version"] == "minds-v0.3.9"
-    assert updates["updates"][str(agent_id)]["supported_version"] == "minds-v0.4.1"
+    row_state = updates["facts"][str(agent_id)]["row_state"]
+    assert (row_state["availability"], row_state["supported_version"], row_state["is_current"]) == (
+        "OUT_OF_DATE",
+        "minds-v0.4.1",
+        True,
+    )
+    assert (row_state["state"]["installed_version"], row_state["state"]["activity"]) == ("minds-v0.3.9", "IDLE")
 
 
 def _write_ui_manifest(tmp_path: Path) -> Path:
@@ -1439,15 +1726,19 @@ def test_the_updates_frame_carries_which_side_had_no_version(
         is_readable=True,
     )
 
-    frame = build_workspace_updates_message(
-        service, (2, 5), load_settings_context(None, None, LOCAL_PROFILE_USER_ID), None
+    frame = build_workspace_update_facts_message(
+        service, (2, 5), load_settings_context(None, None, LOCAL_PROFILE_USER_ID), None, _unknown_fingerprint
     )
 
-    published = frame.updates[str(agent_id)]
-    assert published.unknown_reason is UpdateUnknownReason.NO_APP_VERSION
+    row_state = frame.facts[str(agent_id)].row_state
+    assert row_state is not None
+    assert (row_state.availability, row_state.unknown_reason) == (
+        UpdateAvailability.UNKNOWN,
+        UpdateUnknownReason.NO_APP_VERSION,
+    )
     # Both refs travel: the Updates tab shows the real version beside the branch name.
-    assert published.current_version == "minds-v0.3.9"
-    assert published.supported_version == "gabriel/some-branch"
+    assert row_state.state.installed_version == "minds-v0.3.9"
+    assert row_state.supported_version == "gabriel/some-branch"
 
 
 @pytest.mark.witnesses("workspace-updates.updated-note", partial="dismissal only")
@@ -1700,10 +1991,10 @@ def test_a_workspace_own_auto_update_setting_decides_its_arm_and_its_frame(
     detector = _service(app).detector
     assert detector.read_auto_update_policy(agent_id).is_enabled is expected_is_enabled
     assert detector.read_auto_update_policy(other_agent_id).is_enabled is is_app_enabled
-    published = _published(app, agent_id)
-    assert (published.is_auto_update_enabled, published.update_window) == (expected_is_enabled, expected_window)
-    assert (published.auto_update_override is None) is (body["mode"] is None)
-    assert _published(app, other_agent_id).is_auto_update_enabled is is_app_enabled
+    handed_over = _handed_over(app, agent_id)
+    assert (handed_over.is_auto_update_enabled, handed_over.update_window) == (expected_is_enabled, expected_window)
+    assert (handed_over.auto_update_override is None) is (body["mode"] is None)
+    assert _handed_over(app, other_agent_id).is_auto_update_enabled is is_app_enabled
 
 
 @pytest.mark.witnesses(
@@ -1732,7 +2023,7 @@ def test_setting_a_workspace_to_manual_leaves_the_schedule_auto_update_armed(
     published = _published(app, agent_id)
     assert (published.is_scheduled, published.is_schedule_auto_armed) == (True, True)
     # Off for this workspace, so the tab offers the schedule's Cancel rather than a skip auto-update would need.
-    assert published.is_auto_update_enabled is False
+    assert _handed_over(app, agent_id).is_auto_update_enabled is False
 
 
 @pytest.mark.witnesses("workspace-updates.custom-window-is-the-workspaces-own")

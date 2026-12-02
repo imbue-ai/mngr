@@ -4,9 +4,11 @@
 // the user (ui_api_app_install.py); the call answers once that chat exists,
 // or says what the install came to.
 
-import type { RequestResult, UserFacingError } from "./errors";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
+import type { UserFacingError } from "./errors";
 import { errorFromSentenceResponse } from "./errors";
-import { defaultFetchJson } from "./workspaceOptions";
 
 /** How adding an app ended: the sentence to show, or the refusal with the installer's own words in its details. */
 export type AppAddition =
@@ -23,13 +25,11 @@ export async function addAppToWorkspace(
   workspaceAgentId: string,
   gitUrl: string,
   branch: string,
-  fetchJson: (url: string, init?: RequestInit) => Promise<RequestResult> = defaultFetchJson,
+  platform: PlatformAdapter = getPlatform(),
 ): Promise<AppAddition> {
-  const result = await fetchJson("/ui/api/apps/install", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspace_agent_id: workspaceAgentId, git_url: gitUrl, branch }),
-  });
+  const result = await askComputer(platform, "hasTemplateChoice", (computer) =>
+    computer.appInstall.addToWorkspace(workspaceAgentId, gitUrl, branch),
+  );
   if (!result.ok) return { isAdded: false, error: errorFromSentenceResponse(WHAT_FAILED, result) };
   const message = (result.body as { message?: unknown } | null)?.message;
   return { isAdded: true, message: typeof message === "string" ? message : "The app is installed." };

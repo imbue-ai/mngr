@@ -1,17 +1,21 @@
 """Background scheduler for workspace-record and connection sync.
 
-Runs the reconcile (pull + legacy migration + metadata refresh + dirty pushes
-+ definitively-absent tombstoning) event-driven: once after the session's
+Runs the reconcile (the check of each account's key + pull + legacy migration
++ metadata refresh + dirty pushes + definitively-absent tombstoning), then the
+mirror of each reachable
+workspace's backup credentials, event-driven: once after the session's
 first complete discovery snapshot, then on a slow periodic tick, and
 immediately whenever :meth:`WorkspaceSyncScheduler.kick` is called (sign-in /
-sign-out, password changes). A periodic pass that falls due while a workspace
+sign-out, a master password set or entered). A periodic pass that falls due while a workspace
 create is in flight is held until the create finishes and settles, so its cold
 ``mngr imbue_cloud`` subprocesses never compete with the create; kicks are never
-held. The legacy password-file conversion runs at the
-start of every pass (a no-op once converted). Each pass also pulls every
+held. The password files of an install from before workspace sync are retired
+at the start of every pass (a no-op once retired). Each pass also pulls every
 account's cloud connections, re-materializes the provider blocks, and retires accounts whose imbue_cloud session discovery
 reports as expired (one forced refresh; a definitive refusal signs the
-account out locally, a transient failure never does).
+account out locally, a transient failure never does). Each pass also asserts,
+once for each host while the app runs, that the doorway serving each workspace
+the connector lists as shared holds its signed listener open.
 
 One daemon thread; every pass is wrapped so an expected failure (a connector
 outage, or any sync / crypto / file error) can never kill the loop.
@@ -43,6 +47,7 @@ from imbue.imbue_common.secret_wrapping import SecretWrappingError
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
 from imbue.minds.desktop_client.agent_creator import AgentCreator
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
+from imbue.minds.desktop_client.backend_resolver import DOWN_HOST_STATES
 from imbue.minds.desktop_client.backup_reaper import BackupReaperManager
 from imbue.minds.desktop_client.connections.account_lifecycle import has_live_create_on_account
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
@@ -55,6 +60,9 @@ from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_AUTH_ERROR_CL
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeMatchCliInfo
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
+from imbue.minds.desktop_client.latchkey.permission_overview import resolve_workspace_host_id
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeStore
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
@@ -72,7 +80,7 @@ _SYNC_TICK_SECONDS = 60.0
 # How often a held periodic pass re-checks whether the create is still in flight.
 _CREATE_HOLD_POLL_SECONDS = 1.0
 # How long a held periodic pass keeps waiting after the last create finished:
-# the welcome-chat seed and the workspace page load run right after DONE.
+# the workspace page load runs right after DONE.
 _POST_CREATE_SETTLE_SECONDS = 15.0
 # The longest one periodic pass is held for, so a create that runs long (a Lima
 # build inside the VM) still lets the records sync every few minutes.
@@ -202,8 +210,8 @@ class WorkspaceSyncScheduler(MutableModel):
         default=None,
         frozen=True,
         description=(
-            "Rewrites the profile snapshot of every running workspace whose resolved content moved "
-            "(spec section 8.2), at the end of each pass; None disables"
+            "Rewrites the profile snapshot of every running workspace from before the workspace routes whose "
+            "resolved content moved (spec section 8.2), at the end of each pass; None disables"
         ),
     )
     flush_workspace_fact_writes: Callable[[], None] | None = Field(
@@ -212,6 +220,27 @@ class WorkspaceSyncScheduler(MutableModel):
         description=(
             "Writes queued per-workspace facts (today the backup-verification flag) into reachable "
             "workspaces at the end of each pass; None disables"
+        ),
+    )
+    write_records_to_labels: Callable[[Sequence[str]], None] | None = Field(
+        default=None,
+        description=(
+            "Given the user ids of the accounts whose records this pass read from the connector, writes each "
+            "of their records' display name and colour into the labels of its workspace where they differ, "
+            "after every reconcile: the record is the truth for both, and a rename made by another client "
+            "reaches this device's labels here. An account whose records could not be read is left out, "
+            "since this device's copy of them may be an old one. Wired post-construction, once the app "
+            "holding the colour writes exists; None leaves the labels alone"
+        ),
+    )
+    mirror_backup_credentials: Callable[[], None] | None = Field(
+        default=None,
+        description=(
+            "Brings this device's copy of each reachable workspace's backup credentials, and its record, in "
+            "line with what the workspace says it uses (``backup_credentials_mirror``), after every "
+            "reconcile and before the records' secrets are applied to this device, so a record that is "
+            "behind its workspace is corrected and not applied. Wired post-construction, once the app "
+            "holding the notification feed exists; None leaves the copies to follow their records"
         ),
     )
     provider_materializer: ProviderSettingsMaterializer | None = Field(
@@ -253,6 +282,15 @@ class WorkspaceSyncScheduler(MutableModel):
             "or stale, or the pass was kicked; None disables"
         ),
     )
+    machine_operator: MachineOperator | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Tells the doorway that serves each shared workspace that it has web access, once for each host "
+            "while the app runs: what opens the signed listener of a workspace published by a build from before "
+            "that listener, or before its machine ran a doorway, or from another device; None disables"
+        ),
+    )
     _last_session_refresh_at_by_user_id: dict[str, float] = PrivateAttr(default_factory=dict)
     _kick_event: threading.Event = PrivateAttr(default_factory=threading.Event)
     # Set by every kick and cleared by the pass that serves it: a kicked pass
@@ -264,7 +302,7 @@ class WorkspaceSyncScheduler(MutableModel):
     _initial_sync_by_user_id: dict[str, InitialSyncStatus] = PrivateAttr(default_factory=dict)
 
     def kick(self) -> None:
-        """Request an immediate sync pass (sign-in/out, password change, association, a sharing change).
+        """Request an immediate sync pass (sign-in/out, a master password set or entered, association, a sharing change).
 
         The pass it wakes also refetches every account's shared-with-me listing, whether or not its match set moved.
         """
@@ -311,7 +349,12 @@ class WorkspaceSyncScheduler(MutableModel):
             return list(self._initial_sync_by_user_id.values())
 
     def run_one_pass(self) -> None:
-        """One full sync pass: legacy conversion + reconcile for every signed-in account."""
+        """One full sync pass: the legacy password files' retirement, then the reconcile for every signed-in account.
+
+        A stop abandons the pass at the next step boundary. Each step is a round
+        of connector calls that can take seconds, :meth:`stop` waits for the pass,
+        and what an abandoned pass left undone the next launch's first pass does.
+        """
         # Snapshot BEFORE the reconcile: an account marked mid-pass may not
         # have been included in it, and its signin kick guarantees the next
         # pass covers (and then resolves) it.
@@ -323,21 +366,38 @@ class WorkspaceSyncScheduler(MutableModel):
         # its auth anyway, and the retirement re-materializes the providers.
         for user_id in self._retire_accounts_with_dead_sessions(accounts):
             accounts.pop(user_id, None)
-        convert_legacy_password_files(self.record_store.paths, list(accounts.keys()))
+        convert_legacy_password_files(self.record_store.paths)
         is_shared_refresh_forced = self._shared_refresh_forced_event.is_set()
         # Cleared only once seen: a kick landing after a False read keeps its
         # force for the next pass instead of being wiped here.
         if is_shared_refresh_forced:
             self._shared_refresh_forced_event.clear()
         outcome = self.record_store.reconcile(accounts, self.resolver)
+        if self._stop_event.is_set():
+            return
+        if self.write_records_to_labels is not None:
+            self.write_records_to_labels(
+                tuple(user_id for user_id in accounts if outcome.is_pull_ok_by_user_id.get(user_id, False))
+            )
+        if self.mirror_backup_credentials is not None:
+            self.mirror_backup_credentials()
+        if self._stop_event.is_set():
+            return
         self._sync_connections(accounts)
+        if self._stop_event.is_set():
+            return
         self._sync_account_settings(accounts)
+        if self._stop_event.is_set():
+            return
         self._sync_shared_with_me(accounts, outcome.shared_with_me_matches_by_user_id, is_shared_refresh_forced)
+        if self._stop_event.is_set():
+            return
         self._resolve_initial_syncs(tracked_user_ids, accounts, outcome.is_pull_ok_by_user_id)
         if self.forward_identity is not None:
             no_longer_shared = self.forward_identity.apply_sync_results(outcome.shared_agent_ids_by_user_id)
             if no_longer_shared and self.on_shares_retired_elsewhere is not None:
                 self.on_shares_retired_elsewhere(no_longer_shared)
+        self._assert_web_access_of_shared_workspaces(outcome.shared_agent_ids_by_user_id)
         # Materialize synced secrets (backup envs + cloud-row SSH material)
         # into their local consumers for every unlocked account. The SSH
         # application (key files + known_hosts pins, applied through the
@@ -357,6 +417,48 @@ class WorkspaceSyncScheduler(MutableModel):
             self.workspace_profile_writer.sync_profiles()
         if self.flush_workspace_fact_writes is not None:
             self.flush_workspace_fact_writes()
+
+    def _assert_web_access_of_shared_workspaces(
+        self, shared_agent_ids_by_user_id: Mapping[str, Sequence[str]]
+    ) -> None:
+        """Have the doorway that serves each shared workspace hold its signed listener open.
+
+        A publish opens that listener itself, so this is for the workspaces
+        no publish of this build reached: one published before the listener
+        existed, or before its machine ran a doorway that names the operation,
+        or from another device. A host is opened once while the app runs: one
+        the operator counts as asserted is sent nothing, so a failure is tried
+        again on the next pass, and so is a machine that names no such
+        operation yet, which costs no remote call until it does. A host that
+        discovery reports as down is left for a pass that finds it up: its
+        machine is not there to be told.
+
+        A pass opens and never closes. One that read the connector's listing
+        just before an unpublish may open a listener the unpublish has just
+        closed, and nothing closes it until the next unpublish. That grants
+        nothing: the listener serves only requests the workspace's owner
+        signed, and without a share nothing routes the web to it.
+
+        A machine's doorway reports the key it signs its answers with as it
+        takes the open, and the operator has the workspace's record name it
+        then.
+        """
+        machine_operator = self.machine_operator
+        if machine_operator is None:
+            return
+        for agent_ids in shared_agent_ids_by_user_id.values():
+            for agent_id in agent_ids:
+                host_id = resolve_workspace_host_id(self.resolver, agent_id)
+                if (
+                    host_id is None
+                    or machine_operator.is_web_access_asserted(host_id)
+                    or self.resolver.get_host_state(host_id) in DOWN_HOST_STATES
+                ):
+                    continue
+                try:
+                    machine_operator.set_web_access(agent_id, True)
+                except MachineOperationError as e:
+                    logger.debug("Left the web access of shared workspace {} to be asserted again: {}", agent_id, e)
 
     def _sync_connections(self, accounts: Mapping[str, str]) -> None:
         """Pull every account's connections, push dirty rows, and re-materialize the provider blocks.
@@ -603,8 +705,8 @@ class WorkspaceSyncScheduler(MutableModel):
         A pass spawns several cold ``mngr imbue_cloud`` subprocesses that
         compete for CPU with the create and with the workspace coming up.
         Returns at once on a kick (a kick may carry state a user action needs,
-        such as a freshly signed-in account's key bundle mirror, which gates
-        the master-password change) or a stop, and after
+        such as a freshly signed-in account's key, without which none of its
+        workspaces opens) or a stop, and after
         ``max_create_hold_seconds`` at the latest.
         """
         if self.agent_creator is None:

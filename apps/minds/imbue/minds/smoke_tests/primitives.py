@@ -59,6 +59,10 @@ SMOKE_SKIP_DWT_TESTS_ENV_VAR: Final[str] = "MINDS_SMOKE_SKIP_DWT_TESTS"
 # An absolute path: the app under test records the run as a Studio profile there
 # (what ``minds run --profile`` writes); unset records nothing.
 SMOKE_PROFILE_FILE_ENV_VAR: Final[str] = "MINDS_SMOKE_PROFILE_FILE"
+# A default-workspace-template checkout the app under test makes its creates from, on the checkout's current
+# branch, in place of the release tag the build pins: for a dev env, whose pool is baked from that checkout
+# (`just pool-bake-from-worktree`) and so holds no row at the tag. Unset leaves the app on its shipped defaults.
+SMOKE_TEMPLATE_DIR_ENV_VAR: Final[str] = "MINDS_SMOKE_TEMPLATE_DIR"
 # The default-workspace-template tag the journey's workspace must lease a pool row baked at, so a run that
 # is meant to exercise a release's template fails when it leased another tag's row; unset checks nothing.
 SMOKE_EXPECTED_TEMPLATE_REF_ENV_VAR: Final[str] = "MINDS_SMOKE_EXPECTED_TEMPLATE_REF"
@@ -93,7 +97,8 @@ PERSISTENT_ACCOUNT_PLAN: Final[str] = "ally"
 # The throwaway account only completes a signup, so it needs no budget.
 THROWAWAY_ACCOUNT_PLAN: Final[str] = "free"
 
-# The persistent account's leaves under ``persistent_account_vault_dir``.
+# The persistent account's leaves under ``persistent_account_vault_dir``, and the keys of the file a dev or ci
+# env keeps the same credentials in.
 PERSISTENT_ACCOUNT_EMAIL_VAULT_KEY: Final[str] = "SMOKE_ACCOUNT_EMAIL"
 PERSISTENT_ACCOUNT_PASSWORD_VAULT_KEY: Final[str] = "SMOKE_ACCOUNT_PASSWORD"
 
@@ -181,6 +186,12 @@ class SmokeWorkspaceExecError(MindError):
 
 class SmokeDwtReportError(MindError):
     """Raised when a junit report the default-workspace-template runner left cannot be read."""
+
+    ...
+
+
+class SmokeIdleCpuError(MindError):
+    """Raised when the journey's workspace cannot be measured at rest: it never settled, or its walks are unreadable."""
 
     ...
 

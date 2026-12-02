@@ -10,6 +10,7 @@ from pydantic import RootModel
 from pydantic import model_validator
 
 from imbue.imbue_common.enums import LowerCaseStrEnum
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.minds.errors import WorkspaceMessageTypeError
 from imbue.minds.primitives import WorkspaceMessageType
@@ -38,9 +39,9 @@ class BackupAccessState(LowerCaseStrEnum):
     # Synced credentials exist but the account's master password has not been
     # entered on this device.
     LOCKED = auto()
-    # No credentials can reach this device: the device that created the
-    # machine never synced them (no master password there, or no backups
-    # configured).
+    # No credentials can reach this device: they stay on the device that
+    # created the machine (a workspace that is not on Imbue Cloud, under an
+    # account with no master password), or no backups are configured.
     UNAVAILABLE = auto()
 
 
@@ -54,13 +55,49 @@ class CloudRowKeyState(LowerCaseStrEnum):
 
     # The synced key is here but needs the account's master password.
     LOCKED = auto()
-    # The account is unlocked; the key has not landed with a sync yet.
+    # The account is not locked here; the key has not landed with a sync yet.
     SYNCING = auto()
-    # No key bundle exists anywhere, so no key will ever reach this device.
-    UNAVAILABLE = auto()
     # The host refused this device's credential (or its host key could not be
     # verified): discovery reports it UNAUTHENTICATED, and no restart helps.
     REJECTED = auto()
+
+
+class MasterPasswordState(UpperCaseStrEnum):
+    """Where an account's master password stands on this device."""
+
+    # The account has no master password.
+    NOT_SET = auto()
+    # The account has one, and this device holds the key it protects.
+    SET = auto()
+    # The account has one, and it has yet to be entered on this device.
+    LOCKED = auto()
+
+
+class MasterPasswordRemovalBlockerKind(UpperCaseStrEnum):
+    """What kind of thing keeps a master password from being removed."""
+
+    # A cloud connection the account owns, whose credentials are sealed.
+    CONNECTION = auto()
+    # A workspace that is not on Imbue Cloud, whose record carries its backup credentials and keys, or one on
+    # Imbue Cloud whose record carries backup credentials for storage of the user's own.
+    WORKSPACE = auto()
+    # An account document of another kind that carries a sealed payload.
+    DOCUMENT = auto()
+
+
+class MasterPasswordRemovalBlocker(FrozenModel):
+    """One thing in an account that only a master password may protect, which keeps the password from being removed."""
+
+    kind: MasterPasswordRemovalBlockerKind = Field(description="What kind of thing it is")
+    id: str = Field(description="The connection id, the workspace's agent id, or the document's '<kind>/<id>'")
+    name: str = Field(description="What the account's page calls it: the connection's alias or the workspace's name")
+    is_destroyed: bool = Field(
+        default=False,
+        description=(
+            "For a workspace: it was destroyed, and its record is kept, with its backup credentials, until its "
+            "retention ends"
+        ),
+    )
 
 
 class ShareGatewayState(LowerCaseStrEnum):
@@ -78,24 +115,15 @@ class ShareGatewayState(LowerCaseStrEnum):
     HALTED = auto()
 
 
-class SharedWorkspaceRecordState(LowerCaseStrEnum):
-    """What the account's workspace records say about a share's workspace (lowercase wire values)."""
-
-    # The workspace's record is active: the share is of a workspace that exists.
-    ACTIVE = auto()
-    # The workspace was destroyed; its share should have been retired with it.
-    DESTROYED = auto()
-    # No record names the share's workspace or host: nothing can retire it but its owner.
-    MISSING = auto()
-
-
 class ShareRemovalOutcome(LowerCaseStrEnum):
-    """How a share was removed from the shared-workspaces page (lowercase wire values)."""
+    """How this device removed a share from the shared-workspaces page (lowercase wire values).
+
+    A share of a workspace this device does not run is removed by the page
+    itself, at the connector, and answers ``removed`` there.
+    """
 
     # The workspace runs on this device, so it was unpublished: materials cleared, then the share deleted.
     STOPPED_SHARING = auto()
-    # The share alone was deleted at the connector (the workspace is elsewhere, or gone).
-    REMOVED = auto()
 
 
 class RemoteWorkspaceTile(FrozenModel):

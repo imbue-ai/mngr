@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shlex
 from abc import ABC
 from abc import abstractmethod
@@ -9,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from typing import Callable
+from typing import Final
 from typing import Mapping
 from typing import Sequence
 
@@ -930,18 +932,45 @@ class AgentLabelOptions(FrozenModel):
     )
 
 
+_UPLOAD_FILE_MODE_REGEX: Final[str] = r"[0-7]{3,4}"
+# What can only have been meant as a mode: digits, with or without an octal prefix.
+_UPLOAD_FILE_MODE_ATTEMPT_REGEX: Final[str] = r"(0[oO])?[0-9]+"
+
+
 class UploadFileSpec(FrozenModel):
-    """Specification for uploading a file: LOCAL:REMOTE."""
+    """Specification for uploading a file: LOCAL:REMOTE, or LOCAL:REMOTE:MODE."""
 
     local_path: Path = Field(description="Local path to the file to upload")
     remote_path: Path = Field(description="Remote path where the file should be placed")
+    mode: str | None = Field(
+        default=None,
+        pattern=f"^{_UPLOAD_FILE_MODE_REGEX}$",
+        description="Octal permissions the remote file is written with (e.g. '0600'); None for the host's default",
+    )
 
     @classmethod
     def from_string(cls, s: str) -> "UploadFileSpec":
-        """Parse a LOCAL:REMOTE string into an UploadFileSpec."""
+        """Parse a LOCAL:REMOTE or LOCAL:REMOTE:MODE string into an UploadFileSpec.
+
+        MODE is three or four octal digits after the last colon. Digits after the last colon that are no such
+        mode are refused: taken as part of the remote path, a mistyped mode would leave the file on the host
+        under another name and with the default permissions. Anything else after a colon is part of the remote
+        path.
+        """
         if ":" not in s:
-            raise ParseSpecError(f"Upload file must be in LOCAL:REMOTE format, got: {s}")
+            raise ParseSpecError(f"Upload file must be in LOCAL:REMOTE or LOCAL:REMOTE:MODE format, got: {s}")
         local, remote = s.split(":", 1)
+        remote_before_last_colon, last_colon, trailing = remote.rpartition(":")
+        if last_colon and re.fullmatch(_UPLOAD_FILE_MODE_REGEX, trailing.strip()):
+            return cls(
+                local_path=Path(local.strip()),
+                remote_path=Path(remote_before_last_colon.strip()),
+                mode=trailing.strip(),
+            )
+        if last_colon and re.fullmatch(_UPLOAD_FILE_MODE_ATTEMPT_REGEX, trailing.strip()):
+            raise ParseSpecError(
+                f"Upload file mode must be three or four octal digits (e.g. 0600), got: {trailing.strip()} in {s}"
+            )
         return cls(local_path=Path(local.strip()), remote_path=Path(remote.strip()))
 
 
@@ -954,7 +983,7 @@ class AgentProvisioningOptions(FrozenModel):
     )
     upload_files: tuple[UploadFileSpec, ...] = Field(
         default=(),
-        description="Files to upload (LOCAL:REMOTE pairs)",
+        description="Files to upload (LOCAL:REMOTE or LOCAL:REMOTE:MODE specs)",
     )
     create_directories: tuple[Path, ...] = Field(
         default=(),

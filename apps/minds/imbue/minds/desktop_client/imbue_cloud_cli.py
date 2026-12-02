@@ -18,13 +18,14 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from base64 import b64decode
 from collections.abc import Mapping
 from collections.abc import Sequence
 from enum import auto
 from pathlib import Path
 from typing import Any
 from typing import Final
+from typing import TypeVar
 
 from loguru import logger
 from pydantic import AnyUrl
@@ -40,6 +41,7 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.profiling import get_profiler
 from imbue.imbue_common.pure import pure
+from imbue.imbue_common.secret_wrapping import KEY_LENGTH_BYTES
 from imbue.minds.desktop_client.host_keyed_ttl_cache import CachedLookup
 from imbue.minds.desktop_client.host_keyed_ttl_cache import HostKeyedTtlCache
 from imbue.minds.errors import MindError
@@ -49,10 +51,11 @@ from imbue.minds.utils.mngr_caller import get_default_mngr_caller
 from imbue.mngr_imbue_cloud.errors import CLIENT_TOO_OLD_FALLBACK_MESSAGE
 from imbue.mngr_imbue_cloud.errors import GRANTS_REFUSED_CODE
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
-from imbue.mngr_imbue_cloud.errors import RATE_LIMITED_CODE
 from imbue.mngr_imbue_cloud.errors import SHARED_WITH_ME_UNAVAILABLE_CODE
-from imbue.mngr_imbue_cloud.errors import SHARE_NOT_FOUND_CODE
 from imbue.mngr_imbue_cloud.wire import WireModel
+from imbue.mngr_imbue_cloud.wire import describe_problems_without_values
+
+_CliErrorT = TypeVar("_CliErrorT", bound="ImbueCloudCliError")
 
 _DEFAULT_TIMEOUT_SECONDS = 60.0
 _LEASE_TIMEOUT_SECONDS = 300.0
@@ -64,6 +67,10 @@ WEB_LOGIN_LISTEN_SECONDS: Final[float] = 60 * 60.0
 # exchange, session persist) so the plugin's own timeout error is the one that surfaces.
 WEB_LOGIN_SUBPROCESS_TIMEOUT_SECONDS: Final[float] = WEB_LOGIN_LISTEN_SECONDS + 30.0
 _KEY_OP_TIMEOUT_SECONDS = 90.0
+# The plugin waits 90 seconds for the connector's answer to a rekey and never
+# sends one again, so the outer kill deadline leaves headroom over that wait:
+# a rekey killed here may already have been carried out.
+_REKEY_TIMEOUT_SECONDS: Final[float] = 120.0
 # Force-destroy empties the bucket over S3 before deleting it, so it can run
 # far longer than the other bucket ops (many objects, plus credential
 # propagation waits).
@@ -99,9 +106,6 @@ _CLIENT_TOO_OLD_ERROR_CLASS_SIGNAL = "ImbueCloudClientTooOldError"
 # ``sync records delete`` and ``sync records retire``). Substring-matched
 # like the quota signal: the code rides inside the relayed connector body.
 _LEASE_ACTIVE_CODE_SIGNAL = "lease_active"
-
-# The plugin's code for a plan switch the connector refused with a stated reason.
-_PLAN_REFUSED_CODE: Final[str] = "plan_refused"
 
 # The structured code `mngr imbue_cloud users resolve|show` and `contacts add`
 # answer with when no account matches; a miss is an expected answer (the
@@ -174,12 +178,6 @@ class ImbueCloudEmailNotVerifiedCliError(ImbueCloudCliError):
     email: str | None = None
 
 
-class ImbueCloudPlanRefusedCliError(ImbueCloudCliError):
-    """The connector refused a plan switch with a stated reason; ``reason`` is the connector's own words."""
-
-    reason: str = ""
-
-
 class ImbueCloudClientTooOldCliError(ImbueCloudCliError):
     """The connector refused the operation because this app version is no longer supported.
 
@@ -250,6 +248,61 @@ class ImbueCloudSyncConflictCliError(ImbueCloudCliError):
     stored_record: dict[str, Any] | None = None
 
 
+class ImbueCloudRecordFormatTooNewCliError(ImbueCloudCliError):
+    """A record or account-document push was refused because the stored row was written by a newer client.
+
+    Retrying cannot succeed until the app is updated. ``stored_record`` is the
+    row as the connector holds it, when the refusal carried it.
+    """
+
+    stored_record: dict[str, Any] | None = None
+
+
+class ImbueCloudKeyNotCurrentCliError(ImbueCloudCliError):
+    """A push named a sealing key that is not the account's data key, or a rekey one that it would not leave the account with.
+
+    The key was replaced since this device read it.
+    """
+
+
+class ImbueCloudKeyBundleChangedCliError(ImbueCloudCliError):
+    """The stored key bundle is not the one a conditional bundle push or a rekey expected (none stored included)."""
+
+
+class ImbueCloudDefaultKeyUnavailableCliError(ImbueCloudCliError):
+    """The connector cannot derive the account's default key."""
+
+
+class ImbueCloudSealedBlobsRefusedCliError(ImbueCloudCliError):
+    """A refusal over the account's sealed blobs, naming the rows concerned."""
+
+    workspace_ids: tuple[str, ...] = ()
+    document_keys: tuple[tuple[str, str], ...] = ()
+
+
+class ImbueCloudSealedBlobsChangedCliError(ImbueCloudSealedBlobsRefusedCliError):
+    """A rekey did not list exactly the account's sealed blobs at their stored revisions, so it must be built again."""
+
+
+class ImbueCloudMasterPasswordRequiredCliError(ImbueCloudSealedBlobsRefusedCliError):
+    """The account has (or would be left with) no key bundle, and the blob is one only a master password may protect.
+
+    A refused push names no rows. A refused rekey names the rows that stand in the way.
+    """
+
+
+# The plugin's error_class for each refusal over the account's data key, keyed to its typed error here.
+_DATA_KEY_REFUSAL_BY_ERROR_CLASS: Final[Mapping[str, type[ImbueCloudCliError]]] = {
+    "ImbueCloudKeyNotCurrentError": ImbueCloudKeyNotCurrentCliError,
+    "ImbueCloudKeyBundleChangedError": ImbueCloudKeyBundleChangedCliError,
+    "ImbueCloudDefaultKeyUnavailableError": ImbueCloudDefaultKeyUnavailableCliError,
+    "ImbueCloudSealedBlobsChangedError": ImbueCloudSealedBlobsChangedCliError,
+    "ImbueCloudMasterPasswordRequiredError": ImbueCloudMasterPasswordRequiredCliError,
+}
+_SYNC_CONFLICT_ERROR_CLASS: Final[str] = "ImbueCloudSyncConflictError"
+_RECORD_FORMAT_TOO_NEW_ERROR_CLASS: Final[str] = "ImbueCloudRecordFormatTooNewError"
+
+
 # The connector's structured refusals of a grants push or an invitation,
 # relayed by the plugin as the JSON body's ``code``.
 _SHARE_REFUSAL_CODES: Final[frozenset[str]] = frozenset(
@@ -259,26 +312,20 @@ _SHARE_REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "grants_out_of_date",
         "not_invitable",
         "no_workspace_link",
-        "already_reported",
-        RATE_LIMITED_CODE,
-        SHARE_NOT_FOUND_CODE,
         SHARED_WITH_ME_UNAVAILABLE_CODE,
     }
 )
 
 
 class ImbueCloudShareRefusedCliError(ImbueCloudCliError):
-    """The connector refused a grants push, an invitation, a mobile access link, or a share response with a structured code.
+    """The connector refused a grants push, an invitation, a mobile access link, or a listing with a structured code.
 
     ``code`` is the reason: ``not_published`` (the workspace is unpublished),
     ``grants_out_of_date`` (the centralized grants table holds no open grant
     for the subject: push the document, then try once more), ``not_invitable``
     (the grantee has already joined), ``no_workspace_link`` (the workspace's
     shell has registered no address or name yet, so there is nothing to invite
-    to or email), ``already_reported`` (the account reported the share, and a
-    report is never withdrawn), ``rate_limited`` (the day's share-report
-    allowance is spent), ``share_not_found`` (the share names no identity of
-    the account, so the cached listing is stale), ``shared_with_me_unavailable``
+    to or email), ``shared_with_me_unavailable``
     (the connector does not serve the listing yet, so nothing is shared as far
     as this app can tell), or ``grants_refused`` (the push adds a domain grant
     the connector's rules forbid; ``refusals`` names each entry the way the
@@ -386,13 +433,6 @@ _MACHINES_LISTING_ADAPTER: Final = TypeAdapter(list[MachineSizeCliInfo])
 MACHINES_RESIZE_COMMAND_REPR: Final[str] = "machines resize"
 
 
-class LiteLLMKeyMaterial(WireModel):
-    """Result of `mngr imbue_cloud keys litellm create`."""
-
-    key: SecretStr
-    base_url: AnyUrl
-
-
 class ShareCliRelayEndpoint(WireModel):
     """One relay a shared workspace tunnels to (from `shares create` / `shares status`)."""
 
@@ -408,7 +448,7 @@ class ShareCliRelayLogin(WireModel):
 
 
 class ShareCliInfo(WireModel):
-    """Result of `mngr imbue_cloud shares create` / `shares status` / one row of `shares list`."""
+    """Result of `mngr imbue_cloud shares create` / `shares status`."""
 
     host_id: str
     # The workspace the share is keyed by; None on rows old clients created
@@ -483,13 +523,6 @@ class ShareGrantsPushCliResult(WireModel):
     identities: tuple[UserIdentityCliInfo, ...] | None = None
 
 
-class NotificationPreferencesCliInfo(WireModel):
-    """Result of `mngr imbue_cloud account notification-preferences show|set`."""
-
-    email_enabled: bool = True
-    in_app_enabled: bool = True
-
-
 class SharedWithMeOwnerCliInfo(WireModel):
     """The owner's identity record on one row of `mngr imbue_cloud shares shared-with-me` (email only when verified)."""
 
@@ -549,14 +582,6 @@ class SharedWithMeListingCliInfo(WireModel):
 
     matches: tuple[SharedWithMeMatchCliInfo, ...] = ()
     shares: tuple[SharedWithMeShareCliInfo, ...] = ()
-
-
-class ShareResponseCliResult(WireModel):
-    """What `mngr imbue_cloud shares respond|clear-response` prints."""
-
-    host_id: str
-    share_key: str
-    response: str | None = None
 
 
 class BrowserSessionCodeCliInfo(WireModel):
@@ -631,6 +656,31 @@ class SyncRecordsPullResult(FrozenModel):
             "moves; None against a connector or plugin too old to report it"
         ),
     )
+
+
+class SealedRecordBlobCliInfo(WireModel):
+    """One workspace record that holds an encrypted part, as `mngr imbue_cloud sync sealed-blobs` lists it."""
+
+    workspace_id: str
+    revision: int
+    provider_kind: str
+    encrypted_secrets: str
+
+
+class SealedDocumentBlobCliInfo(WireModel):
+    """One account document that holds an encrypted payload, as `mngr imbue_cloud sync sealed-blobs` lists it."""
+
+    kind: str
+    doc_id: str
+    revision: int
+    encrypted_payload: str
+
+
+class SealedBlobsCliInfo(WireModel):
+    """Every sealed blob the account holds: what a rekey request must list, each row at the revision read here."""
+
+    records: tuple[SealedRecordBlobCliInfo, ...]
+    documents: tuple[SealedDocumentBlobCliInfo, ...]
 
 
 class R2BucketKeyMaterial(WireModel):
@@ -738,8 +788,6 @@ class ImbueCloudCli(MutableModel):
         *,
         cg_name: str,
         timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
-        # Runs once the command holds its mngr process (see MngrCaller.call).
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
         argv = ["imbue_cloud", *args]
         # Layer the connector URL onto the warm process's inherited env so the
@@ -769,7 +817,6 @@ class ImbueCloudCli(MutableModel):
                 timeout=float(timeout_seconds),
                 env_overrides=env_overrides,
                 cwd=Path.home(),
-                on_process_claimed=on_process_claimed,
             )
             span.add_args(returncode=result.returncode, is_timed_out=result.is_timed_out)
         logger.debug(
@@ -787,9 +834,11 @@ class ImbueCloudCli(MutableModel):
         command_repr: str,
         *,
         unavailable_signal: str | None = None,
+        # True for a command whose answer is itself a secret: an answer that does not read is then quoted nowhere.
+        is_stdout_secret: bool = False,
     ) -> Any:
         if result.returncode == 0:
-            return _parse_stdout_json(result.stdout, command_repr)
+            return _parse_stdout_json(result.stdout, command_repr, is_stdout_secret=is_stdout_secret)
         exit_code = result.returncode if result.returncode is not None else 1
         if unavailable_signal and unavailable_signal in result.stderr:
             exc = ImbueCloudUnavailableError(f"{command_repr}: connector returned 503 (no matching pool host)")
@@ -840,14 +889,6 @@ class ImbueCloudCli(MutableModel):
             verification_exc.stdout = result.stdout
             verification_exc.stderr = result.stderr
             raise verification_exc
-        error_body = _parse_stderr_error_body(result.stderr)
-        if error_body is not None and error_body.get("code") == _PLAN_REFUSED_CODE:
-            plan_refused_exc = ImbueCloudPlanRefusedCliError(f"{command_repr}: {error_body['error']}")
-            plan_refused_exc.reason = str(error_body["error"])
-            plan_refused_exc.exit_code = exit_code
-            plan_refused_exc.stdout = result.stdout
-            plan_refused_exc.stderr = result.stderr
-            raise plan_refused_exc
         auth_failure_body = _parse_auth_failure_body(result.stderr)
         if auth_failure_body is not None:
             auth_message = str(auth_failure_body["error"])
@@ -1039,7 +1080,8 @@ class ImbueCloudCli(MutableModel):
         Returns the connector's recorded sizes. A quota refusal raises
         :class:`ImbueCloudQuotaExceededCliError`; any other refusal (a size
         outside the allowed set, a disk shrink, a machine mid-start) raises
-        :class:`ImbueCloudCliError` carrying the plugin's own words.
+        :class:`ImbueCloudCliError` carrying the connector's own words, which
+        the plugin prints as they are.
         """
         args = ["machines", "resize", machine_ref]
         if target_memory_units is not None:
@@ -1086,34 +1128,6 @@ class ImbueCloudCli(MutableModel):
         return False
 
     # LiteLLM keys
-
-    def create_litellm_key(
-        self,
-        *,
-        account: str,
-        alias: str | None = None,
-        max_budget: float | None = None,
-        budget_duration: str | None = None,
-        metadata: Mapping[str, str] | None = None,
-        # Rotate (delete + re-create) an existing key holding ``alias`` inside
-        # the single CLI invocation, instead of dead-ending on LiteLLM's
-        # unique-alias rejection. Requires ``alias``.
-        is_rotate_on_exists: bool = False,
-    ) -> LiteLLMKeyMaterial:
-        args: list[str] = ["keys", "litellm", "create", "--account", account]
-        if alias is not None:
-            args.extend(["--alias", alias])
-        if max_budget is not None:
-            args.extend(["--max-budget", str(max_budget)])
-        if budget_duration is not None:
-            args.extend(["--budget-duration", budget_duration])
-        if metadata is not None:
-            args.extend(["--metadata", _json.dumps(dict(metadata))])
-        if is_rotate_on_exists:
-            args.append("--rotate-on-exists")
-        result = self._run(args, cg_name="imbue-cloud-keys-create", timeout_seconds=_KEY_OP_TIMEOUT_SECONDS)
-        body = self._expect_success(result, "keys litellm create")
-        return LiteLLMKeyMaterial.model_validate(body)
 
     def list_litellm_keys(self, account: str) -> list[dict[str, Any]]:
         result = self._run(
@@ -1221,17 +1235,6 @@ class ImbueCloudCli(MutableModel):
         )
         self.known_share_domains.remember(host_id, share)
         return share
-
-    def list_shares(self, *, account: str) -> list[ShareCliInfo]:
-        """Every share record of the account (active and inactive)."""
-        result = self._run(
-            ["shares", "list", "--account", account],
-            cg_name="imbue-cloud-shares-list",
-        )
-        body = self._expect_success(result, "shares list")
-        if not isinstance(body, list):
-            raise ImbueCloudCliError("Malformed shares list output: expected a list of share objects")
-        return [ShareCliInfo.model_validate(entry) for entry in body if isinstance(entry, dict)]
 
     def _share_refusal_from(self, result: MngrCallResult, command_repr: str) -> ImbueCloudShareRefusedCliError | None:
         """The typed refusal a failed push or invitation carries, or None when the failure is something else."""
@@ -1351,34 +1354,6 @@ class ImbueCloudCli(MutableModel):
             raise ImbueCloudCliError("Malformed shares invitation-outcomes output: expected a list")
         return [InvitationOutcomeCliEntry.model_validate(entry) for entry in parsed if isinstance(entry, dict)]
 
-    def get_notification_preferences(self, *, account: str) -> NotificationPreferencesCliInfo:
-        result = self._run(
-            ["account", "notification-preferences", "show", "--account", account],
-            cg_name="imbue-cloud-account-notification-preferences-show",
-        )
-        return NotificationPreferencesCliInfo.model_validate(
-            self._expect_success(result, "account notification-preferences show")
-        )
-
-    def set_notification_preferences(
-        self, *, account: str, email_enabled: bool, in_app_enabled: bool
-    ) -> NotificationPreferencesCliInfo:
-        result = self._run(
-            [
-                "account",
-                "notification-preferences",
-                "set",
-                "--email" if email_enabled else "--no-email",
-                "--in-app" if in_app_enabled else "--no-in-app",
-                "--account",
-                account,
-            ],
-            cg_name="imbue-cloud-account-notification-preferences-set",
-        )
-        return NotificationPreferencesCliInfo.model_validate(
-            self._expect_success(result, "account notification-preferences set")
-        )
-
     # The recipient's side of sharing (specs/shared-with-me/spec.md)
 
     def list_shared_with_me(self, *, account: str) -> SharedWithMeListingCliInfo:
@@ -1393,41 +1368,11 @@ class ImbueCloudCli(MutableModel):
             raise refused
         return SharedWithMeListingCliInfo.model_validate(self._expect_success(result, "shares shared-with-me"))
 
-    def respond_to_share(self, *, account: str, host_id: str, response: str) -> ShareResponseCliResult:
-        """Record the account's response (accepted, declined, reported) to a share that names it.
-
-        Raises :class:`ImbueCloudShareRefusedCliError` with code ``already_reported``
-        on a share the account reported, ``rate_limited`` when the day's report
-        allowance is spent, or ``share_not_found`` when the share names no
-        identity of the account.
-        """
-        result = self._run(
-            ["shares", "respond", host_id, "--response", response, "--account", account],
-            cg_name="imbue-cloud-shares-respond",
-        )
-        refused = self._share_refusal_from(result, "shares respond")
-        if refused is not None:
-            raise refused
-        return ShareResponseCliResult.model_validate(self._expect_success(result, "shares respond"))
-
-    def clear_share_response(self, *, account: str, host_id: str) -> ShareResponseCliResult:
-        """Remove the account's response to a share (a declined share becomes an invitation again); never a report."""
-        result = self._run(
-            ["shares", "clear-response", host_id, "--account", account], cg_name="imbue-cloud-shares-clear-response"
-        )
-        refused = self._share_refusal_from(result, "shares clear-response")
-        if refused is not None:
-            raise refused
-        return ShareResponseCliResult.model_validate(self._expect_success(result, "shares clear-response"))
-
-    def mint_browser_session_code(
-        self, *, account: str, on_process_claimed: Callable[[], None] | None = None
-    ) -> BrowserSessionCodeCliInfo:
+    def mint_browser_session_code(self, *, account: str) -> BrowserSessionCodeCliInfo:
         """Mint the single-use code the embedded browser redeems for a session on the accounts origin."""
         result = self._run(
             ["auth", "browser-session-code", "--account", account],
             cg_name="imbue-cloud-auth-browser-session-code",
-            on_process_claimed=on_process_claimed,
         )
         return BrowserSessionCodeCliInfo.model_validate(self._expect_success(result, "auth browser-session-code"))
 
@@ -1547,7 +1492,14 @@ class ImbueCloudCli(MutableModel):
             timeout_seconds=_KEY_OP_TIMEOUT_SECONDS,
         )
         body = self._expect_success(result, "backup-repo create")
-        return BackupRepositoryCredentials.model_validate(body)
+        try:
+            return BackupRepositoryCredentials.model_validate(body)
+        except ValidationError as e:
+            # The answer holds the repository's token, and the validation error quotes what it was given, so
+            # neither its text nor the error itself is carried on.
+            raise ImbueCloudCliError(
+                f"backup-repo create answered no credentials this app can read: {describe_problems_without_values(e)}"
+            ) from None
 
     def list_backup_repositories(self, account: str) -> list[BackupRepositoryInfo]:
         """List the account's backup-store repositories with their usage."""
@@ -1599,18 +1551,6 @@ class ImbueCloudCli(MutableModel):
             raise ImbueCloudCliError(f"Malformed {command_repr} output: expected an identity record")
         return UserIdentityCliInfo.model_validate(parsed)
 
-    def resolve_user(self, *, account: str, email: str) -> UserIdentityCliInfo | None:
-        """The identity record whose verified email is ``email``, or None when no account matches.
-
-        Raises ``ImbueCloudCliError`` on every other failure, including the
-        connector's rate limit (the caller treats those as "store an invite").
-        """
-        result = self._run(
-            ["users", "resolve", email, "--account", account],
-            cg_name="imbue-cloud-users-resolve",
-        )
-        return self._identity_or_none_on_miss(result, "users resolve")
-
     def show_user(self, *, account: str, user_id: str) -> UserIdentityCliInfo | None:
         """The identity record of ``user_id``, or None when the connector knows no such user."""
         result = self._run(
@@ -1619,30 +1559,15 @@ class ImbueCloudCli(MutableModel):
         )
         return self._identity_or_none_on_miss(result, "users show")
 
-    # Account (plan + entitlements + usage)
-
-    def get_account_info(self, account: str) -> dict[str, Any]:
-        """Return the account's plan, entitlement values, and live usage as a raw dict."""
-        result = self._run(
-            ["account", "show", "--account", account],
-            cg_name="imbue-cloud-account-show",
-            timeout_seconds=_KEY_OP_TIMEOUT_SECONDS,
-        )
-        return self._expect_success(result, "account show")
-
-    def set_account_plan(self, account: str, plan: str) -> dict[str, Any]:
-        """Switch the account's plan; returns ``{plan_name, entitlements}``."""
-        result = self._run(
-            ["account", "set-plan", plan, "--account", account],
-            cg_name="imbue-cloud-account-set-plan",
-            timeout_seconds=_KEY_OP_TIMEOUT_SECONDS,
-        )
-        return self._expect_success(result, "account set-plan")
-
     # Workspace sync (records + key bundle)
 
     def _run_with_json_input_file(
-        self, args: Sequence[str], *, cg_name: str, payload: Mapping[str, Any]
+        self,
+        args: Sequence[str],
+        *,
+        cg_name: str,
+        payload: Mapping[str, Any],
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
     ) -> MngrCallResult:
         """Run a plugin command that takes its JSON body via ``--input-file``.
 
@@ -1654,7 +1579,7 @@ class ImbueCloudCli(MutableModel):
             _json.dump(dict(payload), handle)
             input_path = handle.name
         try:
-            return self._run([*args, "--input-file", input_path], cg_name=cg_name)
+            return self._run([*args, "--input-file", input_path], cg_name=cg_name, timeout_seconds=timeout_seconds)
         finally:
             Path(input_path).unlink(missing_ok=True)
 
@@ -1684,11 +1609,20 @@ class ImbueCloudCli(MutableModel):
         )
 
     def sync_record_push(self, account: str, record: Mapping[str, Any]) -> dict[str, Any]:
-        """Push one record; returns the stored row. Raises ImbueCloudSyncConflictCliError on a 409."""
+        """Push one record; returns the stored row.
+
+        A ``sealing_key_check`` member names the key the encrypted part was
+        sealed under. Raises ``ImbueCloudSyncConflictCliError`` on a 409 over
+        the revision, ``ImbueCloudRecordFormatTooNewCliError`` for a row a
+        newer client wrote, ``ImbueCloudKeyNotCurrentCliError`` for a part
+        sealed under a key that is not the account's, and
+        ``ImbueCloudMasterPasswordRequiredCliError`` for a part only a master
+        password may protect, pushed for an account that has none.
+        """
         result = self._run_with_json_input_file(
             ["sync", "records", "push", "--account", account], cg_name="imbue-cloud-sync-record-push", payload=record
         )
-        _raise_if_sync_conflict(result, "sync records push: revision/agent conflict")
+        _raise_if_sync_push_refused(result, "sync records push")
         body = self._expect_success(result, "sync records push")
         return body if isinstance(body, dict) else {}
 
@@ -1717,10 +1651,63 @@ class ImbueCloudCli(MutableModel):
         body = self._expect_success(result, "sync records retire")
         return isinstance(body, dict) and body.get("status") == "retired"
 
-    def sync_scrub_secrets(self, account: str) -> int:
-        result = self._run(["sync", "scrub-secrets", "--account", account], cg_name="imbue-cloud-sync-scrub")
-        body = self._expect_success(result, "sync scrub-secrets")
-        return int(body.get("scrubbed", 0)) if isinstance(body, dict) else 0
+    def sync_default_key(self, account: str) -> bytes:
+        """The account's default key: its data key while it has no master password.
+
+        Raises ``ImbueCloudDefaultKeyUnavailableCliError`` when the connector cannot derive it.
+        """
+        result = self._run(["sync", "default-key", "--account", account], cg_name="imbue-cloud-sync-default-key")
+        _raise_if_data_key_refused(result, "sync default-key")
+        # The answer is the key itself, so nothing of it is carried into an error.
+        body = self._expect_success(result, "sync default-key", is_stdout_secret=True)
+        encoded = body.get("default_key") if isinstance(body, dict) else None
+        if not isinstance(encoded, str):
+            raise ImbueCloudCliError("Malformed sync default-key output: expected a default_key")
+        try:
+            default_key = b64decode(encoded, validate=True)
+        except ValueError:
+            raise ImbueCloudCliError("Malformed sync default-key output: the default_key is not base64") from None
+        if len(default_key) != KEY_LENGTH_BYTES:
+            raise ImbueCloudCliError(
+                f"Malformed sync default-key output: a default_key of {len(default_key)} bytes, "
+                f"expected {KEY_LENGTH_BYTES}"
+            )
+        return default_key
+
+    def sync_sealed_blobs(self, account: str) -> SealedBlobsCliInfo:
+        """Every record and every document of the account that holds a sealed blob, destroyed records included."""
+        result = self._run(["sync", "sealed-blobs", "--account", account], cg_name="imbue-cloud-sync-sealed-blobs")
+        body = self._expect_success(result, "sync sealed-blobs")
+        try:
+            return SealedBlobsCliInfo.model_validate(body)
+        except ValidationError as e:
+            # A listing that does not read must not pass for an account with nothing sealed.
+            raise ImbueCloudCliError(
+                f"Malformed sync sealed-blobs output: {describe_problems_without_values(e)}"
+            ) from None
+
+    def sync_rekey(self, account: str, rekey_request: Mapping[str, Any]) -> None:
+        """Replace the account's key bundle and every sealed blob it lists together, or change nothing.
+
+        A ``sealing_key_check`` member names the key the request's blobs are
+        sealed under. Raises ``ImbueCloudKeyBundleChangedCliError`` when the
+        stored bundle is not the expected one,
+        ``ImbueCloudKeyNotCurrentCliError`` when the key the request names is
+        not the one it would leave the account with,
+        ``ImbueCloudSealedBlobsChangedCliError`` when the lists are not the
+        account's sealed blobs at their stored revisions, and
+        ``ImbueCloudMasterPasswordRequiredCliError`` when the account would be
+        left with no bundle while holding what only a master password may
+        protect; the last two name the rows concerned.
+        """
+        result = self._run_with_json_input_file(
+            ["sync", "rekey", "--account", account],
+            cg_name="imbue-cloud-sync-rekey",
+            payload=rekey_request,
+            timeout_seconds=_REKEY_TIMEOUT_SECONDS,
+        )
+        _raise_if_data_key_refused(result, "sync rekey")
+        self._expect_success(result, "sync rekey")
 
     def sync_bundle_pull(self, account: str) -> dict[str, Any] | None:
         result = self._run(["sync", "bundle", "pull", "--account", account], cg_name="imbue-cloud-sync-bundle-pull")
@@ -1728,17 +1715,18 @@ class ImbueCloudCli(MutableModel):
         bundle = body.get("bundle") if isinstance(body, dict) else None
         return bundle if isinstance(bundle, dict) else None
 
-    def sync_bundle_push(self, account: str, bundle: Mapping[str, Any]) -> None:
-        result = self._run_with_json_input_file(
-            ["sync", "bundle", "push", "--account", account], cg_name="imbue-cloud-sync-bundle-push", payload=bundle
-        )
-        self._expect_success(result, "sync bundle push")
+    def sync_bundle_push(self, account: str, bundle: Mapping[str, Any], expected_wrapped_dek: str) -> None:
+        """Replace the account's key bundle, only while the stored one's wrapped key is ``expected_wrapped_dek``.
 
-    def sync_bundle_delete(self, account: str) -> None:
-        result = self._run(
-            ["sync", "bundle", "delete", "--account", account], cg_name="imbue-cloud-sync-bundle-delete"
+        Raises ``ImbueCloudKeyBundleChangedCliError`` when it is not, and when no bundle is stored.
+        """
+        result = self._run_with_json_input_file(
+            ["sync", "bundle", "push", "--account", account, "--if-wrapped-dek", expected_wrapped_dek],
+            cg_name="imbue-cloud-sync-bundle-push",
+            payload=bundle,
         )
-        self._expect_success(result, "sync bundle delete")
+        _raise_if_data_key_refused(result, "sync bundle push")
+        self._expect_success(result, "sync bundle push")
 
     # Account documents (cloud connections)
 
@@ -1762,31 +1750,75 @@ class ImbueCloudCli(MutableModel):
         return documents
 
     def sync_document_push(self, account: str, document: Mapping[str, Any]) -> dict[str, Any]:
-        """Push one document; returns the stored row. Raises ImbueCloudSyncConflictCliError on a 409.
+        """Push one document; returns the stored row. Raises ImbueCloudSyncConflictCliError on a 409 over the revision.
 
         Only the keys present in ``document`` are sent: leave ``encrypted_payload``
-        out to keep the stored payload.
+        out to keep the stored payload. A ``sealing_key_check`` member names
+        the key the payload was sealed under. The other refusals are those of
+        :meth:`sync_record_push`.
         """
         result = self._run_with_json_input_file(
             ["sync", "documents", "push", "--account", account],
             cg_name="imbue-cloud-sync-document-push",
             payload=document,
         )
-        _raise_if_sync_conflict(result, "sync documents push: revision conflict")
+        _raise_if_sync_push_refused(result, "sync documents push")
         body = self._expect_success(result, "sync documents push")
         return body if isinstance(body, dict) else {}
 
 
-def _raise_if_sync_conflict(result: MngrCallResult, description: str) -> None:
-    """Map a sync push the connector answered 409 to ``ImbueCloudSyncConflictCliError`` (with the stored row)."""
-    if result.returncode == 0 or "ImbueCloudSyncConflictError" not in result.stderr:
+def _refused_cli_error(
+    error_type: type[_CliErrorT], result: MngrCallResult, command_repr: str, body: Mapping[str, Any]
+) -> _CliErrorT:
+    """A typed error for a refusal the plugin reported with a JSON body, carrying the body's sentence."""
+    refused = error_type(f"{command_repr}: {body['error']}")
+    refused.exit_code = result.returncode if result.returncode is not None else 1
+    refused.stdout = result.stdout
+    refused.stderr = result.stderr
+    return refused
+
+
+def _raise_if_data_key_refused(result: MngrCallResult, command_repr: str) -> None:
+    """Raise the typed error for a refusal over the account's data key, with the rows it names; else return."""
+    body = _parse_stderr_error_body(result.stderr) if result.returncode != 0 else None
+    error_class = body.get("error_class") if body is not None else None
+    error_type = _DATA_KEY_REFUSAL_BY_ERROR_CLASS.get(error_class) if isinstance(error_class, str) else None
+    if body is None or error_type is None:
         return
-    conflict = ImbueCloudSyncConflictCliError(description)
-    conflict.exit_code = result.returncode if result.returncode is not None else 1
-    conflict.stdout = result.stdout
-    conflict.stderr = result.stderr
-    conflict.stored_record = _parse_conflict_stored(result.stderr)
-    raise conflict
+    refused = _refused_cli_error(error_type, result, command_repr, body)
+    if isinstance(refused, ImbueCloudSealedBlobsRefusedCliError):
+        raw_records = body.get("records")
+        raw_documents = body.get("documents")
+        refused.workspace_ids = tuple(
+            str(entry["workspace_id"])
+            for entry in (raw_records if isinstance(raw_records, list) else [])
+            if isinstance(entry, dict) and "workspace_id" in entry
+        )
+        refused.document_keys = tuple(
+            (str(entry["kind"]), str(entry["doc_id"]))
+            for entry in (raw_documents if isinstance(raw_documents, list) else [])
+            if isinstance(entry, dict) and "kind" in entry and "doc_id" in entry
+        )
+    raise refused
+
+
+def _raise_if_sync_push_refused(result: MngrCallResult, command_repr: str) -> None:
+    """Raise the typed error for each refusal of a record or document push the caller acts on; else return."""
+    _raise_if_data_key_refused(result, command_repr)
+    body = _parse_stderr_error_body(result.stderr) if result.returncode != 0 else None
+    if body is None:
+        return
+    raw_stored = body.get("stored")
+    stored = raw_stored if isinstance(raw_stored, dict) else None
+    error_class = body.get("error_class")
+    if error_class == _SYNC_CONFLICT_ERROR_CLASS:
+        conflict = _refused_cli_error(ImbueCloudSyncConflictCliError, result, command_repr, body)
+        conflict.stored_record = stored
+        raise conflict
+    if error_class == _RECORD_FORMAT_TOO_NEW_ERROR_CLASS:
+        too_new = _refused_cli_error(ImbueCloudRecordFormatTooNewCliError, result, command_repr, body)
+        too_new.stored_record = stored
+        raise too_new
 
 
 def _machines_listing_shape_error(stdout: str, exc: ValidationError) -> ImbueCloudCliError:
@@ -1800,46 +1832,14 @@ def _machines_listing_shape_error(stdout: str, exc: ValidationError) -> ImbueClo
     return shape_exc
 
 
-def _parse_conflict_stored(stderr: str) -> dict[str, Any] | None:
-    """Extract the ``stored`` row from a sync-push conflict's JSON error body, if present.
-
-    The body is indent-formatted JSON (its first line is a bare ``{``) that
-    may be surrounded by log lines, so each candidate document is raw-decoded
-    from the opening brace's actual byte offset -- that consumes exactly one
-    document regardless of what precedes or follows it on the stream.
-    """
-    decoder = _json.JSONDecoder()
-    offset = 0
-    is_any_document_parsed = False
-    for line in stderr.splitlines(keepends=True):
-        lstripped = line.lstrip()
-        if lstripped.startswith("{"):
-            try:
-                parsed, _consumed_until = decoder.raw_decode(stderr, offset + len(line) - len(lstripped))
-            except _json.JSONDecodeError as exc:
-                # Some other output line merely started with a brace; keep
-                # scanning for the real error body.
-                logger.warning(
-                    "Skipping a brace-prefixed non-JSON stderr line while locating the conflict body: {}", exc
-                )
-                parsed = None
-            if isinstance(parsed, dict):
-                is_any_document_parsed = True
-                stored = parsed.get("stored")
-                if isinstance(stored, dict):
-                    return stored
-        offset += len(line)
-    if not is_any_document_parsed:
-        logger.warning("Could not locate a JSON error body on the sync-conflict stderr")
-    return None
-
-
 def _parse_stderr_error_body(stderr: str) -> dict[str, Any] | None:
     """Return the plugin's JSON error body from ``stderr``, if one is present.
 
-    Same scanning approach as ``_parse_conflict_stored``: the body is
-    indent-formatted JSON that may be surrounded by log lines. Only a document
-    carrying a string ``error`` field counts, since that is the shape
+    The body is indent-formatted JSON (its first line is a bare ``{``) that
+    may be surrounded by log lines, so each candidate document is raw-decoded
+    from the opening brace's actual byte offset, which consumes exactly one
+    document regardless of what precedes or follows it on the stream. Only a
+    document carrying a string ``error`` field counts, since that is the shape
     ``fail_with_json`` always emits.
     """
     decoder = _json.JSONDecoder()
@@ -1902,11 +1902,14 @@ def _describe_body_shape(body: Any) -> str:
     return f"dict with keys {sorted(body)}" if isinstance(body, dict) else type(body).__name__
 
 
-def _parse_stdout_json(stdout: str, command_repr: str) -> Any:
+def _parse_stdout_json(stdout: str, command_repr: str, is_stdout_secret: bool = False) -> Any:
     """Parse the JSON document the plugin emits on a successful invocation.
 
     The plugin always writes a single trailing-newline-terminated JSON document
-    (object or list) on stdout for success.
+    (object or list) on stdout for success. With ``is_stdout_secret``, a
+    document that does not parse is quoted nowhere: not in the error's
+    message, not on its ``stdout``, and not through the decode error, which
+    holds the text it could not read.
     """
     text = stdout.strip()
     if not text:
@@ -1918,6 +1921,10 @@ def _parse_stdout_json(stdout: str, command_repr: str) -> Any:
         return _json.loads(text)
     except _json.JSONDecodeError as exc:
         logger.error("Failed to parse JSON from {}: {}", command_repr, exc)
+        if is_stdout_secret:
+            secret_json_exc = ImbueCloudCliError(f"{command_repr}: stdout was not JSON")
+            secret_json_exc.exit_code = 0
+            raise secret_json_exc from None
         bad_json_exc = ImbueCloudCliError(f"{command_repr}: stdout was not JSON: {_short(text)}")
         bad_json_exc.exit_code = 0
         bad_json_exc.stdout = stdout

@@ -126,6 +126,23 @@ Without the flag nothing is stripped or stamped. The proxy attaches no meaning
 to the headers: what they carry is the host application's contract with the
 services behind its agents.
 
+## How a backend's answer reaches the client
+
+The proxy passes a backend's answer back as the backend sent it: its status,
+its headers (duplicates included), and its body bytes, still in whatever
+content encoding the backend used. Only the transfer framing
+(`Transfer-Encoding`) is the proxy's own, so a declared `Content-Length`
+describes exactly the bytes the client receives, and a `HEAD` answer declares
+the length the backend declared for the body a `GET` would carry. The proxy
+offers the backend only the content encodings the client itself accepts.
+
+The proxy holds up to 1 MiB of a backend's body before the client receives
+anything, and sends a body that fits whole. A longer body, or one whose
+declared `Content-Length` is longer than 1 MiB, is relayed as it arrives, so a
+download costs the proxy at most 1 MiB of memory and starts reaching the client
+before the backend has finished sending it. An event stream is relayed as it
+arrives from its first byte.
+
 ## When the proxy answers a request itself
 
 When a request to an agent origin cannot be handed to its backend, or the
@@ -134,7 +151,14 @@ backend's answer breaks off, the proxy answers it with one of its own statuses:
 - **503**: no backend answered before its response headers -- the agent is not
   known yet, its origin has no route, the connection to its host could not be
   made, or nothing answered on the backend's port. Retrying later may work.
-- **502**: the backend's response broke off after its headers.
+- **502**: the backend's response broke off after its headers, before the
+  proxy had begun relaying it. A response already being relayed has had its
+  status sent, so a backend lost partway through it cuts the client's transfer
+  short instead: over HTTP/1.1 the connection closes short of the declared
+  length, or without the final chunk. Over HTTP/2 the proxy resets that one
+  stream (`RST_STREAM` with `INTERNAL_ERROR`, which Chromium reports as
+  `net::ERR_HTTP2_PROTOCOL_ERROR`), and the connection's other streams carry
+  on. Either way the transfer fails at once; it never looks complete.
 - **504**: the connection to the backend could not be made in time, the backend
   accepted the request and never answered, or the proxy's own connection pool
   had no free slot.

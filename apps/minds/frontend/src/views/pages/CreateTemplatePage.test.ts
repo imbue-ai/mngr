@@ -10,6 +10,7 @@ import {
   attrsOf,
   collectVnodes,
   createFormDefaults,
+  createFormDefaultsWithMasterPassword,
   jsonResponse,
   secondAccountEntry,
   required,
@@ -21,8 +22,10 @@ import type {
   CloudAccountOption,
   CreateFormDefaults,
 } from "../../models/create";
+import type { BackupsQuestionModel } from "../../models/masterPassword";
 import { CreateTemplatePage } from "./CreateTemplatePage";
 import { SLOW_START_WARNING } from "./create/ComputeNotices";
+import { BackupsQuestionDialog } from "../components/BackupsQuestionDialog";
 import { ButtonSubmit } from "../components/Button";
 import { PresetCards } from "./create/PresetCards";
 import type { PresetName } from "./create/form-model";
@@ -75,6 +78,21 @@ function pick(nodes: AnyVnode[], name: PresetName): void {
 
 function computeSelect(nodes: AnyVnode[]): AnyVnode | undefined {
   return nodes.find((node) => attrsOf(node).id === "insp-launch-mode");
+}
+
+function trustCheckbox(nodes: AnyVnode[]): AnyVnode {
+  return nodes.find((node) => attrsOf(node).type === "checkbox") as AnyVnode;
+}
+
+/** Tick "I trust this Template" and submit the confirm step's form. */
+function trustAndCreate(render: () => AnyVnode[]): void {
+  (attrsOf(trustCheckbox(render())).onchange as (event: unknown) => void)({
+    target: { checked: true },
+  });
+  const form = render().find((node) => node.tag === "form") as AnyVnode;
+  (attrsOf(form).onsubmit as (event: unknown) => void)({
+    preventDefault: () => undefined,
+  });
 }
 
 describe("CreateTemplatePage", () => {
@@ -203,19 +221,9 @@ describe("CreateTemplatePage's sign-in for Imbue Cloud", () => {
     const render = (): AnyVnode[] => collectVnodes(page.view.call(page, vnode));
 
     pick(render(), "remote");
-    (attrsOf(trustCheckbox(render())).onchange as (event: unknown) => void)({
-      target: { checked: true },
-    });
-    const form = render().find((node) => node.tag === "form") as AnyVnode;
-    (attrsOf(form).onsubmit as (event: unknown) => void)({
-      preventDefault: () => undefined,
-    });
+    trustAndCreate(render);
     await settle();
     return { shell, requests, routeSet, render, page };
-  }
-
-  function trustCheckbox(nodes: AnyVnode[]): AnyVnode {
-    return nodes.find((node) => attrsOf(node).type === "checkbox") as AnyVnode;
   }
 
   function earlierStepHeading(nodes: AnyVnode[]): AnyVnode {
@@ -245,5 +253,91 @@ describe("CreateTemplatePage's sign-in for Imbue Cloud", () => {
     (attrsOf(earlierStepHeading(render())).onclick as () => void)();
 
     expect(attrsOf(render().find((node) => node.tag === ButtonSubmit) as AnyVnode).disabled).toBe(true);
+  });
+});
+
+describe("CreateTemplatePage's master password question", () => {
+  const DECLINE_PATH = "/ui/api/accounts/user-1/master-password/decline-local-backups";
+  const CREATE_PATH = "/api/v1/workspaces";
+
+  /**
+   * The stepper on "this computer", with every request after the defaults
+   * recorded. A create is answered by `answerCreate`, which is given how many
+   * creates came before it, and accepted when that answers null.
+   */
+  async function stepperOnThisComputer(
+    defaults: CreateFormDefaults,
+    answerCreate: (earlierCreateCount: number) => Response | null = () => null,
+  ) {
+    const render = await pageOnWhereToRun(defaults);
+    pick(render(), "local");
+    const sent: string[] = [];
+    let createCount = 0;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      sent.push(`${init?.method ?? "GET"} ${url}`);
+      if (url !== CREATE_PATH) return Promise.resolve(new Response(null, { status: 204 }));
+      const answered = answerCreate(createCount);
+      createCount += 1;
+      return Promise.resolve(answered ?? jsonResponse({ operation_id: "op-1" }, 202));
+    });
+    const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+    const question = (): BackupsQuestionModel =>
+      attrsOf(render().find((node) => node.tag === BackupsQuestionDialog) as AnyVnode).model as BackupsQuestionModel;
+    return { render, sent, routeSet, question };
+  }
+
+  it("asks before a create on this computer with backups under an account with no master password, and creates once it is answered", async () => {
+    const { render, sent, routeSet, question } = await stepperOnThisComputer(
+      createFormDefaultsWithMasterPassword(false, false),
+    );
+
+    trustAndCreate(render);
+    await settle();
+
+    expect(question().isAsking).toBe(true);
+    expect(question().accountId).toBe("user-1");
+    expect(sent).toEqual([]);
+
+    await question().decline();
+    await settle();
+
+    expect(sent).toEqual([`POST ${DECLINE_PATH}`, `POST ${CREATE_PATH}`]);
+    expect(routeSet).toHaveBeenCalledWith("/creating/op-1");
+    expect(question().isAsking).toBe(false);
+  });
+
+  it.each([
+    ["has a master password", createFormDefaultsWithMasterPassword(true, false)],
+    ["answered Not now", createFormDefaultsWithMasterPassword(false, true)],
+  ])("asks nothing of an account that %s", async (_name, defaults) => {
+    const { render, sent, question } = await stepperOnThisComputer(defaults);
+
+    trustAndCreate(render);
+    await settle();
+
+    expect(question().isAsking).toBe(false);
+    expect(sent).toEqual([`POST ${CREATE_PATH}`]);
+  });
+
+  it("asks when the backend says the account has yet to answer, in place of showing the sentence written for an agent", async () => {
+    const { render, sent, routeSet, question } = await stepperOnThisComputer(
+      createFormDefaultsWithMasterPassword(true, false),
+      (earlierCreateCount) =>
+        earlierCreateCount === 0
+          ? jsonResponse({ error: "A sentence written for an agent.", code: "master_password_required" }, 409)
+          : null,
+    );
+
+    trustAndCreate(render);
+    await settle();
+
+    expect(question().isAsking).toBe(true);
+    expect(allText(render())).not.toContain("A sentence written for an agent.");
+
+    await question().decline();
+    await settle();
+
+    expect(sent).toEqual([`POST ${CREATE_PATH}`, `POST ${DECLINE_PATH}`, `POST ${CREATE_PATH}`]);
+    expect(routeSet).toHaveBeenCalledWith("/creating/op-1");
   });
 });

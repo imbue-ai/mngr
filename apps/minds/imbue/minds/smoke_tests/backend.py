@@ -32,6 +32,8 @@ from imbue.mngr_imbue_cloud.primitives import tier_for_env_name
 COMMITTED_CONFIG_TIERS: Final[frozenset[str]] = frozenset({PRODUCTION_TIER, STAGING_TIER})
 # The connector frees a stopped machine's place on its server in a pass of its own once the window has closed.
 _RETENTION_FINALIZE_ALLOWANCE_SECONDS: Final[float] = 15 * 60
+# A dev or ci env's persistent account, kept beside the client.toml its activation names.
+_PERSISTENT_ACCOUNT_FILE_NAME: Final[str] = "smoke_account.json"
 
 
 def resolve_smoke_client_config_path(env_name: DevEnvName) -> Path:
@@ -56,6 +58,18 @@ def resolve_smoke_client_config_path(env_name: DevEnvName) -> Path:
             f"{str(env_name)!r} before smoke-testing it."
         )
     return path
+
+
+def persistent_account_file_or_none(env_name: DevEnvName) -> Path | None:
+    """The file a dev or ci env keeps its persistent smoke account's credentials in, or None for a committed tier.
+
+    A committed tier keeps them in its Vault entry. A dev or ci env cannot: its
+    accounts are its own, in a SuperTokens app of its own, while the Vault
+    entry is one per tier, shared by every env of it.
+    """
+    if tier_for_env_name(str(env_name)) in COMMITTED_CONFIG_TIERS:
+        return None
+    return resolve_smoke_client_config_path(env_name).parent / _PERSISTENT_ACCOUNT_FILE_NAME
 
 
 def resolve_smoke_backend(env_name: DevEnvName, client_config_path: Path) -> SmokeBackend:

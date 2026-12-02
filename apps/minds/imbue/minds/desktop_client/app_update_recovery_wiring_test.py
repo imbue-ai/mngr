@@ -69,6 +69,7 @@ def test_the_windows_hand_back_runs_through_the_registered_dispatcher_without_th
         dispatch_recovery=dispatcher.dispatch_after_update_window,
         mngr_binary="mngr",
         mngr_host_dir=tmp_path / "hosts",
+        workspace_routes_client=None,
     )
     assert service is not None
     tracker.record_failure(workspace_agent)
@@ -110,6 +111,7 @@ def test_building_the_update_service_drops_the_schedules_an_older_build_kept(
         dispatch_recovery=lambda _agent_id: None,
         mngr_binary="mngr",
         mngr_host_dir=tmp_path / "hosts",
+        workspace_routes_client=None,
     )
 
     assert service is not None

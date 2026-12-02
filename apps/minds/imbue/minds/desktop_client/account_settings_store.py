@@ -11,6 +11,11 @@ when absence from ``config.toml`` carried that meaning.
 
 A record whose ``settings_format`` postdates this app stays readable (the
 carrier tolerates unknown keys) but refuses writes, per spec section 4.3.
+
+The web's front end reads and writes the same document at the connector, in
+TypeScript (``frontend/src/platform/web/account/settingsDocument.ts``), and
+``frontend/account-settings-cases.json`` holds the two to one reading and one
+write of every case: a rule changes here, there and in that file together.
 """
 
 from collections.abc import Mapping
@@ -33,6 +38,10 @@ from imbue.minds.errors import SettingValueError
 from imbue.minds.errors import SettingsRecordTooNewError
 
 SETTINGS_DOCUMENT_KIND: Final[str] = "settings"
+# What a route answers a change refused with ``SettingValueError``.
+SETTINGS_UNREADABLE_SENTENCE: Final[str] = (
+    "These settings hold a value this version of Imbue Studio cannot read, so the change was not saved."
+)
 # One settings document per account, so its id within the kind is fixed.
 SETTINGS_DOCUMENT_ID: Final[str] = "default"
 
@@ -76,7 +85,7 @@ class AccountSettingsStore(AccountDocumentStore[AccountDocumentRecord]):
             return True
         return not is_settings_format_supported(_stored_settings_format(record))
 
-    def _is_payload_included_on_push(self) -> bool:
+    def _is_payload_included_on_push(self, record: AccountDocumentRecord) -> bool:
         # The settings document is plaintext metadata only (spec S7).
         return False
 
@@ -118,8 +127,9 @@ class AccountSettingsStore(AccountDocumentStore[AccountDocumentRecord]):
         carrier's defaults answer them), and keys a newer client wrote are
         carried through untouched. Raises ``SettingsRecordTooNewError`` for a
         record this app must not rewrite, and ``SettingValueError`` when the
-        merged record does not validate against the carrier (a caller bug:
-        routes validate their input shape before calling).
+        merged record does not validate against the carrier: routes validate
+        their input shape before calling, so it is the stored record that
+        holds a value its setting does not take, and the change leaves it.
         """
         with self._lock:
             self._load_unlocked()

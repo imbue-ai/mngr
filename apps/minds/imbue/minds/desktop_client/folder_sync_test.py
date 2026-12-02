@@ -5,8 +5,13 @@ from pathlib import Path
 
 import pytest
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.model_update import to_update
+from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.folder_sync import FolderSyncManager
 from imbue.minds.desktop_client.folder_sync import FolderSyncSpec
 from imbue.minds.desktop_client.folder_sync import WORKSPACE_SYNC_DIRECTORY
+from imbue.minds.desktop_client.folder_sync import _FolderSyncRun
 from imbue.minds.desktop_client.folder_sync import _PairEventSink
 from imbue.minds.desktop_client.folder_sync import _WorkspaceTarget
 from imbue.minds.desktop_client.folder_sync import _build_folder_sync_spec
@@ -15,10 +20,13 @@ from imbue.minds.desktop_client.folder_sync import _build_workspace_deactivate_a
 from imbue.minds.desktop_client.folder_sync import _build_workspace_discard_argv
 from imbue.minds.desktop_client.folder_sync import _build_workspace_prepare_argv
 from imbue.minds.desktop_client.folder_sync import _overlaps
+from imbue.minds.desktop_client.folder_sync_census import FolderCensus
+from imbue.minds.desktop_client.folder_sync_census import take_folder_census
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncDirection
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncState
 from imbue.minds.errors import FolderSyncError
+from imbue.mngr.utils.polling import wait_for
 
 _AGENT_ID = "agent-000102030405060708090a0b0c0d0e0f"
 _DEVICE_ID = "host-0f0e0d0c0b0a09080706050403020100"
@@ -32,6 +40,7 @@ def _spec(
     direction: FolderSyncDirection = FolderSyncDirection.BOTH,
     conflict: FolderSyncConflict = FolderSyncConflict.NEWER,
     workspace_path: str = "notes",
+    is_local_deletion_blocked: bool = False,
 ) -> FolderSyncSpec:
     return FolderSyncSpec(
         agent_id=_AGENT_ID,
@@ -40,6 +49,7 @@ def _spec(
         workspace_path=workspace_path,
         direction=direction,
         conflict=conflict,
+        is_local_deletion_blocked=is_local_deletion_blocked,
     )
 
 
@@ -109,6 +119,17 @@ def test_direction_maps_onto_the_right_mngr_pair_value(direction: FolderSyncDire
 def test_conflict_maps_onto_the_right_mngr_pair_value(conflict: FolderSyncConflict, expected: str) -> None:
     argv = _build_pair_argv("mngr", _spec(conflict=conflict), _TARGET)
     assert argv[argv.index("--conflict") + 1] == expected
+
+
+def test_a_two_way_sync_carries_deletions_to_this_computer_unless_asked_not_to() -> None:
+    assert "--no-local-deletions" not in _build_pair_argv("mngr", _spec(), _TARGET)
+    assert "--no-local-deletions" in _build_pair_argv("mngr", _spec(is_local_deletion_blocked=True), _TARGET)
+
+
+def test_a_one_way_sync_never_asks_to_block_local_deletions() -> None:
+    """Nothing travels toward this computer in a one-way sync, so there is nothing to block."""
+    spec = _spec(direction=FolderSyncDirection.TO_WORKSPACE, is_local_deletion_blocked=True)
+    assert "--no-local-deletions" not in _build_pair_argv("mngr", spec, _TARGET)
 
 
 def test_the_workspace_side_is_this_device_then_the_whole_local_path(tmp_path: Path) -> None:
@@ -420,3 +441,111 @@ def test_turning_a_sync_on_says_whether_it_resumed_or_started_fresh() -> None:
     script = _build_workspace_prepare_argv("mngr", _AGENT_ID, _spec())[3]
     assert "MNGR_MINDS_SYNC=resumed" in script
     assert "MNGR_MINDS_SYNC=fresh" in script
+
+
+def test_sink_counts_every_settled_pass() -> None:
+    sink = _PairEventSink()
+    sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    sink.on_output(_FIRST_PASS_SETTLED, True)
+    assert sink.is_settled_at(1)
+    sink.on_output(json.dumps({"event": "pair_transferring", "is_transferring": True}), True)
+    assert sink.settle_count == 1
+    assert not sink.is_settled_at(1)
+
+    sink.on_output(_FIRST_PASS_SETTLED, True)
+
+    assert sink.settle_count == 2
+    assert not sink.is_settled_at(1)
+    assert sink.wait_for_settle_after(1, poll_seconds=0.01) == 2
+
+
+def test_waiting_for_a_settle_gives_up_once_the_sync_has_ended() -> None:
+    sink = _PairEventSink()
+    sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    sink.on_output(_FIRST_PASS_SETTLED, True)
+    sink.on_stopped()
+
+    assert sink.wait_for_settle_after(0, poll_seconds=0.01) is None
+    assert not sink.is_settled_at(1)
+
+
+def _write_files(folder: Path, count: int) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for index in range(count):
+        (folder / f"file-{index}.txt").write_text("x")
+
+
+def _census_manager(
+    concurrency_group: ConcurrencyGroup, reports_out: list[tuple[FolderSyncSpec, str]]
+) -> FolderSyncManager:
+    return FolderSyncManager(
+        concurrency_group=concurrency_group,
+        device_id=_DEVICE_ID,
+        backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        on_large_growth=lambda spec, notice: reports_out.append((spec, notice)),
+        census_min_interval_seconds=0.0,
+    )
+
+
+def test_two_way_sync_reports_10000_empty_files_across_census_time_slices(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    folder = tmp_path / "shared"
+    _write_files(folder, 100)
+    reference = take_folder_census(folder, max_files=200_000, max_seconds=10.0)
+    assert reference is not None and reference.is_complete
+
+    packages = folder / "node_modules"
+    packages.mkdir()
+    for index in range(10_000):
+        (packages / f"generated-{index}").touch()
+
+    reports: list[tuple[FolderSyncSpec, str]] = []
+    manager = _census_manager(root_concurrency_group, reports)
+    spec = _spec(direction=FolderSyncDirection.BOTH)
+    spec = spec.model_copy_update(to_update(spec.field_ref().local_path, str(folder)))
+    run = _FolderSyncRun(spec=spec, sink=_PairEventSink())
+    run.sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    run.sink.on_output(
+        json.dumps({"event": "pair_transferring", "is_transferring": True, "bytes_done": 0, "bytes_total": 0}), True
+    )
+    run.sink.on_output(_FIRST_PASS_SETTLED, True)
+    # A zero-length slice forces the deadline path regardless of filesystem speed.
+    watcher = root_concurrency_group.start_new_thread(
+        target=manager._watch_for_large_growth, args=(run, reference, 0.0), is_checked=False
+    )
+    try:
+        wait_for(
+            lambda: bool(reports), timeout=15.0, error_message="the settled empty-file transfer was never reported"
+        )
+    finally:
+        run.sink.on_stopped()
+        watcher.join(timeout=10.0)
+
+    assert not watcher.is_alive()
+    assert reports == [(spec, run.to_status().notice)]
+    assert run.to_status().notice.startswith("10,000 files added since ")
+
+
+def test_a_folder_too_big_to_count_is_not_watched(tmp_path: Path, root_concurrency_group: ConcurrencyGroup) -> None:
+    reports: list[tuple[FolderSyncSpec, str]] = []
+    manager = _census_manager(root_concurrency_group, reports)
+    run = _FolderSyncRun(spec=_spec(), sink=_PairEventSink())
+    run.sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+
+    manager._watch_for_large_growth(
+        run, FolderCensus(root_id=(1, 1), file_count=200_000, total_bytes=0, is_complete=False)
+    )
+
+    assert run.sink.is_live()
+    assert reports == []
+
+
+def test_a_prepared_sync_cannot_spawn_after_shutdown(root_concurrency_group: ConcurrencyGroup) -> None:
+    manager = _census_manager(root_concurrency_group, [])
+    run = _FolderSyncRun(spec=_spec(), sink=_PairEventSink())
+    manager.stop_all()
+
+    assert not manager._spawn_unless_stopped(run, _TARGET)
+    assert run.process is None
+    assert run.sink.state is FolderSyncState.STOPPED

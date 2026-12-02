@@ -1,19 +1,26 @@
-"""Unit tests for the create-form region resolution helpers in ``workspace_create``."""
+"""Unit tests for the create-form region resolution helpers and the create's hooks in ``workspace_create``."""
 
 from pathlib import Path
 
+from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
+from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.minds_config import MindsConfig
 from imbue.minds.desktop_client.region_preference import GeoLocationCache
 from imbue.minds.desktop_client.region_preference import MODAL_PROVIDER_KEY
 from imbue.minds.desktop_client.region_preference import MODAL_REGION_ANY
 from imbue.minds.desktop_client.region_preference import MODAL_REGION_NEAREST
 from imbue.minds.desktop_client.region_preference import modal_region_choices
+from imbue.minds.desktop_client.workspace_create import CreateOnCreatedCallback
+from imbue.minds.desktop_client.workspace_create import OnCreatedCallback
 from imbue.minds.desktop_client.workspace_create import ResolvedRegion
 from imbue.minds.desktop_client.workspace_create import default_modal_region_choice
 from imbue.minds.desktop_client.workspace_create import persist_region_for_launch_mode
 from imbue.minds.desktop_client.workspace_create import region_provider_key_for_launch_mode
 from imbue.minds.desktop_client.workspace_create import resolve_effective_region
 from imbue.minds.primitives import LaunchMode
+from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import HostId
 
 
 def _config(tmp_path: Path) -> MindsConfig:
@@ -120,3 +127,36 @@ def test_modal_nearest_resolves_at_create_time_but_remembers_nearest(tmp_path: P
     )
     persist_region_for_launch_mode(config, LaunchMode.MODAL, resolved.choice_to_remember)
     assert default_modal_region_choice(config) == MODAL_REGION_NEAREST
+
+
+# this tests: IF the create's hooks are run as the agent creator runs them
+# THEN: ``write_record`` alone associates the workspace with its account (which the create's last step needs), and
+# the after-create hook does the rest without associating it a second time
+def test_the_record_is_written_by_its_own_hook_and_the_region_is_remembered_by_the_other(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id="user-64028", email="owner@example.com")
+    session_store = make_session_store_for_test(tmp_path / "sessions", cli=cli)
+    config = _config(tmp_path)
+    agent_id, host_id = AgentId.generate(), HostId.generate()
+    hooks = CreateOnCreatedCallback(
+        base_callback=OnCreatedCallback(
+            session_store=session_store,
+            backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+            account_id="user-64028",
+            display_name="Alpha",
+        ),
+        minds_config=config,
+        launch_mode=LaunchMode.VULTR,
+        region="lhr",
+    )
+
+    hooks.write_record(agent_id, host_id)
+
+    assert session_store.get_owner_user_id_for_workspace(str(agent_id)) == "user-64028"
+    assert config.get_region("vultr") is None
+    record_after_the_write = dict(cli.sync_records_by_email["owner@example.com"][str(agent_id)])
+
+    hooks(agent_id, host_id)
+
+    assert config.get_region("vultr") == "lhr"
+    assert cli.sync_records_by_email["owner@example.com"][str(agent_id)] == record_after_the_write

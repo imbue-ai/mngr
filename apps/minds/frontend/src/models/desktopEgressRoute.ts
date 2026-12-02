@@ -6,7 +6,7 @@
 // repeats a hop, and SELF_HOP is only ever its last hop; every operation here
 // keeps it that way.
 
-import type { DesktopEgressMode, UiWorkspaceDesktop } from "../generated/ui";
+import type { DesktopEgressMode, WorkspaceDesktop } from "../machine/views";
 
 export const SELF_HOP = "self";
 
@@ -25,7 +25,7 @@ export function areRoutesEqual(
 
 /** The device id of the computer the app runs on, or null when it is not known. */
 export function thisComputerDeviceId(
-  desktops: readonly UiWorkspaceDesktop[],
+  desktops: readonly WorkspaceDesktop[],
 ): string | null {
   return (
     desktops.find((desktop) => desktop.is_this_computer)?.device_id ?? null
@@ -49,14 +49,14 @@ export function desktopEgressMode(
 /** Whether a hop is shown by its device id rather than in words. */
 export function isDesktopEgressHopShownById(
   hop: string,
-  desktops: readonly UiWorkspaceDesktop[],
+  desktops: readonly WorkspaceDesktop[],
 ): boolean {
   return hop !== SELF_HOP && hop !== thisComputerDeviceId(desktops);
 }
 
 export function desktopEgressHopLabel(
   hop: string,
-  desktops: readonly UiWorkspaceDesktop[],
+  desktops: readonly WorkspaceDesktop[],
 ): string {
   if (hop === SELF_HOP) return "The workspace's own machine";
   if (hop === thisComputerDeviceId(desktops)) return "This computer";
@@ -74,7 +74,7 @@ export interface DesktopEgressHopPhrase {
  * keeps its own. `isMidSentence` says the first hop does not open the line. */
 export function desktopEgressHopPhrases(
   route: readonly string[],
-  desktops: readonly UiWorkspaceDesktop[],
+  desktops: readonly WorkspaceDesktop[],
   isMidSentence: boolean,
 ): DesktopEgressHopPhrase[] {
   return route.map((hop, index) => {
@@ -113,7 +113,7 @@ export function switchedDesktopEgressRoute(
 /** Every hop the route does not hold yet, in the order the editor offers them. */
 export function addableDesktopEgressHops(
   route: readonly string[],
-  desktops: readonly UiWorkspaceDesktop[],
+  desktops: readonly WorkspaceDesktop[],
 ): string[] {
   return [...desktops.map((desktop) => desktop.device_id), SELF_HOP].filter(
     (hop) => !route.includes(hop),

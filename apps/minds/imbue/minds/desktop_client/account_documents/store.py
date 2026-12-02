@@ -37,6 +37,8 @@ from imbue.minds.desktop_client.account_documents.data_types import RecordT
 from imbue.minds.desktop_client.account_documents.data_types import document_record_from_wire
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyNotCurrentCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudRecordFormatTooNewCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
 from imbue.minds.errors import AccountDocumentRemovedElsewhereError
 from imbue.minds.errors import AccountDocumentTooNewError
@@ -98,9 +100,25 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
         """What becomes of a clean local row the reached server holds no document for; None deletes it."""
         return None
 
-    def _is_payload_included_on_push(self) -> bool:
-        """Whether pushes carry the payload key (an explicit null clears the server's blob)."""
+    def _is_payload_included_on_push(self, record: RecordT) -> bool:
+        """Whether a push of this row carries the payload member.
+
+        The connector keeps the payload it stores when a push leaves the
+        member out, replaces it with the one a push carries, and clears it
+        on an explicit null.
+        """
         return True
+
+    def _sealing_key_check_of(self, user_id: str, record: RecordT) -> str | None:
+        """The check value (base64) of the key the record's payload is sealed under; None when it is not known."""
+        return None
+
+    def _on_key_not_current(self, user_id: str, account_email: str) -> None:
+        """Called when the connector refuses a push for naming a key that is not the account's."""
+
+    def _row_once_acknowledged(self, acked: RecordT) -> RecordT:
+        """The row to keep for a record the connector acknowledged: without what only an unpushed row needs."""
+        return acked
 
     # Replica persistence
     def _replica_path(self, user_id: str) -> Path:
@@ -200,17 +218,53 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
             return sorted(self._records_by_user_id)
 
     # Push / pull
+    def _wire_for_push(self, user_id: str, record: RecordT, push_revision: int) -> dict[str, object]:
+        """The document as a push sends it, naming the key a payload it carries is sealed under."""
+        wire = record.to_wire(
+            self._document_kind(), push_revision, is_payload_included=self._is_payload_included_on_push(record)
+        )
+        if wire.get("encrypted_payload") is None:
+            return wire
+        sealing_key_check = self._sealing_key_check_of(user_id, record)
+        if sealing_key_check is not None:
+            wire["sealing_key_check"] = sealing_key_check
+        return wire
+
+    def _send_document(
+        self, cli: ImbueCloudCli, user_id: str, account_email: str, wire: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Send one push.
+
+        A refusal for the key the push names has the device check its key
+        before the refusal is raised, and one for a stored row a newer app
+        wrote is raised as this kind's own too-new error.
+        """
+        try:
+            return cli.sync_document_push(account_email, wire)
+        except ImbueCloudKeyNotCurrentCliError:
+            self._on_key_not_current(user_id, account_email)
+            raise
+        except ImbueCloudRecordFormatTooNewCliError as e:
+            raise self._too_new_error() from e
+
     def _push_document(self, user_id: str, account_email: str, record: RecordT) -> RecordT:
-        """CAS-push one document; on a revision conflict, rebase once onto the stored revision (local wins)."""
+        """CAS-push one document; on a revision conflict, rebase once onto the stored revision (local wins).
+
+        Local wins for what the push sends: the metadata always, and the
+        payload only where the push carries it. A push that leaves the
+        payload out changes none, on the first send and on the rebase alike,
+        and the row then keeps the payload the connector answered, as a pull
+        would bring it.
+        """
         if self.cli is None:
             raise WorkspaceSyncError(f"{self._document_kind()} sync is not configured (no imbue_cloud CLI)")
         if self._is_record_too_new(record):
             raise self._too_new_error()
         kind = self._document_kind()
-        is_payload_included = self._is_payload_included_on_push()
-        wire = record.to_wire(kind, record.revision + 1, is_payload_included=is_payload_included)
         try:
-            stored = self.cli.sync_document_push(account_email, wire)
+            stored = self._send_document(
+                self.cli, user_id, account_email, self._wire_for_push(user_id, record, record.revision + 1)
+            )
         except ImbueCloudSyncConflictCliError as conflict:
             if conflict.stored_record is None:
                 if record.state == DOCUMENT_STATE_DELETED:
@@ -234,11 +288,22 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
                     return stored_record
                 raise self._removed_elsewhere_error() from conflict
             server_revision = int(str(conflict.stored_record.get("revision", 0)))
-            rebased = record.to_wire(kind, server_revision + 1, is_payload_included=is_payload_included)
-            stored = self.cli.sync_document_push(account_email, rebased)
-        acked = record.model_copy_update(
-            to_update(record.field_ref().revision, int(str(stored.get("revision", record.revision + 1)))),
-            to_update(record.field_ref().is_dirty, False),
+            stored = self._send_document(
+                self.cli, user_id, account_email, self._wire_for_push(user_id, record, server_revision + 1)
+            )
+        is_stored_payload_kept = not self._is_payload_included_on_push(record) and "encrypted_payload" in stored
+        answered_payload = stored.get("encrypted_payload")
+        acked = self._row_once_acknowledged(
+            record.model_copy_update(
+                to_update(record.field_ref().revision, int(str(stored.get("revision", record.revision + 1)))),
+                to_update(record.field_ref().is_dirty, False),
+                to_update(
+                    record.field_ref().encrypted_payload,
+                    (str(answered_payload) if answered_payload is not None else None)
+                    if is_stored_payload_kept
+                    else record.encrypted_payload,
+                ),
+            )
         )
         with self._lock:
             self._load_unlocked()

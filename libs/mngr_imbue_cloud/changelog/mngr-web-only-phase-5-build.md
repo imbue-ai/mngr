@@ -1,0 +1,1 @@
+- `mngr imbue_cloud sync records push` sends only the fields its document gives. It used to send every field of a record, with a default for each one the document left out, so pushing a record without `color` or `backup_bucket` cleared them. The connector keeps its stored value for an optional field a push leaves out, and clears one given as null.

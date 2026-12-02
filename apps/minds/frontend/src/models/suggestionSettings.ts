@@ -1,13 +1,12 @@
 // A workspace's suggestion switches (specs/chat-suggestions, 3.7): whether its chat offers suggested replies
 // after a reply, and things to try on a new chat. The values live only in
-// the workspace's chat app; the desktop client's /ui/api/workspaces/<id>/suggestion-settings routes pass each read
-// and write on to it (ui_api_suggestion_settings.py).
+// the workspace's chat app, which the workspace client reads and writes.
 
 import m from "mithril";
 import type { RequestOutcome, RequestResult, UserFacingError } from "./errors";
 import { errorFromSentenceResponse } from "./errors";
-import type { FetchJson } from "./workspaceOptions";
-import { defaultFetchJson } from "./workspaceOptions";
+import { getPlatform } from "../platform/current";
+import type { WorkspaceSuggestionSettings } from "../platform/workspace/suggestionSettings";
 
 /** The switches' names on the wire, in the order the group lists them. */
 export const SUGGESTION_SWITCH_KEYS = [
@@ -26,10 +25,6 @@ export type SuggestionSettings = Record<SuggestionSwitchKey, boolean>;
 export type SuggestionSettingsStatus = "loading" | "ready" | "unavailable";
 
 const WRITE_FAILURE = "Couldn't save this workspace's suggestion settings";
-
-export function suggestionSettingsUrl(agentId: string): string {
-  return `/ui/api/workspaces/${encodeURIComponent(agentId)}/suggestion-settings`;
-}
 
 /** The switches out of a route's answer, or null when it does not carry every one as a boolean. */
 export function suggestionSettingsFromBody(body: unknown): SuggestionSettings | null {
@@ -55,7 +50,7 @@ export class SuggestionSettingsModel {
 
   constructor(
     readonly agentId: string,
-    private readonly fetchJson: FetchJson = defaultFetchJson,
+    private readonly client: WorkspaceSuggestionSettings = getPlatform().workspace.suggestionSettings,
     private readonly redraw: () => void = () => m.redraw(),
   ) {}
 
@@ -64,7 +59,7 @@ export class SuggestionSettingsModel {
   }
 
   async load(): Promise<void> {
-    const result = await this.fetchJson(suggestionSettingsUrl(this.agentId));
+    const result = await this.client.get(this.agentId);
     if (this.isStopped) return;
     const settings = result.ok ? suggestionSettingsFromBody(result.body) : null;
     this.settings = settings;
@@ -81,11 +76,7 @@ export class SuggestionSettingsModel {
     this.valueBeforeWrite.set(key, this.settings[key]);
     this.settings = { ...this.settings, [key]: isOn };
     this.writeError = null;
-    const result = await this.fetchJson(suggestionSettingsUrl(this.agentId), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ [key]: isOn }),
-    });
+    const result = await this.client.put(this.agentId, { [key]: isOn });
     if (this.isStopped) return;
     const valueBefore = this.valueBeforeWrite.get(key) ?? !isOn;
     this.valueBeforeWrite.delete(key);

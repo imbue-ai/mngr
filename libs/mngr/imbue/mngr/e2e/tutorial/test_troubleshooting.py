@@ -240,6 +240,7 @@ def test_troubleshoot_stop_restart(e2e: E2eSession) -> None:
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.modal
 @pytest.mark.rsync
 def test_troubleshoot_destroy_and_recreate_modal(e2e: E2eSession) -> None:

@@ -14,8 +14,13 @@ import {
   isDispatchFailureReportable,
 } from "../../models/updates";
 import type { UpdateDispatchError } from "../../models/updates";
+import { NEWER_WORKSPACE_CODE } from "../../platform/workspace/refusals";
 import { AskAgentFailure, askAgentActions } from "./AskAgentButton";
-import { ErrorNotice, restartAppActions } from "./ErrorDisplay";
+import {
+  ErrorNotice,
+  restartAppActions,
+  updateAppActions,
+} from "./ErrorDisplay";
 import type { ShownError } from "./variantBesideErrors";
 
 /** What the "Ask its agent" button asks a workspace too old to update itself. */
@@ -80,6 +85,9 @@ function updateDispatchErrorActions(
 ): ErrorAction[] {
   const { error, onRetry } = options;
   if (error.code === RECONNECT_DISPATCH_CODE) return restartAppActions();
+  // Nothing goes through until this copy of the app knows the workspace's
+  // version: the app's own update is the fix, where the app updates itself.
+  if (error.code === NEWER_WORKSPACE_CODE) return updateAppActions();
   if (isWorkspaceStartTheFix(options))
     return [
       { label: "Start workspace", onclick: options.onStartWorkspace },

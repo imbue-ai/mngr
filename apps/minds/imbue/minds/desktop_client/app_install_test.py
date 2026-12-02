@@ -11,13 +11,13 @@ from imbue.minds.desktop_client.app_install import APP_INSTALL_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.app_install import AppInstallOutcome
 from imbue.minds.desktop_client.app_install import AppInstallResult
 from imbue.minds.desktop_client.app_install import AppSource
+from imbue.minds.desktop_client.app_install import FirstChatHandoverResult
 from imbue.minds.desktop_client.app_install import INSTALLER_ABSENT_SENTINEL
 from imbue.minds.desktop_client.app_install import INSTALLER_PRESENT_SENTINEL
 from imbue.minds.desktop_client.app_install import INSTALL_APP_SKILL_NAME
 from imbue.minds.desktop_client.app_install import add_app_to_workspace
 from imbue.minds.desktop_client.app_install import app_install_message
 from imbue.minds.desktop_client.app_install import build_app_install_command
-from imbue.minds.desktop_client.app_install import build_welcome_chat_app_handover
 from imbue.minds.desktop_client.app_install import install_app_in_workspace
 from imbue.minds.desktop_client.app_install import parse_app_source
 from imbue.minds.desktop_client.app_install import read_app_install_outcome
@@ -110,7 +110,7 @@ def test_a_version_that_is_not_a_ref_name_is_refused(branch: str) -> None:
 
 
 def test_the_install_command_runs_the_installer_with_the_url_and_the_ref_only_where_the_workspace_has_one() -> None:
-    command = build_app_install_command(_APP)
+    command = build_app_install_command(_APP, is_handed_over_to_first_chat=False)
 
     assert command == (
         f"if [ -d {APP_INSTALLER_DIR} ]; then echo {INSTALLER_PRESENT_SENTINEL}; "
@@ -120,16 +120,22 @@ def test_the_install_command_runs_the_installer_with_the_url_and_the_ref_only_wh
 
 
 def test_the_install_command_names_no_ref_when_the_link_named_none() -> None:
-    command = build_app_install_command(AppSource(git_url=_APP_URL))
+    command = build_app_install_command(AppSource(git_url=_APP_URL), is_handed_over_to_first_chat=False)
 
     assert f"app-install install {_APP_URL};" in command
     assert "--branch" not in command
 
 
+def test_the_install_that_ends_a_create_tells_the_installer_to_hand_the_app_to_the_first_chat() -> None:
+    command = build_app_install_command(_APP, is_handed_over_to_first_chat=True)
+
+    assert f"app-install install {_APP_URL} --branch v1.4.0 --hand-over-to-first-chat;" in command
+
+
 def test_an_install_runs_in_the_workspace_without_starting_it_and_is_given_the_installers_time() -> None:
     caller = RecordingMngrCaller(result=_INSTALLED)
 
-    outcome = install_app_in_workspace(caller, _WORKSPACE, _APP)
+    outcome = install_app_in_workspace(caller, _WORKSPACE, _APP, is_handed_over_to_first_chat=False)
 
     assert outcome == AppInstallOutcome(result=AppInstallResult.INSTALLED, app_name="todo")
     (recorded,) = caller.recorded_calls
@@ -226,10 +232,108 @@ def test_a_result_word_this_app_does_not_know_is_a_failure_rather_than_an_instal
 
 
 def test_mngr_that_cannot_be_run_is_a_failed_install_not_an_error() -> None:
-    outcome = install_app_in_workspace(_UnrunnableMngrCaller(), _WORKSPACE, _APP)
+    outcome = install_app_in_workspace(_UnrunnableMngrCaller(), _WORKSPACE, _APP, is_handed_over_to_first_chat=True)
 
     assert outcome.result is AppInstallResult.FAILED
     assert "no such file: mngr" in outcome.detail
+
+
+def _installed_with_handover(handover: object) -> MngrCallResult:
+    return app_install_exec_result(
+        {"result": "installed", "name": "todo", "problems": [], "first_chat_handover": handover}
+    )
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [("taken", FirstChatHandoverResult.TAKEN), ("kept", FirstChatHandoverResult.KEPT)],
+)
+def test_an_install_the_first_chat_has_or_will_open_on_reads_as_installed(
+    word: str, expected: FirstChatHandoverResult
+) -> None:
+    outcome = read_app_install_outcome(
+        _installed_with_handover({"result": word, "chat_id": "agent-5ee0", "detail": ""})
+    )
+
+    assert outcome == AppInstallOutcome(
+        result=AppInstallResult.INSTALLED, app_name="todo", first_chat_handover=expected
+    )
+    assert outcome.is_left_out_of_first_chat is False
+    assert app_install_message(outcome) == "todo is installed."
+
+
+@pytest.mark.parametrize(
+    ("handover", "expected_result", "expected_detail"),
+    [
+        ({"result": "not_taken", "chat_id": "", "detail": ""}, FirstChatHandoverResult.NOT_TAKEN, ""),
+        (
+            {"result": "unreachable", "chat_id": "", "detail": "could not connect to the chat app"},
+            FirstChatHandoverResult.UNREACHABLE,
+            "could not connect to the chat app",
+        ),
+        (
+            {"result": "failed", "chat_id": "", "detail": "the chat app answered HTTP 500"},
+            FirstChatHandoverResult.FAILED,
+            "the chat app answered HTTP 500",
+        ),
+        (
+            {"result": "postponed"},
+            FirstChatHandoverResult.FAILED,
+            "the installer answered a handover result Imbue Studio does not know: postponed",
+        ),
+        (
+            "taken",
+            FirstChatHandoverResult.FAILED,
+            "the installer answered a handover result Imbue Studio does not know: taken",
+        ),
+    ],
+)
+def test_an_installed_app_the_first_chat_does_not_have_is_installed_and_says_its_setup_was_not_started(
+    handover: object, expected_result: FirstChatHandoverResult, expected_detail: str
+) -> None:
+    outcome = read_app_install_outcome(_installed_with_handover(handover))
+
+    assert outcome == AppInstallOutcome(
+        result=AppInstallResult.INSTALLED,
+        app_name="todo",
+        detail=expected_detail,
+        first_chat_handover=expected_result,
+    )
+    assert outcome.is_left_out_of_first_chat is True
+    assert app_install_message(outcome) == (
+        "todo is installed, but its setup wasn't started in the workspace's chat: ask the agent there to set it up."
+    )
+
+
+def test_the_words_of_an_install_and_of_its_handover_are_both_kept() -> None:
+    outcome = read_app_install_outcome(
+        app_install_exec_result(
+            {
+                "result": "collision",
+                "problems": ["skill todo-triage"],
+                "first_chat_handover": {"result": "unreachable", "chat_id": "", "detail": "connection refused"},
+            }
+        )
+    )
+
+    assert outcome == AppInstallOutcome(
+        result=AppInstallResult.COLLISION,
+        detail="skill todo-triage; connection refused",
+        first_chat_handover=FirstChatHandoverResult.UNREACHABLE,
+    )
+    assert app_install_message(outcome) == (
+        "The app wasn't installed: something in the workspace already uses a name it needs."
+    )
+
+
+def test_adding_an_app_to_a_workspace_the_user_has_leaves_the_first_chat_alone() -> None:
+    caller = ScriptedMngrCaller(results=(_INSTALLED, _CHAT_STARTED))
+
+    add_app_to_workspace(caller, _WORKSPACE, _APP, _CHAT_NAME)
+
+    install_call = caller.calls[0]
+    assert shlex.join(["app-install", "install", _APP_URL, "--branch", "v1.4.0"]) + ";" in install_call[3]
+    assert "--hand-over-to-first-chat" not in install_call[3]
 
 
 def test_adding_an_installed_app_starts_the_chat_that_sets_it_up() -> None:
@@ -288,56 +392,3 @@ def test_an_installed_app_whose_chat_did_not_start_says_so() -> None:
     assert addition.install.result is AppInstallResult.INSTALLED
     assert addition.chat is not None and addition.chat.outcome is SkillChatLaunchOutcome.UNSUPPORTED
     assert not addition.is_chat_started
-
-
-def test_the_welcome_chat_of_a_workspace_created_with_an_app_says_it_is_installed_and_hands_it_to_the_skill() -> None:
-    handover = build_welcome_chat_app_handover(
-        _APP, AppInstallOutcome(result=AppInstallResult.INSTALLED, app_name="todo")
-    )
-
-    assert handover.turn_text == (
-        "**todo** is installed in this workspace. Setting it up continues here once you sign in."
-    )
-    assert handover.first_message == f"/install-app {_APP_URL}"
-
-
-@pytest.mark.parametrize(
-    "result",
-    [
-        AppInstallResult.NEEDS_GITHUB_ACCESS,
-        AppInstallResult.COLLISION,
-        AppInstallResult.UNREACHABLE,
-        AppInstallResult.FAILED,
-    ],
-)
-def test_the_welcome_chat_of_a_workspace_whose_install_fell_short_says_why_and_tries_again(
-    result: AppInstallResult,
-) -> None:
-    outcome = AppInstallOutcome(result=result)
-
-    handover = build_welcome_chat_app_handover(_APP, outcome)
-
-    assert handover.turn_text == f"{app_install_message(outcome)} Installing it continues here once you sign in."
-    assert "is installed" not in handover.turn_text
-    assert handover.first_message == f"/install-app {_APP_URL}"
-
-
-def test_the_welcome_chat_of_a_workspace_whose_install_fell_short_keeps_the_installers_own_words() -> None:
-    """The creation page that shows them is left the moment the workspace is ready; the chat is where they are read."""
-    outcome = AppInstallOutcome(
-        result=AppInstallResult.COLLISION, detail="skill todo-triage is already in the workspace"
-    )
-
-    handover = build_welcome_chat_app_handover(_APP, outcome)
-
-    assert handover.turn_text == (
-        "The app wasn't installed: something in the workspace already uses a name it needs. "
-        "(skill todo-triage is already in the workspace) Installing it continues here once you sign in."
-    )
-
-
-def test_the_welcome_chat_of_a_workspace_with_no_installer_sends_no_message_its_template_cannot_read() -> None:
-    handover = build_welcome_chat_app_handover(_APP, AppInstallOutcome(result=AppInstallResult.INSTALLER_MISSING))
-
-    assert handover.first_message == ""
-    assert handover.turn_text == "This workspace must be updated before it can install apps."

@@ -33,6 +33,9 @@ from pydantic import SecretStr
 
 from imbue.imbue_common.logging import generate_rotation_timestamp
 from imbue.mngr_latchkey.app_name_prefix import inject_app_name_prefix_into_env
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
+from imbue.mngr_latchkey.doorway_source import doorway_channel_word
+from imbue.mngr_latchkey.doorway_source import doorway_repository_word
 from imbue.mngr_latchkey.encryption_key import inject_encryption_key_into_env
 from imbue.mngr_latchkey.store import forward_events_log_path
 from imbue.mngr_latchkey.store import plugin_data_dir as _plugin_data_dir
@@ -171,6 +174,18 @@ def spawn_mngr_latchkey_forward(
     # The pid whose death ends the forward (``--parent-pid``); ``None`` leaves
     # the forward running until something stops it explicitly.
     parent_pid: int | None = None,
+    # The port of a gateway the caller runs over the directory in the forward's
+    # place (``--gateway-port``); ``None`` has the forward run its own.
+    gateway_port: int | None = None,
+    # The port of the signed listener of that gateway's doorway (``--signed-listener-port``);
+    # ``None`` wires no signed listener into any agent.
+    signed_listener_port: int | None = None,
+    # Where the doorway's installer for a machine is (``--doorway-package-directory``);
+    # ``None`` leaves a machine that runs the doorway alone.
+    doorway_package_directory: Path | None = None,
+    # Where a machine takes the doorway from (``--doorway-repository`` and
+    # ``--doorway-channel``); ``None`` leaves the forward to its own defaults.
+    doorway_source: DoorwaySource | None = None,
 ) -> int:
     """Start ``mngr latchkey forward`` as a child of this process and return its PID.
 
@@ -231,6 +246,25 @@ def spawn_mngr_latchkey_forward(
         env.update(extra_env)
     device_id_args = ["--device-id", device_id] if device_id is not None else []
     parent_pid_args = ["--parent-pid", str(parent_pid)] if parent_pid is not None else []
+    gateway_port_args = ["--gateway-port", str(gateway_port)] if gateway_port is not None else []
+    signed_listener_port_args = (
+        ["--signed-listener-port", str(signed_listener_port)] if signed_listener_port is not None else []
+    )
+    doorway_package_args = (
+        ["--doorway-package-directory", str(doorway_package_directory)]
+        if doorway_package_directory is not None
+        else []
+    )
+    doorway_source_args = (
+        [
+            "--doorway-repository",
+            doorway_repository_word(doorway_source.repository),
+            "--doorway-channel",
+            doorway_channel_word(doorway_source.channel),
+        ]
+        if doorway_source is not None
+        else []
+    )
 
     _rotate_raw_capture_if_too_large(log_path)
     log_file = log_path.open("ab")
@@ -249,6 +283,10 @@ def spawn_mngr_latchkey_forward(
                 mngr_binary,
                 *device_id_args,
                 *parent_pid_args,
+                *gateway_port_args,
+                *signed_listener_port_args,
+                *doorway_package_args,
+                *doorway_source_args,
                 "--log-file",
                 str(events_log_path),
                 # Suppress the child's loguru console handler so its raw

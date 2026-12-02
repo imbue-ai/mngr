@@ -55,6 +55,14 @@ TRANSCRIPT_PATH_FILE="$AGENT_DATA_DIR/codex_transcript_path"
 OUTPUT_FILE="$AGENT_DATA_DIR/logs/codex_transcript/events.jsonl"
 OFFSET_DIR="$AGENT_DATA_DIR/plugin/codex/.transcript_offsets"
 POLL_INTERVAL=1
+# Marked at the start of each daemon pass; see mngr_common_transcript_changed_since.
+PASS_STAMP_FILE="$OFFSET_DIR/.daemon_pass_stamp"
+
+# Whether the daemon's next cycle must run a pass whatever the stamp says: at
+# startup, and after a pass that deferred its emit for a held lock.
+_IS_PASS_FORCED=true
+# The rollout path the daemon's last pass read.
+_LAST_PASS_ROLLOUT_PATH=""
 
 mkdir -p "$(dirname "$OUTPUT_FILE")" "$OFFSET_DIR"
 touch "$OUTPUT_FILE"
@@ -215,6 +223,7 @@ _emit_new_lines() {
 
     if ! mngr_common_transcript_acquire_lock; then
         log_warn "Could not acquire transcript lock for rollout $key; deferring emit"
+        _IS_PASS_FORCED=true
         return
     fi
 
@@ -267,6 +276,23 @@ _run_one_cycle() {
     _emit_new_lines "$rollout_path"
 }
 
+# Whether the daemon's cycle has anything to do: a forced pass, a changed
+# rollout path, or a rollout written since the last pass began.
+_is_daemon_pass_needed() {
+    [ "$_IS_PASS_FORCED" = true ] && return 0
+    _read_current_rollout_path
+    [ "$_CURRENT_ROLLOUT_PATH" != "$_LAST_PASS_ROLLOUT_PATH" ] && return 0
+    [ -n "$_CURRENT_ROLLOUT_PATH" ] || return 1
+    mngr_common_transcript_changed_since "$PASS_STAMP_FILE" "$_CURRENT_ROLLOUT_PATH"
+}
+
+_run_daemon_pass() {
+    _IS_PASS_FORCED=false
+    mngr_common_transcript_mark_pass "$PASS_STAMP_FILE"
+    _run_one_cycle
+    _LAST_PASS_ROLLOUT_PATH="$_CURRENT_ROLLOUT_PATH"
+}
+
 main() {
     local is_single_pass=false
     if [ "${1:-}" = "--single-pass" ]; then
@@ -285,9 +311,12 @@ main() {
 
     log_info "Entering main loop"
 
+    mngr_common_transcript_open_poll_wait
     while true; do
-        _run_one_cycle
-        sleep "$POLL_INTERVAL"
+        if _is_daemon_pass_needed; then
+            _run_daemon_pass
+        fi
+        mngr_common_transcript_poll_wait "$POLL_INTERVAL"
     done
 }
 

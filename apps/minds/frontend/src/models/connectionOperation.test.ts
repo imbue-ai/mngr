@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EventSourceLike, LifecycleDeps } from "./backups";
-import { ConnectionOperationWatcher, connectionOperationStatusUrl } from "./connectionOperation";
+import { platformOverLifecycleDeps } from "../testing";
+import { ConnectionOperationWatcher } from "./connectionOperation";
 import type { CloudAccountOption } from "./create";
 import type { RequestOutcome } from "./errors";
 import type { OperationProgress } from "./progress";
@@ -25,6 +26,7 @@ class FakeDeps implements LifecycleDeps {
   sources: FakeEventSource[] = [];
   scheduled: Array<() => void> = [];
   redrawCount = 0;
+  platform = platformOverLifecycleDeps(this);
 
   async getJson(url: string): Promise<unknown | null> {
     this.getUrls.push(url);
@@ -108,7 +110,7 @@ describe("ConnectionOperationWatcher", () => {
 
     watcher.start();
     await deps.runScheduled();
-    expect(deps.getUrls).toEqual([connectionOperationStatusUrl(ACCOUNT.name)]);
+    expect(deps.getUrls).toEqual([`/api/v1/desktop/cloud-accounts/operations/${ACCOUNT.name}`]);
     expect(recorded.progress).toEqual([running]);
     const [source] = deps.sources;
     source.emit({ log: "Created security group mngr-aws" });

@@ -2,7 +2,16 @@ import m from "mithril";
 import { describe, expect, it } from "vitest";
 import { InboxModel } from "../../../models/inbox";
 import type { ManualCredentialsPrompt, PredefinedPermissionDetail } from "../../../models/inbox";
+import {
+  inboxBackend,
+  machineRoute,
+  slackRequest,
+  slackSnapshot,
+  writesOf,
+} from "../../../models/inbox.testing";
+import type { SentRequest } from "../../../models/inbox.testing";
 import type { ErrorAction, UserFacingError } from "../../../models/errors";
+import { jsonResponse, settle } from "../../../testing";
 import { ErrorNotice } from "../../components/ErrorDisplay";
 import { PermissionsShell } from "./PermissionsShell";
 
@@ -367,9 +376,7 @@ describe("PermissionsShell manual credentials", () => {
     model.cards = [
       {
         id: "evt-a",
-        kind_label: "Permission",
         ws_name: "alpha",
-        display_name: "AWS",
         accent: "",
         workspace_agent_id: "agent-alpha",
         refusal_notice: null,
@@ -416,5 +423,91 @@ describe("PermissionsShell manual credentials", () => {
     const errorBox = findById(nodes, "permissions-error");
     expect(typeof errorBox?.attrs?.oncreate).toBe("function");
     expect(flatten(errorBox?.children)[0]?.tag).toBe(ErrorNotice);
+  });
+});
+
+describe("PermissionsShell sign-in cancel", () => {
+  const CANCEL_ID = "permissions-cancel-sign-in-btn";
+  const SIGN_IN_ROUTE = machineRoute("agent-alpha", "credentials/sign-in");
+  const CANCEL_ROUTE = machineRoute("agent-alpha", "credentials/sign-in/cancel");
+
+  /** The ids of the action row's buttons, left to right. */
+  function actionRowButtonIds(nodes: ElementVnode[]): unknown[] {
+    const row = nodes.find((node) => classesOf(node).includes("justify-end"));
+    return flatten(row?.children)
+      .map((node) => node.attrs?.id)
+      .filter((id) => typeof id === "string");
+  }
+
+  it("offers no Cancel while no sign-in runs, an approval under way included", () => {
+    const model = modelWithDetail({ ...MANUAL_DETAIL, manual_credentials: null });
+    expect(actionRowButtonIds(renderShell(model))).toEqual(["permissions-deny-btn", "permissions-approve-btn"]);
+
+    model.isApproveBusy = true;
+    expect(findById(renderShell(model), CANCEL_ID)).toBeUndefined();
+  });
+
+  it("offers Cancel left of Deny, as the quiet button, while a sign-in runs", () => {
+    const model = modelWithDetail({ ...MANUAL_DETAIL, manual_credentials: null });
+    model.isSignInRunning = true;
+
+    const nodes = renderShell(model);
+
+    expect(actionRowButtonIds(nodes)).toEqual([CANCEL_ID, "permissions-deny-btn", "permissions-approve-btn"]);
+    const cancel = findById(nodes, CANCEL_ID);
+    expect(cancel?.attrs?.variant).toBe("ghost");
+    expect(cancel?.children).toEqual(["Cancel"]);
+  });
+
+  /** A first connection to Slack whose Approve has opened the browser: the
+   * sign-in answers only once it is cancelled, as the backend's does. */
+  async function approveUntilSignIn(): Promise<{
+    model: InboxModel;
+    sent: SentRequest[];
+    approval: Promise<void>;
+  }> {
+    let endSignIn: (response: Response) => void = () => undefined;
+    const signIn = new Promise<Response>((resolve) => {
+      endSignIn = resolve;
+    });
+    const { platform, sent } = inboxBackend(
+      { requests: [slackRequest()], snapshot: slackSnapshot({ accounts: [] }) },
+      (request) => {
+        if (request.path === SIGN_IN_ROUTE) return signIn;
+        if (request.path === CANCEL_ROUTE)
+          endSignIn(jsonResponse({ code: "SIGN_IN_CANCELLED", error: "The sign-in was cancelled.", detail: null }, 409));
+        return null;
+      },
+    );
+    const model = new InboxModel({ platform });
+    await model.loadList();
+    await model.select("evt-a");
+    await settle();
+    const approval = model.approve();
+    await settle();
+    return { model, sent, approval };
+  }
+
+  it("shows Cancel once Approve has opened the sign-in, and pressing it sends the cancel", async () => {
+    const { model, sent, approval } = await approveUntilSignIn();
+    expect(model.isSignInRunning).toBe(true);
+    const cancel = findById(renderShell(model), CANCEL_ID);
+    expect(cancel, "Cancel is offered while the browser sign-in is awaited").toBeDefined();
+
+    (cancel?.attrs?.onclick as () => void)();
+    await approval;
+
+    expect(sent.filter((request) => request.path === CANCEL_ROUTE)).toEqual([
+      { path: CANCEL_ROUTE, method: "POST", body: {}, isKeptAlive: false },
+    ]);
+    // The sign-in was all the approval had sent: nothing was granted, and the
+    // request has no verdict.
+    expect(writesOf(sent).map((request) => request.path)).toEqual([SIGN_IN_ROUTE, CANCEL_ROUTE]);
+    // A sign-in the user ended is no failure: the dialog is back as it was.
+    const nodes = renderShell(model);
+    expect(findById(nodes, CANCEL_ID)).toBeUndefined();
+    expect(findById(nodes, "permissions-error")).toBeUndefined();
+    expect(findById(nodes, "permissions-progress")).toBeUndefined();
+    expect(findById(nodes, "permissions-approve-btn")?.attrs?.disabled).toBe(false);
   });
 });

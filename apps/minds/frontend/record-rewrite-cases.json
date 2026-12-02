@@ -1,0 +1,2129 @@
+{
+  "about": [
+    "The cases of the loop by which a client writes a workspace record: it reads the record, applies a change,",
+    "and sends the result at the next revision, and when the connector refuses that because the record moved,",
+    "builds the write again on the record the refusal answered. record-write-cases.json holds the rules a single",
+    "write follows; these hold every request of a whole exchange. The web runs them through",
+    "frontend/src/platform/web/account/workspaceRecords.ts and the desktop through",
+    "imbue/minds/desktop_client/workspace_record_store.py, each over its fake of the connector, which accepts a",
+    "write only at the stored revision plus one and answers a refusal with the record it stores.",
+    "'read' is the record the client read before the change, as the connector answered it ('record'), with its",
+    "encrypted part's contents ('secrets', null for a record with none), or null where the account has no record",
+    "of the workspace. An entry with 'is_sealed_under_another_key' has its encrypted part sealed under a data",
+    "key the client does not hold. 'holds_key' false is a client that does not hold the account's data key.",
+    "'change' is the change asked for, and 'retire' true asks for the record to be retired instead.",
+    "'answers' are the connector's answers to the client's writes, in order: 'accepted', or 'refused_with' and",
+    "the record another client stored meanwhile, which is the record the refusal answers. 'is_machine_leased'",
+    "is a workspace whose machine is still leased, for which the connector refuses a retire.",
+    "'expect.writes' is every write the client sends, in order: 'record' holds exactly the fields sent apart",
+    "from the encrypted part, and 'secrets' the encrypted part's contents, absent when the request does not",
+    "carry it. 'expect.retire_requests' is how many times the connector is asked to retire the record.",
+    "'expect.outcome' is how the exchange ends: STORED (the last write was accepted), NOTHING_TO_WRITE (the",
+    "record already holds what the change asks for), CONFLICT (the record was still moving after the limit of",
+    "rebuilt writes), RECORD_TOO_NEW and PAYLOAD_TOO_NEW (the record, or its encrypted part, is of a format",
+    "above what the client knows), UNREADABLE_SECRETS (the client's key does not open the encrypted part),",
+    "LOCKED (the client holds no key), RETIRED, and LEASE_ACTIVE. 'expect.revision' is the revision of the",
+    "record the client holds once the exchange has ended as STORED or NOTHING_TO_WRITE.",
+    "The web answers the outcome to whatever asked for the change. The desktop's store is told of a change and",
+    "answers nobody: it still owes the record a change that ended as CONFLICT, LOCKED, PAYLOAD_TOO_NEW or",
+    "UNREADABLE_SECRETS, and owes it nothing after any other outcome. A write that carries an encrypted part",
+    "also names the key the part was sealed under ('sealing_key_check'), which 'expect.writes' leaves out."
+  ],
+  "supported_record_format": 1,
+  "supported_payload_format": 2,
+  "rewrite_limit": 3,
+  "cases": [
+    {
+      "name": "first_write_names_the_change_at_the_next_revision",
+      "about": "A rename sends the name, the four fields the connector requires as the record holds them, and the revision after the one read. It carries no encrypted part, which the connector keeps as stored.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 4
+      }
+    },
+    {
+      "name": "first_write_of_an_action_carries_the_whole_encrypted_part",
+      "about": "An action sends the encrypted part as read with the action applied, a member no client knows included.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "from_a_later_client": {
+            "kept": [
+              1,
+              "two"
+            ]
+          }
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "from_a_later_client": {
+                "kept": [
+                  1,
+                  "two"
+                ]
+              },
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 4
+      }
+    },
+    {
+      "name": "change_the_record_already_holds_sends_nothing",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [],
+      "expect": {
+        "writes": [],
+        "outcome": "NOTHING_TO_WRITE",
+        "revision": 3
+      }
+    },
+    {
+      "name": "refused_rename_takes_every_other_field_from_the_answered_record",
+      "about": "Another client restored the workspace onto another machine and recoloured it between this client's read and its write. The second write is the rename on the record as it now stands: the machine it names is the new one, and neither the colour nor the encrypted part is sent.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-fedcba9876543210fedcba9876543210",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#ff0000",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": "host-0123456789abcdef0123456789abcdef",
+              "revision": 5,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nrestored\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-fedcba9876543210fedcba9876543210",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 6
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 6
+      }
+    },
+    {
+      "name": "refused_action_is_applied_to_the_encrypted_part_stored_meanwhile",
+      "about": "A desktop adopted the machine and set up backups to another repository between this client's read and its write. The action is applied again to the encrypted part the refusal answered: everything that desktop wrote stands, its credentials move to the archive, and nothing of the first write is sent again.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 2,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "host_access": {
+                "layout": "imbue_cloud",
+                "files": {
+                  "ssh_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+                  "ssh_key.pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIClient"
+                },
+                "pins": {
+                  "known_hosts": "[203.0.113.7]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirst\n"
+                }
+              },
+              "from_a_later_client": "kept",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n"
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 5
+            },
+            "secrets": {
+              "payload_format": 2,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "host_access": {
+                "layout": "imbue_cloud",
+                "files": {
+                  "ssh_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+                  "ssh_key.pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIClient"
+                },
+                "pins": {
+                  "known_hosts": "[203.0.113.7]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirst\n"
+                }
+              },
+              "from_a_later_client": "kept",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n",
+              "restic_env_archived": {
+                "rest:https://backups.example/u/a": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+              }
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 5
+      }
+    },
+    {
+      "name": "refused_action_the_other_client_already_made_is_not_sent_again",
+      "about": "Two clients mirror the same credentials at once. The one that is refused finds them stored and sends nothing more.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        ],
+        "outcome": "NOTHING_TO_WRITE",
+        "revision": 4
+      }
+    },
+    {
+      "name": "refused_archive_moves_the_credentials_stored_meanwhile",
+      "about": "Backups were pointed at another repository between this client's read and its write. The archive is applied to the credentials the refusal answered, and the ones archived before stay.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "ARCHIVE_BACKUP_CREDENTIALS"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n",
+              "restic_env_archived": {
+                "rest:https://backups.example/u/a": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+              }
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env_archived": {
+                "rest:https://backups.example/u/a": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+              }
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 5
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env_archived": {
+                "rest:https://backups.example/u/a": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n",
+                "rest:https://backups.example/u/b": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n"
+              }
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 5
+      }
+    },
+    {
+      "name": "refused_doorway_answer_key_is_set_on_the_encrypted_part_stored_meanwhile",
+      "about": "A workspace on the user's own computer is given web access, and its record is told the key that computer's doorway signs with. Another client changed the encrypted part between this client's read and its write. The key is set again on the part the refusal answered: what that client wrote stands, a member no client knows included, and the key it named before is replaced.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "docker",
+          "hosting_device_id": "device-0123456789abcdef0123456789abcdef",
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_DOORWAY_ANSWER_KEY",
+            "doorway_answer_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineMadeAgain"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "docker",
+              "hosting_device_id": "device-0123456789abcdef0123456789abcdef",
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n",
+              "from_a_later_client": "kept",
+              "doorway_answer_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineFirst"
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "docker",
+              "state": "active",
+              "revision": 4
+            },
+            "secrets": {
+              "payload_format": 1,
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n",
+              "doorway_answer_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineMadeAgain"
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "docker",
+              "state": "active",
+              "revision": 5
+            },
+            "secrets": {
+              "payload_format": 1,
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n",
+              "from_a_later_client": "kept",
+              "doorway_answer_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineMadeAgain"
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 5
+      }
+    },
+    {
+      "name": "doorway_answer_key_the_record_already_names_sends_nothing",
+      "about": "The record is told the doorway's answer key whenever its workspace is given web access. One that names the key already is not written.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "docker",
+          "hosting_device_id": "device-0123456789abcdef0123456789abcdef",
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n",
+          "doorway_answer_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineFirst"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_DOORWAY_ANSWER_KEY",
+            "doorway_answer_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMachineFirst"
+          }
+        ]
+      },
+      "answers": [],
+      "expect": {
+        "writes": [],
+        "outcome": "NOTHING_TO_WRITE",
+        "revision": 3
+      }
+    },
+    {
+      "name": "refused_rename_does_not_put_a_destroyed_workspace_back",
+      "about": "The workspace was destroyed between this client's read and its write. The state is one of the fields a request must carry, and it is taken from the record the refusal answered.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "destroyed",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": "2026-11-03T10:00:00Z"
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "destroyed",
+              "revision": 5
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 5
+      }
+    },
+    {
+      "name": "refused_destroy_keeps_the_rename_made_meanwhile",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "state": "destroyed"
+        }
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "destroyed",
+              "revision": 4
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "destroyed",
+              "revision": 5
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 5
+      }
+    },
+    {
+      "name": "third_rebuilt_write_is_the_last_one_sent",
+      "about": "Each write is at the revision after the one its refusal answered, however far the record moved.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#000005",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 5,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#000006",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 6,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#000009",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 9,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 6
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 7
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 10
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 10
+      }
+    },
+    {
+      "name": "record_that_keeps_moving_is_given_up",
+      "about": "After the first write and three rebuilt ones the client sends nothing more.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#000005",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 5,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#000006",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 6,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#000009",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 9,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#000010",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 10,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 6
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 7
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 10
+            }
+          }
+        ],
+        "outcome": "CONFLICT"
+      }
+    },
+    {
+      "name": "action_on_an_encrypted_part_of_a_newer_format_sends_nothing",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 3,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n",
+          "from_a_later_client": "kept"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [],
+      "expect": {
+        "writes": [],
+        "outcome": "PAYLOAD_TOO_NEW"
+      }
+    },
+    {
+      "name": "rename_leaves_an_encrypted_part_of_a_newer_format_as_stored",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 3,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n",
+          "from_a_later_client": "kept"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 4
+      }
+    },
+    {
+      "name": "refused_action_stops_at_an_encrypted_part_of_a_newer_format",
+      "about": "A newer client wrote the encrypted part between this client's read and its write. The action is not applied to it, and what the first write carried is not sent again.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 3,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n",
+              "from_a_later_client": "kept"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        ],
+        "outcome": "PAYLOAD_TOO_NEW"
+      }
+    },
+    {
+      "name": "action_on_an_encrypted_part_under_another_key_sends_nothing",
+      "about": "A write would replace what the client cannot read.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n"
+        },
+        "is_sealed_under_another_key": true
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [],
+      "expect": {
+        "writes": [],
+        "outcome": "UNREADABLE_SECRETS"
+      }
+    },
+    {
+      "name": "rename_leaves_an_encrypted_part_under_another_key_as_stored",
+      "about": "A change that names only fields never opens the encrypted part.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n"
+        },
+        "is_sealed_under_another_key": true
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 4
+      }
+    },
+    {
+      "name": "refused_action_stops_at_an_encrypted_part_under_another_key",
+      "about": "The master password was set anew between this client's read and its write, and the encrypted part is now sealed under the account's new data key.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n"
+            },
+            "is_sealed_under_another_key": true
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        ],
+        "outcome": "UNREADABLE_SECRETS"
+      }
+    },
+    {
+      "name": "record_of_a_newer_format_is_never_renamed",
+      "about": "A record a newer client manages is read and never written.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null,
+          "record_format": 2
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [],
+      "expect": {
+        "writes": [],
+        "outcome": "RECORD_TOO_NEW"
+      }
+    },
+    {
+      "name": "record_of_a_newer_format_takes_no_action",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null,
+          "record_format": 2
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [],
+      "expect": {
+        "writes": [],
+        "outcome": "RECORD_TOO_NEW"
+      }
+    },
+    {
+      "name": "refused_write_stops_at_a_record_of_a_newer_format",
+      "about": "A newer client wrote the record between this client's read and its write.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 4,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null,
+              "record_format": 2
+            },
+            "secrets": {
+              "payload_format": 1,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          }
+        ],
+        "outcome": "RECORD_TOO_NEW"
+      }
+    },
+    {
+      "name": "new_record_is_built_again_on_the_bare_record_of_the_lease",
+      "about": "The client holds no record of a workspace it has just made, and writes the first revision. The connector wrote a bare record of its own when it leased the machine, so that write is refused, and the second is the same change on the bare record.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": null,
+      "change": {
+        "fields": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "device_label": "laptop",
+          "state": "active"
+        }
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "calm-otter",
+              "color": null,
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 1,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-01T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": null
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 1,
+              "device_label": "laptop"
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 2,
+              "device_label": "laptop"
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 2
+      }
+    },
+    {
+      "name": "action_on_the_bare_record_of_a_lease",
+      "about": "The record a lease writes has no encrypted part, so the first action makes one.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "calm-otter",
+          "color": null,
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 1,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-01T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": null
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "calm-otter",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 2
+            },
+            "secrets": {
+              "payload_format": 1,
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 2
+      }
+    },
+    {
+      "name": "refused_action_on_a_bare_record_meets_the_encrypted_part_its_maker_wrote",
+      "about": "The desktop that made the workspace wrote its name and its key between this client's read of the bare record and its write. The second write keeps both.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "calm-otter",
+          "color": null,
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 1,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-01T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": null
+      },
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "record": {
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "color": "#3366ff",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "hosting_device_id": null,
+              "device_label": "laptop",
+              "state": "active",
+              "restored_from_host_id": null,
+              "revision": 2,
+              "created_at": "2026-11-01T10:00:00Z",
+              "updated_at": "2026-11-02T10:00:00Z",
+              "destroyed_at": null
+            },
+            "secrets": {
+              "payload_format": 2,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "host_access": {
+                "layout": "imbue_cloud",
+                "files": {
+                  "ssh_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+                  "ssh_key.pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIClient"
+                },
+                "pins": {
+                  "known_hosts": "[203.0.113.7]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirst\n"
+                }
+              }
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "calm-otter",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 2
+            },
+            "secrets": {
+              "payload_format": 1,
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          },
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "notes",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 3
+            },
+            "secrets": {
+              "payload_format": 2,
+              "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+              "host_access": {
+                "layout": "imbue_cloud",
+                "files": {
+                  "ssh_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+                  "ssh_key.pub": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIClient"
+                },
+                "pins": {
+                  "known_hosts": "[203.0.113.7]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirst\n"
+                }
+              },
+              "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 3
+      }
+    },
+    {
+      "name": "rename_from_a_client_without_the_data_key",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+        }
+      },
+      "holds_key": false,
+      "change": {
+        "fields": {
+          "display_name": "journal"
+        }
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "record": {
+              "agent_id": "agent-0123456789abcdef0123456789abcdef",
+              "host_id": "host-0123456789abcdef0123456789abcdef",
+              "display_name": "journal",
+              "provider_kind": "imbue_cloud_alice-example-com",
+              "state": "active",
+              "revision": 4
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "revision": 4
+      }
+    },
+    {
+      "name": "action_from_a_client_without_the_data_key_sends_nothing",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+        }
+      },
+      "holds_key": false,
+      "change": {
+        "secrets": [
+          {
+            "action": "SET_BACKUP_CREDENTIALS",
+            "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/b/\nRESTIC_PASSWORD=second\n"
+          }
+        ]
+      },
+      "answers": [],
+      "expect": {
+        "writes": [],
+        "outcome": "LOCKED"
+      }
+    },
+    {
+      "name": "retire_asks_the_connector_and_writes_no_record",
+      "about": "Retiring is the connector's own write: the client sends no record, at any revision.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+        }
+      },
+      "retire": true,
+      "expect": {
+        "writes": [],
+        "retire_requests": 1,
+        "outcome": "RETIRED"
+      }
+    },
+    {
+      "name": "retire_is_refused_while_the_machine_is_leased",
+      "about": "The client asks once, and does not write the record as destroyed in the retire's place.",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n",
+          "restic_env": "RESTIC_REPOSITORY=rest:https://backups.example/u/a/\nRESTIC_PASSWORD=first\n"
+        }
+      },
+      "retire": true,
+      "is_machine_leased": true,
+      "expect": {
+        "writes": [],
+        "retire_requests": 1,
+        "outcome": "LEASE_ACTIVE"
+      }
+    },
+    {
+      "name": "record_of_a_newer_format_is_never_retired",
+      "agent_id": "agent-0123456789abcdef0123456789abcdef",
+      "read": {
+        "record": {
+          "host_id": "host-0123456789abcdef0123456789abcdef",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "display_name": "notes",
+          "color": "#3366ff",
+          "provider_kind": "imbue_cloud_alice-example-com",
+          "hosting_device_id": null,
+          "device_label": "laptop",
+          "state": "active",
+          "restored_from_host_id": null,
+          "revision": 3,
+          "created_at": "2026-11-01T10:00:00Z",
+          "updated_at": "2026-11-02T10:00:00Z",
+          "destroyed_at": null,
+          "record_format": 2
+        },
+        "secrets": {
+          "payload_format": 1,
+          "ssh_private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\nclient\n-----END OPENSSH PRIVATE KEY-----\n"
+        }
+      },
+      "retire": true,
+      "expect": {
+        "writes": [],
+        "retire_requests": 0,
+        "outcome": "RECORD_TOO_NEW"
+      }
+    }
+  ]
+}

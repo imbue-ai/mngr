@@ -4,7 +4,7 @@
 // Which account THIS window shows is the shell's (ShellState.accountId); the
 // frame's own account_id is the server's echo of it.
 
-import type { UiAccountEntry, UiAccountsMessage } from "../channel/messages";
+import type { UiAccountEntry, UiAccountsMessage } from "../platform/feed/messages";
 import { LOCAL_PROFILE_USER_ID } from "./providers";
 
 /** What the switcher shows for the device's pseudo-account. */

@@ -369,7 +369,15 @@ class ImbueCloudRecordFormatTooNewError(ImbueCloudSyncError):
     document): the stored row's semantics postdate this client, so modifying
     it could corrupt meaning the client cannot see. The row stays readable;
     the remedy is updating the app.
+
+    ``stored_record`` carries the server's current row (as a plain dict), from
+    which a caller marks its own copy as too new; it is None when the refusal
+    carried none.
     """
+
+    def __init__(self, message: str, stored_record: dict[str, object] | None) -> None:
+        super().__init__(message)
+        self.stored_record = stored_record
 
 
 # The connector's refusal of an owner start of a machine an operator holds
@@ -449,6 +457,102 @@ class ImbueCloudDocumentLimitError(ImbueCloudSyncError):
 
 class ImbueCloudDocumentNotFoundError(ImbueCloudSyncError):
     """Raised when deleting an account document the connector holds no row for (404 ``document_not_found``)."""
+
+
+class ImbueCloudDataKeyError(ImbueCloudSyncError):
+    """Raised when the connector refuses a sync request over the account's data key.
+
+    The data key is what an account's sealed blobs (a record's
+    ``encrypted_secrets``, a document's ``encrypted_payload``) are sealed
+    under: the key its bundle wraps, or its default key while it has no
+    bundle (``specs/master-password/spec.md``). ``code`` is the connector's
+    reason, fixed by each subclass, and the CLI's error output repeats it.
+    """
+
+    code: str
+
+
+class ImbueCloudKeyBundleChangedError(ImbueCloudDataKeyError):
+    """Raised when the stored key bundle is not the one a request expects (409 ``bundle_changed``).
+
+    Answered to a conditional bundle write and to a rekey. Another client
+    replaced, set or removed the bundle since the caller read it, so the
+    caller checks which key is the account's before it tries again.
+    """
+
+    code = "bundle_changed"
+
+
+class ImbueCloudKeyBundleExistsError(ImbueCloudDataKeyError):
+    """Raised when a create-only bundle write finds a bundle already stored (409 ``bundle_exists``)."""
+
+    code = "bundle_exists"
+
+
+class ImbueCloudKeyNotCurrentError(ImbueCloudDataKeyError):
+    """Raised when a request names a sealing key that is not the account's (409 ``key_not_current``).
+
+    Answered to a record or document write whose blob was sealed under a key
+    that has been replaced, and to a rekey whose blobs are sealed under a key
+    other than the one it leaves the account with. The caller checks which
+    key is the account's and seals again.
+    """
+
+    code = "key_not_current"
+
+
+class ImbueCloudDefaultKeyUnavailableError(ImbueCloudDataKeyError):
+    """Raised when the connector cannot derive the account's default key (503 ``default_key_unavailable``)."""
+
+    code = "default_key_unavailable"
+
+
+class ImbueCloudDefaultKeyRotationNotInProgressError(ImbueCloudDataKeyError):
+    """Raised when the default-key rotation sweep is asked of a connector that is not rotating (409 ``rotation_not_in_progress``).
+
+    The connector holds no previous default-key secret, no current one, or
+    the same one as both, so it sealed nothing again. The message says which.
+    """
+
+    code = "rotation_not_in_progress"
+
+
+class ImbueCloudSealedBlobsRefusedError(ImbueCloudDataKeyError):
+    """Raised when the connector refuses a request over rows of the account that hold a sealed blob.
+
+    ``workspace_ids`` names the workspace records and ``document_keys`` the
+    account documents, each as ``(kind, doc_id)``. Both are empty when the
+    refusal named none.
+    """
+
+    def __init__(self, message: str, workspace_ids: Sequence[str], document_keys: Sequence[tuple[str, str]]) -> None:
+        super().__init__(message)
+        self.workspace_ids = tuple(workspace_ids)
+        self.document_keys = tuple(document_keys)
+
+
+class ImbueCloudSealedBlobsChangedError(ImbueCloudSealedBlobsRefusedError):
+    """Raised when a rekey does not list the account's sealed blobs as they are stored (409 ``blobs_changed``).
+
+    The rows named are the ones that differ: listed at another revision,
+    listed but holding no sealed blob any more, or holding one and left out.
+    The caller reads the sealed blobs and builds the rekey again.
+    """
+
+    code = "blobs_changed"
+
+
+class ImbueCloudMasterPasswordRequiredError(ImbueCloudSealedBlobsRefusedError):
+    """Raised when an account with no key bundle would hold protected material (409 ``master_password_required``).
+
+    Protected material is a sealed blob only a master password may protect: a
+    document's payload, and the encrypted part of a record that is not an
+    Imbue Cloud record. A rekey that removes the bundle names every row that
+    stands in the way. A record or document write that carries such a blob
+    names none, since it is the row being written.
+    """
+
+    code = "master_password_required"
 
 
 class UnrecognizedWorkspaceStatusError(ImbueCloudError):

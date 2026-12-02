@@ -6,9 +6,13 @@ reaching outside the test process.
 """
 
 import asyncio
+import gzip
 import io
 import json
+import logging
+import os
 import socket as socket_module
+import ssl
 import struct
 import tempfile
 import threading
@@ -17,6 +21,7 @@ from collections.abc import AsyncGenerator
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator
+from collections.abc import Mapping
 from collections.abc import MutableMapping
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
@@ -24,34 +29,53 @@ from datetime import datetime
 from datetime import timezone
 from enum import auto
 from pathlib import Path
+from types import MethodType
 from typing import Any
 from typing import Final
 from urllib.parse import parse_qs
 from urllib.parse import urlsplit
+from uuid import uuid4
 
+import h2.config
+import h2.connection
+import h2.errors
+import h2.events
 import httpx2
 import pytest
 from fastapi import FastAPI
+from hypercorn.protocol.h2 import H2Protocol
+from hypercorn.protocol.http_stream import HTTPStream
 from itsdangerous import TimestampSigner
 from itsdangerous import URLSafeTimedSerializer
 from loguru import logger
+from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import PrivateAttr
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.testclient import TestClient
 from starlette.types import Message
+from starlette.types import Receive
+from starlette.types import Scope
+from starlette.types import Send
 from starlette.websockets import WebSocketDisconnect
 from websockets import Subprotocol
 from websockets.sync.server import ServerConnection
 from websockets.sync.server import serve as ws_serve
 
 from imbue.imbue_common.enums import UpperCaseStrEnum
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import HostId
+from imbue.mngr.utils.polling import wait_for
+from imbue.mngr_forward.abandoned_streams import _ResponseProgress
 from imbue.mngr_forward.auth import FileAuthStore
+from imbue.mngr_forward.cli import _BoundedSSLShutdownEventLoop
+from imbue.mngr_forward.cli import _bind_listen_socket
+from imbue.mngr_forward.cli import _build_hypercorn_config
+from imbue.mngr_forward.cli import _run_serve_loop
 from imbue.mngr_forward.cookie import _COOKIE_MAX_AGE_SECONDS
 from imbue.mngr_forward.cookie import _COOKIE_SALT
 from imbue.mngr_forward.cookie import _SESSION_PAYLOAD
@@ -78,6 +102,7 @@ from imbue.mngr_forward.server import _PROXY_BACKSTOP_TIMEOUT_SECONDS
 from imbue.mngr_forward.server import _PROXY_CONNECT_TIMEOUT_SECONDS
 from imbue.mngr_forward.server import _PROXY_POOL_LIMITS
 from imbue.mngr_forward.server import _PROXY_TIMEOUT
+from imbue.mngr_forward.server import _RELAY_BUFFER_BYTES
 from imbue.mngr_forward.server import _SSE_READ_TIMEOUT_SECONDS
 from imbue.mngr_forward.server import _STALL_NOTICE_SECONDS
 from imbue.mngr_forward.server import _StallGuardedStreamingResponse
@@ -100,6 +125,8 @@ from imbue.mngr_forward.ssh_tunnel import _create_tunnel_listener
 from imbue.mngr_forward.stream_manager import ForwardStreamManager
 from imbue.mngr_forward.testing import TEST_AGENT_ID_2
 from imbue.mngr_forward.testing import TEST_HOST_ID_1
+from imbue.mngr_forward.testing import make_in_memory_test_ca
+from imbue.mngr_forward.tls import LocalCertificateAuthority
 
 # The workspace host every test agent runs on, and the shared test agent id:
 # requests route by the ``agent-<hex>.localhost`` Host header (the canonical
@@ -114,6 +141,22 @@ _TEST_AGENT_ID = "agent-" + "feedfacefeedfacefeedfacefeedface"
 _UNREGISTERED_HOST_ID: Final = TEST_HOST_ID_1
 # The port the proxy is told to listen on, and so the port its origins carry.
 _LISTEN_PORT: Final = 18421
+
+
+class _UnreadBodyMockTransport(httpx2.MockTransport):
+    """A ``MockTransport`` whose responses arrive with their bodies unread, as a network transport's do.
+
+    ``httpx2.Response(content=...)`` reads its own body when it is built, which
+    no response from the network has done, and the proxy relays the raw body
+    that only an unread response still offers. A response built over a stream
+    is unread already and comes back as the handler built it.
+    """
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        response = await super().handle_async_request(request)
+        if not response.is_stream_consumed:
+            return response
+        return httpx2.Response(response.status_code, headers=response.headers, stream=response.stream)
 
 
 def _make_test_instance_key() -> AgentInstanceKey:
@@ -726,7 +769,7 @@ def test_aged_session_cookie_on_an_agent_origin_is_answered_with_a_fresh_one(
     origin = _agent_origin(scheme="https" if use_http2 else "http")
     with TestClient(app, base_url=origin, follow_redirects=False) as client:
         app.state.http_client = httpx2.AsyncClient(
-            transport=httpx2.MockTransport(_backend_answering_with_its_own_cookie), follow_redirects=False
+            transport=_UnreadBodyMockTransport(_backend_answering_with_its_own_cookie), follow_redirects=False
         )
         response = client.get(
             "/api/health",
@@ -785,7 +828,7 @@ def test_only_a_valid_signed_session_cookie_is_answered_with_a_fresh_one(tmp_pat
         return httpx2.Response(200, json={"ok": True})
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
-        app.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_ok), follow_redirects=False)
+        app.state.http_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_ok), follow_redirects=False)
         json_headers = {"accept": "application/json"}
         without_cookie = client.get("/api/health", headers=json_headers)
         with_expired = client.get(
@@ -861,7 +904,7 @@ def test_bare_origin_non_html_does_not_redirect(tmp_path: Path) -> None:
 
     cookie = create_session_cookie(auth_store.get_signing_key())
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
-        app.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_ok), follow_redirects=False)
+        app.state.http_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_ok), follow_redirects=False)
         response = client.get(
             "/api/health",
             headers={"accept": "application/json"},
@@ -886,7 +929,9 @@ def test_bare_agent_origin_resolves_to_the_default_service(tmp_path: Path, host_
         return httpx2.Response(200, content=b"ok")
 
     with TestClient(app, follow_redirects=False) as client:
-        app.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+        app.state.http_client = httpx2.AsyncClient(
+            transport=_UnreadBodyMockTransport(_capture), follow_redirects=False
+        )
         response = client.get(
             "/api/whatever",
             headers={
@@ -921,7 +966,9 @@ def test_non_agent_hosts_are_served_by_the_bare_origin(tmp_path: Path, host: str
 
     cookie = create_session_cookie(auth_store.get_signing_key())
     with TestClient(app, follow_redirects=False) as client:
-        app.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+        app.state.http_client = httpx2.AsyncClient(
+            transport=_UnreadBodyMockTransport(_capture), follow_redirects=False
+        )
         response = client.get(
             "/",
             headers={"host": host, "accept": "text/html"},
@@ -1006,7 +1053,7 @@ def test_legacy_service_path_unknown_service_passes_through_to_shell(tmp_path: P
     cookie = create_session_cookie(auth_store.get_signing_key())
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         app.state.http_client = httpx2.AsyncClient(
-            transport=httpx2.MockTransport(_shell_marker), follow_redirects=False
+            transport=_UnreadBodyMockTransport(_shell_marker), follow_redirects=False
         )
         response = client.get(
             "/service/never-registered/",
@@ -1029,7 +1076,7 @@ def test_legacy_service_path_non_navigation_passes_through_to_shell(tmp_path: Pa
     cookie = create_session_cookie(auth_store.get_signing_key())
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         app.state.http_client = httpx2.AsyncClient(
-            transport=httpx2.MockTransport(_shell_marker), follow_redirects=False
+            transport=_UnreadBodyMockTransport(_shell_marker), follow_redirects=False
         )
         response = client.get(
             "/service/terminal/__sw.js",
@@ -1051,7 +1098,7 @@ def test_legacy_service_path_on_non_shell_origin_passes_through(tmp_path: Path) 
     cookie = create_session_cookie(auth_store.get_signing_key())
     with TestClient(app, base_url=_agent_origin("terminal"), follow_redirects=False) as client:
         app.state.http_client = httpx2.AsyncClient(
-            transport=httpx2.MockTransport(_terminal_marker), follow_redirects=False
+            transport=_UnreadBodyMockTransport(_terminal_marker), follow_redirects=False
         )
         response = client.get(
             "/service/terminal/whatever",
@@ -1099,7 +1146,9 @@ def test_forwarded_request_gets_the_configured_headers_and_drops_inbound_copies(
 
     cookie = create_session_cookie(auth_store.get_signing_key())
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
-        app.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+        app.state.http_client = httpx2.AsyncClient(
+            transport=_UnreadBodyMockTransport(_capture), follow_redirects=False
+        )
         response = client.get(
             "/api/health",
             headers={
@@ -1146,7 +1195,9 @@ def test_forwarded_request_headers_are_untouched_without_a_request_headers_file(
 
     cookie = create_session_cookie(auth_store.get_signing_key())
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
-        app.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+        app.state.http_client = httpx2.AsyncClient(
+            transport=_UnreadBodyMockTransport(_capture), follow_redirects=False
+        )
         response = client.get(
             "/api/health",
             headers={"accept": "application/json", "X-Example-Requester": "client-supplied"},
@@ -1171,7 +1222,7 @@ def _make_forwarding_app(
     """A forward app whose sole agent proxies to a ``MockTransport`` running ``handler``."""
     app, _auth_store, resolver = _make_forward_app(tmp_path, preauth_cookie_value=preauth)
     _register_default_service(resolver, "http://stub-backend")
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(handler), follow_redirects=False)
     return app, mock_client
 
 
@@ -1240,6 +1291,179 @@ def test_buffered_backend_response_returns_to_client_unchanged(tmp_path: Path) -
     assert response.headers["x-backend-marker"] == "backend-value"
     # Duplicate headers pass through intact: both Set-Cookie values reach the client.
     assert response.headers.get_list("set-cookie") == ["first=1", "second=2"]
+
+
+# Over the relay buffer by a margin no chunking of the read can close, so the
+# proxy has to commit to relaying before it has read the whole body.
+_BODY_LONGER_THAN_THE_RELAY_BUFFER_BYTE_COUNT: Final[int] = _RELAY_BUFFER_BYTES + 300_017
+
+
+def _file_server_answering_with(file_bytes: bytes) -> Callable[[httpx2.Request], httpx2.Response]:
+    """A backend that answers as a file server does: ``HEAD`` declares the file's length with no body, ``GET`` sends it."""
+
+    def _answer(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "HEAD":
+            return httpx2.Response(
+                200, headers=[("content-length", str(len(file_bytes))), ("content-type", "application/pdf")]
+            )
+        return httpx2.Response(200, headers=[("content-type", "application/pdf")], content=file_bytes)
+
+    return _answer
+
+
+@pytest.mark.witnesses("forwarding.head-length-preserved")
+@pytest.mark.parametrize(
+    "file_byte_count",
+    [635, _BODY_LONGER_THAN_THE_RELAY_BUFFER_BYTE_COUNT],
+    ids=["within-the-relay-buffer", "longer-than-the-relay-buffer"],
+)
+def test_head_answer_keeps_the_length_the_backend_declared(tmp_path: Path, file_byte_count: int) -> None:
+    """A ``HEAD`` reaches the client with the backend's ``Content-Length``, the same length a ``GET`` reports."""
+    preauth = "preauth-head-length"
+    file_bytes = os.urandom(file_byte_count)
+    app, mock_client = _make_forwarding_app(tmp_path, _file_server_answering_with(file_bytes), preauth)
+    request_headers = {"accept": "*/*", "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"}
+    with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
+        app.state.http_client = mock_client
+        head_response = client.head("/files/report.pdf", headers=request_headers)
+        get_response = client.get("/files/report.pdf", headers=request_headers)
+
+    assert head_response.status_code == 200
+    assert head_response.headers["content-length"] == str(file_byte_count)
+    assert head_response.content == b""
+    assert get_response.headers["content-length"] == head_response.headers["content-length"]
+    assert get_response.content == file_bytes
+
+
+@pytest.mark.witnesses("forwarding.head-length-preserved", partial="the encoded variant of a HEAD answer")
+def test_head_answer_with_a_content_encoding_keeps_its_length_and_encoding(tmp_path: Path) -> None:
+    """The proxy relays bodies as encoded, so an encoded ``HEAD`` answer's length still describes what a ``GET`` gets."""
+    preauth = "preauth-head-encoded-length"
+
+    def _answer_encoded_head(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(200, headers=[("content-length", "4821"), ("content-encoding", "gzip")])
+
+    app, mock_client = _make_forwarding_app(tmp_path, _answer_encoded_head, preauth)
+    with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
+        app.state.http_client = mock_client
+        response = client.head(
+            "/files/report.txt",
+            headers={"accept": "*/*", "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"},
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-length"] == "4821"
+    assert response.headers["content-encoding"] == "gzip"
+
+
+def _gzip_of_random_bytes(byte_count: int) -> bytes:
+    """Random bytes, gzipped: incompressible, so the encoded body is about as long as the input."""
+    return gzip.compress(os.urandom(byte_count))
+
+
+@pytest.mark.witnesses("forwarding.response-preserved")
+@pytest.mark.parametrize(
+    "encoded_body",
+    [_gzip_of_random_bytes(4096), _gzip_of_random_bytes(_BODY_LONGER_THAN_THE_RELAY_BUFFER_BYTE_COUNT)],
+    ids=["within-the-relay-buffer", "longer-than-the-relay-buffer"],
+)
+def test_encoded_backend_answer_reaches_the_client_byte_for_byte(tmp_path: Path, encoded_body: bytes) -> None:
+    """Status, framing headers, repeated headers, and the encoded body bytes all arrive as the backend sent them."""
+    preauth = "preauth-encoded-fidelity"
+    backend_headers = [
+        ("content-type", "application/octet-stream"),
+        ("content-encoding", "gzip"),
+        ("content-length", str(len(encoded_body))),
+        ("etag", '"v7-8c1f"'),
+        ("set-cookie", "first=1"),
+        ("set-cookie", "second=2"),
+    ]
+
+    def _answer(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(203, headers=backend_headers, content=encoded_body)
+
+    app, mock_client = _make_forwarding_app(tmp_path, _answer, preauth)
+    with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
+        app.state.http_client = mock_client
+        with client.stream(
+            "GET",
+            "/files/archive.bin",
+            headers={"accept": "*/*", "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"},
+        ) as response:
+            received_body = b"".join(response.iter_raw())
+
+    assert response.status_code == 203
+    assert received_body == encoded_body
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["content-length"] == str(len(encoded_body))
+    assert response.headers["etag"] == '"v7-8c1f"'
+    assert response.headers.get_list("set-cookie") == ["first=1", "second=2"]
+
+
+@pytest.mark.witnesses("forwarding.response-preserved", partial="the partial-content (206) answer to a Range request")
+def test_partial_content_answer_reaches_the_client_as_the_backend_sent_it(tmp_path: Path) -> None:
+    """A 206 answer to a ``Range`` request keeps its status, range, length, and bytes."""
+    preauth = "preauth-range-fidelity"
+    file_bytes = os.urandom(635)
+    received_ranges: list[str | None] = []
+
+    def _answer_range(request: httpx2.Request) -> httpx2.Response:
+        received_ranges.append(request.headers.get("range"))
+        return httpx2.Response(
+            206,
+            headers=[("content-range", f"bytes 100-199/{len(file_bytes)}"), ("content-type", "application/pdf")],
+            content=file_bytes[100:200],
+        )
+
+    app, mock_client = _make_forwarding_app(tmp_path, _answer_range, preauth)
+    with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
+        app.state.http_client = mock_client
+        response = client.get(
+            "/files/report.pdf",
+            headers={
+                "accept": "*/*",
+                "range": "bytes=100-199",
+                "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}",
+            },
+        )
+
+    assert received_ranges == ["bytes=100-199"]
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 100-199/635"
+    assert response.headers["content-length"] == "100"
+    assert response.content == file_bytes[100:200]
+
+
+@pytest.mark.witnesses("forwarding.encodings-as-accepted")
+def test_backend_is_asked_for_no_encoding_the_client_did_not_accept(tmp_path: Path) -> None:
+    """A client that names no accepted encoding sends none through the proxy, so the backend's answer stays unencoded.
+
+    The proxy relays the backend's bytes as encoded, so an encoding the proxy's
+    own HTTP library offered on the client's behalf would reach a client that
+    never asked for it.
+    """
+    preauth = "preauth-no-accept-encoding"
+    captured: list[httpx2.Request] = []
+
+    def _capture(request: httpx2.Request) -> httpx2.Response:
+        captured.append(request)
+        return httpx2.Response(200, content=b"plain")
+
+    app, mock_client = _make_forwarding_app(tmp_path, _capture, preauth)
+    app.state.http_client = mock_client
+    app.state.ssh_http_clients = {}
+    app.state.ssh_http_clients_lock = threading.Lock()
+    _elapsed, _sent_types, sent_status = asyncio.run(
+        _drive_request_through_asgi(
+            app, "/api/plain", preauth, disconnect_after_seconds=_NEVER_ON_A_VIRTUAL_CLOCK_SECONDS
+        )
+    )
+
+    assert sent_status == 200
+    assert len(captured) == 1
+    assert "accept-encoding" not in captured[0].headers
 
 
 @pytest.mark.witnesses("forwarding.frame-ancestors-appended")
@@ -1602,7 +1826,7 @@ def test_subdomain_unauthenticated_non_html_returns_403(tmp_path: Path) -> None:
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         app.state.http_client = httpx2.AsyncClient(
-            transport=httpx2.MockTransport(_record_contact), follow_redirects=False
+            transport=_UnreadBodyMockTransport(_record_contact), follow_redirects=False
         )
         response = client.get(
             "/api/something",
@@ -1656,7 +1880,7 @@ def test_subdomain_forward_strips_session_cookie_before_proxying_to_backend(tmp_
         captured.append(request)
         return httpx2.Response(200, json={"ok": True})
 
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_capture), follow_redirects=False)
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         # Replace the lifespan-created http_client with one whose transport we
@@ -1705,7 +1929,7 @@ def test_subdomain_forward_strips_session_cookie_when_only_session_cookie_presen
         captured.append(request)
         return httpx2.Response(200, json={"ok": True})
 
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_capture), follow_redirects=False)
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         app.state.http_client = mock_client
@@ -1777,7 +2001,7 @@ def test_subdomain_forward_routes_loopback_without_tunnel_to_recovery(
         captured.append(request)
         return httpx2.Response(200, json={"ok": True})
 
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_capture), follow_redirects=False)
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         app.state.http_client = mock_client
@@ -1813,7 +2037,7 @@ def test_subdomain_forward_allows_loopback_fallback_when_opted_in(tmp_path: Path
         captured.append(request)
         return httpx2.Response(200, json={"ok": True})
 
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_capture), follow_redirects=False)
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         app.state.http_client = mock_client
@@ -1839,7 +2063,7 @@ def test_subdomain_forward_returns_retry_page_on_backend_connect_error(tmp_path:
         del request
         raise httpx2.ConnectError("backend not yet listening")
 
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_refuse), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_refuse), follow_redirects=False)
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         app.state.http_client = mock_client
@@ -1946,7 +2170,7 @@ def test_loading_page_self_heals_once_the_backend_answers(tmp_path: Path) -> Non
             raise httpx2.ConnectError("backend still starting")
         return httpx2.Response(200, text="workspace is up")
 
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_backend), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_backend), follow_redirects=False)
     cookie = f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"
     html_headers = {"cookie": cookie, "accept": "text/html,application/xhtml+xml"}
 
@@ -2005,7 +2229,7 @@ def _make_forward_app_with_capture(
     # envelopes. The pool ceiling ``_managed_lifespan`` also sets is not
     # mirrored: httpx2 ignores ``limits`` when handed an explicit transport.
     mock_client = httpx2.AsyncClient(
-        transport=httpx2.MockTransport(_capture), follow_redirects=False, timeout=_PROXY_TIMEOUT
+        transport=_UnreadBodyMockTransport(_capture), follow_redirects=False, timeout=_PROXY_TIMEOUT
     )
     return app, capture, envelope_output, mock_client
 
@@ -3253,6 +3477,640 @@ def test_event_stream_ends_when_the_backend_connection_is_lost_midstream(tmp_pat
                     pass
 
 
+# Relayed answers. A backend answer longer than the relay buffer goes to the
+# client as it arrives. The backend below sends its body in two parts and holds
+# the second back until the test releases it, so a proxy that waited for the
+# whole body before answering never delivers the first part, and the bounded
+# wait for it fails instead of hanging.
+
+# Bounds every wait on a relay below; elapses only when the relay is broken.
+_RELAY_TEST_WAIT_SECONDS: Final[float] = 5.0
+
+# Short enough to commit at once against a declared length longer than the
+# relay buffer, and far short of filling the buffer.
+_SHORT_FIRST_PART_BYTE_COUNT: Final[int] = 4099
+
+# How often the two-part backend looks for the proxy having closed its connection.
+_TWO_PART_BACKEND_POLL_SECONDS: Final[float] = 0.05
+
+
+def _chunked(payload: bytes) -> bytes:
+    """``payload`` framed as one HTTP/1.1 chunk."""
+    return b"%x\r\n%s\r\n" % (len(payload), payload)
+
+
+class _TwoPartBackendAnswer(FrozenModel):
+    """What a two-part backend sends: its head and first part at once, the rest only once released."""
+
+    head: bytes = Field(description="Status line and headers, through the blank line")
+    first_part: bytes = Field(description="The first body bytes, as framed on the wire")
+    rest: bytes = Field(description="The remaining body bytes, as framed on the wire")
+
+
+def _two_part_backend_answer(
+    first_payload: bytes, rest_payload: bytes, is_length_declared: bool
+) -> _TwoPartBackendAnswer:
+    """Frame a two-part body under a declared ``Content-Length``, or chunked without one."""
+    if is_length_declared:
+        total_byte_count = len(first_payload) + len(rest_payload)
+        return _TwoPartBackendAnswer(
+            head=b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: %d\r\n\r\n"
+            % total_byte_count,
+            first_part=first_payload,
+            rest=rest_payload,
+        )
+    return _TwoPartBackendAnswer(
+        head=b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ntransfer-encoding: chunked\r\n\r\n",
+        first_part=_chunked(first_payload),
+        rest=_chunked(rest_payload) + b"0\r\n\r\n",
+    )
+
+
+@contextmanager
+def _backend_lost_partway_through_its_body(head_and_first_part: bytes) -> Generator[int, None, None]:
+    """Serve one loopback connection that sends ``head_and_first_part`` and then closes, yielding the port."""
+    server = socket_module.socket(socket_module.AF_INET, socket_module.SOCK_STREAM)
+    server.setsockopt(socket_module.SOL_SOCKET, socket_module.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+    server.settimeout(_STUB_BACKEND_ACCEPT_TIMEOUT_SECONDS)
+    port = int(server.getsockname()[1])
+
+    def _serve() -> None:
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
+        with conn:
+            _drain_request(conn)
+            conn.sendall(head_and_first_part)
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    try:
+        yield port
+    finally:
+        thread.join(timeout=_STUB_BACKEND_ACCEPT_TIMEOUT_SECONDS + 1.0)
+        server.close()
+
+
+def _is_accepting_connections(port: int) -> bool:
+    try:
+        socket_module.create_connection(("127.0.0.1", port), timeout=1.0).close()
+    except OSError:
+        return False
+    return True
+
+
+class _Http2ProtocolRecorder(MutableModel):
+    """Serves an app while noting the hypercorn HTTP/2 connection behind each request, so a test can read the server's side."""
+
+    # The app and hypercorn's connections are not pydantic-native.
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    app: FastAPI = Field(frozen=True, description="The app being served")
+    protocols: list[H2Protocol] = Field(default_factory=list, description="Each HTTP/2 connection seen, once")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        protocol = _http2_protocol_behind(send)
+        if protocol is not None and protocol not in self.protocols:
+            self.protocols.append(protocol)
+        await self.app(scope, receive, send)
+
+
+def _http2_protocol_behind(send: Send) -> H2Protocol | None:
+    """The hypercorn HTTP/2 connection a request's ``send`` writes to, seen through the resetter's own wrapper."""
+    server_send = send.send if isinstance(send, _ResponseProgress) else send
+    stream = server_send.__self__ if isinstance(server_send, MethodType) else None
+    if not isinstance(stream, HTTPStream) or not isinstance(stream.send, MethodType):
+        return None
+    protocol = stream.send.__self__
+    return protocol if isinstance(protocol, H2Protocol) else None
+
+
+@contextmanager
+def _serving_on_a_real_socket(
+    app: FastAPI | _Http2ProtocolRecorder, error_logger: logging.Logger, ca: LocalCertificateAuthority | None
+) -> Generator[int, None, None]:
+    """Serve ``app`` through the production serve loop on a daemon thread, yielding its port.
+
+    Plain HTTP/1.1 without ``ca``; with one, TLS offering HTTP/2, as ``--use-http2`` serves.
+    """
+    listen_socket = _bind_listen_socket("127.0.0.1", 0)
+    listen_port = int(listen_socket.getsockname()[1])
+    config = _build_hypercorn_config(listen_socket, ca=ca)
+    config.errorlog = error_logger
+    is_stopping = threading.Event()
+
+    async def _stop_trigger() -> None:
+        while not is_stopping.is_set():
+            await asyncio.sleep(0.05)
+
+    server_thread = threading.Thread(
+        target=_run_serve_loop,
+        args=(app, config, _BoundedSSLShutdownEventLoop, _stop_trigger),
+        name="forward-relay-loss-test-server",
+        daemon=True,
+    )
+    server_thread.start()
+    try:
+        wait_for(
+            condition=lambda: _is_accepting_connections(listen_port),
+            timeout=_RELAY_TEST_WAIT_SECONDS,
+            poll_interval=0.05,
+            error_message="the forward app never started listening",
+        )
+        yield listen_port
+    finally:
+        is_stopping.set()
+        server_thread.join(timeout=_RELAY_TEST_WAIT_SECONDS)
+        listen_socket.close()
+
+
+class _TwoPartBackend(FrozenModel):
+    """A running backend that sends its head and first part at once, and the rest only once released."""
+
+    # ``threading.Event`` is not pydantic-native.
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+
+    port: int = Field(description="Loopback port the backend listens on")
+    is_rest_released: threading.Event = Field(description="Set to let the backend send the rest of its body")
+    is_closed_by_proxy: threading.Event = Field(description="Set once the proxy closes the connection first")
+
+
+def _wait_for_release_or_proxy_close(conn: socket_module.socket, backend: _TwoPartBackend) -> bool:
+    """Wait until the rest is released (True) or the proxy closes the connection (False), within the test's bound."""
+    conn.settimeout(_TWO_PART_BACKEND_POLL_SECONDS)
+    deadline = time.monotonic() + _RELAY_TEST_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if backend.is_rest_released.is_set():
+            return True
+        try:
+            is_closed = conn.recv(1) == b""
+        except TimeoutError:
+            continue
+        except ConnectionResetError:
+            is_closed = True
+        if is_closed:
+            backend.is_closed_by_proxy.set()
+            return False
+    return False
+
+
+@contextmanager
+def _running_two_part_backend(answer: _TwoPartBackendAnswer) -> Generator[_TwoPartBackend, None, None]:
+    """Serve one loopback connection with ``answer``, holding the rest back until it is released."""
+    server = socket_module.socket(socket_module.AF_INET, socket_module.SOCK_STREAM)
+    server.setsockopt(socket_module.SOL_SOCKET, socket_module.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+    server.settimeout(_STUB_BACKEND_ACCEPT_TIMEOUT_SECONDS)
+    backend = _TwoPartBackend(
+        port=int(server.getsockname()[1]), is_rest_released=threading.Event(), is_closed_by_proxy=threading.Event()
+    )
+
+    def _serve() -> None:
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
+        with conn:
+            _drain_request(conn)
+            conn.sendall(answer.head + answer.first_part)
+            if not _wait_for_release_or_proxy_close(conn, backend):
+                return
+            try:
+                conn.sendall(answer.rest)
+            except OSError as e:
+                logger.trace("Two-part test backend lost the proxy while sending the rest: {}", e)
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    try:
+        yield backend
+    finally:
+        backend.is_rest_released.set()
+        thread.join(timeout=_RELAY_TEST_WAIT_SECONDS + _STUB_BACKEND_ACCEPT_TIMEOUT_SECONDS)
+        server.close()
+
+
+class _TwoPartRelayRig(FrozenModel):
+    """A forward app served on a real socket, whose agent's backend is a running two-part backend."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+
+    proxy_port: int = Field(description="Loopback port the forward app is served on")
+    backend: _TwoPartBackend = Field(description="The agent's backend")
+    session_cookie: str = Field(description="A signed session cookie the app accepts")
+    envelope_output: io.StringIO = Field(description="Where the app writes its envelopes")
+
+    def request_url(self) -> str:
+        return f"http://127.0.0.1:{self.proxy_port}/files/archive.bin"
+
+    def request_headers(self) -> dict[str, str]:
+        return {
+            "host": f"{_TEST_AGENT_ID}.localhost:{_LISTEN_PORT}",
+            "accept": "*/*",
+            "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={self.session_cookie}",
+        }
+
+
+@contextmanager
+def _forward_app_over_two_part_backend(
+    tmp_path: Path, answer: _TwoPartBackendAnswer
+) -> Generator[_TwoPartRelayRig, None, None]:
+    envelope_output = io.StringIO()
+    app, auth_store, resolver = _make_forward_app(tmp_path, envelope_output=envelope_output, allow_host_loopback=True)
+    with _running_two_part_backend(answer) as backend:
+        _register_default_service(resolver, f"http://127.0.0.1:{backend.port}")
+        with _serving_on_a_real_socket(
+            app, logging.getLogger(f"forward-relay-test-{uuid4().hex}"), ca=None
+        ) as proxy_port:
+            yield _TwoPartRelayRig(
+                proxy_port=proxy_port,
+                backend=backend,
+                # Signed rather than a preauth value, so the answer also carries the renewed one.
+                session_cookie=create_session_cookie(signing_key=auth_store.get_signing_key()),
+                envelope_output=envelope_output,
+            )
+
+
+def _read_at_least(raw_chunks: Iterator[bytes], byte_count: int) -> bytes:
+    """Read chunks until at least ``byte_count`` bytes have arrived."""
+    received = bytearray()
+    while len(received) < byte_count:
+        received.extend(next(raw_chunks))
+    return bytes(received)
+
+
+@pytest.mark.witnesses("forwarding.response-relayed")
+@pytest.mark.parametrize(
+    "is_length_declared, first_part_byte_count",
+    [(True, _SHORT_FIRST_PART_BYTE_COUNT), (False, _BODY_LONGER_THAN_THE_RELAY_BUFFER_BYTE_COUNT)],
+    ids=["length-declared-longer-than-the-buffer", "chunked-past-the-buffer"],
+)
+def test_long_backend_answer_reaches_the_client_before_the_backend_has_sent_all_of_it(
+    tmp_path: Path, is_length_declared: bool, first_part_byte_count: int
+) -> None:
+    """The client receives the first part of a long body while the backend is still holding the rest back."""
+    first_payload = os.urandom(first_part_byte_count)
+    rest_payload = os.urandom(_RELAY_BUFFER_BYTES + 77_003)
+    answer = _two_part_backend_answer(first_payload, rest_payload, is_length_declared)
+    with _forward_app_over_two_part_backend(tmp_path, answer) as rig:
+        with httpx2.Client(timeout=_RELAY_TEST_WAIT_SECONDS) as client:
+            with client.stream("GET", rig.request_url(), headers=rig.request_headers()) as response:
+                raw_chunks = response.iter_raw()
+                received_before_rest = _read_at_least(raw_chunks, len(first_payload))
+                rig.backend.is_rest_released.set()
+                received_body = received_before_rest + b"".join(raw_chunks)
+
+    assert response.status_code == 200
+    assert received_before_rest == first_payload
+    assert received_body == first_payload + rest_payload
+    expected_length = str(len(first_payload) + len(rest_payload)) if is_length_declared else None
+    assert response.headers.get("content-length") == expected_length
+
+
+@pytest.mark.witnesses("forwarding.frame-ancestors-appended", partial="a relayed answer")
+@pytest.mark.witnesses("authentication.renewed-in-use", partial="a relayed answer on an agent origin")
+def test_relayed_answer_starts_with_the_proxys_own_headers(tmp_path: Path) -> None:
+    """The framing policy and the renewed session cookie arrive with a relayed answer's first bytes."""
+    answer = _two_part_backend_answer(
+        os.urandom(_SHORT_FIRST_PART_BYTE_COUNT), os.urandom(_RELAY_BUFFER_BYTES + 1), is_length_declared=True
+    )
+    with _forward_app_over_two_part_backend(tmp_path, answer) as rig:
+        with httpx2.Client(timeout=_RELAY_TEST_WAIT_SECONDS) as client:
+            with client.stream("GET", rig.request_url(), headers=rig.request_headers()) as response:
+                headers_before_rest = response.headers
+                rig.backend.is_rest_released.set()
+                response.read()
+
+    policies = headers_before_rest.get_list("content-security-policy")
+    assert len(policies) == 1
+    assert "frame-ancestors" in policies[0]
+    session_cookie_prefix = f"{MNGR_FORWARD_SESSION_COOKIE_NAME}="
+    assert [value for value in headers_before_rest.get_list("set-cookie") if value.startswith(session_cookie_prefix)]
+
+
+def test_client_that_leaves_partway_through_a_relayed_answer_lets_go_of_the_backend(tmp_path: Path) -> None:
+    """A client that leaves mid-relay closes the proxy's connection to the backend instead of pinning it."""
+    first_payload = os.urandom(_SHORT_FIRST_PART_BYTE_COUNT)
+    answer = _two_part_backend_answer(first_payload, os.urandom(_RELAY_BUFFER_BYTES + 1), is_length_declared=True)
+    with _forward_app_over_two_part_backend(tmp_path, answer) as rig:
+        with httpx2.Client(timeout=_RELAY_TEST_WAIT_SECONDS) as client:
+            with client.stream("GET", rig.request_url(), headers=rig.request_headers()) as response:
+                received_before_leaving = _read_at_least(response.iter_raw(), len(first_payload))
+        is_backend_let_go = rig.backend.is_closed_by_proxy.wait(_RELAY_TEST_WAIT_SECONDS)
+
+    assert received_before_leaving == first_payload
+    assert is_backend_let_go, "the proxy kept its connection to the backend after the client left"
+    # A client that left says nothing about the backend's health.
+    payload_types = [json.loads(line)["payload"]["type"] for line in _envelope_lines(rig.envelope_output)]
+    assert "system_interface_backend_failure" not in payload_types
+
+
+@pytest.mark.witnesses("forwarding.relayed-response-loss")
+@pytest.mark.parametrize("is_length_declared", [True, False], ids=["length-declared", "chunked"])
+def test_relayed_answer_that_loses_its_backend_fails_the_clients_transfer(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, is_length_declared: bool
+) -> None:
+    """Once a relay has begun its status cannot become a 502, so the client's transfer is cut short instead.
+
+    Driven over a real socket because what the client observes -- a
+    connection closed short of the declared length, or before the final
+    chunk -- is the ASGI server's doing, not the app's.
+    """
+    preauth = "preauth-relayed-answer-loss"
+    first_payload = os.urandom(_BODY_LONGER_THAN_THE_RELAY_BUFFER_BYTE_COUNT)
+    # The rest never arrives; only its length is declared.
+    answer = _two_part_backend_answer(first_payload, os.urandom(1_000_003), is_length_declared)
+    error_logger = logging.getLogger(f"forward-relay-loss-test-{uuid4().hex}")
+    caplog.set_level(logging.DEBUG, logger=error_logger.name)
+    loguru_errors: list[str] = []
+    loguru_sink_id = logger.add(loguru_errors.append, level="ERROR")
+    try:
+        with _backend_lost_partway_through_its_body(answer.head + answer.first_part) as backend_port:
+            app, envelope_output = _make_loopback_backend_app(tmp_path, backend_port, preauth)
+            with _serving_on_a_real_socket(app, error_logger, ca=None) as proxy_port:
+                with httpx2.Client(timeout=_RELAY_TEST_WAIT_SECONDS) as client:
+                    with client.stream(
+                        "GET",
+                        f"http://127.0.0.1:{proxy_port}/files/archive.bin",
+                        headers={
+                            "host": f"{_TEST_AGENT_ID}.localhost:18424",
+                            "accept": "*/*",
+                            "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}",
+                        },
+                    ) as response:
+                        received_body = bytearray()
+                        with pytest.raises(httpx2.RemoteProtocolError):
+                            for chunk in response.iter_raw():
+                                received_body.extend(chunk)
+    finally:
+        logger.remove(loguru_sink_id)
+
+    assert response.status_code == 200
+    assert bytes(received_body) == first_payload
+    failures = [
+        json.loads(line)["payload"]
+        for line in _envelope_lines(envelope_output)
+        if json.loads(line)["payload"]["type"] == "system_interface_backend_failure"
+    ]
+    assert [failure["reason"] for failure in failures] == ["SSE_EOF"]
+    server_errors = [
+        record
+        for record in caplog.records
+        if record.name == error_logger.name and (record.exc_info is not None or record.levelno >= logging.ERROR)
+    ]
+    assert server_errors == []
+    assert loguru_errors == []
+
+
+class _RawHttp2Client(MutableModel):
+    """One HTTP/2 connection driven frame by frame, recording what arrives on each stream."""
+
+    # The TLS socket and the h2 state machine are not pydantic-native.
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    tls_socket: ssl.SSLSocket = Field(frozen=True, description="The TLS connection, with HTTP/2 negotiated")
+    connection: h2.connection.H2Connection = Field(frozen=True, description="The client side of the HTTP/2 connection")
+    status_by_stream_id: dict[int, bytes] = Field(default_factory=dict, description="Response status per stream")
+    body_chunks_by_stream_id: dict[int, list[bytes]] = Field(
+        default_factory=dict, description="Body bytes received per stream, in arrival order"
+    )
+    ended_stream_ids: set[int] = Field(default_factory=set, description="Streams the server ended")
+    reset_code_by_stream_id: dict[int, int] = Field(
+        default_factory=dict, description="Error code of each stream the server reset"
+    )
+    is_connection_terminated: bool = Field(default=False, description="Whether the server sent GOAWAY")
+
+    def request(self, authority: str, session_cookie: str) -> int:
+        stream_id = self.connection.get_next_available_stream_id()
+        self.connection.send_headers(
+            stream_id,
+            [
+                (":method", "GET"),
+                (":path", "/files/archive.bin"),
+                (":scheme", "https"),
+                (":authority", authority),
+                ("accept", "*/*"),
+                ("cookie", f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={session_cookie}"),
+            ],
+            end_stream=True,
+        )
+        self.tls_socket.sendall(self.connection.data_to_send())
+        self.body_chunks_by_stream_id[stream_id] = []
+        return stream_id
+
+    def received_body(self, stream_id: int) -> bytes:
+        return b"".join(self.body_chunks_by_stream_id[stream_id])
+
+    def is_stream_over(self, stream_id: int) -> bool:
+        return stream_id in self.ended_stream_ids or stream_id in self.reset_code_by_stream_id
+
+    def read_until(self, condition: Callable[[], bool], awaited: str) -> None:
+        """Read frames, acknowledging their data, until ``condition`` holds; fails once the relay wait runs out."""
+        deadline = time.monotonic() + _RELAY_TEST_WAIT_SECONDS
+        while not condition():
+            remaining_seconds = deadline - time.monotonic()
+            assert remaining_seconds > 0, f"timed out waiting for {awaited}"
+            self.tls_socket.settimeout(remaining_seconds)
+            data = self.tls_socket.recv(65536)
+            assert data, f"the server closed the connection while waiting for {awaited}"
+            for event in self.connection.receive_data(data):
+                self._record(event)
+            self.tls_socket.sendall(self.connection.data_to_send())
+
+    def _record(self, event: h2.events.Event) -> None:
+        match event:
+            case h2.events.ResponseReceived():
+                self.status_by_stream_id[event.stream_id] = dict(event.headers)[b":status"]
+            case h2.events.DataReceived():
+                self.body_chunks_by_stream_id[event.stream_id].append(event.data)
+                self.connection.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+            case h2.events.StreamEnded():
+                self.ended_stream_ids.add(event.stream_id)
+            case h2.events.StreamReset():
+                self.reset_code_by_stream_id[event.stream_id] = event.error_code
+            case h2.events.ConnectionTerminated():
+                self.is_connection_terminated = True
+            case _:
+                pass
+
+
+@contextmanager
+def _connected_http2_client(port: int) -> Generator[_RawHttp2Client, None, None]:
+    """Open a TLS connection that negotiates HTTP/2 to a loopback server, certificate checks off."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.set_alpn_protocols(["h2"])
+    raw_socket = socket_module.create_connection(("127.0.0.1", port), timeout=_RELAY_TEST_WAIT_SECONDS)
+    with context.wrap_socket(raw_socket, server_hostname="localhost") as tls_socket:
+        assert tls_socket.selected_alpn_protocol() == "h2"
+        connection = h2.connection.H2Connection(config=h2.config.H2Configuration(client_side=True))
+        connection.initiate_connection()
+        tls_socket.sendall(connection.data_to_send())
+        yield _RawHttp2Client(tls_socket=tls_socket, connection=connection)
+
+
+@pytest.mark.witnesses(
+    "forwarding.relayed-response-loss", partial="over HTTP/2, where the cut is a reset of the one stream"
+)
+def test_relayed_answer_that_loses_its_backend_over_http2_resets_only_its_own_stream(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Over HTTP/2 the relay's stream is reset at once, and the connection's other streams carry on.
+
+    The other stream is a relay its backend holds open, which keeps the
+    connection busy the way a chat's event stream does. On a busy connection
+    a stream that is never reset stays open for as long as the connection
+    does, so the lost relay would never end.
+    """
+    preauth = "preauth-relayed-answer-loss-over-http2"
+    held_first_payload = os.urandom(_SHORT_FIRST_PART_BYTE_COUNT)
+    held_rest_payload = os.urandom(_RELAY_BUFFER_BYTES + 1)
+    held_answer = _two_part_backend_answer(held_first_payload, held_rest_payload, is_length_declared=True)
+    lost_first_payload = os.urandom(_BODY_LONGER_THAN_THE_RELAY_BUFFER_BYTE_COUNT)
+    # The rest never arrives; only its length is declared.
+    lost_answer = _two_part_backend_answer(lost_first_payload, os.urandom(1_000_003), is_length_declared=True)
+    error_logger = logging.getLogger(f"forward-relay-reset-test-{uuid4().hex}")
+    caplog.set_level(logging.DEBUG, logger=error_logger.name)
+    envelope_output = io.StringIO()
+    app, _auth_store, resolver = _make_forward_app(
+        tmp_path,
+        envelope_output=envelope_output,
+        preauth_cookie_value=preauth,
+        allow_host_loopback=True,
+        use_http2=True,
+    )
+    loguru_errors: list[str] = []
+    loguru_sink_id = logger.add(loguru_errors.append, level="ERROR")
+    try:
+        with (
+            _running_two_part_backend(held_answer) as held_backend,
+            _backend_lost_partway_through_its_body(lost_answer.head + lost_answer.first_part) as lost_backend_port,
+        ):
+            instance_key = _make_test_instance_key()
+            resolver.add_known_agent(instance_key)
+            resolver.update_services(
+                instance_key,
+                {
+                    "system_interface": f"http://127.0.0.1:{lost_backend_port}",
+                    "files": f"http://127.0.0.1:{held_backend.port}",
+                },
+                {},
+            )
+            recorder = _Http2ProtocolRecorder(app=app)
+            with _serving_on_a_real_socket(recorder, error_logger, ca=make_in_memory_test_ca()) as proxy_port:
+                with _connected_http2_client(proxy_port) as client:
+                    held_stream_id = client.request(f"files.{_TEST_AGENT_ID}.localhost:{_LISTEN_PORT}", preauth)
+                    client.read_until(
+                        lambda: len(client.received_body(held_stream_id)) >= len(held_first_payload),
+                        "the first part of the held relay",
+                    )
+                    lost_stream_id = client.request(f"{_TEST_AGENT_ID}.localhost:{_LISTEN_PORT}", preauth)
+                    client.read_until(lambda: client.is_stream_over(lost_stream_id), "the lost relay's stream to end")
+                    held_backend.is_rest_released.set()
+                    client.read_until(lambda: client.is_stream_over(held_stream_id), "the held relay's stream to end")
+                    wait_for(
+                        condition=lambda: all(
+                            lost_stream_id not in protocol.stream_buffers for protocol in recorder.protocols
+                        ),
+                        timeout=_RELAY_TEST_WAIT_SECONDS,
+                        poll_interval=0.01,
+                        error_message="the server kept its buffer for the reset stream",
+                    )
+    finally:
+        logger.remove(loguru_sink_id)
+
+    assert client.status_by_stream_id[lost_stream_id] == b"200"
+    assert client.reset_code_by_stream_id.get(lost_stream_id) == h2.errors.ErrorCodes.INTERNAL_ERROR
+    assert lost_stream_id not in client.ended_stream_ids
+    # A reset discards what the server had buffered for the stream but not yet written.
+    assert lost_first_payload.startswith(client.received_body(lost_stream_id))
+    assert held_stream_id in client.ended_stream_ids
+    assert held_stream_id not in client.reset_code_by_stream_id
+    assert client.received_body(held_stream_id) == held_first_payload + held_rest_payload
+    assert not client.is_connection_terminated
+    assert len(recorder.protocols) == 1
+    failures = [
+        json.loads(line)["payload"]
+        for line in _envelope_lines(envelope_output)
+        if json.loads(line)["payload"]["type"] == "system_interface_backend_failure"
+    ]
+    assert [failure["reason"] for failure in failures] == ["SSE_EOF"]
+    server_errors = [
+        record
+        for record in caplog.records
+        if record.name == error_logger.name and (record.exc_info is not None or record.levelno >= logging.ERROR)
+    ]
+    assert server_errors == []
+    assert loguru_errors == []
+
+
+def test_backend_whose_headers_arrive_in_time_raises_no_stall_however_long_its_body_takes(tmp_path: Path) -> None:
+    """The ``STALLED`` notice is about a backend that has not answered; one sending a slow body has answered.
+
+    Driven on a hand-advanced clock (see ``_VirtualClockEventLoop``): the clock
+    passes the stall deadline while the backend holds its body back, which
+    fires a notice left armed past the headers.
+    """
+    preauth = "preauth-slow-body-no-stall"
+    stall_notice_seconds = 0.05
+    envelope_output = io.StringIO()
+    app, _auth_store, resolver = _make_forward_app(
+        tmp_path,
+        envelope_output=envelope_output,
+        preauth_cookie_value=preauth,
+        stall_notice_seconds=stall_notice_seconds,
+    )
+    _register_default_service(resolver, "http://stub-backend")
+    is_body_requested = asyncio.Event()
+    is_body_released = asyncio.Event()
+
+    async def _slow_body() -> AsyncGenerator[bytes, None]:
+        is_body_requested.set()
+        await is_body_released.wait()
+        yield b"a body that took its time"
+
+    def _answer_at_once_with_a_slow_body(request: httpx2.Request) -> httpx2.Response:
+        del request
+        return httpx2.Response(200, content=_slow_body())
+
+    app.state.http_client = httpx2.AsyncClient(
+        transport=_UnreadBodyMockTransport(_answer_at_once_with_a_slow_body), follow_redirects=False
+    )
+    app.state.ssh_http_clients = {}
+    app.state.ssh_http_clients_lock = threading.Lock()
+    loop = _VirtualClockEventLoop()
+
+    async def _scenario() -> int | None:
+        request_task = asyncio.create_task(
+            _drive_request_through_asgi(
+                app, "/files/slow.bin", preauth, disconnect_after_seconds=_NEVER_ON_A_VIRTUAL_CLOCK_SECONDS
+            )
+        )
+        await is_body_requested.wait()
+        loop.advance(stall_notice_seconds + 1.0)
+        # Two turns of the loop, so a notice that came due runs before the body is released.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        is_body_released.set()
+        _elapsed, _sent_types, sent_status = await request_task
+        return sent_status
+
+    try:
+        sent_status = loop.run_until_complete(_scenario())
+    finally:
+        loop.close()
+
+    assert sent_status == 200
+    assert [json.loads(line)["payload"]["type"] for line in _envelope_lines(envelope_output)] == [
+        "system_interface_backend_answered"
+    ]
+
+
 @pytest.mark.witnesses("forwarding.service-origin")
 @pytest.mark.parametrize("host_suffix", ["localhost", "localhost:8421"])
 def test_service_origin_routes_to_named_service_backend(tmp_path: Path, host_suffix: str) -> None:
@@ -3275,7 +4133,9 @@ def test_service_origin_routes_to_named_service_backend(tmp_path: Path, host_suf
         return httpx2.Response(200, content=b"ok")
 
     with TestClient(app, follow_redirects=False) as client:
-        app.state.http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+        app.state.http_client = httpx2.AsyncClient(
+            transport=_UnreadBodyMockTransport(_capture), follow_redirects=False
+        )
         response = client.get(
             "/ws-info",
             headers={
@@ -3304,7 +4164,7 @@ def test_deep_service_origin_routes_to_owning_service(tmp_path: Path) -> None:
         captured.append(request)
         return httpx2.Response(200, content=b"ok")
 
-    mock_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_capture), follow_redirects=False)
+    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_capture), follow_redirects=False)
 
     with TestClient(app, base_url=_agent_origin("deep", "svc"), follow_redirects=False) as client:
         app.state.http_client = mock_client
@@ -4510,15 +5370,18 @@ def test_both_proxying_http_clients_are_built_with_explicit_pool_ceilings(tmp_pa
         asyncio.run(tunnel_client.aclose())
 
 
-# Fragment of the debug line the handler logs when a disconnect ties with the
-# handoff. It is the one observable that separates that branch from the one for
-# a disconnect that arrives *before* the backend stream opens, which is
-# otherwise identical in everything the caller can see.
-_TIE_BRANCH_LOG_FRAGMENT = "as the backend stream"
+# Fragments of the debug lines the handler logs when a disconnect ties with the
+# handoff of an event stream or of a relay. Each is the one observable that
+# separates that branch from the one for a disconnect that arrives *before* the
+# backend answers, which is otherwise identical in everything the caller can see.
+_SSE_TIE_BRANCH_LOG_FRAGMENT: Final[str] = "as the backend stream"
+_RELAY_TIE_BRANCH_LOG_FRAGMENT: Final[str] = "as the backend for"
 
 
 async def _run_simultaneous_disconnect_and_handoff(
     envelope_output: io.StringIO,
+    accept_header: bytes,
+    backend_headers: Mapping[str, str],
 ) -> tuple[Response, list[httpx2.Response], list[str]]:
     """Open an SSE backend stream and deliver the client's disconnect in the same event loop step.
 
@@ -4550,7 +5413,7 @@ async def _run_simultaneous_disconnect_and_handoff(
         # already waiting at the rendezvous rather than the one releasing it.
         await asyncio.sleep(0)
         await handoff_barrier.wait()
-        backend_response = httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=_backend_body())
+        backend_response = httpx2.Response(200, headers=dict(backend_headers), content=_backend_body())
         backend_responses.append(backend_response)
         return backend_response
 
@@ -4568,8 +5431,8 @@ async def _run_simultaneous_disconnect_and_handoff(
         is_disconnect_delivered = True
         return {"type": "http.disconnect"}
 
-    scope = _make_events_request_scope(b"text/event-stream")
-    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(_handle), follow_redirects=False)
+    scope = _make_events_request_scope(accept_header)
+    http_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(_handle), follow_redirects=False)
     try:
         response = await _forward_workspace_http(
             request=Request(scope, _receive),
@@ -4588,23 +5451,35 @@ async def _run_simultaneous_disconnect_and_handoff(
     return response, backend_responses, streamed_chunks
 
 
-def test_sse_handoff_that_ties_with_the_client_disconnect_releases_the_backend_stream() -> None:
+@pytest.mark.parametrize(
+    "accept_header, backend_headers, tie_branch_log_fragment",
+    [
+        (b"text/event-stream", {"content-type": "text/event-stream"}, _SSE_TIE_BRANCH_LOG_FRAGMENT),
+        # A declared length past the relay buffer, so the handoff completes as
+        # soon as the headers are in, exactly as an event stream's does.
+        (b"*/*", {"content-length": str(2 * _RELAY_BUFFER_BYTES)}, _RELAY_TIE_BRANCH_LOG_FRAGMENT),
+    ],
+    ids=["event-stream", "relay"],
+)
+def test_handoff_that_ties_with_the_client_disconnect_releases_the_backend_stream(
+    accept_header: bytes, backend_headers: Mapping[str, str], tie_branch_log_fragment: str
+) -> None:
     """A disconnect that lands with the backend handoff must end the request, not start a stream.
 
     Both tasks can finish in the same ``asyncio.wait``, and only one
     ``http.disconnect`` is ever queued -- so a stream handed on here would be
     invisible to starlette's own disconnect watcher, while writes to a
     connection asyncio has already lost are discarded rather than failing or
-    blocking. Neither the watcher nor the stall guard would end it, and a
-    system interface's event stream does not end on its own, so the pooled
-    backend connection would be pinned for the life of the process.
+    blocking. Neither the watcher nor the stall guard would end it, and neither
+    a system interface's event stream nor a long download ends soon on its own,
+    so the pooled backend connection would stay pinned.
     """
     envelope_output = io.StringIO()
     logged_messages: list[str] = []
     sink_id = logger.add(logged_messages.append, level="DEBUG")
     try:
         response, backend_responses, streamed_chunks = asyncio.run(
-            _run_simultaneous_disconnect_and_handoff(envelope_output)
+            _run_simultaneous_disconnect_and_handoff(envelope_output, accept_header, backend_headers)
         )
     finally:
         logger.remove(sink_id)
@@ -4615,7 +5490,7 @@ def test_sse_handoff_that_ties_with_the_client_disconnect_releases_the_backend_s
     # (the transport builds one before the cancelled handoff unwinds) and also
     # ends up closed, because httpx2 closes the response itself when ``send`` is
     # cancelled. The branch's own log line is the discriminator.
-    assert any(_TIE_BRANCH_LOG_FRAGMENT in message for message in logged_messages), (
+    assert any(tie_branch_log_fragment in message for message in logged_messages), (
         "the disconnect never tied with the handoff, so the branch under test did not run"
     )
     assert len(backend_responses) == 1

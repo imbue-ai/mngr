@@ -6,17 +6,30 @@
 // sign-in's hand-off says how many workspaces the account has; one that did
 // not say is asked about. "Use without an account" opens the create form on
 // its run-on-this-computer preset.
+//
+// A first workspace that runs on this computer with backups, under an account
+// that has no master password, raises the question of setting one
+// (specs/master-password/spec.md, section 5.11). The page asks it as a step
+// of its own before it sends the create; the form "Use without an account"
+// opens asks nothing, there being no account.
 
 import m from "mithril";
 import { getAppContext } from "../../app-context";
 import type { CreateFormDefaults, CreateSubmitResult } from "../../models/create";
-import { fetchCreateFormDefaults, submitCreateRequest } from "../../models/create";
+import {
+  fetchCreateFormDefaults,
+  submitCreateRequest,
+  withMasterPasswordAnswer,
+  withMasterPasswordUnanswered,
+} from "../../models/create";
 import { fallbackErrorSentence } from "../../models/errors";
 import type { FirstRunAccount, FirstRunStage } from "../../models/firstRun";
 import {
   SETTING_UP_LINE,
   SIGN_IN_STAGE,
   accountOf,
+  answerBackupsQuestion,
+  askAboutBackups,
   cancelSignIn,
   firstNameOf,
   landAccount,
@@ -33,10 +46,19 @@ import {
   markOnboardingComplete,
   recordErrorReportingConsent,
 } from "../../models/onboarding";
+import {
+  BACKUPS_QUESTION_HEADING,
+  BACKUPS_QUESTION_SENTENCE,
+  BackupsQuestionModel,
+  NOT_NOW_LABEL,
+  SET_MASTER_PASSWORD_LABEL,
+} from "../../models/masterPassword";
+import type { BackupsQuestionAnswer } from "../../models/masterPassword";
 import { webLogin } from "../../models/webLogin";
+import { INPUT_BASE } from "../components/constants";
 import { accountHubRoute } from "../shell/classify";
 import { createFormModal } from "./CreatePage";
-import { CreateFormModel, createSubmitRefusal } from "./create/form-model";
+import { CreateFormModel, createSubmitRefusal, isMasterPasswordRequiredRefusal } from "./create/form-model";
 
 export const SIGN_IN_LINE_LEAD = "Reimagine";
 export const SIGN_IN_LINE_REST = " your ";
@@ -92,16 +114,24 @@ export function cloudCreateRefusal(result: CreateSubmitResult): string {
   return `Imbue Studio couldn't set up your workspace: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}`;
 }
 
-/**
- * The first workspace's create under the account, submitted without the form: the create form's remote preset,
- * or its local one when the defaults say the first run is local.
- */
-export function cloudCreateBody(defaults: CreateFormDefaults, accountId: string): Record<string, unknown> {
+/** The create form as the first workspace's create fills it in: its remote preset, or its local one when the
+ * defaults say the first run is local. */
+function firstRunForm(defaults: CreateFormDefaults, accountId: string): CreateFormModel {
   const model = new CreateFormModel();
   model.applyDefaults(defaults);
   model.accountId = accountId;
   model.applyPreset(defaults.is_first_run_local === true ? "local" : "remote");
-  return { ...model.submitBody() };
+  return model;
+}
+
+/** The first workspace's create under the account, submitted without the form. */
+export function cloudCreateBody(defaults: CreateFormDefaults, accountId: string): Record<string, unknown> {
+  return { ...firstRunForm(defaults, accountId).submitBody() };
+}
+
+/** Whether the first workspace's create raises the question of setting a master password, by the form's own rule. */
+export function isFirstRunCreateAskingAboutBackups(defaults: CreateFormDefaults, accountId: string): boolean {
+  return firstRunForm(defaults, accountId).isMasterPasswordQuestionRaised();
 }
 
 /** The account a finished browser sign-in reported, else the one the accounts frame lists; null if neither names one. */
@@ -131,6 +161,7 @@ export const StartPage: m.ClosureComponent = () => {
   // and by then the sign-in is dismissed: without this it would read as a landing that carried no count.
   let hasLeftForHome = false;
   let isReportingAllowed = true;
+  const backupsQuestion = new BackupsQuestionModel();
 
   function setStage(next: FirstRunStage): void {
     stage = next;
@@ -256,10 +287,20 @@ export const StartPage: m.ClosureComponent = () => {
     void ready.then(
       async (loaded) => {
         defaults = loaded;
+        if (isFirstRunCreateAskingAboutBackups(loaded, account.userId)) {
+          if (!isRemoved) askBackupsQuestion(account);
+          return;
+        }
         try {
           const result = await submitCreateRequest(cloudCreateBody(loaded, account.userId));
           if (result.status === 202 && typeof result.data.operation_id === "string") {
             m.route.set(`/creating/${result.data.operation_id}`);
+            return;
+          }
+          if (isMasterPasswordRequiredRefusal(result)) {
+            // The account's answer moved since the page read it.
+            defaults = withMasterPasswordUnanswered(loaded);
+            if (!isRemoved) askBackupsQuestion(account);
             return;
           }
           fail(cloudCreateRefusal(result));
@@ -268,6 +309,25 @@ export const StartPage: m.ClosureComponent = () => {
         }
       },
       () => fail(fallbackErrorSentence("Imbue Studio couldn't load the options for your workspace")),
+    );
+  }
+
+  /** Ask whether to set a master password, as a step of its own, and send the create once it is answered. */
+  function askBackupsQuestion(account: FirstRunAccount): void {
+    const noteAnswer = (answer: BackupsQuestionAnswer): void => {
+      if (defaults !== null) defaults = withMasterPasswordAnswer(defaults, answer);
+    };
+    setStage(askAboutBackups(stage));
+    backupsQuestion.ask(
+      account.userId,
+      (answer) => {
+        noteAnswer(answer);
+        if (isRemoved) return;
+        const next = answerBackupsQuestion(stage);
+        setStage(next);
+        if (next.kind === "creating") submitCloudCreate(next.account);
+      },
+      () => noteAnswer("SET"),
     );
   }
 
@@ -373,7 +433,77 @@ export const StartPage: m.ClosureComponent = () => {
         ),
       ];
     }
+    if (stage.kind === "asking") return [heading, backupsQuestionStep()];
     return [heading, m("p", { id: "start-setting-up", class: "mt-6 text-center type-heading" }, SETTING_UP_LINE)];
+  }
+
+  /** The question a first workspace on this computer raises, under the welcome: its two answers each go on to
+   * the create. */
+  function backupsQuestionStep(): m.Children {
+    const field = (id: string, name: "password" | "confirmation", label: string): m.Children =>
+      m("label", { class: "flex w-full flex-col gap-1.5 type-label" }, [
+        label,
+        m("input", {
+          id,
+          name,
+          type: "password",
+          autocomplete: "new-password",
+          required: true,
+          class: `w-full leading-tight rounded-md ${INPUT_BASE}`,
+          disabled: backupsQuestion.isBusy,
+          value: backupsQuestion.draft[name],
+          oninput: (event: InputEvent) => {
+            backupsQuestion.draft[name] = (event.target as HTMLInputElement).value;
+          },
+        }),
+      ]);
+    return m(
+      "form",
+      {
+        id: "start-backups-question",
+        class: "mt-6 flex w-full max-w-[440px] flex-col items-center gap-4",
+        onsubmit: (event: Event) => {
+          event.preventDefault();
+          void backupsQuestion.setPassword();
+        },
+      },
+      [
+        m("p", { class: "text-center type-heading" }, BACKUPS_QUESTION_HEADING),
+        m("p", { id: "start-backups-question-line", class: "text-center type-body" }, BACKUPS_QUESTION_SENTENCE),
+        field("start-backups-question-password", "password", "Master password"),
+        field("start-backups-question-confirm", "confirmation", "Type it again"),
+        backupsQuestion.error
+          ? m(
+              "p",
+              { id: "start-backups-question-error", role: "alert", class: "text-center type-body text-important" },
+              backupsQuestion.error,
+            )
+          : null,
+        m("div", { class: "mt-2 flex items-center gap-3" }, [
+          m(
+            "button",
+            {
+              id: "start-backups-question-decline",
+              type: "button",
+              class: "first-run-button first-run-button--secondary type-body",
+              disabled: backupsQuestion.isBusy,
+              onclick: () => void backupsQuestion.decline(),
+            },
+            NOT_NOW_LABEL,
+          ),
+          m(
+            "button",
+            {
+              id: "start-backups-question-set",
+              type: "submit",
+              class: "first-run-button first-run-button--compact type-body",
+              disabled: backupsQuestion.isBusy,
+            },
+            SET_MASTER_PASSWORD_LABEL,
+          ),
+        ]),
+      ],
+    );
   }
 
   return {

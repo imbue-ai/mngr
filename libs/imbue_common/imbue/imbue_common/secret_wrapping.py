@@ -11,7 +11,10 @@ All functions here are pure computations over bytes -- no filesystem or
 network access. Key generation uses ``secrets`` (CSPRNG).
 """
 
+import hashlib
+import hmac
 import secrets
+from typing import Final
 
 from argon2.low_level import Type as Argon2Type
 from argon2.low_level import hash_secret_raw
@@ -34,6 +37,8 @@ _AESGCM_NONCE_LENGTH_BYTES = 12
 DEFAULT_KDF_TIME_COST = 3
 DEFAULT_KDF_MEMORY_KIB = 65536
 DEFAULT_KDF_PARALLELISM = 4
+
+_KEY_CHECK_LABEL: Final[bytes] = b"imbue-studio/data-key-check/v1"
 
 
 class SecretWrappingError(Exception):
@@ -76,6 +81,16 @@ def generate_kdf_parameters() -> KdfParameters:
 def generate_dek() -> bytes:
     """Generate a fresh random 32-byte data-encryption key."""
     return secrets.token_bytes(KEY_LENGTH_BYTES)
+
+
+@pure
+def compute_key_check(data_key: bytes) -> bytes:
+    """The 32-byte check value of a data key: a one-way fingerprint that tells one key from another.
+
+    The connector and the web client compute the same value, so a client can
+    tell whether the key it holds is the account's without holding the password.
+    """
+    return hmac.new(data_key, _KEY_CHECK_LABEL, hashlib.sha256).digest()
 
 
 @pure

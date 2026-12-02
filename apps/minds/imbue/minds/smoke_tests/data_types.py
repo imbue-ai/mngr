@@ -27,7 +27,9 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.imbue_common.primitives import NonNegativeFloat
 from imbue.imbue_common.primitives import NonNegativeInt
+from imbue.imbue_common.primitives import PositiveFloat
 from imbue.imbue_common.primitives import PositiveInt
+from imbue.imbue_common.primitives import UnitFloat
 from imbue.minds.deployment_tests.primitives import MAILTM_ADDRESS_ENV_VAR
 from imbue.minds.deployment_tests.primitives import MAILTM_JWT_ENV_VAR
 from imbue.minds.deployment_tests.primitives import MailtmAccountId
@@ -431,6 +433,48 @@ class SmokeRunVerdict(FrozenModel):
     )
     other_failure_count: NonNegativeInt = Field(
         description="Every other failure: a journey step, a probe, a fixture, or the run of the DWT suites itself."
+    )
+
+
+class IdleCpuProcess(FrozenModel):
+    """One process in a walk of the workspace's ``/proc``."""
+
+    pid: PositiveInt = Field(description="Its pid.")
+    ppid: NonNegativeInt = Field(description="Its parent's pid; 0 for a process entered from outside the container.")
+    ticks: NonNegativeInt = Field(
+        description="Its own CPU time plus that of every child it has reaped, in clock ticks."
+    )
+    command: str = Field(description="Its command line, shortened; its name when it has none.")
+
+
+class IdleCpuWalks(FrozenModel):
+    """Two walks of the workspace's ``/proc`` a window apart, as the program run there printed them."""
+
+    clk_tck: PositiveInt = Field(description="Clock ticks per second.")
+    cpu_count: PositiveInt = Field(description="The CPUs the workspace sees.")
+    cpu_max: str | None = Field(description="Its cgroup's ``cpu.max``, or None where there is none (gVisor).")
+    self_pid: PositiveInt = Field(description="The pid of the program that made the walks.")
+    elapsed_seconds: PositiveFloat = Field(description="How far apart the two walks were.")
+    before: tuple[IdleCpuProcess, ...] = Field(description="The first walk.")
+    after: tuple[IdleCpuProcess, ...] = Field(description="The second walk.")
+
+
+class IdleCpuProcessShare(FrozenModel):
+    """One process's share of the workspace's CPU capacity over the window."""
+
+    pid: PositiveInt = Field(description="Its pid.")
+    command: str = Field(description="Its command line, shortened.")
+    share: UnitFloat = Field(description="Its CPU time over the window, as a share of the workspace's capacity.")
+
+
+class IdleCpuMeasurement(FrozenModel):
+    """How busy an idle workspace's CPU was over one window, and the processes that made it so."""
+
+    usage: UnitFloat = Field(description="The CPU in use over the window, as a share of the workspace's capacity.")
+    cores: PositiveInt = Field(description="The cores the workspace may use: its capacity.")
+    window_seconds: PositiveFloat = Field(description="How long the window was.")
+    top_processes: tuple[IdleCpuProcessShare, ...] = Field(
+        description="The busiest processes over the window, busiest first; the measurement's own are left out."
     )
 
 

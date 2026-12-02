@@ -13,7 +13,6 @@ from imbue.mngr_latchkey.custom_services import build_custom_service_scope_schem
 from imbue.mngr_latchkey.desktop_egress import DESKTOP_EGRESS_PERMISSIONS
 from imbue.mngr_latchkey.desktop_egress import DesktopEgressError
 from imbue.mngr_latchkey.desktop_egress import DesktopEgressGrant
-from imbue.mngr_latchkey.desktop_egress import DesktopEgressMode
 from imbue.mngr_latchkey.desktop_egress import DesktopEgressRoute
 from imbue.mngr_latchkey.desktop_egress import DesktopEgressRules
 from imbue.mngr_latchkey.desktop_egress import SELF_ONLY_DESKTOP_EGRESS_ROUTE
@@ -21,8 +20,6 @@ from imbue.mngr_latchkey.desktop_egress import build_desktop_egress_grant
 from imbue.mngr_latchkey.desktop_egress import build_desktop_egress_route
 from imbue.mngr_latchkey.desktop_egress import build_desktop_egress_scope_schema
 from imbue.mngr_latchkey.desktop_egress import desktop_egress_forwarders
-from imbue.mngr_latchkey.desktop_egress import desktop_egress_mode_for_route
-from imbue.mngr_latchkey.desktop_egress import desktop_egress_route_for_service
 from imbue.mngr_latchkey.desktop_egress import desktop_egress_route_from_grants
 from imbue.mngr_latchkey.desktop_egress import desktop_egress_scope_key
 from imbue.mngr_latchkey.desktop_egress import list_desktop_egress_grants
@@ -268,23 +265,6 @@ def test_desktop_egress_forwarders_are_the_desktops_a_route_names_in_route_order
     assert desktop_egress_forwarders(build_desktop_egress_route(hops)) == forwarders
 
 
-@pytest.mark.parametrize(
-    ("hops", "expected_mode"),
-    [
-        (("self",), DesktopEgressMode.OFF),
-        ((_DEVICE_ID,), DesktopEgressMode.ON),
-        ((_OTHER_DEVICE_ID,), DesktopEgressMode.CUSTOM),
-        ((_DEVICE_ID, _OTHER_DEVICE_ID), DesktopEgressMode.CUSTOM),
-        ((_OTHER_DEVICE_ID, _DEVICE_ID), DesktopEgressMode.CUSTOM),
-        ((_DEVICE_ID, "self"), DesktopEgressMode.CUSTOM),
-    ],
-)
-def test_desktop_egress_mode_for_route_is_on_only_for_the_route_through_this_computer_alone(
-    hops: tuple[str, ...], expected_mode: DesktopEgressMode
-) -> None:
-    assert desktop_egress_mode_for_route(build_desktop_egress_route(hops), _DEVICE_ID) == expected_mode
-
-
 def test_serialized_desktop_egress_rules_parse_back_to_the_same_routes() -> None:
     route_by_service_name = {
         "slack": build_desktop_egress_route((_DEVICE_ID,)),
@@ -414,12 +394,6 @@ def test_desktop_egress_route_from_grants_leaves_out_a_grant_whose_device_id_can
     assert [grant.device_id for grant in grants] == [device_id, _DEVICE_ID]
     assert desktop_egress_route_from_grants(("slack-api",), grants).hops == (_DEVICE_ID,)
     assert desktop_egress_route_from_grants(("slack-api",), grants[:1]) == SELF_ONLY_DESKTOP_EGRESS_ROUTE
-
-
-def test_desktop_egress_route_for_service_is_the_machine_itself_for_a_service_the_rules_do_not_name() -> None:
-    rules = parse_desktop_egress_rules(f'{{"slack": ["{_DEVICE_ID}", "self"]}}')
-    assert desktop_egress_route_for_service(rules.route_by_service_name, "slack").hops == (_DEVICE_ID, "self")
-    assert desktop_egress_route_for_service(rules.route_by_service_name, "github") == SELF_ONLY_DESKTOP_EGRESS_ROUTE
 
 
 def test_desktop_egress_route_from_grants_is_the_machine_itself_for_a_service_with_no_scopes() -> None:

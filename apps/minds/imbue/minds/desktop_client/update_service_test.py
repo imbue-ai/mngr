@@ -12,6 +12,7 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 
+import httpx2
 import pytest
 from pydantic import Field
 from pydantic import PrivateAttr
@@ -34,10 +35,17 @@ from imbue.minds.desktop_client.testing import begin_dispatched_update_run
 from imbue.minds.desktop_client.testing import build_resolver_with_system_services
 from imbue.minds.desktop_client.testing import exec_result_stdout
 from imbue.minds.desktop_client.testing import host_offline_exec_result
+from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
 from imbue.minds.desktop_client.testing import make_update_state_store
+from imbue.minds.desktop_client.testing import routing_workspace_forward
 from imbue.minds.desktop_client.testing import update_command_answer
 from imbue.minds.desktop_client.testing import update_program_invocation
 from imbue.minds.desktop_client.testing import update_run_probe_stdout
+from imbue.minds.desktop_client.testing import workspace_route_requests
+from imbue.minds.desktop_client.testing import workspace_update_cancelled_response
+from imbue.minds.desktop_client.testing import workspace_update_outcome_response
+from imbue.minds.desktop_client.testing import workspace_update_run_body
+from imbue.minds.desktop_client.testing import workspace_update_state_body
 from imbue.minds.desktop_client.update_apply_window import UpdateApplyWindowManager
 from imbue.minds.desktop_client.update_channel import ReleaseChannel
 from imbue.minds.desktop_client.update_service import DISPATCH_REFUSAL_MESSAGE_BY_OUTCOME
@@ -50,8 +58,10 @@ from imbue.minds.desktop_client.update_service import build_sign_in_chat_open_sc
 from imbue.minds.desktop_client.update_status import UpdateActivity
 from imbue.minds.desktop_client.update_status import UpdateRunStatus
 from imbue.minds.desktop_client.update_status import UpdateVerdict
+from imbue.minds.desktop_client.update_workspace_calls import UpdateStartWait
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.desktop_client.workspace_lifecycle import MindHostActionOutcome
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_update_state import AutoUpdatePolicy
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateDetector
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
@@ -89,6 +99,7 @@ def _build_service(
     start_failure_reason: str | None = None,
     backend_resolver: MngrCliBackendResolver | None = None,
     facts_cache: WorkspaceFactsCache | None = None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> WorkspaceUpdateService:
     """A service whose app values are fixed: ceiling ``_CEILING``, window 11 PM-3 AM, Los Angeles time."""
     store = store if store is not None else make_update_state_store(tmp_path)
@@ -97,6 +108,7 @@ def _build_service(
         tracker=SystemInterfaceHealthTracker(),
         store=store,
         mngr_caller=caller,
+        workspace_routes=workspace_routes,
         backend_resolver=backend_resolver,
         concurrency_group=concurrency_group,
         dispatch_recovery=lambda agent_id: None,
@@ -118,6 +130,8 @@ def _build_service(
         ),
         apply_window=apply_window,
         mngr_caller=caller,
+        workspace_routes=workspace_routes,
+        start_wait=UpdateStartWait(wait_seconds=0.3, poll_interval_seconds=0.01),
         backend_resolver=backend_resolver,
         settings_source=UpdateSettingsSource(
             read_ceiling=lambda: _CEILING,
@@ -565,6 +579,51 @@ def test_a_chat_dispatched_moments_ago_is_not_closed_out_by_an_earlier_runs_reco
     assert state.verdict is None
 
 
+def test_a_watched_run_that_began_long_before_the_backend_was_told_of_it_is_closed_out_by_its_own_verdict(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The front end tells the backend of a run it found already under way, whose record predates the telling."""
+    started_at = time.time() - 9000.0
+    caller = RecordingMngrCaller(result=_probe_reading(UPDATE_CHAT_NAME, started_at=started_at, verdict="REFUSED"))
+    service = _build_service(tmp_path, root_concurrency_group, caller=caller)
+    agent_id = AgentId.generate()
+    assert service.watch_run(
+        agent_id,
+        chat_agent_name=UPDATE_CHAT_NAME,
+        chat_agent_id=UPDATE_CHAT_ID,
+        run_started_at=datetime.fromtimestamp(started_at, tz=timezone.utc),
+    )
+
+    service.poll_in_flight_runs()
+
+    state = service.state_store.get(agent_id)
+    assert state.activity is UpdateActivity.IDLE
+    assert state.verdict is UpdateVerdict.REFUSED
+
+
+def test_a_watched_run_is_not_closed_out_by_an_earlier_runs_record_under_its_chat_name(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The start the front end names for a run it has just started tells that run's record from an earlier one's."""
+    caller = RecordingMngrCaller(
+        result=_probe_reading(UPDATE_CHAT_NAME, started_at=time.time() - 9000.0, verdict="STUCK")
+    )
+    service = _build_service(tmp_path, root_concurrency_group, caller=caller)
+    agent_id = AgentId.generate()
+    assert service.watch_run(
+        agent_id,
+        chat_agent_name=UPDATE_CHAT_NAME,
+        chat_agent_id=UPDATE_CHAT_ID,
+        run_started_at=datetime.now(timezone.utc),
+    )
+
+    service.poll_in_flight_runs()
+
+    state = service.state_store.get(agent_id)
+    assert state.activity is UpdateActivity.RUNNING
+    assert state.verdict is None
+
+
 def test_an_apply_sighting_windows_the_apply_before_any_probe_fails(
     tmp_path: Path, root_concurrency_group: ConcurrencyGroup
 ) -> None:
@@ -994,10 +1053,7 @@ class _RunStartsWhileTheCommandTimesOutCaller(MngrCaller):
         timeout: float | None = None,
         env_overrides: Mapping[str, str] | None = None,
         cwd: Path | None = None,
-        on_process_claimed: Callable[[], None] | None = None,
     ) -> MngrCallResult:
-        if on_process_claimed is not None:
-            on_process_claimed()
         self.store.set_activity(self.agent_id, UpdateActivity.RUNNING)
         return MngrCallResult(returncode=-1, is_timed_out=True)
 
@@ -1112,7 +1168,10 @@ def test_an_armed_schedule_shows_on_the_row_at_once_from_the_workspaces_own_file
     state = service.state_store.get(agent_id)
     assert state.is_scheduled is True
     assert state.override_ref == "minds-v0.9.1"
-    assert (state.schedule_window_start_minute_utc, state.schedule_window_length_minutes) == (21 * 60 + 30, 4 * 60)
+    assert state.schedule_window_opens_at is not None and state.schedule_window_closes_at is not None
+    assert state.schedule_window_opens_at % (24 * 60 * 60) == (21 * 60 + 30) * 60
+    assert state.schedule_window_closes_at - state.schedule_window_opens_at == 4 * 60 * 60
+    assert state.schedule_window_closes_at > time.time()
     assert state.is_schedule_auto_armed is False
     mode, flags = update_program_invocation(caller.calls[0])
     assert mode == "arm"
@@ -1354,3 +1413,402 @@ def test_the_sign_in_chat_opens_through_whichever_layout_command_the_workspace_h
     assert len(calls) == 1
     assert Path(calls[0][0]).name == expected_tool
     assert calls[0][-6:] == ["open", "chat", "--path", "/?open=providers", "--if-present", "new"]
+
+
+# The workspace's own update routes
+
+_START_ROUTE = ("POST", "/api/workspace/update/start")
+_READ_ROUTE = ("GET", "/api/workspace/update")
+_SKIP_ROUTE = ("POST", "/api/workspace/update/skip")
+
+
+_ARM_ROUTE = ("PUT", "/api/workspace/update/schedule")
+_CANCEL_ROUTE = ("DELETE", "/api/workspace/update/schedule")
+_UNREACHABLE_ROUTE = httpx2.Response(502, headers={"X-Mngr-Forward-Reason": "UNREACHABLE"})
+
+
+def _started_answer() -> httpx2.Response:
+    return workspace_update_outcome_response(202, "STARTING", attempt_id="attempt-1")
+
+
+def _created_state_answer() -> httpx2.Response:
+    last_start = {
+        "attempt_id": "attempt-1",
+        "outcome": "CREATED",
+        "detail": "",
+        "chat_agent_name": UPDATE_CHAT_NAME,
+        "chat_id": UPDATE_CHAT_ID,
+    }
+    return httpx2.Response(200, json=workspace_update_state_body(last_start=last_start))
+
+
+def test_a_dispatch_to_a_workspace_that_serves_the_routes_starts_the_update_there_and_runs_no_command(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    caller = RecordingMngrCaller()
+    requests, handler = routing_workspace_forward(
+        {_START_ROUTE: _started_answer(), _READ_ROUTE: _created_state_answer()}
+    )
+    service = _build_service(
+        tmp_path, root_concurrency_group, caller=caller, workspace_routes=make_fake_workspace_routes_client(handler)
+    )
+    agent_id = AgentId.generate()
+
+    dispatch = service.dispatch_update(agent_id, target_override="minds-v0.9.1")
+
+    assert dispatch.outcome is UpdateDispatchOutcome.DISPATCHED
+    assert workspace_route_requests(requests) == [_START_ROUTE, _READ_ROUTE]
+    assert json.loads(requests[1].content) == {
+        "ceiling": _CEILING,
+        "override_ref": "minds-v0.9.1",
+        "is_backup_configured": False,
+    }
+    state = service.state_store.get(agent_id)
+    assert (state.chat_agent_name, state.chat_agent_id) == (UPDATE_CHAT_NAME, UPDATE_CHAT_ID)
+    assert caller.calls == []
+
+
+def test_a_dispatch_that_finds_a_run_under_way_adopts_the_run_the_workspaces_state_shows(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    caller = RecordingMngrCaller()
+    run_started_at = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+    under_way = workspace_update_state_body(
+        "RUNNING",
+        run=workspace_update_run_body(UPDATE_CHAT_NAME, chat_id=UPDATE_CHAT_ID, started_at=run_started_at.timestamp()),
+    )
+    requests, handler = routing_workspace_forward(
+        {_START_ROUTE: workspace_update_outcome_response(200, "ALREADY_RUNNING", under_way)}
+    )
+    service = _build_service(
+        tmp_path, root_concurrency_group, caller=caller, workspace_routes=make_fake_workspace_routes_client(handler)
+    )
+    agent_id = AgentId.generate()
+
+    dispatch = service.dispatch_update(agent_id, target_override="minds-v0.9.1")
+
+    assert dispatch.outcome is UpdateDispatchOutcome.ALREADY_RUNNING
+    state = service.state_store.get(agent_id)
+    assert (state.activity, state.chat_agent_name, state.chat_agent_id, state.run_started_at) == (
+        UpdateActivity.RUNNING,
+        UPDATE_CHAT_NAME,
+        UPDATE_CHAT_ID,
+        run_started_at,
+    )
+    assert (state.target_override, state.dispatch_failure) == ("", "")
+    assert workspace_route_requests(requests) == [_START_ROUTE]
+    assert caller.calls == []
+
+
+def test_a_dispatch_that_does_not_reach_the_workspaces_routes_starts_the_workspace_and_asks_again(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    caller = RecordingMngrCaller()
+    requests, handler = routing_workspace_forward(
+        {_START_ROUTE: [_UNREACHABLE_ROUTE, _started_answer()], _READ_ROUTE: _created_state_answer()}
+    )
+    started: list[AgentId] = []
+    service = _build_service(
+        tmp_path,
+        root_concurrency_group,
+        caller=caller,
+        started=started,
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+    agent_id = AgentId.generate()
+
+    dispatch = service.dispatch_update(agent_id)
+
+    assert dispatch.outcome is UpdateDispatchOutcome.DISPATCHED
+    assert started == [agent_id]
+    assert workspace_route_requests(requests) == [_START_ROUTE, _START_ROUTE, _READ_ROUTE]
+    assert caller.calls == []
+
+
+def test_a_start_route_that_fails_is_reported_as_a_failed_spawn_and_the_program_is_not_run(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    caller = RecordingMngrCaller()
+    failed = httpx2.Response(500, json={"detail": "the start could not be recorded", "code": "WRITE_FAILED"})
+    _, handler = routing_workspace_forward({_START_ROUTE: failed})
+    service = _build_service(
+        tmp_path, root_concurrency_group, caller=caller, workspace_routes=make_fake_workspace_routes_client(handler)
+    )
+
+    dispatch = service.dispatch_update(AgentId.generate())
+
+    assert dispatch.outcome is UpdateDispatchOutcome.SPAWN_FAILED
+    assert dispatch.failure_detail == "the start could not be recorded"
+    assert caller.calls == []
+
+
+def test_skipping_through_the_skip_route_is_one_request_and_leaves_nothing_queued(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    caller = RecordingMngrCaller()
+    requests, handler = routing_workspace_forward({_SKIP_ROUTE: workspace_update_cancelled_response()})
+    facts_cache = WorkspaceFactsCache(records_dir=tmp_path / "workspace_facts_cache")
+    service = _build_service(
+        tmp_path,
+        root_concurrency_group,
+        caller=caller,
+        facts_cache=facts_cache,
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+    agent_id = AgentId.generate()
+
+    assert service.skip_update(agent_id) is None
+
+    assert workspace_route_requests(requests) == [_SKIP_ROUTE]
+    sent = json.loads(requests[-1].content)
+    assert sent["target_ref"] == _CEILING
+    record = WorkspaceFactsCache(records_dir=tmp_path / "workspace_facts_cache").read(agent_id)
+    assert (record.skipped_target_ref, record.is_skip_dirty) == (_CEILING, False)
+    assert record.skipped_at is not None and record.skipped_at.timestamp() == pytest.approx(sent["skipped_at"])
+    assert caller.calls == []
+
+
+def test_a_skip_whose_route_is_not_reached_is_refused_and_nothing_is_recorded(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    caller = RecordingMngrCaller()
+    _, handler = routing_workspace_forward({_SKIP_ROUTE: _UNREACHABLE_ROUTE})
+    facts_cache = WorkspaceFactsCache(records_dir=tmp_path / "workspace_facts_cache")
+    service = _build_service(
+        tmp_path,
+        root_concurrency_group,
+        caller=caller,
+        facts_cache=facts_cache,
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+    agent_id = AgentId.generate()
+
+    refusal = service.skip_update(agent_id)
+
+    assert refusal is not None
+    assert refusal.outcome is UpdateScheduleOutcome.NOT_RUNNING
+    assert facts_cache.read(agent_id).skipped_target_ref == ""
+    assert caller.calls == []
+
+
+def test_a_schedule_armed_through_the_route_shows_on_the_row_at_once_and_a_cancel_takes_it_off(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    caller = RecordingMngrCaller()
+    requests, handler = routing_workspace_forward(
+        {
+            _ARM_ROUTE: workspace_update_outcome_response(200, "ARMED"),
+            _CANCEL_ROUTE: workspace_update_cancelled_response(),
+        }
+    )
+    service = _build_service(
+        tmp_path, root_concurrency_group, caller=caller, workspace_routes=make_fake_workspace_routes_client(handler)
+    )
+    agent_id = AgentId.generate()
+
+    schedule = service.schedule_update(agent_id, override_ref="minds-v0.9.1", is_auto_armed=True)
+    armed = service.state_store.get(agent_id)
+    refusal = service.cancel_schedule(agent_id)
+
+    assert schedule.outcome is UpdateScheduleOutcome.ARMED
+    assert (armed.is_scheduled, armed.override_ref, armed.is_schedule_auto_armed) == (True, "minds-v0.9.1", True)
+    assert armed.schedule_window_opens_at is not None and armed.schedule_window_closes_at is not None
+    assert armed.schedule_window_closes_at - armed.schedule_window_opens_at == 4 * 60 * 60
+    assert refusal is None
+    assert service.state_store.get(agent_id).is_scheduled is False
+    assert workspace_route_requests(requests) == [_ARM_ROUTE, _CANCEL_ROUTE]
+    assert caller.calls == []
+
+
+def _poll_a_run_the_workspace_answers_for(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    read_answer: httpx2.Response,
+    *,
+    prior_activity: UpdateActivity = UpdateActivity.RUNNING,
+) -> tuple[WorkspaceUpdateService, AgentId, RecordingMngrCaller]:
+    """Poll once the in-flight run of a workspace whose update read answers ``read_answer``."""
+    caller = RecordingMngrCaller()
+    _, handler = routing_workspace_forward({_READ_ROUTE: read_answer})
+    service = _build_service(
+        tmp_path, root_concurrency_group, caller=caller, workspace_routes=make_fake_workspace_routes_client(handler)
+    )
+    agent_id = AgentId.generate()
+    begin_dispatched_update_run(service.state_store, agent_id, UPDATE_CHAT_NAME)
+    if prior_activity is not UpdateActivity.RUNNING:
+        service.state_store.set_activity(agent_id, prior_activity)
+    service.poll_in_flight_runs()
+    return service, agent_id, caller
+
+
+def _state_of_the_run(activity: str, **run_fields: object) -> httpx2.Response:
+    run = {**workspace_update_run_body(UPDATE_CHAT_NAME, chat_id=UPDATE_CHAT_ID), **run_fields}
+    return httpx2.Response(200, json=workspace_update_state_body(activity, run=run))
+
+
+@pytest.mark.parametrize(
+    ("workspace_activity", "prior_activity", "expected_activity"),
+    [
+        ("WAITING", UpdateActivity.RUNNING, UpdateActivity.WAITING),
+        ("WAITING", UpdateActivity.APPLYING, UpdateActivity.WAITING),
+        ("RUNNING", UpdateActivity.WAITING, UpdateActivity.RUNNING),
+        ("RUNNING", UpdateActivity.APPLYING, UpdateActivity.RUNNING),
+        ("FINISHING", UpdateActivity.RUNNING, UpdateActivity.FINISHING),
+        ("STALLED", UpdateActivity.RUNNING, UpdateActivity.STALLED),
+        ("STALLED", UpdateActivity.FINISHING, UpdateActivity.STALLED),
+    ],
+)
+def test_a_workspace_that_works_out_its_own_runs_state_is_taken_at_its_word_on_the_first_poll(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    workspace_activity: str,
+    prior_activity: UpdateActivity,
+    expected_activity: UpdateActivity,
+) -> None:
+    service, agent_id, caller = _poll_a_run_the_workspace_answers_for(
+        tmp_path, root_concurrency_group, _state_of_the_run(workspace_activity), prior_activity=prior_activity
+    )
+
+    state = service.state_store.get(agent_id)
+    assert (state.activity, state.chat_agent_id, state.is_chat_gone) == (expected_activity, UPDATE_CHAT_ID, False)
+    assert caller.calls == []
+
+
+@pytest.mark.parametrize(
+    "read_answer",
+    [
+        httpx2.Response(200, json=workspace_update_state_body("IDLE")),
+        httpx2.Response(200, json=workspace_update_state_body("RUNNING", run=workspace_update_run_body("another"))),
+    ],
+    ids=["no-run", "another-chats-run"],
+)
+def test_a_run_the_workspace_no_longer_holds_under_way_is_unlocked_as_stalled(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, read_answer: httpx2.Response
+) -> None:
+    service, agent_id, _ = _poll_a_run_the_workspace_answers_for(tmp_path, root_concurrency_group, read_answer)
+
+    assert service.state_store.get(agent_id).activity is UpdateActivity.STALLED
+
+
+def test_a_chat_the_workspace_says_was_deleted_leaves_no_chat_to_open(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    service, agent_id, _ = _poll_a_run_the_workspace_answers_for(
+        tmp_path, root_concurrency_group, _state_of_the_run("STALLED", chat_id="", is_chat_gone=True)
+    )
+
+    state = service.state_store.get(agent_id)
+    assert (state.activity, state.is_chat_gone, state.chat_agent_id) == (UpdateActivity.STALLED, True, "")
+
+
+@pytest.mark.parametrize(
+    "read_answer",
+    [
+        _UNREACHABLE_ROUTE,
+        httpx2.Response(500, json={"detail": "the update state could not be read", "code": "READ_FAILED"}),
+    ],
+    ids=["not-reached", "failed"],
+)
+def test_an_update_read_that_does_not_answer_moves_nothing(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, read_answer: httpx2.Response
+) -> None:
+    service, agent_id, caller = _poll_a_run_the_workspace_answers_for(
+        tmp_path, root_concurrency_group, read_answer, prior_activity=UpdateActivity.WAITING
+    )
+
+    assert service.state_store.get(agent_id).activity is UpdateActivity.WAITING
+    assert caller.calls == []
+
+
+def test_a_verdict_in_the_run_record_of_an_update_read_ends_the_run_whatever_the_workspace_shows(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    record = {
+        "chat_agent_name": UPDATE_CHAT_NAME,
+        "started_at": time.time() - 60.0,
+        "verdict": "UPDATED",
+        "resulting_ref": "minds-v0.9.0",
+        "detail": "Landed cleanly.",
+        "verdict_at": time.time(),
+    }
+    # The user dismissed the outcome in another client, so the workspace shows no run.
+    read_answer = httpx2.Response(200, json=workspace_update_state_body("IDLE", run_record=record))
+
+    service, agent_id, _ = _poll_a_run_the_workspace_answers_for(tmp_path, root_concurrency_group, read_answer)
+
+    state = service.state_store.get(agent_id)
+    assert (state.activity, state.verdict, state.success_note_version) == (
+        UpdateActivity.IDLE,
+        UpdateVerdict.UPDATED,
+        "minds-v0.9.0",
+    )
+    assert isinstance(service.detector, _InvalidationRecordingDetector)
+    assert service.detector.invalidated == [agent_id]
+    assert service.apply_window.is_window_open(agent_id) is False
+
+
+@pytest.mark.parametrize(
+    ("workspace_activity", "record"),
+    [
+        ("APPLYING", {"chat_agent_name": UPDATE_CHAT_NAME, "apply_phase": "merged"}),
+        # The workspace's word is enough where the record's apply fields cannot be read.
+        ("APPLYING", {"chat_agent_name": UPDATE_CHAT_NAME}),
+        # The record's apply fields are enough whichever run the workspace shows.
+        ("IDLE", {"chat_agent_name": "another", "apply_phase": "merged"}),
+    ],
+    ids=["both", "the-workspaces-word", "the-records-fields"],
+)
+def test_an_apply_an_update_read_reports_opens_the_apply_window(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, workspace_activity: str, record: dict[str, object]
+) -> None:
+    run = workspace_update_run_body(UPDATE_CHAT_NAME, chat_id=UPDATE_CHAT_ID)
+    read_answer = httpx2.Response(
+        200,
+        json=workspace_update_state_body(
+            workspace_activity, run=run if workspace_activity == "APPLYING" else None, run_record=record
+        ),
+    )
+
+    service, agent_id, _ = _poll_a_run_the_workspace_answers_for(tmp_path, root_concurrency_group, read_answer)
+
+    assert service.state_store.get(agent_id).activity is UpdateActivity.APPLYING
+    assert service.apply_window.is_window_open(agent_id) is True
+
+
+@pytest.mark.parametrize(
+    ("later_answer", "expected_activity"),
+    [
+        (_state_of_the_run("RUNNING"), UpdateActivity.RUNNING),
+        (_state_of_the_run("WAITING"), UpdateActivity.WAITING),
+        (_state_of_the_run("FINISHING"), UpdateActivity.FINISHING),
+        (_state_of_the_run("APPLYING"), UpdateActivity.RUNNING),
+        (_state_of_the_run("STALLED"), UpdateActivity.STALLED),
+        (httpx2.Response(200, json=workspace_update_state_body("IDLE")), UpdateActivity.STALLED),
+        (_UNREACHABLE_ROUTE, UpdateActivity.STALLED),
+    ],
+    ids=["running", "waiting", "finishing", "applying", "still-stalled", "no-run", "unreachable"],
+)
+def test_a_stalled_run_resumes_once_its_workspace_says_it_is_under_way_again(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    later_answer: httpx2.Response,
+    expected_activity: UpdateActivity,
+) -> None:
+    caller = RecordingMngrCaller()
+    requests, handler = routing_workspace_forward({_READ_ROUTE: [_state_of_the_run("STALLED"), later_answer]})
+    service = _build_service(
+        tmp_path, root_concurrency_group, caller=caller, workspace_routes=make_fake_workspace_routes_client(handler)
+    )
+    agent_id = AgentId.generate()
+    begin_dispatched_update_run(service.state_store, agent_id, UPDATE_CHAT_NAME)
+    service.poll_in_flight_runs()
+    assert service.state_store.get(agent_id).activity is UpdateActivity.STALLED
+
+    for _ in range(_MAX_POLLS_BEFORE_A_STALLED_RUN_IS_PROBED):
+        if len(workspace_route_requests(requests)) == 2:
+            break
+        service.poll_in_flight_runs()
+
+    assert len(workspace_route_requests(requests)) == 2
+    assert service.state_store.get(agent_id).activity is expected_activity
+    assert caller.calls == []

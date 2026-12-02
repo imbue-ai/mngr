@@ -27,6 +27,7 @@ from pyinfra.api.exceptions import ConnectError
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroupState
+from imbue.concurrency_group.event_utils import ShutdownEvent
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.primitives import PositiveInt
@@ -58,16 +59,19 @@ from imbue.mngr_forward.ssh_tunnel import SSHTunnelPhase
 from imbue.mngr_latchkey.additional_services import additional_service_registration_entries
 from imbue.mngr_latchkey.cli import _run_gateway_health_check_loop
 from imbue.mngr_latchkey.core import AGENT_SIDE_LATCHKEY_PORT
+from imbue.mngr_latchkey.core import AGENT_SIDE_SIGNED_LISTENER_PORT
 from imbue.mngr_latchkey.core import CONFIG_FILENAME
 from imbue.mngr_latchkey.core import CREDENTIALS_STORE_FILENAME
 from imbue.mngr_latchkey.core import ChromeImportOutcome
 from imbue.mngr_latchkey.core import CodedLatchkeyFailure
 from imbue.mngr_latchkey.core import CredentialStatus
 from imbue.mngr_latchkey.core import EncryptedCredentialStore
+from imbue.mngr_latchkey.core import GatewayOutputTail
 from imbue.mngr_latchkey.core import HIDDEN_BUILTIN_SERVICES
 from imbue.mngr_latchkey.core import LATCHKEY_CREDENTIAL_TYPE_OAUTH
 from imbue.mngr_latchkey.core import LATCHKEY_MIN_VERSION
 from imbue.mngr_latchkey.core import Latchkey
+from imbue.mngr_latchkey.core import LatchkeyAuthListError
 from imbue.mngr_latchkey.core import LatchkeyBinaryNotFoundError
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.core import LatchkeyErrorCode
@@ -81,16 +85,16 @@ from imbue.mngr_latchkey.core import MINDS_OAUTH_REDIRECT_URI
 from imbue.mngr_latchkey.core import UPSTREAM_DATA_FORMAT_VERSION_FILENAME
 from imbue.mngr_latchkey.core import _GATEWAY_OUTPUT_TAIL_MAX_LINES
 from imbue.mngr_latchkey.core import _GATEWAY_OUTPUT_TAIL_MAX_LINE_CHARS
-from imbue.mngr_latchkey.core import _GatewayOutputTail
 from imbue.mngr_latchkey.core import _REENCRYPT_TIMEOUT_SECONDS
-from imbue.mngr_latchkey.core import _allocate_free_port
 from imbue.mngr_latchkey.core import _describe_port_bindability
 from imbue.mngr_latchkey.core import _foreign_store_directory
 from imbue.mngr_latchkey.core import _log_gateway_output_line
 from imbue.mngr_latchkey.core import _terminate_and_diagnose_unbound_gateway
+from imbue.mngr_latchkey.core import allocate_free_port
 from imbue.mngr_latchkey.core import is_mcp_oauth_service
 from imbue.mngr_latchkey.core import merge_minds_latchkey_config
 from imbue.mngr_latchkey.core import parse_coded_latchkey_failure
+from imbue.mngr_latchkey.core import secrets_in_gateway_environment
 from imbue.mngr_latchkey.core import summarize_latchkey_failure
 from imbue.mngr_latchkey.core import write_custom_service_registration
 from imbue.mngr_latchkey.custom_services import LoginFlow
@@ -110,16 +114,31 @@ from imbue.mngr_latchkey.discovery import _TransientFailureStreakKey
 from imbue.mngr_latchkey.discovery import _describe_connect_errors
 from imbue.mngr_latchkey.discovery import _describe_provider
 from imbue.mngr_latchkey.discovery import is_transient_remote_wiring_error
+from imbue.mngr_latchkey.doorway_source import DEFAULT_DOORWAY_SOURCE
+from imbue.mngr_latchkey.doorway_source import DoorwayChannel
+from imbue.mngr_latchkey.doorway_source import DoorwayRepository
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote._machine import REMOTE_COMMAND_NAME
 from imbue.mngr_latchkey.remote._machine import _ANNOUNCE_DEVICE_SUBCOMMAND
 from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_newer
+from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
+from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
+from imbue.mngr_latchkey.remote.doorway_owner import OUTCOME_NO_DOORWAY_MARKER
+from imbue.mngr_latchkey.remote.errors import DoorwayPackageError
+from imbue.mngr_latchkey.remote.errors import DoorwayRepositoryNotReadError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_PACKAGE_CONTENT
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_PACKAGE_VERSION
 from imbue.mngr_latchkey.remote.mock_outer_host_test import OUTER_HOST_EXTRA_HOST
 from imbue.mngr_latchkey.remote.mock_outer_host_test import ScriptedOuter
+from imbue.mngr_latchkey.remote.mock_outer_host_test import doorway_owner_answer_stdout
+from imbue.mngr_latchkey.remote.mock_outer_host_test import doorway_test_package_filename
+from imbue.mngr_latchkey.remote.mock_outer_host_test import machine_command_document
 from imbue.mngr_latchkey.remote.mock_outer_host_test import machine_command_lines
+from imbue.mngr_latchkey.remote.mock_outer_host_test import write_doorway_package_directory
 from imbue.mngr_latchkey.service_plugins import plugins_dir
 from imbue.mngr_latchkey.store import admin_permissions_path
 from imbue.mngr_latchkey.store import default_permissions_path
@@ -158,7 +177,7 @@ def test_gateway_output_is_routed_through_loguru() -> None:
 
 def test_gateway_output_tail_keeps_routing_and_reports_the_last_lines_redacted() -> None:
     """The tail still logs every line at DEBUG, keeps only the newest ones, and redacts and truncates on render."""
-    tail = _GatewayOutputTail()
+    tail = GatewayOutputTail()
     secret = "listen-password-value"
     with _captured_log_records() as captured:
         for index in range(_GATEWAY_OUTPUT_TAIL_MAX_LINES + 5):
@@ -173,6 +192,18 @@ def test_gateway_output_tail_keeps_routing_and_reports_the_last_lines_redacted()
     assert rendered_lines[-2] == "config: password=<redacted>"
     assert rendered_lines[-1] == "x" * _GATEWAY_OUTPUT_TAIL_MAX_LINE_CHARS + "...<truncated>"
     assert all(secret not in line for line in rendered_lines)
+
+
+def test_gateway_output_tail_routes_each_line_where_it_is_told() -> None:
+    """Whatever starts the doorway in the gateway's place sends its output to a log of its own."""
+    routed: list[tuple[str, bool]] = []
+    tail = GatewayOutputTail(log_line=lambda line, is_stdout: routed.append((line, is_stdout)))
+    with _captured_log_records() as captured:
+        tail.on_output("from the doorway\n", is_stdout=False)
+
+    assert routed == [("from the doorway\n", False)]
+    assert not any("from the doorway" in message for _level, message in captured)
+    assert tail.render(()) == "from the doorway"
 
 
 def test_describe_port_bindability_names_the_errno_of_a_held_port() -> None:
@@ -192,11 +223,11 @@ def test_describe_port_bindability_reports_a_released_port_as_free() -> None:
 
 def test_diagnosing_a_silent_gateway_still_starting_on_a_fresh_port(tmp_path: Path) -> None:
     """A gateway alive but unbound at the deadline is terminated and reported as still running on a fresh port."""
-    port = _allocate_free_port("127.0.0.1")
+    port = allocate_free_port("127.0.0.1")
     events_log_path = tmp_path / "events.jsonl"
     with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
         process = cg.run_process_in_background(command=["sleep", "30"], is_checked_by_group=False)
-        tail = _GatewayOutputTail()
+        tail = GatewayOutputTail()
         with _captured_log_records() as captured:
             error = _terminate_and_diagnose_unbound_gateway(
                 process=process,
@@ -1445,6 +1476,130 @@ def test_discovery_handler_swallows_gateway_errors(tmp_path: Path, temp_mngr_ctx
     assert tunnel_manager._calls == []
 
 
+# The port a test's doorway has its signed listener on, on this computer.
+_SIGNED_LISTENER_PORT = 41878
+
+
+def test_an_agent_that_reaches_this_computers_gateway_gets_a_second_tunnel_to_its_signed_listener(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """Both tunnels carry the agent's tag, so stopping or destroying the agent removes the two together."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    tunnel_manager = _RecordingTunnelManager()
+    agent_id = AgentId()
+    host_id = HostId()
+    ssh_info = RemoteSSHInfo(user="root", host="192.0.2.1", port=22, key_path=tmp_path / "k")
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=tunnel_manager,
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+            signed_listener_port=_SIGNED_LISTENER_PORT,
+        )
+        host_side_port = manager.start_gateway(cg)
+
+        handler._run_remote_setup(agent_id, host_id, ssh_info, "local", host_side_port)
+
+        tag = _instance_tag(agent_id, host_id)
+        assert tunnel_manager._calls == [
+            (ssh_info, host_side_port, AGENT_SIDE_LATCHKEY_PORT, tag),
+            (ssh_info, _SIGNED_LISTENER_PORT, AGENT_SIDE_SIGNED_LISTENER_PORT, tag),
+        ]
+        with handler._remote_hosts_lock:
+            succeeded_steps = {key.step for key in handler._last_success_at_by_key if key.host_id == host_id}
+        assert succeeded_steps == {_RemoteWiringStep.DESKTOP_GATEWAY_TUNNEL, _RemoteWiringStep.SIGNED_LISTENER_TUNNEL}
+
+        # A stopped host has both removed by the tag they share, and gets neither back.
+        handler(agent_id, host_id, ssh_info, "local", HostState.STOPPED)
+        assert tunnel_manager._removed_agent_ids == [tag]
+        assert len(tunnel_manager._calls) == 2
+        manager.stop_gateway()
+
+
+class _SignedListenerRefusingTunnelManager(_RecordingTunnelManager):
+    """Recording tunnel manager on whose hosts the signed listener's port cannot be forwarded."""
+
+    def setup_reverse_tunnel(
+        self,
+        ssh_info: RemoteSSHInfo,
+        local_port: int,
+        remote_port: int = 0,
+        agent_id: str | None = None,
+    ) -> int:
+        if remote_port == AGENT_SIDE_SIGNED_LISTENER_PORT:
+            raise SSHTunnelError("Unable to connect to port 22", SSHTunnelPhase.HOST_CONNECT)
+        return super().setup_reverse_tunnel(ssh_info, local_port, remote_port, agent_id)
+
+
+def test_a_signed_listener_tunnel_that_cannot_be_set_up_leaves_the_gateways_tunnel_and_is_a_step_of_its_own(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    tunnel_manager = _SignedListenerRefusingTunnelManager()
+    agent_id = AgentId()
+    host_id = HostId()
+    ssh_info = RemoteSSHInfo(user="root", host="192.0.2.1", port=22, key_path=tmp_path / "k")
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=tunnel_manager,
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+            signed_listener_port=_SIGNED_LISTENER_PORT,
+        )
+        host_side_port = manager.start_gateway(cg)
+
+        handler._run_remote_setup(agent_id, host_id, ssh_info, "local", host_side_port)
+
+        assert tunnel_manager._calls == [
+            (ssh_info, host_side_port, AGENT_SIDE_LATCHKEY_PORT, _instance_tag(agent_id, host_id))
+        ]
+        with handler._remote_hosts_lock:
+            failing_steps = {key.step for key in handler._transient_failure_streak_by_key if key.host_id == host_id}
+            succeeded_steps = {key.step for key in handler._last_success_at_by_key if key.host_id == host_id}
+        assert failing_steps == {_RemoteWiringStep.SIGNED_LISTENER_TUNNEL}
+        assert succeeded_steps == {_RemoteWiringStep.DESKTOP_GATEWAY_TUNNEL}
+        manager.stop_gateway()
+
+
+def test_a_host_with_a_machine_of_its_own_gets_no_signed_listener_tunnel_and_loses_a_stale_one(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """Its machine's doorway has a signed listener of its own; one a cycle wired to this computer's goes with the first."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    tunnel_manager = _RecordingTunnelManager()
+    agent_id = AgentId()
+    host_id = HostId()
+    ssh_info = RemoteSSHInfo(user="root", host="192.0.2.1", port=2222, key_path=tmp_path / "k")
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = _FixedVpsRouteHandler(
+            latchkey=manager,
+            tunnel_manager=tunnel_manager,
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+            signed_listener_port=_SIGNED_LISTENER_PORT,
+        )
+        host_side_port = manager.start_gateway(cg)
+
+        handler._run_remote_setup(agent_id, host_id, ssh_info, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+
+        assert tunnel_manager._calls == [(_VPS_OUTER_SSH_INFO, host_side_port, 0, _instance_tag(agent_id, host_id))]
+        assert tunnel_manager._removed_agent_ids == []
+        assert tunnel_manager._removed_endpoints == [(ssh_info, host_side_port), (ssh_info, _SIGNED_LISTENER_PORT)]
+        manager.stop_gateway()
+
+
 # The VPS endpoint the stub handlers below resolve every host to.
 _VPS_OUTER_SSH_INFO = RemoteSSHInfo(user="root", host="vps.example.test", port=22, key_path=Path("/tmp/vps-key"))
 # The container endpoint discovery reports for a host in the route-resolution tests below.
@@ -1800,7 +1955,11 @@ def _wait_for_provisioning_passes(handler: _ProvisionRecordingHandler, expected_
 
 @contextmanager
 def _relocatable_handler(
-    tmp_path: Path, temp_mngr_ctx: MngrContext, tunnel_manager: SSHTunnelManager
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    tunnel_manager: SSHTunnelManager,
+    # The port of this computer's signed listener, or None for a handler that sets up no tunnel to one.
+    signed_listener_port: int | None,
 ) -> Generator[tuple[_StubProviderHandler, _StubProvider, int], None, None]:
     """A running gateway plus a handler whose host starts at ``_VPS_OUTER_SSH_INFO``; yields the host-side port too.
 
@@ -1819,6 +1978,7 @@ def _relocatable_handler(
             mngr_ctx=temp_mngr_ctx,
             device=_DEVICE,
             provider=provider,
+            signed_listener_port=signed_listener_port,
         )
         try:
             yield handler, provider, manager.start_gateway(cg)
@@ -1847,7 +2007,11 @@ def test_discovery_follows_a_host_restored_onto_new_coordinates(tmp_path: Path, 
     tunnel_manager = _RecordingTunnelManager()
     agent_id = AgentId()
     host_id = HostId()
-    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager) as (handler, provider, host_side_port):
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
         _wait_for_provisioning_passes(handler, 1)
         calls_before_move = list(tunnel_manager._calls)
@@ -1883,7 +2047,11 @@ def test_discovery_keeps_the_cached_route_while_the_host_stays_put(tmp_path: Pat
     tunnel_manager = _RecordingTunnelManager()
     agent_id = AgentId()
     host_id = HostId()
-    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager) as (handler, provider, host_side_port):
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
         _wait_for_provisioning_passes(handler, 1)
         # The second cycle dispatches nothing new, so there is no worker to wait
@@ -1913,7 +2081,11 @@ def test_outer_tunnel_failure_marks_the_cached_route_stale_so_the_next_cycle_re_
     tunnel_manager._error_to_raise = SSHTunnelError("Unable to connect to port 22002", SSHTunnelPhase.HOST_CONNECT)
     agent_id = AgentId()
     host_id = HostId()
-    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager) as (handler, provider, host_side_port):
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
         _wait_for_provisioning_passes(handler, 1)
         with handler._remote_hosts_lock:
@@ -1947,7 +2119,11 @@ def test_outer_tunnel_failure_of_this_devices_own_end_keeps_the_cached_route(
     tunnel_manager._error_to_raise = SSHTunnelError("No known_hosts file at /tmp/kh", SSHTunnelPhase.LOCAL_SETUP)
     agent_id = AgentId()
     host_id = HostId()
-    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager) as (handler, provider, host_side_port):
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
         _wait_for_provisioning_passes(handler, 1)
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
@@ -1973,7 +2149,11 @@ def test_retiring_a_route_refreshes_the_provider_listing_before_it_stops_being_r
     agent_id = AgentId()
     host_id = HostId()
     routes_at_reset: list[dict[str, _GatewayRoute]] = []
-    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager) as (handler, provider, host_side_port):
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
 
         def snapshot_routes() -> None:
             with handler._remote_hosts_lock:
@@ -1998,6 +2178,36 @@ def test_retiring_a_route_refreshes_the_provider_listing_before_it_stops_being_r
     assert route_before_move != route_after_move
 
 
+def test_a_host_that_moved_has_only_the_gateways_tunnel_to_its_previous_outer_endpoint_removed(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    tunnel_manager = _RecordingTunnelManager()
+    agent_id = AgentId()
+    host_id = HostId()
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=_SIGNED_LISTENER_PORT) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
+        handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+        removed_before_the_move = list(tunnel_manager._removed_endpoints)
+
+        provider.outer_ssh_info = _MOVED_VPS_OUTER_SSH_INFO
+        handler._run_remote_setup(agent_id, host_id, _MOVED_CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 2)
+
+    removed_by_the_move = tunnel_manager._removed_endpoints[len(removed_before_the_move) :]
+    # The previous outer endpoint first, by exact key, then the stale-tunnel sweep of the new container endpoint,
+    # which is the only kind of endpoint a tunnel to the signed listener is made to.
+    assert removed_by_the_move == [
+        (_VPS_OUTER_SSH_INFO, host_side_port),
+        (_MOVED_CONTAINER_SSH_INFO, host_side_port),
+        (_MOVED_CONTAINER_SSH_INFO, _SIGNED_LISTENER_PORT),
+    ]
+    assert tunnel_manager._removed_agent_ids == []
+
+
 def test_a_move_reported_after_an_outer_tunnel_failure_is_still_followed(
     tmp_path: Path, temp_mngr_ctx: MngrContext
 ) -> None:
@@ -2013,7 +2223,11 @@ def test_a_move_reported_after_an_outer_tunnel_failure_is_still_followed(
     tunnel_manager = _ConfigurableFailureTunnelManager()
     agent_id = AgentId()
     host_id = HostId()
-    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager) as (handler, provider, host_side_port):
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
         _wait_for_provisioning_passes(handler, 1)
 
@@ -2184,7 +2398,11 @@ def test_a_vps_cycle_hands_provisioning_the_tunnel_port_and_later_cycles_announc
     tunnel_manager = _RecordingTunnelManager()
     agent_id = AgentId()
     host_id = HostId()
-    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager) as (handler, _provider, host_side_port):
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        _provider,
+        host_side_port,
+    ):
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
         _wait_for_provisioning_passes(handler, 1)
         announcements_before_provisioned = list(handler._announcements)
@@ -2279,9 +2497,9 @@ def test_an_announcement_the_machine_refuses_is_reported_and_retried_next_cycle(
 
 
 def _announcement_document(command: str) -> dict[str, bytes]:
-    first_line, *lines = machine_command_lines(command)
-    assert first_line.startswith(f"{REMOTE_COMMAND_NAME} {_ANNOUNCE_DEVICE_SUBCOMMAND}")
-    return {name: base64.b64decode(value) for name, value in (line.split(" ", 1) for line in lines[:-1])}
+    lines = machine_command_lines(command)
+    assert lines[0].startswith(f"{REMOTE_COMMAND_NAME} {_ANNOUNCE_DEVICE_SUBCOMMAND}")
+    return machine_command_document(lines)
 
 
 def test_announcing_hands_the_machine_this_computers_record(tmp_path: Path, temp_mngr_ctx: MngrContext) -> None:
@@ -2320,6 +2538,184 @@ def test_announcing_hands_the_machine_this_computers_record(tmp_path: Path, temp
     assert second_record["permissions_override"] == first_record["permissions_override"]
     assert all(entry.is_kept_out_of_logs for entry in outer.recorded)
     assert last_announced_at is not None
+
+
+# What a command that carries the doorway's ``devices/announce`` operation names, and no document's command does.
+_ANNOUNCE_OPERATION_PATH = "doorway/v1/devices/announce"
+
+
+def _record_announced_by_operation(command: str) -> dict[str, JsonValue]:
+    """The record a command that carries the ``devices/announce`` operation sends as its body."""
+    assert _ANNOUNCE_OPERATION_PATH in command
+    lines = command.splitlines()
+    return json.loads(base64.b64decode(lines[lines.index("MNGR_LATCHKEY_BODY_END") - 1]))
+
+
+def _machine_answering_the_announce_operation(stdout: str) -> ScriptedOuter:
+    return ScriptedOuter(
+        result_by_substring={_ANNOUNCE_OPERATION_PATH: CommandResult(stdout=stdout, stderr="", success=True)}
+    )
+
+
+def test_announcing_uses_the_doorways_operation_for_a_machine_whose_last_read_named_it(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    host_id = HostId()
+    record_operations_named_by_machine(manager.plugin_data_dir, host_id, frozenset({"devices.announce", "devices"}))
+    outer = _machine_answering_the_announce_operation(doorway_owner_answer_stdout(200, "application/json", b"{}"))
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        handler._announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT)
+        with handler._remote_hosts_lock:
+            last_announced_at = handler._last_announcement_at_by_host_id.get(str(host_id))
+
+    (command,) = outer.recorded_commands()
+    assert machine_command_lines(command) == []
+    record = _record_announced_by_operation(command)
+    assert set(record) == {"device_id", "hostname", "port", "gateway_password", "permissions_override"}
+    assert (record["device_id"], record["hostname"], record["port"]) == (
+        "desktop-test",
+        "test-laptop",
+        _ASSIGNED_DEVICE_PORT,
+    )
+    assert record["gateway_password"] == manager.derive_gateway_password()
+    assert record["permissions_override"]
+    assert all(entry.is_kept_out_of_logs for entry in outer.recorded)
+    assert last_announced_at is not None
+
+
+def test_announcing_uses_the_document_for_a_machine_whose_last_read_did_not_name_the_operation(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """A doorway that serves other operations and not this one is announced to as a machine with none is."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    host_id = HostId()
+    record_operations_named_by_machine(manager.plugin_data_dir, host_id, frozenset({"snapshot", "credentials.add"}))
+    outer = ScriptedOuter()
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        handler._announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT)
+
+    (command,) = outer.recorded_commands()
+    assert _ANNOUNCE_OPERATION_PATH not in command
+    assert _announcement_document(command)["device_id"] == b"desktop-test"
+
+
+def test_announcing_follows_a_machine_taken_back_to_the_package_since_it_named_the_operation(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """The operation finds no doorway, so the record goes by the document and the machine is recorded as naming nothing."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    host_id = HostId()
+    record_operations_named_by_machine(manager.plugin_data_dir, host_id, frozenset({"devices.announce"}))
+    outer = _machine_answering_the_announce_operation(f"{OUTCOME_NO_DOORWAY_MARKER}\n")
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        handler._announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT)
+        handler._announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT)
+        with handler._remote_hosts_lock:
+            last_announced_at = handler._last_announcement_at_by_host_id.get(str(host_id))
+
+    refused_operation, first_document, second_document = outer.recorded_commands()
+    assert _ANNOUNCE_OPERATION_PATH in refused_operation
+    assert json.loads(_announcement_document(first_document)["device_record_json"])["port"] == _ASSIGNED_DEVICE_PORT
+    assert _ANNOUNCE_OPERATION_PATH not in second_document
+    assert operations_named_by_machine(manager.plugin_data_dir, host_id) == frozenset()
+    assert last_announced_at is not None
+
+
+def test_announcing_follows_a_doorway_that_stopped_serving_the_operation_since_it_named_it(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """The doorway serves nothing at the operation's path, so the record goes by the document, and only that operation is forgotten."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    host_id = HostId()
+    record_operations_named_by_machine(
+        manager.plugin_data_dir, host_id, frozenset({"devices.announce", "credentials.add", "policy.route"})
+    )
+    not_served = json.dumps({"code": "NOT_FOUND", "error": "The doorway serves nothing at that path.", "detail": None})
+    outer = _machine_answering_the_announce_operation(
+        doorway_owner_answer_stdout(404, "application/json", not_served.encode())
+    )
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        with _captured_log_records() as captured:
+            handler._try_announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT)
+        with handler._remote_hosts_lock:
+            last_announced_at = handler._last_announcement_at_by_host_id.get(str(host_id))
+        handler._announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT + 1)
+
+    unserved_operation, first_document, second_document = outer.recorded_commands()
+    assert _ANNOUNCE_OPERATION_PATH in unserved_operation
+    assert json.loads(_announcement_document(first_document)["device_record_json"])["port"] == _ASSIGNED_DEVICE_PORT
+    assert _error_messages_mentioning(captured, host_id) == []
+    assert last_announced_at is not None
+    assert _ANNOUNCE_OPERATION_PATH not in second_document
+    assert operations_named_by_machine(manager.plugin_data_dir, host_id) == frozenset(
+        {"credentials.add", "policy.route"}
+    )
+
+
+def test_an_announcement_the_doorway_refuses_is_this_steps_failure_and_not_raised(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    host_id = HostId()
+    record_operations_named_by_machine(manager.plugin_data_dir, host_id, frozenset({"devices.announce"}))
+    outer = _machine_answering_the_announce_operation(doorway_owner_answer_stdout(500, "application/json", b"{}"))
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        with _captured_log_records() as captured:
+            handler._try_announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT)
+        with handler._remote_hosts_lock:
+            last_announced_at = handler._last_announcement_at_by_host_id.get(str(host_id))
+
+    (error_message,) = _error_messages_mentioning(captured, host_id)
+    assert "status 500" in error_message
+    assert manager.derive_gateway_password() not in error_message
+    assert len(outer.recorded) == 1
+    assert last_announced_at is None
 
 
 def test_discovery_handler_tears_down_tunnel_for_stopped_host(tmp_path: Path, temp_mngr_ctx: MngrContext) -> None:
@@ -2730,6 +3126,11 @@ def _outer_host_auth_error(paramiko_error: paramiko.AuthenticationException) -> 
         ),
         pytest.param(SSHTunnelError("No SSH key file", SSHTunnelPhase.LOCAL_SETUP), False, id="tunnel-local-setup"),
         pytest.param(RemoteGatewayError("Malformed permissions file"), False, id="remote-gateway-error-alone"),
+        pytest.param(
+            DoorwayRepositoryNotReadError("Failed to install doorway from the release repository's stable channel"),
+            True,
+            id="doorway-repository-not-read",
+        ),
         pytest.param(HostNotFoundError(ProviderInstanceName("p"), HostId()), False, id="host-not-found"),
         pytest.param(ProviderNotAuthorizedError(ProviderInstanceName("aws")), False, id="provider-not-authorized"),
         pytest.param(
@@ -3448,34 +3849,56 @@ class _ScriptedMachineHandler(LatchkeyDiscoveryHandler):
         return cast(ProviderInstanceInterface, self.provider)
 
 
-def test_a_pass_that_provisions_a_machine_drops_the_record_that_it_was_newer(
-    tmp_path: Path, temp_mngr_ctx: MngrContext
-) -> None:
-    """A machine taken back to this build's generation returns to normal with the next pass that reaches it."""
+@contextmanager
+def _handler_over_scripted_machine(
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    machine: ScriptedOuter,
+    doorway_package_directory: Path | None = None,
+    doorway_source: DoorwaySource = DEFAULT_DOORWAY_SOURCE,
+) -> Generator[_ScriptedMachineHandler, None, None]:
+    """A handler over a new desktop latchkey directory, whose every host's machine is ``machine``."""
     latchkey_directory = tmp_path / "desktop-latchkey"
     latchkey_directory.mkdir()
     manager = Latchkey(
         latchkey_directory=latchkey_directory, latchkey_binary=str(_make_fake_latchkey_binary(tmp_path))
     )
-    newer_answer = CommandResult(stdout=f"{OUTCOME_MACHINE_NEWER_MARKER}\n", stderr="", success=True)
-    machine = ScriptedOuter(
-        result_by_substring={"addr show docker0": newer_answer}, container_extra_hosts=(OUTER_HOST_EXTRA_HOST,)
-    )
-    agent_id = AgentId()
-    host_id = HostId()
-    ssh_info = RemoteSSHInfo(user="root", host="192.0.2.1", port=2222, key_path=tmp_path / "k")
     with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
-        handler = _ScriptedMachineHandler(
+        yield _ScriptedMachineHandler(
             latchkey=manager,
             tunnel_manager=_RecordingTunnelManager(),
             concurrency_group=cg,
             mngr_ctx=temp_mngr_ctx,
             device=_DEVICE,
             provider=_ScriptedMachineProvider(outer=machine),
+            doorway_package_directory=doorway_package_directory,
+            doorway_source=doorway_source,
         )
-        _mark_provisioning_in_flight(handler, agent_id, host_id)
-        handler._run_remote_gateway_provisioning(agent_id, host_id, ssh_info, "imbue_cloud", None)
-        is_recorded_while_newer = is_machine_recorded_as_newer(manager.plugin_data_dir, host_id)
+
+
+def _run_provisioning_pass(
+    handler: _ScriptedMachineHandler, tmp_path: Path, agent_id: AgentId, host_id: HostId
+) -> None:
+    """One provisioning pass for the agent's host, as discovery dispatches it."""
+    ssh_info = RemoteSSHInfo(user="root", host="192.0.2.1", port=2222, key_path=tmp_path / "k")
+    _mark_provisioning_in_flight(handler, agent_id, host_id)
+    handler._run_remote_gateway_provisioning(agent_id, host_id, ssh_info, "imbue_cloud", None)
+
+
+def test_a_pass_that_provisions_a_machine_drops_the_record_that_it_was_newer(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """A machine taken back to this build's generation returns to normal with the next pass that reaches it."""
+    newer_answer = CommandResult(stdout=f"{OUTCOME_MACHINE_NEWER_MARKER}\n", stderr="", success=True)
+    machine = ScriptedOuter(
+        result_by_substring={"addr show docker0": newer_answer}, container_extra_hosts=(OUTER_HOST_EXTRA_HOST,)
+    )
+    agent_id = AgentId()
+    host_id = HostId()
+    with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine) as handler:
+        plugin_data_dir = handler.latchkey.plugin_data_dir
+        _run_provisioning_pass(handler, tmp_path, agent_id, host_id)
+        is_recorded_while_newer = is_machine_recorded_as_newer(plugin_data_dir, host_id)
         commands_while_newer = list(machine.recorded_commands())
         uploads_while_newer = list(machine.written)
         is_provisioned_while_newer = handler._is_provisioned(host_id)
@@ -3483,17 +3906,186 @@ def test_a_pass_that_provisions_a_machine_drops_the_record_that_it_was_newer(
         # The machine is taken back to this build's generation, and its host stops and starts.
         machine.result_by_substring = {}
         handler._tear_down_stopped_agent(agent_id, host_id)
-        _mark_provisioning_in_flight(handler, agent_id, host_id)
-        handler._run_remote_gateway_provisioning(agent_id, host_id, ssh_info, "imbue_cloud", None)
+        _run_provisioning_pass(handler, tmp_path, agent_id, host_id)
 
     assert is_recorded_while_newer
     # The one command that found out, and nothing uploaded.
     assert len(commands_while_newer) == 1
     assert uploads_while_newer == []
     assert not is_provisioned_while_newer
-    assert not is_machine_recorded_as_newer(manager.plugin_data_dir, host_id)
+    assert not is_machine_recorded_as_newer(plugin_data_dir, host_id)
     assert any("apply-state" in command for command in machine.recorded_commands())
     assert handler._is_provisioned(host_id)
+
+
+def test_a_pass_installs_the_doorway_from_the_directory_the_handler_was_given(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """A machine marked for the doorway gets the package the directory holds for it, read at each pass."""
+    machine = ScriptedOuter(machine_generation=2)
+    host_id = HostId()
+    package_directory = write_doorway_package_directory(tmp_path / "doorway-package")
+    with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine, package_directory) as handler:
+        _run_provisioning_pass(handler, tmp_path, AgentId(), host_id)
+
+    uploaded_path = f"/tmp/{doorway_test_package_filename('amd64')}"
+    assert [(entry.path, entry.content) for entry in machine.written] == [
+        (uploaded_path, DOORWAY_TEST_PACKAGE_CONTENT)
+    ]
+    assert any(
+        command.startswith(
+            f"_dw_repository=release\n_dw_channel=stable\n_dw_local_package='{uploaded_path}'\n"
+            f"_dw_local_package_version='{DOORWAY_TEST_PACKAGE_VERSION}'\n"
+        )
+        for command in machine.recorded_commands()
+    )
+    assert handler._is_provisioned(host_id)
+    assert not is_machine_recorded_as_newer(handler.latchkey.plugin_data_dir, host_id)
+
+
+def test_a_pass_has_the_installer_follow_the_repository_and_channel_the_handler_was_given(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """A directory with no package, as a packaged app ships: the machine takes the doorway from the handler's source."""
+    machine = ScriptedOuter(machine_generation=2)
+    host_id = HostId()
+    package_directory = write_doorway_package_directory(tmp_path / "machine-package", package_architectures=())
+    source = DoorwaySource(repository=DoorwayRepository.DEV, channel=DoorwayChannel.ALPHA)
+    with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine, package_directory, source) as handler:
+        _run_provisioning_pass(handler, tmp_path, AgentId(), host_id)
+
+    assert machine.written == []
+    assert any(
+        command.startswith("_dw_repository=dev\n_dw_channel=alpha\n_dw_local_package=''\n")
+        for command in machine.recorded_commands()
+    )
+    assert handler._is_provisioned(host_id)
+
+
+def test_a_pass_without_the_doorways_package_leaves_a_doorway_machine_alone_as_a_newer_one(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """A forward that was given no package cannot install the doorway, so it records the machine and sends it nothing more."""
+    machine = ScriptedOuter(machine_generation=2)
+    host_id = HostId()
+    with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine) as handler:
+        _run_provisioning_pass(handler, tmp_path, AgentId(), host_id)
+
+    assert is_machine_recorded_as_newer(handler.latchkey.plugin_data_dir, host_id)
+    assert len(machine.recorded_commands()) == 1
+    assert machine.written == []
+    assert not handler._is_provisioned(host_id)
+
+
+def test_a_pass_fails_when_the_doorways_package_directory_holds_no_package(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    machine = ScriptedOuter(machine_generation=2)
+    host_id = HostId()
+    (tmp_path / "empty-directory").mkdir()
+    with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine, tmp_path / "empty-directory") as handler:
+        with pytest.raises(DoorwayPackageError, match="Cannot read the doorway package's manifest"):
+            _run_provisioning_pass(handler, tmp_path, AgentId(), host_id)
+
+    assert machine.written == []
+    assert not is_machine_recorded_as_newer(handler.latchkey.plugin_data_dir, host_id)
+
+
+# A gateway this object's creator runs.
+
+
+def test_a_latchkey_whose_creator_runs_the_gateway_answers_that_port_and_spawns_nothing(tmp_path: Path) -> None:
+    """The doorway is its embedder's to start: this object reports its port and neither spawns nor prepares anything."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    port = allocate_free_port("127.0.0.1")
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary), external_gateway_port=port)
+    manager.initialize()
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        answered_port = manager.start_gateway(cg)
+        is_running = manager.is_gateway_running
+        manager.stop_gateway()
+
+    assert answered_port == port
+    assert is_running
+    # A spawn writes both before it starts anything.
+    assert not default_permissions_path(manager.plugin_data_dir).exists()
+    assert not (tmp_path / "extensions").exists()
+
+
+def test_a_latchkey_whose_creator_runs_the_gateway_still_requires_initialize(tmp_path: Path) -> None:
+    manager = Latchkey(
+        latchkey_directory=tmp_path, latchkey_binary="/nonexistent/latchkey", external_gateway_port=1989
+    )
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        with pytest.raises(LatchkeyNotInitializedError):
+            manager.start_gateway(cg)
+
+
+def test_prepare_gateway_directory_writes_what_a_gateway_reads_as_it_starts(tmp_path: Path) -> None:
+    """Whoever starts the gateway calls this first, the doorway's starter included."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary), external_gateway_port=1989)
+    manager.initialize()
+
+    default_permissions = manager.prepare_gateway_directory()
+
+    assert default_permissions == default_permissions_path(manager.plugin_data_dir)
+    assert json.loads(default_permissions.read_text()) == {"rules": []}
+    extensions_dir = tmp_path / "extensions"
+    assert (extensions_dir / "services.json").is_file()
+    assert (extensions_dir / "workspace_permissions.json").is_file()
+    assert json.loads((tmp_path / "config.json").read_text())["settings"]["hideBuiltinServices"] == list(
+        HIDDEN_BUILTIN_SERVICES
+    )
+
+
+def test_prepare_gateway_directory_leaves_an_existing_default_permissions_file_alone(tmp_path: Path) -> None:
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    default_permissions = default_permissions_path(manager.plugin_data_dir)
+    default_permissions.parent.mkdir(parents=True, exist_ok=True)
+    default_permissions.write_text('{"rules": [{"custom-scope": ["custom-perm"]}]}')
+
+    manager.prepare_gateway_directory()
+
+    assert default_permissions.read_text() == '{"rules": [{"custom-scope": ["custom-perm"]}]}'
+
+
+def test_build_gateway_environment_names_what_a_gateway_over_the_directory_is_started_with(tmp_path: Path) -> None:
+    """The doorway reads the values the gateway reads, from the same names."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary), device=_DEVICE)
+    manager.initialize()
+    manager.prepare_gateway_directory()
+
+    environment = manager.build_gateway_environment(41877)
+
+    assert environment["LATCHKEY_GATEWAY_LISTEN_HOST"] == "127.0.0.1"
+    assert environment["LATCHKEY_GATEWAY_LISTEN_PORT"] == "41877"
+    assert environment["LATCHKEY_DIRECTORY"] == str(tmp_path)
+    assert environment["LATCHKEY_PERMISSIONS_CONFIG"] == str(default_permissions_path(manager.plugin_data_dir))
+    assert environment["LATCHKEY_GATEWAY_LISTEN_PASSWORD"] == manager.derive_gateway_password()
+    assert environment["LATCHKEY_EXTENSION_PERMISSIONS_ROOT"] == str(manager.plugin_data_dir)
+    assert environment["LATCHKEY_EXTENSION_LOCAL_DEVICE_ID"] == str(_DEVICE.device_id)
+    assert environment["LATCHKEY_ENCRYPTION_KEY"] == load_or_create_encryption_key(tmp_path).get_secret_value()
+
+
+def test_the_secrets_in_a_gateways_environment_are_its_password_and_its_key(tmp_path: Path) -> None:
+    """What is reported of a gateway that failed to start is redacted of both."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    manager.prepare_gateway_directory()
+
+    environment = manager.build_gateway_environment(41877)
+
+    assert set(secrets_in_gateway_environment(environment)) == {
+        environment["LATCHKEY_GATEWAY_LISTEN_PASSWORD"],
+        environment["LATCHKEY_ENCRYPTION_KEY"],
+    }
+    assert manager.derive_gateway_password() in secrets_in_gateway_environment(environment)
+    assert secrets_in_gateway_environment({"PATH": "/usr/bin"}) == ()
 
 
 def test_provisioning_pass_logs_how_many_hosts_are_provisioning_concurrently(
@@ -3971,6 +4563,18 @@ def test_auth_list_degrades_to_empty_mapping_when_binary_missing(tmp_path: Path)
     assert latchkey.auth_list(is_offline=True) == {}
 
 
+def test_read_auth_list_tells_a_list_that_could_not_be_read_from_an_empty_one(tmp_path: Path) -> None:
+    failing = Latchkey(
+        latchkey_directory=tmp_path,
+        latchkey_binary=str(_make_auth_list_binary(tmp_path, payload_json="{}", exit_code=1)),
+    )
+    missing = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(tmp_path / "does-not-exist"))
+
+    for unreadable in (failing, missing):
+        with pytest.raises(LatchkeyAuthListError):
+            unreadable.read_auth_list(is_offline=True)
+
+
 def test_auth_browser_reports_success_on_zero_exit(tmp_path: Path) -> None:
     binary = _make_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
@@ -3989,6 +4593,26 @@ def test_auth_browser_reports_failure_on_non_zero_exit(tmp_path: Path) -> None:
 
     assert is_success is False
     assert detail == "user cancelled"
+
+
+def test_auth_browser_is_ended_when_the_shutdown_event_it_was_given_is_set(tmp_path: Path) -> None:
+    """How an embedder ends a sign-in its user abandoned: latchkey itself waits on the user."""
+    started_path = tmp_path / "started"
+    binary = tmp_path / "waiting-latchkey"
+    binary.write_text(f"#!/bin/sh\ntouch {started_path}\nexec sleep 600\n")
+    binary.chmod(0o755)
+    shutdown_event = ShutdownEvent.build_root()
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary), shutdown_event=shutdown_event)
+    outcomes: list[tuple[bool, str]] = []
+
+    with ConcurrencyGroup(name="ended-sign-in") as group:
+        thread = group.start_new_thread(target=lambda: outcomes.append(latchkey.auth_browser("slack")), name="sign-in")
+        wait_for(started_path.exists, timeout=20.0)
+        shutdown_event.set()
+        thread.join(timeout=20.0)
+
+    ((is_success, _detail),) = outcomes
+    assert is_success is False
 
 
 def test_auth_browser_uses_auth_browser_subcommand(tmp_path: Path) -> None:

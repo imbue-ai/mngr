@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const paths = require('./paths');
 const { BUNDLED_UV_ENV } = require('./bundled-uv-env');
+const { doorwayEnv } = require('./doorway-env');
 const { getBuildMetadata } = require('./build-metadata');
 const { createRotatingLogStream } = require('./log-rotation');
 const { formatTimestampedLine, createLineSplitter } = require('./log-timestamp');
@@ -60,6 +61,16 @@ function latchkeyCurlEnv() {
     return {};
   }
   return { LATCHKEY_CURL: router };
+}
+
+/** Where this build's doorway is, for the backend (see doorway-env.js). */
+function shellDoorwayEnv() {
+  return doorwayEnv({
+    isDev: paths.isDev(),
+    monorepoRoot: paths.getMonorepoRoot(),
+    resourcesDir: paths.getResourcesDir(),
+    env: process.env,
+  });
 }
 
 /**
@@ -357,6 +368,7 @@ function startBackend(
           MINDS_RELEASE_ID: releaseId,
           MINDS_GIT_SHA: gitSha,
           ...latchkeyCurlEnv(),
+          ...shellDoorwayEnv(),
           ...latchkeyCaBundleEnv(caBundlePath),
           ...pythonCaBundleEnv(caBundlePath),
           ...profileFileEnv(profilePath),
@@ -439,6 +451,7 @@ function startBackend(
           MINDS_RELEASE_ID: releaseId,
           MINDS_GIT_SHA: gitSha,
           ...latchkeyCurlEnv(),
+          ...shellDoorwayEnv(),
           ...latchkeyCaBundleEnv(caBundlePath),
           ...pythonCaBundleEnv(caBundlePath),
           // How an agent brings this install up in the background when it
@@ -640,8 +653,13 @@ function startBackend(
   });
 }
 
+// How long the backend gets to stop before it is killed. A stop that goes well
+// takes 5 to 6.5 seconds: the backend waits for `mngr forward` to exit, and then
+// the Python interpreter spends 1.5 to 3.5 seconds on its own shutdown.
+const BACKEND_SHUTDOWN_GRACE_MS = 10000;
+
 /**
- * Shut down the backend process gracefully (SIGTERM, then SIGKILL after 5s).
+ * Shut down the backend process gracefully (SIGTERM, then SIGKILL after BACKEND_SHUTDOWN_GRACE_MS).
  */
 function shutdown() {
   return new Promise((resolve) => {
@@ -685,7 +703,7 @@ function shutdown() {
           resolve();
         }
       }, 500);
-    }, 5000);
+    }, BACKEND_SHUTDOWN_GRACE_MS);
   });
 }
 

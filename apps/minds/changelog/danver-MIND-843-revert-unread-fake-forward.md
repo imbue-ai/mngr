@@ -1,0 +1,1 @@
+Test-only (MIND-843): `answering_forward` in `desktop_client/testing.py` no longer makes an unread copy of each response. Only a test that ran the real `mngr forward` app through it needed one, and that test no longer exists.

@@ -30,6 +30,7 @@ the walk testable.
 from collections.abc import Callable
 from collections.abc import Mapping
 from enum import auto
+from typing import Final
 from urllib.parse import urlsplit
 
 from loguru import logger
@@ -131,6 +132,12 @@ def _string_field(document: Mapping[str, JsonValue], name: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+# How many of the authorization servers an MCP server lists are asked for their metadata. A server lists one, or
+# a few. The list is written by a server an agent named, and each entry is up to three documents read over the
+# network, so what a longer list holds beyond this is left unread.
+MAX_AUTHORIZATION_SERVERS_READ: Final[int] = 5
+
+
 def published_authorization_servers(
     mcp_endpoint: str, fetch_json: FetchJson
 ) -> tuple[PublishedAuthorizationServer, ...] | None:
@@ -139,7 +146,8 @@ def published_authorization_servers(
     ``None`` when there is no protected resource metadata, when it names no
     authorization server, or when none of the named servers has readable
     metadata of its own: in each case there is nothing to check a login flow
-    against. A server whose metadata lacks an endpoint is skipped, not refused;
+    against. A server whose metadata lacks an endpoint is skipped, not refused,
+    and so is one listed after the first ``MAX_AUTHORIZATION_SERVERS_READ``;
     the caller compares against what was readable.
     """
     resource_metadata = _first_object(fetch_json, protected_resource_metadata_urls(mcp_endpoint))
@@ -148,11 +156,15 @@ def published_authorization_servers(
     issuers = resource_metadata.get("authorization_servers")
     if not isinstance(issuers, list):
         return None
+    named_issuers = [issuer for issuer in issuers if isinstance(issuer, str) and issuer]
     published: list[PublishedAuthorizationServer] = []
-    for issuer in issuers:
-        if not isinstance(issuer, str) or not issuer:
+    for issuer in named_issuers[:MAX_AUTHORIZATION_SERVERS_READ]:
+        try:
+            metadata_urls = authorization_server_metadata_urls(issuer)
+        except ValueError:
+            logger.info("Authorization server {} named by {} is not a URL", issuer, mcp_endpoint)
             continue
-        server_metadata = _first_object(fetch_json, authorization_server_metadata_urls(issuer))
+        server_metadata = _first_object(fetch_json, metadata_urls)
         if server_metadata is None:
             logger.info("Authorization server {} named by {} publishes no readable metadata", issuer, mcp_endpoint)
             continue
@@ -184,7 +196,14 @@ def _normalized_url(url: str) -> tuple[str, str, str, str]:
 
 
 def _is_same_endpoint(requested: str, published: str | None) -> bool:
-    return published is not None and _normalized_url(requested) == _normalized_url(published)
+    if published is None:
+        return False
+    try:
+        published_parts = _normalized_url(published)
+    except ValueError:
+        logger.debug("A published endpoint is not a URL, so no request names it: {}", published)
+        return False
+    return _normalized_url(requested) == published_parts
 
 
 def verify_mcp_login(

@@ -27,6 +27,9 @@ _BACKUP_CODE_PATH_CANDIDATES: Final[tuple[str, ...]] = (
     "libs/host_backup",
 )
 RESTIC_ENV_PATH: Final[str] = "data/.secrets/restic.env"
+# The stamp in the name of a restic.env kept aside, ``restic.env.<stamp>`` in a workspace and
+# ``<agent id>.env.<stamp>`` on this computer: safe in a file name, sortable, UTC.
+ENV_ARCHIVE_TIMESTAMP_FORMAT: Final[str] = "%Y%m%dT%H%M%SZ"
 GIT_IDENTITY: Final[tuple[str, ...]] = (
     "-c",
     "user.name=minds-backup-update",

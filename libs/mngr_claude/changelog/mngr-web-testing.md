@@ -1,0 +1,1 @@
+The release test `test_claude_thinking_signatures_carry_the_block_kind` is marked flaky: a turn asked to think before answering recorded no thinking block in one run, which is the model's choice and not a change to the signature the test pins. Nothing a user sees changes.

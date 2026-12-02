@@ -2,6 +2,7 @@ from imbue.minds.desktop_client.backend_resolver import ServiceShareKind
 from imbue.minds.desktop_client.conftest import make_agents_json
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
 from imbue.minds.desktop_client.conftest import make_service_log
+from imbue.minds.desktop_client.share_targets import MACHINE_ORIGIN_SERVICE
 from imbue.minds.desktop_client.share_targets import ShareTargets
 from imbue.minds.desktop_client.share_targets import WHOLE_MACHINE_SERVICE
 from imbue.minds.desktop_client.share_targets import build_share_push_targets
@@ -221,3 +222,30 @@ def test_resolve_share_push_targets_omits_targets_while_a_grantable_target_has_n
 
     assert push_targets.targets == {}
     assert push_targets.as_push_fields() == {"workspace_name": "Alpha"}
+
+
+def test_the_machine_origin_is_nothing_to_open_or_to_share_whatever_kind_is_announced_for_it() -> None:
+    """The origin of the doorway's signed listener carries its owner's signed requests and nothing else."""
+    announced_kinds = (None, ServiceShareKind.INTERNAL, ServiceShareKind.SYSTEM, ServiceShareKind.APP)
+
+    for announced_kind in announced_kinds:
+        targets = split_share_targets(
+            ["system_interface", "machine", "web"],
+            {} if announced_kind is None else {"machine": announced_kind},
+        )
+
+        assert MACHINE_ORIGIN_SERVICE == "machine"
+        assert targets.per_app_services == ("web",), announced_kind
+
+
+def test_the_machine_origins_label_is_among_no_share_targets_labels() -> None:
+    """A recipient's listing is built from the labels pushed, and must never link to the machine origin."""
+    service_log = make_service_log("web", "http://127.0.0.1:9001", label="web-ab12") + make_service_log(
+        "machine", "http://host.docker.internal:1990", label="machine-cd34"
+    )
+    resolver = make_resolver_with_data(
+        agents_json=make_agents_json(_AGENT_ID), service_logs={str(_AGENT_ID): service_log}
+    )
+
+    assert resolve_share_target_labels(resolver, _AGENT_ID) == {"web": "web-ab12"}
+    assert "machine" not in resolve_share_push_targets(resolver, _AGENT_ID).targets

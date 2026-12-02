@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import m from "mithril";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ForwardPageActionKind, ForwardPageContext } from "../../models/forwardPages";
+import type {
+  DirectFrameContext,
+  ForwardPageActionKind,
+  ForwardPageContext,
+  ForwardPageNotice,
+} from "../../models/forwardPages";
 import {
   FORWARD_PAGE_SPINNER_ONLY_MS,
+  directFrameNotice,
   forwardPageNotice,
   isNoticeSpinnerOnly,
   parseForwardPageMessage,
@@ -18,16 +24,15 @@ const BROWSER: ForwardPageContext = { isRestartAppAvailable: false, isWorkspaceL
 const EARLY_MS = FORWARD_PAGE_SPINNER_ONLY_MS / 2;
 const LATER_MS = 0;
 
-/** Mount the overlay for the message a proxy page posts, `msUntilExplained`
- * before its spinner-only seconds end, as the frame does. */
-function mountForMessage(
-  data: Record<string, unknown>,
-  context: ForwardPageContext,
-  msUntilExplained: number,
-): { root: HTMLElement; actions: ForwardPageActionKind[] } {
-  const message = parseForwardPageMessage({ type: "mngr-forward:page", details: "", ...data });
-  if (message?.kind !== "report") throw new Error("not a page report");
-  const notice = forwardPageNotice(message.report, context);
+interface MountedOverlay {
+  root: HTMLElement;
+  /** The actions pressed, in order. */
+  actions: ForwardPageActionKind[];
+}
+
+/** Mount the overlay for `notice`, `msUntilExplained` before its spinner-only
+ * seconds end, as the frame does. */
+function mountNotice(notice: ForwardPageNotice, msUntilExplained: number): MountedOverlay {
   const actions: ForwardPageActionKind[] = [];
   const root = mountInBody(() =>
     m(ForwardPageOverlay, {
@@ -38,6 +43,24 @@ function mountForMessage(
     }),
   );
   return { root, actions };
+}
+
+/** Mount the overlay for the message a proxy page posts. */
+function mountForMessage(
+  data: Record<string, unknown>,
+  context: ForwardPageContext,
+  msUntilExplained: number,
+): MountedOverlay {
+  const message = parseForwardPageMessage({ type: "mngr-forward:page", details: "", ...data });
+  if (message?.kind !== "report") throw new Error("not a page report");
+  return mountNotice(forwardPageNotice(message.report, context), msUntilExplained);
+}
+
+/** Mount the overlay for a frame that loads the workspace's own address. */
+function mountForDirectFrame(context: DirectFrameContext, msUntilExplained: number): MountedOverlay {
+  const notice = directFrameNotice(context);
+  if (notice === null) throw new Error("no notice for this workspace");
+  return mountNotice(notice, msUntilExplained);
 }
 
 afterEach(() => {
@@ -126,5 +149,62 @@ describe("ForwardPageOverlay", () => {
 
     expect(root.querySelector(".spinner")).not.toBeNull();
     expect(root.textContent?.trim()).toBe("Loading workspace");
+  });
+});
+
+describe("ForwardPageOverlay over a frame that loads the workspace's own address", () => {
+  it("says nothing over a workspace that may answer", () => {
+    for (const liveness of ["RUNNING", "UNKNOWN", ""]) {
+      expect(directFrameNotice({ isListLoaded: true, liveness, isStartOffered: true })).toBeNull();
+    }
+  });
+
+  it("says a stopped workspace is stopped at once, and offers to start it", () => {
+    const { root, actions } = mountForDirectFrame(
+      { isListLoaded: true, liveness: "STOPPED", isStartOffered: true },
+      EARLY_MS,
+    );
+
+    expect(root.querySelector(".spinner")).toBeNull();
+    expect(root.textContent).toContain("This workspace is stopped");
+    expect(primaryButtonLabels(root)).toEqual(["Start workspace"]);
+    buttonLabelled(root, "Start workspace").click();
+    buttonLabelled(root, "Back to workspaces").click();
+    expect(actions).toEqual(["start-workspace", "back-to-workspaces"]);
+    expect(() => buttonLabelled(root, "Report a bug")).toThrow();
+  });
+
+  it("offers no start for a stop that is not the owner's to end, or one still under way", () => {
+    const held = mountForDirectFrame({ isListLoaded: true, liveness: "STOPPED", isStartOffered: false }, EARLY_MS);
+    expect(held.root.textContent).toContain("This workspace is stopped");
+    expect(() => buttonLabelled(held.root, "Start workspace")).toThrow();
+    expect(buttonLabelled(held.root, "Back to workspaces")).toBeDefined();
+
+    const stopping = mountForDirectFrame({ isListLoaded: true, liveness: "STOPPING", isStartOffered: true }, EARLY_MS);
+    expect(stopping.root.textContent).toContain("This workspace is stopping");
+    expect(() => buttonLabelled(stopping.root, "Start workspace")).toThrow();
+  });
+
+  it("shows a workspace that is starting as a wait, with nothing to press", () => {
+    const { root } = mountForDirectFrame({ isListLoaded: true, liveness: "STARTING", isStartOffered: true }, LATER_MS);
+
+    expect(root.querySelector(".spinner")).not.toBeNull();
+    expect(root.textContent?.trim()).toBe("Starting workspace");
+    expect(root.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  it("waits for the list, then waits out the spinner-only seconds before calling a workspace unlisted", () => {
+    const unread = mountForDirectFrame({ isListLoaded: false, liveness: null, isStartOffered: false }, LATER_MS);
+    expect(unread.root.querySelector(".spinner")).not.toBeNull();
+    expect(unread.root.textContent?.trim()).toBe("Loading workspace");
+
+    const unlisted: DirectFrameContext = { isListLoaded: true, liveness: null, isStartOffered: false };
+    expect(mountForDirectFrame(unlisted, EARLY_MS).root.textContent?.trim()).toBe("Loading workspace");
+
+    const { root, actions } = mountForDirectFrame(unlisted, LATER_MS);
+    expect(root.textContent).toContain("This workspace isn't in your workspaces list. It may have been removed.");
+    expect(() => buttonLabelled(root, "Report a bug")).toThrow();
+    buttonLabelled(root, "Back to workspaces").click();
+    expect(actions).toEqual(["back-to-workspaces"]);
   });
 });

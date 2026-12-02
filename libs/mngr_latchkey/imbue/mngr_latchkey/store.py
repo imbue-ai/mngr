@@ -31,7 +31,7 @@ host id we replace the opaque file with a symlink pointing at the
 canonical host-keyed path. This indirection lets us mint and inject the
 JWT before the host id is known (no flaky post-create ``mngr
 provision`` step) while keeping the canonical permissions file at the
-host-id path that ``LatchkeyPermissionGrantHandler`` already writes to.
+host-id path that a grant is written to.
 
 The owner record and the permissions files are written atomically (write
 to ``.tmp``, chmod, rename). The lock file is written by nobody here: it
@@ -46,9 +46,12 @@ is what :attr:`Latchkey.plugin_data_dir` returns.
 import os
 import sqlite3
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
+from filelock import FileLock
 from filelock import ReadWriteLock
 from filelock import Timeout
 from loguru import logger
@@ -390,6 +393,68 @@ def permissions_path_for_host(data_dir: Path, host_id: HostId) -> Path:
     return data_dir / _HOSTS_DIR_NAME / str(host_id) / _PERMISSIONS_FILENAME
 
 
+_HOST_POLICY_LOCK_FILENAME: Final[str] = "latchkey_permissions.lock"
+# Far longer than any holder keeps the lock: each reads one small file and writes it back.
+_HOST_POLICY_LOCK_TIMEOUT_SECONDS: Final[float] = 30.0
+
+
+def host_policy_lock_path(data_dir: Path, host_id: HostId) -> Path:
+    """Return the path of the lock held while ``host_id``'s permissions file is read and written back."""
+    return data_dir / _HOSTS_DIR_NAME / str(host_id) / _HOST_POLICY_LOCK_FILENAME
+
+
+@contextmanager
+def host_policy_lock(data_dir: Path, host_id: HostId) -> Generator[None, None, None]:
+    """Hold ``host_id``'s permissions file for one change that reads it and writes back what it computed from the read.
+
+    Every such change this package makes takes it, in whichever thread or
+    process it runs. Two of them then
+    never start from the same read, where the later write would undo the
+    earlier one. The gateway's own writes of the file are another process's
+    and do not take it.
+
+    The thread that holds it takes it again at once, so a change may call
+    another that takes it. It is never to be held across an exchange with a
+    machine: every other change of the host's file waits for as long.
+
+    Raises:
+        LatchkeyStoreError: when the lock cannot be created, or is still held
+            by something else when the wait for it runs out.
+    """
+    with _host_policy_lock_waiting_at_most(data_dir, host_id, _HOST_POLICY_LOCK_TIMEOUT_SECONDS):
+        yield
+
+
+@contextmanager
+def _host_policy_lock_waiting_at_most(
+    data_dir: Path, host_id: HostId, timeout_seconds: float
+) -> Generator[None, None, None]:
+    """:func:`host_policy_lock`, giving up after ``timeout_seconds``."""
+    lock_path = host_policy_lock_path(data_dir, host_id)
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise LatchkeyStoreError(f"Failed to create the directory of host {host_id} at {lock_path.parent}: {e}") from e
+    # One lock object for each path in a process, whose state is each thread's own: that is what lets the
+    # holding thread take the lock again while every other thread waits for it as another process does.
+    lock = FileLock(str(lock_path), is_singleton=True)
+    try:
+        lock.acquire(timeout=timeout_seconds)
+    except Timeout as e:
+        raise LatchkeyStoreError(
+            f"The permissions of host {host_id} were still being changed by something else after "
+            f"{timeout_seconds:g}s (lock at {lock_path})"
+        ) from e
+    except OSError as e:
+        raise LatchkeyStoreError(
+            f"Failed to take the lock on the permissions of host {host_id} at {lock_path}: {e}"
+        ) from e
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def desktop_egress_rules_path_for_host(data_dir: Path, host_id: HostId) -> Path:
     """Return the path to this computer's copy of a remote host's desktop egress rules file."""
     return data_dir / _HOSTS_DIR_NAME / str(host_id) / DESKTOP_EGRESS_RULES_FILENAME
@@ -403,6 +468,29 @@ MACHINE_POLICY_RECORD_FILENAME: Final[str] = "machine-policy-record.json"
 def machine_policy_record_path(data_dir: Path, host_id: HostId) -> Path:
     """Return the path to the record of what ``host_id``'s machine last said of the policy it holds."""
     return data_dir / _HOSTS_DIR_NAME / str(host_id) / MACHINE_POLICY_RECORD_FILENAME
+
+
+# The owner operations a host's machine named at this computer's last read of
+# it (see :mod:`imbue.mngr_latchkey.remote.credentials`). A file of its own,
+# because the policy record beside it is dropped by pushes that say nothing of
+# which operations the machine serves.
+MACHINE_OPERATIONS_RECORD_FILENAME: Final[str] = "machine-operations-record.json"
+
+
+def machine_operations_record_path(data_dir: Path, host_id: HostId) -> Path:
+    """Return the path to the record of the owner operations ``host_id``'s machine last named."""
+    return data_dir / _HOSTS_DIR_NAME / str(host_id) / MACHINE_OPERATIONS_RECORD_FILENAME
+
+
+# Present once this computer has made its own the policy it keeps for a host
+# whose machine keeps a policy of its own (see
+# :mod:`imbue.mngr_latchkey.computer_policy`).
+COMPUTER_POLICY_RECORD_FILENAME: Final[str] = "computer-policy-record"
+
+
+def computer_policy_record_path(data_dir: Path, host_id: HostId) -> Path:
+    """Return the path of the record that this computer took over its own part of ``host_id``'s policy."""
+    return data_dir / _HOSTS_DIR_NAME / str(host_id) / COMPUTER_POLICY_RECORD_FILENAME
 
 
 # The stamp the migrations in :mod:`imbue.mngr_latchkey.migrations.runner` keep
@@ -427,6 +515,16 @@ def read_permissions_format_version(data_dir: Path, host_id: HostId) -> Permissi
     path = permissions_format_version_path(data_dir, host_id)
     if not path.is_file():
         return PermissionsFormatVersion(0)
+    return _read_format_version_file(path, host_id)
+
+
+def _read_format_version_file(path: Path, host_id: HostId) -> PermissionsFormatVersion:
+    """The format version the file at ``path`` holds for ``host_id``.
+
+    Raises:
+        LatchkeyStoreError: when the file cannot be read, or does not hold a
+            non-negative integer.
+    """
     try:
         raw = path.read_text().strip()
     except OSError as e:
@@ -456,6 +554,80 @@ def write_permissions_format_version(data_dir: Path, host_id: HostId, version: P
             f"Failed to stamp the permissions format version of host {host_id} at {path}: {e}"
         ) from e
     logger.debug("Stamped the permissions of host {} as format version {}", host_id, version)
+
+
+# What this computer keeps of a policy its machine holds in a format newer than
+# this build reads: the policy as the machine answered it, and the format it is
+# stamped with. Such a policy is not copied over this computer's own copy,
+# which its gateway enforces, so these sit beside that copy and its stamp, for
+# a caller that shows what the machine holds.
+# CLEANUP: drop both files, with the copying of a machine's policy that they
+# stand in for, in phase 14 of specs/web-desktop-consolidation/spec.md, once
+# every machine keeps a policy of its own.
+NEWER_MACHINE_PERMISSIONS_FILENAME: Final[str] = "machine-permissions-in-newer-format.json"
+NEWER_MACHINE_PERMISSIONS_FORMAT_VERSION_FILENAME: Final[str] = "machine-permissions-format-version"
+
+
+def newer_machine_permissions_path(data_dir: Path, host_id: HostId) -> Path:
+    """Return the path to what ``host_id``'s machine answered for a policy in a format newer than this build reads."""
+    return data_dir / _HOSTS_DIR_NAME / str(host_id) / NEWER_MACHINE_PERMISSIONS_FILENAME
+
+
+def newer_machine_permissions_format_version_path(data_dir: Path, host_id: HostId) -> Path:
+    """Return the path to the record of the newer format ``host_id``'s machine holds its policy in."""
+    return data_dir / _HOSTS_DIR_NAME / str(host_id) / NEWER_MACHINE_PERMISSIONS_FORMAT_VERSION_FILENAME
+
+
+def read_newer_machine_permissions_format_version(data_dir: Path, host_id: HostId) -> PermissionsFormatVersion | None:
+    """The newer format ``host_id``'s machine was last found holding its policy in, or ``None`` when it held no such policy.
+
+    Raises:
+        LatchkeyStoreError: when the record exists but cannot be read, or is
+            not the integer it should be.
+    """
+    path = newer_machine_permissions_format_version_path(data_dir, host_id)
+    if not path.is_file():
+        return None
+    return _read_format_version_file(path, host_id)
+
+
+def write_newer_machine_permissions(
+    data_dir: Path, host_id: HostId, permissions_json: str, version: PermissionsFormatVersion
+) -> None:
+    """Keep what ``host_id``'s machine holds as its policy in format ``version``, which this build does not read.
+
+    The policy is written before the record of its format, which is what says
+    there is one.
+
+    Raises:
+        LatchkeyStoreError: when either cannot be written.
+    """
+    permissions_path = newer_machine_permissions_path(data_dir, host_id)
+    version_path = newer_machine_permissions_format_version_path(data_dir, host_id)
+    try:
+        atomic_write(permissions_path, permissions_json)
+        atomic_write(version_path, f"{version}\n")
+    except OSError as e:
+        raise LatchkeyStoreError(
+            f"Failed to keep the permissions the machine of host {host_id} holds in format version {version} at "
+            f"{permissions_path}: {e}"
+        ) from e
+
+
+def forget_newer_machine_permissions(data_dir: Path, host_id: HostId) -> None:
+    """Drop what was kept of a policy ``host_id``'s machine held in a format this build does not read.
+
+    Raises:
+        LatchkeyStoreError: when it cannot be removed.
+    """
+    try:
+        newer_machine_permissions_format_version_path(data_dir, host_id).unlink(missing_ok=True)
+        newer_machine_permissions_path(data_dir, host_id).unlink(missing_ok=True)
+    except OSError as e:
+        raise LatchkeyStoreError(
+            f"Failed to remove what was kept of the permissions the machine of host {host_id} held in a newer "
+            f"format: {e}"
+        ) from e
 
 
 def list_host_permissions_paths(data_dir: Path) -> list[Path]:

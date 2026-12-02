@@ -1,13 +1,17 @@
-// The recipient's side of sharing (specs/shared-with-me/spec.md, 4.7): the
-// desktop routes the "Shared with me" rows go through, and the pure helpers
-// the home page and the shell read a shared row with.
+// The recipient's side of sharing (specs/shared-with-me/spec.md, 4.7): what
+// the "Shared with me" rows ask of the connector, and the pure helpers the
+// home page and the shell read a shared row with.
 //
 // A shared row is a `UiWorkspaceEntry` with `is_owned === false` and a
 // `share`; it is someone else's workspace, so the only things the app does
 // with it are open, decline, report, retry, and remove.
 
-import type { UiWorkspaceEntry } from "../channel/messages";
+import type { UiWorkspaceEntry } from "../platform/feed/messages";
 import type { UiSharedWorkspace, UiSharedWorkspaceTarget } from "../generated/ui";
+import type { ConnectorSharedWithMe } from "../platform/connector/sharedWithMe";
+import { getPlatform } from "../platform/current";
+import type { RequestResult } from "./errors";
+import { NO_RESPONSE_SENTENCE, TextResponseBody } from "./errors";
 
 export type SharedVerdict =
   "admitted" | "refused" | "misconfigured" | "offline" | "sign_in_failed";
@@ -149,13 +153,17 @@ export function sharedEntryForHost(
   );
 }
 
-/** What the `open` route answers: where to load the target and how to sign the partition in first. */
+/** What an open answers: where to load the target and how to sign the window in first. */
 export interface SharedOpenPlan {
   share_key: string;
   host_id: string;
   link: string;
   redeem_url: string | null;
   status: string;
+  /** The share's own sign-in runs in the frame, and may ask its visitor something before the share opens, so the
+   * frame is shown as it loads and not covered until the workspace is up. Absent where the open signed the frame
+   * in on the way. */
+  is_confirmed_in_frame?: boolean;
 }
 
 interface SharedRowResponse {
@@ -163,7 +171,7 @@ interface SharedRowResponse {
   row: UiSharedWorkspace | null;
 }
 
-/** What the `remove` route answers: a manual entry is removed outright, a listed share is declined. */
+/** What a removal answers: a manual entry is removed outright, a listed share is declined. */
 interface SharedRemoveResponse extends SharedRowResponse {
   outcome: "removed" | "declined";
 }
@@ -173,7 +181,7 @@ interface ApiErrorBody {
   code?: string;
 }
 
-/** A refusal the desktop answered with a code the page can act on. */
+/** A refusal that carries a code the page can act on. */
 export class SharedWithMeError extends Error {
   readonly code: string | null;
   readonly status: number;
@@ -186,40 +194,40 @@ export class SharedWithMeError extends Error {
   }
 }
 
+/** Ask the connector of `accountId` about what others share with it, and
+ * answer what it answered; a refusal is thrown. */
 async function call<T>(
-  method: string,
-  path: string,
   accountId: string,
-  body?: unknown,
+  request: (sharedWithMe: ConnectorSharedWithMe) => Promise<RequestResult>,
 ): Promise<T> {
-  const separator = path.includes("?") ? "&" : "?";
-  const response = await fetch(
-    `${path}${separator}account=${encodeURIComponent(accountId)}`,
-    {
-      method,
-      credentials: "same-origin",
-      headers:
-        body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    },
-  );
-  if (!response.ok) {
-    const parsed = await response.json().then(
-      (body) => body as ApiErrorBody,
-      () => ({}) as ApiErrorBody,
-    );
+  const connector = getPlatform().connector(accountId);
+  // The device's own account has no connector to ask: it is refused as the
+  // backend refuses a request under an account that is not signed in.
+  if (connector === null)
     throw new SharedWithMeError(
-      parsed.error ?? `${method} ${path} failed (${response.status})`,
+      "The window's account is not signed in here",
+      "account_not_signed_in",
+      409,
+    );
+  const result = await request(connector.sharedWithMe);
+  if (!result.ok) {
+    const parsed =
+      result.body === null || result.body instanceof TextResponseBody
+        ? {}
+        : (result.body as ApiErrorBody);
+    throw new SharedWithMeError(
+      parsed.error ??
+        (result.status === 0
+          ? NO_RESPONSE_SENTENCE
+          : `The request failed (${result.status})`),
       parsed.code ?? null,
-      response.status,
+      result.status,
     );
   }
-  return (await response.json()) as T;
+  return result.body as T;
 }
 
-const BASE = "/ui/api/shared-with-me";
-
-/** What the refresh route answers: the account's rows as refreshed. */
+/** What a refresh answers: the account's rows as refreshed. */
 export interface RefreshedSharedListing {
   account_id: string;
   shares: Pick<UiSharedWorkspace, "share_key" | "host_id">[];
@@ -227,77 +235,47 @@ export interface RefreshedSharedListing {
 
 export const sharedWithMeApi = {
   refresh(accountId: string): Promise<RefreshedSharedListing> {
-    return call("POST", `${BASE}/refresh`, accountId);
+    return call(accountId, (shared) => shared.refresh());
   },
   open(
     accountId: string,
     shareKey: string,
     app: string | null,
   ): Promise<SharedOpenPlan> {
-    return call(
-      "POST",
-      `${BASE}/${encodeURIComponent(shareKey)}/open`,
-      accountId,
-      app === null ? {} : { app },
-    );
+    return call(accountId, (shared) => shared.open(shareKey, app));
   },
   decline(accountId: string, shareKey: string): Promise<SharedRowResponse> {
-    return call(
-      "POST",
-      `${BASE}/${encodeURIComponent(shareKey)}/decline`,
-      accountId,
-    );
+    return call(accountId, (shared) => shared.decline(shareKey));
   },
   undoDecline(accountId: string, shareKey: string): Promise<SharedRowResponse> {
-    return call(
-      "DELETE",
-      `${BASE}/${encodeURIComponent(shareKey)}/decline`,
-      accountId,
-    );
+    return call(accountId, (shared) => shared.undoDecline(shareKey));
   },
   report(accountId: string, shareKey: string): Promise<SharedRowResponse> {
-    return call(
-      "POST",
-      `${BASE}/${encodeURIComponent(shareKey)}/report`,
-      accountId,
-    );
+    return call(accountId, (shared) => shared.report(shareKey));
   },
   retry(accountId: string, shareKey: string): Promise<SharedRowResponse> {
-    return call(
-      "POST",
-      `${BASE}/${encodeURIComponent(shareKey)}/retry`,
-      accountId,
-    );
+    return call(accountId, (shared) => shared.retry(shareKey));
   },
   remove(accountId: string, shareKey: string): Promise<SharedRemoveResponse> {
-    return call(
-      "POST",
-      `${BASE}/${encodeURIComponent(shareKey)}/remove`,
-      accountId,
-    );
+    return call(accountId, (shared) => shared.remove(shareKey));
   },
   recordVerdict(
     accountId: string,
     shareKey: string,
     verdict: SharedVerdict,
   ): Promise<SharedRowResponse> {
-    return call(
-      "POST",
-      `${BASE}/${encodeURIComponent(shareKey)}/verdict`,
-      accountId,
-      { verdict },
-    );
+    return call(accountId, (shared) => shared.recordVerdict(shareKey, verdict));
   },
   addLink(
     accountId: string,
     link: string,
     label: string,
   ): Promise<{ row: UiSharedWorkspace }> {
-    return call("POST", `${BASE}/links`, accountId, { link, label });
+    return call(accountId, (shared) => shared.addLink(link, label));
   },
 };
 
-/** The words a row shows for the refusals a code names; the desktop's own message for every other failure. */
+/** The words a row shows for the refusals a code names; the refusal's own message for every other failure. */
 const SHARED_REFUSAL_MESSAGES: Record<string, string> = {
   already_reported: "You reported this share; a report cannot be undone.",
   rate_limited: "Too many reports today; try again tomorrow.",

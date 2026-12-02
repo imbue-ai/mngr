@@ -22,6 +22,9 @@ from imbue.mngr_latchkey._spawn import _MAX_RAW_CAPTURE_BYTES
 from imbue.mngr_latchkey._spawn import _MAX_RAW_CAPTURE_ROTATIONS
 from imbue.mngr_latchkey._spawn import spawn_latchkey_ensure_browser
 from imbue.mngr_latchkey._spawn import spawn_mngr_latchkey_forward
+from imbue.mngr_latchkey.doorway_source import DoorwayChannel
+from imbue.mngr_latchkey.doorway_source import DoorwayRepository
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.store import forward_events_log_path
 from imbue.mngr_latchkey.store import forward_log_path
 from imbue.mngr_latchkey.store import plugin_data_dir
@@ -320,6 +323,49 @@ def test_spawn_mngr_latchkey_forward_passes_the_parent_pid_only_when_given(
     assert wait_for_process_exit(pid_without)
 
 
+def test_spawn_mngr_latchkey_forward_names_the_callers_gateway_and_the_doorway_package_only_when_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_binary = _make_argv_reporter_mngr_binary(tmp_path)
+    report_path = tmp_path / "report.json"
+    monkeypatch.setenv("FAKE_MNGR_REPORT", str(report_path))
+    latchkey_directory = tmp_path / "latchkey"
+    plugin_dir = plugin_data_dir(latchkey_directory)
+    package_directory = tmp_path / "doorway-package"
+
+    pid = spawn_mngr_latchkey_forward(
+        mngr_binary=str(fake_binary),
+        latchkey_binary="latchkey",
+        latchkey_directory=latchkey_directory,
+        log_path=forward_log_path(plugin_dir),
+        gateway_port=41877,
+        doorway_package_directory=package_directory,
+        doorway_source=DoorwaySource(repository=DoorwayRepository.DEV, channel=DoorwayChannel.BETA),
+    )
+    assert _wait_for_file_content(report_path)
+    argv = json.loads(report_path.read_text())
+    assert argv[argv.index("--gateway-port") + 1] == "41877"
+    assert argv[argv.index("--doorway-package-directory") + 1] == str(package_directory)
+    assert argv[argv.index("--doorway-repository") + 1] == "dev"
+    assert argv[argv.index("--doorway-channel") + 1] == "beta"
+    assert wait_for_process_exit(pid)
+
+    report_path.unlink()
+    pid_without = spawn_mngr_latchkey_forward(
+        mngr_binary=str(fake_binary),
+        latchkey_binary="latchkey",
+        latchkey_directory=latchkey_directory,
+        log_path=forward_log_path(plugin_dir),
+    )
+    assert _wait_for_file_content(report_path)
+    argv_without = json.loads(report_path.read_text())
+    assert "--gateway-port" not in argv_without
+    assert "--doorway-package-directory" not in argv_without
+    assert "--doorway-repository" not in argv_without
+    assert "--doorway-channel" not in argv_without
+    assert wait_for_process_exit(pid_without)
+
+
 def test_spawn_mngr_latchkey_forward_keeps_the_child_in_the_callers_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -413,3 +459,39 @@ def test_spawn_leaves_a_small_raw_capture_in_place(tmp_path: Path, monkeypatch: 
     assert list(log_path.parent.glob(f"{log_path.name}.*")) == []
     assert "previous run output" in log_path.read_text()
     assert wait_for_process_exit(pid)
+
+
+def test_spawn_mngr_latchkey_forward_passes_the_signed_listener_port_only_when_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_binary = _make_argv_reporter_mngr_binary(tmp_path)
+    report_path = tmp_path / "report.json"
+    monkeypatch.setenv("FAKE_MNGR_REPORT", str(report_path))
+    latchkey_directory = tmp_path / "latchkey"
+    plugin_dir = plugin_data_dir(latchkey_directory)
+
+    pid = spawn_mngr_latchkey_forward(
+        mngr_binary=str(fake_binary),
+        latchkey_binary="latchkey",
+        latchkey_directory=latchkey_directory,
+        log_path=forward_log_path(plugin_dir),
+        gateway_port=41877,
+        signed_listener_port=41878,
+    )
+    assert _wait_for_file_content(report_path)
+    argv = json.loads(report_path.read_text())
+    assert argv[argv.index("--gateway-port") + 1] == "41877"
+    assert argv[argv.index("--signed-listener-port") + 1] == "41878"
+    assert wait_for_process_exit(pid)
+
+    report_path.unlink()
+    pid_without = spawn_mngr_latchkey_forward(
+        mngr_binary=str(fake_binary),
+        latchkey_binary="latchkey",
+        latchkey_directory=latchkey_directory,
+        log_path=forward_log_path(plugin_dir),
+        gateway_port=41877,
+    )
+    assert _wait_for_file_content(report_path)
+    assert "--signed-listener-port" not in json.loads(report_path.read_text())
+    assert wait_for_process_exit(pid_without)

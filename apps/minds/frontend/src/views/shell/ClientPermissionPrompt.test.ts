@@ -13,6 +13,7 @@ import {
   attrsOf,
   byId,
   collectVnodes,
+  platformOverJson,
   renderRoot,
   settle,
   withMindsNative,
@@ -28,14 +29,14 @@ type EventLog = string[];
 
 function promptModel(log: EventLog): ClientPermissionPromptModel {
   return new ClientPermissionPromptModel({
-    fetchJson: (url, init) => {
+    platform: platformOverJson((url, init) => {
       log.push(`${init?.method ?? "GET"} ${url} ${String(init?.body)}`);
       return Promise.resolve({
         ok: true,
         status: 200,
         body: clientPermissionsView(),
       });
-    },
+    }),
     redraw: () => undefined,
     answer: (answer: ClientPermissionAnswer) =>
       log.push(`answer ${JSON.stringify(answer)}`),
@@ -158,7 +159,7 @@ describe("ClientPermissionPrompt", () => {
       },
       async () => {
         const model = new ClientPermissionPromptModel({
-          fetchJson: (url, init) => {
+          platform: platformOverJson((url, init) => {
             log.push(`${init?.method ?? "GET"} ${url} ${String(init?.body)}`);
             return Promise.resolve({
               ok: true,
@@ -171,7 +172,7 @@ describe("ClientPermissionPrompt", () => {
                 }),
               ]),
             });
-          },
+          }),
           redraw: () => undefined,
         });
         model.show(clientPermissionAsk());
@@ -211,12 +212,12 @@ describe("ClientPermissionPrompt", () => {
   it("says when a remembered answer could not be stored, and closes without answering again", async () => {
     const log: EventLog = [];
     const model = new ClientPermissionPromptModel({
-      fetchJson: () =>
+      platform: platformOverJson(() =>
         Promise.resolve({
           ok: false,
           status: 500,
           body: { error: "disk full" },
-        }),
+        })),
       redraw: () => undefined,
       answer: (answer) => log.push(`answer ${JSON.stringify(answer)}`),
     });

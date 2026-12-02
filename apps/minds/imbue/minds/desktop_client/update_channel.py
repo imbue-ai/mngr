@@ -28,9 +28,15 @@ class ReleaseChannel(UpperCaseStrEnum):
 # Written by electron/update-channel.js; kept in step with ``PREFERENCE_FILENAME`` there.
 UPDATE_CHANNEL_FILENAME: Final[str] = "update-channel.json"
 
-# The shell stores each channel by its lowercase name (``CHANNELS`` in electron/update-channel.js).
+
+def release_channel_name(channel: ReleaseChannel) -> str:
+    """The channel's lowercase name: how the shell stores it (``CHANNELS`` in electron/update-channel.js), how the
+    release feed names its files (``<name>-web.json``), and how a workspace's update settings name it."""
+    return channel.value.lower()
+
+
 _CHANNEL_BY_STORED_NAME: Final[dict[str, ReleaseChannel]] = {
-    channel.value.lower(): channel for channel in ReleaseChannel
+    release_channel_name(channel): channel for channel in ReleaseChannel
 }
 
 

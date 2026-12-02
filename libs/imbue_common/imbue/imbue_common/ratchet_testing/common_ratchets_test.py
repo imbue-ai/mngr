@@ -49,6 +49,25 @@ def test_trailing_comment_rule_ignores_a_hex_colour_closing_a_string_literal(git
     assert check_ratchet_rule(PREVENT_TRAILING_COMMENTS, git_repo) == ()
 
 
+def test_trailing_comment_rule_ignores_a_name_closing_a_string_literal_but_not_a_comment_that_quotes(
+    git_repo: Path,
+) -> None:
+    _commit_module(
+        git_repo,
+        """
+        def f() -> tuple[str, str, int]:
+            selector = '#storage option[value="OWN"]:not([disabled]), #storage-notice'
+            window_title = "#S  #T"
+            value = 1  # the "answer"
+            return selector, window_title, value
+        """,
+    )
+
+    chunks = check_ratchet_rule(PREVENT_TRAILING_COMMENTS, git_repo)
+
+    assert [chunk.start_line for chunk in chunks] == [4]
+
+
 def test_trailing_comment_rule_exempts_a_bare_noqa_directive_but_not_prose_after_one(git_repo: Path) -> None:
     _commit_module(
         git_repo,

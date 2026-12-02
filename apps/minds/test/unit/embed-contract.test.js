@@ -621,8 +621,8 @@ test('embedder endpoint never honours an open-link, which only travels to the wo
   assert.deepStrictEqual(seen, []);
 });
 
-test('the contract is at version 19', () => {
-  assert.strictEqual(contract.CONTRACT_VERSION, '19');
+test('the contract is at version 20', () => {
+  assert.strictEqual(contract.CONTRACT_VERSION, '20');
 });
 
 test('embedder endpoint takes an immersive request only with a window id and a boolean on', () => {
@@ -825,6 +825,25 @@ test('workspace endpoint reads the coach-marks capability only as a boolean or a
   deliver({ showsCoachMarks: false });
   deliver({ showsCoachMarks: 'yes' });
   deliver({ showsCoachMarks: 1 });
+  assert.deepStrictEqual(seen, [undefined, true, false]);
+});
+
+test('workspace endpoint reads the declined-provider-relay capability only as a boolean or absent', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({
+    handlers: { [contract.EMBEDDER_CAPABILITIES]: (msg) => seen.push(msg.declinesProviderRelay) },
+  });
+  const deliver = (payload) =>
+    win.deliver({
+      source: parentWin,
+      origin: 'http://chrome',
+      data: { type: contract.EMBEDDER_CAPABILITIES, canPopOut: true, ...payload },
+    });
+  deliver({});
+  deliver({ declinesProviderRelay: true });
+  deliver({ declinesProviderRelay: false });
+  deliver({ declinesProviderRelay: 'yes' });
+  deliver({ declinesProviderRelay: 1 });
   assert.deepStrictEqual(seen, [undefined, true, false]);
 });
 

@@ -3,6 +3,7 @@
 // connection and the Waiting strip, and the request-review popup's header.
 
 import m from "mithril";
+import { serviceMarkUrl } from "../../serviceMarks";
 
 /** How a mark is drawn. A connection's own entries show the logo exactly as
  * the vendor publishes it while the account is connected, and a drained,
@@ -33,12 +34,12 @@ export const DARK_SURFACE_VARIANT_SERVICE_NAMES: ReadonlySet<string> = new Set([
   "vercel-mcp",
 ]);
 
-/** Services whose mark asset 404'd. App-global rather than per-view: which
- * marks exist on disk is a property of the server, not of the surface asking,
- * so one surface's failed load spares every other surface the same 404. */
+/** Services whose mark failed to load. App-global rather than per-view: a
+ * mark that cannot be drawn on one surface cannot be drawn on another, so one
+ * surface's failed load spares every other surface the same attempt. */
 const markFailedServiceNames = new Set<string>();
 
-/** Forget which marks 404'd. For tests only: the set is app-global on purpose,
+/** Forget which marks failed to load. For tests only: the set is app-global on purpose,
  * so without this a suite that exercises a missing mark retires that service
  * for every test that follows it in the same file. */
 export function forgetFailedServiceMarks(): void {
@@ -49,13 +50,13 @@ const MARK_IMG_CLASS = "service-mark-img";
 const LIGHT_SURFACE_IMG_CLASS = "service-mark-img on-light-surface";
 const DARK_SURFACE_IMG_CLASS = "service-mark-img on-dark-surface";
 
-function markUrl(fileName: string): string {
-  return `/_static/service_icons/${encodeURIComponent(fileName)}.svg`;
-}
-
 /** `onMissing` is passed only for the mark a surface cannot do without: a
  * missing dark variant must not retire a base logo that loads perfectly well. */
-function markImg(url: string, imgClass: string, onMissing: (() => void) | null): m.Children {
+function markImg(
+  url: string,
+  imgClass: string,
+  onMissing: (() => void) | null,
+): m.Children {
   return m("img", {
     src: url,
     alt: "",
@@ -72,9 +73,8 @@ function markImg(url: string, imgClass: string, onMissing: (() => void) | null):
  * a white path with an unfilled one, so inlining it under a `fill:
  * currentColor` ancestor would repaint it. Do not inline these.
  *
- * The <img> is its own load probe, which is why the mask's separate hidden
- * probe is gone: a 404 records the service, and the redraw that follows the
- * error event draws `fallback` instead.
+ * The <img> is its own load probe: a failed load records the service, and
+ * the redraw that follows the error event draws `fallback` instead.
  *
  * `sizeClass` must be passed as a complete literal -- Tailwind matches source
  * text, so a class assembled from parts would render unstyled. */
@@ -84,21 +84,27 @@ export function serviceMark(
   tone: MarkTone,
   fallback: m.Children,
 ): m.Children {
-  if (!serviceName || markFailedServiceNames.has(serviceName)) return fallback;
+  const markUrl = serviceName ? serviceMarkUrl(serviceName) : null;
+  if (markUrl === null || markFailedServiceNames.has(serviceName))
+    return fallback;
+  const darkSurfaceMarkUrl = DARK_SURFACE_VARIANT_SERVICE_NAMES.has(serviceName)
+    ? serviceMarkUrl(`${serviceName}-on-dark`)
+    : null;
   const recordMissing = (): void => {
     markFailedServiceNames.add(serviceName);
   };
   const wrapperClass =
-    (tone === "muted" ? "service-mark service-mark-muted " : "service-mark ") + sizeClass;
-  if (!DARK_SURFACE_VARIANT_SERVICE_NAMES.has(serviceName)) {
+    (tone === "muted" ? "service-mark service-mark-muted " : "service-mark ") +
+    sizeClass;
+  if (darkSurfaceMarkUrl === null) {
     return m(
       "span",
       { class: wrapperClass },
-      markImg(markUrl(serviceName), MARK_IMG_CLASS, recordMissing),
+      markImg(markUrl, MARK_IMG_CLASS, recordMissing),
     );
   }
   return m("span", { class: wrapperClass }, [
-    markImg(markUrl(serviceName), LIGHT_SURFACE_IMG_CLASS, recordMissing),
-    markImg(markUrl(`${serviceName}-on-dark`), DARK_SURFACE_IMG_CLASS, null),
+    markImg(markUrl, LIGHT_SURFACE_IMG_CLASS, recordMissing),
+    markImg(darkSurfaceMarkUrl, DARK_SURFACE_IMG_CLASS, null),
   ]);
 }

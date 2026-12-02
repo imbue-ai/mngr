@@ -153,24 +153,24 @@ def share_grantee_email() -> str | None:
 
 @pytest.fixture(scope="session")
 def persistent_account(backend: SmokeBackend) -> SmokeAccountCredentials:
-    """The tier's persistent smoke account: exported by the CI job, else read from the tier's Vault leaves."""
+    """The env's persistent smoke account: exported by the CI job, else read from where the env keeps it."""
     from_env = persistent_account_credentials_from_env_or_none(os.environ)
     if from_env is not None:
         return from_env
-    tier = str(backend.tier)
+    env_name = backend.env_name
     try:
-        from_vault = read_persistent_account_credentials_or_none(tier)
+        from_store = read_persistent_account_credentials_or_none(env_name)
     except VaultReadError as exc:
         pytest.skip(
             f"The persistent smoke account is in neither {SMOKE_ACCOUNT_EMAIL_ENV_VAR}/{SMOKE_ACCOUNT_PASSWORD_ENV_VAR} "
             f"nor a readable Vault entry ({exc})."
         )
-    if from_vault is None:
+    if from_store is None:
         pytest.skip(
-            f"The {tier} tier has no persistent smoke account yet; "
-            f"run `just minds-smoke-create-persistent-account {tier}` first."
+            f"{env_name} has no persistent smoke account yet; "
+            f"run `just minds-smoke-create-persistent-account {env_name}` first."
         )
-    return from_vault
+    return from_store
 
 
 @pytest.fixture(scope="session")
@@ -271,7 +271,7 @@ def smoke_http_client() -> Iterator[httpx2.Client]:
 def smoke_display(request: pytest.FixtureRequest) -> str | None:
     """A display for the app: Xvfb's on Linux (started if none is set), the window server's elsewhere."""
     if sys.platform == _LINUX_PLATFORM_NAME:
-        return request.getfixturevalue("xvfb_display")
+        return request.getfixturevalue("xvfb_server_display")
     return None
 
 

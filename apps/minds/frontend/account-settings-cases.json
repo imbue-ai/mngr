@@ -1,0 +1,828 @@
+{
+  "about": [
+    "The cases both implementations of an account's settings document are tested against: the desktop's backend",
+    "(imbue/minds/desktop_client/settings/resolve.py, account_settings_store.py, ui_api_settings.py and",
+    "ui_api_held_settings.py, run by account_settings_cases_test.py) and the web's front end",
+    "(src/platform/web/account/settingsDocument.ts and heldSettings.ts, run by accountSettingsCases.test.ts).",
+    "'stored' is the metadata of the account's settings document, or null for an account that has none.",
+    "'reads': what a stored document resolves to. A setting the document does not hold is at its default. A",
+    "document that holds one value its setting does not take resolves as a document that holds nothing.",
+    "'writes': a change sent for a stored document. 'document_format' is the document's own format, 1 when left",
+    "out. 'expect.written' is the metadata the document holds afterwards, or null when the change was refused and",
+    "the document is as it was. 'expect.answer' is what an accepted change answers: the settings as they then",
+    "resolve, without the keybindings. 'expect.refusal' is null for an accepted change, EMPTY_WINDOW or",
+    "SETTINGS_TOO_NEW for a refusal the pages word by that reason, SETTINGS_UNREADABLE for a change after which",
+    "the document would still hold a value its setting does not take, and INVALID for a change that is no change",
+    "to the settings.",
+    "'held': what a workspace should hold of the account's update settings. 'held' is what a workspace that is",
+    "opened is written, and 'at_create' what one that is being created is handed: null when it is handed none.",
+    "The values of a stored document are the ones JSON has for the setting: a whole number for an hour and for",
+    "the format, true or false for a switch. A value of another type that the desktop's reader converts (the",
+    "text \"3\" for an hour, the text \"yes\" or the number 1 for a switch, true for an hour) is not among the",
+    "cases, and the web reads a document that holds one as holding nothing. A change that gives such a value",
+    "is refused by both."
+  ],
+  "supported_settings_format": 1,
+  "default_update_window": [2, 5],
+  "reads": [
+    {
+      "name": "an_account_with_no_document_has_every_default",
+      "stored": null,
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_empty_document_has_every_default",
+      "stored": {},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "every_setting_chosen_is_read_as_stored",
+      "about": "The window runs over midnight, which is a window like any other.",
+      "stored": {
+        "settings_format": 1,
+        "update_window_start_hour": 22,
+        "update_window_end_hour": 4,
+        "auto_update_workspaces": true,
+        "auto_update_prompt_decision": "accepted",
+        "notifications_enabled": false,
+        "keybindings": {"chat": {"send": ["ctrl+enter", "cmd+enter"]}, "files": {}}
+      },
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 22,
+        "update_window_end_hour": 4,
+        "auto_update_workspaces": true,
+        "auto_update_prompt_decision": "accepted",
+        "notifications_enabled": false,
+        "keybindings": {"chat": {"send": ["ctrl+enter", "cmd+enter"]}, "files": {}}
+      }
+    },
+    {
+      "name": "a_key_that_is_no_setting_is_passed_over",
+      "about": "A newer client's setting leaves the ones this build knows as they are.",
+      "stored": {"a_newer_setting": {"mode": "kept"}, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": true,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_window_with_only_its_start_stored_ends_at_the_default",
+      "about": "Each hour is a setting of its own: the one stored is kept, and the other is at its default.",
+      "stored": {"update_window_start_hour": 7},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 7,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_window_with_only_its_end_stored_starts_at_the_default",
+      "stored": {"update_window_end_hour": 9},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 9,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_stored_window_of_no_length_is_read_as_stored",
+      "about": "No write makes one, and a read does not repair it: what is built from it leaves it out where it must.",
+      "stored": {"update_window_start_hour": 3, "update_window_end_hour": 3},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 3,
+        "update_window_end_hour": 3,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "the_first_and_the_last_hour_of_the_day_are_hours",
+      "stored": {"update_window_start_hour": 23, "update_window_end_hour": 0},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 23,
+        "update_window_end_hour": 0,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_declined_offer_is_an_answer",
+      "stored": {"auto_update_prompt_decision": "declined"},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": "declined",
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_answer_stored_as_null_is_no_answer",
+      "about": "The one setting that may be null, so the rest of the document is read.",
+      "stored": {"auto_update_prompt_decision": null, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": true,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_document_at_a_newer_format_is_read",
+      "about": "A newer client's document is read for the settings this build knows, and says what format it is.",
+      "stored": {
+        "settings_format": 2,
+        "update_window_start_hour": 1,
+        "update_window_end_hour": 6,
+        "auto_update_workspaces": true,
+        "a_setting_of_format_two": ["kept"]
+      },
+      "resolved": {
+        "settings_format": 2,
+        "update_window_start_hour": 1,
+        "update_window_end_hour": 6,
+        "auto_update_workspaces": true,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_hour_that_is_a_word_leaves_the_whole_document_unread",
+      "about": "The switch beside it is not read either: auto-update stays off.",
+      "stored": {"update_window_start_hour": "late", "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_hour_past_the_end_of_the_day_leaves_the_whole_document_unread",
+      "stored": {"update_window_start_hour": 24, "update_window_end_hour": 3, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_hour_below_zero_leaves_the_whole_document_unread",
+      "stored": {"update_window_end_hour": -1, "notifications_enabled": false},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_hour_with_a_fraction_leaves_the_whole_document_unread",
+      "stored": {"update_window_start_hour": 2.5, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_hour_stored_as_null_leaves_the_whole_document_unread",
+      "stored": {"update_window_start_hour": null, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_switch_that_is_a_word_leaves_the_whole_document_unread",
+      "about": "The window beside it is not read either.",
+      "stored": {
+        "auto_update_workspaces": "sometimes",
+        "update_window_start_hour": 7,
+        "update_window_end_hour": 9
+      },
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_switch_stored_as_null_leaves_the_whole_document_unread",
+      "stored": {"notifications_enabled": null, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_switch_that_is_a_list_leaves_the_whole_document_unread",
+      "stored": {"notifications_enabled": [], "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_answer_this_build_does_not_know_leaves_the_whole_document_unread",
+      "stored": {"auto_update_prompt_decision": "maybe", "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "an_answer_in_capitals_is_one_this_build_does_not_know",
+      "stored": {"auto_update_prompt_decision": "ACCEPTED", "notifications_enabled": false},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "keybindings_whose_chords_are_no_list_leave_the_whole_document_unread",
+      "stored": {"keybindings": {"chat": {"send": "ctrl+enter"}}, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "keybindings_with_a_chord_that_is_no_text_leave_the_whole_document_unread",
+      "stored": {"keybindings": {"chat": {"send": [13]}}, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "keybindings_whose_app_holds_a_list_leave_the_whole_document_unread",
+      "stored": {"keybindings": {"chat": []}, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "keybindings_that_are_a_list_leave_the_whole_document_unread",
+      "stored": {"keybindings": ["chat"], "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "keybindings_stored_as_null_leave_the_whole_document_unread",
+      "stored": {"keybindings": null, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_format_that_is_a_word_leaves_the_whole_document_unread",
+      "stored": {"settings_format": "new", "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    },
+    {
+      "name": "a_format_stored_as_null_leaves_the_whole_document_unread",
+      "stored": {"settings_format": null, "auto_update_workspaces": true},
+      "resolved": {
+        "settings_format": 1,
+        "update_window_start_hour": 2,
+        "update_window_end_hour": 5,
+        "auto_update_workspaces": false,
+        "auto_update_prompt_decision": null,
+        "notifications_enabled": true,
+        "keybindings": {}
+      }
+    }
+  ],
+  "writes": [
+    {
+      "name": "the_first_change_writes_only_the_field_it_names",
+      "about": "A setting never chosen stays out of the document, which is what never chosen means to it.",
+      "stored": null,
+      "change": {"auto_update_workspaces": true},
+      "expect": {
+        "refusal": null,
+        "written": {"settings_format": 1, "auto_update_workspaces": true},
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 2,
+          "update_window_end_hour": 5,
+          "auto_update_workspaces": true,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": true
+        }
+      }
+    },
+    {
+      "name": "a_change_keeps_every_field_it_does_not_name_and_every_key_it_does_not_know",
+      "stored": {
+        "settings_format": 1,
+        "notifications_enabled": false,
+        "keybindings": {"chat": {"send": ["ctrl+enter"]}},
+        "a_newer_setting": {"mode": "kept"}
+      },
+      "change": {"update_window_start_hour": 1, "update_window_end_hour": 3},
+      "expect": {
+        "refusal": null,
+        "written": {
+          "settings_format": 1,
+          "notifications_enabled": false,
+          "keybindings": {"chat": {"send": ["ctrl+enter"]}},
+          "a_newer_setting": {"mode": "kept"},
+          "update_window_start_hour": 1,
+          "update_window_end_hour": 3
+        },
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 1,
+          "update_window_end_hour": 3,
+          "auto_update_workspaces": false,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": false
+        }
+      }
+    },
+    {
+      "name": "a_change_replaces_the_field_it_names",
+      "stored": {
+        "settings_format": 1,
+        "update_window_start_hour": 22,
+        "update_window_end_hour": 4,
+        "auto_update_workspaces": true
+      },
+      "change": {"auto_update_workspaces": false},
+      "expect": {
+        "refusal": null,
+        "written": {
+          "settings_format": 1,
+          "update_window_start_hour": 22,
+          "update_window_end_hour": 4,
+          "auto_update_workspaces": false
+        },
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 22,
+          "update_window_end_hour": 4,
+          "auto_update_workspaces": false,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": true
+        }
+      }
+    },
+    {
+      "name": "a_field_sent_as_null_is_a_field_left_out",
+      "about": "Null writes nothing, and clears nothing that was stored.",
+      "stored": {"settings_format": 1, "notifications_enabled": false, "auto_update_prompt_decision": "declined"},
+      "change": {"auto_update_workspaces": true, "notifications_enabled": null, "auto_update_prompt_decision": null},
+      "expect": {
+        "refusal": null,
+        "written": {
+          "settings_format": 1,
+          "notifications_enabled": false,
+          "auto_update_prompt_decision": "declined",
+          "auto_update_workspaces": true
+        },
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 2,
+          "update_window_end_hour": 5,
+          "auto_update_workspaces": true,
+          "auto_update_prompt_decision": "declined",
+          "notifications_enabled": false
+        }
+      }
+    },
+    {
+      "name": "a_window_sent_as_two_nulls_is_a_window_left_out",
+      "stored": {"settings_format": 1, "update_window_start_hour": 7, "update_window_end_hour": 9},
+      "change": {"update_window_start_hour": null, "update_window_end_hour": null, "notifications_enabled": false},
+      "expect": {
+        "refusal": null,
+        "written": {
+          "settings_format": 1,
+          "update_window_start_hour": 7,
+          "update_window_end_hour": 9,
+          "notifications_enabled": false
+        },
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 7,
+          "update_window_end_hour": 9,
+          "auto_update_workspaces": false,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": false
+        }
+      }
+    },
+    {
+      "name": "a_change_may_name_every_field_at_once",
+      "stored": null,
+      "change": {
+        "update_window_start_hour": 23,
+        "update_window_end_hour": 0,
+        "auto_update_workspaces": true,
+        "auto_update_prompt_decision": "accepted",
+        "notifications_enabled": false
+      },
+      "expect": {
+        "refusal": null,
+        "written": {
+          "settings_format": 1,
+          "update_window_start_hour": 23,
+          "update_window_end_hour": 0,
+          "auto_update_workspaces": true,
+          "auto_update_prompt_decision": "accepted",
+          "notifications_enabled": false
+        },
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 23,
+          "update_window_end_hour": 0,
+          "auto_update_workspaces": true,
+          "auto_update_prompt_decision": "accepted",
+          "notifications_enabled": false
+        }
+      }
+    },
+    {
+      "name": "a_change_that_names_nothing_still_makes_the_document",
+      "stored": null,
+      "change": {},
+      "expect": {
+        "refusal": null,
+        "written": {"settings_format": 1},
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 2,
+          "update_window_end_hour": 5,
+          "auto_update_workspaces": false,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": true
+        }
+      }
+    },
+    {
+      "name": "a_change_stamps_the_format_on_a_document_that_had_none",
+      "stored": {"auto_update_workspaces": true},
+      "change": {"auto_update_prompt_decision": "accepted"},
+      "expect": {
+        "refusal": null,
+        "written": {"auto_update_workspaces": true, "auto_update_prompt_decision": "accepted", "settings_format": 1},
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 2,
+          "update_window_end_hour": 5,
+          "auto_update_workspaces": true,
+          "auto_update_prompt_decision": "accepted",
+          "notifications_enabled": true
+        }
+      }
+    },
+    {
+      "name": "a_change_leaves_half_a_stored_window_as_it_was",
+      "stored": {"settings_format": 1, "update_window_start_hour": 7},
+      "change": {"auto_update_workspaces": true},
+      "expect": {
+        "refusal": null,
+        "written": {"settings_format": 1, "update_window_start_hour": 7, "auto_update_workspaces": true},
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 7,
+          "update_window_end_hour": 5,
+          "auto_update_workspaces": true,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": true
+        }
+      }
+    },
+    {
+      "name": "a_window_with_only_its_start_is_refused",
+      "about": "The hours come as a pair: half a window is not a preference anyone holds.",
+      "stored": {"settings_format": 1, "auto_update_workspaces": true},
+      "change": {"update_window_start_hour": 3},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_window_with_only_its_end_is_refused",
+      "stored": null,
+      "change": {"update_window_end_hour": 3, "auto_update_workspaces": true},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_window_whose_other_hour_is_null_is_refused",
+      "stored": {"settings_format": 1, "update_window_start_hour": 7, "update_window_end_hour": 9},
+      "change": {"update_window_start_hour": 3, "update_window_end_hour": null},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_window_of_no_length_is_refused_by_its_own_reason",
+      "about": "Nothing else the change names is written either.",
+      "stored": {"settings_format": 1, "update_window_start_hour": 7, "update_window_end_hour": 9},
+      "change": {"update_window_start_hour": 4, "update_window_end_hour": 4, "auto_update_workspaces": true},
+      "expect": {"refusal": "EMPTY_WINDOW", "written": null}
+    },
+    {
+      "name": "an_hour_past_the_end_of_the_day_is_refused",
+      "stored": null,
+      "change": {"update_window_start_hour": 22, "update_window_end_hour": 24},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "an_hour_below_zero_is_refused",
+      "stored": null,
+      "change": {"update_window_start_hour": -1, "update_window_end_hour": 4},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "an_hour_with_a_fraction_is_refused",
+      "stored": null,
+      "change": {"update_window_start_hour": 2.5, "update_window_end_hour": 4},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_change_that_names_the_keybindings_is_refused",
+      "about": "A change names the five settings the settings page edits, and nothing else.",
+      "stored": {"settings_format": 1, "keybindings": {"chat": {"send": ["ctrl+enter"]}}},
+      "change": {"keybindings": {}, "auto_update_workspaces": true},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_change_that_names_the_format_is_refused",
+      "stored": null,
+      "change": {"settings_format": 2},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_change_that_names_a_field_it_may_not_as_null_is_refused",
+      "about": "Null leaves a field of the settings as it was; it does not make another field one of them.",
+      "stored": {"settings_format": 1, "auto_update_workspaces": true},
+      "change": {"settings_format": null, "notifications_enabled": false},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_switch_that_is_neither_on_nor_off_is_refused",
+      "about": "Nothing else the change names is written either.",
+      "stored": {"settings_format": 1, "auto_update_workspaces": true},
+      "change": {"auto_update_workspaces": "sometimes", "notifications_enabled": false},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_switch_given_as_text_is_refused",
+      "about": "A value of another type is not converted.",
+      "stored": {"settings_format": 1, "auto_update_workspaces": false},
+      "change": {"auto_update_workspaces": "yes"},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_switch_given_as_a_number_is_refused",
+      "stored": {"settings_format": 1, "notifications_enabled": false},
+      "change": {"notifications_enabled": 1},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "an_hour_given_as_text_is_refused",
+      "stored": null,
+      "change": {"update_window_start_hour": "3", "update_window_end_hour": 5},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "an_hour_given_as_true_is_refused",
+      "stored": null,
+      "change": {"update_window_start_hour": true, "update_window_end_hour": 5},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "an_answer_to_the_offer_that_is_neither_one_is_refused",
+      "stored": null,
+      "change": {"auto_update_prompt_decision": "maybe"},
+      "expect": {"refusal": "INVALID", "written": null}
+    },
+    {
+      "name": "a_document_at_a_newer_format_is_never_written",
+      "about": "A newer client's document is read, and a change to it is refused by its own reason.",
+      "stored": {"settings_format": 2, "auto_update_workspaces": true, "a_setting_of_format_two": ["kept"]},
+      "change": {"notifications_enabled": false},
+      "expect": {"refusal": "SETTINGS_TOO_NEW", "written": null}
+    },
+    {
+      "name": "a_document_whose_own_format_is_newer_is_never_written",
+      "about": "The document's format locks it as the settings' format does.",
+      "stored": {"settings_format": 1, "auto_update_workspaces": true},
+      "document_format": 2,
+      "change": {"notifications_enabled": false},
+      "expect": {"refusal": "SETTINGS_TOO_NEW", "written": null}
+    },
+    {
+      "name": "a_change_that_leaves_a_value_its_setting_does_not_take_is_refused",
+      "about": "Written, the document would still resolve as one that holds nothing, and the change with it.",
+      "stored": {"settings_format": 1, "auto_update_prompt_decision": "maybe", "auto_update_workspaces": true},
+      "change": {"notifications_enabled": false},
+      "expect": {"refusal": "SETTINGS_UNREADABLE", "written": null}
+    },
+    {
+      "name": "a_change_that_replaces_the_value_its_setting_does_not_take_is_written",
+      "stored": {
+        "settings_format": 1,
+        "update_window_start_hour": "late",
+        "update_window_end_hour": 9,
+        "auto_update_workspaces": true
+      },
+      "change": {"update_window_start_hour": 1, "update_window_end_hour": 3},
+      "expect": {
+        "refusal": null,
+        "written": {
+          "settings_format": 1,
+          "update_window_start_hour": 1,
+          "update_window_end_hour": 3,
+          "auto_update_workspaces": true
+        },
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 1,
+          "update_window_end_hour": 3,
+          "auto_update_workspaces": true,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": true
+        }
+      }
+    }
+  ],
+  "held": [
+    {
+      "name": "an_account_that_never_chose_holds_the_defaults",
+      "stored": null,
+      "held": {"is_auto_update_enabled": false, "window_start_hour": 2, "window_end_hour": 5},
+      "at_create": {"is_auto_update_enabled": false, "window_start_hour": 2, "window_end_hour": 5}
+    },
+    {
+      "name": "what_the_account_chose_is_what_a_workspace_holds",
+      "stored": {
+        "settings_format": 1,
+        "auto_update_workspaces": true,
+        "update_window_start_hour": 22,
+        "update_window_end_hour": 4,
+        "notifications_enabled": false
+      },
+      "held": {"is_auto_update_enabled": true, "window_start_hour": 22, "window_end_hour": 4},
+      "at_create": {"is_auto_update_enabled": true, "window_start_hour": 22, "window_end_hour": 4}
+    },
+    {
+      "name": "a_window_of_no_length_is_left_out_of_a_create",
+      "about": "A workspace refuses such a window, which would fail its create; one that is opened is written it and answers for itself.",
+      "stored": {"auto_update_workspaces": true, "update_window_start_hour": 3, "update_window_end_hour": 3},
+      "held": {"is_auto_update_enabled": true, "window_start_hour": 3, "window_end_hour": 3},
+      "at_create": null
+    },
+    {
+      "name": "half_a_stored_window_is_held_with_the_other_hour_at_its_default",
+      "stored": {"update_window_start_hour": 7},
+      "held": {"is_auto_update_enabled": false, "window_start_hour": 7, "window_end_hour": 5},
+      "at_create": {"is_auto_update_enabled": false, "window_start_hour": 7, "window_end_hour": 5}
+    },
+    {
+      "name": "half_a_stored_window_that_meets_the_default_of_the_other_hour_has_no_length",
+      "stored": {"update_window_start_hour": 5, "auto_update_workspaces": true},
+      "held": {"is_auto_update_enabled": true, "window_start_hour": 5, "window_end_hour": 5},
+      "at_create": null
+    },
+    {
+      "name": "a_document_that_is_left_unread_holds_the_defaults",
+      "stored": {"update_window_start_hour": "late", "auto_update_workspaces": true},
+      "held": {"is_auto_update_enabled": false, "window_start_hour": 2, "window_end_hour": 5},
+      "at_create": {"is_auto_update_enabled": false, "window_start_hour": 2, "window_end_hour": 5}
+    },
+    {
+      "name": "a_document_at_a_newer_format_is_held_from",
+      "stored": {
+        "settings_format": 2,
+        "auto_update_workspaces": true,
+        "update_window_start_hour": 1,
+        "update_window_end_hour": 6
+      },
+      "held": {"is_auto_update_enabled": true, "window_start_hour": 1, "window_end_hour": 6},
+      "at_create": {"is_auto_update_enabled": true, "window_start_hour": 1, "window_end_hour": 6}
+    }
+  ]
+}

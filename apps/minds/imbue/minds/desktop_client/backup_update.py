@@ -1,12 +1,20 @@
-"""The one idempotent "Update backup service" operation for a workspace.
+"""The one idempotent "Update backup service" operation for a workspace, and the restore of one.
 
-Converges everything the verification check can find: the backup-service code
-(checked out at the target ``minds-v*`` tag and committed as
-``backup-update: <tag>``), the injected ``restic.env`` (re-injected from the
-canonical copy, rotating a drifted workspace copy aside), and the supervisord
-service (restarted and verified RUNNING by the apply script).
+The update converges everything the verification check can find: the
+backup-service code (checked out at the target ``minds-v*`` tag and committed
+as ``backup-update: <tag>``), the supervisord service (restarted and verified
+RUNNING by the apply script), and, in a workspace on a template from before
+workspaces set up their own backups, the ``restic.env`` Imbue Studio wrote
+there (re-injected from the canonical copy, rotating a drifted workspace copy
+aside). A workspace that sets up its own backups holds the credentials that
+are right, so nothing is written into it from this device's copy: only a
+restore does that, which puts a workspace's credentials back.
 
-Runs as a tracked workspace operation (the ``workspace_operations`` registry,
+Each is one backup operation in the workspace, and takes the workspace's
+backup lease for as long as it runs (``workspace_backup_lease``): it does not
+start while the workspace's own setup, or another program, holds the lease.
+
+The update runs as a tracked workspace operation (the ``workspace_operations`` registry,
 like restart) so the settings view can poll step-level progress:
 
 1. Gate + wait: poll the workspace's gate probe until no backup tick is in
@@ -21,7 +29,8 @@ like restart) so the settings view can poll step-level progress:
    ``uv sync --all-packages`` / restart / verify), which auto-rolls-back via
    ``git revert``
    on failure. A stash-pop conflict is reported as a warning, never a failure.
-3. Env: re-inject the canonical ``restic.env`` when one exists.
+3. Env: re-inject the canonical ``restic.env`` when one exists, on the older
+   templates named above.
 4. Verify: re-run the check; remaining code/env/service problems fail the
    operation, while NOT_CONFIGURED (fixed by the configure flow, not by
    update) merely logs.
@@ -66,12 +75,21 @@ from imbue.minds.desktop_client.backup_verification import check_backup_service_
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
+from imbue.minds.desktop_client.workspace_backup_lease import BackupLeaseHeldError
+from imbue.minds.desktop_client.workspace_backup_lease import BackupLeaseHolder
+from imbue.minds.desktop_client.workspace_backup_lease import BackupLeaseProgramFailedError
+from imbue.minds.desktop_client.workspace_backup_lease import BackupLeaseUnreadableError
+from imbue.minds.desktop_client.workspace_backup_lease import HeldBackupLease
+from imbue.minds.desktop_client.workspace_backup_lease import take_backup_lease_or_end
 from imbue.minds.desktop_client.workspace_facts_cache import WorkspaceFactsCache
 from imbue.minds.desktop_client.workspace_operations import OperationFailureReason
 from imbue.minds.desktop_client.workspace_operations import OperationOrProgramFailureReason
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRegistryInterface
 from imbue.minds.desktop_client.workspace_program_command import build_workspace_program_command
 from imbue.minds.desktop_client.workspace_program_command import extract_marker_json
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
+from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.desktop_client.workspace_update_state import OLDEST_IN_PLACE_UPDATABLE_VERSION
 from imbue.minds.desktop_client.workspace_update_state import is_below_in_place_update_floor
 from imbue.minds.errors import BackupProvisioningError
@@ -87,6 +105,8 @@ from imbue.minds.workspace_programs.backup_protocol import GATE_RESULT_MARKER
 from imbue.minds.workspace_programs.backup_protocol import RESTORE_RESULT_MARKER
 from imbue.minds.workspace_programs.backup_protocol import UPDATE_RESULT_MARKER
 from imbue.minds.workspace_programs.backup_protocol import parse_backup_program_status
+from imbue.minds.workspace_programs.backup_restore import CLEAR_UNFINISHED_BACKUP_SETUP_COMMAND
+from imbue.minds.workspace_programs.backup_restore import RESTORE_STEP_PROGRESS_LINE
 from imbue.minds.workspace_programs.backup_restore import RESUME_SERVICES_COMMAND
 from imbue.mngr.primitives import AgentId
 
@@ -137,6 +157,8 @@ _RESTORE_EXEC_TIMEOUT_SECONDS: Final[float] = 9000.0
 # restore exec dies without reporting; restarting every service can take a
 # couple of minutes on a loaded workspace.
 _SERVICE_RESUME_TIMEOUT_SECONDS: Final[float] = 360.0
+# Ceiling for the few file operations of CLEAR_UNFINISHED_BACKUP_SETUP_COMMAND.
+_BACKUP_STATE_CLEAR_TIMEOUT_SECONDS: Final[float] = 60.0
 # Listing snapshots to resolve the restore target reads the whole repository
 # index, so it gets a longer ceiling than the status route's snappy default
 # (nothing is rendering behind this -- the operation is already dispatched).
@@ -252,6 +274,12 @@ class BackupWorkerFailureHandler(MutableModel):
         self.registry.fail(self.workspace_agent_id, f"The backup worker failed unexpectedly: {exc}")
 
 
+def _refuse_workspace_too_new(workspace_routes: WorkspaceRoutesClient | None, agent_id: AgentId) -> None:
+    """Raise in place of running the update or restore programs inside a workspace too new for this build."""
+    if is_workspace_too_new(workspace_routes, agent_id):
+        raise BackupProvisioningError(NEWER_WORKSPACE_SENTENCE)
+
+
 def run_backup_update_sequence(
     *,
     agent_id: AgentId,
@@ -262,6 +290,9 @@ def run_backup_update_sequence(
     parent_cg: ConcurrencyGroup | None,
     is_stop_chats: bool,
     workspace_version_ref: str | None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
+    # Tells the workspace's record of credentials the closing check adopted from the workspace.
+    note_credentials_set: Callable[[], None],
 ) -> None:
     """Worker-thread entry point: run the whole update operation for one workspace.
 
@@ -269,6 +300,7 @@ def run_backup_update_sequence(
     function ends it via ``registry.complete`` / ``registry.fail``.
     """
     try:
+        _refuse_workspace_too_new(workspace_routes, agent_id)
         _run_update_phases(
             agent_id=agent_id,
             paths=paths,
@@ -278,6 +310,7 @@ def run_backup_update_sequence(
             parent_cg=parent_cg,
             is_stop_chats=is_stop_chats,
             workspace_version_ref=workspace_version_ref,
+            note_credentials_set=note_credentials_set,
         )
     except BackupProvisioningError as exc:
         logger.warning("Backup update for {} failed: {}", agent_id, exc)
@@ -294,47 +327,64 @@ def _run_update_phases(
     parent_cg: ConcurrencyGroup | None,
     is_stop_chats: bool,
     workspace_version_ref: str | None,
+    note_credentials_set: Callable[[], None],
 ) -> None:
     below_floor_refusal = _refuse_update_below_floor(agent_id, workspace_version_ref)
     if below_floor_refusal is not None:
         registry.fail_with_reason(agent_id, below_floor_refusal, OperationFailureReason.BELOW_UPDATE_FLOOR)
         return
 
-    # Phase 1: gate + wait (cancellable; nothing has been mutated yet).
-    registry.append_log(agent_id, "Checking for running chats and in-progress backups...")
-    if not _wait_for_quiet_workspace(
+    agent_address = build_agent_address(agent_id, resolver)
+    lease = take_backup_lease_or_end(
         agent_id=agent_id,
-        agent_address=build_agent_address(agent_id, resolver),
+        agent_address=agent_address,
+        holder=BackupLeaseHolder.BACKUP_SERVICE_UPDATE,
         registry=registry,
         parent_cg=parent_cg,
-        is_stop_chats=is_stop_chats,
-    ):
-        return
-
-    # Point of no return: claim it atomically so a cancel that raced the
-    # gate's last poll is honored here instead of being silently ignored for
-    # the whole mutating exec. From this point the status API reports the
-    # operation as no longer cancellable.
-    if not registry.begin_mutation(agent_id):
-        registry.cancel(agent_id)
-        return
-
-    # Phases 2-4: apply, re-inject the env, verify (shared with the restore's
-    # chained update).
-    update_error = _apply_update_and_verify(
-        agent_id=agent_id,
-        paths=paths,
-        resolver=resolver,
-        facts_cache=facts_cache,
-        registry=registry,
-        parent_cg=parent_cg,
-        is_stop_chats=is_stop_chats,
-        workspace_version_ref=workspace_version_ref,
     )
-    if update_error is not None:
-        registry.fail_with_reason(agent_id, update_error.detail, update_error.reason)
+    if lease is None:
         return
-    registry.complete(agent_id)
+    try:
+        # Phase 1: gate + wait (cancellable; nothing has been mutated yet).
+        registry.append_log(agent_id, "Checking for running chats and in-progress backups...")
+        if not _wait_for_quiet_workspace(
+            agent_id=agent_id,
+            agent_address=agent_address,
+            registry=registry,
+            parent_cg=parent_cg,
+            is_stop_chats=is_stop_chats,
+            lease=lease,
+        ):
+            return
+
+        # Point of no return: claim it atomically so a cancel that raced the
+        # gate's last poll is honored here instead of being silently ignored for
+        # the whole mutating exec. From this point the status API reports the
+        # operation as no longer cancellable.
+        if not registry.begin_mutation(agent_id):
+            registry.cancel(agent_id)
+            return
+
+        # Phases 2-4: apply, re-inject the env, verify (shared with the restore's
+        # chained update).
+        update_error = _apply_update_and_verify(
+            agent_id=agent_id,
+            paths=paths,
+            resolver=resolver,
+            facts_cache=facts_cache,
+            registry=registry,
+            parent_cg=parent_cg,
+            is_stop_chats=is_stop_chats,
+            workspace_version_ref=workspace_version_ref,
+            note_credentials_set=note_credentials_set,
+            lease=lease,
+        )
+        if update_error is not None:
+            registry.fail_with_reason(agent_id, update_error.detail, update_error.reason)
+            return
+        registry.complete(agent_id)
+    finally:
+        lease.release(parent_cg)
 
 
 class _ExecLogForwarder(MutableModel):
@@ -385,8 +435,15 @@ def _apply_update_and_verify(
     # The workspace's own template version, as the update detector resolved it.
     # None when it has none.
     workspace_version_ref: str | None,
+    note_credentials_set: Callable[[], None],
+    # The workspace's backup lease, which the program running this holds.
+    lease: HeldBackupLease,
 ) -> BackupOperationFailure | None:
     """Run the mutating update script, re-inject the env, and verify convergence.
+
+    The env is written only into a workspace on a template from before workspaces set up their own backups
+    (one with no backup lease). A workspace that sets up its own holds the credentials that are right, and
+    this device's copy follows them (``backup_credentials_mirror``), never the other way.
 
     Returns the failure (its detail possibly ``BLOCKED_BY_RUNNING_CHATS_PREFIX``-
     prefixed), or None on success. Shared by the standalone update operation
@@ -412,7 +469,7 @@ def _apply_update_and_verify(
     agent_address = build_agent_address(agent_id, resolver)
     apply_result = run_mngr_exec_on_agent(
         agent_address,
-        apply_command,
+        lease.holding(apply_command),
         parent_cg=parent_cg,
         timeout_seconds=_APPLY_EXEC_TIMEOUT_SECONDS,
         on_output=_ExecLogForwarder(workspace_agent_id=agent_id, registry=registry),
@@ -451,15 +508,23 @@ def _apply_update_and_verify(
     if answer.stash_conflict:
         registry.append_log(agent_id, f"Warning: {_STASH_CONFLICT_GUIDANCE}")
 
-    # Re-inject the canonical env (rotates a drifted workspace copy).
-    if has_canonical_env(paths, agent_id):
+    # CLEANUP: remove the re-injection (it rotates a drifted workspace copy aside) once SECURITY_FLOOR_VERSION
+    # reaches the first template release in which a workspace sets up its own backups.
+    if not lease.is_leased and has_canonical_env(paths, agent_id):
         registry.append_log(agent_id, "Re-injecting backup credentials...")
         reinject_canonical_env(agent_id=agent_id, agent_address=agent_address, paths=paths, parent_cg=parent_cg)
 
     # Verify convergence with a fresh check.
     registry.append_log(agent_id, "Verifying the backup service...")
+    lease.renew(parent_cg)
     check = check_backup_service_for_workspace(
-        paths, agent_id, resolver=resolver, facts_cache=facts_cache, parent_cg=parent_cg
+        paths,
+        agent_id,
+        resolver=resolver,
+        facts_cache=facts_cache,
+        note_credentials_set=note_credentials_set,
+        is_workspace_env_its_own=lease.is_leased,
+        parent_cg=parent_cg,
     )
     failing = tuple(problem for problem in check.problems if problem in _PROBLEMS_THAT_FAIL_UPDATE)
     if check.state == BackupServiceCheckState.PROBLEMS and failing:
@@ -481,6 +546,7 @@ def _wait_for_quiet_workspace(
     registry: WorkspaceOperationRegistryInterface,
     parent_cg: ConcurrencyGroup | None,
     is_stop_chats: bool,
+    lease: HeldBackupLease,
 ) -> bool:
     """Poll the gate probe until no backup tick is in flight; returns False when the op ended.
 
@@ -489,7 +555,7 @@ def _wait_for_quiet_workspace(
     first). Cancellation between polls ends the operation as failed
     ("cancelled"); nothing has been mutated at this point.
     """
-    probe_command = build_workspace_program_command(backup_gate_probe, ("--agent-id", str(agent_id)))
+    probe_command = lease.holding(build_workspace_program_command(backup_gate_probe, ("--agent-id", str(agent_id))))
     is_waiting_logged = False
     is_gate_error_logged = False
     is_unreadable_logged = False
@@ -555,9 +621,12 @@ def run_backup_restore_sequence(
     is_skip_safety_snapshot: bool,
     is_skip_chat_gate: bool,
     workspace_version_ref: str | None,
+    # Tells the workspace's record of credentials the chained update's check adopted from the workspace.
+    note_credentials_set: Callable[[], None],
     # None restores from the workspace's current backups; an archive id from
     # one of its previous backup destinations (an archived canonical env).
     archive_id: str | None = None,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
     """Worker-thread entry point: restore one workspace to one restic snapshot, in place.
 
@@ -566,6 +635,7 @@ def run_backup_restore_sequence(
     ``registry.cancel``.
     """
     try:
+        _refuse_workspace_too_new(workspace_routes, agent_id)
         _run_restore_phases(
             agent_id=agent_id,
             paths=paths,
@@ -580,10 +650,15 @@ def run_backup_restore_sequence(
             is_skip_safety_snapshot=is_skip_safety_snapshot,
             is_skip_chat_gate=is_skip_chat_gate,
             workspace_version_ref=workspace_version_ref,
+            note_credentials_set=note_credentials_set,
         )
     except BackupProvisioningError as exc:
         logger.warning("Backup restore for {} failed: {}", agent_id, exc)
         registry.fail(agent_id, str(exc))
+    finally:
+        # The snapshot's checkout may be another template's, which serves other operations.
+        if workspace_routes is not None:
+            workspace_routes.forget_status(agent_id)
 
 
 def _resolve_restore_snapshot(
@@ -771,6 +846,7 @@ def _run_restore_phases(
     is_skip_safety_snapshot: bool,
     is_skip_chat_gate: bool,
     workspace_version_ref: str | None,
+    note_credentials_set: Callable[[], None],
 ) -> None:
     # Phase 0: resolve the snapshot and its host-dir subpath before anything
     # waits or mutates, so an unknown id (or a snapshot with no workspace in
@@ -799,37 +875,76 @@ def _run_restore_phases(
     # destroyed. A restore from a previous destination hands that archived env
     # to the script separately (phase 2), so the workspace's own env, which
     # host_backup ticks against, is never pointed at the retired repository.
+    #
+    # This is the one flow of credentials into a workspace that sets up its own
+    # backups: the snapshot the user picked is in the repository this device's
+    # copy names, and a restore puts a workspace's credentials back. Such a
+    # workspace holds the credentials that are right until the restore is past
+    # its point of no return, so it is written only there (phase 2).
     agent_address = build_agent_address(agent_id, resolver)
+    lease = take_backup_lease_or_end(
+        agent_id=agent_id,
+        agent_address=agent_address,
+        holder=BackupLeaseHolder.RESTORE,
+        registry=registry,
+        parent_cg=parent_cg,
+    )
+    if lease is None:
+        return
+    try:
+        # CLEANUP: remove this write before the gate, and the ``lease.is_leased`` test on the one past the point
+        # of no return, once SECURITY_FLOOR_VERSION reaches the first template release in which a workspace
+        # sets up its own backups: every workspace is then written its credentials only past that point.
+        if not lease.is_leased and not _write_credentials_for_restore_or_end(
+            agent_id=agent_id, agent_address=agent_address, paths=paths, registry=registry, parent_cg=parent_cg
+        ):
+            return
+        source_env_content: str | None = None
+        if archive_id is not None:
+            source_env_content = read_archived_env(paths, agent_id, archive_id)
+            if source_env_content is None:
+                raise BackupProvisioningError(f"No previous backup storage {archive_id} exists for {agent_id}")
+        _run_restore_from_workspace_env(
+            agent_id=agent_id,
+            agent_address=agent_address,
+            paths=paths,
+            resolver=resolver,
+            facts_cache=facts_cache,
+            registry=registry,
+            parent_cg=parent_cg,
+            snapshot_id=snapshot_id,
+            snapshot=snapshot,
+            snapshot_subpath=snapshot_subpath,
+            source_env_content=source_env_content,
+            is_stop_chats=is_stop_chats,
+            is_update_after=is_update_after,
+            is_skip_safety_snapshot=is_skip_safety_snapshot,
+            is_skip_chat_gate=is_skip_chat_gate,
+            workspace_version_ref=workspace_version_ref,
+            note_credentials_set=note_credentials_set,
+            lease=lease,
+        )
+    finally:
+        lease.release(parent_cg)
+
+
+def _write_credentials_for_restore_or_end(
+    *,
+    agent_id: AgentId,
+    agent_address: str,
+    paths: InstallationPaths,
+    registry: WorkspaceOperationRegistryInterface,
+    parent_cg: ConcurrencyGroup | None,
+) -> bool:
+    """Write this device's copy of the credentials into the workspace; False when the operation was ended instead."""
     registry.append_log(agent_id, "Making sure the workspace has the right backup credentials...")
     try:
         reinject_canonical_env(agent_id=agent_id, agent_address=agent_address, paths=paths, parent_cg=parent_cg)
     except WorkspaceFileWriteError as exc:
         logger.warning("Backup restore for {} could not write the credentials: {}", agent_id, exc)
         registry.fail_with_reason(agent_id, str(exc), OperationFailureReason.CREDENTIALS_WRITE_FAILED)
-        return
-    source_env_content: str | None = None
-    if archive_id is not None:
-        source_env_content = read_archived_env(paths, agent_id, archive_id)
-        if source_env_content is None:
-            raise BackupProvisioningError(f"No previous backup storage {archive_id} exists for {agent_id}")
-    _run_restore_from_workspace_env(
-        agent_id=agent_id,
-        agent_address=agent_address,
-        paths=paths,
-        resolver=resolver,
-        facts_cache=facts_cache,
-        registry=registry,
-        parent_cg=parent_cg,
-        snapshot_id=snapshot_id,
-        snapshot=snapshot,
-        snapshot_subpath=snapshot_subpath,
-        source_env_content=source_env_content,
-        is_stop_chats=is_stop_chats,
-        is_update_after=is_update_after,
-        is_skip_safety_snapshot=is_skip_safety_snapshot,
-        is_skip_chat_gate=is_skip_chat_gate,
-        workspace_version_ref=workspace_version_ref,
-    )
+        return False
+    return True
 
 
 @pure
@@ -885,6 +1000,8 @@ def _run_restore_from_workspace_env(
     is_skip_safety_snapshot: bool,
     is_skip_chat_gate: bool,
     workspace_version_ref: str | None,
+    note_credentials_set: Callable[[], None],
+    lease: HeldBackupLease,
 ) -> None:
     """Phases 1-4 of a restore, against the restic.env the workspace holds."""
     # Phase 1: gate + wait (cancellable; nothing has been mutated yet). Kept
@@ -899,6 +1016,7 @@ def _run_restore_from_workspace_env(
         registry=registry,
         parent_cg=parent_cg,
         is_stop_chats=is_stop_chats,
+        lease=lease,
     ):
         return
 
@@ -917,11 +1035,22 @@ def _run_restore_from_workspace_env(
     # Phase 2: one exec runs the whole restore (safety snapshot / in-place
     # sync restore / env write-back / uv sync / restart services) and reports
     # a verdict, streaming its phase + restic progress lines into the
-    # operation log as it runs. A previous destination's env is handed over
-    # only now, past the point of no return, as a side file the script reads
-    # and removes.
+    # operation log as it runs. A workspace that sets up its own backups is
+    # written this device's copy of the credentials only now, past the point
+    # of no return: a restore this app's gate blocked, or that was cancelled,
+    # leaves it on its own. The script's own gate comes after the write, so a
+    # restore it blocks has already left this device's copy in the workspace.
+    # A previous destination's env is handed over only now too, as a side file
+    # the script reads and removes.
+    if lease.is_leased:
+        lease.renew(parent_cg)
+        if not _write_credentials_for_restore_or_end(
+            agent_id=agent_id, agent_address=agent_address, paths=paths, registry=registry, parent_cg=parent_cg
+        ):
+            return
     if source_env_content is not None:
         registry.append_log(agent_id, "Handing the previous backup storage's credentials to the workspace...")
+        lease.renew(parent_cg)
         inject_previous_env_into_workspace(agent_address, source_env_content, parent_cg=parent_cg)
     registry.append_log(
         agent_id, "Backing up the current state, then restoring the selected backup. This can take a while..."
@@ -941,7 +1070,7 @@ def _run_restore_from_workspace_env(
     )
     restore_result = run_mngr_exec_on_agent(
         agent_address,
-        restore_command,
+        lease.holding(restore_command),
         parent_cg=parent_cg,
         timeout_seconds=_RESTORE_EXEC_TIMEOUT_SECONDS,
         on_output=_ExecLogForwarder(workspace_agent_id=agent_id, registry=registry),
@@ -953,8 +1082,14 @@ def _run_restore_from_workspace_env(
         # killed it) -- possibly after stopping every supervisord service.
         # Best-effort: bring them back before reporting the failure, so a
         # killed restore cannot leave backups (and the whole workspace) down.
+        # The services act on the backup state the tree holds, so the
+        # credentials are written back and the unfinished setup cleared first.
         detail = (restore_result.stderr or restore_result.stdout).strip()[-800:]
         registry.append_log(agent_id, "The restore did not report a result; restarting the workspace services...")
+        if RESTORE_STEP_PROGRESS_LINE in restore_result.stdout:
+            _put_backup_state_back_after_a_restore_that_died(
+                agent_id=agent_id, agent_address=agent_address, paths=paths, parent_cg=parent_cg, lease=lease
+            )
         resume_result = run_mngr_exec_on_agent(
             agent_address,
             RESUME_SERVICES_COMMAND,
@@ -985,8 +1120,68 @@ def _run_restore_from_workspace_env(
         is_stop_chats=is_stop_chats,
         is_update_after=is_update_after,
         workspace_version_ref=workspace_version_ref,
+        note_credentials_set=note_credentials_set,
+        lease=lease,
     )
     _complete_restore(registry, agent_id, caveat, answer)
+
+
+def _put_backup_state_back_after_a_restore_that_died(
+    *,
+    agent_id: AgentId,
+    agent_address: str,
+    paths: InstallationPaths,
+    parent_cg: ConcurrencyGroup | None,
+    lease: HeldBackupLease,
+) -> None:
+    """Write the backup credentials back and clear an unfinished backup setup after a restore program that died
+    past its restore step.
+
+    The tree may hold the snapshot's ``restic.env`` and a backup setup the snapshot caught unfinished. This
+    writes this computer's copy of the credentials back and clears that setup, keeping its pending
+    credentials aside where they name a repository and a password. It does not write back the copies of
+    ``restic.env`` the workspace kept aside since the snapshot, which the program had read and the restore
+    step may have deleted: they were held by the process that died. Best-effort: a step that fails is logged
+    and the next is tried, except that a lease someone else holds by now leaves the tree to them.
+    """
+    clear_command = _command_that_clears_an_unfinished_backup_setup_or_none(agent_id, lease, parent_cg)
+    if clear_command is None:
+        return
+    try:
+        reinject_canonical_env(agent_id=agent_id, agent_address=agent_address, paths=paths, parent_cg=parent_cg)
+    except BackupProvisioningError as exc:
+        logger.warning("Could not put the backup credentials of {} back after its restore died: {}", agent_id, exc)
+    clear_result = run_mngr_exec_on_agent(
+        agent_address,
+        clear_command,
+        parent_cg=parent_cg,
+        timeout_seconds=_BACKUP_STATE_CLEAR_TIMEOUT_SECONDS,
+    )
+    if clear_result.returncode != 0:
+        clear_detail = (clear_result.stderr or clear_result.stdout).strip()[-300:]
+        logger.warning("Could not clear the unfinished backup setup of {}: {}", agent_id, clear_detail)
+
+
+def _command_that_clears_an_unfinished_backup_setup_or_none(
+    agent_id: AgentId, lease: HeldBackupLease, parent_cg: ConcurrencyGroup | None
+) -> str | None:
+    """Renew the lease of a restore that died and answer the clearing command as it is to be run.
+
+    None when someone else holds the lease by now. The command is run as it is, under no lease, in a tree
+    whose lease program cannot run: the restore may have brought such a program back, and the workspace's
+    own setup runs the same program, so it holds no lease there either.
+    """
+    try:
+        lease.renew(parent_cg)
+    except BackupLeaseHeldError as exc:
+        logger.warning("Left the backup state of {} as its dead restore left it: {}", agent_id, exc)
+        return None
+    except BackupLeaseProgramFailedError as exc:
+        logger.warning("Clearing the unfinished backup setup of {} without its backup lease: {}", agent_id, exc)
+        return CLEAR_UNFINISHED_BACKUP_SETUP_COMMAND
+    except BackupLeaseUnreadableError as exc:
+        logger.warning("Could not renew the backup lease of {} after its restore died: {}", agent_id, exc)
+    return lease.holding(CLEAR_UNFINISHED_BACKUP_SETUP_COMMAND)
 
 
 def _converge_after_restore(
@@ -1001,6 +1196,8 @@ def _converge_after_restore(
     is_stop_chats: bool,
     is_update_after: bool,
     workspace_version_ref: str | None,
+    note_credentials_set: Callable[[], None],
+    lease: HeldBackupLease,
 ) -> RestoreCaveat | None:
     """Bring a restored workspace's backup credentials and code back to current; return what it left undone.
 
@@ -1015,6 +1212,7 @@ def _converge_after_restore(
         # whose verification compares the two.
         if has_canonical_env(paths, agent_id):
             registry.append_log(agent_id, "Re-injecting backup credentials...")
+            lease.renew(parent_cg)
             reinject_canonical_env(agent_id=agent_id, agent_address=agent_address, paths=paths, parent_cg=parent_cg)
 
         # Phase 4 (default-on): the restored snapshot may carry arbitrarily old
@@ -1032,6 +1230,8 @@ def _converge_after_restore(
             parent_cg=parent_cg,
             is_stop_chats=is_stop_chats,
             workspace_version_ref=workspace_version_ref,
+            note_credentials_set=note_credentials_set,
+            lease=lease,
         )
     except BackupProvisioningError as exc:
         logger.warning("Converging the backup service after the restore for {} failed: {}", agent_id, exc)
@@ -1053,12 +1253,19 @@ def run_backup_configure_sequence(
     parent_cg: ConcurrencyGroup | None,
     registry: WorkspaceOperationRegistryInterface,
     is_destination_change: bool,
+    # Tells the workspace's record that the workspace uses the credentials just installed.
+    note_credentials_set: Callable[[], None],
     quota_evictor: Callable[[], bool] | None = None,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> None:
     """Worker-thread entry point for the enable / change-destination operation.
 
     Env-only (never touches the workspace repo), so no chat gate applies. The
     caller has already registered the operation; this ends it.
+
+    CLEANUP: remove with its route (``_handle_backup_service_configure``) once SECURITY_FLOOR_VERSION reaches
+    the first template release in which a workspace sets up its own backups.
     """
     try:
         if is_destination_change:
@@ -1068,8 +1275,10 @@ def run_backup_configure_sequence(
                 request=request,
                 imbue_cloud_cli=imbue_cloud_cli,
                 paths=paths,
+                note_credentials_set=note_credentials_set,
                 parent_cg=parent_cg,
                 quota_evictor=quota_evictor,
+                workspace_routes=workspace_routes,
             )
         else:
             configure_backups_for_host(
@@ -1078,8 +1287,10 @@ def run_backup_configure_sequence(
                 request=request,
                 imbue_cloud_cli=imbue_cloud_cli,
                 paths=paths,
+                note_credentials_set=note_credentials_set,
                 parent_cg=parent_cg,
                 quota_evictor=quota_evictor,
+                workspace_routes=workspace_routes,
             )
     except ResticPasswordNotAllowedError as exc:
         logger.warning("Backup configure for {} refused its settings: {}", agent_id, exc)
@@ -1104,17 +1315,32 @@ def run_backup_disable_sequence(
     paths: InstallationPaths,
     parent_cg: ConcurrencyGroup | None,
     registry: WorkspaceOperationRegistryInterface,
+    # Asked only whether the workspace is too new for this build.
+    workspace_routes: WorkspaceRoutesClient | None = None,
+    # Tells the workspace's record that its backup credentials are no longer in
+    # use. The record's sync never reads a missing env as backups turned off.
+    note_credentials_archived: Callable[[], None],
 ) -> None:
     """Worker-thread entry point for the disable-backups operation.
 
     Env-only (archives the canonical env and rotates the workspace copy
     aside), so no chat gate applies. The caller has already registered the
     operation; this ends it.
+
+    CLEANUP: remove with its route (``_handle_backup_service_disable``) once SECURITY_FLOOR_VERSION reaches
+    the first template release in which a workspace sets up its own backups.
     """
     try:
-        disable_backups_for_host(agent_id=agent_id, agent_address=agent_address, paths=paths, parent_cg=parent_cg)
+        disable_backups_for_host(
+            agent_id=agent_id,
+            agent_address=agent_address,
+            paths=paths,
+            parent_cg=parent_cg,
+            workspace_routes=workspace_routes,
+        )
     except BackupProvisioningError as exc:
         logger.warning("Backup disable for {} failed: {}", agent_id, exc)
         registry.fail_with_reason(agent_id, str(exc), OperationFailureReason.DISABLE_FAILED)
         return
+    note_credentials_archived()
     registry.complete(agent_id)

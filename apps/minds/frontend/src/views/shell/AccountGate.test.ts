@@ -1,0 +1,143 @@
+// The gate's page, drawn from a model whose state the test sets: which of its
+// faces is shown, where the sign-in link leads, and what its form hands on.
+
+import { describe, expect, it, vi } from "vitest";
+import { AccountGateModel } from "../../models/accountGate";
+import type { AccountGateState } from "../../models/accountGate";
+import type { MasterPasswordResult } from "../../platform/account/masterPassword";
+import type { PlatformAdapter } from "../../platform/adapter";
+import { allText, attrsOf, byId, renderRoot, required } from "../../testing";
+import { AccountGate } from "./AccountGate";
+
+const SIGN_IN_URL = "/login?next=%2Fweb%2Fsettings";
+const LOCKED: AccountGateState = {
+  kind: "LOCKED",
+  accountId: "user-1",
+  email: "owner@example.com",
+};
+
+function gateIn(state: AccountGateState): {
+  model: AccountGateModel;
+  unlock: ReturnType<typeof vi.fn>;
+} {
+  const unlock = vi.fn((): Promise<MasterPasswordResult<null>> =>
+    Promise.resolve({
+      ok: false,
+      refusal: { kind: "WRONG_PASSWORD", message: "Wrong master password." },
+    }),
+  );
+  const platform = {
+    account: { masterPassword: { unlock } },
+  } as unknown as PlatformAdapter;
+  const model = new AccountGateModel(platform, () => undefined);
+  model.state = state;
+  return { model, unlock };
+}
+
+describe("the account gate's page", () => {
+  it("shows a signed-out browser a link to the sign-in page that names where it came from, and no form", () => {
+    const { model } = gateIn({ kind: "SIGNED_OUT", signInUrl: SIGN_IN_URL });
+
+    const page = renderRoot(AccountGate, { model });
+
+    expect(attrsOf(required(byId(page, "account-gate-sign-in"))).href).toBe(
+      SIGN_IN_URL,
+    );
+    expect(byId(page, "account-gate-form")).toBeUndefined();
+  });
+
+  it("asks a locked account for its master password in a form, and hands the form's password to the model", async () => {
+    const { model, unlock } = gateIn(LOCKED);
+    model.password = "hunter22";
+    model.isRemembered = true;
+
+    const page = renderRoot(AccountGate, { model });
+
+    expect(allText(page)).toContain("owner@example.com");
+    expect(
+      attrsOf(required(byId(page, "account-gate-password"))),
+    ).toMatchObject({ type: "password", autocomplete: "current-password" });
+    expect(byId(page, "account-gate-sign-in")).toBeUndefined();
+
+    const preventDefault = vi.fn();
+    (
+      attrsOf(required(byId(page, "account-gate-form"))).onsubmit as (
+        event: unknown,
+      ) => void
+    )({ preventDefault });
+    await vi.waitFor(() => expect(model.error).toBe("Wrong master password."));
+
+    // The page takes the submit itself, so the browser posts the form nowhere.
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(unlock).toHaveBeenCalledWith("user-1", "hunter22", true);
+    expect(
+      attrsOf(
+        required(
+          byId(renderRoot(AccountGate, { model }), "account-gate-error"),
+        ),
+      ).role,
+    ).toBe("alert");
+  });
+
+  it("offers to remember the key on this device where a master password is entered, and nowhere else", () => {
+    const locked = renderRoot(AccountGate, { model: gateIn(LOCKED).model });
+    const others = [
+      { kind: "LOADING" },
+      { kind: "SIGNED_OUT", signInUrl: SIGN_IN_URL },
+      { kind: "UNREACHABLE", detail: "down" },
+    ] satisfies AccountGateState[];
+
+    expect(attrsOf(required(byId(locked, "account-gate-remember"))).type).toBe(
+      "checkbox",
+    );
+    expect(allText(locked)).toContain("Remember on this device");
+    for (const state of others) {
+      const page = renderRoot(AccountGate, { model: gateIn(state).model });
+      expect(byId(page, "account-gate-remember")).toBeUndefined();
+      expect(allText(page)).not.toContain("Remember on this device");
+    }
+  });
+
+  it("has no form that sets a master password, and makes no claim about what Imbue can read of a workspace", () => {
+    const page = renderRoot(AccountGate, { model: gateIn(LOCKED).model });
+
+    expect(byId(page, "account-gate-confirm")).toBeUndefined();
+    expect(allText(page)).not.toContain("Set a master password");
+    expect(allText(page)).not.toContain("cannot read");
+    expect(allText(page)).toContain(
+      "The synced keys of owner@example.com are encrypted with your master password, which Imbue never sees.",
+    );
+  });
+
+  it("tells an account whose address is not verified to follow its link, and links to the page that waits for it", () => {
+    const verifyUrl = "/check-inbox?next=%2Fweb%2Fsettings";
+    const { model } = gateIn({
+      kind: "UNVERIFIED",
+      email: "owner@example.com",
+      verifyUrl,
+    });
+    const root = renderRoot(AccountGate, { model });
+
+    expect(allText(byId(root, "account-gate-unverified"))).toContain(
+      "owner@example.com",
+    );
+    expect(attrsOf(required(byId(root, "account-gate-verify"))).href).toBe(
+      verifyUrl,
+    );
+    expect(byId(root, "account-gate-form")).toBeUndefined();
+    expect(byId(root, "account-gate-sign-in")).toBeUndefined();
+  });
+
+  it("says why the account could not be reached, and offers to ask again", () => {
+    const { model } = gateIn({
+      kind: "UNREACHABLE",
+      detail: "Imbue Studio could not be reached.",
+    });
+
+    const page = renderRoot(AccountGate, { model });
+
+    expect(allText(page)).toContain("Imbue Studio could not be reached.");
+    expect(allText(page)).toContain("Try again");
+    expect(byId(page, "account-gate-form")).toBeUndefined();
+  });
+});

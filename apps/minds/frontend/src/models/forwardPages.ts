@@ -6,9 +6,12 @@
 // reads those messages and decides what the frame's own notice says, which
 // buttons fit, and whether the page is still re-attempting on its own (shown as
 // a spinner, never as a sentence about retrying).
+//
+// A frame that loads the workspace's own address has no such page to hear
+// from, so its notice is decided here too, from the workspaces list.
 
 import type { UserFacingError } from "./errors";
-import { isWorkspaceOrigin } from "./workspaces";
+import { getPlatform } from "../platform/current";
 
 /** The proxy's reasons (`X-Mngr-Forward-Reason`, mngr_forward's ProxyAnswerReason). */
 const FORWARD_PAGE_REASONS = [
@@ -79,7 +82,12 @@ export interface FramedMessage {
 export class ForwardPageTracker {
   private held: { report: ForwardPageReport; origin: string; sinceMs: number } | null = null;
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    /** Whether an origin is one a workspace's frame may be at; a message from any other is not a proxy page's. */
+    private readonly isFrameOrigin: (origin: string) => boolean = (origin) =>
+      getPlatform().workspace.addresses.isFrameOrigin(origin),
+  ) {}
 
   get report(): ForwardPageReport | null {
     return this.held?.report ?? null;
@@ -93,7 +101,7 @@ export class ForwardPageTracker {
 
   /** Take one message; whether the page the frame holds changed. */
   receive(message: FramedMessage): boolean {
-    if (!isWorkspaceOrigin(message.origin)) return false;
+    if (!this.isFrameOrigin(message.origin)) return false;
     const parsed = parseForwardPageMessage(message.data);
     if (parsed === null) return false;
     if (parsed.kind === "closed") {
@@ -116,7 +124,11 @@ export class ForwardPageTracker {
   }
 }
 
-export type ForwardPageActionKind = "try-again" | "restart-app" | "back-to-workspaces";
+export type ForwardPageActionKind =
+  | "try-again"
+  | "restart-app"
+  | "back-to-workspaces"
+  | "start-workspace";
 
 export interface ForwardPageAction {
   kind: ForwardPageActionKind;
@@ -156,6 +168,10 @@ const BACK_TO_WORKSPACES: ForwardPageAction = {
   kind: "back-to-workspaces",
   label: "Back to workspaces",
 };
+const START_WORKSPACE: ForwardPageAction = {
+  kind: "start-workspace",
+  label: "Start workspace",
+};
 
 /** The sentence for each wait the page re-attempts on its own. */
 const WAITING_SENTENCES: Partial<Record<ForwardPageReason, string>> = {
@@ -184,6 +200,21 @@ function notice(fields: Partial<ForwardPageNotice>): ForwardPageNotice {
     isBugReportOffered: true,
     ...fields,
   };
+}
+
+/** A workspace the workspaces list does not hold. It keeps its spinner: the
+ * list may yet name it. */
+function unlistedNotice(): ForwardPageNotice {
+  return notice({
+    isWaiting: true,
+    heading: LOADING_HEADING,
+    error: {
+      message: "This workspace isn't in your workspaces list. It may have been removed.",
+      details: "",
+    },
+    actions: [BACK_TO_WORKSPACES],
+    isBugReportOffered: false,
+  });
 }
 
 /** Whether `notice` still shows only its spinner, `msUntilExplained` before
@@ -224,16 +255,7 @@ export function forwardPageNotice(report: ForwardPageReport, context: ForwardPag
             error: { message: "Imbue Studio can't find this workspace right now.", details: proxyDetails(report) },
             actions: [BACK_TO_WORKSPACES],
           })
-        : notice({
-            isWaiting: true,
-            heading,
-            error: {
-              message: "This workspace isn't in your workspaces list. It may have been removed.",
-              details: "",
-            },
-            actions: [BACK_TO_WORKSPACES],
-            isBugReportOffered: false,
-          });
+        : unlistedNotice();
     case "LOCAL_CONNECTION_FAILED":
       // Raised by this device's own end of the connection after the far side
       // answered; time does not mend it, a restart does.
@@ -251,4 +273,41 @@ export function forwardPageNotice(report: ForwardPageReport, context: ForwardPag
       });
   }
   return notice({ isWaiting: true, heading, sentence: WAITING_SENTENCES[report.reason] ?? null });
+}
+
+/** What is known of a workspace whose frame loads the workspace's own address. */
+export interface DirectFrameContext {
+  /** The workspaces list has been read. */
+  isListLoaded: boolean;
+  /** The listed workspace's liveness; null for a workspace the list does not hold. */
+  liveness: string | null;
+  /** The workspace's stop is its owner's to end. */
+  isStartOffered: boolean;
+}
+
+/**
+ * What a frame that loads the workspace's own address shows for a workspace
+ * with nothing to load there, or null for one that may answer.
+ *
+ * No connection page speaks for such a frame: an address that is not served
+ * loads nothing and reports nothing, so the workspaces list is all there is to
+ * go on.
+ */
+export function directFrameNotice(context: DirectFrameContext): ForwardPageNotice | null {
+  if (context.liveness === null) {
+    return context.isListLoaded ? unlistedNotice() : notice({ isWaiting: true, heading: LOADING_HEADING });
+  }
+  switch (context.liveness) {
+    case "STOPPED":
+      return notice({
+        heading: "This workspace is stopped",
+        actions: context.isStartOffered ? [START_WORKSPACE, BACK_TO_WORKSPACES] : [BACK_TO_WORKSPACES],
+      });
+    case "STOPPING":
+      return notice({ heading: "This workspace is stopping", actions: [BACK_TO_WORKSPACES] });
+    case "STARTING":
+      return notice({ isWaiting: true, isExplainedAtOnce: true, heading: "Starting workspace" });
+    default:
+      return null;
+  }
 }

@@ -814,3 +814,20 @@ def test_waiting_on_idle_background_processes_uses_almost_no_cpu(child_script: s
     assert measurement.cpu_seconds < _MAX_CPU_SECONDS_WHILE_WAITING_ON_IDLE_CHILDREN, (
         f"used {measurement.cpu_seconds:.3f}s of CPU over {measurement.wall_seconds:.3f}s waiting on idle children"
     )
+
+
+def test_wait_until_exiting_holds_a_strand_until_the_group_begins_to_exit() -> None:
+    is_waiter_released = Event()
+
+    def _wait_for_the_exit() -> None:
+        if group.wait_until_exiting(timeout=30.0):
+            is_waiter_released.set()
+
+    group = ConcurrencyGroup(name="exiting")
+    with group:
+        assert not group.wait_until_exiting(timeout=0.0)
+        group.start_new_thread(target=_wait_for_the_exit)
+
+    # The exit waits for its strands, so it returned only because it released the waiter.
+    assert is_waiter_released.is_set()
+    assert group.wait_until_exiting(timeout=0.0)

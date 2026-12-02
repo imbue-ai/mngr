@@ -5,6 +5,7 @@ import queue
 import time
 from collections.abc import Mapping
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from sentry_sdk.types import Event
 from werkzeug.test import TestResponse
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.secret_wrapping import generate_dek
 from imbue.imbue_common.sentry.core import COMPRESSED_LOG_EXTENSION
 from imbue.imbue_common.sentry.core import ErrorAttachmentsS3Uploader
 from imbue.imbue_common.sentry.s3_uploader import EXTRAS_UPLOADED_FILES_KEY
@@ -44,20 +46,22 @@ from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.backup_env_store import write_canonical_env
+from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_WATCH_DIRNAME
+from imbue.minds.desktop_client.backup_setup_notice import BackupSetupWatch
 from imbue.minds.desktop_client.conftest import DEFAULT_SERVICE_NAME
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import add_modal_connection_for_test
 from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
+from imbue.minds.desktop_client.conftest import hold_data_key_for_test
 from imbue.minds.desktop_client.conftest import make_agents_json
 from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_profiled_device_for_test
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
+from imbue.minds.desktop_client.conftest import protect_account_for_test
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
-from imbue.minds.desktop_client.connections.data_types import CONNECTION_STATE_DELETED
-from imbue.minds.desktop_client.connections.primitives import CONNECTION_DOCUMENT_KIND
 from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
@@ -73,12 +77,7 @@ from imbue.minds.desktop_client.create_attempt_rows import CreateAttemptRow
 from imbue.minds.desktop_client.create_attempt_rows import CreateAttemptRowKind
 from imbue.minds.desktop_client.data_types import BackupAccessState
 from imbue.minds.desktop_client.data_types import RemoteWorkspaceKind
-from imbue.minds.desktop_client.dek_store import bundle_mirror_path
 from imbue.minds.desktop_client.dek_store import delete_dek
-from imbue.minds.desktop_client.dek_store import ensure_dek
-from imbue.minds.desktop_client.dek_store import is_account_unlocked
-from imbue.minds.desktop_client.dek_store import set_master_password_for_account
-from imbue.minds.desktop_client.dek_store import verify_master_password_for_account
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.latchkey.response_events import create_request_response_event
@@ -99,6 +98,7 @@ from imbue.minds.desktop_client.testing import StaticPendingRequests
 from imbue.minds.desktop_client.testing import blocking_release_wait_body
 from imbue.minds.desktop_client.testing import build_resolver_with_system_services
 from imbue.minds.desktop_client.testing import create_predefined_permission_request
+from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.testing import drain_ui_channel_frames
 from imbue.minds.desktop_client.testing import exec_json_envelope
 from imbue.minds.desktop_client.testing import host_offline_exec_result
@@ -109,9 +109,13 @@ from imbue.minds.desktop_client.testing import record_provider_discovery_error
 from imbue.minds.desktop_client.testing import session_cookie_morsel_from_response
 from imbue.minds.desktop_client.testing import skill_chat_launch_stdout
 from imbue.minds.desktop_client.testing import tamper_session_cookie_signed_content
+from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
+from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.testing import write_dead_destroy_marker
 from imbue.minds.desktop_client.testing import write_stub_mngr
 from imbue.minds.desktop_client.ui_api_inbox import displayable_pending_requests
+from imbue.minds.desktop_client.ui_api_inbox import workspaces_of_requests
+from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.minds.desktop_client.ui_models import UiClientStateMessage
 from imbue.minds.desktop_client.workspace_install_settings_store import WorkspaceInstallSettingsStore
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
@@ -119,6 +123,8 @@ from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceSecretsPayload
 from imbue.minds.desktop_client.workspace_record_store import encode_encrypted_secrets
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_CODE
+from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
 from imbue.minds.primitives import CookieSigningKey
 from imbue.minds.primitives import LaunchMode
 from imbue.minds.primitives import OneTimeCode
@@ -820,10 +826,11 @@ def test_build_workspace_list_says_why_a_cloud_row_cannot_open_from_this_device(
         is_cloud_row=True,
     )
 
-    # No bundle anywhere: nothing to unlock, so no key can ever arrive.
-    assert _build_workspace_list(backend_resolver, session_store)[0]["key_state"] == "unavailable"
-    # Unlocked, key not materialized yet: the sync is what brings it.
-    assert set_master_password_for_account(paths, "user-1", SecretStr("pw")) is not None
+    # No master password as far as this device knows: the account's default key, and with it the
+    # machine's key, arrive with a sync, with nothing asked.
+    assert _build_workspace_list(backend_resolver, session_store)[0]["key_state"] == "syncing"
+    # A master password that was entered here, key not materialized yet: the sync is what brings it.
+    unlock_account_with_master_password_for_test(paths, "user-1")
     assert _build_workspace_list(backend_resolver, session_store)[0]["key_state"] == "syncing"
     # A bundle mirror without a DEK is a locked account: the password opens it.
     delete_dek(paths, "user-1")
@@ -1054,6 +1061,24 @@ def test_a_removed_workspace_forgets_its_client_permissions(tmp_path: Path) -> N
     assert store.read(str(kept_agent_id)).client_permissions == {"microphone": ClientPermissionDecision.GRANTED}
 
 
+def test_a_removed_workspace_forgets_what_was_kept_of_its_failing_backup_setup(tmp_path: Path) -> None:
+    paths = InstallationPaths(data_dir=tmp_path)
+    removed_agent_id = AgentId.generate()
+    kept_agent_id = AgentId.generate()
+    write_dead_destroy_marker(paths, removed_agent_id, HostId.generate())
+    watch_dir = tmp_path / BACKUP_SETUP_WATCH_DIRNAME
+    watch_dir.mkdir()
+    # Each was told of a setup that kept failing; no read of the removed one will ever say READY.
+    for agent_id in (removed_agent_id, kept_agent_id):
+        (watch_dir / f"{agent_id}.json").write_text(
+            BackupSetupWatch(failing_since=1_000_000.0, is_notice_raised=True).model_dump_json()
+        )
+
+    _finalize_and_mark_destroying(paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None)
+
+    assert [path.name for path in watch_dir.iterdir()] == [f"{kept_agent_id}.json"]
+
+
 def test_an_unreadable_config_does_not_hold_up_finalizing_a_removed_workspace(tmp_path: Path) -> None:
     paths = InstallationPaths(data_dir=tmp_path)
     agent_id = AgentId.generate()
@@ -1220,6 +1245,45 @@ def test_remote_tiles_wait_for_the_initial_discovery_snapshot(tmp_path: Path) ->
     assert [tile.agent_id for tile in tiles] == ["agent-elsewhere"]
 
 
+def test_a_workspace_whose_owed_record_write_keeps_failing_carries_the_reason_on_its_row(tmp_path: Path) -> None:
+    """The reason is what the workspaces frame gives the row's chip. It is absent until a write has failed for
+    the notice period, which this device's store is built with none of."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id="user-1", email="a@b.com")
+    paths = InstallationPaths(data_dir=tmp_path / "this-device")
+    paths.data_dir.mkdir(parents=True)
+    record_store = WorkspaceRecordStore(
+        paths=paths,
+        cli=cli,
+        device_id=device_id_for_test("this-device"),
+        device_label="this-device",
+        record_write_failure_notice_period=timedelta(0),
+    )
+    session_store = MultiAccountSessionStore(data_dir=paths.data_dir, cli=cli, record_store=record_store)
+    protect_account_for_test(cli, paths, "user-1", "a@b.com")
+    agent_id = AgentId.generate()
+    backend_resolver = make_resolver_with_data(agents_json=make_agents_json(agent_id, host_name="ws"))
+    # Another client sealed the record's part under a key this device does not hold.
+    cli.sync_records_by_email["a@b.com"] = {
+        str(agent_id): ReplicaRecord(
+            host_id=str(HostId.generate()),
+            agent_id=str(agent_id),
+            display_name="ws",
+            provider_kind="docker",
+            encrypted_secrets=encode_encrypted_secrets(generate_dek(), b'{"payload_format":1}'),
+        ).to_wire(1)
+    }
+    record_store.pull("user-1", "a@b.com")
+    write_canonical_env(paths, agent_id, "RESTIC_REPOSITORY=s3:local\nRESTIC_PASSWORD=pw\n")
+    assert "record_sync_failure" not in _build_workspace_list(backend_resolver, session_store)[0]
+
+    record_store.set_backup_credentials(str(agent_id), "a@b.com")
+
+    row = _build_workspace_list(backend_resolver, session_store)[0]
+    assert "could not be read" in row["record_sync_failure"]
+    assert _ui_workspace_entry_from_legacy_dict(row).record_sync_failure == row["record_sync_failure"]
+
+
 def _upsert_remote_record(
     session_store: MultiAccountSessionStore,
     *,
@@ -1230,9 +1294,12 @@ def _upsert_remote_record(
     device_label: str,
     encrypted_secrets: str | None,
 ) -> ReplicaRecord:
-    """Store an ACTIVE record for a workspace this device does not host (so it renders as a remote tile)."""
+    """Have the connector hold an ACTIVE record for a workspace this device does not host, as another device
+    would have written it, and pull it (so it renders as a remote tile)."""
     record_store = session_store.record_store
     assert record_store is not None
+    cli = record_store.cli
+    assert isinstance(cli, FakeImbueCloudCli)
     record = ReplicaRecord(
         host_id=str(HostId.generate()),
         agent_id=str(agent_id),
@@ -1243,7 +1310,8 @@ def _upsert_remote_record(
         state=RECORD_STATE_ACTIVE,
         encrypted_secrets=encrypted_secrets,
     )
-    record_store.upsert_local_record(user_id, email, record)
+    cli.sync_records_by_email.setdefault(email, {})[record.agent_id] = record.to_wire(1)
+    assert record_store.pull(user_id, email) is not None
     return record
 
 
@@ -1574,6 +1642,9 @@ def test_remote_tile_backup_access_follows_where_the_credentials_are(tmp_path: P
         encrypted_secrets=None,
     )
     write_canonical_env(record_store.paths, local_env_agent_id, "RESTIC_REPOSITORY=s3:local\nRESTIC_PASSWORD=pw\n")
+    # The first account has a master password that has yet to be entered on this device.
+    unlock_account_with_master_password_for_test(record_store.paths, "user-1")
+    delete_dek(record_store.paths, "user-1")
     locked_agent_id = AgentId.generate()
     _upsert_remote_record(
         session_store,
@@ -1598,7 +1669,7 @@ def test_remote_tile_backup_access_follows_where_the_credentials_are(tmp_path: P
     unlocked_email = "c@d.com"
     cli.add_account(user_id=unlocked_user_id, email=unlocked_email)
     unlocked_provider_kind = legacy_imbue_cloud_provider_name_for_account(unlocked_email)
-    dek = ensure_dek(record_store.paths, unlocked_user_id)
+    dek = hold_data_key_for_test(record_store.paths, unlocked_user_id)
     synced_agent_id = AgentId.generate()
     _upsert_remote_record(
         session_store,
@@ -1651,10 +1722,13 @@ def test_build_requests_payload_empty_inbox() -> None:
     """An empty inbox yields a zero count and no pending ids."""
     resolver = _AllAgentsKnownStaticResolver(url_by_agent_and_service={})
     expected = {"count": 0, "request_ids": [], "workspace_agent_ids": [], "workspace_agent_id_by_request_id": {}}
-    assert _build_requests_payload(displayable_pending_requests(None, resolver), resolver) == expected
-    assert (
-        _build_requests_payload(displayable_pending_requests(StaticPendingRequests(), resolver), resolver) == expected
-    )
+    empty_inbox = StaticPendingRequests()
+    for inbox in (None, empty_inbox):
+        displayable = displayable_pending_requests(inbox, resolver)
+        assert (
+            _build_requests_payload(displayable, workspaces_of_requests(displayable, inbox, resolver, None))
+            == expected
+        )
 
 
 def test_build_requests_payload_carries_pending_ids() -> None:
@@ -1662,9 +1736,9 @@ def test_build_requests_payload_carries_pending_ids() -> None:
     agent_id = str(AgentId())
     event = create_predefined_permission_request(agent_id=agent_id, scope="slack-api", rationale="post updates")
     resolver = _AllAgentsKnownStaticResolver(url_by_agent_and_service={})
-    payload = _build_requests_payload(
-        displayable_pending_requests(StaticPendingRequests(pending=(event,)), resolver), resolver
-    )
+    inbox = StaticPendingRequests(pending=(event,))
+    displayable = displayable_pending_requests(inbox, resolver)
+    payload = _build_requests_payload(displayable, workspaces_of_requests(displayable, inbox, resolver, None))
     assert payload["count"] == 1
     assert payload["request_ids"] == [event.request_id]
 
@@ -1693,8 +1767,14 @@ def test_build_requests_payload_distinguishes_equal_count_different_contents() -
     )
 
     resolver = _AllAgentsKnownStaticResolver(url_by_agent_and_service={})
-    payload_a = _build_requests_payload(displayable_pending_requests(inbox_with_a, resolver), resolver)
-    payload_b = _build_requests_payload(displayable_pending_requests(inbox_with_b, resolver), resolver)
+    displayable_a = displayable_pending_requests(inbox_with_a, resolver)
+    displayable_b = displayable_pending_requests(inbox_with_b, resolver)
+    payload_a = _build_requests_payload(
+        displayable_a, workspaces_of_requests(displayable_a, inbox_with_a, resolver, None)
+    )
+    payload_b = _build_requests_payload(
+        displayable_b, workspaces_of_requests(displayable_b, inbox_with_b, resolver, None)
+    )
     assert payload_a["count"] == payload_b["count"] == 1
     assert payload_a != payload_b
     assert payload_b["request_ids"] == [request_b.request_id]
@@ -1895,171 +1975,6 @@ def test_post_login_overrides_return_to_while_consent_unanswered(tmp_path: Path)
     assert response.headers["location"] == "/"
 
 
-def test_backup_password_change_requires_auth(tmp_path: Path) -> None:
-    client, _ = _create_test_client_with_stores(tmp_path)
-    response = client.post("/_chrome/backup-password", json={"new_password": "x", "new_password_confirm": "x"})
-    assert response.status_code == 401
-
-
-def test_backup_password_change_rejects_mismatched_confirmation(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-    response = client.post("/_chrome/backup-password", json={"new_password": "one", "new_password_confirm": "two"})
-    assert response.status_code == 400
-    assert "match" in response.get_json()["error"]
-    assert not bundle_mirror_path(InstallationPaths(data_dir=tmp_path), "user-1").exists()
-
-
-def test_backup_password_change_requires_a_signed_in_account(tmp_path: Path) -> None:
-    client, auth_store = _create_test_client_with_stores(tmp_path)
-    _authenticate_client(client, auth_store)
-    response = client.post("/_chrome/backup-password", json={"new_password": "x", "new_password_confirm": "x"})
-    assert response.status_code == 400
-    assert response.get_json()["reason"] == "NO_ACCOUNTS"
-
-
-def test_backup_password_change_does_not_ask_to_sign_in_when_the_account_list_could_not_be_read(
-    tmp_path: Path,
-) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    cli.is_auth_list_failing = True
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-
-    response = client.post("/_chrome/backup-password", json={"new_password": "x", "new_password_confirm": "x"})
-
-    assert response.status_code == 503
-    assert response.get_json()["reason"] == "ACCOUNTS_UNREADABLE"
-    assert not bundle_mirror_path(InstallationPaths(data_dir=tmp_path), "user-1").exists()
-
-
-def test_backup_password_change_wraps_the_dek_and_pushes_the_bundle(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-    paths = InstallationPaths(data_dir=tmp_path)
-
-    response = client.post(
-        "/_chrome/backup-password",
-        json={"new_password": "brand-new", "new_password_confirm": "brand-new"},
-    )
-
-    assert response.status_code == 200
-    body = response.get_json()
-    assert body["ok"] is True
-    assert body["results"] == [{"account": "a@b.com", "is_ok": True, "error": None}]
-    assert verify_master_password_for_account(paths, "user-1", SecretStr("brand-new")) is True
-    assert verify_master_password_for_account(paths, "user-1", SecretStr("")) is False
-    # The wrapped bundle was pushed to the (fake) connector.
-    assert "a@b.com" in cli.sync_bundle_by_email
-
-
-def test_backup_password_change_may_return_to_the_empty_password(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-    paths = InstallationPaths(data_dir=tmp_path)
-    assert (
-        client.post(
-            "/_chrome/backup-password", json={"new_password": "temp", "new_password_confirm": "temp"}
-        ).status_code
-        == 200
-    )
-
-    response = client.post("/_chrome/backup-password", json={"new_password": "", "new_password_confirm": ""})
-
-    assert response.status_code == 200
-    assert verify_master_password_for_account(paths, "user-1", SecretStr("")) is True
-    # Clearing scrubs the server: no bundle remains on the (fake) connector.
-    assert "a@b.com" not in cli.sync_bundle_by_email
-
-
-def test_backup_password_change_clear_rehomes_the_accounts_connections_into_the_local_profile(
-    tmp_path: Path,
-) -> None:
-    """Clearing the password strips every connection payload server-side, so the account's
-    decryptable connections move into the local profile first, keeping their ids."""
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    connection_store = make_connection_store_for_test(tmp_path, cli)
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli, connection_store=connection_store)
-    _authenticate_client(client, auth_store)
-    assert (
-        client.post(
-            "/_chrome/backup-password", json={"new_password": "temp", "new_password_confirm": "temp"}
-        ).status_code
-        == 200
-    )
-    connection_id = add_modal_connection_for_test(connection_store, "user-1", "my modal")
-    connection_store.push_connection("user-1", "a@b.com", str(connection_id))
-
-    response = client.post("/_chrome/backup-password", json={"new_password": "", "new_password_confirm": ""})
-
-    assert response.status_code == 200
-    assert response.get_json()["ok"] is True
-    assert connection_store.list_connections("user-1") == []
-    (local_record,) = connection_store.list_connections(LOCAL_PROFILE_USER_ID)
-    assert local_record.doc_id == str(connection_id)
-    assert local_record.payload is not None and local_record.payload["token_secret"] == "as"
-    # The account's copy is tombstoned on the (fake) connector, and the scrub left no payload behind.
-    stored = cli.sync_documents_by_email["a@b.com"][CONNECTION_DOCUMENT_KIND][str(connection_id)]
-    assert stored["state"] == CONNECTION_STATE_DELETED
-    assert stored["encrypted_payload"] is None
-
-
-def test_backup_password_change_refuses_accounts_locked_on_this_device(tmp_path: Path) -> None:
-    """Rewrapping a locked account would mint a fresh DEK and overwrite the
-    server bundle wrapping the real one, orphaning every synced secret -- the
-    change endpoint must report a failure and touch nothing instead."""
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    # Another device set a password and synced a secrets-carrying record; this
-    # device has no DEK for the account (it is locked here).
-    other_device = InstallationPaths(data_dir=tmp_path / "other-device")
-    bundle = set_master_password_for_account(other_device, "user-1", SecretStr("hunter2"))
-    assert bundle is not None
-    cli.sync_bundle_push("a@b.com", bundle)
-    remote = ReplicaRecord(
-        host_id="host-remote-1",
-        agent_id=str(AgentId.generate()),
-        display_name="remote-ws",
-        provider_kind="lima",
-        hosting_device_id="device-other",
-        device_label="other-device",
-        encrypted_secrets="b3BhcXVl",
-    )
-    cli.sync_records_by_email["a@b.com"] = {remote.agent_id: remote.to_wire(1)}
-
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-    session_store = get_state(client.application).session_store
-    assert session_store is not None and session_store.record_store is not None
-    session_store.record_store.pull("user-1", "a@b.com")
-    bundle_before = dict(cli.sync_bundle_by_email["a@b.com"])
-
-    response = client.post(
-        "/_chrome/backup-password", json={"new_password": "new-pass", "new_password_confirm": "new-pass"}
-    )
-
-    assert response.status_code == 200
-    body = response.get_json()
-    assert body["ok"] is False
-    assert body["results"] == [{"account": "a@b.com", "is_ok": False, "error": body["results"][0]["error"]}]
-    assert "locked" in body["results"][0]["error"]
-    # The server bundle (wrapping the real DEK) is untouched and no divergent
-    # local DEK was minted.
-    assert cli.sync_bundle_by_email["a@b.com"] == bundle_before
-    assert not is_account_unlocked(InstallationPaths(data_dir=tmp_path), "user-1")
-
-
-# get-help / report-a-bug tests
-
-
 def test_help_assist_requires_a_workspace(tmp_path: Path) -> None:
     """Agent help is only available inside a workspace, so a request without one is rejected."""
     client, _ = _create_test_client_with_stores(tmp_path)
@@ -2084,6 +1999,31 @@ def test_help_assist_refuses_a_workspace_without_the_assist_skill(tmp_path: Path
     assert response.status_code == 409
     assert response.get_json()["reason"] == "TOO_OLD"
     assert len(caller.calls) == 1
+
+
+def test_help_assist_refuses_a_workspace_that_is_too_new_and_launches_no_chat_in_it(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(
+        result=MngrCallResult(returncode=0, stdout=skill_chat_launch_stdout("assist", is_skill_present=True))
+    )
+    requests, too_new_routes = too_new_workspace_routes_client()
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        mngr_caller=caller,
+        workspace_routes_client=too_new_routes,
+    )
+
+    response = client.post("/help/assist", json={"description": "it broke", "workspace_agent_id": str(AgentId())})
+
+    assert response.status_code == 409
+    assert response.get_json() == {
+        "error": NEWER_WORKSPACE_SENTENCE,
+        "code": NEWER_WORKSPACE_CODE,
+        "remedy": str(ErrorRemedy.UPDATE_APP),
+        "reason": "NEWER_WORKSPACE",
+    }
+    assert caller.calls == []
+    assert workspace_route_requests(requests) == []
 
 
 def test_help_assist_reports_unreachable_workspace(tmp_path: Path) -> None:
@@ -2827,103 +2767,6 @@ def test_create_desktop_client_stashes_system_interface_health_tracker(tmp_path:
 
 
 # sync unlock / remove-record tests
-
-
-def test_sync_unlock_installs_the_dek_for_a_locked_account(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    # Another device set a password and synced a workspace with secrets: the
-    # bundle + a secret-carrying record exist on the (fake) connector, but
-    # this device has no DEK file.
-    other_device = InstallationPaths(data_dir=tmp_path / "other-device")
-    bundle = set_master_password_for_account(other_device, "user-1", SecretStr("hunter2"))
-    assert bundle is not None
-    cli.sync_bundle_push("a@b.com", bundle)
-    remote = ReplicaRecord(
-        host_id="host-remote-1",
-        agent_id=str(AgentId.generate()),
-        display_name="remote-ws",
-        provider_kind="lima",
-        hosting_device_id="device-other",
-        device_label="other-device",
-        encrypted_secrets="b3BhcXVl",
-    )
-    cli.sync_records_by_email["a@b.com"] = {remote.agent_id: remote.to_wire(1)}
-
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-    # The reconcile normally pulls on startup; do it directly for the test.
-    session_store = get_state(client.application).session_store
-    assert session_store is not None and session_store.record_store is not None
-    session_store.record_store.pull("user-1", "a@b.com")
-
-    wrong = client.post("/_chrome/sync-unlock", json={"password": "nope"})
-    assert wrong.status_code == 200
-    assert wrong.get_json()["ok"] is False
-
-    response = client.post("/_chrome/sync-unlock", json={"password": "hunter2"})
-    assert response.status_code == 200
-    body = response.get_json()
-    assert body["ok"] is True
-    assert body["unlocked"] == ["a@b.com"]
-    assert is_account_unlocked(InstallationPaths(data_dir=tmp_path), "user-1")
-
-
-def test_sync_unlock_refuses_when_the_encrypted_material_has_not_reached_this_device(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    # Another device set the password and synced a secret-carrying workspace.
-    # Deliberately never pulled here: with no local record and no bundle
-    # mirror, this device cannot tell that the account is locked.
-    other_device = InstallationPaths(data_dir=tmp_path / "other-device")
-    bundle = set_master_password_for_account(other_device, "user-1", SecretStr("hunter2"))
-    assert bundle is not None
-    cli.sync_bundle_push("a@b.com", bundle)
-    remote = ReplicaRecord(
-        host_id="host-remote-1",
-        agent_id=str(AgentId.generate()),
-        display_name="remote-ws",
-        provider_kind="lima",
-        hosting_device_id="device-other",
-        device_label="other-device",
-        encrypted_secrets="b3BhcXVl",
-    )
-    cli.sync_records_by_email["a@b.com"] = {remote.agent_id: remote.to_wire(1)}
-
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-
-    response = client.post("/_chrome/sync-unlock", json={"password": "hunter2"})
-    assert response.status_code == 200
-    body = response.get_json()
-    assert body["ok"] is False, body
-    assert body["unlocked"] == []
-    assert "waiting to be unlocked" in body["error"]
-    assert not is_account_unlocked(InstallationPaths(data_dir=tmp_path), "user-1")
-
-
-def test_sync_unlock_reports_success_for_an_account_that_is_already_unlocked(tmp_path: Path) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    cli.add_account(user_id="user-1", email="a@b.com")
-    paths = InstallationPaths(data_dir=tmp_path)
-    bundle = set_master_password_for_account(paths, "user-1", SecretStr("hunter2"))
-    assert bundle is not None
-    cli.sync_bundle_push("a@b.com", bundle)
-
-    client, auth_store = _create_test_client_with_stores(tmp_path, cli=cli)
-    _authenticate_client(client, auth_store)
-
-    response = client.post("/_chrome/sync-unlock", json={"password": "hunter2"})
-    assert response.status_code == 200
-    body = response.get_json()
-    assert body["ok"] is True, body
-    assert body["unlocked"] == []
-    assert is_account_unlocked(paths, "user-1")
-
-
-def test_sync_unlock_requires_auth(tmp_path: Path) -> None:
-    client, _ = _create_test_client_with_stores(tmp_path)
-    assert client.post("/_chrome/sync-unlock", json={"password": "x"}).status_code == 403
 
 
 def _client_with_synced_record(

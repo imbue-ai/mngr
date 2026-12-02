@@ -94,16 +94,25 @@ def canonical_api_socket_path(state_dir: Path) -> Path:
     return state_dir / API_SOCKET_FILENAME
 
 
+def resolve_user_runtime_directory(platform: str, environ: Mapping[str, str]) -> Path | None:
+    """The directory the platform gives this user alone for runtime files, or None when it names none.
+
+    macOS has a per-user temp dir in ``TMPDIR``; Linux has ``XDG_RUNTIME_DIR``
+    when a session manager set it.
+    """
+    runtime_dir = environ.get("TMPDIR") if platform == _DARWIN_PLATFORM else environ.get("XDG_RUNTIME_DIR")
+    return Path(runtime_dir) if runtime_dir else None
+
+
 def fallback_api_socket_path(tier: str, platform: str, environ: Mapping[str, str], uid: int) -> Path:
     """The per-user runtime location used when the canonical path is too long.
 
-    macOS has a per-user temp dir in ``TMPDIR``; Linux has ``XDG_RUNTIME_DIR``
-    when a session manager set it. Without either, the name under the shared
+    Without a runtime directory of the user's own, the name under the shared
     ``/tmp`` carries the uid, so two users of one machine never meet at one path.
     """
-    runtime_dir = environ.get("TMPDIR") if platform == _DARWIN_PLATFORM else environ.get("XDG_RUNTIME_DIR")
-    if runtime_dir:
-        return Path(runtime_dir) / f"imbue-studio-{tier}.sock"
+    runtime_dir = resolve_user_runtime_directory(platform, environ)
+    if runtime_dir is not None:
+        return runtime_dir / f"imbue-studio-{tier}.sock"
     return Path("/tmp") / f"imbue-studio-{uid}-{tier}.sock"
 
 
@@ -197,10 +206,10 @@ class LocalSocketWsgiServer(wsgi.Server):
         super().process_conn(conn)
 
 
-def _is_socket_answering(path: Path) -> bool:
+def is_socket_answering(path: Path, timeout: float = _PROBE_TIMEOUT_SECONDS) -> bool:
     """Whether a process is accepting connections on this socket path right now."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.settimeout(_PROBE_TIMEOUT_SECONDS)
+        probe.settimeout(timeout)
         try:
             probe.connect(str(path))
         except OSError:
@@ -232,7 +241,7 @@ def prepare_socket_path(path: Path, platform: str = sys.platform) -> None:
         return
     if not path.is_socket():
         raise ApiSocketError(f"{path} exists and is not a socket; refusing to remove it to bind the API socket there")
-    if _is_socket_answering(path):
+    if is_socket_answering(path):
         raise ApiSocketInUseError(
             f"Another Imbue Studio is already answering on {path}; refusing to start a second one"
         )

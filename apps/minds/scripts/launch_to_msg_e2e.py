@@ -110,7 +110,6 @@ from imbue.minds.desktop_client.e2e_workspace_runner import SignInOnFirstRunProv
 from imbue.minds.desktop_client.e2e_workspace_runner import complete_first_run
 from imbue.minds.desktop_client.e2e_workspace_runner import descendant_frames
 from imbue.minds.desktop_client.ui_account_scope import account_hub_route
-from imbue.minds.desktop_client.welcome_chat import SEED_TIMEOUT_SECONDS
 from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 
 
@@ -214,9 +213,7 @@ REPLY_TIMEOUT = 480
 # id, inside the chat root's frame the desktop opened; the shell frames it once its app list has
 # arrived, so the frame can still be on its way when the backdrop is first visible.
 CHAT_FRAME_TIMEOUT = 60
-# The creation page enters a fresh workspace only once the welcome chat's seed has answered, so the
-# workspace's frame can arrive as late as the seed's own timeout after the create is done.
-WORKSPACE_ENTRY_TIMEOUT = SEED_TIMEOUT_SECONDS + 180
+WORKSPACE_ENTRY_TIMEOUT = 180
 CHAT_PAGE_URL_RE = re.compile(r"/agent-[a-f0-9]+/?$")
 # The in-chat permission card's opener. Matched by label, not by class: the card's classes
 # are DEFAULT_WORKSPACE_TEMPLATE styling internals, its label is what the user is shown.

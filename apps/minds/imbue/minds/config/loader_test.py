@@ -20,6 +20,7 @@ from imbue.minds.config.loader import load_deploy_config
 from imbue.minds.config.loader import per_env_secret_services
 from imbue.minds.config.loader import repo_tier_client_config_path
 from imbue.minds.config.loader import resolve_client_config_path
+from imbue.mngr_latchkey.doorway_source import DoorwayRepository
 
 _VALID_CLIENT_TOML = (
     'connector_url = "https://connector.example.com/"\nlitellm_proxy_url = "https://litellm.example.com/"\n'
@@ -35,6 +36,28 @@ def test_load_client_config_round_trip(tmp_path: Path) -> None:
         connector_url=AnyUrl("https://connector.example.com/"),
         litellm_proxy_url=AnyUrl("https://litellm.example.com/"),
     )
+
+
+def test_a_client_config_that_names_no_doorway_repository_follows_the_release_repository(tmp_path: Path) -> None:
+    path = tmp_path / "client.toml"
+    path.write_text(_VALID_CLIENT_TOML)
+
+    assert load_client_config(path).doorway_repository is DoorwayRepository.RELEASE
+
+
+def test_a_client_config_names_the_repository_of_development_builds(tmp_path: Path) -> None:
+    path = tmp_path / "client.toml"
+    path.write_text(_VALID_CLIENT_TOML + 'doorway_repository = "DEV"\n')
+
+    assert load_client_config(path).doorway_repository is DoorwayRepository.DEV
+
+
+def test_a_client_config_that_names_a_doorway_repository_nobody_serves_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "client.toml"
+    path.write_text(_VALID_CLIENT_TOML + 'doorway_repository = "NIGHTLY"\n')
+
+    with pytest.raises(EnvConfigError, match="Invalid client config"):
+        load_client_config(path)
 
 
 def test_load_client_config_missing_required_field(tmp_path: Path) -> None:

@@ -27,12 +27,15 @@ from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.environment_signals import ConnectivityDetector
 from imbue.minds.desktop_client.environment_signals import EnvironmentBlock
+from imbue.minds.desktop_client.folder_sync import FolderSyncSpec
+from imbue.minds.desktop_client.home_path import collapse_home
 from imbue.minds.desktop_client.notification_feed import NotificationFeed
 from imbue.minds.desktop_client.notification_feed import SystemEventCard
 from imbue.minds.desktop_client.system_interface_health import AgentHealth
 from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCause
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.workspace_color import DEFAULT_WORKSPACE_COLOR
+from imbue.minds.desktop_client.workspace_event_card import build_workspace_system_event_card
 from imbue.minds.desktop_client.workspace_recovery import read_environment_block
 from imbue.mngr.primitives import AgentId
 
@@ -41,23 +44,11 @@ ERROR_NOTIFICATION_COOLDOWN_SECONDS: Final[float] = 30 * 60.0
 
 ACCOUNT_SIGNED_OUT_TITLE: Final[str] = "Signed out"
 
+FOLDER_SYNC_LARGE_GROWTH_TITLE: Final[str] = "Synced folder grew"
+
 WORKSPACE_RECOVERY_FAILED_TITLE: Final[str] = "Workspace isn't responding"
 
 _WORKSPACE_RECOVERY_FAILED_BODY: Final[str] = "Studio couldn't start it again. Open it to restart it."
-
-
-def build_workspace_system_event_card(
-    agent_id: AgentId, title: str, body: str, link_path: str, backend_resolver: BackendResolverInterface
-) -> SystemEventCard:
-    """A system event about one workspace, headed by its display name and accent as the resolver knows them now."""
-    return SystemEventCard(
-        title=title,
-        body=body,
-        workspace_agent_id=str(agent_id),
-        workspace_name=backend_resolver.get_workspace_name(agent_id) or str(agent_id)[:8],
-        workspace_accent=backend_resolver.get_workspace_color(agent_id) or DEFAULT_WORKSPACE_COLOR,
-        link_path=link_path,
-    )
 
 
 class ErrorNotificationGate(MutableModel):
@@ -181,4 +172,28 @@ class WorkspaceRecoveryFailureReporter(FrozenModel):
                 link_path=f"/workspace/{agent_id}",
                 backend_resolver=self.backend_resolver,
             )
+        )
+
+
+class FolderSyncLargeGrowthReporter(FrozenModel):
+    """Record a large addition to a synced folder in the activity feed, already read."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True, extra="forbid")
+
+    notification_feed: NotificationFeed = Field(frozen=True, description="The feed the entry is appended to")
+    backend_resolver: BackendResolverInterface = Field(frozen=True, description="Resolves the workspace's display")
+    home_dir: str = Field(frozen=True, description="Written as ``~`` at the start of the folder's path")
+
+    def __call__(self, spec: FolderSyncSpec, notice: str) -> None:
+        path = collapse_home(spec.local_path, self.home_dir.rstrip("/"))
+        agent_id = AgentId(spec.agent_id)
+        self.notification_feed.append_system_event(
+            build_workspace_system_event_card(
+                agent_id=agent_id,
+                title=FOLDER_SYNC_LARGE_GROWTH_TITLE,
+                body=f"{path}: {notice}",
+                link_path=f"/workspace/{agent_id}/options?tab=permissions",
+                backend_resolver=self.backend_resolver,
+            ),
+            is_feed_only=True,
         )

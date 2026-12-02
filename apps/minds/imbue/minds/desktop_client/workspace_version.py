@@ -127,6 +127,10 @@ _GIT_READ_MARKER_AND_TAG_COMMAND: str = (
     f'marker="$({shlex.join(_GIT_UPDATE_SELF_ARGS)})"; {_GIT_DESCRIBE_INTO_TAG_COMMAND}'
 )
 _PRINT_MARKER_AND_TAG_COMMAND: str = 'printf \'%s\\n\' "$marker" "$tag"'
+# CLEANUP: drop the fetch (the official remote, the refspec, the bounded fetch and the condition it runs under)
+# once no supported workspace is on a template from before it fetched its own release tags: a workspace that arms
+# its own updates fetches them itself, from the template its ``parent.toml`` names.
+#
 # Both version reads in one exec: the marker line (empty when there is none)
 # and then the tag. Every git step is allowed to fail -- a tagless clone, a
 # workspace with no network -- so the command ends on the ``printf`` that

@@ -1,22 +1,30 @@
-// Per-machine template-update state, and the actions that change it. Mirrors
-// the channel's `workspace_updates` frame, which every surface reads so they
-// cannot disagree about a machine; the one addition is an optimistic pending
-// set (as MindLivenessTracker keeps for Start/Stop) so "Update now" locks the
-// row before the round trip.
+// Per-machine template-update state, and the actions that change it. Holds
+// the rows the platform composes (`platform.workspace.updates.rows`), which
+// every surface reads so they cannot disagree about a machine; the one
+// addition is an optimistic pending set (as MindLivenessTracker keeps for
+// Start/Stop) so "Update now" locks the row before the round trip.
 
 import m from "mithril";
 import type {
   UiWorkspaceAutoUpdateOverride,
   UiWorkspaceUpdate,
+  UiWorkspaceUpdateFactsMessage,
   UiWorkspaceUpdatesMessage,
   UpdateVerdict,
-} from "../channel/messages";
+} from "../platform/feed/messages";
+import { askComputer } from "../platform/adapter";
+import type { PlatformAdapter } from "../platform/adapter";
+import { getPlatform } from "../platform/current";
+import { NEWER_WORKSPACE_CODE } from "../platform/workspace/refusals";
+import type { ReleaseChannelName } from "../platform/workspace/releaseChannel";
+import type { GettingCurrent } from "../platform/workspace/routes";
 import {
   NO_RESPONSE_SENTENCE,
+  TextResponseBody,
   errorFromResponse,
   isRequestFailureReportable,
 } from "./errors";
-import type { UserFacingError } from "./errors";
+import type { RequestResult, UserFacingError } from "./errors";
 import { isReconnectNeeded, reconnectError } from "./reconnect";
 
 /** The state for a machine the backend has said nothing about. Never "up to
@@ -34,6 +42,12 @@ const UNKNOWN_UPDATE: UiWorkspaceUpdate = {
  * unread, or someone else's to update. */
 export function isKernelFixOffered(update: UiWorkspaceUpdate): boolean {
   return update.kernel?.is_fix_offered ?? false;
+}
+
+/** Whether the workspace is on a template this build is too old for, so that
+ * nothing of its update state was read and every action on it is refused. */
+export function isWorkspaceTooNew(update: UiWorkspaceUpdate): boolean {
+  return update.availability === "UNKNOWN" && update.unknown_reason === "NEWER_WORKSPACE";
 }
 
 /** Whether the app is moving this machine onto the fixed kernel right now. */
@@ -70,7 +84,7 @@ export function isRunInFlight(update: UiWorkspaceUpdate): boolean {
 /** Whether the app has positively read this machine as behind by enough for the
  * app's release channel to offer the update, or below the security floor: what
  * the badge and titlebar status claim, and what "Update all" covers. Which gaps
- * count is the backend's call, already folded into `availability`. */
+ * count is already folded into `availability` by whoever read the machine. */
 export function isUpdateOffered(update: UiWorkspaceUpdate): boolean {
   return update.availability === "OUT_OF_DATE" || isSecurityUpdate(update);
 }
@@ -88,20 +102,16 @@ export function isRecreationRequired(update: UiWorkspaceUpdate): boolean {
 }
 
 /** Whether auto-update will take care of this machine on its own, so the
- * surfaces that offer the update stay quiet. A machine the sweep will not or
- * cannot arm says it is behind as it would without auto-update, among them one
- * whose last run went out for the release on offer. One positively read behind
- * but not armed yet is handled; the next sweep arms it. */
+ * surfaces that offer the update stay quiet. Whether the update is about to
+ * be armed with nobody asking is the machine's own to say (`will_self_arm`),
+ * and a schedule already armed under auto-update is the same promise kept. A
+ * machine that last went unanswered, one that needs a sign-in, and one whose
+ * last update never went out say they are behind as they would without
+ * auto-update. */
 export function isHandledByAutoUpdate(update: UiWorkspaceUpdate, isAutoUpdateEnabled: boolean): boolean {
-  return (
-    isAutoUpdateEnabled &&
-    isUpdateOffered(update) &&
-    (update.is_workspace_readable ?? false) &&
-    !(update.needs_sign_in ?? false) &&
-    !isUpdateSkipped(update) &&
-    !update.dispatch_failure &&
-    (update.last_dispatch_target_ref ?? "") !== update.supported_version
-  );
+  if (!isAutoUpdateEnabled || !(update.is_workspace_readable ?? false)) return false;
+  if ((update.needs_sign_in ?? false) || update.dispatch_failure) return false;
+  return (update.will_self_arm ?? false) || (update.is_scheduled ?? false);
 }
 
 /** Whether this machine's armed schedule is auto-update's own while auto-update
@@ -118,7 +128,19 @@ export function isUpdateSkipped(update: UiWorkspaceUpdate): boolean {
   return isUpdateOffered(update) && (update.is_update_skipped ?? false) && !(update.is_scheduled ?? false);
 }
 
-/** The release a skip is for, as the reader sees it: the one this app ships. */
+/** Whether the user skipped the version this machine is behind by a patch
+ * alone, and armed nothing since. Nothing is offered for such a gap, so the
+ * badge and the pill say nothing of the skip; the Updates tab does, as that is
+ * where a machine that armed the version itself had it skipped. */
+function isPatchSkipped(update: UiWorkspaceUpdate): boolean {
+  return (
+    update.availability === "PATCH_AVAILABLE" &&
+    (update.is_update_skipped ?? false) &&
+    !(update.is_scheduled ?? false)
+  );
+}
+
+/** The release a skip is for, as the reader sees it: the newest the machine may take. */
 export function skippedVersionText(update: UiWorkspaceUpdate): string {
   return displayVersion(update.supported_version) || "this update";
 }
@@ -173,11 +195,13 @@ export function devBuildTargetRef(supportedVersion: string): string {
 }
 
 /** What the plain "Schedule update" sends, or null when it is not offered
- * because the machine is already scheduled to the version the app supports.
+ * because the machine is already scheduled to the version the app supports,
+ * or is already on that version or past it.
  * With nothing armed it sends no ref, which means that version. Over a schedule
  * for another version it names that version, since a bare press keeps the armed one. */
 export function plainScheduleTargetRef(update: UiWorkspaceUpdate): string | null {
   if (!(update.is_scheduled ?? false)) return "";
+  if (update.availability === "UP_TO_DATE" || update.availability === "APP_BEHIND") return null;
   const supported = update.supported_version ?? "";
   const named = devBuildTargetRef(supported) || supported;
   const armed = update.override_ref ?? "";
@@ -272,6 +296,12 @@ const SELF_EXPLAINED_DISPATCH_CODES: ReadonlySet<string> = new Set([
   "CANCEL_UNREACHED",
   "SKIP_UNREACHED",
   "EMPTY_WINDOW",
+  "NO_CHANNEL_VERSION",
+  "NO_UPDATE_SETTINGS",
+  "DISMISS_UNREACHED",
+  "OWN_AUTO_UPDATE_UNWRITTEN",
+  "OWN_AUTO_UPDATE_REFUSED",
+  NEWER_WORKSPACE_CODE,
   NO_RESPONSE_DISPATCH_CODE,
   RECONNECT_DISPATCH_CODE,
 ]);
@@ -375,10 +405,12 @@ export function updateActivityNotice(update: UiWorkspaceUpdate, isDispatching = 
  * detection reads the machine as behind for a while after the apply; one that
  * landed an older version ranks below it, so a newer release is not hidden
  * behind its success. A stopped machine with nothing of its update state shown
- * (`UpdatesStore.isQuietWhileStopped`) outranks them all; `updateSituation`
- * reads the update alone, so it never returns "stopped". */
+ * (`UpdatesStore.isQuietWhileStopped`) outranks them all, and after it a
+ * machine nothing has been read of yet ("checking"); `updateSituation` reads
+ * the update alone, so it returns neither. */
 export type UpdateSituation =
   | "stopped"
+  | "checking"
   | "in-progress"
   | "not-started"
   | "needs-decision"
@@ -405,7 +437,7 @@ export function updateSituation(update: UiWorkspaceUpdate, isUpdating: boolean):
   if (update.availability === "APP_BEHIND") return "app-behind";
   const landed = update.success_note_version ?? "";
   if (update.verdict === "UPDATED" && landed !== "" && landed === update.supported_version) return "updated";
-  if (isUpdateSkipped(update)) return "skipped";
+  if (isUpdateSkipped(update) || isPatchSkipped(update)) return "skipped";
   if (update.needs_sign_in ?? false) return "needs-sign-in";
   if (update.is_scheduled ?? false) return "scheduled";
   if (isUpdateOffered(update) || update.availability === "PATCH_AVAILABLE") return "offered";
@@ -617,6 +649,16 @@ export function updateBadgeFor(
       isSpinnerShown: false,
     };
   }
+  // Ahead of the kernel's restart: the tab of such a machine offers nothing, that restart included.
+  if (isWorkspaceTooNew(update)) {
+    return {
+      state: "unknown",
+      tone: "neutral",
+      label: "Needs newer Studio",
+      tooltip: "This workspace is on a newer version than this copy of Imbue Studio can work with — open to see more",
+      isSpinnerShown: false,
+    };
+  }
   // The template is current (or behind by less than is offered), and the machine under it still runs an old kernel.
   if (isKernelFixOffered(update)) {
     return {
@@ -633,11 +675,14 @@ export function updateBadgeFor(
       tone: "neutral",
       label: "Version unknown",
       // A build with no supported version reads unknown for every machine,
-      // including ones whose version it did read.
+      // including ones whose version it did read; a workspace that has read
+      // no version for its channel is unknown for that reason alone.
       tooltip:
         update.unknown_reason === "NO_APP_VERSION"
           ? "This build of Imbue Studio has no released version to compare workspaces against — open to check anyway"
-          : "Imbue Studio can't tell which version this workspace is running — open to check",
+          : update.unknown_reason === "NO_CHANNEL_VERSION"
+            ? "This workspace hasn't read which version its release channel is on yet — open to check"
+            : "Imbue Studio can't tell which version this workspace is running — open to check",
       isSpinnerShown: false,
     };
   }
@@ -653,35 +698,31 @@ export function formatClockMinute(minuteOfDay: number): string {
   return `${hour % 12 || 12}:${minute} ${hour < 12 ? "AM" : "PM"}`;
 }
 
-const MS_PER_MINUTE = 60 * 1000;
-const MS_PER_DAY = MINUTES_PER_DAY * MS_PER_MINUTE;
+const MS_PER_SECOND = 1000;
+const SECONDS_PER_MINUTE = 60;
 
-/** The reader's clock: the time now, and their offset from UTC (minutes east of it) at an instant. */
+/** The reader's clock: their offset from UTC (minutes east of it) at an instant. */
 interface ViewerClock {
-  readonly now: Date;
   utcOffsetMinutesAt(instant: Date): number;
 }
 
 function localViewerClock(): ViewerClock {
-  return { now: new Date(), utcOffsetMinutesAt: (instant) => -instant.getTimezoneOffset() };
+  return { utcOffsetMinutesAt: (instant) => -instant.getTimezoneOffset() };
 }
 
 /** The window an armed schedule runs in, in the reader's local time: the one
- * written into the workspace, which is what its own clock acts on, else
- * `workspaceWindow`, the one its updates start in (its own, else Studio's).
- * Read at the offset of the window open now, else the next to open, which is the
- * one the app took the UTC start from. */
+ * the workspace says its update may next start in, which is what its own
+ * clock acts on, else `workspaceWindow`, the one its updates start in (its
+ * own, else Studio's). Read at the reader's offset when that window opens. */
 function scheduleWindowText(update: UiWorkspaceUpdate, workspaceWindow: string, clock: ViewerClock): string {
-  const startUtc = update.schedule_window_start_minute_utc;
-  const length = update.schedule_window_length_minutes;
-  if (startUtc == null || length == null) return workspaceWindow;
-  const nowMs = clock.now.getTime();
-  const todaysOpeningMs = nowMs - (nowMs % MS_PER_DAY) + startUtc * MS_PER_MINUTE;
-  const openingMs =
-    [todaysOpeningMs - MS_PER_DAY, todaysOpeningMs].find((at) => nowMs < at + length * MS_PER_MINUTE) ??
-    todaysOpeningMs + MS_PER_DAY;
-  const offset = clock.utcOffsetMinutesAt(new Date(openingMs));
+  const opensAt = update.schedule_window_opens_at;
+  const closesAt = update.schedule_window_closes_at;
+  if (opensAt == null || closesAt == null) return workspaceWindow;
+  const opening = new Date(opensAt * MS_PER_SECOND);
+  const startUtc = opening.getUTCHours() * 60 + opening.getUTCMinutes();
+  const offset = clock.utcOffsetMinutesAt(opening);
   const start = (((startUtc + offset) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  const length = Math.round((closesAt - opensAt) / SECONDS_PER_MINUTE);
   return `${formatClockMinute(start)}-${formatClockMinute((start + length) % MINUTES_PER_DAY)}`;
 }
 
@@ -771,7 +812,24 @@ export class UpdatesStore {
 
   /** `livenessOf` reads a machine's lifecycle state (STOPPED, RUNNING, ...;
    * "" when unknown), which decides how much of its update state is shown. */
-  constructor(private readonly livenessOf: (agentId: string) => string = () => "") {}
+  constructor(
+    private readonly livenessOf: (agentId: string) => string = () => "",
+    private readonly platform: PlatformAdapter = getPlatform(),
+  ) {
+    // A row moves without a frame when the workspace's own routes say so.
+    platform.workspace.updates.rows.subscribe(() => {
+      this.applyUpdatesMessage(platform.workspace.updates.rows.current());
+      m.redraw();
+    });
+  }
+
+  /** Take what the platform's own source knows of each workspace, and the
+   * rows the platform composes from it. */
+  applyUpdateFactsMessage(message: UiWorkspaceUpdateFactsMessage): void {
+    const rows = this.platform.workspace.updates.rows;
+    rows.setFacts(message);
+    this.applyUpdatesMessage(rows.current());
+  }
 
   applyUpdatesMessage(message: UiWorkspaceUpdatesMessage): void {
     this.updateByAgentId = new Map(Object.entries(message.updates ?? {}));
@@ -799,8 +857,8 @@ export class UpdatesStore {
     return this.publishedFor(agentId) ?? UNKNOWN_UPDATE;
   }
 
-  /** This machine's update state as the backend published it, or null before
-   * it has. The `forAgent` default is a safe value but not a reading: for the
+  /** This machine's update state as it was last published here, or null before
+   * it was. The `forAgent` default is a safe value but not a reading: for the
    * first seconds after launch it would badge every machine "Version unknown".
    * A stopped machine shows only what `updateShownWhileStopped` keeps, unless
    * this window has just pressed its update, which starts it. */
@@ -840,6 +898,19 @@ export class UpdatesStore {
     };
   }
 
+  /** How this platform's client gets current, which the Updates tab of a
+   * machine that is too new for it names. */
+  get gettingCurrent(): GettingCurrent {
+    return this.platform.workspace.updates.gettingCurrent;
+  }
+
+  /** Whether this machine arms its own updates under auto-update, which it
+   * does for a gap of a patch alone too. The app's own sweep arms a machine
+   * that does not, and only for an update it offers. */
+  isSelfArming(agentId: string): boolean {
+    return this.platform.workspace.updates.rows.tracks(agentId);
+  }
+
   /** Whether this machine is mid-apply, so health-driven recovery surfaces defer. */
   isApplying(agentId: string): boolean {
     return this.forAgent(agentId).activity === "APPLYING";
@@ -867,9 +938,7 @@ export class UpdatesStore {
   async updateNow(agentId: string, targetRef = ""): Promise<UpdateActionResult> {
     this.pendingAgentIds.add(agentId);
     m.redraw();
-    const result = await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/now`, {
-      target_ref: targetRef,
-    });
+    const result = updateActionResultOf(await this.platform.workspace.updates.now(agentId, targetRef));
     // Dropped whatever the answer: the backend publishes the in-flight row
     // before this request returns, and holding the lock past it can leave the
     // row locked on a run that already finished.
@@ -880,29 +949,27 @@ export class UpdatesStore {
 
   /** Arm a run for the next update window; `targetRef` as for `updateNow`. */
   async scheduleUpdate(agentId: string, targetRef = ""): Promise<UpdateActionResult> {
-    return await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/schedule`, {
-      target_ref: targetRef,
-    });
+    return updateActionResultOf(await this.platform.workspace.updates.schedule(agentId, targetRef));
   }
 
   async cancelSchedule(agentId: string): Promise<UpdateActionResult> {
-    return await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/schedule/cancel`, {});
+    return updateActionResultOf(await this.platform.workspace.updates.cancelSchedule(agentId));
   }
 
   /** Restart this machine onto the fixed kernel. `isForced` goes ahead past a
    * chat that is working, or chats that could not be listed, which the first
    * press is refused for with `isForceOffered`. */
   async applyKernelFix(agentId: string, isForced = false): Promise<UpdateActionResult> {
-    return await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/kernel-fix`, {
-      force: isForced,
-    });
+    return updateActionResultOf(
+      await askComputer(this.platform, "hasComputer", (computer) => computer.kernelFix.apply(agentId, isForced)),
+    );
   }
 
   /** Skip the app's current release for this machine: it cancels any schedule
    * and any decision its last run is waiting on, and the machine is neither
    * updated automatically nor reminded about until a newer release. */
   async skipUpdate(agentId: string): Promise<UpdateActionResult> {
-    return await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/skip`, {});
+    return updateActionResultOf(await this.platform.workspace.updates.skip(agentId));
   }
 
   /** Open a new chat in the machine with the AI-provider chooser up. The
@@ -910,7 +977,7 @@ export class UpdatesStore {
    * enters it first. */
   async signIn(agentId: string): Promise<UpdateActionResult> {
     this.signInFailureByAgentId.delete(agentId);
-    const result = await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/sign-in`, {});
+    const result = updateActionResultOf(await this.platform.workspace.updates.signIn(agentId));
     if (!result.isOk) this.signInFailureByAgentId.set(agentId, result);
     return result;
   }
@@ -926,21 +993,29 @@ export class UpdatesStore {
     agentId: string,
     override: UiWorkspaceAutoUpdateOverride | null,
   ): Promise<UpdateActionResult> {
-    return await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/auto-update`, {
-      mode: override?.mode ?? null,
-      window_start_hour: override?.window_start_hour ?? null,
-      window_end_hour: override?.window_end_hour ?? null,
-    });
+    return updateActionResultOf(await this.platform.workspace.updates.setAutoUpdate(agentId, override));
+  }
+
+  /** The release channel this machine follows, as its own update settings
+   * name it; null for a machine that holds none, which follows no channel.
+   * Read past the stopped filter, as its auto-update setting is. */
+  releaseChannelFor(agentId: string): string | null {
+    return this.updateByAgentId.get(agentId)?.release_channel ?? null;
+  }
+
+  /** Move this machine to another release channel. The frame that follows carries the result. */
+  async setReleaseChannel(agentId: string, channel: ReleaseChannelName): Promise<UpdateActionResult> {
+    return updateActionResultOf(await this.platform.workspace.updates.setReleaseChannel(agentId, channel));
   }
 
   /** Clear how the last run ended -- its verdict, or a stall -- or why the last one never went out. */
   async dismissRunOutcome(agentId: string): Promise<UpdateActionResult> {
-    return await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/dismiss`, {});
+    return updateActionResultOf(await this.platform.workspace.updates.dismissOutcome(agentId));
   }
 
   /** Clear the "Updated to X" note (the row's own dismiss). */
   async dismissNote(agentId: string): Promise<UpdateActionResult> {
-    return await postUpdateAction(`/ui/api/updates/${encodeURIComponent(agentId)}/note/dismiss`, {});
+    return updateActionResultOf(await this.platform.workspace.updates.dismissNote(agentId));
   }
 
   /** Clear how the last run ended, and the "Updated to X" note that outcome stands in front of. */
@@ -957,11 +1032,11 @@ export class UpdatesStore {
    * machine whose dispatch fails never reaches an in-flight activity, so a lock
    * here would never release. Each row reports its own outcome. */
   async updateAllNow(agentIds: string[]): Promise<UpdateActionResult> {
-    return await postUpdateAction("/ui/api/updates/bulk/now", { agent_ids: agentIds });
+    return updateActionResultOf(await this.platform.workspace.updates.bulkNow(agentIds));
   }
 
   async scheduleAllUpdates(agentIds: string[]): Promise<UpdateActionResult> {
-    return await postUpdateAction("/ui/api/updates/bulk/schedule", { agent_ids: agentIds });
+    return updateActionResultOf(await this.platform.workspace.updates.bulkSchedule(agentIds));
   }
 
   /** Whether an update on this machine needs the go-ahead-without-backups
@@ -1009,20 +1084,11 @@ export function bulkUpdateRefusal(
   };
 }
 
-async function postUpdateAction(url: string, body: Record<string, unknown>): Promise<UpdateActionResult> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-  } catch {
-    return { isOk: false, status: 0, error: NO_RESPONSE_SENTENCE, detail: "", code: "" };
-  }
-  if (response.ok) return { isOk: true, status: response.status, error: "", detail: "", code: "" };
-  const payload = (await response.json().catch(() => null)) as {
+function updateActionResultOf(result: RequestResult): UpdateActionResult {
+  if (result.ok) return { isOk: true, status: result.status, error: "", detail: "", code: "" };
+  if (result.status === 0) return { isOk: false, status: 0, error: NO_RESPONSE_SENTENCE, detail: "", code: "" };
+  // A refusal that is not JSON names nothing: its text is not a sentence for the user.
+  const payload = (result.body instanceof TextResponseBody ? null : result.body) as {
     error?: string;
     detail?: string;
     code?: string;
@@ -1031,8 +1097,8 @@ async function postUpdateAction(url: string, body: Record<string, unknown>): Pro
   } | null;
   return {
     isOk: false,
-    status: response.status,
-    error: payload?.error ?? `HTTP ${response.status}`,
+    status: result.status,
+    error: payload?.error ?? `HTTP ${result.status}`,
     detail: payload?.detail ?? "",
     code: payload?.code ?? "",
     isForceOffered: payload?.is_force_offered === true,

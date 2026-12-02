@@ -105,7 +105,12 @@ the recipe whenever the mngr branch changes before it merges.
    there, and commits. Position the mngr checkout at the exact commit you want first.
    The relock runs the uv the template pins (`UV_VERSION` in its
    `system/scripts/setup_system.sh`) through `uvx`, whatever uv you have, so the
-   lock matches what workspaces and the template's CI write.
+   lock matches what workspaces and the template's CI write. It also relocks, with
+   `uv lock --project <dir>`, each standalone project whose pin the template's writer
+   moved: a built-in package the root `[tool.uv.workspace] exclude` names that pins
+   mngr in its own `pyproject.toml` and has its own `uv.lock` (the auth sandbox
+   library, `system/libs/auth_sandbox`), which the template's CI syncs with
+   `--locked`. Every pin recipe relocks the same way.
 4. Open the DEFAULT_WORKSPACE_TEMPLATE PR; its CI builds against the new pin.
 
 Internal commits are not on the mirror; each mirrored commit carries a

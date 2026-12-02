@@ -1,0 +1,871 @@
+{
+  "cases": [
+    {
+      "name": "The pending requests are answered oldest first, with the verdicts of the last day and none from before it",
+      "operation": "requests",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": null,
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02.json": {
+          "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To run the project's tests on the laptop.",
+          "request_type": "remote-execution",
+          "payload": {
+            "program": "pytest"
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T10:30:00.000Z",
+          "devices": [
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+          ]
+        },
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        },
+        "permission_requests/resolved/v1/9c1e3a5b7d2f4c6e8a0b2d4f6c8e0a1b.json": {
+          "request_id": "9c1e3a5b7d2f4c6e8a0b2d4f6c8e0a1b",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "accounts",
+          "verdict": "GRANTED",
+          "resolved_at": "2026-11-28T08:00:00.000Z",
+          "target": "<policy>"
+        },
+        "permission_requests/resolved/v1/2b4d6f8a0c1e4a3c5e7b9d1f3a5c7e9b.json": {
+          "request_id": "2b4d6f8a0c1e4a3c5e7b9d1f3a5c7e9b",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "DENIED",
+          "resolved_at": "2026-11-26T08:00:00.000Z",
+          "target": "<policy>"
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "pending": [
+          {
+            "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+            "agent_id": "agent-0123456789abcdef0123456789abcdef",
+            "kind": "predefined",
+            "payload": {
+              "scope": "slack-api",
+              "permissions": [
+                "slack-read-all"
+              ],
+              "account": null
+            },
+            "rationale": "To read the team's channels.",
+            "created_at": "2026-11-28T09:15:00.000Z",
+            "devices": null
+          },
+          {
+            "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+            "agent_id": "agent-0123456789abcdef0123456789abcdef",
+            "kind": "remote-execution",
+            "payload": {
+              "program": "pytest"
+            },
+            "rationale": "To run the project's tests on the laptop.",
+            "created_at": "2026-11-28T10:30:00.000Z",
+            "devices": [
+              "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+            ]
+          }
+        ],
+        "resolved": [
+          {
+            "request_id": "9c1e3a5b7d2f4c6e8a0b2d4f6c8e0a1b",
+            "agent_id": "agent-0123456789abcdef0123456789abcdef",
+            "kind": "accounts",
+            "verdict": "GRANTED",
+            "resolved_at": "2026-11-28T08:00:00.000Z"
+          }
+        ]
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02.json": {
+          "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To run the project's tests on the laptop.",
+          "request_type": "remote-execution",
+          "payload": {
+            "program": "pytest"
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T10:30:00.000Z",
+          "devices": [
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+          ]
+        },
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        },
+        "permission_requests/resolved/v1/9c1e3a5b7d2f4c6e8a0b2d4f6c8e0a1b.json": {
+          "request_id": "9c1e3a5b7d2f4c6e8a0b2d4f6c8e0a1b",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "accounts",
+          "verdict": "GRANTED",
+          "resolved_at": "2026-11-28T08:00:00.000Z",
+          "target": "<policy>"
+        },
+        "permission_requests/resolved/v1/2b4d6f8a0c1e4a3c5e7b9d1f3a5c7e9b.json": {
+          "request_id": "2b4d6f8a0c1e4a3c5e7b9d1f3a5c7e9b",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "DENIED",
+          "resolved_at": "2026-11-26T08:00:00.000Z",
+          "target": "<policy>"
+        }
+      }
+    },
+    {
+      "name": "Denying a request records the verdict and removes the pending request, and leaves the policy as it is",
+      "operation": "requests/resolve",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "verdict": "DENIED"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "verdict": "DENIED"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": null,
+        "permission_requests/resolved/v1/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "DENIED",
+          "resolved_at": "2026-11-28T12:00:00.000Z",
+          "target": "<policy>"
+        }
+      }
+    },
+    {
+      "name": "Granting a request for a service writes its grant, records the verdict and removes the pending request",
+      "operation": "requests/resolve",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "verdict": "GRANTED",
+        "grant": {
+          "scope": "slack-api",
+          "account": "hynek@imbue-ai",
+          "permissions": [
+            "slack-read-all"
+          ]
+        }
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [
+            {
+              "service": "slack",
+              "account": "hynek@imbue-ai",
+              "credential_type": "rawCurl"
+            }
+          ],
+          "grants": [
+            {
+              "scope": "slack-api",
+              "account": "hynek@imbue-ai",
+              "permissions": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "verdict": "GRANTED"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            },
+            {
+              "slack-api:hynek@imbue-ai": [
+                "slack-read-all"
+              ]
+            }
+          ],
+          "schemas": {
+            "slack-api:hynek@imbue-ai": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/slack-api"
+                },
+                {
+                  "properties": {
+                    "customMetadata": {
+                      "type": "object",
+                      "properties": {
+                        "account": {
+                          "const": "hynek@imbue-ai"
+                        }
+                      },
+                      "required": [
+                        "account"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "customMetadata"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": null,
+        "permission_requests/resolved/v1/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "GRANTED",
+          "resolved_at": "2026-11-28T12:00:00.000Z",
+          "target": "<policy>"
+        }
+      }
+    },
+    {
+      "name": "Granting a request for a computer's feature records the verdict alone",
+      "operation": "requests/resolve",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+        "verdict": "GRANTED"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02.json": {
+          "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To run the project's tests on the laptop.",
+          "request_type": "remote-execution",
+          "payload": {
+            "program": "pytest"
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T10:30:00.000Z",
+          "devices": [
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "verdict": "GRANTED"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02.json": null,
+        "permission_requests/resolved/v1/5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02.json": {
+          "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "remote-execution",
+          "verdict": "GRANTED",
+          "resolved_at": "2026-11-28T12:00:00.000Z",
+          "target": "<policy>"
+        }
+      }
+    },
+    {
+      "name": "Giving a request the verdict it has succeeds and changes nothing",
+      "operation": "requests/resolve",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "verdict": "DENIED"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/resolved/v1/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "DENIED",
+          "resolved_at": "2026-11-28T11:00:00.000Z",
+          "target": "<policy>"
+        }
+      },
+      "accounts_before": [],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [],
+          "grants": [],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "verdict": "DENIED"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/resolved/v1/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "DENIED",
+          "resolved_at": "2026-11-28T11:00:00.000Z",
+          "target": "<policy>"
+        }
+      }
+    },
+    {
+      "name": "Giving a request the other verdict than the one it has is refused, and answers the verdict it has",
+      "operation": "requests/resolve",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "verdict": "GRANTED",
+        "grant": {
+          "scope": "slack-api",
+          "account": "hynek@imbue-ai",
+          "permissions": [
+            "slack-read-all"
+          ]
+        }
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/resolved/v1/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "DENIED",
+          "resolved_at": "2026-11-28T11:00:00.000Z",
+          "target": "<policy>"
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 409,
+      "answer": {
+        "verdict": "DENIED",
+        "code": "REQUEST_RESOLVED",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/resolved/v1/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "DENIED",
+          "resolved_at": "2026-11-28T11:00:00.000Z",
+          "target": "<policy>"
+        }
+      }
+    },
+    {
+      "name": "A verdict for a request the machine does not keep and has no verdict for is refused",
+      "operation": "requests/resolve",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "verdict": "DENIED"
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1"
+      },
+      "accounts_before": [],
+      "status": 404,
+      "answer": {
+        "code": "UNKNOWN_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null
+      }
+    },
+    {
+      "name": "Granting a request with a grant for another scope than the request's is refused, and the request stays pending",
+      "operation": "requests/resolve",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "verdict": "GRANTED",
+        "grant": {
+          "scope": "github-api",
+          "account": "hynek@imbue-ai",
+          "permissions": [
+            "slack-read-all"
+          ]
+        }
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        }
+      }
+    }
+  ]
+}

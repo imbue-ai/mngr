@@ -7,6 +7,7 @@ import {
   isMachineStateKnown,
   isSpinningBadgeLabel,
   keyStateChipFor,
+  recordSyncChipFor,
   lifecycleConfirmation,
   lifecycleFailureError,
   livenessBadgeFor,
@@ -90,7 +91,7 @@ describe("rowClickActionFor", () => {
   it("blocks a cloud machine this device holds no key for, whatever its health or liveness", () => {
     expect(rowClickActionFor({ supports_shutdown: true, key_state: "locked" }, "RUNNING", true)).toBe("blocked");
     expect(rowClickActionFor({ supports_shutdown: true, key_state: "syncing" }, "RUNNING", false)).toBe("blocked");
-    expect(rowClickActionFor({ supports_shutdown: true, key_state: "unavailable" }, "STOPPED", true)).toBe("blocked");
+    expect(rowClickActionFor({ supports_shutdown: true, key_state: "rejected" }, "STOPPED", true)).toBe("blocked");
     expect(rowClickActionFor({ supports_shutdown: true, key_state: "" }, "RUNNING", true)).toBe("enter");
   });
 
@@ -150,11 +151,24 @@ describe("livenessBadgeFor", () => {
   });
 });
 
+describe("recordSyncChipFor", () => {
+  it("is a chip that carries the reason on its tooltip while a workspace's record is not being written, and none otherwise", () => {
+    const reason = "Imbue Studio refused the change: the record was written by a newer app.";
+
+    expect(recordSyncChipFor("")).toBeNull();
+    expect(recordSyncChipFor(reason)).toEqual({
+      label: "Not synced",
+      tooltip: `This workspace's changes aren't reaching your account from this computer. ${reason}`,
+    });
+    // Something for the user to look at, not a workspace that is broken.
+    expect(badgeToneFor("Not synced")).toBe("warn");
+  });
+});
+
 describe("keyStateChipFor", () => {
   it("names the remedy for each state and nothing for a machine this device can open", () => {
     expect(keyStateChipFor("locked")?.label).toBe("Enter your master password to open");
     expect(keyStateChipFor("syncing")?.label).toBe("Syncing access…");
-    expect(keyStateChipFor("unavailable")?.label).toBe("No access from this device");
     expect(keyStateChipFor("rejected")?.label).toBe("Access refused from this device");
     expect(keyStateChipFor("")).toBeNull();
   });
@@ -419,12 +433,24 @@ describe("backupsControlFor", () => {
     expect(locked.isEnabled).toBe(false);
     expect(locked.tooltip).toContain("master password");
     const unavailable = backupsControlFor(
-      { is_remote: true, backup_access: "unavailable" },
+      { is_remote: true, backup_access: "unavailable", remote_kind: "other_device" },
       "",
     );
     expect(unavailable.isShown).toBe(true);
     expect(unavailable.isEnabled).toBe(false);
     expect(unavailable.tooltip).toContain("device that created this workspace");
+    expect(unavailable.tooltip).toContain("master password");
+  });
+
+  it("does not tell an Imbue Cloud row, whose credentials sync without one, to set a master password", () => {
+    const unavailable = backupsControlFor(
+      { is_remote: true, backup_access: "unavailable", remote_kind: "cloud" },
+      "",
+    );
+    expect(unavailable.isShown).toBe(true);
+    expect(unavailable.isEnabled).toBe(false);
+    expect(unavailable.tooltip).toContain("have not reached your account");
+    expect(unavailable.tooltip).not.toContain("master password");
   });
 
   it("hides the button on a remote row with no computed access", () => {
@@ -497,6 +523,11 @@ describe("remoteTileEntries", () => {
 
   it("keeps record-only entries and drops live ones", () => {
     const entries = [remote("agent-a"), { id: "agent-live", is_remote: false }];
+    expect(remoteTileEntries(entries, [], () => false).map((e) => e.id)).toEqual(["agent-a"]);
+  });
+
+  it("leaves a workspace another client is creating to its own card, which offers no removal", () => {
+    const entries = [remote("agent-a"), { ...remote("agent-being-made"), create_attempt_state: "creating" }];
     expect(remoteTileEntries(entries, [], () => false).map((e) => e.id)).toEqual(["agent-a"]);
   });
 

@@ -11,6 +11,7 @@ from flask.testing import FlaskClient
 from pydantic import Field
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.model_update import to_update
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.app import create_desktop_client
 from imbue.minds.desktop_client.auth import FileAuthStore
@@ -32,17 +33,25 @@ from imbue.minds.desktop_client.latchkey.handlers.file_sharing import FileSharin
 from imbue.minds.desktop_client.latchkey.handlers.messaging import MngrMessageSender
 from imbue.minds.desktop_client.latchkey.handlers.messaging import format_resolution_notice
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
+from imbue.minds.desktop_client.latchkey.pending_requests import host_of_policy_path
 from imbue.minds.desktop_client.latchkey.response_events import RequestStatus
 from imbue.minds.desktop_client.latchkey.response_events import load_response_events
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import FixedHostBackendResolver
+from imbue.minds.desktop_client.latchkey.testing import build_latchkey_access
 from imbue.minds.desktop_client.latchkey.testing import leave_permissions_on_this_computer
+from imbue.minds.desktop_client.latchkey.testing import link_permissions_handle_to_host
 from imbue.minds.desktop_client.request_handler import UiFileSharingPermissionDetail
+from imbue.minds.desktop_client.testing import DistinctWorkspacesResolver
 from imbue.minds.desktop_client.testing import StaticPendingRequests
+from imbue.minds.desktop_client.testing import WorkspaceOnOwnHost
 from imbue.minds.desktop_client.testing import create_file_sharing_permission_request
+from imbue.minds.desktop_client.testing import request_detail_route
 from imbue.minds.desktop_client.testing import write_fake_mngr_pair_script
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.utils.polling import poll_for_value
+from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.testing import make_full_fake_latchkey
 
 _HttpxHandler: Final = Callable[[httpx2.Request], httpx2.Response]
@@ -113,6 +122,8 @@ def _build_authenticated_client(
     known_agent: AgentId | None = None,
     backend_resolver: BackendResolverInterface | None = None,
     folder_sync_manager: FolderSyncManager | None = None,
+    # The app's latchkey, whose store holds each host's policy; None for one of its own.
+    access_latchkey: Latchkey | None = None,
 ) -> FlaskClient:
     auth_dir = tmp_path / "auth"
     auth_store = FileAuthStore(data_directory=auth_dir)
@@ -132,6 +143,14 @@ def _build_authenticated_client(
         request_event_handlers=(handler,),
         folder_sync_manager=folder_sync_manager,
         device_id=_DEVICE_ID,
+        latchkey_access=build_latchkey_access(
+            tmp_path / "latchkey-access",
+            (
+                FakeAccountsLatchkey(latchkey_directory=tmp_path / "access-latchkey", latchkey_binary="/nonexistent")
+                if access_latchkey is None
+                else access_latchkey
+            ),
+        ),
     )
     client = app.test_client()
     cookie_value = create_session_cookie(signing_key=auth_store.get_signing_key())
@@ -635,6 +654,8 @@ def test_build_request_detail_payload_matches_the_fragment_inputs(tmp_path: Path
     payload = handler.build_request_detail_payload(
         permission_request=event,
         backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        workspace_agent_id=event.agent_id,
+        workspace_name="asking-ws",
     )
 
     if not isinstance(payload, UiFileSharingPermissionDetail):
@@ -660,6 +681,8 @@ def test_build_request_detail_payload_labels_write_access_distinctly(tmp_path: P
     payload = handler.build_request_detail_payload(
         permission_request=event,
         backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        workspace_agent_id=event.agent_id,
+        workspace_name="asking-ws",
     )
 
     if not isinstance(payload, UiFileSharingPermissionDetail):
@@ -896,7 +919,7 @@ def test_detail_carries_the_sync_ask_and_whether_the_path_can_be_synced(
         sync=FileSharingSyncRequest(conflict=FolderSyncConflict.THIS_COMPUTER),
     )
 
-    detail = client.get(f"/ui/api/inbox/{event.request_id}/detail").get_json()["detail"]
+    detail = client.get(request_detail_route(event)).get_json()["detail"]
 
     assert detail["kind"] == "file_sharing"
     assert detail["is_sync_supported"] is True
@@ -914,7 +937,7 @@ def test_detail_says_why_a_requested_file_cannot_be_synced(
         tmp_path, root_concurrency_group, lambda _req: httpx2.Response(200), shared_file, access="READ"
     )
 
-    detail = client.get(f"/ui/api/inbox/{event.request_id}/detail").get_json()["detail"]
+    detail = client.get(request_detail_route(event)).get_json()["detail"]
 
     assert detail["is_sync_requested"] is False
     assert detail["sync_conflict"] == "NEWER"
@@ -930,6 +953,8 @@ def test_detail_offers_no_sync_when_this_build_cannot_run_one(tmp_path: Path) ->
     payload = handler.build_request_detail_payload(
         permission_request=event,
         backend_resolver=StaticBackendResolver(url_by_agent_and_service={}),
+        workspace_agent_id=event.agent_id,
+        workspace_name="asking-ws",
     )
 
     if not isinstance(payload, UiFileSharingPermissionDetail):
@@ -965,7 +990,7 @@ def test_a_sync_asked_for_by_a_chat_is_keyed_by_its_workspace(
         folder_sync_manager=manager,
     )
 
-    detail = client.get(f"/ui/api/inbox/{event.request_id}/detail").get_json()["detail"]
+    detail = client.get(request_detail_route(event)).get_json()["detail"]
     response = client.post(f"/requests/{event.request_id}/grant", data={"file_path": str(folder), "sync": "true"})
 
     assert detail["sync_unavailable_reason"] == ""
@@ -973,4 +998,56 @@ def test_a_sync_asked_for_by_a_chat_is_keyed_by_its_workspace(
     assert manager.desired_activity_for(str(primary), str(folder)) == FolderSyncActivity.ACTIVE
     assert manager.desired_activity_for(str(chat), str(folder)) is None
     assert _wait_until_started(manager, str(primary), str(folder)) is not None
+    manager.stop_all()
+
+
+def test_a_sync_asked_for_under_another_workspaces_agent_is_keyed_by_the_workspace_that_filed_the_request(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """Nothing holds the agent a request names to the workspace that files it, and the grant is the filer's."""
+    filer = WorkspaceOnOwnHost(agent_ids=(AgentId(),), name="filer-ws", accent="#1f7a4d")
+    named = WorkspaceOnOwnHost(agent_ids=(AgentId(),), name="named-ws", accent="#a13d63")
+    resolver = DistinctWorkspacesResolver(url_by_agent_and_service={}, workspaces=(named, filer))
+    folder = tmp_path / "project"
+    folder.mkdir()
+    carried: list[str] = []
+    handler, _sender = _make_file_sharing_handler(
+        tmp_path,
+        lambda _req: httpx2.Response(200, json={"request_id": "evt-abc", "applied": {}}),
+        share_roots=(tmp_path,),
+        home_dir=tmp_path,
+        push_permissions_to_machine=carried.append,
+    )
+    manager = _folder_sync_manager(tmp_path, root_concurrency_group, filer.agent_ids[0], backend_resolver=resolver)
+    handle = link_permissions_handle_to_host(handler.latchkey.plugin_data_dir, filer.host_id)
+    unfiled = create_file_sharing_permission_request(
+        agent_id=str(named.agent_ids[0]),
+        path=str(folder),
+        access="READ",
+        rationale="keep it close",
+        sync=FileSharingSyncRequest(),
+    )
+    event = unfiled.model_copy_update(to_update(unfiled.field_ref().target, str(handle)))
+    client = _build_authenticated_client(
+        tmp_path,
+        handler,
+        StaticPendingRequests(pending=(event,)),
+        backend_resolver=resolver,
+        folder_sync_manager=manager,
+        access_latchkey=handler.latchkey,
+    )
+
+    detail = client.get(f"/ui/api/workspaces/{filer.agent_ids[0]}/machine/requests/{event.request_id}").get_json()[
+        "detail"
+    ]
+    response = client.post(f"/requests/{event.request_id}/grant", data={"file_path": str(folder), "sync": "true"})
+
+    assert detail["ws_name"] == "filer-ws"
+    assert detail["sync_unavailable_reason"] == ""
+    assert response.status_code == 200, response.text
+    assert manager.desired_activity_for(str(filer.agent_ids[0]), str(folder)) == FolderSyncActivity.ACTIVE
+    assert manager.desired_activity_for(str(named.agent_ids[0]), str(folder)) is None
+    assert host_of_policy_path(handler.latchkey.plugin_data_dir, handle) == filer.host_id
+    # The policy the grant was written into is the filer's, so its machine is the one handed it.
+    assert carried == [str(filer.agent_ids[0])]
     manager.stop_all()

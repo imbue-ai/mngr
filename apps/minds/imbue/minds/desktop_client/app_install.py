@@ -8,9 +8,11 @@ workspace they already have. Neither needs a provider account, so the app is in 
 before any agent is.
 
 What needs a person (permissions, secrets, adaptation) is the workspace's ``install-app``
-skill's job. The app hands over to it with ``/install-app <url>``: as the first message of a
-new workspace's welcome chat, or as a chat started in an existing workspace. The skill finds
-the app already installed and carries on from there; when the installer answered
+skill's job, which is handed the app with ``/install-app <url>``. At a create the installer
+does that itself (``--hand-over-to-first-chat``): it leaves a turn saying what the install
+came to, and that message, for the workspace's first chat, and says in its result what became
+of them. For a workspace the user already has, the app starts a chat on that message. The
+skill finds the app already installed and carries on from there; when the installer answered
 ``needs_github_access`` it asks for the permission and runs the installer itself.
 
 ``mngr exec`` runs its COMMAND through a shell, so the repository URL and ref are
@@ -51,6 +53,9 @@ INSTALL_APP_SKILL_NAME: Final[str] = "install-app"
 # The installer's project in the template, relative to the repo root ``mngr exec`` runs from.
 # Its path is the contract: a workspace without it was made from a template that predates apps.
 APP_INSTALLER_DIR: Final[str] = "system/libs/app_install"
+
+# The installer's flag for the install that ends a create: it hands the app to the workspace's first chat.
+HAND_OVER_TO_FIRST_CHAT_FLAG: Final[str] = "--hand-over-to-first-chat"
 
 INSTALLER_PRESENT_SENTINEL: Final[str] = "MNGR_APP_INSTALLER_PRESENT"
 INSTALLER_ABSENT_SENTINEL: Final[str] = "MNGR_APP_INSTALLER_ABSENT"
@@ -146,6 +151,31 @@ _RESULT_BY_INSTALLER_WORD: Final[dict[str, AppInstallResult]] = {
 }
 
 
+class FirstChatHandoverResult(UpperCaseStrEnum):
+    """What became of the turn and the first message an install left for the workspace's first chat."""
+
+    TAKEN = auto()
+    """The first chat is open and nobody has sent to it: it has the turn and will send the message."""
+    KEPT = auto()
+    """The first chat is not open yet: the workspace keeps both and opens the chat on them."""
+    NOT_TAKEN = auto()
+    """Somebody has already sent to the first chat, or the workspace has none: nothing was left."""
+    UNREACHABLE = auto()
+    """The workspace's chat app could not be reached for as long as the installer waited."""
+    FAILED = auto()
+    """The chat app gave the installer no answer it knows."""
+
+
+# The ``first_chat_handover.result`` values the installer prints, by the result they stand for.
+_HANDOVER_BY_INSTALLER_WORD: Final[dict[str, FirstChatHandoverResult]] = {
+    "taken": FirstChatHandoverResult.TAKEN,
+    "kept": FirstChatHandoverResult.KEPT,
+    "not_taken": FirstChatHandoverResult.NOT_TAKEN,
+    "unreachable": FirstChatHandoverResult.UNREACHABLE,
+    "failed": FirstChatHandoverResult.FAILED,
+}
+
+
 class AppInstallOutcome(FrozenModel):
     """One run of the installer, as the app acts on it and shows it."""
 
@@ -154,8 +184,15 @@ class AppInstallOutcome(FrozenModel):
     detail: str = Field(
         default="",
         description=(
-            "The installer's or mngr's own account of anything short of an install, bounded so it can be "
-            "shown as-is; empty when it gave none"
+            "The installer's or mngr's own account of anything short of an install handed to the first chat, "
+            "bounded so it can be shown as-is; empty when it gave none"
+        ),
+    )
+    first_chat_handover: FirstChatHandoverResult | None = Field(
+        default=None,
+        description=(
+            "What became of handing the app to the workspace's first chat; None for an install that was not "
+            "asked to, or that gave no result"
         ),
     )
 
@@ -165,20 +202,27 @@ class AppInstallOutcome(FrozenModel):
         return self.result in (AppInstallResult.INSTALLED, AppInstallResult.NEEDS_GITHUB_ACCESS)
 
     @property
-    def is_install_app_skill_expected(self) -> bool:
-        """Whether the workspace's template is one that carries the ``install-app`` skill."""
-        return self.result is not AppInstallResult.INSTALLER_MISSING
+    def is_left_out_of_first_chat(self) -> bool:
+        """Whether the install was to be handed to the workspace's first chat and that chat does not have it."""
+        return self.first_chat_handover in (
+            FirstChatHandoverResult.NOT_TAKEN,
+            FirstChatHandoverResult.UNREACHABLE,
+            FirstChatHandoverResult.FAILED,
+        )
 
 
 @pure
-def build_app_install_command(app_source: AppSource) -> str:
+def build_app_install_command(app_source: AppSource, is_handed_over_to_first_chat: bool) -> str:
     """The in-workspace shell string that runs the installer on ``app_source``, or says the workspace has none.
 
-    Runs in the workspace's repo root, where ``mngr exec`` lands by default.
+    Runs in the workspace's repo root, where ``mngr exec`` lands by default. With
+    ``is_handed_over_to_first_chat`` the installer leaves the app with the workspace's first chat itself.
     """
     installer_args = ["uv", "run", "--no-sync", "app-install", "install", app_source.git_url]
     if app_source.branch:
         installer_args += ["--branch", app_source.branch]
+    if is_handed_over_to_first_chat:
+        installer_args += [HAND_OVER_TO_FIRST_CHAT_FLAG]
     return (
         f"if [ -d {shlex.quote(APP_INSTALLER_DIR)} ]; then echo {INSTALLER_PRESENT_SENTINEL}; "
         f"{shlex.join(installer_args)}; else echo {INSTALLER_ABSENT_SENTINEL}; fi"
@@ -186,7 +230,9 @@ def build_app_install_command(app_source: AppSource) -> str:
 
 
 @pure
-def build_app_install_exec_args(workspace_address: str, app_source: AppSource) -> list[str]:
+def build_app_install_exec_args(
+    workspace_address: str, app_source: AppSource, is_handed_over_to_first_chat: bool
+) -> list[str]:
     """The ``mngr`` args that run the installer on ``workspace_address``, any agent of the workspace.
 
     ``--no-start``: an install never boots a stopped workspace.
@@ -195,7 +241,7 @@ def build_app_install_exec_args(workspace_address: str, app_source: AppSource) -
         "exec",
         "--agent",
         workspace_address,
-        build_app_install_command(app_source),
+        build_app_install_command(app_source, is_handed_over_to_first_chat),
         "--no-start",
         "--format",
         "jsonl",
@@ -228,6 +274,31 @@ def _verdict_detail(verdict: dict[str, Any]) -> str:
     if isinstance(problems, list):
         return "; ".join(str(problem) for problem in problems)[:FAILURE_DETAIL_MAX_CHARS]
     return ""
+
+
+class _FirstChatHandover(FrozenModel):
+    """The installer's account of handing an app to the workspace's first chat."""
+
+    result: FirstChatHandoverResult = Field(description="What became of the handover")
+    detail: str = Field(description="Why it fell short, in the installer's words; empty when it gave none")
+
+
+@pure
+def _first_chat_handover(verdict: dict[str, Any]) -> _FirstChatHandover | None:
+    """What the installer says became of its handover to the first chat; None when it says nothing of one."""
+    said = verdict.get("first_chat_handover")
+    if said is None:
+        return None
+    word = said.get("result") if isinstance(said, dict) else None
+    result = _HANDOVER_BY_INSTALLER_WORD.get(word) if isinstance(word, str) else None
+    if result is None:
+        unknown = str(word if word is not None else said)[:FAILURE_DETAIL_MAX_CHARS]
+        return _FirstChatHandover(
+            result=FirstChatHandoverResult.FAILED,
+            detail=f"the installer answered a handover result Imbue Studio does not know: {unknown}",
+        )
+    detail = said.get("detail")
+    return _FirstChatHandover(result=result, detail=detail if isinstance(detail, str) else "")
 
 
 @pure
@@ -265,20 +336,28 @@ def read_app_install_outcome(result: MngrCallResult) -> AppInstallOutcome:
             detail=f"the installer answered a result Imbue Studio does not know: {unknown_word}",
         )
     name = verdict.get("name")
+    handover = _first_chat_handover(verdict)
+    words = (_verdict_detail(verdict), handover.detail if handover is not None else "")
     return AppInstallOutcome(
         result=install_result,
         app_name=name if install_result is AppInstallResult.INSTALLED and isinstance(name, str) else "",
-        detail=_verdict_detail(verdict),
+        detail="; ".join(word for word in words if word)[:FAILURE_DETAIL_MAX_CHARS],
+        first_chat_handover=handover.result if handover is not None else None,
     )
 
 
 def install_app_in_workspace(
-    mngr_caller: MngrCaller, workspace_address: str, app_source: AppSource
+    mngr_caller: MngrCaller, workspace_address: str, app_source: AppSource, is_handed_over_to_first_chat: bool
 ) -> AppInstallOutcome:
-    """Run the installer on ``app_source`` in the workspace and read its result; never raises for a failed install."""
+    """Run the installer on ``app_source`` in the workspace and read its result; never raises for a failed install.
+
+    ``is_handed_over_to_first_chat`` is for the install that ends a create: the installer leaves the app with
+    the workspace's first chat, and the outcome says what became of that.
+    """
     try:
         result = mngr_caller.call(
-            build_app_install_exec_args(workspace_address, app_source), timeout=APP_INSTALL_TIMEOUT_SECONDS
+            build_app_install_exec_args(workspace_address, app_source, is_handed_over_to_first_chat),
+            timeout=APP_INSTALL_TIMEOUT_SECONDS,
         )
     except OSError as e:
         logger.warning(
@@ -306,6 +385,11 @@ def app_install_message(outcome: AppInstallOutcome) -> str:
     """The sentence that says what an install came to; the installer's own words stay in the outcome's detail."""
     match outcome.result:
         case AppInstallResult.INSTALLED:
+            if outcome.is_left_out_of_first_chat:
+                return (
+                    f"{outcome.app_name or 'The app'} is installed, but its setup wasn't started in the "
+                    "workspace's chat: ask the agent there to set it up."
+                )
             return f"{outcome.app_name or 'The app'} is installed."
         case AppInstallResult.COLLISION:
             return "The app wasn't installed: something in the workspace already uses a name it needs."
@@ -333,38 +417,6 @@ def build_install_app_chat_message(app_source: AppSource) -> str:
     return f"/{INSTALL_APP_SKILL_NAME} {app_source.git_url}"
 
 
-class WelcomeChatAppHandover(FrozenModel):
-    """What a workspace created from an app adds to its welcome chat."""
-
-    turn_text: str = Field(description="The assistant turn that says what installing the app came to, as markdown")
-    first_message: str = Field(
-        description="The message that hands the app to the workspace's install skill; empty when it has none"
-    )
-
-
-@pure
-def build_welcome_chat_app_handover(app_source: AppSource, outcome: AppInstallOutcome) -> WelcomeChatAppHandover:
-    """What a workspace created from ``app_source`` adds to its welcome chat, given what the install came to.
-
-    The first message is how the install is finished or tried again, so it is sent whatever
-    the result, except to a workspace whose template has no ``install-app`` skill to read it.
-    The turn of an install that fell short carries the installer's own words too: the creation
-    page that shows them is left as soon as the workspace is ready, and the chat is where the
-    install is tried again.
-    """
-    if not outcome.is_install_app_skill_expected:
-        return WelcomeChatAppHandover(turn_text=app_install_message(outcome), first_message="")
-    if outcome.result is AppInstallResult.INSTALLED:
-        turn_text = (
-            f"**{outcome.app_name or 'The app'}** is installed in this workspace. "
-            "Setting it up continues here once you sign in."
-        )
-    else:
-        detail = f" ({outcome.detail})" if outcome.detail else ""
-        turn_text = f"{app_install_message(outcome)}{detail} Installing it continues here once you sign in."
-    return WelcomeChatAppHandover(turn_text=turn_text, first_message=build_install_app_chat_message(app_source))
-
-
 class AppAddition(FrozenModel):
     """Adding an app to a workspace the user already has: the install, and the chat that sets the app up."""
 
@@ -387,7 +439,7 @@ def add_app_to_workspace(
     permission to read it: the skill asks for that and runs the installer itself. Every other
     result is the caller's to report, with no chat.
     """
-    install = install_app_in_workspace(mngr_caller, workspace_address, app_source)
+    install = install_app_in_workspace(mngr_caller, workspace_address, app_source, is_handed_over_to_first_chat=False)
     if not install.is_set_up_in_chat:
         return AppAddition(install=install, chat=None)
     chat = launch_skill_chat(

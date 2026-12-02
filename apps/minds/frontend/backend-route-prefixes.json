@@ -1,0 +1,12 @@
+[
+  "/ui/",
+  "/api/",
+  "/_chrome/",
+  "/_static/",
+  "/auth/",
+  "/accounts/",
+  "/requests/",
+  "/help/",
+  "/forward-bridge",
+  "/goto/"
+]

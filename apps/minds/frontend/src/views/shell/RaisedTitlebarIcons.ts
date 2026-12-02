@@ -32,7 +32,7 @@ import {
   trailWorkspaceFor,
   workspaceButtonContent,
 } from "./trail";
-import { defaultFetchJson } from "../../models/workspaceOptions";
+import { getPlatform } from "../../platform/current";
 import { warmPermissionsOverview } from "../../models/permissionsPrefetch";
 
 /** Which of the bar's flyouts a surface is. */
@@ -225,7 +225,7 @@ export function RaisedTitlebarIcons(): m.Component<RaisedTitlebarIconsAttrs> {
                 // The same warm the bar's gear does: a pending request opens Settings on Permissions.
                 onpointerenter: () => {
                   if (entry.id === "settings" && agentId !== null && hasWorkspaceRequestDot)
-                    warmPermissionsOverview(agentId, defaultFetchJson);
+                    warmPermissionsOverview(agentId, getPlatform());
                 },
                 class:
                   RAISED_BASE +
