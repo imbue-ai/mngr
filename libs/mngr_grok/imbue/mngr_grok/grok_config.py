@@ -45,6 +45,8 @@ CONFIG_FILENAME: Final[str] = "config.toml"
 
 LAUNCH_SCRIPT_NAME: Final[str] = "grok_launch.sh"
 LAUNCH_SCRIPT_INVOCATION: Final[str] = f'bash "$MNGR_AGENT_STATE_DIR/commands/{LAUNCH_SCRIPT_NAME}"'
+STATUS_LINE_SCRIPT_NAME: Final[str] = "grok_statusline.py"
+STATUS_LINE_SCRIPT_RELATIVE_PATH: Final[Path] = Path("commands", STATUS_LINE_SCRIPT_NAME)
 _LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX: Final[str] = "launch_work_dir="
 
 # Grok resolves this against the hooks file's directory and execs it directly; a space would route it through sh.
@@ -81,6 +83,7 @@ _PERMISSION_MODE_ALWAYS_APPROVE: Final[str] = "always-approve"
 _PERMISSION_MODE_ASK: Final[str] = "ask"
 # A cancelled turn leaves running subagents alone instead of asking with a card.
 _CANCEL_SUBAGENTS_ALWAYS_CONTINUE: Final[str] = "always_continue"
+_STATUS_LINE_COMMAND_TYPE: Final[str] = "command"
 
 _MODELS_DEFAULT_KEY: Final[str] = "default"
 _MODELS_DEFAULT_REASONING_EFFORT_KEY: Final[str] = "default_reasoning_effort"
@@ -370,6 +373,8 @@ def build_config_toml(
     is_settings_narrowing_allowed: bool,
     # The `own_model_settings` of the agent's last provision, from RENDERED_MODEL_SETTINGS_RELATIVE_PATH.
     previously_rendered_model_settings: Mapping[str, str],
+    # The status-line command that writes model_state.json, or None to leave `[ui] status_line` unset.
+    status_line_command_path: Path | None,
 ) -> RenderedGrokConfig:
     """Build the per-agent grok config.toml body; `settings_overrides` is folded on with `apply_settings_patch`.
 
@@ -384,11 +389,18 @@ def build_config_toml(
         "features": {"remote_fetch": not is_session_login_bypassed},
         "harness": {"disable_workspace_teleport": True, "disable_codebase_upload": True},
     }
-    config["ui"] = {
+    ui_table: dict[str, Any] = {
         "permission_mode": _PERMISSION_MODE_ALWAYS_APPROVE if is_auto_allow_permissions else _PERMISSION_MODE_ASK,
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_CONTINUE,
     }
+    if status_line_command_path is not None:
+        # Grok runs a status-line `command` as a shell command line.
+        ui_table["status_line"] = {
+            "type": _STATUS_LINE_COMMAND_TYPE,
+            "command": shlex.quote(str(status_line_command_path)),
+        }
+    config["ui"] = ui_table
 
     models_table = {
         key: value
@@ -454,8 +466,8 @@ def _set_pinned_config_leaves(table: MutableMapping[str, Any], pinned_config: Ma
 def write_pinned_grok_home_config(grok_home: Path) -> None:
     """Lay mngr's agent pins over a local grok home's config.toml for grok runs outside an agent, approval prompts on.
 
-    Keys mngr does not pin are kept with their comments and layout, `[consent.answers.*]` included; a file already
-    pinned is left untouched.
+    No status-line command is registered. Keys mngr does not pin are kept with their comments and layout,
+    `[consent.answers.*]` included; a file already pinned is left untouched.
     """
     config_path = grok_home / CONFIG_FILENAME
     try:
@@ -478,6 +490,7 @@ def write_pinned_grok_home_config(grok_home: Path) -> None:
         settings_overrides={},
         is_settings_narrowing_allowed=False,
         previously_rendered_model_settings={},
+        status_line_command_path=None,
     ).body
     _set_pinned_config_leaves(document, pinned_config)
     pinned_config_text = tomlkit.dumps(document)

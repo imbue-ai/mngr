@@ -102,6 +102,7 @@ from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
 from imbue.mngr_grok.resources.grok_hook import TURN_DROPPED_FLAG
 from imbue.mngr_grok.resources.grok_hook import normalized_prompt_tail
 from imbue.mngr_grok.resources.grok_hook import snake_case_event_name
+from imbue.mngr_grok.resources.grok_statusline import MODEL_STATE_FILENAME
 from imbue.mngr_grok.resources.testing import read_common_transcript_records
 from imbue.mngr_grok.resources.testing import read_complete_jsonl_records
 from imbue.mngr_grok.testing import BACKGROUND_SHELL_TRIGGER
@@ -122,6 +123,7 @@ from imbue.mngr_grok.testing import TOOL_CALL_MARKER_FILENAME
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_TEXT
 from imbue.mngr_grok.testing import TOOL_CALL_TRIGGER
 from imbue.mngr_grok.testing import build_stub_auth_provider_environment
+from imbue.mngr_grok.testing import build_stub_custom_model_settings_overrides
 from imbue.mngr_grok.testing import build_stub_grok_config
 from imbue.mngr_grok.testing import extract_message_text
 from imbue.mngr_grok.testing import find_last_user_text
@@ -169,6 +171,11 @@ _ISOLATION_PROBE_MARKER_NAMES: Final[tuple[str, ...]] = (
 _FOREIGN_HOOKS_ENABLED_GROK_COMMAND: Final[CommandString] = CommandString(
     "env GROK_CLAUDE_HOOKS_ENABLED=1 GROK_CURSOR_HOOKS_ENABLED=1 grok"
 )
+_SECOND_STUB_MODEL_ALIAS: Final[str] = "stub2"
+_SECOND_STUB_MODEL_ID: Final[str] = "stub-model-two"
+_STATUS_LINE_LOG_RELATIVE_PATH: Final[Path] = Path("logs", "grok_statusline.log")
+# The starts of the row grok shows for a status-line command it could not run or a `[ui.status_line]` it could not read.
+_STATUS_LINE_ERROR_ROW_PREFIXES: Final[tuple[str, ...]] = ("[status line:", "[ui.status_line]")
 
 
 def _build_hermetic_stub_grok_config(
@@ -1809,6 +1816,69 @@ def test_a_new_command_send_is_confirmed_by_the_root_session_it_starts(
 
     assert "(confirmed by session-id)" in send_log.getvalue()
     assert session_id_after_send != first_session_id
+
+
+def _build_two_model_stub_config(
+    stub: GrokStubModelServer, build_hermetic_environment: Callable[[str], dict[str, str]]
+) -> GrokAgentConfig:
+    """The stub agent type with its model offering the efforts `low` and `high`, and a second model offering none."""
+    stub_overrides = build_stub_custom_model_settings_overrides(stub.get_api_base_url())
+    model_alias = stub_overrides["models"]["default"]
+    stub_model = stub_overrides["model"][model_alias]
+    overrides = {
+        "models": {"default": model_alias, "default_reasoning_effort": "high"},
+        "model": {
+            model_alias: {**stub_model, "reasoning_efforts": [{"value": "low"}, {"value": "high"}]},
+            _SECOND_STUB_MODEL_ALIAS: {**stub_model, "model": _SECOND_STUB_MODEL_ID, "name": "Stub Two"},
+        },
+    }
+    stub_config = _build_hermetic_stub_grok_config(stub, build_hermetic_environment)
+    return stub_config.model_copy_update(to_update(stub_config.field_ref().settings_overrides, overrides))
+
+
+def _read_default_model_id(grok_config: GrokAgentConfig) -> str:
+    """The API id of the model a grok config's settings overrides make the default."""
+    overrides = grok_config.settings_overrides
+    return overrides["model"][overrides["models"]["default"]]["model"]
+
+
+def _wait_for_model_state(agent: GrokAgent, expected_model_state: Mapping[str, Any]) -> None:
+    model_state_path = _state_dir(agent) / MODEL_STATE_FILENAME
+    wait_for(
+        lambda: model_state_path.is_file() and json.loads(model_state_path.read_text()) == expected_model_state,
+        timeout=_TURN_TIMEOUT_SECONDS,
+        error_message=f"model_state.json never read {dict(expected_model_state)}",
+    )
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_status_line_records_the_model_state_and_confirms_effort_and_model_switches(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    grok_config = _build_two_model_stub_config(grok_stub_server, build_hermetic_grok_agent_environment)
+    stub_model_id = _read_default_model_id(grok_config)
+
+    with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+        _wait_for_model_state(agent, {"model": stub_model_id, "effort": "high", "fast": False})
+        with capture_loguru(level="DEBUG") as effort_send_log:
+            agent.send_message("/effort low")
+        _wait_for_model_state(agent, {"model": stub_model_id, "effort": "low", "fast": False})
+        with capture_loguru(level="DEBUG") as model_send_log:
+            agent.send_message(f"/model {_SECOND_STUB_MODEL_ALIAS}")
+        _wait_for_model_state(agent, {"model": _SECOND_STUB_MODEL_ID, "effort": None, "fast": False})
+        pane = capture_tmux_pane_contents(agent.tmux_target)
+        is_status_line_failure_logged = (_state_dir(agent) / _STATUS_LINE_LOG_RELATIVE_PATH).exists()
+
+    assert "(confirmed by model-state)" in effort_send_log.getvalue()
+    assert "(confirmed by model-state)" in model_send_log.getvalue()
+    assert [prefix for prefix in _STATUS_LINE_ERROR_ROW_PREFIXES if prefix in pane] == []
+    assert not is_status_line_failure_logged
 
 
 @pytest.mark.release

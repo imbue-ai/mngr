@@ -36,6 +36,7 @@ from imbue.mngr.agents.tui_utils import PANE_TARGET_SHELL_VARIABLE
 from imbue.mngr.agents.tui_utils import SubmissionConfirmationPolicy
 from imbue.mngr.agents.tui_utils import SubmissionEvidenceProbe
 from imbue.mngr.agents.tui_utils import build_changed_token_probe
+from imbue.mngr.agents.tui_utils import build_file_mtime_token_command
 from imbue.mngr.agents.tui_utils import build_normalized_message_probe
 from imbue.mngr.agents.tui_utils import is_shell_command_message
 from imbue.mngr.agents.update_policy import AgentUpdatePolicy
@@ -105,6 +106,8 @@ from imbue.mngr_grok.grok_config import ROLE_PROMPT_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import ROOT_TURNS_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import RenderedGrokConfig
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import STATUS_LINE_SCRIPT_NAME
+from imbue.mngr_grok.grok_config import STATUS_LINE_SCRIPT_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import build_config_toml
 from imbue.mngr_grok.grok_config import build_hooks_json
 from imbue.mngr_grok.grok_config import build_launch_command
@@ -143,6 +146,7 @@ from imbue.mngr_grok.resources.grok_hook import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SESSION_STARTED_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
 from imbue.mngr_grok.resources.grok_hook import TURN_DROPPED_FLAG
+from imbue.mngr_grok.resources.grok_statusline import MODEL_STATE_FILENAME
 from imbue.mngr_grok.trust import ensure_grok_folder_trust
 from imbue.mngr_grok.trust import prompt_user_to_trust_grok_folder
 
@@ -217,6 +221,9 @@ _CONSENT_ADVICE_OPENING: Final[str] = "grok shows a notice from xAI that has to 
 # The labelled lines the cancel probes print: `turn:<promptId>` for the turn, then `pane:` before the pane.
 _TURN_RECORD_LABEL: Final[str] = "turn:"
 _PANE_LABEL: Final[str] = "pane:"
+
+# Grok's slash commands that switch the model or reasoning effort.
+_MODEL_SWITCH_COMMANDS: Final[frozenset[str]] = frozenset({"/model", "/m", "/effort"})
 
 # The record separators the agent-definition listing puts before each file's path and before its content.
 _DEFINITION_PATH_SEPARATOR: Final[str] = "\x1e"
@@ -476,6 +483,22 @@ def build_session_id_evidence_probe(env_prefix: str) -> SubmissionEvidenceProbe:
     return build_changed_token_probe(
         "session-id", f'{env_prefix}cat "$MNGR_AGENT_STATE_DIR/{SESSION_ID_RELATIVE_PATH.as_posix()}" 2>/dev/null'
     )
+
+
+@pure
+def build_model_state_evidence_probe(env_prefix: str) -> SubmissionEvidenceProbe:
+    """Probe that confirms once the status line rewrites model_state.json, which it does only on a change."""
+    model_state_path = f'"$MNGR_AGENT_STATE_DIR/{MODEL_STATE_FILENAME}"'
+    return build_changed_token_probe(
+        "model-state", f"{env_prefix}{{ {build_file_mtime_token_command(model_state_path)} ; }}"
+    )
+
+
+@pure
+def is_model_switch_command(message: str) -> bool:
+    """Whether a message is grok's `/model` (alias `/m`) or `/effort`, with or without an argument."""
+    words = message.split(maxsplit=1)
+    return len(words) > 0 and words[0] in _MODEL_SWITCH_COMMANDS
 
 
 @pure
@@ -937,7 +960,10 @@ class GrokAgent(
             case SubmissionConfirmationPolicy.STRICT:
                 return message_probes
             case SubmissionConfirmationPolicy.RELAXED:
-                return [*message_probes, build_session_id_evidence_probe(env_prefix)]
+                relaxed_probes = [*message_probes, build_session_id_evidence_probe(env_prefix)]
+                if is_model_switch_command(message):
+                    relaxed_probes.append(build_model_state_evidence_probe(env_prefix))
+                return relaxed_probes
             case _ as unreachable:
                 assert_never(unreachable)
 
@@ -1217,6 +1243,7 @@ class GrokAgent(
         scripts = {
             LAUNCH_SCRIPT_NAME: _load_grok_resource_text(LAUNCH_SCRIPT_NAME),
             _BACKGROUND_TASKS_SCRIPT_NAME: _load_grok_resource_text(_BACKGROUND_TASKS_SCRIPT_NAME),
+            STATUS_LINE_SCRIPT_NAME: _load_grok_resource_text(STATUS_LINE_SCRIPT_NAME),
             **self.get_raw_transcript_scripts(),
         }
         if is_common_transcript_written:
@@ -1335,6 +1362,7 @@ class GrokAgent(
             settings_overrides=self.agent_config.settings_overrides,
             is_settings_narrowing_allowed=mngr_ctx.config.allow_settings_key_assignment_narrowing,
             previously_rendered_model_settings=previously_rendered_model_settings,
+            status_line_command_path=self._get_agent_dir() / STATUS_LINE_SCRIPT_RELATIVE_PATH,
         )
 
     def _provision_grok_state(

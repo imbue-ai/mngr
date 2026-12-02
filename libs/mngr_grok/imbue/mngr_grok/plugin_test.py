@@ -125,6 +125,7 @@ from imbue.mngr_grok.plugin import _waiting_reason
 from imbue.mngr_grok.plugin import agent_field_generators
 from imbue.mngr_grok.plugin import build_cancel_settle_probe_command
 from imbue.mngr_grok.plugin import build_grok_host_paths_command
+from imbue.mngr_grok.plugin import build_model_state_evidence_probe
 from imbue.mngr_grok.plugin import build_queued_row_evidence_probe
 from imbue.mngr_grok.plugin import build_session_id_evidence_probe
 from imbue.mngr_grok.plugin import build_submissions_log_evidence_probe
@@ -134,6 +135,7 @@ from imbue.mngr_grok.plugin import find_grok_key_refusal
 from imbue.mngr_grok.plugin import is_cancel_ended_or_idle
 from imbue.mngr_grok.plugin import is_cancelled_turn_dropped
 from imbue.mngr_grok.plugin import is_grok_interrupt_key
+from imbue.mngr_grok.plugin import is_model_switch_command
 from imbue.mngr_grok.plugin import on_before_create
 from imbue.mngr_grok.plugin import on_before_host_destroy
 from imbue.mngr_grok.plugin import parse_cancel_settle_probe_output
@@ -141,6 +143,7 @@ from imbue.mngr_grok.plugin import parse_claude_enabled_plugin_keys
 from imbue.mngr_grok.plugin import parse_grok_host_paths
 from imbue.mngr_grok.plugin import register_agent_type
 from imbue.mngr_grok.resources import grok_hook
+from imbue.mngr_grok.resources import grok_statusline
 from imbue.mngr_grok.resources.grok_hook import ACTIVE_MARKER_FILENAME
 from imbue.mngr_grok.resources.grok_hook import AUTO_WAKE_TAIL_MARKER
 from imbue.mngr_grok.resources.grok_hook import PENDING_WAKE_PROMPT_ID_PREFIX
@@ -707,6 +710,7 @@ def test_provision_renders_the_grok_home_and_launch_state(
         "permission_mode": "ask",
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_continue",
+        "status_line": {"type": "command", "command": str(agent_dir / "commands" / "grok_statusline.py")},
     }
     assert config["memory"] == {"enabled": False}
     assert config["cli"] == {"auto_update": False, "use_leader": False, "show_tips": False}
@@ -733,6 +737,7 @@ def test_provision_renders_the_grok_home_and_launch_state(
     for script_name in (
         "grok_launch.sh",
         "grok_background_tasks.sh",
+        "grok_statusline.py",
         "stream_transcript.sh",
         "grok_transcript_streamer.py",
         "common_transcript.sh",
@@ -868,6 +873,7 @@ def test_provision_folds_settings_overrides_onto_the_rendered_config(
         "permission_mode": "ask",
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_continue",
+        "status_line": {"type": "command", "command": str(agent._get_agent_dir() / "commands" / "grok_statusline.py")},
         "follow_up_behavior": "queue",
     }
     assert config["model"] == {"local": {"base_url": "http://127.0.0.1"}}
@@ -1646,6 +1652,44 @@ def test_session_id_probe_confirms_the_root_session_new_starts_and_not_a_prompt(
     assert _is_probe_confirmed(probe, baseline)
 
 
+def _run_grok_statusline(state_dir: Path, model_id: str, effort_level: str) -> None:
+    payload = {"model": {"id": model_id}, "effort": {"level": effort_level}}
+    environ = {"MNGR_AGENT_STATE_DIR": str(state_dir)}
+    assert grok_statusline.main(io.BytesIO(json.dumps(payload).encode()), environ, ()) == 0
+
+
+def test_model_state_probe_confirms_a_status_line_rewrite_and_not_an_unchanged_run(tmp_path: Path) -> None:
+    state_dir, env_prefix = _make_state_dir_env_prefix(tmp_path)
+    probe = build_model_state_evidence_probe(env_prefix)
+    first_baseline = _run_probe_command(probe.baseline_command, None)
+
+    assert first_baseline == ""
+    _run_grok_statusline(state_dir, "stub-model", "high")
+    assert _is_probe_confirmed(probe, first_baseline)
+    baseline = _run_probe_command(probe.baseline_command, None)
+    _run_grok_statusline(state_dir, "stub-model", "high")
+    assert not _is_probe_confirmed(probe, baseline)
+    _run_grok_statusline(state_dir, "stub-model", "low")
+    assert _is_probe_confirmed(probe, baseline)
+
+
+@pytest.mark.parametrize(
+    ("message", "is_model_switch"),
+    [
+        ("/model", True),
+        ("/model grok-4.6", True),
+        ("/m grok-4.6", True),
+        ("  /effort low", True),
+        ("/models", False),
+        ("/new", False),
+        ("change the /model", False),
+        ("", False),
+    ],
+)
+def test_is_model_switch_command_matches_only_model_and_effort(message: str, is_model_switch: bool) -> None:
+    assert is_model_switch_command(message) is is_model_switch
+
+
 @pytest.mark.parametrize(
     ("message", "policy"),
     [
@@ -1666,18 +1710,29 @@ def test_determine_confirmation_policy_relaxes_shell_mode_and_slash_commands(
 
 
 @pytest.mark.parametrize(
-    ("policy", "probe_names"),
+    ("message", "policy", "probe_names"),
     [
-        (SubmissionConfirmationPolicy.STRICT, ["submissions-log", "queued-row"]),
-        (SubmissionConfirmationPolicy.RELAXED, ["submissions-log", "queued-row", "session-id"]),
+        ("/new", SubmissionConfirmationPolicy.STRICT, ["submissions-log", "queued-row"]),
+        ("/new", SubmissionConfirmationPolicy.RELAXED, ["submissions-log", "queued-row", "session-id"]),
+        ("/model stub2", SubmissionConfirmationPolicy.STRICT, ["submissions-log", "queued-row"]),
+        (
+            "/model stub2",
+            SubmissionConfirmationPolicy.RELAXED,
+            ["submissions-log", "queued-row", "session-id", "model-state"],
+        ),
+        (
+            "/effort low",
+            SubmissionConfirmationPolicy.RELAXED,
+            ["submissions-log", "queued-row", "session-id", "model-state"],
+        ),
     ],
 )
-def test_build_submission_evidence_probes_watches_the_session_id_only_for_a_relaxed_send(
-    temp_mngr_ctx: MngrContext, policy: SubmissionConfirmationPolicy, probe_names: list[str]
+def test_build_submission_evidence_probes_adds_session_id_and_model_state_only_for_a_relaxed_send(
+    temp_mngr_ctx: MngrContext, message: str, policy: SubmissionConfirmationPolicy, probe_names: list[str]
 ) -> None:
     agent, _ = _make_pane_agent(temp_mngr_ctx, _IDLE_PANE)
 
-    probes = agent._build_submission_evidence_probes("/new", policy)
+    probes = agent._build_submission_evidence_probes(message, policy)
 
     assert [probe.name for probe in probes] == probe_names
 
@@ -2651,6 +2706,7 @@ _AGENT_DATA_PATH: Final[Path] = Path("data.json")
 _ALWAYS_UPGRADED_SCRIPT_NAMES: Final[tuple[str, ...]] = (
     "grok_launch.sh",
     "grok_background_tasks.sh",
+    "grok_statusline.py",
     "stream_transcript.sh",
     "grok_transcript_streamer.py",
 )

@@ -42,6 +42,8 @@ from imbue.mngr_grok.resources import grok_hook
 from imbue.mngr_grok.resources.testing import CONFIG_FIXTURES_DIR
 
 _ACKED_AT: Final[datetime] = datetime(2026, 10, 19, 18, 0, 0, tzinfo=timezone.utc)
+_STATUS_LINE_COMMAND_PATH: Final[Path] = Path("/state/commands/grok_statusline.py")
+_STATUS_LINE_TABLE: Final[dict[str, str]] = {"type": "command", "command": str(_STATUS_LINE_COMMAND_PATH)}
 
 _DEFAULT_CONFIG_INPUTS: Final[dict[str, Any]] = {
     "model": None,
@@ -58,6 +60,7 @@ _DEFAULT_CONFIG_INPUTS: Final[dict[str, Any]] = {
     "settings_overrides": {},
     "is_settings_narrowing_allowed": False,
     "previously_rendered_model_settings": {},
+    "status_line_command_path": _STATUS_LINE_COMMAND_PATH,
 }
 
 _STUB_MODEL_TABLE: Final[dict[str, Any]] = {
@@ -99,6 +102,7 @@ def test_build_config_toml_default_agent_renders_every_pin_and_full_isolation() 
             "permission_mode": "ask",
             "prompt_suggestions": False,
             "cancel_subagents_on_turn_cancel": "always_continue",
+            "status_line": _STATUS_LINE_TABLE,
         },
         "privacy": {"privacy_banner_acked": "2026-10-19T18:00:00Z"},
         "memory": {"enabled": False},
@@ -111,10 +115,8 @@ def test_build_config_toml_matches_the_config_grok_accepted_with_only_its_own_tw
     config = _build_config(
         model="stub",
         reasoning_effort="high",
-        settings_overrides={
-            "model": {"stub": _STUB_MODEL_TABLE},
-            "ui__extend": {"status_line": {"type": "command", "command": "/fixture/statusline_silent.sh"}},
-        },
+        settings_overrides={"model": {"stub": _STUB_MODEL_TABLE}},
+        status_line_command_path=Path("/fixture/statusline_silent.sh"),
     )
 
     rendered = tomlkit.parse(render_toml(config)).unwrap()
@@ -166,6 +168,7 @@ def test_build_config_toml_carries_over_the_model_choice_made_in_the_agent_when_
         "permission_mode": "ask",
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_continue",
+        "status_line": _STATUS_LINE_TABLE,
     }
 
 
@@ -327,8 +330,40 @@ def test_build_config_toml_extend_override_merges_onto_mngr_pins() -> None:
         "permission_mode": "ask",
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_continue",
+        "status_line": _STATUS_LINE_TABLE,
         "theme": "dark",
     }
+
+
+def test_build_config_toml_shell_quotes_a_status_line_command_path_with_a_space() -> None:
+    config = _build_config(status_line_command_path=Path("/state dir/commands/grok_statusline.py"))
+
+    assert config["ui"]["status_line"] == {"type": "command", "command": "'/state dir/commands/grok_statusline.py'"}
+
+
+def test_build_config_toml_without_a_status_line_command_leaves_status_line_unset() -> None:
+    config = _build_config(status_line_command_path=None)
+
+    assert config["ui"] == {
+        "permission_mode": "ask",
+        "prompt_suggestions": False,
+        "cancel_subagents_on_turn_cancel": "always_continue",
+    }
+
+
+def test_build_config_toml_status_line_override_replaces_mngr_command_and_needs_assign_to_drop_a_key() -> None:
+    user_command_status_line = {"type": "command", "command": "/home/user/statusline.sh"}
+    user_builtin_status_line = {"type": "builtin", "items": ["model"]}
+
+    command_config = _build_config(settings_overrides={"ui__extend": {"status_line": user_command_status_line}})
+    builtin_config = _build_config(
+        settings_overrides={"ui__extend": {"status_line__assign": user_builtin_status_line}}
+    )
+
+    assert command_config["ui"]["status_line"] == user_command_status_line
+    assert builtin_config["ui"]["status_line"] == user_builtin_status_line
+    with pytest.raises(ConfigParseError, match="ui.status_line"):
+        _build_config(settings_overrides={"ui__extend": {"status_line": user_builtin_status_line}})
 
 
 def test_build_config_toml_bare_override_that_drops_mngr_pins_is_a_narrowing_error() -> None:
@@ -452,8 +487,9 @@ def test_write_pinned_grok_home_config_pins_a_new_home_as_an_agent_asking_for_ap
     config_path = grok_home / CONFIG_FILENAME
     config = tomlkit.parse(config_path.read_text()).unwrap()
     acked_at = datetime.fromisoformat(config["privacy"]["privacy_banner_acked"])
-    assert config == _build_config(privacy_banner_acked_at=acked_at)
+    assert config == _build_config(privacy_banner_acked_at=acked_at, status_line_command_path=None)
     assert config["ui"]["permission_mode"] == "ask"
+    assert "status_line" not in config["ui"]
     assert config["memory"] == {"enabled": False}
     assert config["cli"]["auto_update"] is False
     assert config["compat"]["claude"] == {cell: False for cell in COMPAT_CELL_NAMES}
