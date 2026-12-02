@@ -1,5 +1,6 @@
 import json
 import shlex
+import stat
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -13,6 +14,7 @@ import tomlkit
 from imbue.mngr.errors import ConfigParseError
 from imbue.mngr.primitives import CommandString
 from imbue.mngr_grok.grok_config import COMPAT_CELL_NAMES
+from imbue.mngr_grok.grok_config import CONFIG_FILENAME
 from imbue.mngr_grok.grok_config import GROK_HOOK_EVENT_NAMES
 from imbue.mngr_grok.grok_config import GrokRootTurn
 from imbue.mngr_grok.grok_config import MalformedGrokConfigError
@@ -28,11 +30,14 @@ from imbue.mngr_grok.grok_config import compute_session_bucket_name
 from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_config import merge_consent_answers
 from imbue.mngr_grok.grok_config import parse_grok_config_text
+from imbue.mngr_grok.grok_config import parse_launch_env_work_dir
 from imbue.mngr_grok.grok_config import parse_rendered_model_settings
 from imbue.mngr_grok.grok_config import parse_root_turn
+from imbue.mngr_grok.grok_config import read_carried_over_privacy_banner_ack
 from imbue.mngr_grok.grok_config import render_rendered_model_settings
 from imbue.mngr_grok.grok_config import render_toml
 from imbue.mngr_grok.grok_config import strip_claude_plugin_marketplace_suffixes
+from imbue.mngr_grok.grok_config import write_pinned_grok_home_config
 from imbue.mngr_grok.resources import grok_hook
 from imbue.mngr_grok.resources.testing import CONFIG_FIXTURES_DIR
 
@@ -405,6 +410,26 @@ def test_merge_consent_answers_rejects_an_unexpected_answer_shape(user_config_te
         merge_consent_answers("", user_config_text)
 
 
+@pytest.mark.parametrize(
+    ("existing_config", "expected"),
+    [
+        ({}, None),
+        (
+            {"privacy": {"privacy_banner_acked": "2026-10-19T12:00:00Z"}},
+            datetime(2026, 10, 19, 12, tzinfo=timezone.utc),
+        ),
+        (
+            {"privacy": {"privacy_banner_acked": datetime(2026, 1, 2, 3, 4, 5)}},
+            datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        ),
+        ({"privacy": {"privacy_banner_acked": "yesterday"}}, None),
+        ({"privacy": "acked"}, None),
+    ],
+)
+def test_read_carried_over_privacy_banner_ack(existing_config: dict[str, Any], expected: datetime | None) -> None:
+    assert read_carried_over_privacy_banner_ack(existing_config) == expected
+
+
 def test_parse_grok_config_text_of_blank_text_is_empty() -> None:
     assert parse_grok_config_text(" \n\t\n", "a blank file") == {}
 
@@ -416,6 +441,82 @@ def test_render_toml_round_trips_nested_tables_and_quotes_dotted_keys() -> None:
 
     assert '"my.agent" = false' in rendered
     assert tomlkit.parse(rendered).unwrap() == body
+
+
+def test_write_pinned_grok_home_config_pins_a_new_home_as_an_agent_asking_for_approval(tmp_path: Path) -> None:
+    grok_home = tmp_path / "accounts" / "grok-1"
+    written_after = datetime.now(timezone.utc).replace(microsecond=0)
+
+    write_pinned_grok_home_config(grok_home)
+
+    config_path = grok_home / CONFIG_FILENAME
+    config = tomlkit.parse(config_path.read_text()).unwrap()
+    acked_at = datetime.fromisoformat(config["privacy"]["privacy_banner_acked"])
+    assert config == _build_config(privacy_banner_acked_at=acked_at)
+    assert config["ui"]["permission_mode"] == "ask"
+    assert config["memory"] == {"enabled": False}
+    assert config["cli"]["auto_update"] is False
+    assert config["compat"]["claude"] == {cell: False for cell in COMPAT_CELL_NAMES}
+    assert acked_at >= written_after
+    assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
+
+
+def test_write_pinned_grok_home_config_keeps_unpinned_keys_and_consent_answers(tmp_path: Path) -> None:
+    consent_answer = {"version": 2, "account": "user@example.com", "acked": True}
+    (tmp_path / CONFIG_FILENAME).write_text(
+        '[ui]\npermission_mode = "always-approve"\nyolo = false\n\n'
+        "[marketplace]\ndefault_skills_installs_purged = true\n\n"
+        '[models]\ndefault = "grok-4.6"\n\n'
+        '[privacy]\nprivacy_banner_acked = "2026-10-19T18:00:00Z"\n\n'
+        + _answer_toml("retention-notice", 2, "user@example.com")
+    )
+
+    write_pinned_grok_home_config(tmp_path)
+
+    config = tomlkit.parse((tmp_path / CONFIG_FILENAME).read_text()).unwrap()
+    assert config["consent"] == {"answers": {"retention-notice": consent_answer}}
+    assert config["marketplace"] == {"default_skills_installs_purged": True}
+    assert config["models"] == {"default": "grok-4.6"}
+    assert config["ui"]["permission_mode"] == "ask"
+    assert config["ui"]["yolo"] is False
+    assert config["privacy"] == {"privacy_banner_acked": "2026-10-19T18:00:00Z"}
+
+
+def test_write_pinned_grok_home_config_keeps_the_comments_and_layout_of_an_existing_file(tmp_path: Path) -> None:
+    config_path = tmp_path / CONFIG_FILENAME
+    config_path.write_text(
+        "# Written by hand.\n[ui]\n# The look.\ntheme = 'dark'\npermission_mode = \"always-approve\"\n\n"
+        '[models]\naliases = { fast = "grok-fast", big = "grok-big" }\n'
+    )
+
+    write_pinned_grok_home_config(tmp_path)
+
+    config_text = config_path.read_text()
+    assert config_text.startswith("# Written by hand.\n[ui]\n# The look.\ntheme = 'dark'\npermission_mode = \"ask\"\n")
+    assert '\n[models]\naliases = { fast = "grok-fast", big = "grok-big" }\n' in config_text
+    assert tomlkit.parse(config_text).unwrap()["ui"]["permission_mode"] == "ask"
+
+
+def test_write_pinned_grok_home_config_leaves_a_pinned_file_untouched(tmp_path: Path) -> None:
+    config_path = tmp_path / CONFIG_FILENAME
+    config_path.write_text(_answer_toml("retention-notice", 1, "user@example.com"))
+    write_pinned_grok_home_config(tmp_path)
+    pinned_text = config_path.read_text()
+    pinned_stat = config_path.stat()
+
+    write_pinned_grok_home_config(tmp_path)
+
+    assert config_path.read_text() == pinned_text
+    assert (config_path.stat().st_ino, config_path.stat().st_mtime_ns) == (pinned_stat.st_ino, pinned_stat.st_mtime_ns)
+
+
+def test_write_pinned_grok_home_config_refuses_malformed_toml_naming_the_file(tmp_path: Path) -> None:
+    (tmp_path / CONFIG_FILENAME).write_text("[ui\n")
+
+    with pytest.raises(MalformedGrokConfigError, match=str(tmp_path / CONFIG_FILENAME)):
+        write_pinned_grok_home_config(tmp_path)
+
+    assert (tmp_path / CONFIG_FILENAME).read_text() == "[ui\n"
 
 
 def test_build_hooks_json_uses_the_entry_shape_grok_ran_directly() -> None:
@@ -596,6 +697,27 @@ def test_build_launch_env_without_shared_auth_removes_the_inherited_auth_path() 
     assert "launch_user_auth_path=''" in lines
     assert "launch_reasoning_effort=high" in lines
     assert lines[-1].endswith(" CLAUDECODE GROK_AUTH_PATH)")
+
+
+@pytest.mark.parametrize("work_dir", [Path("/w"), Path("/work/it's here"), Path("/work/$HOME `x`")])
+def test_parse_launch_env_work_dir_reads_the_work_dir_build_launch_env_rendered(work_dir: Path) -> None:
+    launch_env = build_launch_env(
+        grok_home=Path("/g"),
+        work_dir=work_dir,
+        shared_user_auth_path=None,
+        model=None,
+        reasoning_effort=None,
+        is_isolated_from_claude_config=True,
+    )
+
+    assert parse_launch_env_work_dir(launch_env) == work_dir
+
+
+@pytest.mark.parametrize(
+    "launch_env_text", ["", "launch_grok_home=/g\n", "launch_work_dir=\n", "launch_work_dir=a b\n"]
+)
+def test_parse_launch_env_work_dir_is_none_without_a_single_work_dir(launch_env_text: str) -> None:
+    assert parse_launch_env_work_dir(launch_env_text) is None
 
 
 def test_get_grok_home_is_under_the_plugin_state_dir() -> None:

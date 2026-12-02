@@ -2,6 +2,7 @@ import json
 import shlex
 import urllib.parse
 from collections.abc import Mapping
+from collections.abc import MutableMapping
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
@@ -10,8 +11,11 @@ from typing import Any
 from typing import Final
 
 import tomlkit
+from loguru import logger
 from pydantic import Field
+from tomlkit import TOMLDocument
 from tomlkit.exceptions import TOMLKitError
+from tomlkit.items import Item
 
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
@@ -19,6 +23,7 @@ from imbue.mngr.agents.base_agent import quote_agent_args
 from imbue.mngr.config.external_settings import apply_settings_patch
 from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.primitives import CommandString
+from imbue.mngr.utils.file_utils import atomic_write
 from imbue.mngr_grok.resources.grok_hook import PENDING_WAKE_PROMPT_ID_PREFIX
 
 # Agent state layout, relative to $MNGR_AGENT_STATE_DIR; the launch script hardcodes the same paths.
@@ -32,9 +37,15 @@ ROLE_PROMPT_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "role
 RENDERED_MODEL_SETTINGS_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "rendered_model_settings.json"
 # The hook handler's files, one per top-level turn in flight.
 ROOT_TURNS_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "turns"
+# Touched in the agent state dir by the launch script each time it starts grok.
+PROCESS_STARTED_MARKER_FILENAME: Final[str] = "grok_process_started"
+
+# The config file in a grok home.
+CONFIG_FILENAME: Final[str] = "config.toml"
 
 LAUNCH_SCRIPT_NAME: Final[str] = "grok_launch.sh"
 LAUNCH_SCRIPT_INVOCATION: Final[str] = f'bash "$MNGR_AGENT_STATE_DIR/commands/{LAUNCH_SCRIPT_NAME}"'
+_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX: Final[str] = "launch_work_dir="
 
 # Grok resolves this against the hooks file's directory and execs it directly; a space would route it through sh.
 _HOOK_HANDLER_COMMAND: Final[str] = "./grok_hook.py"
@@ -128,17 +139,21 @@ def parse_root_turn(session_id: str, turn_text: str) -> GrokRootTurn:
 
 
 @pure
-def parse_grok_config_text(text: str, source_description: str) -> dict[str, Any]:
-    """Parse a grok config.toml into plain Python values; blank text is an empty config."""
-    if not text.strip():
-        return {}
+def _parse_grok_config_document(text: str, source_description: str) -> TOMLDocument:
     try:
-        document = tomlkit.parse(text)
+        return tomlkit.parse(text)
     except TOMLKitError as exc:
         raise MalformedGrokConfigError(
             f"{source_description} contains malformed TOML ({exc}); fix it by hand, then re-run."
         ) from exc
-    return document.unwrap()
+
+
+@pure
+def parse_grok_config_text(text: str, source_description: str) -> dict[str, Any]:
+    """Parse a grok config.toml into plain Python values; blank text is an empty config."""
+    if not text.strip():
+        return {}
+    return _parse_grok_config_document(text, source_description).unwrap()
 
 
 @pure
@@ -239,6 +254,23 @@ def _fill_in_carried_over_model_settings(
     if not carried_over_settings:
         return config
     return {**config, "models": {**models_table, **carried_over_settings}}
+
+
+def read_carried_over_privacy_banner_ack(existing_config: Mapping[str, Any]) -> datetime | None:
+    """The `[privacy] privacy_banner_acked` time of an existing config.toml, when mngr can read it."""
+    privacy_table = existing_config.get("privacy", {})
+    acked_value = privacy_table.get("privacy_banner_acked") if isinstance(privacy_table, Mapping) else None
+    if isinstance(acked_value, datetime):
+        acked_at = acked_value
+    elif isinstance(acked_value, str):
+        try:
+            acked_at = datetime.fromisoformat(acked_value)
+        except ValueError:
+            logger.debug("Not carrying over the unreadable [privacy] privacy_banner_acked {!r}", acked_value)
+            return None
+    else:
+        return None
+    return acked_at if acked_at.tzinfo is not None else acked_at.replace(tzinfo=timezone.utc)
 
 
 @pure
@@ -402,6 +434,58 @@ def render_toml(document_body: Mapping[str, Any]) -> str:
 
 
 @pure
+def _is_same_config_value(existing_value: Any, pinned_value: Any) -> bool:
+    plain_existing_value = existing_value.unwrap() if isinstance(existing_value, Item) else existing_value
+    return type(plain_existing_value) is type(pinned_value) and plain_existing_value == pinned_value
+
+
+def _set_pinned_config_leaves(table: MutableMapping[str, Any], pinned_config: Mapping[str, Any]) -> None:
+    """Set each leaf of `pinned_config` into `table`, table by table, skipping a leaf that already holds its value."""
+    for key, pinned_value in pinned_config.items():
+        existing_value = table.get(key)
+        if isinstance(existing_value, MutableMapping) and isinstance(pinned_value, Mapping):
+            _set_pinned_config_leaves(existing_value, pinned_value)
+        elif not _is_same_config_value(existing_value, pinned_value):
+            table[key] = pinned_value
+        else:
+            pass
+
+
+def write_pinned_grok_home_config(grok_home: Path) -> None:
+    """Lay mngr's agent pins over a local grok home's config.toml for grok runs outside an agent, approval prompts on.
+
+    Keys mngr does not pin are kept with their comments and layout, `[consent.answers.*]` included; a file already
+    pinned is left untouched.
+    """
+    config_path = grok_home / CONFIG_FILENAME
+    try:
+        existing_config_text = config_path.read_text()
+    except FileNotFoundError:
+        existing_config_text = ""
+    document = _parse_grok_config_document(existing_config_text, str(config_path))
+    pinned_config = build_config_toml(
+        model=None,
+        reasoning_effort=None,
+        is_auto_allow_permissions=False,
+        is_self_update_disabled=True,
+        is_memory_enabled=False,
+        is_isolated_from_claude_config=True,
+        subagent_names_to_disable=(),
+        enabled_claude_plugin_keys=(),
+        privacy_banner_acked_at=read_carried_over_privacy_banner_ack(document.unwrap()) or datetime.now(timezone.utc),
+        existing_agent_config_text="",
+        user_config_text="",
+        settings_overrides={},
+        is_settings_narrowing_allowed=False,
+        previously_rendered_model_settings={},
+    ).body
+    _set_pinned_config_leaves(document, pinned_config)
+    pinned_config_text = tomlkit.dumps(document)
+    if pinned_config_text != existing_config_text:
+        atomic_write(config_path, pinned_config_text)
+
+
+@pure
 def build_hooks_json() -> dict[str, Any]:
     """Build the grok home's hooks/mngr.json: every grok hook event runs the handler beside it."""
     return {
@@ -492,7 +576,7 @@ def build_launch_env(
     lines = [
         "# Rendered by mngr at provision; sourced by commands/grok_launch.sh.",
         f"launch_grok_home={shlex.quote(str(grok_home))}",
-        f"launch_work_dir={shlex.quote(str(work_dir))}",
+        f"{_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX}{shlex.quote(str(work_dir))}",
         f"launch_is_auth_shared={'true' if shared_user_auth_path is not None else 'false'}",
         f"launch_user_auth_path={shlex.quote(str(shared_user_auth_path) if shared_user_auth_path is not None else '')}",
         f"launch_model={shlex.quote(model or '')}",
@@ -503,3 +587,13 @@ def build_launch_env(
         _render_shell_array_assignment("launch_removed_environment", removed_environment_names),
     ]
     return "\n".join(lines) + "\n"
+
+
+@pure
+def parse_launch_env_work_dir(launch_env_text: str) -> Path | None:
+    """The work dir a launch.env rendered by `build_launch_env` names, or None when it names none."""
+    for line in launch_env_text.splitlines():
+        if line.startswith(_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX):
+            words = shlex.split(line.removeprefix(_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX))
+            return Path(words[0]) if len(words) == 1 and words[0] else None
+    return None

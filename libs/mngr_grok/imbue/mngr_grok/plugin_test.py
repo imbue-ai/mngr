@@ -139,7 +139,6 @@ from imbue.mngr_grok.plugin import on_before_host_destroy
 from imbue.mngr_grok.plugin import parse_cancel_settle_probe_output
 from imbue.mngr_grok.plugin import parse_claude_enabled_plugin_keys
 from imbue.mngr_grok.plugin import parse_grok_host_paths
-from imbue.mngr_grok.plugin import read_carried_over_privacy_banner_ack
 from imbue.mngr_grok.plugin import register_agent_type
 from imbue.mngr_grok.resources import grok_hook
 from imbue.mngr_grok.resources.grok_hook import ACTIVE_MARKER_FILENAME
@@ -1180,26 +1179,6 @@ def test_parse_claude_enabled_plugin_keys(settings_text: str, expected_keys: tup
 def test_parse_claude_enabled_plugin_keys_rejects_malformed_settings(settings_text: str) -> None:
     with pytest.raises(GrokProvisioningError, match="settings.json"):
         parse_claude_enabled_plugin_keys(settings_text, Path("/h/.claude/settings.json"))
-
-
-@pytest.mark.parametrize(
-    ("existing_config", "expected"),
-    [
-        ({}, None),
-        (
-            {"privacy": {"privacy_banner_acked": "2026-10-19T12:00:00Z"}},
-            datetime(2026, 10, 19, 12, tzinfo=timezone.utc),
-        ),
-        (
-            {"privacy": {"privacy_banner_acked": datetime(2026, 1, 2, 3, 4, 5)}},
-            datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
-        ),
-        ({"privacy": {"privacy_banner_acked": "yesterday"}}, None),
-        ({"privacy": "acked"}, None),
-    ],
-)
-def test_read_carried_over_privacy_banner_ack(existing_config: dict[str, Any], expected: datetime | None) -> None:
-    assert read_carried_over_privacy_banner_ack(existing_config) == expected
 
 
 # Readiness

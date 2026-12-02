@@ -23,6 +23,7 @@ from imbue.mngr_grok.grok_config import FORK_FROM_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import LAUNCH_ENV_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import LAUNCH_SCRIPT_NAME
+from imbue.mngr_grok.grok_config import PROCESS_STARTED_MARKER_FILENAME
 from imbue.mngr_grok.grok_config import ROLE_PROMPT_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import build_launch_command
@@ -500,7 +501,7 @@ def test_launch_resets_stale_state_before_grok_starts(tmp_path: Path) -> None:
     plugin_entries_at_launch = set(result.invocations[0]["plugin_entries_at_launch"])
     assert not state_entries_at_launch & {*_STALE_STATE_DIR_MARKERS, convert_lock_path(launch.state_dir).name}
     assert not plugin_entries_at_launch & {"turns", "subagents", "pending_wake"}
-    assert "grok_process_started" in state_entries_at_launch
+    assert PROCESS_STARTED_MARKER_FILENAME in state_entries_at_launch
 
 
 def test_launch_keeps_the_submissions_log(tmp_path: Path) -> None:

@@ -24,6 +24,7 @@ from typing import Any
 from typing import Final
 
 import pytest
+import tomlkit
 
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.primitives import NonNegativeInt
@@ -62,15 +63,18 @@ from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import read_background_task_records_in
 from imbue.mngr.utils.testing import tmux_session_cleanup
 from imbue.mngr.utils.testing import write_executable_script
+from imbue.mngr_grok.grok_config import CONFIG_FILENAME
 from imbue.mngr_grok.grok_config import FORK_FROM_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_HOOK_EVENT_NAMES
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import PROCESS_STARTED_MARKER_FILENAME
 from imbue.mngr_grok.grok_config import REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES
 from imbue.mngr_grok.grok_config import ROOT_TURNS_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import build_pinned_grok_environment
 from imbue.mngr_grok.grok_config import compute_session_bucket_name
 from imbue.mngr_grok.grok_config import get_grok_home
+from imbue.mngr_grok.grok_config import write_pinned_grok_home_config
 from imbue.mngr_grok.grok_screen import GrokGateScreen
 from imbue.mngr_grok.grok_screen import composer_holds_text
 from imbue.mngr_grok.grok_screen import detect_gate_screen
@@ -81,6 +85,8 @@ from imbue.mngr_grok.grok_screen import is_ready_for_paste
 from imbue.mngr_grok.grok_screen import read_composer_text
 from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import SESSION_SUMMARY_FILENAME
+from imbue.mngr_grok.grok_sessions import find_local_session_dir
+from imbue.mngr_grok.grok_sessions import list_local_root_session_dirs
 from imbue.mngr_grok.plugin import GrokAgent
 from imbue.mngr_grok.plugin import GrokAgentConfig
 from imbue.mngr_grok.plugin import GrokInputBlockedError
@@ -134,6 +140,11 @@ _SETTLED_CANCEL_TIMEOUT_SECONDS: Final[float] = 10.0
 # Under GrokAgent's cancel settle deadline: mngr clears and ends a dropped turn about 2 seconds after its Ctrl+C.
 _DROPPED_TURN_SETTLED_BOUND_SECONDS: Final[float] = 3.5
 _PROCESS_TIMEOUT_SECONDS: Final[float] = 30.0
+# The `(path, kind)` config warnings `grok inspect` reports for mngr's pins.
+_KNOWN_CONFIG_WARNINGS: Final[tuple[tuple[str, str], ...]] = (
+    ("claude_compat", "unknown-field"),
+    ("privacy", "unknown-field"),
+)
 _HOOK_EXECUTION_KIND: Final[str] = "hook_execution"
 _MNGR_HOOK_RUN_PREFIX: Final[str] = "global/mngr:"
 _HOOK_LOG_RELATIVE_PATH: Final[Path] = Path("logs", "grok_hooks.log")
@@ -425,6 +436,28 @@ def _read_probe_payloads(log_path: Path, event_name: str) -> list[dict[str, Any]
         for record in read_complete_jsonl_records(log_path)
         if record["payload"].get("hookEventName") == event_name
     ]
+
+
+def _read_inspect_config_warnings(
+    grok_binary: Path, grok_home: Path, hermetic_environment: Mapping[str, str], work_dir: Path
+) -> tuple[tuple[str, str], ...]:
+    """The sorted `(path, kind)` of each config warning `grok inspect` reports for a grok home under mngr's pins."""
+    inspect_environment = {
+        name: value for name, value in os.environ.items() if name not in REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES
+    }
+    inspect_environment.update(hermetic_environment)
+    inspect_environment.update(build_pinned_grok_environment(grok_home=grok_home, is_isolated_from_claude_config=True))
+    inspect_result = subprocess.run(
+        [str(grok_binary), "inspect", "--json"],
+        cwd=work_dir,
+        env=inspect_environment,
+        capture_output=True,
+        text=True,
+        timeout=_PROCESS_TIMEOUT_SECONDS,
+    )
+    assert inspect_result.returncode == 0, inspect_result.stderr
+    config_warnings = json.loads(inspect_result.stdout)["configWarnings"]
+    return tuple(sorted((warning["path"], warning["kind"]) for warning in config_warnings))
 
 
 def _footer_first_hint(pane: str) -> str:
@@ -840,30 +873,44 @@ def test_inspect_warns_only_about_two_known_keys_in_the_rendered_config(
         temp_mngr_ctx, build_stub_grok_config(grok_stub_server, hermetic_environment), tmp_path / "project"
     ) as agent:
         _send_and_wait_for_turn(agent, f"hello inspect {get_short_random_string()}")
-        grok_home = get_grok_home(_state_dir(agent))
-
-        inspect_environment = {
-            name: value for name, value in os.environ.items() if name not in REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES
-        }
-        inspect_environment.update(hermetic_environment)
-        inspect_environment.update(
-            build_pinned_grok_environment(grok_home=grok_home, is_isolated_from_claude_config=True)
-        )
-        inspect_result = subprocess.run(
-            [str(pinned_grok_binary), "inspect", "--json"],
-            cwd=agent.work_dir,
-            env=inspect_environment,
-            capture_output=True,
-            text=True,
-            timeout=_PROCESS_TIMEOUT_SECONDS,
+        config_warnings = _read_inspect_config_warnings(
+            pinned_grok_binary, get_grok_home(_state_dir(agent)), hermetic_environment, agent.work_dir
         )
 
-    assert inspect_result.returncode == 0, inspect_result.stderr
-    config_warnings = json.loads(inspect_result.stdout)["configWarnings"]
-    assert sorted((warning["path"], warning["kind"]) for warning in config_warnings) == [
-        ("claude_compat", "unknown-field"),
-        ("privacy", "unknown-field"),
-    ]
+    assert config_warnings == _KNOWN_CONFIG_WARNINGS
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+def test_inspect_of_a_pinned_grok_home_warns_only_about_known_keys_and_keeps_approval_prompts_on(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    tmp_path: Path,
+) -> None:
+    grok_home = tmp_path / "accounts" / "grok-1"
+    grok_home.mkdir(parents=True)
+    (grok_home / CONFIG_FILENAME).write_text(
+        '[ui]\npermission_mode = "always-approve"\n\n'
+        '[consent.answers.stub-terms]\nversion = 1\naccount = "stub-user@test.invalid"\nacked = true\n'
+    )
+    work_dir = tmp_path / "project"
+    work_dir.mkdir()
+
+    write_pinned_grok_home_config(grok_home)
+    config_warnings = _read_inspect_config_warnings(
+        pinned_grok_binary,
+        grok_home,
+        build_hermetic_grok_agent_environment(grok_stub_server.get_origin_url()),
+        work_dir,
+    )
+
+    config = tomlkit.parse((grok_home / CONFIG_FILENAME).read_text()).unwrap()
+    assert config_warnings == tuple(sorted((*_KNOWN_CONFIG_WARNINGS, ("consent", "unknown-field"))))
+    assert config["ui"]["permission_mode"] == "ask"
+    assert config["consent"] == {
+        "answers": {"stub-terms": {"version": 1, "account": "stub-user@test.invalid", "acked": True}}
+    }
 
 
 @pytest.mark.release
@@ -898,6 +945,41 @@ def test_new_session_lives_in_the_computed_bucket_and_resumes_after_a_stop_befor
         f"Launching grok (new) with session {session_id}",
         f"Launching grok (resume) with session {session_id}",
     ]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_an_agent_has_its_root_and_child_sessions_found_locally(
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
+        _send_and_wait_for_turn(agent, f"{FOREGROUND_SUBAGENT_TRIGGER} delegate {get_short_random_string()}")
+        state_dir = _state_dir(agent)
+        bucket_dir = _session_bucket_dir(agent)
+        root_session_id = _agent_session_id(agent)
+        child_session_ids = [
+            update["child_session_id"]
+            for update in _read_all_session_updates(agent)
+            if update.get("sessionUpdate") == "subagent_spawned"
+        ]
+        root_session_dirs = list_local_root_session_dirs(state_dir)
+        child_session_dirs = [find_local_session_dir(state_dir, session_id) for session_id in child_session_ids]
+        is_each_session_logged = all(
+            (session_dir / "updates.jsonl").is_file()
+            for session_dir in [*root_session_dirs, *child_session_dirs]
+            if session_dir is not None
+        )
+        is_process_started_marker_present = (state_dir / PROCESS_STARTED_MARKER_FILENAME).is_file()
+
+    assert root_session_dirs == [bucket_dir / root_session_id]
+    assert len(child_session_ids) == 1
+    assert child_session_dirs == [bucket_dir / child_session_ids[0]]
+    assert is_each_session_logged
+    assert is_process_started_marker_present
 
 
 @pytest.mark.release

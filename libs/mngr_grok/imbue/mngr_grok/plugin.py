@@ -93,6 +93,7 @@ from imbue.mngr.utils.agent_skills import split_skill_frontmatter
 from imbue.mngr.utils.polling import poll_for_value
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr_grok import resources as grok_resources
+from imbue.mngr_grok.grok_config import CONFIG_FILENAME
 from imbue.mngr_grok.grok_config import GROK_HOME_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GrokRootTurn
@@ -113,6 +114,7 @@ from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_config import parse_grok_config_text
 from imbue.mngr_grok.grok_config import parse_rendered_model_settings
 from imbue.mngr_grok.grok_config import parse_root_turn
+from imbue.mngr_grok.grok_config import read_carried_over_privacy_banner_ack
 from imbue.mngr_grok.grok_config import render_rendered_model_settings
 from imbue.mngr_grok.grok_config import render_toml
 from imbue.mngr_grok.grok_screen import GROK_ENTER_RETRY_CONDITION
@@ -156,7 +158,6 @@ COMMON_TRANSCRIPT_SCRIPT_NAMES: Final[tuple[str, ...]] = ("common_transcript.sh"
 _HOOK_HANDLER_SCRIPT_NAME: Final[str] = "grok_hook.py"
 _HOOKS_DIRNAME: Final[str] = "hooks"
 _HOOKS_CONFIG_FILENAME: Final[str] = "mngr.json"
-_CONFIG_FILENAME: Final[str] = "config.toml"
 _PRIVATE_FILE_MODE: Final[str] = "0600"
 _HOOKS_CONFIG_FILE_MODE: Final[str] = "0644"
 _EXECUTABLE_FILE_MODE: Final[str] = "0755"
@@ -733,23 +734,6 @@ def parse_claude_enabled_plugin_keys(settings_text: str, settings_path: Path) ->
     return tuple(sorted(str(plugin_key) for plugin_key in enabled_plugins))
 
 
-def read_carried_over_privacy_banner_ack(existing_config: Mapping[str, Any]) -> datetime | None:
-    """The `[privacy] privacy_banner_acked` time of an existing per-agent config.toml, when mngr can read it."""
-    privacy_table = existing_config.get("privacy", {})
-    acked_value = privacy_table.get("privacy_banner_acked") if isinstance(privacy_table, Mapping) else None
-    if isinstance(acked_value, datetime):
-        acked_at = acked_value
-    elif isinstance(acked_value, str):
-        try:
-            acked_at = datetime.fromisoformat(acked_value)
-        except ValueError:
-            logger.debug("Not carrying over the unreadable [privacy] privacy_banner_acked {!r}", acked_value)
-            return None
-    else:
-        return None
-    return acked_at if acked_at.tzinfo is not None else acked_at.replace(tzinfo=timezone.utc)
-
-
 def _load_grok_resource_text(filename: str) -> str:
     return importlib.resources.files(grok_resources).joinpath(filename).read_text()
 
@@ -1314,13 +1298,13 @@ class GrokAgent(
         self, host: OnlineHostInterface, host_paths: GrokHostPaths, mngr_ctx: MngrContext
     ) -> RenderedGrokConfig:
         isolation = self.agent_config.isolate_from_claude_config
-        existing_config_text = _read_optional_text_file(host, get_grok_home(self._get_agent_dir()) / _CONFIG_FILENAME)
+        existing_config_text = _read_optional_text_file(host, get_grok_home(self._get_agent_dir()) / CONFIG_FILENAME)
         rendered_model_settings_path = self._get_agent_dir() / RENDERED_MODEL_SETTINGS_RELATIVE_PATH
         previously_rendered_model_settings = parse_rendered_model_settings(
             _read_optional_text_file(host, rendered_model_settings_path), str(rendered_model_settings_path)
         )
         user_config_text = (
-            _read_optional_text_file(host, host_paths.user_auth_path.parent / _CONFIG_FILENAME)
+            _read_optional_text_file(host, host_paths.user_auth_path.parent / CONFIG_FILENAME)
             if self.agent_config.share_auth
             else ""
         )
@@ -1379,7 +1363,7 @@ class GrokAgent(
 
         with log_span("Writing the grok home of agent {} at {}", self.name, grok_home):
             host.write_text_file(
-                grok_home / _CONFIG_FILENAME, render_toml(rendered_config.body), mode=_PRIVATE_FILE_MODE
+                grok_home / CONFIG_FILENAME, render_toml(rendered_config.body), mode=_PRIVATE_FILE_MODE
             )
             host.write_text_file(
                 agent_dir / RENDERED_MODEL_SETTINGS_RELATIVE_PATH,

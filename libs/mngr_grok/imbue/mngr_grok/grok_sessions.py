@@ -24,8 +24,11 @@ from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr_grok.grok_config import FORK_FROM_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_HOME_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import LAUNCH_ENV_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import SessionBucketNameError
 from imbue.mngr_grok.grok_config import compute_session_bucket_name
+from imbue.mngr_grok.grok_config import parse_launch_env_work_dir
 from imbue.mngr_grok.resources.grok_hook import SAFE_ID_PATTERN
 
 _GROK_EVENT_SOURCE: Final[str] = "grok"
@@ -182,6 +185,56 @@ def copy_adopted_grok_session(
 def record_grok_fork_source(host: OnlineHostInterface, agent_state_dir: Path, session_id: str) -> None:
     """Make the agent's next launch fork `session_id` into its own session id."""
     host.write_text_file(agent_state_dir / FORK_FROM_RELATIVE_PATH, session_id + "\n")
+
+
+def _read_local_own_session_bucket_name(agent_state_dir: Path) -> str | None:
+    """The session bucket of the work dir the agent's launch.env names, or None when mngr cannot name it."""
+    try:
+        launch_env_text = (agent_state_dir / LAUNCH_ENV_RELATIVE_PATH).read_text()
+    except FileNotFoundError:
+        return None
+    work_dir = parse_launch_env_work_dir(launch_env_text)
+    if work_dir is None:
+        return None
+    try:
+        return compute_session_bucket_name(str(work_dir.resolve()))
+    except SessionBucketNameError as e:
+        logger.debug("Not preferring the session bucket of work dir {}: {}", work_dir, e)
+        return None
+
+
+def _find_local_session_dir(agent_state_dir: Path, session_id: str, own_bucket_name: str | None) -> Path | None:
+    """The session's directory in the agent's grok home: in `own_bucket_name` when it is there, else the first bucket."""
+    if not is_valid_grok_session_id(session_id):
+        return None
+    session_dirs = sorted(
+        path for path in (agent_state_dir / GROK_SESSIONS_RELATIVE_PATH).glob(f"*/{session_id}") if path.is_dir()
+    )
+    own_bucket_session_dirs = [path for path in session_dirs if path.parent.name == own_bucket_name]
+    return next(iter(own_bucket_session_dirs + session_dirs), None)
+
+
+def list_local_root_session_dirs(agent_state_dir: Path) -> list[Path]:
+    """The directory of each top-level session a grok agent on this machine opened, in the order it first opened them.
+
+    A session without a directory yet is left out. Each directory is named by its session id. A session in several
+    buckets resolves to the agent's work dir bucket.
+    """
+    try:
+        roots_text = (agent_state_dir / ROOTS_RELATIVE_PATH).read_text()
+    except FileNotFoundError:
+        return []
+    own_bucket_name = _read_local_own_session_bucket_name(agent_state_dir)
+    session_ids = dict.fromkeys(line.strip() for line in roots_text.splitlines() if line.strip())
+    session_dirs = (
+        _find_local_session_dir(agent_state_dir, session_id, own_bucket_name) for session_id in session_ids
+    )
+    return [session_dir for session_dir in session_dirs if session_dir is not None]
+
+
+def find_local_session_dir(agent_state_dir: Path, session_id: str) -> Path | None:
+    """The directory of any session in the grok home of an agent on this machine, such as a subagent's child session."""
+    return _find_local_session_dir(agent_state_dir, session_id, _read_local_own_session_bucket_name(agent_state_dir))
 
 
 def get_local_user_grok_home() -> Path:

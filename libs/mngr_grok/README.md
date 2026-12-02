@@ -158,6 +158,18 @@ mngr also writes `[privacy] privacy_banner_acked` into every agent's `config.tom
 - An agent whose launch command does not run `commands/grok_launch.sh` is skipped until `mngr create <name> --reuse --update` re-creates it.
 - The upgrade is `ready` once grok's SessionStart hook runs in the restarted agent; otherwise it fails at `ready`. grok shows its login, consent, folder-trust and paywall screens before its session starts and runs no hook for them, so on that failure mngr reads the agent's screen once to name the screen grok shows and how to clear it.
 
+## For programs on the agent's host
+
+Programs running on a grok agent's host can use these; `agent_state_dir` is the agent's state dir (`$MNGR_AGENT_STATE_DIR`) as a local path:
+
+- `grok_config.get_grok_home(agent_state_dir)`: the agent's `GROK_HOME`.
+- `grok_config.PROCESS_STARTED_MARKER_FILENAME`: `grok_process_started` in the state dir, touched each time the launch script starts grok. `resources.grok_hook.SESSION_STARTED_FILENAME`: `grok_session_started`, touched at every top-level session start and removed at launch.
+- `grok_sessions.list_local_root_session_dirs(agent_state_dir)`: the directory of each top-level session that has one, named by its session id, in the order the agent first opened them. A session in several buckets resolves to the bucket of the agent's work dir.
+- `grok_sessions.find_local_session_dir(agent_state_dir, session_id)`: any session's directory, such as a subagent's child session, or `None`.
+- `grok_config.write_pinned_grok_home_config(grok_home)`: lays the settings mngr pins in an agent's `config.toml` over a grok home's own, for grok runs outside an agent such as a sign-in, with approval prompts on and memory off. Every key mngr does not pin is kept with the file's comments and layout, `[consent.answers.*]` included, so an agent whose `GROK_AUTH_PATH` is that home's `auth.json` takes those answers at its next provision. Pair it with `grok_config.build_pinned_grok_environment(grok_home=..., is_isolated_from_claude_config=True)`.
+
+Whether a turn runs, the background tasks and how the last turn ended come from `mngr list` (`state`, `background_tasks`, `turn_end`), not from these files.
+
 ## Troubleshooting
 
 - **"grok has no usable credential"** (the login screen): run `grok login` on the agent's host (`grok login --device-auth` on a remote host), or pass `XAI_API_KEY`, then run the failed `mngr create` again, or `mngr create <name> --reuse --update` for an agent that exists. With `share_auth = false` only `XAI_API_KEY` works: pass it when you create the agent (`--pass-env XAI_API_KEY`).

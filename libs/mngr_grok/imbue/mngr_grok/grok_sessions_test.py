@@ -1,7 +1,9 @@
 import subprocess
 import uuid
 from collections.abc import Mapping
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -17,26 +19,34 @@ from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import make_local_host_of_class
 from imbue.mngr_grok.grok_config import FORK_FROM_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import LAUNCH_ENV_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SessionBucketNameError
+from imbue.mngr_grok.grok_config import build_launch_env
 from imbue.mngr_grok.grok_config import compute_session_bucket_name
+from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import GrokSessionError
 from imbue.mngr_grok.grok_sessions import GrokSessionSource
+from imbue.mngr_grok.grok_sessions import ROOTS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import SESSION_SUMMARY_FILENAME
 from imbue.mngr_grok.grok_sessions import build_destination_session_dir
 from imbue.mngr_grok.grok_sessions import build_grok_preserved_items
 from imbue.mngr_grok.grok_sessions import build_resumable_session_dirs_command
 from imbue.mngr_grok.grok_sessions import copy_adopted_grok_session
 from imbue.mngr_grok.grok_sessions import copy_cloned_grok_session
+from imbue.mngr_grok.grok_sessions import find_local_session_dir
 from imbue.mngr_grok.grok_sessions import find_resumable_session_dir
 from imbue.mngr_grok.grok_sessions import get_local_user_grok_home
 from imbue.mngr_grok.grok_sessions import is_valid_grok_session_id
+from imbue.mngr_grok.grok_sessions import list_local_root_session_dirs
 from imbue.mngr_grok.grok_sessions import parse_resumable_session_dirs
 from imbue.mngr_grok.grok_sessions import read_recorded_grok_session_id
 from imbue.mngr_grok.grok_sessions import record_grok_fork_source
 from imbue.mngr_grok.grok_sessions import resolve_canonical_work_dir
 from imbue.mngr_grok.grok_sessions import resolve_grok_adopt_session
+from imbue.mngr_grok.resources.testing import FIXTURE_SESSION_BUCKET
+from imbue.mngr_grok.resources.testing import stage_fixture_sessions
 from imbue.mngr_grok.testing import make_grok_session_dir
 
 
@@ -252,6 +262,101 @@ def test_record_grok_fork_source_writes_fork_from(local_host: Host, tmp_path: Pa
     record_grok_fork_source(local_host, tmp_path, "sid-7")
 
     assert (tmp_path / FORK_FROM_RELATIVE_PATH).read_text() == "sid-7\n"
+
+
+_ROOT_ID: Final[str] = "01a156e0-c018-7ea0-8286-09c3b145c63a"
+_SECOND_ROOT_ID: Final[str] = "01a156e0-c018-7ea0-8286-09c3b145c63b"
+
+
+def _make_agent_state_dir(tmp_path: Path, roots: Sequence[str]) -> Path:
+    agent_state_dir = tmp_path / "agents" / "agent-1"
+    (agent_state_dir / ROOTS_RELATIVE_PATH).parent.mkdir(parents=True)
+    (agent_state_dir / ROOTS_RELATIVE_PATH).write_text("".join(f"{session_id}\n" for session_id in roots))
+    return agent_state_dir
+
+
+def _write_launch_env(agent_state_dir: Path, work_dir: Path) -> None:
+    (agent_state_dir / LAUNCH_ENV_RELATIVE_PATH).write_text(
+        build_launch_env(
+            grok_home=get_grok_home(agent_state_dir),
+            work_dir=work_dir,
+            shared_user_auth_path=None,
+            model=None,
+            reasoning_effort=None,
+            is_isolated_from_claude_config=True,
+        )
+    )
+
+
+def test_list_local_root_session_dirs_follows_a_captured_agent_roots_in_order(tmp_path: Path) -> None:
+    agent_state_dir = tmp_path / "agent"
+    stage_fixture_sessions(agent_state_dir, "new_session_and_resume")
+    bucket_dir = agent_state_dir / GROK_SESSIONS_RELATIVE_PATH / FIXTURE_SESSION_BUCKET
+
+    assert list_local_root_session_dirs(agent_state_dir) == [
+        bucket_dir / "f603168f-7fec-4427-9b3f-f621a162e742",
+        bucket_dir / "01a156dc-9ff8-7e32-a636-a71e85c2dfee",
+    ]
+
+
+def test_find_local_session_dir_finds_a_subagent_child_session_in_its_parent_bucket(tmp_path: Path) -> None:
+    agent_state_dir = tmp_path / "agent"
+    stage_fixture_sessions(agent_state_dir, "background_subagent")
+    bucket_dir = agent_state_dir / GROK_SESSIONS_RELATIVE_PATH / FIXTURE_SESSION_BUCKET
+    child_session_id = "01a156db-10ae-70c2-9a0f-a0dff6d5f376"
+
+    assert find_local_session_dir(agent_state_dir, child_session_id) == bucket_dir / child_session_id
+    assert list_local_root_session_dirs(agent_state_dir) == [bucket_dir / "01a156db-07ea-7993-b2e6-dcaa7cb0a81c"]
+
+
+def test_list_local_root_session_dirs_skips_repeats_and_roots_without_a_directory(tmp_path: Path) -> None:
+    agent_state_dir = _make_agent_state_dir(tmp_path, [_SECOND_ROOT_ID, "never-written", _ROOT_ID, _SECOND_ROOT_ID])
+    sessions_dir = agent_state_dir / GROK_SESSIONS_RELATIVE_PATH
+    second_root_dir = make_grok_session_dir(sessions_dir, "%2Fwork", _SECOND_ROOT_ID)
+    first_root_dir = make_grok_session_dir(sessions_dir, "%2Fwork", _ROOT_ID, is_resumable=False)
+
+    assert list_local_root_session_dirs(agent_state_dir) == [second_root_dir, first_root_dir]
+
+
+def test_list_local_root_session_dirs_is_empty_before_a_root_session_starts(tmp_path: Path) -> None:
+    assert list_local_root_session_dirs(tmp_path / "agent") == []
+
+
+def test_a_session_in_several_buckets_resolves_to_the_bucket_of_the_agent_work_dir(tmp_path: Path) -> None:
+    agent_state_dir = _make_agent_state_dir(tmp_path, [_ROOT_ID])
+    work_dir = tmp_path / "zz work"
+    work_dir.mkdir()
+    _write_launch_env(agent_state_dir, work_dir)
+    sessions_dir = agent_state_dir / GROK_SESSIONS_RELATIVE_PATH
+    make_grok_session_dir(sessions_dir, "%2Faaa-other", _ROOT_ID)
+    own_bucket_dir = make_grok_session_dir(
+        sessions_dir, compute_session_bucket_name(str(work_dir.resolve())), _ROOT_ID
+    )
+
+    assert list_local_root_session_dirs(agent_state_dir) == [own_bucket_dir]
+    assert find_local_session_dir(agent_state_dir, _ROOT_ID) == own_bucket_dir
+
+
+@pytest.mark.parametrize("launch_work_dir", [None, Path("/" + "w" * 300)])
+def test_a_session_in_several_buckets_resolves_to_the_first_without_a_nameable_work_dir_bucket(
+    tmp_path: Path, launch_work_dir: Path | None
+) -> None:
+    agent_state_dir = _make_agent_state_dir(tmp_path, [_ROOT_ID])
+    if launch_work_dir is not None:
+        _write_launch_env(agent_state_dir, launch_work_dir)
+    sessions_dir = agent_state_dir / GROK_SESSIONS_RELATIVE_PATH
+    make_grok_session_dir(sessions_dir, "%2Fzz", _ROOT_ID)
+    first_bucket_dir = make_grok_session_dir(sessions_dir, "%2Faa", _ROOT_ID)
+
+    assert list_local_root_session_dirs(agent_state_dir) == [first_bucket_dir]
+
+
+@pytest.mark.parametrize("session_id", ["missing-session", "../agent-2", "*", ""])
+def test_find_local_session_dir_is_none_for_an_absent_or_unsafe_session_id(tmp_path: Path, session_id: str) -> None:
+    agent_state_dir = _make_agent_state_dir(tmp_path, [_ROOT_ID])
+    make_grok_session_dir(agent_state_dir / GROK_SESSIONS_RELATIVE_PATH, "%2Fwork", _ROOT_ID)
+
+    assert find_local_session_dir(agent_state_dir, session_id) is None
 
 
 def test_get_local_user_grok_home_defaults_to_dot_grok(tmp_path: Path) -> None:
