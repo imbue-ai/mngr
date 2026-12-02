@@ -1906,10 +1906,9 @@ class ClaudeCoreAgent(
                 env_vars["CLAUDE_CONFIG_DIR"] = user_config_dir
 
     def is_blocked_on_dialog(self) -> bool:
-        """Whether Claude has an unresolved ``PermissionRequest``.
+        """Whether Claude has a tool-approval dialog or an AskUserQuestion left to the person.
 
-        The hook touches ``permissions_waiting`` for both a tool-approval dialog and an
-        AskUserQuestion. Dialogs that fire no hook are not covered -- a local
+        Hooks touch ``permissions_waiting`` for both. Dialogs that fire no hook are not covered -- a local
         slash-command picker such as ``/model``, or the cost threshold.
         """
         return self._check_file_exists(self._get_agent_dir() / PERMISSIONS_WAITING_FILENAME)

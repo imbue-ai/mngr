@@ -262,7 +262,7 @@ def test_upgrade_finds_a_just_created_agent_with_its_own_config_dir_and_the_user
     assert outcome == make_current_outcome(agent)
     assert settings_path.read_bytes() == created_settings_bytes
     # The file holds the user's hooks first, then mngr's, then the config's own.
-    readiness_hooks = build_readiness_hooks_config()["hooks"]
+    readiness_hooks = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]
     assert created_hooks["SubagentStop"] == _HOME_HOOKS["SubagentStop"]
     assert created_hooks["Stop"] == [*_HOME_HOOKS["Stop"], *readiness_hooks["Stop"], _USER_HOOK_GROUP]
     # On macOS the credential-sync group follows these.
@@ -349,7 +349,7 @@ def test_upgrade_rewrites_the_settings_file_the_agent_loads_under_a_config_of_th
     assert second_outcome == make_current_outcome(agent)
     assert json.loads(settings_path.read_text()) == {
         **created_settings,
-        "hooks": build_readiness_hooks_config()["hooks"],
+        "hooks": build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"],
     }
     settings_paths_under_state_dir = {state_dir / _MANAGED_SETTINGS_PATH, state_dir / _CONFIG_DIR_SETTINGS_PATH}
     assert {path for path in settings_paths_under_state_dir if path.exists()} == {settings_path}
@@ -575,7 +575,10 @@ def test_upgrade_finds_a_just_created_agent_whose_settings_overrides_assign_over
 
     assert outcome == make_current_outcome(agent)
     assert settings_path.read_bytes() == created_settings_bytes
-    assert _read_live_hooks(agent)["Stop"] == [_USER_HOOK_GROUP, *build_readiness_hooks_config()["hooks"]["Stop"]]
+    assert _read_live_hooks(agent)["Stop"] == [
+        _USER_HOOK_GROUP,
+        *build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]["Stop"],
+    ]
 
 
 @pytest.mark.tmux
@@ -701,7 +704,9 @@ def test_upgrade_writes_a_missing_managed_settings_file_fresh(
 
     assert first_outcome == make_upgraded_while_stopped_outcome(agent, (_MANAGED_SETTINGS_PATH,))
     assert second_outcome == make_current_outcome(agent)
-    assert json.loads(managed_settings_path.read_text()) == {"hooks": build_readiness_hooks_config()["hooks"]}
+    assert json.loads(managed_settings_path.read_text()) == {
+        "hooks": build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]
+    }
 
 
 @_EITHER_CONFIG_DIR_MODE

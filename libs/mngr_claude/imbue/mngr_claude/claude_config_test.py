@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1262,7 +1264,8 @@ _REQUIRES_JQ = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is requ
 
 
 def _readiness_hook_command(event_name: str, hook_index: int = 0) -> str:
-    return build_readiness_hooks_config()["hooks"][event_name][0]["hooks"][hook_index]["command"]
+    hooks = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]
+    return hooks[event_name][0]["hooks"][hook_index]["command"]
 
 
 def _run_hook_command(
@@ -1310,7 +1313,7 @@ def _assert_single_activity_event(host_dir: Path) -> None:
 
 def test_build_readiness_hooks_config_has_compaction_hooks() -> None:
     """PreCompact and PostCompact are registered unmatched, guarded, and always exit 0."""
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
 
     for event_name in ("PreCompact", "PostCompact"):
         groups = config["hooks"][event_name]
@@ -1585,7 +1588,8 @@ _USER_HOOK_COMMAND = "echo user-hook-51734"
 _PLUGIN_MODULE_HOOK_COMMAND = SESSION_GUARD + "exec uv run python -m imbue.some_plugin_51734.hooks.spawn"
 _AUTO_ALLOW_HOOK_COMMAND = _only_hook_command(build_permission_auto_allow_hooks_config(), "PermissionRequest")
 _CREDENTIAL_SYNC_HOOK_COMMAND = _only_hook_command(build_credential_sync_hooks_config(), "Notification")
-_READINESS_HOOKS: dict[str, Any] = build_readiness_hooks_config()["hooks"]
+_READINESS_HOOKS: dict[str, Any] = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]
+_PERMISSION_MARKER_HOOK_COMMAND = MAIN_SESSION_ONLY_GUARD + 'touch "$MNGR_AGENT_STATE_DIR/permissions_waiting"'
 
 
 def _command_hook_group(*commands: str, matcher: str | None = None) -> dict[str, Any]:
@@ -1658,6 +1662,12 @@ _STALE_CONFIG_DIR_LIVE_HOOKS: dict[str, Any] = {
 }
 
 
+# The readiness hooks of an agent without auto-allow, with the auto-allow hook merged in after them.
+_UNMATCHED_MARKER_WITH_AUTO_ALLOW_LIVE_HOOKS: dict[str, Any] = fold_hook_configs(
+    {}, [{"hooks": _READINESS_HOOKS}, build_permission_auto_allow_hooks_config()]
+)["hooks"]
+
+
 @_EVERY_OPTION_COMBINATION
 def test_build_mngr_hook_configs_for_options_builds_each_optional_hook_only_when_enabled(
     is_credential_sync_enabled: bool, is_permission_auto_allow_enabled: bool
@@ -1670,6 +1680,68 @@ def test_build_mngr_hook_configs_for_options_builds_each_optional_hook_only_when
     assert has_credential_sync_hook(hooks) is is_credential_sync_enabled
     assert has_permission_auto_allow_hook(hooks) is is_permission_auto_allow_enabled
     assert hooks["Stop"] == _READINESS_HOOKS["Stop"]
+
+
+def test_build_readiness_hooks_config_with_auto_allow_differs_only_in_its_waiting_marker_hooks() -> None:
+    hooks = build_readiness_hooks_config(is_permission_auto_allow_enabled=True)["hooks"]
+
+    (hook_group,) = hooks["PermissionRequest"]
+    assert hook_group["matcher"] == "AskUserQuestion|ExitPlanMode"
+    idle_hook_group, prompt_hook_group = hooks["Notification"]
+    assert prompt_hook_group == _command_hook_group(_PERMISSION_MARKER_HOOK_COMMAND, matcher="permission_prompt")
+    assert {
+        **hooks,
+        "PermissionRequest": [{"hooks": hook_group["hooks"]}],
+        "Notification": [idle_hook_group],
+    } == _READINESS_HOOKS
+
+
+def _get_commands_claude_runs_for(hook_groups: Sequence[Mapping[str, Any]], match_query: str) -> list[str]:
+    """The commands of the groups whose matcher is absent, ``*`` or a ``|``-separated list naming ``match_query``."""
+    return [
+        hook_entry["command"]
+        for hook_group in hook_groups
+        if hook_group.get("matcher") in (None, "*") or match_query in hook_group["matcher"].split("|")
+        for hook_entry in hook_group["hooks"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("is_permission_auto_allow_enabled", "tool_name", "is_marker_created"),
+    [
+        pytest.param(False, "Bash", True, id="tool_without_auto_allow"),
+        pytest.param(False, "AskUserQuestion", True, id="question_without_auto_allow"),
+        pytest.param(True, "Bash", False, id="auto_allowed_tool"),
+        pytest.param(True, "mcp__server_51734__tool", False, id="auto_allowed_mcp_tool"),
+        pytest.param(True, "AskUserQuestion", True, id="question_with_auto_allow"),
+        pytest.param(True, "ExitPlanMode", True, id="plan_approval_with_auto_allow"),
+    ],
+)
+def test_permission_request_creates_the_waiting_marker_only_for_a_request_the_allow_hook_leaves_open(
+    is_permission_auto_allow_enabled: bool, tool_name: str, is_marker_created: bool
+) -> None:
+    hooks = _build_mngr_hooks(
+        is_credential_sync_enabled=False, is_permission_auto_allow_enabled=is_permission_auto_allow_enabled
+    )
+
+    commands = _get_commands_claude_runs_for(hooks["PermissionRequest"], tool_name)
+
+    assert (_PERMISSION_MARKER_HOOK_COMMAND in commands) is is_marker_created
+    assert (_AUTO_ALLOW_HOOK_COMMAND in commands) is is_permission_auto_allow_enabled
+
+
+@_EVERY_OPTION_COMBINATION
+def test_permission_prompt_notification_creates_the_waiting_marker_only_with_auto_allow(
+    is_credential_sync_enabled: bool, is_permission_auto_allow_enabled: bool
+) -> None:
+    hooks = _build_mngr_hooks(
+        is_credential_sync_enabled=is_credential_sync_enabled,
+        is_permission_auto_allow_enabled=is_permission_auto_allow_enabled,
+    )
+
+    commands = _get_commands_claude_runs_for(hooks["Notification"], "permission_prompt")
+
+    assert (_PERMISSION_MARKER_HOOK_COMMAND in commands) is is_permission_auto_allow_enabled
 
 
 def test_is_mngr_hook_entry_recognizes_every_hook_entry_mngr_builds() -> None:
@@ -1786,6 +1858,23 @@ def test_rebuild_hooks_replaces_an_older_optional_hook_with_this_version_of_it()
     assert rebuilt_hooks == _build_mngr_hooks(is_credential_sync_enabled=False, is_permission_auto_allow_enabled=True)
 
 
+def test_rebuild_hooks_narrows_an_unmatched_permission_marker_hook_that_sits_next_to_the_auto_allow_hook() -> None:
+    rebuilt_hooks = rebuild_hooks_keeping_agent_options(_UNMATCHED_MARKER_WITH_AUTO_ALLOW_LIVE_HOOKS)
+
+    assert _get_commands_claude_runs_for(rebuilt_hooks["PermissionRequest"], "Bash") == [_AUTO_ALLOW_HOOK_COMMAND]
+    assert _get_commands_claude_runs_for(rebuilt_hooks["Notification"], "permission_prompt") == [
+        _PERMISSION_MARKER_HOOK_COMMAND
+    ]
+    assert rebuilt_hooks == _build_mngr_hooks(is_credential_sync_enabled=False, is_permission_auto_allow_enabled=True)
+    assert list(rebuilt_hooks) == list(_UNMATCHED_MARKER_WITH_AUTO_ALLOW_LIVE_HOOKS)
+
+
+def test_rebuild_hooks_widens_a_narrowed_permission_marker_hook_left_without_the_auto_allow_hook() -> None:
+    narrowed_hooks = build_readiness_hooks_config(is_permission_auto_allow_enabled=True)["hooks"]
+
+    assert rebuild_hooks_keeping_agent_options(narrowed_hooks) == _READINESS_HOOKS
+
+
 def test_rebuild_hooks_drops_stale_mngr_hooks_and_keeps_every_other_one_and_the_order_of_live_events() -> None:
     rebuilt_hooks = rebuild_hooks_keeping_agent_options(_MESSY_LIVE_HOOKS)
 
@@ -1854,6 +1943,7 @@ def test_rebuild_hooks_replaces_stale_mngr_groups_between_the_home_and_the_patch
     [
         pytest.param(_MESSY_LIVE_HOOKS, id="messy"),
         pytest.param(_STALE_CONFIG_DIR_LIVE_HOOKS, id="stale_config_dir_layout"),
+        pytest.param(_UNMATCHED_MARKER_WITH_AUTO_ALLOW_LIVE_HOOKS, id="unmatched_marker_with_auto_allow"),
         pytest.param(
             _build_created_hooks({}, is_credential_sync_enabled=True, is_permission_auto_allow_enabled=True),
             id="managed_file_layout",

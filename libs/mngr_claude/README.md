@@ -138,3 +138,21 @@ Limitations:
 - The snapshot is best-effort and approximate; heading levels and code-block
   languages are not recoverable.
 - The agent host must have `python3` available (provisioning fails fast otherwise).
+
+## Waiting on you (`waiting_reason`)
+
+`mngr list` shows a `waiting_reason` for a claude agent that is waiting:
+
+- `PERMISSIONS` — a tool-approval prompt, a question Claude asked you (`AskUserQuestion`)
+  or a plan approval (`ExitPlanMode`) is on screen during a turn, waiting for your answer.
+- `END_OF_TURN` — idle, its turn complete, waiting for your next message.
+
+With `auto_allow_permissions = true` mngr's hook approves each tool call as Claude requests
+it, so the agent reads RUNNING while that tool runs. Claude still leaves some prompts to you
+whatever a hook answers: a question or a plan approval reads `PERMISSIONS` at once, and any
+other prompt left on screen, such as one for an MCP tool that requires your input, reads
+`PERMISSIONS` once Claude sends its permission notification, a few seconds after the prompt
+appears.
+
+Without `auto_allow_permissions`, a command you approved keeps reading `PERMISSIONS` until
+it finishes.

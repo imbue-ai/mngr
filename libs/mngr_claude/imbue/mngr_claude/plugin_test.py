@@ -1228,7 +1228,7 @@ def test_get_provision_file_transfers_with_sync_repo_settings_disabled(
 
 def test_build_readiness_hooks_config_has_session_start_hook() -> None:
     """build_readiness_hooks_config should include SessionStart hooks for readiness and session tracking."""
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
 
     assert "hooks" in config
     assert "SessionStart" in config["hooks"]
@@ -1300,7 +1300,7 @@ def test_build_readiness_hooks_config_has_session_start_hook() -> None:
 )
 def test_build_readiness_hooks_config_has_hook(hook_name: str, expected_substrings: list[str]) -> None:
     """build_readiness_hooks_config should include the expected hook with correct command."""
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
 
     assert hook_name in config["hooks"]
     assert len(config["hooks"][hook_name]) == 1
@@ -1327,7 +1327,7 @@ def test_build_readiness_hooks_config_ends_an_api_error_turn_the_same_way_as_a_n
     selector fires no PermissionRequest, and Claude Code suppresses the
     idle_prompt notification while a dialog is on screen.
     """
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
 
     stop_commands = [h["command"] for h in config["hooks"]["Stop"][0]["hooks"] if h["type"] == "command"]
     failure_commands = [h["command"] for h in config["hooks"]["StopFailure"][0]["hooks"] if h["type"] == "command"]
@@ -1337,7 +1337,7 @@ def test_build_readiness_hooks_config_ends_an_api_error_turn_the_same_way_as_a_n
 
 def test_build_readiness_hooks_config_has_notification_idle_hook() -> None:
     """build_readiness_hooks_config should include Notification idle_prompt hook that removes active and permissions_waiting files."""
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
 
     assert "Notification" in config["hooks"]
     assert len(config["hooks"]["Notification"]) == 1
@@ -1379,7 +1379,7 @@ def test_session_start_hook_resets_stale_active_marker(tmp_path: Path, source: s
     active_marker.touch()
     (state_dir / "permissions_waiting").touch()
 
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
     # hooks[4] is the marker-reset hook (asserted in
     # test_build_readiness_hooks_config_has_session_start_hook).
     command = config["hooks"]["SessionStart"][0]["hooks"][4]["command"]
@@ -1424,7 +1424,7 @@ def test_build_readiness_hooks_config_all_commands_guard_on_main_session() -> No
     MAIN_SESSION_ONLY_GUARD so a *nested* claude (which inherits the agent's env
     and config dir) cannot fire the hooks against the agent's state dir.
     """
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
     guard = '[ -z "$MAIN_CLAUDE_SESSION_ID" ] && exit 0; '
     assert MAIN_SESSION_ONLY_GUARD.startswith(guard)
 
@@ -1439,7 +1439,7 @@ def test_build_readiness_hooks_config_all_commands_guard_on_main_session() -> No
 
 def _run_session_marker_hook(state_dir: Path, work_dir: Path, extra_env: Mapping[str, str]) -> None:
     """Run the SessionStart session-tracking hook command via bash."""
-    config = build_readiness_hooks_config()
+    config = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)
     # hooks[2] is the session-tracking (claude_session_id) hook (asserted in
     # test_build_readiness_hooks_config_has_session_start_hook).
     command = config["hooks"]["SessionStart"][0]["hooks"][2]["command"]
@@ -3126,7 +3126,7 @@ def test_build_upgraded_files_rebuilds_the_hooks_of_the_settings_file_the_stored
 
     upgraded_settings_file = agent.build_upgraded_files(inputs)[settings_path]
 
-    readiness_hooks = build_readiness_hooks_config()["hooks"]
+    readiness_hooks = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]
     assert json.loads(upgraded_settings_file.content) == {
         "model": "sonnet",
         "hooks": {
@@ -7275,7 +7275,7 @@ def test_build_settings_json_assign_over_a_home_hook_event_drops_the_home_group_
 
     assert json.loads(content)["hooks"]["Stop"] == [
         _USER_STOP_HOOK_GROUP,
-        *build_readiness_hooks_config()["hooks"]["Stop"],
+        *build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]["Stop"],
     ]
 
 

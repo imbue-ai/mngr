@@ -800,11 +800,14 @@ _CLAIM_MAIN_PID: Final[str] = (
 )
 
 # Marker file (in ``$MNGR_AGENT_STATE_DIR``) present while claude is blocked on a dialog --
-# a tool-approval prompt or an AskUserQuestion. The ``PermissionRequest`` hook touches it;
-# ``PostToolUse``/``PostToolUseFailure`` clear it once the tool resolves, and the idle,
-# ``Stop``, ``StopFailure``, ``UserPromptSubmit`` and startup hooks clear any stranded marker. This name is
-# also a literal in the hook shell snippets below; keep the two in sync.
+# a tool-approval prompt or an AskUserQuestion. The hooks ``build_readiness_hooks_config`` builds create and
+# clear it. This name is also a literal in the hook shell snippets below; keep the two in sync.
 PERMISSIONS_WAITING_FILENAME: Final[str] = "permissions_waiting"
+
+# Hook matcher naming the questions and plan approvals claude keeps on screen when a hook allows them.
+_TOOLS_ASKED_DESPITE_HOOK_ALLOW_MATCHER: Final[str] = "AskUserQuestion|ExitPlanMode"
+
+_TOUCH_PERMISSIONS_WAITING: Final[str] = MAIN_SESSION_ONLY_GUARD + 'touch "$MNGR_AGENT_STATE_DIR/permissions_waiting"'
 
 # Marker file (in ``$MNGR_AGENT_STATE_DIR``) storing the ISO timestamp when the agent became idle.
 # A derived view of the ``active`` marker, not an independent fact: it is written wherever that
@@ -890,7 +893,7 @@ def mark_claude_agent_idle(agent_state_dir: Path, host_dir: Path) -> None:
 
 
 @pure
-def build_readiness_hooks_config() -> dict[str, Any]:
+def build_readiness_hooks_config(*, is_permission_auto_allow_enabled: bool) -> dict[str, Any]:
     """Build the hooks configuration for readiness signaling and session tracking.
 
     These hooks use the MNGR_AGENT_STATE_DIR environment variable to create/remove
@@ -922,10 +925,13 @@ def build_readiness_hooks_config() -> dict[str, Any]:
       'compacting' marker, and emits an activity event. Both compaction hooks always exit 0:
       a PreCompact exit 2 would block the compaction and any non-zero exit surfaces an error,
       so a missing jq, an unwritable state dir or a malformed payload must not fail them.
-    - PermissionRequest: creates 'permissions_waiting' file (Claude is waiting for permission approval)
+    - PermissionRequest: creates 'permissions_waiting' file (Claude is waiting for permission approval).
+      With ``is_permission_auto_allow_enabled`` it matches only ``_TOOLS_ASKED_DESPITE_HOOK_ALLOW_MATCHER``.
     - PostToolUse: removes 'permissions_waiting' file (tool completed, permission resolved)
     - PostToolUseFailure: removes 'permissions_waiting' file (tool failed/denied, permission resolved)
     - Notification (idle_prompt): removes 'active' and 'permissions_waiting' files
+    - Notification (permission_prompt), only with ``is_permission_auto_allow_enabled``: creates
+      'permissions_waiting' file (a permission prompt has been on screen for a few seconds)
     - Stop: runs wait_for_stop_hook.sh which waits for all other stop hooks to
       finish, then runs post-completion actions (uploads the current commit's
       autofix issue file to the Modal code-review-json volume when the
@@ -1145,10 +1151,15 @@ def build_readiness_hooks_config() -> dict[str, Any]:
             ],
             "PermissionRequest": [
                 {
+                    **(
+                        {"matcher": _TOOLS_ASKED_DESPITE_HOOK_ALLOW_MATCHER}
+                        if is_permission_auto_allow_enabled
+                        else {}
+                    ),
                     "hooks": [
                         {
                             "type": "command",
-                            "command": MAIN_SESSION_ONLY_GUARD + 'touch "$MNGR_AGENT_STATE_DIR/permissions_waiting"',
+                            "command": _TOUCH_PERMISSIONS_WAITING,
                         },
                     ],
                 }
@@ -1182,7 +1193,17 @@ def build_readiness_hooks_config() -> dict[str, Any]:
                             "command": MAIN_SESSION_ONLY_GUARD + _CLEAR_ACTIVE_MARKERS_AND_EMIT_ACTIVITY_EVENT,
                         },
                     ],
-                }
+                },
+                *(
+                    [
+                        {
+                            "matcher": "permission_prompt",
+                            "hooks": [{"type": "command", "command": _TOUCH_PERMISSIONS_WAITING}],
+                        }
+                    ]
+                    if is_permission_auto_allow_enabled
+                    else []
+                ),
             ],
             "Stop": [
                 {
@@ -1273,7 +1294,7 @@ def build_mngr_hook_configs_for_options(
     *, is_credential_sync_enabled: bool, is_permission_auto_allow_enabled: bool
 ) -> list[dict[str, Any]]:
     """mngr's hook configs for these options, in the order they fold into a settings file."""
-    hook_configs = [build_readiness_hooks_config()]
+    hook_configs = [build_readiness_hooks_config(is_permission_auto_allow_enabled=is_permission_auto_allow_enabled)]
     if is_credential_sync_enabled:
         hook_configs.append(build_credential_sync_hooks_config())
     if is_permission_auto_allow_enabled:
