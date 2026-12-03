@@ -67,9 +67,9 @@ repos:
         files: '^style_guide\.md$|scripts/compile_style_guide\.py$|scripts/style_guide\.py$'
         pass_filenames: false
     -   id: clean-stale-workspace-dirs
-#        Without this, when a workspace member is removed, its directory and contents remain, which causes uv to explode with a cryptic error message any time you run any uv command
+#        Without this, when a workspace member is removed, its untracked leftovers remain, which causes uv to explode with a cryptic error message any time you run any uv command. A directory git tracks files in is never touched.
         name: "Clean stale workspace member directories"
-        entry: bash -c 'for dir in apps/* libs/*; do if [ -d "$dir" ] && [ ! -f "$dir/pyproject.toml" ]; then rm -rf "$dir"; fi; done'
+        entry: bash -c 'for dir in apps/* libs/*; do if [ -d "$dir" ] && [ ! -f "$dir/pyproject.toml" ] && [ -z "$(git ls-files -- "$dir" | head -n 1)" ]; then rm -rf "$dir"; fi; done'
         language: system
         stages: [post-checkout]
         always_run: true
