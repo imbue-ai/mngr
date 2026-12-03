@@ -1,0 +1,50 @@
+
+[38;5;174m╭───[39m [38;5;174mClaude Code[39m [38;5;246mv2.1.227[39m [38;5;174m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│[39m                                                    [2m[38;5;174m│[0m [1m[38;5;174mTips for getting started[0m                                                                                                   [38;5;174m│
+│[39m                 [1mWelcome back Alex![0m                 [2m[38;5;174m│[0m Ask Claude to create a new app or clone a repository                                                                       [38;5;174m│
+│[39m                                                    [2m[38;5;174m│[0m [38;5;174m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[39m [38;5;174m│
+│[39m                      [38;5;174m ▐[48;5;16m▛███▜[49m▌[39m                      [2m[38;5;174m│[0m [1m[38;5;174mWhat's new[0m                                                                                                                 [38;5;174m│
+│[39m                      [38;5;174m▝▜[48;5;16m█████[49m▛▘[39m                     [2m[38;5;174m│[0m Added REVIEW.md support to `/code-review`: local reviews now follow the root REVIEW.md on your repository's default branch [38;5;174m│
+│[39m                      [38;5;174m  ▘▘ ▝▝  [39m                     [2m[38;5;174m│[0m Added the ability for Claude to stop one running agent of a workflow while the others continue                             [38;5;174m│
+│[39m                                                    [2m[38;5;174m│[0m Gateway: Added `error.details.error_code: spend_limit_reached` to the 429 for a user's reached spend limit                 [38;5;174m│
+│[39m   [38;5;246mSonnet 5 with high effort · Claude Team · Acme [39m  [2m[38;5;174m│[0m [3m[38;5;246m/release-notes for more[0m                                                                                                    [38;5;174m│
+│[39m              [38;5;246m/private/tmp/ccx/lab/work[39m             [2m[38;5;174m│[0m                                                                                                                            [38;5;174m│
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+[38;5;239m[48;5;237m❯ [38;5;231mReply with exactly the text between BEGIN and END, verbatim (keep every markdown character), and nothing else.[39m                                                                                        
+  [38;5;231mBEGIN[39m                                                                                                                                                                                                 
+  [38;5;231mThe Instagram DMs template is now public: https://github.com/exampleuser/instagram-dms[39m                                                                                                                
+                                                                                                                                                                                                        
+  [38;5;231mThe page loads, the thumbnail shows, and the "Open in Imbue Studio" button and the copy-paste line both point at the new repo. Anyone with Studio can start a workspace from it and connect their own[39m 
+  [38;5;231mInstagram.[39m                                                                                                                                                                                            
+                                                                                                                                                                                                        
+  [38;5;231mGitHub doesn't let you turn these off on a public repo:[39m                                                                                                                                               
+  [38;5;231m- Anyone can copy the code into their own repo.[39m                                                                                                                                                       
+  [38;5;231m- Anyone can suggest changes. I limited that as far as GitHub allows, but it can't be switched off completely.[39m                                                                                        
+                                                                                                                                                                                                        
+  [38;5;231mYour working app is unchanged.[39m                                                                                                                                                                        
+  [38;5;231mEND[39m                                                                                                                                                                                                   
+
+[38;5;231m[49m⏺[39m The Instagram DMs template is now public: [94m]8;id=2k21i9;https://github.com/exampleuser/instagram-dms\https://github.com/exampleuser/instagram-dms]8;;\
+
+[39m  The page loads, the thumbnail shows, and the "Open in Imbue Studio" button and the copy-paste line both point at the new repo. Anyone with Studio can start a workspace from it and connect their own
+  Instagram.
+
+  GitHub doesn't let you turn these off on a public repo:
+  - Anyone can copy the code into their own repo.
+  - Anyone can suggest changes. I limited that as far as GitHub allows, but it can't be switched off completely.
+
+  Your working app is unchanged.
+
+[38;5;246m✻[39m [38;5;246mSautéed for 1s
+
+
+
+
+[39m                                                                                                   [38;5;246mtmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ [Pasted text #2 +3 lines] 
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;246m$0.00 | In: 49.2k Out: 193
+[39m  [38;5;246mpaste again to expand[39m                              

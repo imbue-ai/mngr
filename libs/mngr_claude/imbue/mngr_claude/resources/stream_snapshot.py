@@ -12,9 +12,18 @@ Buffer format:
   lines 2..  -> the in-progress assistant text, reverse-mapped to markdown
 
 The body is strict-append within a single message (snapshots are overlap-stitched
-onto what was already accumulated). A snapshot that does not overlap the current
-buffer is treated as a new message and resets the body. When the agent goes idle
+onto what was already accumulated). A snapshot that shows a message's first row
+replaces the body with that message. One that shows only a scrolled tail and
+overlaps nothing accumulated leaves the body empty for that poll, and what was
+accumulated is kept for a later snapshot to continue. When the agent goes idle
 (the ``active`` file disappears) the body is emptied and only the id line remains.
+
+Only the running turn's last block is read. Claude keeps finished blocks on screen,
+the previous turn's reply included, so until Claude writes something in a turn the
+last block on the pane is an earlier turn's, and the body is empty. A block the
+turn has finished, with only its tool calls under it, stays in the body with the
+rows Claude drew last (see ``_what_follows_block``). ``extract_message_region`` is
+narrower, for callers that want a block only while Claude is still writing it.
 
 Standalone: no mngr imports, uses only the Python stdlib, so it runs on remote
 hosts where mngr is not installed. The pure reverse-mapping functions are imported
@@ -41,12 +50,14 @@ Optional environment variables:
 
 from __future__ import annotations
 
+import enum
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 # The glyphs Claude prints at the start of every assistant text block and
@@ -74,6 +85,12 @@ _BLOCKQUOTE_BAR: str = "▎"
 # presence reliably marks the start of a tool-call block (the end of the message).
 _TOOL_OUTPUT_CONNECTOR: str = "⎿"
 
+# The glyph Claude draws before a message the user sent (and before the text of its input box).
+_USER_MESSAGE_GLYPH: str = "❯"
+
+# How many columns Claude indents every row of a block after its marker row.
+_BLOCK_INDENT_WIDTH: int = 2
+
 # 256-color foreground code Claude uses for inline code spans.
 _INLINE_CODE_COLOR: int = 153
 
@@ -87,9 +104,11 @@ _STATUS_GRAY_COLOR: int = 246
 # alignment between the body and the new region.
 _MAX_VOLATILE_TAIL_LINES: int = 5
 
+# Basic-color SGR foreground code Claude draws a link in (bright blue).
+_LINK_COLOR: int = 94
+
 # Basic-color SGR foreground codes that indicate syntax-highlighted code-block
-# content. 94 (bright blue) is excluded because Claude uses it for links, not
-# code.
+# content. The link color is not one of them.
 _CODE_COLOR_CODES: frozenset[int] = frozenset({31, 32, 33, 34, 35, 36, 91, 92, 93, 95, 96})
 
 # Regex matching a CSI escape sequence (e.g. "\x1b[1m", "\x1b[38;5;231m").
@@ -97,6 +116,16 @@ _CSI_RE = re.compile(r"\x1b\[([0-9;]*)([A-Za-z])")
 
 # Regex matching any ANSI escape sequence (CSI or OSC) for plain stripping.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+# The rule Claude draws above and below its input box, in the first column: one inside a reply
+# or a tool's output is indented.
+_INPUT_BOX_RULE_RE = re.compile(r"^─{8,}\s*$")
+
+# Claude's working indicator: a glyph, then a verb ending in an ellipsis, then what it is doing
+# ("✻ Musing… (7s · ↓ 204 tokens)"). The verbs are configurable and may be several words.
+_SPINNER_RE = re.compile(r"^\S [^(]*…")
+# The same with its glyph blinked off, which leaves the verb indented.
+_SPINNER_WITHOUT_GLYPH_RE = re.compile(r"^\s+[^\W\d_][^(…]*…")
 
 
 # ANSI tokenization helpers
@@ -123,15 +152,16 @@ def _iter_sgr_params(text: str) -> list[int]:
 
 
 def _has_code_color(text: str) -> bool:
-    """True if the line contains a basic-color SGR used for code syntax highlighting."""
-    for match in _CSI_RE.finditer(text):
-        if match.group(2) != "m":
-            continue
-        parts = [p for p in match.group(1).split(";") if p != ""]
-        for part in parts:
-            if int(part) in _CODE_COLOR_CODES:
-                return True
-    return False
+    """True if the line draws a character in a basic color used for code syntax highlighting.
+
+    An escape for such a color that colors nothing does not count: a row under a highlighted one
+    starts with the escapes for the color that one ended in and the one that ends it.
+    """
+    return any(
+        foreground in _CODE_COLOR_CODES
+        for character, foreground in _iter_visible_characters(text)
+        if not character.isspace()
+    )
 
 
 # Assistant-marker detection
@@ -179,7 +209,11 @@ def _is_achromatic_marker_color(params: list[int]) -> bool:
     ``params`` is the flattened list of SGR codes active up to and including the
     marker glyph.
     """
-    foreground = _foreground_of(params)
+    return _is_text_color(_foreground_of(params))
+
+
+def _is_text_color(foreground: int | None) -> bool:
+    """True if ``foreground`` (as ``_foreground_of`` gives it) is the default, pure white, or pure black."""
     if foreground is None:
         return True
     # Basic white / black (normal and bright).
@@ -190,6 +224,18 @@ def _is_achromatic_marker_color(params: list[int]) -> bool:
         color_256 = foreground - 1000
         return color_256 in (0, 7, 8, 15, 16, 231, 255)
     return False
+
+
+def _is_block_content_color(foreground: int | None) -> bool:
+    """True if ``foreground`` (as ``_foreground_of`` gives it) is a color Claude draws a block's own rows in.
+
+    Those are the text color, the colors of highlighted code, and the colors of a link and of inline code.
+    """
+    return (
+        _is_text_color(foreground)
+        or foreground in _CODE_COLOR_CODES
+        or foreground in (_LINK_COLOR, 1000 + _INLINE_CODE_COLOR)
+    )
 
 
 def _marker_prefix_is_assistant(line: str) -> bool:
@@ -216,6 +262,22 @@ def _line_is_any_marker(line: str) -> bool:
     return strip_ansi(line[:marker_index]).strip() == ""
 
 
+def _iter_visible_characters(line: str) -> Iterator[tuple[str, int | None]]:
+    """Each character of ``line`` that ``strip_ansi`` keeps, with its foreground (as ``_foreground_of`` gives it)."""
+    params: list[int] = []
+    foreground: int | None = None
+    index = 0
+    while index < len(line):
+        match = _ANSI_RE.match(line, index)
+        if match is not None:
+            params.extend(_iter_sgr_params(match.group(0)))
+            foreground = _foreground_of(params)
+            index = match.end()
+            continue
+        yield line[index], foreground
+        index += 1
+
+
 def _starts_in_status_gray(line: str) -> bool:
     """True if a leading blank or the first glyph of the line is in Claude's status gray.
 
@@ -224,20 +286,179 @@ def _starts_in_status_gray(line: str) -> bool:
     which leaves a gray blank cell where the marker sits. Assistant prose never
     starts in it (code comments are colored, quote bars dim).
     """
-    params: list[int] = []
-    index = 0
-    while index < len(line):
-        match = _ANSI_RE.match(line, index)
-        if match is not None:
-            params.extend(_iter_sgr_params(match.group(0)))
-            index = match.end()
-            continue
-        if _foreground_of(params) == 1000 + _STATUS_GRAY_COLOR:
+    for character, foreground in _iter_visible_characters(line):
+        if foreground == 1000 + _STATUS_GRAY_COLOR:
             return True
-        if not line[index].isspace():
+        if not character.isspace():
             return False
-        index += 1
     return False
+
+
+def _foreground_of_visible_character(line: str, character_index: int) -> int | None:
+    """The foreground (as ``_foreground_of`` gives it) of the ``character_index``-th visible character of ``line``."""
+    for index, (_, foreground) in enumerate(_iter_visible_characters(line)):
+        if index == character_index:
+            return foreground
+    return None
+
+
+def _indent_width(visible_line: str) -> int:
+    return len(visible_line) - len(visible_line.lstrip())
+
+
+def _is_spinner_line(line: str) -> bool:
+    """True for Claude's working indicator, the line that shows what it is doing and for how long.
+
+    With its glyph blinked off it is indented like a row of the block above it, and only its color
+    tells it from a row of the block that holds an ellipsis: Claude draws none of the spinner's row
+    in a color it draws a block's rows in (see ``_is_block_content_color``).
+    """
+    visible = strip_ansi(line)
+    if _line_is_any_marker(line) or visible.startswith(_USER_MESSAGE_GLYPH):
+        return False
+    indent_width = _indent_width(visible)
+    if _foreground_of_visible_character(line, indent_width) == 1000 + _STATUS_GRAY_COLOR:
+        return False
+    if _SPINNER_RE.match(visible) is not None:
+        return True
+    if _SPINNER_WITHOUT_GLYPH_RE.match(visible) is None:
+        return False
+    return not any(
+        _is_block_content_color(foreground)
+        for character, foreground in _iter_visible_characters(line)
+        if not character.isspace()
+    )
+
+
+def _is_queued_message_line(line: str) -> bool:
+    """True for the first row of a message waiting in Claude's queue, which it draws under the conversation.
+
+    A message the user sent is drawn in the first column with its text in white. One still waiting
+    is indented (Claude Code 2.1.227) or keeps its text in the status gray (2.1.323).
+    """
+    visible = strip_ansi(line)
+    indent_width = _indent_width(visible)
+    message_prefix = _USER_MESSAGE_GLYPH + " "
+    if not visible.startswith(message_prefix, indent_width):
+        return False
+    if indent_width > 0:
+        return True
+    return _foreground_of_visible_character(line, len(message_prefix)) == 1000 + _STATUS_GRAY_COLOR
+
+
+class _WhatFollowsBlock(enum.Enum):
+    """What Claude drew between a block and the input box."""
+
+    # Nothing of the conversation: Claude is still writing the block.
+    NOTHING = "NOTHING"
+    # Tool calls of the turn the block belongs to, which is still running.
+    TOOL_CALLS_OF_ITS_TURN = "TOOL_CALLS_OF_ITS_TURN"
+    # The end of its turn, or a message the user sent: the block is an earlier turn's.
+    A_LATER_TURN = "A_LATER_TURN"
+
+
+def _is_turn_boundary_line(line: str) -> bool:
+    """True for a row Claude draws between turns: the line that ends a turn, or a message the user sent.
+
+    Both start in the first column. The line that ends a turn ("✻ Worked for 3s") is in the status
+    gray from its glyph on, where a tool call's marker is a marker glyph and its summary is indented.
+    """
+    visible = strip_ansi(line)
+    if _indent_width(visible) > 0 or _line_is_any_marker(line):
+        return False
+    if visible.startswith(_USER_MESSAGE_GLYPH + " "):
+        return not _is_queued_message_line(line)
+    return _starts_in_status_gray(line)
+
+
+def _what_follows_block(lines: list[str], start_index: int) -> _WhatFollowsBlock:
+    """What Claude drew of the conversation at or below ``lines[start_index]``, the row that ended a block.
+
+    The block Claude is writing is the last thing in the conversation: between it and the input box
+    there is at most the spinner, a queued message, and notices right-aligned in the status gray.
+    Any other row there is a later tool call, the line that ends a turn, or a message, all of which
+    Claude draws only once the block above is finished.
+
+    A row indented like the block's own is none of those: it is more of the block, under a run of
+    blank rows that ended its region (a code block with two blank lines).
+
+    Claude draws the spinner and a queued message last, so no row under one is a tool call. A row
+    of a tool's output can read as either, so only the input box ends the search for the rows
+    Claude draws between turns.
+    """
+    is_followed_by_tool_calls = False
+    is_under_spinner_or_queued_message = False
+    for line in lines[start_index:]:
+        visible = strip_ansi(line)
+        if visible.strip() == "":
+            continue
+        if _INPUT_BOX_RULE_RE.match(visible):
+            break
+        if _is_turn_boundary_line(line):
+            return _WhatFollowsBlock.A_LATER_TURN
+        if is_under_spinner_or_queued_message:
+            continue
+        if _is_spinner_line(line) or _is_queued_message_line(line):
+            is_under_spinner_or_queued_message = True
+            continue
+        is_notice = _indent_width(visible) > _BLOCK_INDENT_WIDTH and _starts_in_status_gray(line)
+        if not (is_notice or _is_block_continuation_line(line)):
+            is_followed_by_tool_calls = True
+    if is_followed_by_tool_calls:
+        return _WhatFollowsBlock.TOOL_CALLS_OF_ITS_TURN
+    return _WhatFollowsBlock.NOTHING
+
+
+# Row styles
+
+
+def _style_after(row: str, style: tuple[str, str, tuple[str, ...]]) -> tuple[str, str, tuple[str, ...]]:
+    """The style in force after ``row``, given the one in force before it.
+
+    A style is the escapes that set it: the foreground's, the background's, and the others since
+    the last reset (bold, dim, italic and the like, and the ones that end them).
+    """
+    foreground, background, others = style
+    codes = _iter_sgr_params(row)
+    index = 0
+    while index < len(codes):
+        code = codes[index]
+        # An extended color takes operands: "38;5;N" or "38;2;R;G;B".
+        width = 1
+        if code in (38, 48, 58) and index + 1 < len(codes):
+            width = 3 if codes[index + 1] == 5 else 5
+        escape = "\x1b[" + ";".join(str(operand) for operand in codes[index : index + width]) + "m"
+        if code == 0:
+            foreground, background, others = "", "", ()
+        elif code == 38 or 30 <= code <= 37 or 90 <= code <= 97:
+            foreground = escape
+        elif code == 39:
+            foreground = ""
+        elif code == 48 or 40 <= code <= 47 or 100 <= code <= 107:
+            background = escape
+        elif code == 49:
+            background = ""
+        else:
+            others = (*others, escape)
+        index += width
+    return foreground, background, others
+
+
+def _rows_in_their_own_style(pane_text: str) -> list[str]:
+    """The rows of a captured pane, each starting with the escapes for the style its first cell is drawn in.
+
+    tmux writes an escape only where a cell's style differs from the cell before it, and the cell
+    before a row's first is the last of the row above. A row that starts in the color the row
+    above ended in therefore carries no escape for it: a tool call's gray marker under a row of
+    gray tool output is captured as a bare glyph, which read alone is an assistant marker.
+    """
+    rows: list[str] = []
+    style: tuple[str, str, tuple[str, ...]] = ("", "", ())
+    for row in pane_text.split("\n"):
+        foreground, background, others = style
+        rows.append(f"{foreground}{background}{''.join(others)}{row}")
+        style = _style_after(row, style)
+    return rows
 
 
 # Block extraction
@@ -270,7 +491,7 @@ def _deindent_continuation(line: str) -> str:
                 continue
             result.append(char)
             index += 1
-        elif char == " " and spaces_removed < 2:
+        elif char == " " and spaces_removed < _BLOCK_INDENT_WIDTH:
             spaces_removed += 1
             index += 1
         else:
@@ -306,38 +527,46 @@ def _strip_marker_prefix(line: str) -> str:
     return "".join(result)
 
 
-def _collect_region_lines(lines: list[str], start_index: int, strip_first_marker: bool) -> list[str]:
-    """Collect a de-indented content region starting at ``start_index``.
+def _is_block_continuation_line(line: str) -> bool:
+    """True if a non-blank ``line`` under a block is another row of it, False if it is something Claude drew after it.
 
-    The region runs until the end of the message, detected by any of:
+    A block's rows are indented by two columns. What follows a block is one of:
 
-    - a run of two or more consecutive blank lines (the TUI pads the viewport
-      with blank rows below the message before the footer; the message itself
-      only ever uses single blank lines between paragraphs), or
-    - a new marker line (the next tool-call/status block), or
-    - a non-empty line that is not two-space indented (a column-0 footer such as
-      the input-box border), or
+    - a line that is not indented (the next tool call's marker, the line that ends a
+      turn, the next message, the spinner, the input-box border), or
+    - a ``⎿`` tool-output connector, or
     - a line drawn in the status gray (see ``_starts_in_status_gray``): the
       summary a finished tool group collapses into ("Ran 3 shell commands"),
       which sits under the message with no marker of its own, or a tool marker
       blinked off, or
-    - a ``⎿`` tool-output connector (see below).
+    - the spinner with its glyph blinked off (see ``_is_spinner_line``).
+
+    A marker glyph that is indented is text the block wrote, such as a row
+    "● api is running": a tool call's marker sits in the first column.
+
+    A tool marker blinked off in a capture without colors ("  Running 1 shell
+    command…") reads as a row of the block. The connector that draws under it
+    shows the block is finished, and leaves that row in it.
+    """
+    stripped = strip_ansi(line)
+    if not stripped.startswith(" " * _BLOCK_INDENT_WIDTH):
+        return False
+    if stripped.strip().startswith(_TOOL_OUTPUT_CONNECTOR):
+        return False
+    return not (_starts_in_status_gray(line) or _is_spinner_line(line))
+
+
+def _collect_region_lines(lines: list[str], start_index: int, strip_first_marker: bool) -> tuple[list[str], int]:
+    """Collect the de-indented rows of the block starting at ``start_index``, and the index of the row that ended it.
+
+    The block ends at the first row that is not one of its own (see
+    ``_is_block_continuation_line``), or at a run of two or more consecutive blank
+    lines (the TUI pads the viewport with blank rows below the message before the
+    footer; the message itself only ever uses single blank lines between
+    paragraphs). The index returned is ``len(lines)`` when it runs to the end of the pane.
 
     ``strip_first_marker`` controls whether the first line is treated as a marker
     line (strip the ``●`` prefix) or a plain continuation line (de-indent).
-
-    A tool call that begins right as the message ends also ends the region. Its
-    marker line ("● Running 1 shell command…") normally ends the region via the
-    marker check, but the grey ``●`` flashes off, and while off the line looks like
-    an indented continuation ("  Running 1 shell command…"). We do not match that
-    spinner text (it may be only partially rendered). In a full-color capture the
-    blinked-off marker's gray cell ends the region; failing that, we key off the ``⎿``
-    tool-output connector beneath it: when seen, the message ended at the tool
-    marker line above (which we may already have appended), so that line is dropped
-    and the tool block is never captured as assistant text. While the marker is
-    briefly the last visible line (before the ``⎿`` renders) it is the body's last
-    line, held back by the consumer, so it is never emitted; the next poll's ``⎿``
-    removes it.
     """
     if strip_first_marker:
         first = _strip_marker_prefix(lines[start_index])
@@ -345,58 +574,40 @@ def _collect_region_lines(lines: list[str], start_index: int, strip_first_marker
         first = _deindent_continuation(lines[start_index])
     region: list[str] = [first]
     consecutive_blanks = 0
+    end_index = len(lines)
     for index in range(start_index + 1, len(lines)):
         line = lines[index]
-        stripped = strip_ansi(line)
-        if stripped.strip() == "":
-            consecutive_blanks += 1
-            if consecutive_blanks >= 2:
-                break
-            region.append("")
-            continue
-        consecutive_blanks = 0
-        if _line_is_any_marker(line):
+        is_blank = strip_ansi(line).strip() == ""
+        consecutive_blanks = consecutive_blanks + 1 if is_blank else 0
+        is_end_of_block = consecutive_blanks >= 2 if is_blank else not _is_block_continuation_line(line)
+        if is_end_of_block:
+            end_index = index
             break
-        if not stripped.startswith("  "):
-            break
-        if stripped.strip().startswith(_TOOL_OUTPUT_CONNECTOR):
-            # Tool-call output: drop the (circle-off) tool marker line above it
-            # along with any trailing blanks, and end the message here.
-            while region and region[-1] == "":
-                region.pop()
-            if region:
-                region.pop()
-            break
-        if _starts_in_status_gray(line):
-            break
-        region.append(_deindent_continuation(line))
+        region.append("" if is_blank else _deindent_continuation(line))
 
     while region and region[-1] == "":
         region.pop()
-    return region
+    return region, end_index
 
 
-def extract_message_region(pane_text: str) -> tuple[list[str], bool] | None:
-    """Extract the current assistant message region from a captured pane.
+def _extract_last_message_region(pane_text: str) -> tuple[list[str], bool, _WhatFollowsBlock] | None:
+    """The last assistant message on a captured pane, whether its first row is visible, and what follows it.
 
-    Returns ``(de_indented_lines, has_marker)`` or None if no plausible message
-    region is present. ``has_marker`` is True when the region is anchored at the
-    assistant ``●`` marker (the message start is visible); False when only the
-    message tail is visible (a long message has scrolled the marker off the top),
-    in which case the topmost two-space-indented content region is returned for
-    overlap-stitching against the accumulated body.
+    None if the pane shows no assistant message. When the message's ``●`` marker has scrolled off
+    the top (a long message), the topmost two-space-indented content region is its visible tail.
 
     Claude's TUI redraws within the viewport rather than scrolling content into
     tmux's scrollback, so scrolled-off lines cannot be recovered by capturing
     more scrollback -- the marker-less continuation path is what allows streaming
     to continue past the point where the marker scrolls off.
     """
-    lines = pane_text.split("\n")
+    lines = _rows_in_their_own_style(pane_text)
 
     # Prefer the marker-anchored region: find the last assistant marker line.
     for index in range(len(lines) - 1, -1, -1):
         if _line_is_any_marker(lines[index]) and _marker_prefix_is_assistant(lines[index]):
-            return _collect_region_lines(lines, index, strip_first_marker=True), True
+            region, end_index = _collect_region_lines(lines, index, strip_first_marker=True)
+            return region, True, _what_follows_block(lines, end_index)
 
     # No marker visible: take the topmost two-space-indented content region (the
     # scrolled message tail). Stop scanning at any marker or status line -- content
@@ -407,19 +618,50 @@ def extract_message_region(pane_text: str) -> tuple[list[str], bool] | None:
             continue
         if _line_is_any_marker(line) or _starts_in_status_gray(line):
             break
-        if stripped.startswith("  "):
-            region = _collect_region_lines(lines, index, strip_first_marker=False)
-            return (region, False) if region else None
+        if stripped.startswith(" " * _BLOCK_INDENT_WIDTH):
+            region, end_index = _collect_region_lines(lines, index, strip_first_marker=False)
+            return (region, False, _what_follows_block(lines, end_index)) if region else None
         break
     return None
 
 
+def extract_message_region(pane_text: str) -> tuple[list[str], bool] | None:
+    """Extract the assistant message Claude is writing from a captured pane.
+
+    Returns ``(de_indented_lines, has_marker)``, or None if Claude is not writing a
+    message: the pane shows none, or the last one it shows is finished (see
+    ``_what_follows_block``). ``has_marker`` is True when the region is anchored at the
+    assistant ``●`` marker (the message start is visible); False when only the
+    message tail is visible (a long message has scrolled the marker off the top),
+    in which case the region is returned for overlap-stitching against the
+    accumulated body.
+    """
+    result = _extract_last_message_region(pane_text)
+    if result is None or result[2] != _WhatFollowsBlock.NOTHING:
+        return None
+    return result[0], result[1]
+
+
+def extract_running_turn_message_region(pane_text: str) -> tuple[list[str], bool] | None:
+    """Extract the last assistant message of the turn that is running from a captured pane.
+
+    As ``extract_message_region``, and also a message the turn has finished and is running tool
+    calls under, so that a reader of deltas gets the rows Claude drew just before the first of
+    them. None for a message of an earlier turn.
+    """
+    result = _extract_last_message_region(pane_text)
+    if result is None or result[2] == _WhatFollowsBlock.A_LATER_TURN:
+        return None
+    return result[0], result[1]
+
+
 def extract_latest_assistant_block(pane_text: str) -> list[str] | None:
-    """Return the marker-anchored assistant block, or None if no marker is visible.
+    """Return the marker-anchored assistant block Claude is writing, or None if there is none.
 
     Thin wrapper over :func:`extract_message_region` that yields only the
     marker-anchored block (used by tests and callers that require the message
-    start to be present).
+    start to be present): None when Claude is writing no message, or when only
+    the message's tail is visible.
     """
     result = extract_message_region(pane_text)
     if result is None or not result[1]:
@@ -476,7 +718,8 @@ def _wrap_run(text: str, is_bold: bool, is_italic: bool, is_code: bool, link_url
     if text == "":
         return ""
     if link_url is not None:
-        return f"[{text}]({link_url})"
+        # Claude draws a bare URL as a link to itself.
+        return text if text == link_url else f"[{text}]({link_url})"
     # Whitespace-only runs are emitted verbatim so we never produce "** **".
     if text.strip() == "":
         return text
@@ -555,19 +798,27 @@ def _is_table_line(deindented: str) -> bool:
 def convert_table(table_lines: list[str]) -> list[str]:
     """Convert box-drawing table lines into GitHub-flavored markdown rows.
 
-    Border lines (top/middle/bottom) are dropped; the first data row becomes the
-    header and a ``| --- |`` separator is inserted after it. Returns the original
-    lines as-is if no pipe rows are found (not actually a table).
+    Claude draws a border line between every two rows, so the content lines between
+    two borders are one row whose cells wrapped, and are joined cell by cell. The
+    border lines are dropped; the first row becomes the header and a ``| --- |``
+    separator is inserted after it. Returns the original lines as-is if no pipe
+    rows are found (not actually a table).
     """
     rows: list[list[str]] = []
+    is_continuing_row = False
     for line in table_lines:
         stripped = strip_ansi(line)
         if "│" not in stripped:
+            is_continuing_row = False
             continue
         cells = [cell.strip() for cell in stripped.split("│")]
         # split on the vertical bar yields empty leading/trailing cells.
         cells = [cell for cell in cells[1:-1]] if len(cells) >= 2 else cells
-        rows.append(cells)
+        if is_continuing_row:
+            rows[-1] = _join_wrapped_cells(rows[-1], cells)
+        else:
+            rows.append(cells)
+        is_continuing_row = True
 
     if not rows:
         return [strip_ansi(line) for line in table_lines]
@@ -584,6 +835,17 @@ def convert_table(table_lines: list[str]) -> list[str]:
 
 def _pad_row(row: list[str], column_count: int) -> list[str]:
     return row + [""] * (column_count - len(row))
+
+
+def _join_wrapped_cells(cells: list[str], continuation_cells: list[str]) -> list[str]:
+    """Append each cell of a row's next content line to the cell above it."""
+    column_count = max(len(cells), len(continuation_cells))
+    upper_cells = _pad_row(cells, column_count)
+    lower_cells = _pad_row(continuation_cells, column_count)
+    return [
+        " ".join(part for part in (upper_cells[column_idx], lower_cells[column_idx]) if part != "")
+        for column_idx in range(column_count)
+    ]
 
 
 # Block -> markdown (with a deferred trailing table region)
@@ -644,9 +906,9 @@ def _convert_body_lines(block_lines: list[str]) -> list[str]:
     Each prose line is rendered with a fresh emphasis state (no state carried
     across lines). This is essential for streaming stability: a finalized line's
     markdown must depend only on its own ANSI, so it does not flip (e.g.
-    plain->bold) between polls as a neighbouring line's emphasis streams in. The
-    terminal already re-asserts the active SGR at the start of each rendered line,
-    so per-line rendering reproduces the same emphasis.
+    plain->bold) between polls as a neighbouring line's emphasis streams in. Each
+    row of a region starts with the escapes for the style it is drawn in (see
+    ``_rows_in_their_own_style``), so per-line rendering reproduces the same emphasis.
     """
     out: list[str] = []
     index = 0
@@ -733,7 +995,7 @@ class StreamBufferState:
         self._pending_table_signature = None
         self._resolved_table_lines = []
 
-    def ingest_block(self, conversion: BlockConversion, has_marker: bool) -> None:
+    def ingest_block(self, conversion: BlockConversion, has_marker: bool) -> bool:
         """Merge a converted block into the body, handling table deferral and resets.
 
         ``has_marker`` is True when the captured region was anchored at the
@@ -744,8 +1006,24 @@ class StreamBufferState:
         trailing rows) and replaces the body from the alignment point; it never
         resets or shrinks the body, nor starts one from nothing, because without
         the marker we cannot be sure unrelated content is a new message.
+
+        A marker-anchored region with other prose than the body's is another
+        message, so the table rendered under the body is dropped with the prose:
+        the prose above a message's trailing table does not change while the
+        table streams.
+
+        Returns False when a marker-less region had no place in the body, which is
+        then left as it was and is not known to be what the region shows: the
+        region may be a tool's output that fills the pane, under a message that
+        has finished.
         """
-        self._merge_prose(list(conversion.lines), has_marker)
+        prose = list(conversion.lines)
+        is_another_message = has_marker and prose != self._prose_lines
+        if not self._merge_prose(prose, has_marker):
+            return False
+        if is_another_message:
+            self._pending_table_signature = None
+            self._resolved_table_lines = []
 
         # The table is kept out of the prose body until its raw form is stable
         # across two polls, then rendered. Keeping the last render while it is
@@ -757,18 +1035,23 @@ class StreamBufferState:
             self._resolved_table_lines = convert_table(conversion.pending_table)
         else:
             self._pending_table_signature = list(conversion.pending_table)
+        return True
 
-    def _merge_prose(self, incoming: list[str], has_marker: bool) -> None:
-        if not incoming:
-            return
+    def _merge_prose(self, incoming: list[str], has_marker: bool) -> bool:
+        """Merge a region's prose into the body; False if a marker-less region had no place in it."""
         # A marker-anchored region starts at the message's first line, so it IS
-        # the full current message: take it directly. (Claude's TUI re-wraps only
+        # the full current message: take it directly, even when it has no prose
+        # (a message that is only a table). (Claude's TUI re-wraps only
         # the last, still-streaming row, so earlier rows are stable; the rendered
         # message therefore grows monotonically and the consumer holds back the
         # volatile last line.)
         if has_marker:
             self._prose_lines = list(incoming)
-            return
+            return True
+        if not incoming:
+            # Only rows of a table are visible. They continue a message whose trailing
+            # table an earlier snapshot showed under its prose or its marker.
+            return self._pending_table_signature is not None
         # Marker-less region: only the scrolled tail is visible. Align it onto the
         # accumulated body and replace from the alignment point. The body's last
         # few rows are volatile (the currently-streaming row re-wraps), so a strict
@@ -776,7 +1059,7 @@ class StreamBufferState:
         # body rows when searching for the alignment (smallest drop first).
         if not self._prose_lines:
             # No anchor to start a marker-less region from.
-            return
+            return False
         for drop in range(0, _MAX_VOLATILE_TAIL_LINES + 1):
             kept = self._prose_lines[: len(self._prose_lines) - drop]
             if not kept:
@@ -790,9 +1073,10 @@ class StreamBufferState:
             # mis-aligning, so keep what we have rather than dropping content.
             if len(candidate) >= len(self._prose_lines):
                 self._prose_lines = candidate
-            return
+            return True
         # No alignment found: lost continuity (scrolled too fast) or unrelated
         # content. Keep the accumulated body rather than dropping or replacing it.
+        return False
 
 
 def format_buffer(last_complete_id: str, body_lines: list[str]) -> str:
@@ -893,6 +1177,23 @@ def _session_is_alive(session_id: str) -> bool:
     return result.returncode == 0
 
 
+def _body_lines_for_pane(pane: str, state: StreamBufferState) -> list[str]:
+    """Stitch the running turn's last message on ``pane`` onto ``state`` and return the body to write.
+
+    The body is empty while the turn has written no message, and while the pane shows only rows
+    that do not continue what was stitched. ``state`` keeps what it stitched, so a message whose
+    first row has scrolled off is still continued after such a capture.
+    """
+    # The region is marker-anchored when the message's start is visible, or its scrolled tail otherwise.
+    region_result = extract_running_turn_message_region(pane)
+    if region_result is None:
+        return []
+    region_lines, has_marker = region_result
+    if not state.ingest_block(convert_block_to_markdown(region_lines), has_marker):
+        return []
+    return state.body_lines
+
+
 def _run_one_poll(
     session_id: str,
     window_name: str,
@@ -914,17 +1215,7 @@ def _run_one_poll(
     if pane is None:
         return
 
-    # Extract the message region (marker-anchored when the start is visible, or
-    # the scrolled tail otherwise) and stitch it onto the accumulated body.
-    region_result = extract_message_region(pane)
-    if region_result is None:
-        _write_buffer_atomically(buffer_path, format_buffer(last_id, state.body_lines))
-        return
-
-    region_lines, has_marker = region_result
-    conversion = convert_block_to_markdown(region_lines)
-    state.ingest_block(conversion, has_marker)
-    _write_buffer_atomically(buffer_path, format_buffer(last_id, state.body_lines))
+    _write_buffer_atomically(buffer_path, format_buffer(last_id, _body_lines_for_pane(pane, state)))
 
 
 def main(argv: list[str]) -> int:
