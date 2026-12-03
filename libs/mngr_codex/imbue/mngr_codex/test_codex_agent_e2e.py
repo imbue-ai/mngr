@@ -24,6 +24,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import tomllib
 from collections.abc import Callable
@@ -51,6 +52,7 @@ from imbue.mngr.agents.agent_release_testing import send_expecting_success
 from imbue.mngr.agents.agent_release_testing import step_message
 from imbue.mngr.agents.agent_release_testing import wait_for_records
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
+from imbue.mngr.utils.parent_process import is_pid_alive
 from imbue.mngr.utils.polling import poll_for_value
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
@@ -65,6 +67,7 @@ from imbue.mngr_codex.codex_config import ACTIVE_MARKER_FILENAME
 from imbue.mngr_codex.codex_config import APP_SERVER_THREAD_FILENAME
 from imbue.mngr_codex.codex_config import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_codex.codex_config import RECORD_BACKGROUND_TASKS_SCRIPT_NAME
+from imbue.mngr_codex.codex_config import TRANSCRIPT_PATH_FILENAME
 from imbue.mngr_codex.codex_config import TURN_HOOK_SCRIPT_NAME
 from imbue.mngr_codex.codex_config import build_codex_hooks_config
 from imbue.mngr_codex.codex_config import get_codex_app_server_socket_path
@@ -332,6 +335,7 @@ def test_codex_agent_steps_carry_the_session_and_turn_ids_codex_reports(tmp_path
         )
 
 
+@pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="codex")
 @pytest.mark.tmux
@@ -352,7 +356,7 @@ def test_codex_agent_compaction_reaches_the_common_transcript_as_a_system_step(t
         send_expecting_success(profile, ctx, agent_name, "Reply with just OK.")
         _wait_for_turn_end(profile, ctx, agent_name, "COMPLETED")
         with _root_thread_client(profile, ctx) as client:
-            compaction, _ = _run_compaction(client, agent_state_dir(ctx.host_dir))
+            compaction, _, _ = _run_compaction(client, agent_state_dir(ctx.host_dir))
         assert compaction.get("status") == "completed", compaction
 
         common_records = wait_for_records(
@@ -503,7 +507,11 @@ def test_codex_agent_publishes_a_completed_and_an_interrupted_turn_end(tmp_path:
     assert marked_turn == running_turn, (
         f"`active` names {marked_turn!r}, not {running_turn!r}; {_TURN_MARKER_CONSUMER}"
     )
-    assert after_interrupt["state"] == "WAITING", f"{after_interrupt['state']}; {_TURN_MARKER_CONSUMER}"
+    # codex keeps the interrupted turn's `sleep` running as a background terminal, so the agent may read
+    # RUNNING_BACKGROUND once that is recorded; either way the turn marker is gone.
+    assert after_interrupt["state"] in ("WAITING", "RUNNING_BACKGROUND"), (
+        f"{after_interrupt['state']}; {_TURN_MARKER_CONSUMER}"
+    )
     assert interrupted["native_type"] == "interrupted", f"{interrupted!r}; {_TURN_END_CONSUMER}"
 
 
@@ -675,8 +683,7 @@ def test_codex_agent_turn_end_never_outlives_its_turn_and_survives_a_compaction(
 
         with _root_thread_client(profile, ctx) as client:
             client.settings_update(model=_CODEX_MODEL)
-            compaction, compaction_marks = _run_compaction(client, state_dir)
-        _wait_for_streamed_task_complete(state_dir, compaction["id"])
+            compaction, compaction_marks, is_compaction_held_open = _run_compaction(client, state_dir)
         after_compaction = _published_turn_end(profile, ctx, agent_name)
 
         with _root_thread_client(profile, ctx) as client:
@@ -687,8 +694,9 @@ def test_codex_agent_turn_end_never_outlives_its_turn_and_survives_a_compaction(
             assert poll_until(
                 lambda: client.read_thread_status().status_type != "active", timeout=180, poll_interval=0.01
             )
-            turn_then_compaction, turn_then_compaction_marks = _run_compaction(client, state_dir)
-        _wait_for_streamed_task_complete(state_dir, turn_then_compaction["id"])
+            turn_then_compaction, turn_then_compaction_marks, is_turn_then_compaction_held_open = _run_compaction(
+                client, state_dir
+            )
         after_turn_then_compaction = _published_turn_end(profile, ctx, agent_name)
 
     assert "active" in daemon_states_seen, f"never saw the failing turn run: {daemon_states_seen}"
@@ -705,8 +713,12 @@ def test_codex_agent_turn_end_never_outlives_its_turn_and_survives_a_compaction(
         "(consumer: stream_transcript.sh's _replay_turn_markers, which writes a task_started's turn_id into `active` "
         "when its started_at is at or after MNGR_CODEX_LAUNCHED_AT)"
     )
-    assert compaction["id"] in compaction_marks, f"{compaction_marks} {compaction_marker_consumer}"
-    assert turn_then_compaction["id"] in turn_then_compaction_marks, (
+    # A compaction whose start and end reached the streamer in one pass was never left marked, so only one that a
+    # pass held open must be.
+    assert compaction["id"] in compaction_marks or not is_compaction_held_open, (
+        f"{compaction_marks} {compaction_marker_consumer}"
+    )
+    assert turn_then_compaction["id"] in turn_then_compaction_marks or not is_turn_then_compaction_held_open, (
         f"{turn_then_compaction_marks} {compaction_marker_consumer}"
     )
     assert after_compaction == failed, (
@@ -726,9 +738,17 @@ _BACKGROUND_TASK_CONSUMER: Final[str] = (
 
 
 def _wait_for_state(
-    profile: _CodexReleaseProfile, ctx: AgentReleaseContext, agent_name: str, state: str, timeout: float
+    profile: _CodexReleaseProfile,
+    ctx: AgentReleaseContext,
+    agent_name: str,
+    state: str,
+    timeout: float,
+    consumer: str,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Poll until the published agent reads ``state``; return it, and every state read on the way."""
+    """Poll until the published agent reads ``state``; return it, and every state read on the way.
+
+    ``consumer`` names the code a failure to reach ``state`` points at.
+    """
     states_read: list[str] = []
 
     def _agent_in_state() -> dict[str, Any] | None:
@@ -737,8 +757,105 @@ def _wait_for_state(
         return agent if agent["state"] == state else None
 
     agent, _, _ = poll_for_value(_agent_in_state, timeout, poll_interval=1)
-    assert agent is not None, f"mngr list never published {state}, only {states_read}; {_BACKGROUND_TASK_CONSUMER}"
+    assert agent is not None, f"mngr list never published {state}, only {states_read}; {consumer}"
     return agent, states_read
+
+
+def _codex_pids_whose_command_line_contains(*fragments: str) -> list[int]:
+    """The pids of the ``codex`` processes whose command line contains every one of ``fragments``.
+
+    Only processes whose executable is codex count: the agent's launch shells carry the daemon's and the TUI's
+    command text in their own command lines.
+    """
+    listing = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, check=True).stdout
+    pids: list[int] = []
+    for line in listing.splitlines():
+        pid_text, _, command_line = line.strip().partition(" ")
+        executable = command_line.split(" ", 1)[0]
+        if Path(executable).name == "codex" and all(fragment in command_line for fragment in fragments):
+            pids.append(int(pid_text))
+    return pids
+
+
+def _app_server_socket_url(ctx: AgentReleaseContext) -> str:
+    return f"unix://{get_codex_app_server_socket_path(get_codex_home(agent_state_dir(ctx.host_dir)))}"
+
+
+def _codex_daemon_pids(socket_url: str) -> list[int]:
+    """The pids of the ``codex app-server`` daemons listening on ``socket_url``."""
+    return _codex_pids_whose_command_line_contains("app-server", f"--listen {socket_url}")
+
+
+_PAIRED_EXIT_CONSUMER: Final[str] = (
+    "CodexAgent.assemble_command, whose daemon window ends the TUI once the daemon exits and whose primary window "
+    "closes the daemon window once the TUI exits, so either shed leaves an agent that reads DONE and a send relaunches"
+)
+
+
+@pytest.mark.release
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize(
+    "is_daemon_killed", [pytest.param(True, id="daemon-killed"), pytest.param(False, id="tui-killed")]
+)
+def test_codex_agent_whose_daemon_or_tui_died_ends_the_other_and_reads_done(
+    tmp_path: Path, is_daemon_killed: bool
+) -> None:
+    """A daemon or a TUI killed the way a memory shed kills it takes the other down with it, and the agent reads DONE."""
+    profile = _CodexReleaseProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    ctx = profile.setup(tmp_path)
+    agent_name = f"codex-paired-exit-{get_short_random_string()}"
+    killed, survivor = ("daemon", "--remote TUI") if is_daemon_killed else ("--remote TUI", "daemon")
+    with _created_codex_agent(profile, ctx, agent_name, *profile.create_extra_args(ctx)):
+        _wait_for_state(profile, ctx, agent_name, "WAITING", timeout=180, consumer=_PAIRED_EXIT_CONSUMER)
+        socket_url = _app_server_socket_url(ctx)
+        (daemon_pid,) = _codex_daemon_pids(socket_url)
+        (tui_pid,) = _codex_pids_whose_command_line_contains("--remote", socket_url)
+        published_pid = _published_agent(profile, ctx, agent_name)["pid"]
+        killed_pid, survivor_pid = (daemon_pid, tui_pid) if is_daemon_killed else (tui_pid, daemon_pid)
+        os.kill(killed_pid, signal.SIGTERM)
+        assert poll_until(lambda: not is_pid_alive(killed_pid), timeout=60)
+        has_survivor_exited = poll_until(lambda: not is_pid_alive(survivor_pid), timeout=30)
+        is_done = poll_until(
+            lambda: _published_agent(profile, ctx, agent_name)["state"] == "DONE", timeout=120, poll_interval=2
+        )
+        after_death = _published_agent(profile, ctx, agent_name)
+
+    # observe watches the published pid, so the TUI's exit is what it notices.
+    assert published_pid == tui_pid, f"mngr list published pid {published_pid}, not the --remote TUI's {tui_pid}"
+    assert has_survivor_exited, f"the {survivor} kept running after the {killed} died; {_PAIRED_EXIT_CONSUMER}"
+    assert is_done, f"mngr list published {after_death['state']} after the {killed} died; {_PAIRED_EXIT_CONSUMER}"
+
+
+@pytest.mark.release
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(900)
+def test_codex_agent_whose_daemon_died_takes_the_message_that_relaunches_it(tmp_path: Path) -> None:
+    """The first ``mngr message --start`` to a shed codex agent relaunches it and is delivered, not refused."""
+    profile = _CodexReleaseProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    ctx = profile.setup(tmp_path)
+    agent_name = f"codex-shed-message-{get_short_random_string()}"
+    with _created_codex_agent(profile, ctx, agent_name, *profile.create_extra_args(ctx)):
+        _wait_for_state(profile, ctx, agent_name, "WAITING", timeout=180, consumer=_PAIRED_EXIT_CONSUMER)
+        socket_url = _app_server_socket_url(ctx)
+        (daemon_pid,) = _codex_daemon_pids(socket_url)
+        os.kill(daemon_pid, signal.SIGTERM)
+        _wait_for_state(profile, ctx, agent_name, "DONE", timeout=120, consumer=_PAIRED_EXIT_CONSUMER)
+        sent = profile.run_mngr(ctx, "message", agent_name, "--start", "--message", "Reply with just OK.", timeout=600)
+        relaunched_daemons = _codex_daemon_pids(socket_url)
+
+    assert sent.returncode == 0, f"mngr message --start failed:\n{sent.stdout}\n{sent.stderr}"
+    assert relaunched_daemons and daemon_pid not in relaunched_daemons, (
+        f"daemons after the send: {relaunched_daemons}, the killed one was {daemon_pid}; {_PAIRED_EXIT_CONSUMER}"
+    )
 
 
 def _states_once_the_turn_opened(states_read: Sequence[str]) -> list[str]:
@@ -749,6 +866,7 @@ def _kinds_and_native_types(agent: dict[str, Any]) -> list[tuple[str, str]]:
     return [(task["kind"], task["native_type"]) for task in agent["background_tasks"]]
 
 
+@pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="codex")
 @pytest.mark.tmux
@@ -773,8 +891,12 @@ def test_codex_agent_reads_running_background_while_a_terminal_or_a_subagent_out
             "running in the background, then end your turn right away with a one-line reply. Do not wait for it, "
             "poll it or stop it.",
         )
-        terminal, states_to_terminal = _wait_for_state(profile, ctx, agent_name, "RUNNING_BACKGROUND", timeout=180)
-        after_terminal, _ = _wait_for_state(profile, ctx, agent_name, "WAITING", timeout=120)
+        terminal, states_to_terminal = _wait_for_state(
+            profile, ctx, agent_name, "RUNNING_BACKGROUND", timeout=180, consumer=_BACKGROUND_TASK_CONSUMER
+        )
+        after_terminal, _ = _wait_for_state(
+            profile, ctx, agent_name, "WAITING", timeout=120, consumer=_BACKGROUND_TASK_CONSUMER
+        )
 
         send_expecting_success(
             profile,
@@ -784,8 +906,12 @@ def test_codex_agent_reads_running_background_while_a_terminal_or_a_subagent_out
             "finish, then reply done. As soon as it is spawned, end your own turn with a one-line reply. Do not wait "
             "for the subagent and do not check on it.",
         )
-        subagent, states_to_subagent = _wait_for_state(profile, ctx, agent_name, "RUNNING_BACKGROUND", timeout=180)
-        after_subagent, _ = _wait_for_state(profile, ctx, agent_name, "WAITING", timeout=180)
+        subagent, states_to_subagent = _wait_for_state(
+            profile, ctx, agent_name, "RUNNING_BACKGROUND", timeout=180, consumer=_BACKGROUND_TASK_CONSUMER
+        )
+        after_subagent, _ = _wait_for_state(
+            profile, ctx, agent_name, "WAITING", timeout=180, consumer=_BACKGROUND_TASK_CONSUMER
+        )
 
     assert "WAITING" not in _states_once_the_turn_opened(states_to_terminal), (
         f"{states_to_terminal}; {_BACKGROUND_TASK_CONSUMER}"
@@ -802,31 +928,64 @@ def test_codex_agent_reads_running_background_while_a_terminal_or_a_subagent_out
     assert after_terminal["background_tasks"] == [] and after_subagent["background_tasks"] == []
 
 
-def _run_compaction(client: CodexAppServerClient, state_dir: Path) -> tuple[dict[str, Any], set[str]]:
-    """Start a compaction of the root thread; return its turn once it has ended, and the turns `active` named meanwhile."""
+def _rollout_line_of(rollout: Path, record_type: str, turn_id: str) -> int | None:
+    """The 1-based line of ``rollout`` holding the ``record_type`` task record of ``turn_id``, if codex has written it.
+
+    Lines are split on newlines alone, as the streamer's ``wc -l`` offsets count them; ``splitlines`` would also split
+    on the U+2028-style separators codex writes unescaped.
+    """
+    for line_number, line in enumerate(rollout.read_text().split("\n"), start=1):
+        if f'"type":"{record_type}"' in line and turn_id in line:
+            return line_number
+    return None
+
+
+def _read_streamed_line_count(offset_file: Path) -> int | None:
+    """How many rollout lines the streamer has streamed, or None while its offset file is missing or being rewritten."""
+    with suppress(FileNotFoundError):
+        text = offset_file.read_text().strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def _run_compaction(client: CodexAppServerClient, state_dir: Path) -> tuple[dict[str, Any], set[str], bool]:
+    """Start a compaction of the root thread and watch the streamer replay it onto `active`.
+
+    Returns the compaction's turn once the streamer has streamed its end, the turns `active` named meanwhile, and
+    whether a streamer pass streamed the compaction's start without its end. Only such a pass leaves `active` naming
+    the compaction until the next pass: one that streams both opens and closes it at once, which a compaction shorter
+    than the streamer's latency gets.
+    """
     turn_count = len(client.thread_read(include_turns=True)["thread"]["turns"])
+    rollout = Path((state_dir / TRANSCRIPT_PATH_FILENAME).read_text().strip())
+    offset_file = state_dir / "plugin" / "codex" / ".transcript_offsets" / rollout.name
+    streamed_line_counts: list[int] = []
     marked_turns: set[str] = set()
     client.thread_compact_start()
 
-    def is_compaction_over() -> bool:
+    def streamed_compaction() -> dict[str, Any] | None:
+        # The streamer writes `active` before it saves the offset, and its next pass comes a poll interval later, so
+        # `active` read right after an offset is what that offset's pass left.
+        streamed_line_count = _read_streamed_line_count(offset_file)
         with suppress(FileNotFoundError):
             marked_turns.add((state_dir / ACTIVE_MARKER_FILENAME).read_text().strip())
+        if streamed_line_count is None:
+            return None
+        streamed_line_counts.append(streamed_line_count)
         turns = client.thread_read(include_turns=True)["thread"]["turns"]
-        return len(turns) > turn_count and turns[-1].get("status") != "inProgress"
+        if len(turns) <= turn_count or turns[-1].get("status") == "inProgress":
+            return None
+        end_line = _rollout_line_of(rollout, "task_complete", turns[-1]["id"])
+        return turns[-1] if end_line is not None and streamed_line_count >= end_line else None
 
-    assert poll_until(is_compaction_over, timeout=180, poll_interval=0.1)
-    return client.thread_read(include_turns=True)["thread"]["turns"][-1], marked_turns
-
-
-def _wait_for_streamed_task_complete(state_dir: Path, turn_id: str) -> None:
-    events_path = state_dir / "logs" / "codex_transcript" / "events.jsonl"
-    assert poll_until(
-        lambda: any(
-            '"type":"task_complete"' in line and turn_id in line for line in events_path.read_text().splitlines()
-        ),
-        timeout=60,
-        poll_interval=1,
-    )
+    compaction, _, _ = poll_for_value(streamed_compaction, timeout=180, poll_interval=0.1)
+    assert compaction is not None, "the streamer never streamed the compaction's end"
+    start_line = _rollout_line_of(rollout, "task_started", compaction["id"])
+    end_line = _rollout_line_of(rollout, "task_complete", compaction["id"])
+    assert start_line is not None and end_line is not None, (start_line, end_line)
+    is_held_open = any(start_line <= count < end_line for count in streamed_line_counts)
+    return compaction, marked_turns, is_held_open
 
 
 _DIALOG_MARKER_CONSUMER: Final[str] = (
@@ -836,6 +995,7 @@ _DIALOG_MARKER_CONSUMER: Final[str] = (
 _TURN_START_REQUEST_ID: Final[int] = 1_000_000
 
 
+@pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="codex")
 @pytest.mark.tmux

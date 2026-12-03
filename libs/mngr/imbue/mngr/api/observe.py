@@ -37,6 +37,7 @@ from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
+from imbue.mngr.api.activity_events import ACTIVITY_EVENT_SOURCE
 from imbue.mngr.api.discovery_aggregator import AggregatorDelta
 from imbue.mngr.api.discovery_aggregator import DiscoveryStateAggregator
 from imbue.mngr.api.discovery_events import DiscoveryErrorEvent
@@ -68,7 +69,6 @@ from imbue.mngr.utils.thread_cleanup import start_mngr_thread
 
 OBSERVE_EVENT_SOURCE: Final[EventSource] = EventSource("mngr/agents")
 AGENT_STATES_EVENT_SOURCE: Final[EventSource] = EventSource("mngr/agent_states")
-ACTIVITY_EVENT_SOURCE: Final[EventSource] = EventSource("mngr/activity")
 OBSERVE_LOCK_FILENAME: Final[str] = "observe_lock"
 FULL_STATE_INTERVAL_SECONDS: Final[float] = 300.0
 _OBSERVE_EVENTS_ROTATION_BYTES: Final[int] = 50 * 1024 * 1024

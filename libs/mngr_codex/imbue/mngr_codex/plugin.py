@@ -106,6 +106,7 @@ from imbue.mngr.agents.upgrade import build_shared_shell_lib_files
 from imbue.mngr.agents.upgrade import is_hooks_value_well_formed
 from imbue.mngr.agents.upgrade import parse_json_object_input
 from imbue.mngr.agents.upgrade import read_stored_launch_command
+from imbue.mngr.api.activity_events import record_agent_started
 from imbue.mngr.api.preservation import PreservedItem
 from imbue.mngr.api.preservation import adopt_sessions
 from imbue.mngr.api.preservation import build_transcript_preserved_items
@@ -127,6 +128,7 @@ from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.errors import SendMessageError
 from imbue.mngr.errors import UserInputError
 from imbue.mngr.hosts.common import classify_waiting_reason
+from imbue.mngr.hosts.common import find_first_pane_info
 from imbue.mngr.hosts.common import symlink_on_host
 from imbue.mngr.hosts.tmux import PANE_SESSION_ID_SHELL_EXPRESSION
 from imbue.mngr.hosts.tmux import PANE_SESSION_NAME_SHELL_EXPRESSION
@@ -235,8 +237,19 @@ _APP_SERVER_WINDOW_NAME: Final[str] = "codex-app-server"
 
 # The start of the command that spawns the app-server window, targeting the session of the pane
 # the launch command runs in, read when it runs. The stored launch command outlives a rename, so
-# one that named the session would spawn into a gone session and leave the TUI no daemon.
+# one that named the session would spawn into a gone session and leave the TUI no daemon. The
+# window is told the TUI's pane, so that the daemon's exit can end the TUI.
 _APP_SERVER_WINDOW_SPAWN_PREFIX: Final[str] = (
+    f"_MNGR_SESSION_ID={PANE_SESSION_ID_SHELL_EXPRESSION}; "
+    + 'tmux new-window -d -e "_MNGR_TUI_PANE_ID=$TMUX_PANE" -t "${_MNGR_SESSION_ID}:" '
+    + f"-n {shlex.quote(_APP_SERVER_WINDOW_NAME)}"
+)
+
+# The spawn as launch commands stored it before the window was told the TUI's pane.
+# CLEANUP: drop this, _EXECED_DAEMON_ENV, _DAEMON_LOG_REDIRECT_PATTERN and _TUI_GROUP_END_PATTERN
+# (and their rewrites in upgrade_app_server_window_spawn) once every codex agent created before the
+# daemon and the TUI ended each other has been started on an mngr that upgrades it (or destroyed).
+_TUI_PANELESS_APP_SERVER_WINDOW_SPAWN_PREFIX: Final[str] = (
     f"_MNGR_SESSION_ID={PANE_SESSION_ID_SHELL_EXPRESSION}; "
     + 'tmux new-window -d -t "${_MNGR_SESSION_ID}:" '
     + f"-n {shlex.quote(_APP_SERVER_WINDOW_NAME)}"
@@ -249,6 +262,32 @@ _APP_SERVER_WINDOW_SPAWN_PREFIX: Final[str] = (
 _SESSION_NAMING_APP_SERVER_WINDOW_SPAWN_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"tmux new-window -d -t (?:'[^']*'|[^\s'\"$]+) -n {re.escape(shlex.quote(_APP_SERVER_WINDOW_NAME))}"
 )
+
+# When the daemon exits (a memory shed, a crash), its window ends the TUI it served: SIGTERM to a
+# codex process that is a child or a grandchild of the TUI's pane shell (an npm install's codex runs
+# under ``node .../codex.js``). The TUI would otherwise sit at "Reconnecting to server..."
+# for good, and with its process gone the agent reads DONE as soon as the pid watch notices, rather
+# than at the next full read of the host. Double quotes only, as it rides inside the single-quoted
+# daemon command. A ``tmux kill-session`` (stop, restart) takes the window's shell down before it
+# gets here, so a restart's new TUI is never signalled.
+_END_TUI_AFTER_DAEMON_EXIT: Final[str] = (
+    '__mngr_tui_shell=$(tmux display-message -p -t "$_MNGR_TUI_PANE_ID" "#{pane_pid}") '
+    + '&& for __mngr_pid in "$__mngr_tui_shell" $(pgrep -P "$__mngr_tui_shell"); '
+    + 'do pkill -TERM -P "$__mngr_pid" -x codex; done'
+)
+
+# When the TUI exits (a memory shed, the user quitting it), the primary window then closes the
+# daemon's window, so a daemon nothing can reach no longer holds its memory until the next restart.
+_CLOSE_DAEMON_WINDOW_AFTER_TUI_EXIT: Final[str] = (
+    'tmux kill-window -t "${_MNGR_SESSION_ID}:=' + _APP_SERVER_WINDOW_NAME + '" 2>/dev/null'
+)
+
+# The pieces of a launch command stored before the daemon and the TUI ended each other: the
+# daemon ``exec``ed in its window, its window's command ending at the daemon log redirect, and
+# the primary window's command group ending at the TUI.
+_EXECED_DAEMON_ENV: Final[str] = "&& exec env CODEX_HOME="
+_DAEMON_LOG_REDIRECT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(> \S*app_server\.log 2>&1)'")
+_TUI_GROUP_END_PATTERN: Final[re.Pattern[str]] = re.compile(r"; fi ; \}$")
 
 # Turns on codex's hooks, off by default, in the daemon, where turns and so hooks run; each hook fires once trusted.
 _DAEMON_HOOK_FLAGS: Final[str] = "--enable hooks"
@@ -289,6 +328,11 @@ _ROLLOUT_MATERIALIZE_TIMEOUT_SECONDS: Final[float] = 5.0
 
 # The ``ThreadStatus`` tag that means a turn is in flight, including one parked on an approval.
 _THREAD_STATUS_ACTIVE: Final[str] = "active"
+
+# The states the shared probe reports when the visible TUI is still running in the primary window.
+_LIVE_TUI_PROBE_STATES: Final[frozenset[AgentLifecycleState]] = frozenset(
+    {AgentLifecycleState.RUNNING, AgentLifecycleState.RUNNING_BACKGROUND, AgentLifecycleState.WAITING}
+)
 
 # The states the shared probe reports for a live agent with no turn marker.
 _TURNLESS_PROBE_STATES: Final[frozenset[AgentLifecycleState]] = frozenset(
@@ -401,8 +445,20 @@ class CodexUpdatePolicy(UpperCaseStrEnum):
 
 @pure
 def upgrade_app_server_window_spawn(command: str) -> str:
-    """Return ``command`` with an app-server window spawn that names its session rewritten to read it at run time."""
-    return _SESSION_NAMING_APP_SERVER_WINDOW_SPAWN_PATTERN.sub(lambda _match: _APP_SERVER_WINDOW_SPAWN_PREFIX, command)
+    """Return ``command`` with its app-server window spawn rewritten to this mngr's.
+
+    An older spawn named its session (now read at run time), and before that did not couple the
+    daemon and the TUI (now each one's exit ends the other).
+    """
+    upgraded = _SESSION_NAMING_APP_SERVER_WINDOW_SPAWN_PATTERN.sub(
+        lambda _match: _APP_SERVER_WINDOW_SPAWN_PREFIX, command
+    )
+    upgraded = upgraded.replace(_TUI_PANELESS_APP_SERVER_WINDOW_SPAWN_PREFIX, _APP_SERVER_WINDOW_SPAWN_PREFIX)
+    upgraded = upgraded.replace(_EXECED_DAEMON_ENV, "&& env CODEX_HOME=")
+    upgraded = _DAEMON_LOG_REDIRECT_PATTERN.sub(
+        lambda match: f"{match.group(1)}; {_END_TUI_AFTER_DAEMON_EXIT}'", upgraded
+    )
+    return _TUI_GROUP_END_PATTERN.sub(lambda _match: f"; fi; {_CLOSE_DAEMON_WINDOW_AFTER_TUI_EXIT} ; }}", upgraded)
 
 
 def _load_codex_resource_script(filename: str) -> str:
@@ -586,8 +642,9 @@ class CodexAgent(
     path for programmatic workflows).
 
     The lifecycle state comes from the shared probe over the ``active`` and
-    ``permissions_waiting`` markers codex's hooks and the transcript streamer keep; the
-    ``--remote`` window's life is tied to the daemon, so a dead daemon reads STOPPED.
+    ``permissions_waiting`` markers codex's hooks and the transcript streamer keep. A
+    ``--remote`` TUI outlives its daemon (it keeps reconnecting), so an agent whose daemon
+    window is gone reads DONE even while the TUI runs.
 
     This class subclasses ``BaseAgent`` directly (not ``SendKeysAgent`` / ``InteractiveTuiAgent``)
     because codex is driven over the app-server and sends nothing through the send-keys /
@@ -600,8 +657,14 @@ class CodexAgent(
     fixed_process_name: ClassVar[str | None] = "codex"
 
     def probe_lifecycle_from_snapshot(self, lifecycle_snapshot: HostLifecycleSnapshot | None) -> LifecycleProbeResult:
-        """The shared probe, or for an agent whose hooks keep no turn marker, the turn its daemon reports."""
+        """The shared probe, DONE when the TUI outlived its daemon, or for an agent whose hooks keep no turn marker, the turn its daemon reports."""
         probe = super().probe_lifecycle_from_snapshot(lifecycle_snapshot)
+        if (
+            probe.state in _LIVE_TUI_PROBE_STATES
+            and lifecycle_snapshot is not None
+            and not self._is_app_server_window_live(lifecycle_snapshot)
+        ):
+            return LifecycleProbeResult(state=AgentLifecycleState.DONE)
         if probe.state not in _TURNLESS_PROBE_STATES:
             return probe
         activity = self._read_daemon_turn_without_turn_hook()
@@ -609,6 +672,17 @@ class CodexAgent(
             return probe
         state = AgentLifecycleState.WAITING if activity.is_blocked else AgentLifecycleState.RUNNING
         return LifecycleProbeResult(state=state, pid=probe.pid)
+
+    def _is_app_server_window_live(self, lifecycle_snapshot: HostLifecycleSnapshot) -> bool:
+        """Whether the agent's session still holds its daemon's window, with a pane that has not exited."""
+        session_name = self._find_session_name(lifecycle_snapshot)
+        if session_name is None:
+            return False
+        pane_info = find_first_pane_info(lifecycle_snapshot.panes, session_name, _APP_SERVER_WINDOW_NAME)
+        if pane_info is None:
+            return False
+        is_pane_dead = pane_info.split("|", 1)[0] == "1"
+        return not is_pane_dead
 
     def is_blocked_on_dialog(self) -> bool:
         """Whether codex's hooks recorded an approval or a question the root thread's turn waits on."""
@@ -700,7 +774,7 @@ class CodexAgent(
     def wait_for_ready_signal(
         self, is_readiness_awaited: bool, start_action: Callable[[], None], timeout: float | None = None
     ) -> None:
-        """Launch the agent, then (when awaited) block until the app-server is ready.
+        """Launch the agent, then block until it can take input.
 
         Readiness is a successful JSON-RPC handshake with the daemon: a WebSocket
         connect plus ``initialize`` on the per-agent socket. This replaces the
@@ -710,7 +784,15 @@ class CodexAgent(
         primary window independently waits for the socket, so ordering is irrelevant.
 
         Callers pass ``is_readiness_awaited=True`` on create and ``False`` on
-        start/resume. The signature is unchanged from ``AgentInterface``. On create,
+        start/resume. A start/resume waits for the daemon's handshake and, on a local host, for
+        the TUI to open its conversation (a turn sent while the TUI resumes its thread is
+        aborted), so a message sent right after it (``mngr message --start``, a chat send's
+        revive) is taken. A TUI that never opens its conversation is logged, and the start
+        goes ahead without it. On a local host it then records an activity event
+        (``record_agent_started``) so a running ``mngr observe`` re-reads the host and watches
+        the new TUI, which no codex hook tells it about. It does not wait for the hook trust
+        step, which delivery does not depend on and which launch commands from before that
+        step never log. On create,
         once the daemon is ready, mngr establishes+materializes+persists the ONE root
         conversation (see :meth:`_establish_root_conversation`) -- the app-server
         analogue of the session file a TUI agent gets for free at launch. On a local host,
@@ -719,26 +801,39 @@ class CodexAgent(
         as the daemon) and for the TUI to attach (see :meth:`_wait_for_tui_attached`).
         """
         start_action()
+        timeout_seconds = timeout if timeout is not None else self.get_ready_timeout_seconds()
         if is_readiness_awaited:
-            timeout_seconds = timeout if timeout is not None else self.get_ready_timeout_seconds()
             deadline = time.monotonic() + timeout_seconds
             self._wait_for_app_server_ready(timeout_seconds)
             self._establish_root_conversation()
             if self.host.is_local:
                 self._wait_for_hooks_trusted(_seconds_until(deadline))
                 self._wait_for_tui_attached()
+        else:
+            deadline = time.monotonic() + timeout_seconds
+            self._wait_for_app_server_ready(timeout_seconds)
+            if self.host.is_local:
+                try:
+                    self._wait_for_tui_conversation_loaded(_seconds_until(deadline))
+                except AgentStartError as error:
+                    logger.warning("starting codex agent {} without its TUI: {}", self.name, error.reason)
+                record_agent_started(self.host, self.id)
 
     def get_ready_signal_paths(self) -> tuple[Path, ...]:
         return (Path(_HOOK_TRUST_LOG_FILENAME),)
 
     def wait_for_ready_after_restart(self, timeout: float) -> None:
-        """The daemon, the launch's hook trust, then on a local host the TUI's conversation loaded in the daemon, all within ``timeout``; raises AgentStartError."""
+        """The daemon, the launch's hook trust, then on a local host the TUI's conversation loaded in the daemon, all within ``timeout``; raises AgentStartError.
+
+        On a local host it then records an activity event, as a start does (see ``wait_for_ready_signal``).
+        """
         deadline = time.monotonic() + timeout
         with log_span("Waiting for codex's app-server, hook trust and TUI after a restart (timeout={}s)", timeout):
             self._wait_for_app_server_ready(timeout)
             self._wait_for_hooks_trusted(_seconds_until(deadline))
             if self.host.is_local:
                 self._wait_for_tui_conversation_loaded(_seconds_until(deadline))
+                record_agent_started(self.host, self.id)
 
     def _wait_for_hooks_trusted(self, timeout: float) -> None:
         """Wait for the launch's hook trust step to log its outcome; raises AgentStartError unless its last line says it trusted the hooks."""
@@ -1759,11 +1854,12 @@ class CodexAgent(
            ``codex``).
 
         The daemon window runs ``codex app-server --listen unix://<sock>`` under the
-        per-agent ``CODEX_HOME``; ``codex --remote`` exits when that daemon dies (lost
-        connection), so the primary window's liveness tracks the daemon's -- daemon
-        death takes the TUI window down and mngr reports the agent stopped (no
-        auto-respawn; ``mngr start`` relaunches both). This is what lets process
-        presence alone answer STOPPED without any marker.
+        per-agent ``CODEX_HOME``. ``codex --remote`` does not exit when its daemon dies (it
+        keeps trying to reconnect), so each window ends the other: the daemon's window ends the
+        TUI once the daemon exits, and the primary window closes the daemon's window once the TUI
+        exits. Either way the agent reads DONE (no auto-respawn; a send or ``mngr start --restart``
+        relaunches both). The lifecycle probe also reads a missing daemon window as DONE, for a
+        TUI the daemon's window could not end.
 
         The supervisor clears the turn and dialog markers a previous process left. The
         process-start stamp is retained (the system_interface activity tracker uses its
@@ -1805,8 +1901,8 @@ class CodexAgent(
         prepare_socket_cmd = f"mkdir -p -m 700 {shlex.quote(str(socket_path.parent))} && rm -f {quoted_socket}"
 
         # The daemon runs as the foreground process of a detached sidecar window in the
-        # SAME session, so `tmux kill-session` reaps it. `exec` replaces the wrapper shell
-        # so the window's process IS codex (clean death -> the window closes).
+        # SAME session, so `tmux kill-session` reaps it. It is not `exec`ed: the window's
+        # shell outlives it to end the TUI (_END_TUI_AFTER_DAEMON_EXIT), then the window closes.
         #
         # The daemon is where TURNS run, so it is where codex fires its hooks (the
         # UserPromptSubmit marker writer that records the live rollout path, the PreToolUse
@@ -1826,8 +1922,8 @@ class CodexAgent(
         # in that prefix or the ``cd``.
         daemon_log = shlex.quote(str(self._get_agent_dir() / "app_server.log"))
         daemon_cmd = (
-            f"{{ {source_env_prefix}{cd_cmd} && exec {daemon_env} {base}{extra_str} "
-            f"{self._build_daemon_invocation()} ; }} > {daemon_log} 2>&1"
+            f"{{ {source_env_prefix}{cd_cmd} && {daemon_env} {base}{extra_str} "
+            f"{self._build_daemon_invocation()} ; }} > {daemon_log} 2>&1; {_END_TUI_AFTER_DAEMON_EXIT}"
         )
         spawn_daemon_cmd = f"{_APP_SERVER_WINDOW_SPAWN_PREFIX} {shlex.quote(daemon_cmd)}"
 
@@ -1873,7 +1969,8 @@ class CodexAgent(
         return CommandString(
             f"{background_cmd} {mkdir_cmd} && {cd_cmd} "
             f"&& {{ {process_started_cmd}; {clear_hook_trust_log_cmd}; {prepare_socket_cmd}; "
-            f"{spawn_daemon_cmd}; {wait_for_socket_cmd}; {trust_hooks_cmd}; {wait_for_root_id_cmd}; {remote_cmd} ; }}"
+            f"{spawn_daemon_cmd}; {wait_for_socket_cmd}; {trust_hooks_cmd}; {wait_for_root_id_cmd}; {remote_cmd}; "
+            f"{_CLOSE_DAEMON_WINDOW_AFTER_TUI_EXIT} ; }}"
         )
 
     def on_after_provisioning(
