@@ -13,10 +13,9 @@ from imbue.imbue_common.logging import log_call
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.mngr.api.find import AgentMatch
-from imbue.mngr.api.find import ensure_agent_started
 from imbue.mngr.api.find import ensure_host_started
 from imbue.mngr.api.find import group_agents_by_host
-from imbue.mngr.api.find import revive_done_agent
+from imbue.mngr.api.find import start_agent_for_delivery
 from imbue.mngr.api.providers import get_provider_instance
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import AgentLifecycleUnknownError
@@ -365,9 +364,7 @@ def _send_message_to_agent(
     # has no tmux session at all; DONE has a lingering session whose agent process
     # already exited (a ctrl-c, a crash, or an OOM shed leaves tmux holding the
     # pane open on a bare shell). In both cases there is no agent to deliver to, so
-    # a raw send would just type the message into a dead shell and silently lose
-    # it. A DONE husk must be torn down before the relaunch actually happens
-    # (revive_done_agent), whereas a STOPPED agent just needs a plain start.
+    # a raw send would just type the message into a dead shell and silently lose it.
     try:
         lifecycle_state = agent.get_lifecycle_state()
     except MngrError as e:
@@ -391,10 +388,7 @@ def _send_message_to_agent(
     if lifecycle_state in (AgentLifecycleState.STOPPED, AgentLifecycleState.DONE):
         if is_start_desired:
             try:
-                if lifecycle_state == AgentLifecycleState.DONE:
-                    revive_done_agent(agent, host)
-                else:
-                    ensure_agent_started(agent, host, is_start_desired=True)
+                start_agent_for_delivery(agent, host, lifecycle_state)
             except MngrError as e:
                 error_msg = str(e)
                 # The agent was stopped and would not start, so there is nothing to type into.

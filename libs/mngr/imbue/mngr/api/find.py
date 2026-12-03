@@ -1,6 +1,8 @@
 from collections.abc import Collection
+from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 from typing import NoReturn
@@ -399,7 +401,8 @@ def ensure_agent_started(agent: AgentInterface, host: OnlineHostInterface, is_st
     for one that is running, below) and otherwise left as it is.
 
     Purely additive: ``start_agents`` no-ops on an existing tmux session, so a DONE
-    agent's lingering session (and its pane content) is left exactly as it was.
+    agent's lingering session (and its pane content) is left exactly as it was, and
+    no readiness wait follows, since nothing was launched to become ready.
     Callers that need a DONE agent actually relaunched (e.g. to deliver a message)
     must use ``revive_done_agent`` instead.
 
@@ -413,6 +416,10 @@ def ensure_agent_started(agent: AgentInterface, host: OnlineHostInterface, is_st
         return
     if lifecycle_state not in RUNNING_AGENT_LIFECYCLE_STATES:
         if is_start_desired:
+            if lifecycle_state == AgentLifecycleState.DONE:
+                logger.info("Agent {} is DONE; leaving its lingering session as it is", agent.name)
+                start_agents_locked(host, [agent.id], is_restart=False)
+                return
             if lifecycle_state == AgentLifecycleState.UNKNOWN:
                 logger.info("Could not read whether agent {} is running; starting it if it is not", agent.name)
             else:
@@ -447,19 +454,43 @@ def start_agents_locked(host: OnlineHostInterface, agent_ids: Sequence[AgentId],
     first -- destructive: each agent's lingering session and every window in it are
     killed.
     """
+    with _start_lock(host, agent_ids):
+        if is_restart:
+            with log_span("Stopping {} agent(s) for restart", len(agent_ids)):
+                host.stop_agents(agent_ids)
+
+        with log_span("Starting {} agent(s)", len(agent_ids)):
+            host.start_agents(agent_ids)
+
+
+def restart_done_agent_locked(host: OnlineHostInterface, agent: AgentInterface) -> None:
+    """Stop-then-start ``agent`` under the host's lock if it still reads DONE once the lock is held.
+
+    Two callers that each read DONE (two sends to an agent the memory guard shed) would otherwise both
+    restart it, the second killing the agent the first had just brought back. Reading the state again
+    inside the lock makes the later caller see the relaunched agent, and its start is then the additive
+    one: a no-op for the running agent.
+    """
+    with _start_lock(host, [agent.id]):
+        if agent.get_lifecycle_state() == AgentLifecycleState.DONE:
+            with log_span("Stopping agent {} for restart", agent.name):
+                host.stop_agents([agent.id])
+        else:
+            logger.info("Agent {} is no longer DONE; leaving it running instead of restarting it", agent.name)
+        with log_span("Starting agent {}", agent.name):
+            host.start_agents([agent.id])
+
+
+@contextmanager
+def _start_lock(host: OnlineHostInterface, agent_ids: Sequence[AgentId]) -> Generator[None, None, None]:
+    """Hold the host's cooperative lock for a (re)launch of ``agent_ids``, after checking gc has not removed them."""
     try:
         with host.lock_cooperatively(timeout_seconds=START_HOST_LOCK_TIMEOUT_SECONDS):
             for agent_id in agent_ids:
                 agent_state_dir = get_agent_state_dir_path(host.host_dir, agent_id)
                 if not host.path_exists(agent_state_dir):
                     raise AgentNotFoundOnHostError(agent_id, host.id)
-
-            if is_restart:
-                with log_span("Stopping {} agent(s) for restart", len(agent_ids)):
-                    host.stop_agents(agent_ids)
-
-            with log_span("Starting {} agent(s)", len(agent_ids)):
-                host.start_agents(agent_ids)
+            yield
     except LockNotHeldError as e:
         agent_id_list = ", ".join(str(agent_id) for agent_id in agent_ids)
         raise LockNotHeldError(
@@ -476,7 +507,8 @@ def revive_done_agent(agent: AgentInterface, host: OnlineHostInterface) -> None:
     (e.g. after a ctrl-c, a crash, or an OOM shed). ``start_agents``
     short-circuits on an existing session, so truly reviving the agent requires
     tearing the husk down first -- the same locked stop-then-start that
-    ``mngr start --restart`` performs. The teardown is destructive (it kills the
+    ``mngr start --restart`` performs, skipped (``restart_done_agent_locked``) for an
+    agent another caller already relaunched. The teardown is destructive (it kills the
     lingering session and every window in it), so callers that only need the
     husk's pane content (e.g. ``capture``) must use ``ensure_agent_started``
     instead, which leaves an existing session untouched.
@@ -484,9 +516,25 @@ def revive_done_agent(agent: AgentInterface, host: OnlineHostInterface) -> None:
     logger.info("Agent {} is DONE with a lingering tmux session; restarting it", agent.name)
     agent.wait_for_ready_signal(
         is_readiness_awaited=False,
-        start_action=lambda: start_agents_locked(host, [agent.id], is_restart=True),
+        start_action=lambda: restart_done_agent_locked(host, agent),
         timeout=agent.get_ready_timeout_seconds(),
     )
+
+
+def start_agent_for_delivery(
+    agent: AgentInterface, host: OnlineHostInterface, lifecycle_state: AgentLifecycleState
+) -> None:
+    """Bring an agent up so a message can be delivered to it, given the lifecycle state the caller just read.
+
+    A DONE agent is relaunched with its lingering session torn down (``revive_done_agent``),
+    since a plain start leaves that session as it is and so would leave nothing to deliver to.
+    Every other state gets the additive ``ensure_agent_started``: a start for a STOPPED or
+    unreadable agent, a no-op for a running one.
+    """
+    if lifecycle_state == AgentLifecycleState.DONE:
+        revive_done_agent(agent, host)
+    else:
+        ensure_agent_started(agent, host, is_start_desired=True)
 
 
 class AgentMatch(FrozenModel):

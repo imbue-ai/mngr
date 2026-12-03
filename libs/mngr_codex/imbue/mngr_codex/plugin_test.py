@@ -90,7 +90,11 @@ from imbue.mngr_codex.codex_config import serialize_codex_hooks
 from imbue.mngr_codex.plugin import CodexAgent
 from imbue.mngr_codex.plugin import CodexAgentConfig
 from imbue.mngr_codex.plugin import CodexUpdatePolicy
+from imbue.mngr_codex.plugin import _APP_SERVER_WINDOW_NAME
 from imbue.mngr_codex.plugin import _APP_SERVER_WINDOW_SPAWN_PREFIX
+from imbue.mngr_codex.plugin import _CLOSE_DAEMON_WINDOW_AFTER_TUI_EXIT
+from imbue.mngr_codex.plugin import _END_TUI_AFTER_DAEMON_EXIT
+from imbue.mngr_codex.plugin import _TUI_PANELESS_APP_SERVER_WINDOW_SPAWN_PREFIX
 from imbue.mngr_codex.plugin import _app_server_client_version
 from imbue.mngr_codex.plugin import _resolve_adopt_session
 from imbue.mngr_codex.plugin import _session_id_from_rollout_path
@@ -753,8 +757,10 @@ def _codex_pane_agent(
     transport: _ScriptedTransport,
     *,
     hooks_json_text: str | None = None,
+    # The daemon window's ``dead|command|pid``, or None for a session whose daemon window is gone.
+    daemon_pane_info: str | None = "0|codex|4243",
 ) -> CodexAgent:
-    """A codex agent whose host lists its primary window running codex, with the given ``hooks.json``.
+    """A codex agent whose host lists its primary window running codex and its daemon window, with the given ``hooks.json``.
 
     ``hooks_json_text`` defaults to the hooks mngr provisions; the agent's daemon answers on ``transport``.
     """
@@ -762,7 +768,7 @@ def _codex_pane_agent(
 
     class _CodexPaneHost(Host):
         def read_lifecycle_snapshot(self) -> HostLifecycleSnapshot | None:
-            return HostLifecycleSnapshot(panes=tuple(panes), ps_output="4242 1 codex\n")
+            return HostLifecycleSnapshot(panes=tuple(panes), ps_output="4242 1 codex\n4243 1 codex\n")
 
     class _DaemonCodexAgent(CodexAgent):
         def _connect_app_server_transport(self) -> AppServerTransport:
@@ -784,6 +790,15 @@ def _codex_pane_agent(
             pane_info="0|codex|4242",
         )
     )
+    if daemon_pane_info is not None:
+        panes.append(
+            TmuxPaneListing(
+                session_name=agent.session_name,
+                session_agent_id=str(agent.id),
+                window_name=_APP_SERVER_WINDOW_NAME,
+                pane_info=daemon_pane_info,
+            )
+        )
     agent.host.write_text_file(
         get_codex_hooks_path(agent._get_codex_home()),
         serialize_codex_hooks(build_codex_hooks_config()) if hooks_json_text is None else hooks_json_text,
@@ -956,6 +971,33 @@ def test_an_agent_whose_hooks_predate_the_turn_hook_is_not_read_from_its_daemon_
     assert transport.sent == []
 
 
+@pytest.mark.parametrize(
+    ("hooks_json_text", "daemon_pane_info"),
+    [
+        pytest.param(None, None, id="daemon_window_gone"),
+        pytest.param(None, "1|codex|4243", id="daemon_pane_exited"),
+        pytest.param(_HOOKS_BEFORE_THE_TURN_HOOK_TEXT, None, id="hooks_predate_the_turn_hook"),
+    ],
+)
+def test_a_codex_agent_whose_tui_outlived_its_daemon_reads_done(
+    hooks_json_text: str | None,
+    daemon_pane_info: str | None,
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+) -> None:
+    """The ``--remote`` TUI keeps reconnecting after its daemon dies, so the TUI alone must not read as a live agent."""
+    transport = _status_transport({"type": "active", "activeFlags": []}, _TURN_IN_FLIGHT)
+    agent = _codex_pane_agent(
+        local_provider, tmp_path, transport, hooks_json_text=hooks_json_text, daemon_pane_info=daemon_pane_info
+    )
+    _write_markers(agent, is_active=True, is_dialog_open=False, has_record=False)
+
+    probe = agent.probe_lifecycle()
+
+    assert (probe.state, probe.pid) == (AgentLifecycleState.DONE, None)
+    assert transport.sent == []
+
+
 def test_status_probe_never_starts_a_thread(local_provider: LocalProviderInstance, tmp_path: Path) -> None:
     """With no root thread loadable, a status probe returns None and starts nothing.
 
@@ -1102,6 +1144,22 @@ def test_upgrade_stored_command_rewrites_every_session_name_an_older_mngr_stored
     assert codex_agent.upgrade_stored_command(stored_by_older_mngr) == current
 
 
+def test_upgrade_stored_command_couples_the_daemon_and_the_tui_of_a_command_an_older_mngr_stored(
+    codex_agent: CodexAgent,
+) -> None:
+    current = str(codex_agent.assemble_command(codex_agent.host, (), None))
+    # The same command as an mngr stored it before each window's exit ended the other: the daemon
+    # exec'd in a window not told the TUI's pane, and nothing after the TUI.
+    stored_by_older_mngr = (
+        current.replace(_APP_SERVER_WINDOW_SPAWN_PREFIX, _TUI_PANELESS_APP_SERVER_WINDOW_SPAWN_PREFIX)
+        .replace("&& env CODEX_HOME=", "&& exec env CODEX_HOME=", 1)
+        .replace(f"; {_END_TUI_AFTER_DAEMON_EXIT}", "")
+        .replace(f"; {_CLOSE_DAEMON_WINDOW_AFTER_TUI_EXIT} ; }}", " ; }")
+    )
+    assert stored_by_older_mngr != current
+    assert codex_agent.upgrade_stored_command(CommandString(stored_by_older_mngr)) == current
+
+
 def test_assemble_command_launches_both_windows(codex_agent: CodexAgent) -> None:
     """The primary window runs the visible `--remote` TUI; a detached sidecar runs the daemon."""
     command = str(codex_agent.assemble_command(codex_agent.host, (), None))
@@ -1244,12 +1302,11 @@ def _make_remote_codex_agent(
     )
 
 
-def test_wait_for_ready_signal_runs_start_action_and_skips_wait_when_not_awaited(
-    codex_agent: CodexAgent,
-) -> None:
+def test_wait_for_ready_signal_on_a_start_also_waits_for_the_daemon(codex_agent: CodexAgent) -> None:
+    """A start waits for the daemon too, so a message sent right after it does not find the socket missing."""
     calls: list[str] = []
-    codex_agent.wait_for_ready_signal(False, lambda: calls.append("started"))
-    # start_action ran; no readiness wait was performed (nothing to connect to).
+    with pytest.raises(AgentStartError):
+        codex_agent.wait_for_ready_signal(False, lambda: calls.append("started"), timeout=0.3)
     assert calls == ["started"]
 
 
@@ -1434,9 +1491,9 @@ def _restarted_codex_agent(
     tmp_path: Path,
     loaded_thread_ids_by_connection: Sequence[Sequence[str]],
     transports: list[_ScriptedTransport],
-    hook_trust_log: str = _HOOKS_TRUSTED_LOG,
+    hook_trust_log: str | None = _HOOKS_TRUSTED_LOG,
 ) -> CodexAgent:
-    """A codex agent whose daemon is ready, whose launch logged ``hook_trust_log``, and whose nth connection lists the nth loaded threads, the last from then on."""
+    """A codex agent whose daemon is ready, whose launch logged ``hook_trust_log`` (nothing when None), and whose nth connection lists the nth loaded threads, the last from then on."""
 
     class _RestartedCodexAgent(CodexAgent):
         def _wait_for_app_server_ready(self, timeout: float) -> None:
@@ -1451,7 +1508,8 @@ def _restarted_codex_agent(
             return transport
 
     agent = make_codex_agent(_RestartedCodexAgent, local_provider, tmp_path, CodexAgentConfig(), is_auto_approve=True)
-    _write_hook_trust_log(agent, hook_trust_log)
+    if hook_trust_log is not None:
+        _write_hook_trust_log(agent, hook_trust_log)
     return agent
 
 
@@ -1479,6 +1537,34 @@ def test_wait_for_ready_after_restart_fails_when_the_tui_never_opens_its_convers
 
     with pytest.raises(AgentStartError, match="codex's TUI did not open its conversation within 0s"):
         agent.wait_for_ready_after_restart(timeout=0.3)
+
+
+def test_wait_for_ready_signal_on_a_start_waits_for_the_tui_and_not_for_a_hook_trust_outcome(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    """A start of an agent whose launch command predates the hook trust step is ready once its daemon and TUI are."""
+    transports: list[_ScriptedTransport] = []
+    agent = _restarted_codex_agent(local_provider, tmp_path, [[], [], ["thread-1"]], transports, hook_trust_log=None)
+    calls: list[str] = []
+
+    agent.wait_for_ready_signal(False, lambda: calls.append("started"), timeout=5.0)
+
+    assert calls == ["started"]
+    assert len(transports) == 3
+
+
+def test_wait_for_ready_signal_on_a_start_proceeds_when_the_tui_never_opens_its_conversation(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    """A start whose TUI never opens its conversation still returns, so a revive's send goes ahead rather than failing."""
+    transports: list[_ScriptedTransport] = []
+    agent = _restarted_codex_agent(local_provider, tmp_path, [[]], transports)
+    calls: list[str] = []
+
+    agent.wait_for_ready_signal(False, lambda: calls.append("started"), timeout=0.3)
+
+    assert calls == ["started"]
+    assert any("thread/loaded/list" in transport.sent_methods() for transport in transports)
 
 
 _FAILED_HOOK_TRUST_LOGS: Final[tuple[Any, ...]] = (

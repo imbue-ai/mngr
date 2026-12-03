@@ -21,6 +21,7 @@ from imbue.mngr.api.find import get_host_from_list_by_id
 from imbue.mngr.api.find import get_unique_host_from_list_by_name
 from imbue.mngr.api.find import group_agents_by_host
 from imbue.mngr.api.find import order_agent_matches_as_named
+from imbue.mngr.api.find import revive_done_agent
 from imbue.mngr.api.find import start_agents_locked
 from imbue.mngr.api.testing import LockRecordingHost
 from imbue.mngr.cli.exit_codes import EXIT_CODE_ERROR
@@ -28,6 +29,7 @@ from imbue.mngr.cli.testing import create_test_agent
 from imbue.mngr.config.data_types import AgentTypeConfig
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import AgentNotFoundError
+from imbue.mngr.errors import AgentStartError
 from imbue.mngr.errors import EXIT_CODE_TARGET_NOT_FOUND
 from imbue.mngr.errors import LockNotHeldError
 from imbue.mngr.errors import MngrError
@@ -36,8 +38,11 @@ from imbue.mngr.hosts.host import Host
 from imbue.mngr.hosts.host import _START_AGENT_LAUNCH_TIMEOUT_SECONDS
 from imbue.mngr.hosts.outer_host import SSH_TRANSIENT_RETRY_BACKOFFS_SECONDS
 from imbue.mngr.hosts.outer_host import SSH_TRANSIENT_RETRY_MAX_ATTEMPTS
+from imbue.mngr.hosts.tmux import TmuxWindowTarget
+from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.data_types import HostLifecycleSnapshot
 from imbue.mngr.interfaces.host import CreateAgentOptions
+from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentLifecycleState
@@ -52,7 +57,9 @@ from imbue.mngr.primitives import HostLocationAddress
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import HostNameOrId
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.providers.local.instance import LOCAL_HOST_NAME
 from imbue.mngr.providers.local.instance import LocalProviderInstance
+from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import allow_warnings
 from imbue.mngr.utils.testing import make_local_host_of_class
 
@@ -1276,6 +1283,60 @@ def test_ensure_agent_started_starts_an_agent_whose_state_is_unreadable_only_whe
     assert host.is_lock_held_at_start == expected_is_lock_held_at_start
 
 
+def _start_agent_then_leave_it_done(agent: AgentInterface, host: OnlineHostInterface, mngr_ctx: MngrContext) -> None:
+    """Start ``agent``, then end its process with a ctrl-c so its tmux session lingers and it reads DONE."""
+    host.start_agents([agent.id])
+    wait_for(
+        lambda: agent.get_lifecycle_state() in (AgentLifecycleState.RUNNING, AgentLifecycleState.WAITING),
+        error_message="Expected the agent to be running before its process is killed",
+    )
+    window_target = TmuxWindowTarget(
+        session_name=mngr_ctx.config.agent_session_name(agent.name),
+        window=mngr_ctx.config.tmux.primary_window_name,
+    )
+    host.execute_idempotent_command(f"tmux send-keys -t {window_target.as_shell_arg()} C-c", timeout_seconds=5.0)
+    wait_for(
+        lambda: agent.get_lifecycle_state() == AgentLifecycleState.DONE,
+        error_message="Expected the agent to read DONE after its process is killed",
+    )
+
+
+class _ReadinessFailingAgent(BaseAgent[AgentTypeConfig]):
+    """Test agent whose start readiness wait fails, as codex's does while its daemon is down."""
+
+    def wait_for_ready_signal(
+        self,
+        is_readiness_awaited: bool,
+        start_action: Callable[[], None],
+        timeout: float | None = None,
+    ) -> None:
+        start_action()
+        raise AgentStartError(str(self.name), "the agent never became ready")
+
+
+@pytest.mark.tmux
+def test_ensure_agent_started_leaves_a_done_agent_as_it_is_without_awaiting_readiness(
+    local_provider: LocalProviderInstance,
+    temp_work_dir: Path,
+) -> None:
+    """A DONE agent's start no-ops on its lingering session, so capture/connect/exec go ahead rather than wait for a readiness that cannot come."""
+    agent = create_test_agent(
+        local_provider,
+        temp_work_dir,
+        agent_config=AgentTypeConfig(command=CommandString("sleep 638151")),
+        agent_type=None,
+        extra_data=None,
+        agent_class=_ReadinessFailingAgent,
+    )
+    _start_agent_then_leave_it_done(agent, agent.host, local_provider.mngr_ctx)
+
+    ensure_agent_started(agent, agent.host, is_start_desired=True)
+    state_after_start = agent.get_lifecycle_state()
+
+    agent.host.destroy_agent(agent)
+    assert state_after_start == AgentLifecycleState.DONE
+
+
 def _make_same_id_agents_on_two_hosts() -> tuple[AgentId, dict[DiscoveredHost, list[DiscoveredAgent]]]:
     """One shared agent id with an instance on each of two hosts (the migration-overlap setup).
 
@@ -1338,3 +1399,41 @@ def test_filter_one_agent_by_id_scoped_to_host_resolves_one_instance() -> None:
     )
 
     assert result == (host_ref2, agents_by_host[host_ref2][0])
+
+
+@pytest.mark.tmux
+def test_a_revive_the_agent_no_longer_needs_leaves_the_relaunched_agent_running(
+    temp_work_dir: Path,
+    temp_mngr_ctx: MngrContext,
+    local_provider: LocalProviderInstance,
+) -> None:
+    """A second caller that read DONE before the first caller's revive must not restart the agent again.
+
+    Two sends to a shed agent both read DONE; the first revive relaunches it, and the second must find
+    the agent running once it holds the host lock and leave it be, rather than kill the process the
+    first revive just started.
+    """
+    host = local_provider.create_host(HostName(LOCAL_HOST_NAME))
+    assert isinstance(host, Host)
+    agent = host.create_agent_state(
+        work_dir_path=temp_work_dir,
+        options=CreateAgentOptions(
+            name=AgentName("revive-once-test"),
+            agent_type=AgentTypeName("generic"),
+            command=CommandString("sleep 847272"),
+        ),
+    )
+    _start_agent_then_leave_it_done(agent, host, temp_mngr_ctx)
+
+    revive_done_agent(agent, host)
+    wait_for(
+        lambda: agent.probe_lifecycle().pid is not None,
+        error_message="Expected the first revive to relaunch the agent",
+    )
+    relaunched_pid = agent.probe_lifecycle().pid
+
+    revive_done_agent(agent, host)
+    after_second_revive = agent.probe_lifecycle()
+
+    host.destroy_agent(agent)
+    assert after_second_revive.pid == relaunched_pid
