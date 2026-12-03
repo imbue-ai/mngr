@@ -35,8 +35,14 @@ from urwid.widget.text import Text
 from urwid.widget.widget import AbstractFlowWidget
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.model_update import to_update
+from imbue.mngr.config.data_types import CommandDefaults
+from imbue.mngr.config.data_types import MngrConfig
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.config.data_types import TmuxConfig
+from imbue.mngr.hosts.tmux import AGENT_ID_OPTION
 from imbue.mngr.interfaces.data_types import AgentDetails
+from imbue.mngr.interfaces.data_types import TmuxPaneListing
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import AgentLifecycleState
@@ -133,6 +139,7 @@ from imbue.mngr_kanpan.tui import _batch_item_label
 from imbue.mngr_kanpan.tui import _binding_description
 from imbue.mngr_kanpan.tui import _board_body_size
 from imbue.mngr_kanpan.tui import _build_agent_row
+from imbue.mngr_kanpan.tui import _build_attach_command
 from imbue.mngr_kanpan.tui import _build_board_widgets
 from imbue.mngr_kanpan.tui import _build_command_map
 from imbue.mngr_kanpan.tui import _build_data_source_column_defs
@@ -177,6 +184,7 @@ from imbue.mngr_kanpan.tui import _get_name_cell_markup
 from imbue.mngr_kanpan.tui import _handle_peek_key
 from imbue.mngr_kanpan.tui import _handle_prompt_key
 from imbue.mngr_kanpan.tui import _handle_search_key
+from imbue.mngr_kanpan.tui import _is_connect_customized
 from imbue.mngr_kanpan.tui import _is_field_stale
 from imbue.mngr_kanpan.tui import _is_focus_on_first_selectable
 from imbue.mngr_kanpan.tui import _is_modal_surface_open
@@ -184,6 +192,7 @@ from imbue.mngr_kanpan.tui import _is_transcript_header
 from imbue.mngr_kanpan.tui import _last_nonempty_line
 from imbue.mngr_kanpan.tui import _legend_markup
 from imbue.mngr_kanpan.tui import _legend_width
+from imbue.mngr_kanpan.tui import _list_local_tmux_panes
 from imbue.mngr_kanpan.tui import _load_user_commands
 from imbue.mngr_kanpan.tui import _logging_disabled_until_board_work_finishes
 from imbue.mngr_kanpan.tui import _make_readline_edit
@@ -203,6 +212,7 @@ from imbue.mngr_kanpan.tui import _open_prompt
 from imbue.mngr_kanpan.tui import _open_prompt_for_command
 from imbue.mngr_kanpan.tui import _open_search
 from imbue.mngr_kanpan.tui import _packed_width
+from imbue.mngr_kanpan.tui import _peek_agent_address
 from imbue.mngr_kanpan.tui import _peek_body_lines
 from imbue.mngr_kanpan.tui import _peek_body_markup
 from imbue.mngr_kanpan.tui import _poll_periodic_local_refresh
@@ -216,6 +226,7 @@ from imbue.mngr_kanpan.tui import _refresh_stamp
 from imbue.mngr_kanpan.tui import _render_footer
 from imbue.mngr_kanpan.tui import _render_header_status
 from imbue.mngr_kanpan.tui import _report_after_refresh
+from imbue.mngr_kanpan.tui import _resolve_attach_command
 from imbue.mngr_kanpan.tui import _run_destroy
 from imbue.mngr_kanpan.tui import _run_shell_command
 from imbue.mngr_kanpan.tui import _run_shell_command_sync
@@ -2480,6 +2491,22 @@ def test_submit_peek_reply_empty_input_is_noop() -> None:
     _submit_peek_reply(state)
     assert state.peek_agent_name == AgentName("agent-a")
     assert state.peek_reply_future is None
+
+
+def test_peek_addresses_an_agent_on_the_board_pinned_to_its_host_and_provider() -> None:
+    entry = make_board_entry(name="agent-a", provider_name="modal")
+    state = _make_state_with_walker((entry,))
+    state.peek_instance_key = entry.instance_key
+
+    assert _peek_agent_address(state) == f"{entry.agent_id}@{entry.host_id}.modal"
+
+
+def test_peek_addresses_an_agent_whose_row_is_gone_by_its_instance_key() -> None:
+    gone_entry = make_board_entry(name="agent-gone")
+    state = _make_state_with_walker((make_board_entry(name="agent-a"),))
+    state.peek_instance_key = gone_entry.instance_key
+
+    assert _peek_agent_address(state) == str(gone_entry.instance_key)
 
 
 def test_message_command_passes_start_for_a_non_live_agent() -> None:
@@ -5522,6 +5549,118 @@ def test_every_kind_of_board_read_stops_once_the_board_has_quit(
     (read,) = [future for future in (state.refresh_future, state.local_refresh_future) if future is not None]
     assert isinstance(read.exception(timeout=5), BoardQuitError)
     _shutdown_executors(state)
+
+
+def _agent_pane(session_name: str, session_agent_id: str = "") -> TmuxPaneListing:
+    return TmuxPaneListing(
+        session_name=session_name, session_agent_id=session_agent_id, window_name="agent", pane_info="0|claude|48213"
+    )
+
+
+def test_attaching_a_running_local_agent_runs_tmux_attach_on_its_session_with_the_configured_client_flags() -> None:
+    entry = make_board_entry(name="fast-attach-agent", state=AgentLifecycleState.WAITING)
+    config = MngrConfig(tmux=TmuxConfig(attach_args=("-CC",)))
+
+    command = _build_attach_command(
+        entry, (_agent_pane("mngr-fast-attach-agent"),), config, is_connect_customized=False
+    )
+
+    assert command == ["tmux", "-CC", "attach", "-t", "=mngr-fast-attach-agent"]
+
+
+def test_attaching_finds_a_renamed_agents_session_by_its_id_stamp() -> None:
+    entry = make_board_entry(name="renamed-attach-agent")
+    panes = (_agent_pane("mngr-renamed-attach-agent"), _agent_pane("mngr-name-before-rename", str(entry.agent_id)))
+
+    command = _build_attach_command(entry, panes, MngrConfig(), is_connect_customized=False)
+
+    assert command == ["tmux", "attach", "-t", "=mngr-name-before-rename"]
+
+
+@pytest.mark.parametrize(
+    ("state", "provider_name", "local_tmux_panes", "is_connect_customized"),
+    (
+        pytest.param(AgentLifecycleState.RUNNING, "local", (), False, id="no-session"),
+        pytest.param(AgentLifecycleState.RUNNING, "local", None, False, id="panes-not-listed"),
+        pytest.param(AgentLifecycleState.STOPPED, "local", (_agent_pane("mngr-connect-agent"),), False, id="stopped"),
+        pytest.param(AgentLifecycleState.DONE, "local", (_agent_pane("mngr-connect-agent"),), False, id="done"),
+        pytest.param(AgentLifecycleState.RUNNING, "modal", (_agent_pane("mngr-connect-agent"),), False, id="remote"),
+        pytest.param(
+            AgentLifecycleState.RUNNING, "local", (_agent_pane("mngr-connect-agent"),), True, id="customized"
+        ),
+    ),
+)
+def test_attaching_runs_mngr_connect_on_the_pinned_address_unless_a_direct_attach_applies(
+    state: AgentLifecycleState,
+    provider_name: str,
+    local_tmux_panes: tuple[TmuxPaneListing, ...] | None,
+    is_connect_customized: bool,
+) -> None:
+    entry = make_board_entry(name="connect-agent", state=state, provider_name=provider_name)
+
+    command = _build_attach_command(entry, local_tmux_panes, MngrConfig(), is_connect_customized)
+
+    assert command == ["mngr", "connect", f"{entry.agent_id}@{entry.host_id}.{provider_name}"]
+
+
+def _with_config(mngr_ctx: MngrContext, config: MngrConfig) -> MngrContext:
+    return mngr_ctx.model_copy_update(to_update(mngr_ctx.field_ref().config, config))
+
+
+def _start_stamped_tmux_session(concurrency_group: ConcurrencyGroup, session_name: str, agent_id: AgentId) -> None:
+    concurrency_group.run_process_to_completion(["tmux", "new-session", "-d", "-s", session_name, "sleep 63172"])
+    concurrency_group.run_process_to_completion(
+        ["tmux", "set-option", "-t", f"={session_name}:", AGENT_ID_OPTION, str(agent_id)]
+    )
+
+
+def test_connect_is_not_customized_by_default(temp_mngr_ctx: MngrContext) -> None:
+    assert not _is_connect_customized(temp_mngr_ctx)
+
+
+@pytest.mark.parametrize(
+    "customize",
+    (
+        pytest.param(
+            lambda config: config.model_copy_update(to_update(config.field_ref().connect_command, "echo")),
+            id="connect-command",
+        ),
+        pytest.param(
+            lambda config: config.model_copy_update(
+                to_update(config.field_ref().pre_command_scripts, {"connect": ["true"]})
+            ),
+            id="pre-command-script",
+        ),
+        pytest.param(
+            lambda config: config.model_copy_update(
+                to_update(config.field_ref().commands, {"connect": CommandDefaults()})
+            ),
+            id="commands-table",
+        ),
+    ),
+)
+def test_connect_is_customized_by_each_setting_that_changes_how_it_runs(
+    temp_mngr_ctx: MngrContext, customize: Callable[[MngrConfig], MngrConfig]
+) -> None:
+    assert _is_connect_customized(_with_config(temp_mngr_ctx, customize(temp_mngr_ctx.config)))
+
+
+@pytest.mark.tmux
+def test_listing_local_tmux_panes_lists_nothing_without_a_tmux_server(test_cg: ConcurrencyGroup) -> None:
+    assert _list_local_tmux_panes(test_cg, dict(os.environ)) == ()
+
+
+@pytest.mark.tmux
+def test_resolving_the_attach_for_a_running_local_agent_finds_its_live_session_by_its_id_stamp(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    entry = make_board_entry(name="resolve-attach-agent", state=AgentLifecycleState.RUNNING)
+    session_name = f"kanpan-attach-{uuid4().hex}"
+    _start_stamped_tmux_session(temp_mngr_ctx.concurrency_group, session_name, entry.agent_id)
+
+    command = _resolve_attach_command(entry, temp_mngr_ctx, dict(os.environ))
+
+    assert command == ["tmux", "attach", "-t", f"={session_name}"]
 
 
 def test_refresh_holds_the_view_when_the_focused_row_is_deleted() -> None:

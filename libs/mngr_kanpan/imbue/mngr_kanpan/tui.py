@@ -43,17 +43,31 @@ from urwid.widget.pile import Pile
 from urwid.widget.text import Text
 from urwid_readline import ReadlineEdit
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.concurrency_group.errors import ProcessSetupError
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
+from imbue.mngr.api.connect import build_attach_argv
+from imbue.mngr.api.connect import resolve_connect_command
 from imbue.mngr.cli.output_helpers import write_human_line
 from imbue.mngr.cli.urwid_utils import create_urwid_screen_preserving_terminal
+from imbue.mngr.config.data_types import MngrConfig
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import MngrError
+from imbue.mngr.hosts.common import TMUX_PANE_LISTING_FORMAT
+from imbue.mngr.hosts.common import find_agent_session_name
+from imbue.mngr.hosts.common import parse_tmux_pane_listings
+from imbue.mngr.hosts.tmux import TmuxSessionTarget
+from imbue.mngr.interfaces.data_types import TmuxPaneListing
+from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import HostAddress
+from imbue.mngr.primitives import LOCAL_PROVIDER_NAME
+from imbue.mngr.primitives import RUNNING_AGENT_LIFECYCLE_STATES
 from imbue.mngr.utils.logging import CLEAR_SCREEN
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import CellDisplay
@@ -109,6 +123,9 @@ DEFAULT_STALENESS_THRESHOLD_SECONDS: float = STALENESS_FRACTION_OF_REFRESH_INTER
 
 # The column carrying the agent name, which is also where a dired-style mark renders.
 _NAME_COLUMN: Final[str] = "name"
+
+# Bounds the tmux listing a direct attach looks its session up in, past which Enter runs `mngr connect`.
+_TMUX_LIST_PANES_TIMEOUT_SECONDS: Final[float] = 5.0
 
 # Default column order when column_order is not explicitly configured.
 # User-configured label/shell columns are appended after these.
@@ -1316,14 +1333,89 @@ def _on_mute_persist_poll(
         loop.set_alarm_in(SPINNER_INTERVAL_SECONDS, _on_mute_persist_poll, data)
 
 
+@pure
+def _pinned_agent_address(entry: AgentBoardEntry) -> str:
+    """The entry's agent as ``<agent_id>@<host_id>.<provider>``, which mngr looks up on that one host."""
+    return str(AgentAddress(agent=entry.agent_id, host=HostAddress(host=entry.host_id, provider=entry.provider_name)))
+
+
+@pure
+def _is_direct_attach_candidate(entry: AgentBoardEntry, is_connect_customized: bool) -> bool:
+    """Whether ``mngr connect`` would only attach to this agent's tmux session: a running local agent, run as configured."""
+    return (
+        not is_connect_customized
+        and entry.provider_name == LOCAL_PROVIDER_NAME
+        and entry.state in RUNNING_AGENT_LIFECYCLE_STATES
+    )
+
+
+@pure
+def _build_attach_command(
+    entry: AgentBoardEntry,
+    # The local tmux server's panes, or None when they were not listed.
+    local_tmux_panes: Sequence[TmuxPaneListing] | None,
+    mngr_config: MngrConfig,
+    is_connect_customized: bool,
+) -> list[str]:
+    """``tmux attach`` to the agent's session when that is all ``mngr connect`` would do, else ``mngr connect``."""
+    if local_tmux_panes is not None and _is_direct_attach_candidate(entry, is_connect_customized):
+        session_name = find_agent_session_name(
+            local_tmux_panes, str(entry.agent_id), mngr_config.agent_session_name(entry.name)
+        )
+        if session_name is not None:
+            return build_attach_argv(TmuxSessionTarget(session_name=session_name), mngr_config.tmux.attach_args)
+    return ["mngr", "connect", _pinned_agent_address(entry)]
+
+
+def _is_connect_customized(mngr_ctx: MngrContext) -> bool:
+    """Whether config or the environment changes how ``mngr connect`` runs."""
+    config = mngr_ctx.config
+    return (
+        resolve_connect_command(None, mngr_ctx) is not None
+        or bool(config.pre_command_scripts.get("connect"))
+        or "connect" in config.commands
+    )
+
+
+def _list_local_tmux_panes(
+    concurrency_group: ConcurrencyGroup, attach_env: Mapping[str, str]
+) -> tuple[TmuxPaneListing, ...]:
+    """Every pane on the tmux server the attach would reach, or none when tmux lists nothing or the listing fails."""
+    try:
+        finished = concurrency_group.run_process_to_completion(
+            ["tmux", "list-panes", "-a", "-F", TMUX_PANE_LISTING_FORMAT],
+            timeout=_TMUX_LIST_PANES_TIMEOUT_SECONDS,
+            is_checked_after=False,
+            env=attach_env,
+        )
+    except ProcessSetupError as e:
+        logger.debug("Listing local tmux panes failed: {}", e)
+        return ()
+    if finished.returncode != 0:
+        logger.debug("Listing local tmux panes exited with code {}: {}", finished.returncode, finished.stderr.strip())
+        return ()
+    return parse_tmux_pane_listings(finished.stdout)
+
+
+def _resolve_attach_command(entry: AgentBoardEntry, mngr_ctx: MngrContext, attach_env: Mapping[str, str]) -> list[str]:
+    """The command that attaches the terminal to the entry's agent."""
+    is_connect_customized = _is_connect_customized(mngr_ctx)
+    local_tmux_panes = (
+        _list_local_tmux_panes(mngr_ctx.concurrency_group, attach_env)
+        if _is_direct_attach_candidate(entry, is_connect_customized)
+        else None
+    )
+    return _build_attach_command(entry, local_tmux_panes, mngr_ctx.config, is_connect_customized)
+
+
 def _attach_to_focused_agent(state: _KanpanState) -> None:  # pragma: no cover
     """Suspend the board and attach to the focused agent's session, restoring on return.
 
-    Runs ``mngr connect`` as a child process that takes over the terminal (locally it
-    execs ``tmux attach``), so the board's MainLoop is stopped for the duration and
-    restarted when the user detaches. Connecting in-process is not an option: the
-    connect API replaces the running process via ``execvpe``, which would tear down
-    the board itself.
+    Runs the attach as a child process that takes over the terminal: ``tmux attach``
+    straight to a running local agent's session, else ``mngr connect``. The board's
+    MainLoop is stopped for the duration and restarted when the user detaches.
+    Connecting in-process is not an option: the connect API replaces the running
+    process via ``execvpe``, which would tear down the board itself.
     """
     entry = _get_focused_entry(state)
     if entry is None:
@@ -1333,10 +1425,11 @@ def _attach_to_focused_agent(state: _KanpanState) -> None:  # pragma: no cover
         return
 
     # Attaching is an explicit full-screen takeover, so force it through even when
-    # kanpan itself is running inside tmux: `mngr connect` otherwise refuses a
-    # nested attach unless is_nested_tmux_allowed is set. Dropping TMUX from the
+    # kanpan itself is running inside tmux: tmux refuses a nested attach, and so
+    # does `mngr connect` unless is_nested_tmux_allowed is set. Dropping TMUX from the
     # child env is a no-op when kanpan runs in a plain terminal.
     attach_env = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE")}
+    attach_command = _resolve_attach_command(entry, state.mngr_ctx, attach_env)
 
     loop.stop()
     try:
@@ -1344,7 +1437,7 @@ def _attach_to_focused_agent(state: _KanpanState) -> None:  # pragma: no cover
         # clear it and show a connecting line so the handoff is not a flash of that
         # old command line before the agent's session paints over it.
         write_human_line(f"{CLEAR_SCREEN}  Connecting to {entry.name}...")
-        result = subprocess.run(["mngr", "connect", str(entry.instance_key)], env=attach_env)
+        result = subprocess.run(attach_command, env=attach_env)
     finally:
         # Clears the connect child's output and tmux's detach line from the screen the board quits back to.
         loop.screen.write(CLEAR_SCREEN)
@@ -1364,7 +1457,7 @@ def _attach_to_focused_agent(state: _KanpanState) -> None:  # pragma: no cover
         # exit code is the only signal left (its output is not captured because the
         # connect child needs the real TTY for the tmux takeover).
         _show_transient_message(
-            state, f"  Connect to {entry.name} failed (mngr connect exited with code {result.returncode})"
+            state, f"  Connect to {entry.name} failed ({attach_command[0]} exited with code {result.returncode})"
         )
     _request_local_refresh(loop, state)
 
@@ -1834,12 +1927,18 @@ def _cancel_peek_alarm(state: _KanpanState) -> None:
     state.peek_alarm = None
 
 
+def _peek_agent_address(state: _KanpanState) -> str:
+    """The peeked agent pinned to its host and provider, or its instance key once its row is gone."""
+    entry = _find_entry_by_instance_key(state, state.peek_instance_key)
+    return _pinned_agent_address(entry) if entry is not None else str(state.peek_instance_key)
+
+
 def _start_peek_capture(state: _KanpanState) -> None:
     """Kick off a background transcript read for the peeked agent and poll for it."""
     if state.peek_instance_key is None or state.loop is None:
         return
     executor = _ensure_peek_executor(state)
-    state.peek_capture_future = executor.submit(_run_transcript, str(state.peek_instance_key))
+    state.peek_capture_future = executor.submit(_run_transcript, _peek_agent_address(state))
     state.peek_alarm = state.loop.set_alarm_in(SPINNER_INTERVAL_SECONDS, _on_peek_capture_poll, state)
 
 
@@ -1948,7 +2047,7 @@ def _submit_peek_reply(state: _KanpanState) -> None:
     state.peek_pending_replies = [*state.peek_pending_replies, text]
     state.peek_reply_error = ""
     executor = _ensure_peek_reply_executor(state)
-    state.peek_reply_future = executor.submit(_run_message, str(state.peek_instance_key), text)
+    state.peek_reply_future = executor.submit(_run_message, _peek_agent_address(state), text)
     state.peek_input.set_edit_text("")
     _set_peek_body(state)
     if state.loop is not None:

@@ -1,0 +1,3 @@
+Changed: `enter` on a running local agent attaches with `tmux attach` straight to its session instead of starting `mngr connect`, so the session appears in tens of milliseconds rather than after one to two seconds. Stopped and remote agents still go through `mngr connect`, which can start them, and so does every agent when `connect_command`, a `connect` pre-command script or a `[commands.connect]` table is set.
+
+Changed: the `mngr connect`, `mngr transcript` (peek) and `mngr message` (peek reply) commands the board runs name the agent by its host and provider (`<agent_id>@<host_id>.<provider>`), so each looks the agent up on that one host instead of resolving it across providers first.
