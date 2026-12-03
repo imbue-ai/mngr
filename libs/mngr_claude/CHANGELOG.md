@@ -18,9 +18,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Changed
 
 - Changed: `is_shell_command_message` moved from `imbue.mngr_claude.dialogs` to `imbue.mngr.agents.tui_utils`.
-- Changed: The TUI dialog registry is verified against Claude Code 2.1.323; all patterns are unchanged.
+- Changed: The TUI dialog registry is verified against Claude Code 2.1.331, recognizing its reworded LSP plugin offer; a Monitor-tool watch is recorded as kind `MONITOR`.
 - Changed: The Claude common transcript files the progress updates Claude 5 models write between tool calls as the step's `message` instead of `reasoning_content` ("(thinking)").
 - Changed: `mngr create` refuses a `settings_overrides` hook value not shaped as Claude reads it (non-map `hooks`, or an event that is not a list of hook groups), naming the key.
+- Changed: An idle claude agent's transcript streamer and converter skip cycles whose inputs are unchanged (about 6.5% to 0.3% of a core under gVisor); existing agents pick this up via `mngr upgrade`.
 
 ### Fixed
 
@@ -33,6 +34,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: A `settings_overrides` that assigns over a hook event or all of `hooks` no longer drops mngr's own hooks there (such as the Stop hook that marks the agent idle); mngr's groups follow the user's.
 - Fixed: A message sent while Claude's SessionStart hooks run leaves the agent RUNNING from the moment `mngr message` returns, so a restart of an apparently idle agent (e.g. `mngr upgrade`) no longer loses the message.
 - Fixed: A claude agent with `auto_allow_permissions` reads RUNNING while a hook-approved tool call runs, instead of WAITING with `waiting_reason` `PERMISSIONS` (which made `mngr message` refuse it); prompts still on screen (`AskUserQuestion`, `ExitPlanMode`, MCP input) still read `PERMISSIONS`. Existing agents need `mngr upgrade`.
+- Fixed: Hooks recognize the main Claude Code process when `ps` lists it by path (macOS), so a second claude started in the work dir can no longer overwrite the agent's session and activity markers; existing agents need `mngr upgrade`.
 
 ## [v0.3.1] - 2026-10-28
 

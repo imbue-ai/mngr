@@ -20,6 +20,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `config_overrides` accumulates across config layers like claude's `settings_overrides` (use `__extend` to merge a nested table), so a user-level override no longer fails to load beside a project-level one.
 - Changed: codex agents read their state from mngr's shared check (turn and dialog markers kept by new `codex_turn_hook.sh` and the transcript streamer) instead of codex's app-server, so remote codex agents no longer always read `WAITING`; existing agents need `mngr create <name> --reuse --update`.
 - Changed: Every codex launch trusts new or changed hooks (including the repo's `.codex/hooks.json`) via codex's app-server before the TUI starts, so "Hooks need review" no longer appears after a restart.
+- Changed: An idle codex agent no longer costs a steady slice of CPU: the transcript streamer and converter skip unchanged cycles (about 8% to 0.3% of a core under gVisor), and the background supervisor queries the app-server only around open turns and remaining task records; existing agents pick this up via `mngr upgrade`.
+- Changed: Status reads for older agents and `mngr message`'s blocked-turn check ask codex for the thread status without its turns, which cost 18-29% of a core per long conversation on every `mngr list`.
 
 ## [v0.2.1] - 2026-10-28
 

@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+The Claude Code dialog registry is read against Claude Code 2.1.331, which rewords its LSP plugin offer to "Install this LSP plugin?" with "Not now" as the decline; mngr still recognizes it and declines it. Claude Code 2.1.331 has no `memory import` background-task label, and labels a Monitor-tool watch `monitor`, so such a watch is recorded as kind `MONITOR` rather than `SHELL`.
+
+A claude agent's hooks recognize the agent's main Claude Code process when `ps` lists it by path, as macOS does once Claude Code has re-executed itself by its absolute path. While such a main process was alive, a second claude started inside the agent's work dir was not kept from overwriting the agent's session and activity markers. An existing agent gets the new hooks from `mngr upgrade`.
+
+An idle claude agent's transcript streamer and common-transcript converter no longer start processes on every poll cycle. Each skips a cycle when nothing it reads (the session history, the session files, the turn markers, the raw transcript) has been written since its last pass, and waits between cycles without starting a process. Under gVisor, where a process start costs tens of milliseconds of CPU, an idle streamer on a 70 MB session went from about 6.5% of a core to about 0.3%. Existing agents pick this up when `mngr upgrade` rewrites their scripts.
+
+The release test `test_claude_thinking_signatures_carry_the_block_kind` is marked flaky: a turn asked to think before answering recorded no thinking block in one run, which is the model's choice and not a change to the signature the test pins. Nothing a user sees changes.
+
 ## 2026-12-01
 
 A claude agent with `auto_allow_permissions` reads RUNNING while a tool call that mngr's hook approved runs. It used to read WAITING with `waiting_reason` `PERMISSIONS` from the moment Claude asked until the tool finished, with no prompt on screen, in `mngr list` and everything else that reads the state, and `mngr message` refused to send to it for that long.

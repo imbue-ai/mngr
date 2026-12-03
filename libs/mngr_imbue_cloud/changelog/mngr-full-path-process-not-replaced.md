@@ -1,1 +1,0 @@
-`mngr list` finds an agent's process on an Imbue Cloud host under the alternate names its agent class declares, so a grok agent whose npm-installed grok re-executed itself, which Linux lists as `grok-native`, reads RUNNING or WAITING instead of DONE.

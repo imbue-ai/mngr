@@ -1,1 +1,0 @@
-`mngr pair --no-local-deletions` never deletes anything in the local directory. A file deleted on the agent's side stays local, and a file moved there leaves its old name behind. Deletions made locally still reach the agent.

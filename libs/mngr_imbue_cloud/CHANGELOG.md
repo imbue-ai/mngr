@@ -10,7 +10,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Added: Imbue Cloud slices publish the ports a create declares, reported as `published_endpoints`; `ShareInfo` and the lease wire types gain `published_ports`/`media_port` (published-ports contract).
 - Added: `mngr imbue_cloud sync records retire <workspace-id>` retires a workspace record instead of deleting it, keeping one with anything to recover as a destroyed tombstone (`status: retired`); it fails rather than deletes against a connector without retirement.
-- Added: `mngr imbue_cloud backup-repo create|list|roll-token|destroy|usage` for the backup store, and `bucket freeze <name>` to make a legacy bucket read-only.
+- Added: `mngr imbue_cloud backup-repo create|list|roll-token|destroy|usage` for the backup store, and `bucket freeze <name>` to make a legacy bucket read-only; an unreadable repository answer raises `ImbueCloudBackupRepositoryError`, which quotes nothing of the answer (so never its token).
 - Added: Gen-2 slice VMs publish the data filesystem's host quota at `/mngr-vol/.host-diskinfo`.
 - Added: With profiling enabled, connector requests carry a W3C `traceparent` header and record `connector.request` / `connector.token_refresh` spans.
 - Added: Gen-2 slice VMs run `mngr-btrfs-reclaim.service` on every boot, enabling btrfs `dynamic_reclaim` and `periodic_reclaim` on kernels with the transaction-abort fix, so data block groups no longer fill the disk and cause ENOSPC while `df` shows free space.
@@ -22,6 +22,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Agent listings publish `turn_end`, read in the same listing command as the state.
 - Added: `mngr imbue_cloud shares mobile-access-link --app-name` emails a link to one app (with `--link` as that app's address) instead of the whole workspace.
 - Added: `ImbueCloudConnectorClient.admin_resize_machine`, the admin-key client for the connector's operator machine-resize route.
+- Added: Master-password verbs for `mngr imbue_cloud sync`: `default-key`, `sealed-blobs` and `rekey`; `sync bundle push` gains `--if-absent` and `--if-wrapped-dek`, and record, document and rekey pushes carry `sealing_key_check`.
+- Added: Typed data-key refusals (`ImbueCloudDataKeyError` subclasses, incl. `ImbueCloudKeyNotCurrentError`) with codes and offending rows in the JSON error; `ImbueCloudConnectorClient.admin_run_default_key_rotation_sweep`.
 
 ### Changed
 
@@ -34,6 +36,9 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Fast-path creation makes fewer remote calls: published endpoints come from the lease response, and the host env file and pre-baked agent's `data.json` are kept in memory during the create instead of being read back.
 - Changed: `mngr imbue_cloud auth` saves a session only for a verified email: `auth login` and `auth signin` fail with `ImbueCloudEmailNotVerifiedError` (`email_not_verified`) for an unverified account, and `auth signup` reports `is_signed_in` (false, with no session saved, for a new unverified account).
 - Changed: `auth login` JSON output includes `active_workspace_count`, the account's active workspace count as reported by the hosted page (null when not reported).
+- Changed: The fast path of `mngr create` writes `--upload-file` uploads with their modes, which it used to skip.
+- Changed: `mngr imbue_cloud machines resize` leaves size validation to the connector and prints its refusal.
+- Changed: `mngr list` recognizes an agent's process under its class's alternate names on Imbue Cloud hosts (e.g. grok's `grok-native`).
 
 ### Removed
 
@@ -44,6 +49,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: The slice bake's derived-image step runs the template's Screen env.d unit instead of a deleted script, so seeding a box image against a post-Screen-migration template works again.
 - Fixed: Slices on a rebooted box no longer stay down: the gen-2 slice helper's `setup` waits up to 90 s for the box's default route and runs under a box-wide lock, and slice units get a 600 s `TimeoutStartSec`.
 - Fixed: A gen-2 workspace's earlyoom no longer sheds chats and backups while most of its memory cap is reclaimable file cache; the slice VM's published headroom counts file cache on both LRU lists and reclaimable slab, less a 400 MiB reserve. Existing slice VMs need `minds-admin install-vm-guest-units --apply`.
+- Fixed: `mngr imbue_cloud sync records push` sends only the fields its document gives, so omitted optional fields (e.g. `color`, `backup_bucket`) are no longer cleared.
 
 ## [v0.3.1] - 2026-10-28
 

@@ -1,1 +1,0 @@
-`imbue.imbue_common.secret_wrapping` gained `compute_key_check`: the check value of a data key, `HMAC-SHA256(data key, "imbue-studio/data-key-check/v1")`. It is a one-way fingerprint by which a client tells whether the key it holds is an account's without holding the master password. The connector and the web client compute the same value, and shared cases hold the three to it.

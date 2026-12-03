@@ -4,6 +4,12 @@ Full, unedited changelog entries for the `mngr_pair` project, consolidated night
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+`mngr pair --no-local-deletions` never deletes anything in the local directory. A file deleted on the agent's side stays local, and a file moved there leaves its old name behind. Deletions made locally still reach the agent.
+
+This project's changes reached this branch from `mngr/folder-sync-warnings`, which was merged into it. The entry `mngr-folder-sync-warnings.md` in this directory describes them.
+
 ## 2026-11-09
 
 Test-only (MIND-182): `test_ratchets.py` declares `pytest.mark.ratchet_scan(_DIR)` in place of the unused `xdist_group` marker, so this project's ratchet tests load their file scan during pytest setup instead of inside the first ratchet test's 10s timeout.

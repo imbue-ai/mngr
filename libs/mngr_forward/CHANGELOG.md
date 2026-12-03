@@ -17,6 +17,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: A broken-off connection gets a page with Try again and "See details", a spent sign-in link offers the path it was for, and framed proxy pages post their reason to the parent window.
 - Changed: `mngr forward` requests zlib compression on SSH connections to non-loopback hosts, so remote workspace pages load faster (~2.8 s vs ~4 s in one measurement).
 - Changed: The reverse-tunnel warning for a refused SSH login is worded to survive Sentry's default scrubber, says whether the offered key is per-host or provider-wide, and, when the user's own SSH setup was offered, counts agent keys and lists the `~/.ssh/id_*` files tried.
+- Changed: `mngr forward` relays backend responses unmodified (original `Content-Encoding` and `Content-Length`, no added `Accept-Encoding`) and streams bodies over 1 MiB instead of buffering them; a relay cut short is reset per stream over HTTP/2 (`RST_STREAM`), and the advisory `STALLED` envelope is cancelled once response headers arrive.
 
 ### Fixed
 
@@ -24,6 +25,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Removing a reverse tunnel and `SSHTunnelManager.cleanup()` no longer raise when the host hangs up during the best-effort remote port-forward cancel.
 - Fixed: SSH tunnel setup reports the real authentication failure instead of `encountered RSA key, expected OPENSSH key`, authenticates a host with its own key alone, and closes connections that fail key or host-key checks instead of leaking one per retry.
 - Fixed: `mngr forward` sessions no longer end 30 days after sign-in while in use: every HTTP response to a request with a valid signed session cookie re-issues a fresh one (WebSocket handshakes, expired or altered cookies and preauth values are not renewed).
+- Fixed: `HEAD` requests through `mngr forward` report the backend's `Content-Length` instead of 0.
+- Fixed: Reverse tunnels sharing one SSH connection each reach their own local port (previously all reached the last tunnel's), and removing one no longer stops the others.
 
 ## [v0.2.1] - 2026-10-28
 

@@ -1,1 +1,0 @@
-- The bundled latchkey moves to 3.30.1, which adds sign-in through a GitHub app or OAuth app (asking which GitHub account to use), fixes the refresh of shared credentials and the OpenRouter sign-in, and keeps the credentials it hands to curl off the command line where it can.

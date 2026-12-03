@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+`mngr list` finds an agent's process on a VPS host under the alternate names its agent class declares, so a grok agent whose npm-installed grok re-executed itself, which Linux lists as `grok-native`, reads RUNNING or WAITING instead of DONE.
+
 ## 2026-11-25
 
 - Fixed: The memory headroom a VPS host publishes into its container (`/mngr-vol/.host-meminfo`) now counts the file cache on both LRU lists and the reclaimable slab, less a fixed 400 MiB reserve, in place of the inactive file cache alone, so an in-container earlyoom no longer acts on file cache the kernel would have freed. A host picks the new script up when its host setup next runs. The reserve is a fixed amount, measured under 4096 MiB and 6415 MiB caps, so it is a large share of a much smaller cap.

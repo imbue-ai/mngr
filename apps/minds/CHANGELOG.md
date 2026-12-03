@@ -10,12 +10,18 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Added: `imbue-studio://install?git_url=...&branch=...` app links open an install page that creates a new workspace with the app (installed as its own create step, so pre-baked hosts are still used) or adds it to a running workspace, then starts a chat that sets the app up.
 - Added: `POST /api/v1/workspaces` accepts optional `app_git_url` and `app_branch`, reporting the install as `app_install`; the `imbue-studio` skill documents it.
+- Added: Optional per-account master password, the same on desktop and web: accounts without one use a connector-derived default key that syncs only Imbue Cloud workspaces' keys; each account's card under Settings > Accounts sets, changes, removes or unlocks it. Backing up a non-Imbue-Cloud workspace asks once whether to set one, and `POST /api/v1/workspaces` answers 409 `master_password_required` until answered. Older desktops may show an unanswerable unlock prompt and should be updated.
+- Added: Imbue Studio on the web, served by the connector at `/web` from a second build of the same front end (`pnpm run build:web`) behind a platform layer: create, start/stop, resize, rename, destroy, settings pages, sharing, updates, backups (list, back up now, download), permissions over a signed, encrypted path to the machine's doorway, browser sign-ins in a Modal sandbox, an account menu with "Switch account...", and a "Channel for new workspaces" setting.
+- Added: A workspace's Updates page has a "Release channel" select (Stable, Beta, Alpha), held by the workspace; a workspace's update also updates its machine's doorway, whose version and last result the Updates tab shows.
+- Added: The Backup page shows backup status and failures, "Back up now", a frequency select, and "My own storage" on the web (requiring a master password for Imbue Cloud workspaces).
+- Added: Folder sync confirms before enabling with a file count and deletion summary, offers "Never delete files on this computer", and notes folders that gain 10,000 files or 5 GiB.
+- Added: The doorway (`libs/doorway`) can replace the latchkey gateway behind `use_local_doorway` and a per-create `use_doorway` switch, on by default only on dev/ci envs; machines install it from Imbue's apt repository.
 
 ### Changed
 
 - Changed: On macOS, Imbue Studio runs only from an Applications folder; opened from its disk image or a translocated copy, it offers to move itself to Applications or quit, since such installs could never update.
 - Changed: New Modal workspaces keep mngr's data at `/home/user/.mngr` like every other provider, with only that dir on the persistent host Volume; existing Modal workspaces are not migrated.
-- Changed: The bundled latchkey moves to 3.26.0 (fixes Dropbox sign-in; Google sign-in can pick among accounts).
+- Changed: The bundled latchkey moves to 3.30.1 (fixes Dropbox and OpenRouter sign-in and shared-credential refresh; Google sign-in can pick among accounts; adds GitHub app/OAuth app sign-in).
 - Changed: `install-linux.sh` retries its gVisor downloads on timeouts, refused connections and server errors.
 - Changed: Flipping a toggle in a remote workspace's Permissions tab costs one round trip to the workspace's machine instead of two (once the machine's package supports conditional pushes).
 - Changed: The first-run welcome fades into the workspace on its own once it is ready instead of waiting for Continue.
@@ -23,12 +29,23 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: First-run styling: the loading screen uses the first run's cream, the sign-in dialog is a white card with black text, light-mode tooltips are black, main buttons are smaller, and the Share button has a new icon.
 - Changed: The workspace docs describe user apps: their self-contained directory, record under `system/config/apps/`, generated program files and skill links, the app SDK, and dev and published repositories.
 - Changed: When stopping a warm mngr process times out, the error report carries a `live_thread_stacks` extra naming each live thread's code-name stack and any loguru handler it is inside, identifying the holder of a stuck logging lock; backend shutdown also logs how many paramiko SSH transports (and `ProxyCommand` ones) are still running.
+- Changed: Workspaces on a current template take their settings at create, set up and retry their own backups, arm their own updates, and serve sharing, profile, backup and update operations over HTTP routes the backend calls in place of in-workspace commands; agents can no longer configure or disable backups via the API (409), and `backup-service/setup/retry` is removed.
+- Changed: Workspace records support multiple writers: the desktop sends only changed fields with retries, secrets change only when acted on, archived backup credentials are kept in `restic_env_archived`, and the record is the truth for name and colour. A workspace that fails to sync for five minutes shows "Not synced"; the "No access from this device" chip is gone.
+- Changed: Permission pages and request dialogs are computed in the front end from the machine's snapshot and catalog; machines running the doorway keep their own permission requests and each computer keeps its own feature grants. The `/ui/api/workspaces/<id>/permissions/` routes and the inbox's list and detail routes are replaced by `/ui/api/requests` and `/ui/api/workspaces/<id>/machine/...`.
+- Changed: The front end builds with Vite 8 (Rolldown/Oxc; browser target Chrome 111, Safari 16.4).
+- Changed: New workspaces get no seeded welcome chat; the creation page waits for the workspace's own first chat or provider page.
+
+### Removed
+
+- Removed: `/_chrome/backup-password`, `/_chrome/sync-unlock`, `POST /ui/api/users/resolve`, and the relaying routes for suggestion settings, notification preferences, plan switches and AI-key minting (now direct connector or workspace calls).
 
 ### Fixed
 
 - Fixed: Imbue Studio no longer signs itself out after 30 days of running (its windows use a session value from the backend it starts instead of the one-time login code), and "Restart Imbue Studio" on the sign-in page signs the app back in; in a plain browser a session lasts as long as it is used at least once every 30 days.
 - Fixed: Intermittent 500s from the backup history and backup check routes right after unlocking, caused by concurrent `restic.env` writes sharing one temp file name.
 - Fixed: A permissions change pushed to a workspace's machine no longer overwrites one another computer made concurrently (once the machine's package supports conditional pushes); it is retried on a fresh read or fails with the usual "couldn't apply that change" message.
+- Fixed: Quitting no longer ends with the backend being killed: shutdown is faster (parallel forward stops, no in-flight sync or poll waits, no restarts of unresponsive workspaces) and the shell waits 10 s instead of 5.
+- Fixed: The backend no longer hangs forever on a repeated exit signal, which made the next launch refuse to start.
 
 ## [minds-v0.10.8] - 2026-11-30
 

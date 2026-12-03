@@ -1,1 +1,0 @@
-- `ConcurrencyGroup.wait_until_exiting(timeout)` blocks until the group has begun to exit. A strand that runs for the life of its group and sleeps between checks can sleep on it, where a sleep on anything else held the group's exit, which waits for every strand, for the rest of that sleep.

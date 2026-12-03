@@ -1,1 +1,0 @@
-- Tests only: `test_run_background_timeout_parameter` no longer asserts that a 0.1 second process timeout ends within half a second, a bound a loaded machine broke in CI. It now waits up to five seconds and asserts that the process ended with a failure, which only its own timeout can cause.

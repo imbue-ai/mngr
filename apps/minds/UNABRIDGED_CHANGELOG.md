@@ -4,6 +4,417 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+Test-only (MIND-843): `answering_forward` in `desktop_client/testing.py` no longer makes an unread copy of each response. Only a test that ran the real `mngr forward` app through it needed one, and that test no longer exists.
+
+- The Imbue Studio front end builds with Vite 8.3.8 (from 6.4.3), which bundles with Rolldown and compiles and minifies with Oxc in place of Rollup and esbuild, so esbuild is no longer installed. The desktop bundle and the web build keep their files, manifest and page, and build faster. The default browser target moves to Chrome 111, Edge 111, Firefox 114 and Safari 16.4, no newer than the Tailwind 4 styles already required.
+
+- The bundled latchkey moves to 3.30.1, which adds sign-in through a GitHub app or OAuth app (asking which GitHub account to use), fixes the refresh of shared credentials and the OpenRouter sign-in, and keeps the credentials it hands to curl off the command line where it can.
+
+The backend starts again: `minds` failed on import with a circular-import error between `agent_creator`, `backup_setup_failures`, `error_notifications` and `workspace_recovery`. `probe_workspace_through_plugin` and `WORKSPACE_READY_TIMEOUT_SECONDS` moved from `agent_creator` to `workspace_service_route`, so `workspace_recovery` no longer imports `agent_creator`.
+
+Quitting the app no longer ends with its backend being killed. The backend needed about 8 seconds to stop and the shell killed it after 5: on one developer machine 105 of the 108 quits in its logs ended that way. A stop now takes 5 to 6.5 seconds there, and the shell waits 10.
+
+- The backend stops `mngr forward` alongside the rest of its teardown, where it waited up to 3 seconds for it before doing anything else. The two seconds the latchkey forward and the doorway are given are counted from where their stops begin, where they were counted from the end of the wait for everything else.
+
+- The backend's exit no longer waits out the rest of a three-second poll of the watcher that ends it when the app dies, nor do the mngr processes it runs (see the `mngr` entry).
+
+- A workspace that stops answering while the backend is shutting down is not started again. The probes go through the forward the shutdown stops, so their failures read as a stuck workspace, and the start that was dispatched outlived the app and brought a stopped workspace's container back up.
+
+- A sync pass in flight when the app quits ends at its next step, where the quit waited for the whole pass and each of its rounds of calls to Imbue Cloud.
+
+- The shell gives the backend 10 seconds to stop before it kills it, where it gave 5. What is left of a stop is mostly the Python interpreter's own shutdown, 1.5 to 3.5 seconds of it.
+
+Turning on **Keep a synchronized copy** first counts the folder and asks you to confirm, saying how many files it holds and how deletions travel for the access you granted. The same reminder stays under the switch while sync is on.
+
+A two-way sync offers **Never delete files on this computer**, off by default. With it on, nothing the workspace does deletes a file on your computer; a file moved in the workspace leaves its old copy here too.
+
+A folder that gains 10,000 files or 5 GiB gets a quiet, already-read entry in the activity feed and a line on its row.
+
+CI builds a pull request's test workspace from the template branch named after its base branch when the template has none named after the pull request, before falling back to `main`.
+
+The desktop app starts again on this branch: a circular import between workspace recovery, backup setup and error notifications stopped `imbue.minds.desktop_client.app` from loading.
+
+The smoke journey now checks that a fresh Imbue Cloud workspace stays below 3% CPU at rest. Once the new workspace's AI provider is connected, before default-workspace-template's CI suites run in it, the journey waits for first boot to finish, then measures CPU inside the workspace's gVisor container over two minutes (per-process `/proc` times, since gVisor's `/proc/stat` reads as zero). It reports the result as the `dwt:idle-cpu` subtest, listing the busiest processes, and writes `idle-cpu.md`, which the smoke workflow adds to its summary page. `MINDS_SMOKE_SKIP_DWT_TESTS=1` skips it along with the suites.
+
+- Every tier's `deploy.toml` lists the `sync` secret in `[secrets] services`, which `minds-admin env deploy` pushes from `secrets/minds/<tier>/sync`: `SYNC_DEFAULT_KEY_SECRET`, the secret the connector derives each account's default key from, and `SYNC_DEFAULT_KEY_SECRET_PREVIOUS`, which is empty except while that secret is being rotated. The entry must exist, with both keys, before a tier's next deploy: a staging or production deploy without it aborts, and a dev or ci one deploys with no default key. `docs/deploy/next_deploy.md`, `setup/vault.md` and `setup/tier-bringup.md` say how to generate the value, and that it is changed only by its rotation runbook once a tier has accounts.
+
+- `frontend/connector/front_end_api.json` gains the connector's three new operations (`GET /sync/default-key`, `GET /sync/sealed-blobs`, `POST /sync/rekey`), a key bundle's `key_check`, the `if_wrapped_dek` condition of `PUT /sync/bundle`, and the `sealing_key_check` of a record write, a document write, a claim and a rekey. Nothing in the app calls or sends any of them yet.
+
+- `docs/deploy/ops/master-password-reset.md` is the runbook for support's reset of an account whose master password is lost (`minds-admin account reset-master-password`): when a reset is the right tool, how to establish that the person asking owns the account, why every desktop is updated first, what the account keeps and loses, and what to do when the old key bundle comes back.
+
+- `docs/deploy/ops/default-key-rotation.md` is the runbook for replacing a tier's default-key secret: when to rotate, the Vault steps written so that no secret is ever printed, how to check each without reading a value, the two deploys and the sweep between them (`minds-admin sweep default-key-rotation`, repeated until a full pass seals nothing), what users see meanwhile, and what to do about failed accounts. `docs/deploy/README.md` links both runbooks.
+
+A master password is now optional, per account, and the same on the desktop and the web (`specs/master-password/spec.md`).
+
+- An account with no master password uses a default key, which the connector derives and each signed-in client fetches. Under it a client syncs only the keys of Imbue Cloud workspaces, which then open on every device with no question. Every other workspace's secrets, and cloud connections, still need a master password.
+
+- Each account's card under Settings > Accounts has a "Master password" section, on both clients: it sets one, changes it with no need of the old one, removes it, or enters it on a device where the account is locked. Remove is held, beside a list of what the password protects, while the account holds a cloud connection or a workspace that is not on Imbue Cloud whose record carries secrets. The section of Settings > Studio is gone, an empty new password clears nothing, and every such form submits on Enter, the home page's unlock banner included.
+
+- On the web, an account with no master password opens with no question: the gate is drawn only for a browser with no session and for a locked account. Its "Set a master password" form is gone, with its claim that Imbue cannot read a workspace's keys.
+
+- Backing up a workspace that is not on Imbue Cloud, under an account with no master password, asks once whether to set one: in a dialog of the create form and of the template create page, as a step of the first run, and in the same dialog on the workspace's Backup page when its backups are turned on later. "Not now" is kept for that account on that computer (`[master_password].declined_for_local_backups` in `config.toml`) until a master password is set there. The Backup page then says that the backups can be restored from this computer only, and links to the account's card.
+
+- `POST /api/v1/workspaces` refuses such a create with `409` and the code `master_password_required` until the account's owner has answered, so an agent's create is refused in a sentence it passes on to the user. A create with backups off, or on Imbue Cloud, needs no answer.
+
+- A workspace whose changes this computer has failed to write to its synced record for five minutes shows a "Not synced" chip, with the reason. A change the desktop cannot make to a record's encrypted part is kept and tried again once the record or the key has moved, and a record a newer app wrote becomes read-only. The "No access from this device" chip is gone.
+
+- New backend routes, behind one front-end interface (`account.masterPassword`), take the window's session cookie alone, so no agent can call them: `GET /ui/api/accounts/<user_id>/master-password`, and `POST .../set`, `.../change`, `.../remove`, `.../unlock` and `.../decline-local-backups`. `/_chrome/backup-password` and `/_chrome/sync-unlock` are removed, with `is_master_password_set` from `GET /ui/api/settings`. `GET /api/v1/workspaces/<id>/backups` answers `is_restorable_from_this_device_only` and `is_master_password_question_raised_by_enabling`.
+
+- Setting a master password makes a new random key and replaces the stored bundle and every sealed blob in one request, or changes nothing. Changing one wraps the same key. A new password has at least 8 Unicode code points.
+
+- Both clients check that the key they hold is still the account's, by a check value the stored bundle carries, and drop one that is not. A password changed on another device asks no client that holds the key, one set anew elsewhere locks the others, and one removed elsewhere returns them to the default key. The desktop checks on every sync pass and never uploads its own copy of a bundle, so a removed password cannot come back from a device.
+
+- Every write of a sealed blob, and the request that changes an account's key, names the key it was sealed under, and a client the connector refuses for that key checks its key at once. A record write refused for want of a master password is sent again without its encrypted part, so a rename made with it still lands.
+
+- A cloud connection's credentials are sent only by a change that means to change them: new or replaced credentials, a removal, and a switch to a login on the device. Any other change leaves them out, so a device that holds credentials under a key the account no longer uses cannot put them back.
+
+- When an operator replaces the secret the connector derives default keys from, a running client follows with no restart: it fetches the default key again when a write is refused for the previous one, which it then makes again, when a workspace's synced keys stop opening, and before it sets or removes a master password. Keys the connector has yet to seal again are read once it has.
+
+- A desktop from before this release shows "Enter your master password" for an account that has none, once a newer client has synced its Imbue Cloud workspaces' keys, and nothing unlocks it there. Update that desktop: its workspaces keep working meanwhile.
+
+- The desktop reads a stored key bundle as strictly as the web, and shared cases hold both implementations: `secrets-encryption-cases.json`, `record-write-cases.json` and the new `rekey-cases.json`.
+
+A workspace's backups can be sent to storage of your own from the web, and that storage's keys stay out of Imbue's reach on both clients.
+
+- The Backup page's storage form offers "My own storage" on the web, as it does on the desktop. What you type of your storage goes from the browser to the workspace, and never to Imbue Studio's servers.
+
+- For a workspace on Imbue Cloud, "My own storage" needs the account to have a master password, on the web and on the desktop: without one, the copy of that storage's keys kept with the account would be readable by Imbue. The form says so, with a link to where a master password is set. The desktop's create form holds the choice back in the same case, and a create that asks for it anyway is refused.
+
+- A master password cannot be removed while an Imbue Cloud workspace's record holds the keys of storage of your own, which it keeps for as long as the record exists. The account's card names such a workspace among what stands in the way.
+
+- The storage form of a workspace that backs up to storage of your own opens on that choice, so saving it unchanged moves nothing.
+
+- The notice that a workspace's backups can be restored from this computer only is shown again for a running workspace that lists its own backups.
+
+A workspace's backups are visible and usable on the web, and its Backup page says more on the desktop too.
+
+- The Backup page says whether a backup is running, when the last one succeeded, and why backups are failing or out of storage, from the workspace's own account of its backup runs, and an open page lists the backups again once another has succeeded. A workspace's card says "Backups not running" for backups that fail, are out of storage or have gone stale, as it already does for a setup that failed.
+
+- "Back up now" starts a backup, and a select sets how often backups run: every hour, every six hours or every day.
+
+- The web lists a workspace's backups, on its Backup page and on the backup history page, and downloads one as a zip that the workspace builds and streams. Restoring stays on the desktop, and the web says so.
+
+- The web has the page of recently destroyed workspaces, with each backup's size, the days it has left and Remove. A download of one stays on the desktop.
+
+- On the web, the Backup page of a workspace that does not answer says to start it, and draws its backups once the workspace answers; one on an older version keeps its switch and says to update it.
+
+- The sentence the web gives for a failed machine no longer promises a restore into a new workspace, which the desktop does not have: its backups can be downloaded from the desktop app.
+
+- On the desktop, a running workspace's backups are listed by the workspace itself where it can, which is faster than listing them on this computer; a workspace that is stopped is listed here as before.
+
+- The capability `hasBackupBrowsing` is replaced by `hasBackupRestore` and `hasBackupServiceCheck`, which name what a platform cannot do.
+
+A workspace's update also updates its machine's software (`specs/web-desktop-consolidation/phase_10_machine_update.md`).
+
+- A workspace's update, run by an agent in the workspace, asks the workspace's machine for the software its template was released with before it changes anything, so one update covers both, whether an owner started it or its schedule did. No client asks a machine to update.
+
+- A workspace's Updates tab names the version of its machine's software under the workspace's own, for a workspace whose machine reports it, on the desktop and on the web. When the machine's last update did not apply, one line says so, with the end of the install's log under "See details".
+
+- The machine client has an `update` group with one read, over the doorway's new owner operation.
+
+- On the web, an action a machine's software is too old for says that the workspace has to be updated first, which updates its machine's software.
+
+- The app ships the doorway's installer and no package: a machine that is to run the doorway installs it from Imbue's apt repository, `release` or, on a development or CI env, `dev` (`doorway_repository` in `client.toml`), on the channel the app itself follows. A checkout that ran `just doorway-package` installs the package it built, on every pass. A checkout that still holds the package directory of an earlier build of the doorway, whose manifest the forward refuses, offers the doorway to no machine and says to build it again.
+
+- `apps/minds/release-channels.toml` documents the tables that say which doorway release each channel serves and the digests of each release's packages. None is declared yet. A template release that names a doorway version is refused for a channel that does not serve that doorway yet.
+
+- The release runbook gains a step that releases and promotes the doorway, a setup page describes the repository and its keys (`docs/deploy/setup/doorway-repository.md`), and the runbook says that no desktop release is cut from a `main` that holds phases 7 to 9 of the consolidation without phase 10.
+
+The web client can sign a workspace in to a service that only offers a browser sign-in (`specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md`).
+
+- Approving a request, or connecting a service from the Permissions tab, opens a layer that shows a browser run by Imbue on Modal. You log in there, and the account is handed to the workspace's machine. The layer shows how long is left, offers the same browser in a tab of its own if the frame stays blank, and lets you try again after a failed login or a delivery that did not reach the workspace.
+
+- Where the workspace's machine can keep a browser, "Remember this browser on this workspace" keeps it there for the next sign-in. A workspace on your own computer always signs in from an empty browser.
+
+- The sentences that said the web client had no browser to sign in with are gone.
+
+- `[web_workspaces]` in a tier's `deploy.toml` gains `auth_sandbox_pool_size`, `auth_sandbox_pool_regions` and `auth_sandbox_sweep_minutes`. The dev, staging and production tiers pool two sandboxes per region with a five-minute sweep. A sandbox's image is no setting: it is baked for each tier and recorded in the tier's database, so a tier's sign-ins answer that no browser can be started until its image is baked.
+
+- A sign-in names the release channel the browser follows, as a create does, and runs in a sandbox of the template version that channel pins.
+
+- The release and pool hosts runbooks cover the sandbox image's bake (`just sandbox-image-bake <tag>`), which a release starts beside its pool bake, and a web channel is repointed only once both are done.
+
+- The web client's signing code follows the doorway's new padding above 64 KiB, and still reads an answer an older doorway padded by doubling.
+
+- The desktop's browser sign-in uses the catalog-registration checks from `libs/mngr_latchkey`, with no change in behaviour.
+
+The desktop app's front end now reaches every server through a platform layer (`frontend/src/platform`), the first step toward building the same front end for the web (`specs/web-desktop-consolidation/phase_3_front_end_seam.md`).
+What a user sees stays the same, apart from the AI key case below.
+
+- Each request the front end makes is a method of a client: the connector, a workspace, a machine, workspace lifecycle, an account's keys and records, or this computer. A platform adapter decides how each client's requests travel, and also carries the live-state feed and the page's own trace.
+
+- A lint rule keeps every module outside `frontend/src/platform` from sending a request, naming a backend route, or importing the desktop's implementation. A backend test fails when the backend registers a route under a prefix that rule does not know.
+
+- The backend gains two pass-through routes for the app's own page, `/ui/api/passthrough/connector/<account_id>/<path>` and `/ui/api/passthrough/workspace/<agent_id>/<service_name>/<path>`. The first forwards a request to the connector with the account's token, and the second to a service of a workspace through the local forward. Both accept the window's session cookie or the same-machine socket, require the header `X-Imbue-Studio-Passthrough: 1`, refuse a request whose `Origin` is not the app's own, and never accept the key the gateway gives an agent in a workspace. Neither is part of `/api/schema`.
+
+- The front end's connector client is generated from a description of the connector operations it may call, checked in at `frontend/connector/front_end_api.json`. `openapi-typescript` and `openapi-fetch` are new dependencies of the front end.
+
+- A workspace's suggestion settings, an account's notification email, a plan switch and a workspace's AI key are now read and written through those clients, and the backend routes that relayed them are removed: `/ui/api/workspaces/<agent_id>/suggestion-settings`, `/ui/api/accounts/<user_id>/notification-preferences`, `POST /accounts/<user_id>/plan` and `/settings/ai-keys/mint`.
+
+- A workspace's AI key is created by the connector, which holds a record of the workspace. A workspace whose record has not reached Imbue Cloud yet, because its upload at create time failed and the next sync has not run, is told so and offered another try.
+
+- The release runbook gains the step that freezes the connector operations the front end calls, for the wire-compatibility test.
+
+The backend calls a workspace's HTTP routes where it ran a command in the workspace, for a workspace whose template serves them. Nothing a user sees changes, and a workspace on an older template is handled as before.
+
+- The backend asks a workspace's status which operations it serves, keeps the answer for up to ten minutes, and drops it when an update of the workspace lands. It calls a route only for an operation the status names, and runs the existing command otherwise. A route that answers a failure is reported, with no fall back to the command.
+
+- Sharing: reading the share state, and writing the grants and each granted account's identity.
+
+- Profile: writing the profile snapshot and the user's timezone.
+
+- Backups: setting up and removing the backup credentials, and turning verification on or off. Where the workspace serves the route, the repository is initialised in the workspace, and the desktop no longer runs `restic init` for it. The desktop keeps the credentials it sent as a pending copy until the workspace reports the repository ready, and only then as the workspace's canonical copy, so nothing that writes the canonical copy back into a workspace can hand it credentials for a repository that was never initialised.
+
+- Updates: reading the update state, starting an update, arming, refreshing and cancelling the schedule, skipping a version, dismissing a run's note or outcome, and reading whether a running update is alive. The workspace's version comes from its status where the status names one.
+
+A new release test, `test_workspace_routes_alignment.py`, holds the backend's client to the template's checked-in description of the routes.
+
+The release procedure (`docs/deploy/ops/app-release.md`, steps 6b and 7) freezes the template's description of its workspace routes in the commit it tags, and checks the copy before tagging.
+
+- Nothing a user sees changes. The front end's lifecycle client (`frontend/src/platform/lifecycle`) is now defined by what the pages need and no longer by the backend's handlers, so that the web build can implement it too. Whatever takes time (a create, a start, a stop, a restart, a destroy, a recovery) is one shape, an operation: an id, a subscription to its steps and log lines, and a result. The desktop's operations poll the backend and read its log streams as the pages did, and the creating, destroying and recovery pages' models now follow an operation and no longer poll.
+
+- What only the desktop has moved from the lifecycle client to the computer client, with the request each sent before: a create attempt's record and its retry, the home page's extras, dismissing a failed destroy, the kernel fix, the backup operation and its log, the workspace settings page's options, and linking a workspace to an account.
+
+- The front end now asks what the platform it runs on can do before it offers a feature, through the capability list (`frontend/src/platform/capabilities.ts`), which gains `hasOperationLogs`, `hasBackupDestinationChoice` and `hasPublishing`. Every capability is true on the desktop, so nothing a desktop user sees changes; a platform that lacks one hides what the capability names, and a page that only some platforms have is no route on the others.
+
+- Nothing outside `frontend/src/platform` requires the computer client any more. A model or a view takes it behind the capability that hides its feature (`askComputer`, `computerFor`), a platform without one sends nothing, and a lint restriction refuses `requireComputer` and a bare read of the adapter's `computer` member everywhere else.
+
+- The front end bundles the embed contract's module, imported from the one file the backend also serves to workspaces (`desktop_client/static/embed_contract.js`), and no longer loads it from `/_static/embed_contract.js` when a workspace's frame mounts. The file and the route that serves it are unchanged.
+
+- Where a workspace is reached is now the platform adapter's to say (`frontend/src/platform/workspace/addresses.ts`): its entry, tab, frame and app addresses, which origins its frame may be at, and which workspace an address reaches. The desktop's answers are the local forward's, as before.
+
+- The marks of the services a workspace can be connected to are bundled with the front end, from the files the app also serves, in place of being asked of the app one by one. A service with no mark shows its fallback glyph at once.
+
+Phase 5 of the web and desktop consolidation, step 5: what the app asks of a workspace through the workspace's own routes, and what the desktop does with no window open.
+
+- A new workspace is handed its settings when it is created: its account's profile snapshot, this computer's timezone, the account's update settings and where its backups go. A create is done once the workspace says it applied them and fails with the workspace's own reason otherwise, whoever started it. A full Imbue Cloud plan or an unreachable backup store does not fail a create: the workspace awaits its storage. A workspace that was made and did not take its settings is kept, and the creating page offers Dismiss, or Discard, which destroys it. A killed create's day-old copies of its settings are removed from this computer at startup, and the internal git token is uploaded readable by its owner alone.
+
+- A workspace on a current template sets up its own backups and retries a failed setup itself. The window names where the backups go, turns them off, and supplies Imbue Cloud storage to a workspace that awaits it; when the plan has no room it deletes the backup of the account's oldest destroyed workspace that this computer is not downloading. A destroyed workspace that had moved its backups to other storage loses only the repository it left, whoever frees the room: its record and its credentials are kept. The Backups page says where the backups go, what failed and when the workspace tries again, a workspace's card says "Backups not running" when its setup failed or awaits storage, and a setup that kept failing for an hour raises one notification.
+
+- With no window open, Imbue Studio mirrors each running workspace's backup credentials to this computer and to the workspace's record at Imbue Cloud, about once a minute. Credentials a workspace stopped using are archived, never deleted.
+
+- A restore, an update of the backup software and the move to the new backup storage do not start while another backup task runs in the workspace, and each says which one is running. A restore keeps the credentials the workspace set aside since the snapshot and the password of a setup the snapshot caught unfinished, writes the credentials back readable by their owner alone, and puts them back when its program is killed part-way.
+
+- An agent can no longer configure a workspace's backups, turn them off or toggle their verification through the API: each is answered 409. `POST /api/v1/workspaces/<id>/backup-service/setup/retry` and the `setup_failure` member of `GET /api/v1/workspaces/<id>/backups` are removed.
+
+- A workspace on a current template arms its own updates and holds its update settings, so every client sees them. The window writes the account's settings, the profile snapshot and the timezone into a workspace when it is opened and when the account's settings change, and Imbue Studio no longer arms, refreshes or queues anything for it in the background. A release feed that is not an http or https address is not handed to a workspace. Such a workspace keeps the release channel of the app that first gave it its update settings: switching this app's channel no longer moves the version it is offered, and no page changes its channel yet.
+
+- Update rows are composed in the window. For a workspace that holds its update settings the row is read from its own routes: Update now starts a stopped workspace's machine first, every other update action needs the workspace to be reachable, and a workspace ahead of its release channel is told so.
+
+- A workspace whose template is too new for this copy of Imbue Studio still opens, stops, starts and is destroyed. Everything else is refused with a sentence saying so and "Update Imbue Studio".
+
+- When a workspace's route answers 404 for an operation its status named, the status is asked again, and the older command runs only if the workspace no longer names the operation. A kept status is asked again after the computer sleeps.
+
+- For a workspace that serves the routes, the share panel and the Suggestions page read and write through them. Invitations and the mobile access link are calls to Imbue Cloud from the window, for every workspace. The share panel says when the window's own login has lapsed, and offers the restart. `POST /ui/api/users/resolve` is removed.
+
+- For developers: `platform.workspace` gained `routes` (the one caller of a workspace's own routes), `heldSettings`, `settings`, `readings`, `updates.rows` and `updates.gettingCurrent`, and the connector client `shareStatus`, `shareGrants`, `users`, `backupRepositories` and `shareInvitations` (from `workspace.shareInvitations`). `lifecycle.creation.owed` is gone, `lifecycle.creation.discard` is `computer.createAttempts.discard`, `computer.workspaceUpdates` is part of `workspace.updates`, and `computer.workspaceSettings.options` is `workspace.settings.options`. `frontend/workspace-status-cases.json` and `frontend/update-version-cases.json` hold the TypeScript and Python readers to the same cases. The socket's `workspace_updates` frame is replaced by `workspace_update_facts` (schema version 31). New backend routes: `/ui/api/workspaces/<id>/held-settings`, `/ui/api/updates/<id>/watch`, `/ui/api/backups/exports-in-flight` and `/ui/api/workspaces/<id>/backup-verification/written`. A failed create can carry the kinds `SETTINGS_NOT_CONFIRMED` and `WORKSPACE_TOO_NEW`.
+
+- A workspace's synced record can now be written by more than one client without one replacing what another wrote. The desktop sends only the fields it changed, and a write Imbue Cloud refuses because the record changed is applied again to the record as it now stands, up to three times. It used to send its whole earlier copy again, replacing whatever another device had written in the minute before.
+
+- A record's secrets (the backup credentials, the SSH key, and the material by which the machine is reached) change only when something is done to them. Setting up backups or moving them tells the record once it has succeeded, and a device that holds nothing for a workspace no longer blanks what another device stored: its periodic sync only fills what the record lacks.
+
+- Backup credentials are never removed from a record. Turning backups off, or moving them to another repository, moves the credentials that were in use to a new key of the record's encrypted part, `restic_env_archived`, by repository: they hold the only password that opens it. Turning backups off used to blank them and leave the account's other devices reading the backups as set up. Those devices now archive their own copy.
+
+- The record is now the truth for a workspace's display name and colour. A rename or a recolour writes the record as well as the label inside the machine, and each sync pass that has read the record from Imbue Cloud writes its name or colour into the labels of a running workspace where they differ, so a rename made on another device arrives and stays. The desktop used to copy the label over the record on every pass. A workspace under no account keeps its labels as the truth, and a rename or a recolour is refused for a record a newer version of the app wrote.
+
+- The desktop no longer writes a new revision of every backed-up workspace's record on each sync pass. Imbue Cloud never answers where a workspace's backups live, so the desktop took the value as changed after every read.
+
+- A workspace taken out of its account while a sync pass was reading or writing the account's records is no longer put back by that pass. The pass used to take the record from the listing it had already asked for, or write the copy of it that it held, and could then write it to Imbue Cloud as a new record.
+
+- The cases the write rules are tested against are in `frontend/record-write-cases.json`, for the web client to be tested against as well.
+
+- A record whose decrypted secrets are malformed is reported in the log by where it is malformed. The log used to quote the malformed value, which is part of a backup password or a private key.
+
+- A workspace's update row is drawn from the workspace's own account of what its update is doing, which its update routes now answer: whether a run is starting, running, waiting, applying, finishing or stalled, its chat and its outcome, a start that made no chat, the armed schedule, and what may be asked as things stand. Every window is told the same, so a run one window started shows in another at once. The front end still decides whether an update is available, from the versions and the release floors, and always offers the update when it sees a newer version.
+
+- "Update now" answers once the workspace has accepted the start. A start that could not make its chat shows on the row afterwards as "Update didn't start", where the press used to wait up to seven minutes for that answer.
+
+- For a workspace on an older template the desktop's backend hands the front end the same account, built from what its own sweep holds, and its poll of a running update reads the workspace's update state.
+
+- What is shared with an account, and the shares an account holds, are one implementation in the front end on both platforms. An account's own entries (the last verdict an open learned, and the links pasted by hand) are kept in the account's `shared_with_me` document on the web as on the desktop, so they follow the account to every browser and computer. The desktop's backend keeps its copy of the listing for the access gate, the sign-in handoff an open goes through, the check of a pasted link, and the unpublishing of a workspace this computer hosts, and is told to read again after each change (`POST /ui/api/shared-with-me/refresh`). `GET /api/v1/account-shares/<account_id>` is replaced by `GET /api/v1/account-shares/<account_id>/hosted`, which answers the workspaces this computer runs for the account, and `DELETE /api/v1/account-shares/<account_id>/<host_id>` answers 404 `NOT_HOSTED_HERE` for a share of a workspace this computer does not run, which the page removes at the connector itself.
+
+- On the desktop, a verdict or a pasted link is no longer queued while Imbue Cloud cannot be reached: the action fails. A pasted link that was removed and is pasted again is kept, where the next sync used to lose it.
+
+- An account's plan section is built once, in the front end. The desktop reads the plan, the usage and the backup store's usage from the connector through the connector pass-through, and its backend answers only what this computer knows of it (`GET /ui/api/accounts/<id>/plan-context`). On the web the section shows the backup store's own usage and quota, as the desktop's does.
+
+- An Imbue Cloud machine's size choices are read from the connector on both platforms (`GET /machines/{id}/size-options`), and the copies of its limits in the web's code and in the desktop's backend are gone. Docker and lima machines are sized as before.
+
+- A workspace's host name is made on the web by the desktop's rule: at most 32 characters, and a name with no letter or digit is refused with the desktop's sentence before a create or a rename. `frontend/host-name-cases.json` holds the cases both implementations run.
+
+- A create on Imbue Cloud no longer names the workspace's initial data to the provider as a backup storage document. The workspace starts awaiting its storage, and the backend supplies it as the create's last step, as it does on every other provider.
+
+- Shared cases now hold the two implementations of an account's keys and records to more of what they do: setting and changing the master password and each way an unlock fails (`frontend/secrets-encryption-cases.json`), and the reading and rewriting of a record whose write the connector refuses (`frontend/record-rewrite-cases.json`). Two faults they found are fixed: on the web a key bundle argon2id cannot derive from reads as damaged, where it threw, and on the desktop one with a cost beyond 32 bits does too.
+
+- The front end's type of an account's settings is generated from the backend's model, and `frontend/account-settings-cases.json` holds both readers and writers of the settings document to the same answers. The web now reads and writes it as the desktop does where the two differed: one stored window hour is kept, a document with an invalid value reads as the defaults, and a write leaves out a field given as null and refuses a field it does not know or a value the field does not take. The desktop's write (`PUT /ui/api/settings/<account>`) refuses a value of another type, such as the text "yes" for a switch or "3" for an hour, where it used to convert it. Both refuse a change after which the stored document would still hold a value its setting does not take (409 `SETTINGS_UNREADABLE`), where the desktop used to answer 500, and the desktop's save of an account's keybindings (`PUT /api/v1/workspaces/<id>/account-settings/keybindings`) answers 409 for such a document as well.
+
+- The web build of the front end is built for `/web` (`vite.web.config.ts`), where the connector now serves it in place of the old web client. Its page, its routes and its sign-in links are under that base.
+
+- In a browser, the web build's store of remembered keys holds the keys and nothing else: it no longer makes the two stores the old web client kept beside them. A browser that already holds that database opens it as before, and keeps the old stores unread.
+
+- The web's types for `POST /hosts/claim` (`frontend/connector/front_end_api.json`) require the record's encrypted part and the initial data, as the connector now does.
+
+- The deployment test of `/web` (`deployment_tests/test_web_chrome.py`) drives the web build's account gate: setting the master password, reaching the home page, and unlocking from a fresh browser with a wrong password and then the right one.
+
+- Comments and docs no longer point at the owner-exec client, which is deleted: the stream of a command run on the user's computer is described by its own shape (`docs/latchkey-permissions.md`), the lock on a workspace's `authorized_keys` names the share gateway's removal of retired visiting-agent key lines as its other holder, and `docs/overview.md` and the glossary say that a visiting agent works through the share gateway and no longer name an exec channel in a workspace.
+
+- `docs/deploy/ops/services.md` lists `apps/minds/frontend` among what a connector deploy ships, in place of the old web client's directory, and `docs/deploy/next_deploy.md` lists what to check of the swap after a connector deploy.
+
+- The front end builds a second time for the web: `pnpm run build:web` builds the same entry under `/web-next`, into `frontend/dist-web`, with the web's platform adapter (`frontend/src/platform/web`) in place of the desktop's. Neither build carries the other's adapter. The connector serves the web build beside the old web client, which is unchanged; nobody is offered the new one yet.
+
+- The web's adapter has no computer behind it and one account, the browser session's. Signing in and out, the master password, the settings document, the plan and the workspace records are connector calls from the tab, which keeps the account's data key and uses a kept key only while the account's stored key bundle is the one it came from, as read when the page loads and again before anything is sealed under the key (a create, and a record write that carries the encrypted part): a master password changed or set anew elsewhere is asked for again. A workspace is reached at its share address, from the page, with the workspace's own session.
+
+- A create on the web is one request and a wait. The tab generates the workspace's SSH key, encrypts the record's encrypted part, and claims a machine with the name, the region, the release channel, the colour, that encrypted part, and the inputs of the workspace's initial data (the browser's timezone, the account's update settings, and Imbue Cloud backups). It writes no record. It then waits for the workspace to answer as its owner and to say it applied its initial data. A claim that failed left nothing, so trying again is a new claim with a new key, made only when the creating page's "Try again" asks for it and the name is still free. A create that failed after its claim left a workspace like any other, and the creating page says so, offers to wait again where the workspace only had not answered, and offers no Retry, Dismiss or Discard. A claim Imbue Cloud refused (an unverified email, a plan's limit, the waitlist, no room) reads by what the platform offers: the web's sentence names its "Try again" and no run on this computer.
+
+- A workspace is started, stopped, restarted, resized, renamed, recoloured and destroyed from the web through the connector alone. A rename and a recolour change the workspace's record. Taking a workspace off the list asks the connector to retire its record, which is refused while the workspace's machine is still leased. A new name is refused, before a create and a rename, when another workspace of the account has it or another machine has the host name it makes, in any case of letters. A create with no name is given the next free `workspace-N`.
+
+- The web's record code follows the desktop's write rules: the same five actions on the encrypted part, with backup credentials taken out of use kept in `restic_env_archived` by repository, and the shared cases of `frontend/record-write-cases.json` run in both.
+
+- A workspace's backups are turned on and off from the web with the methods the desktop uses. An open tab supplies the Imbue Cloud storage a workspace awaits, freeing room in a full plan first, and mirrors the backup credentials a workspace uses into its record. The web never names Imbue Cloud for a workspace that backs up to storage of the user's own, and never turns its backups off: its Backup page says its backups are managed from the desktop app.
+
+- The home page on the web lists a machine whose claim is still running as being created, with nothing offered on it, and nothing for a machine a desktop is creating. It shows each workspace's apps, their icons and its wallpaper, read from the workspace's own routes. A workspace's settings pages (General, Sharing, Backup, Updates, Suggestions) open on the web, and sharing grants, visiting agents and update actions work through the workspace's own routes. For a workspace whose template serves none of them the web refuses with a sentence naming the desktop app. Web access, storage of the user's own, browsing and restoring backups, permissions and device features stay the desktop's.
+
+- A page is now opened through a gate that asks the adapter what stands between it and its account. The desktop answers that nothing does; the web shows where to sign in, or asks for the master password. The shell draws what the platform itself has to say (a newer page to reload, an unsupported browser) where it draws the app's own conditions.
+
+- The capability list gains `hasTemplateChoice`: where a create names no repository, the create form asks for none and the template page is no route. The router's routes and every in-app link are under the path the platform's page is served at (the root on the desktop).
+
+- Tests hold the web's copies of the backend's constants to it: the create form's regions, the workspace palette, the machine size limits and the public mail providers. New front end dependencies: `@noble/ed25519`, `hash-wasm`, and for tests `fake-indexeddb`. The signing client is kept, unused, under `frontend/src/platform/web/signing` for a later phase.
+
+Imbue Studio can run the doorway (`libs/doorway`) in place of the latchkey gateway, behind two switches. Both are off by default, except on an env whose `client.toml` sets `is_doorway_on_by_default`, which a dev env's does: there an install that does not hold `use_local_doorway` runs the doorway, and a create that leaves `use_doorway` out asks for it, wherever the app has the doorway built. An app that has not runs the gateway and creates on its package, and says so in its log. The bundled latchkey is 3.27.0, which the doorway loads as a library.
+
+- `use_local_doorway` in `config.toml` (or `MINDS_LOCAL_DOORWAY=1`) has the backend run this computer's gateway as the doorway: it prepares the latchkey directory, starts and watches the doorway on a loopback port for agents and a socket file for its owner side (`doorway/owner-<backend pid>.sock` in the state directory, which only the user can open), and tells `mngr latchkey forward` the port instead of having it start `latchkey gateway`. A doorway that does not come up is logged with what it said, and tried again. Nothing else on disk changes with the setting. A build from source finds the doorway once `just doorway-package` has built it, and `scripts/build.js` stages the doorway, its launcher and its machine package into a packaged build, beside the bundled latchkey so that the two share it.
+
+- A create takes `use_doorway`: `POST /api/v1/workspaces` accepts it, and the create form's advanced view shows it as a switch, for the launch modes whose workspace has a machine of its own (Vultr, AWS, GCP, Azure, Imbue Cloud). The new machine is marked as generation 2 while it is created, so the first provisioning pass installs the doorway. The parameter is offered only where the env's `client.toml` sets `is_doorway_offered`, which production and staging leave out, and only by an app that holds the doorway's package for a machine; the API answers 400 elsewhere.
+
+- New pass-through `/ui/api/passthrough/machine/<agent_id>/doorway/v1/...` reaches the owner side of the doorway of a workspace's machine: this computer's on its owner socket, with nothing added to the request, a remote machine's by one command that runs `curl` against its socket. A machine that runs no doorway answers `NO_DOORWAY` (409), and the documents under `doorway/v1/legacy/` are refused. The front end's machine client gains `doorway.status(workspaceId)` over it.
+
+- The latchkey end-to-end release test moves its machine onto the doorway and back.
+
+A workspace's permission pages are computed in the app's front end, from two answers about the workspace's machine, and its machine is changed through one set of operations (`specs/web-desktop-consolidation/phase_8_owner_operations.md`, steps 8a and 8b).
+
+- The Permissions tab and the dialogs for a third-party service's request and for a new connection are built in the front end from the machine's snapshot (its accounts, grants and routes) and its catalog (what its latchkey supports). The Python that computed them is gone, with the routes under `/ui/api/workspaces/<id>/permissions/` and the inbox's list and detail routes.
+
+- The front end sends an operation to the doorway of the workspace's machine where the doorway names it, through `/ui/api/passthrough/machine/...`, and to the backend otherwise, at `/ui/api/workspaces/<id>/machine/<operation>`, which takes the same body and answers the same shape by the path the desktop has today.
+
+- A request dialog opens at once. Whether each stored account still works is asked in the background, with a spinner beside the account, and the account gains "needs sign-in" when the answer says so.
+
+- A browser sign-in can be cancelled while it runs, from the tab and from the dialog.
+
+- Typed credentials stored from Add connection are checked with the service, as the dialog's already were; ones the service does not accept stay stored and say so.
+
+- For a machine that runs a doorway, a browser sign-in is delivered as one account under a key made for that delivery, and this computer no longer reads the machine's key for it.
+
+- A request that no stored account could ever serve is no longer denied as it arrives; its dialog offers Deny alone, as before.
+
+- The Permissions tab asks this computer what it allows each time the tab is opened, so its notice that agents may not run commands on this computer follows the setting under Settings > This computer.
+
+- The doorway of this computer is kept running when its gateway could not be built, and the Permissions tab of a workspace on this computer then says that this computer's gateway is not running, and why.
+
+- New `GET /ui/api/this-computer` (this computer's device id, hostname and home directory, and whether commands and folder syncing are available here), `GET /ui/api/requests`, and the routes under `/ui/api/workspaces/<id>/machine/` for sign-in, a service's route, shared paths, requests, this computer's own grants (`device-grants`) and its agreement to carry a service's calls (`device-grants/route-agreement`). The folder-sync routes answer the syncs alone.
+
+- For a remote machine whose doorway names `policy.route`, each computer keeps its own grants: shared paths, commands, the Studio API, and its agreement to carry a service's calls. A grant made on one computer is not a grant on another. This computer takes its existing grants over once, without asking.
+
+- Such a machine keeps its agents' permission requests itself. They are filed with no computer connected and answered once, on the machine; the agent is told the verdict by a message in its chat. A request for a third-party service appears in the inbox of every computer that connects, and one for a computer's own feature on the computers it was addressed to.
+
+- Approving a request for this computer's own feature turns the permission on for this computer and then records the verdict on the machine. When another computer or window had already denied the request, the permission stays on for this computer, and the page says so. For a shared path, a command or access to other workspaces it adds that the permission can be turned off in the workspace's Permissions.
+
+- Where two workspaces share a name, a permission request is listed, counted and announced under the workspace it belongs to (the one on its host), and its notification opens that workspace.
+
+- A service's route on such a machine is two steps: the computer's agreement to carry the calls, then the machine's route.
+
+- The published `imbue-studio` skill's example of a request for access to another workspace sends `X-Latchkey-Device: *`, as the workspace template's `devices` skill asks of every permission request.
+
+The web client can read and change a workspace's permissions, over a signed path to the doorway that serves the workspace (`specs/web-desktop-consolidation/phase_9_signed_path.md`).
+
+- On the web, each change is signed with the workspace's key and encrypted to its machine, and the answer is accepted only when the key the workspace's record names signed it. Settings > Permissions, the request dialog, the titlebar's count of pending requests and the notification bell are on the web. Pending requests are read from each machine every 15 seconds while the page is visible. A request dialog opened from a chat's card for a request whose machine could not be read says why, where a request that is gone says it is no longer available.
+
+- On the web a service is connected by typing its credentials in, where it takes any. For one that takes a browser sign-in only, Add connection and the request dialog say it can be connected from Imbue Studio on a computer, and such a request can be denied but not approved, unless it is for a service of the catalog that the machine already holds a working account for.
+
+- On the web a request for a computer's own feature (local files, running commands, other workspaces, device accounts) can be denied, and says it is approved from Imbue Studio on the computer it is for.
+
+- When a permission turned off, a revocation or a disconnect made from the web is not confirmed by the machine (no answer came, one came that the machine's key did not sign, the workspace stopped naming its machine's address, or the machine's listener refused the request before opening it), the Permissions tab says so and offers to stop the workspace.
+
+- A Permissions tab that could not read a workspace's machine says why and nothing else: a later read that fails as well no longer adds that the permissions may be out of date.
+
+- The web tells an agent a verdict through the workspace's own message route; a workspace on a template from before that route says the agent was not told.
+
+- The desktop opens and closes the signed listener of the doorway that serves a workspace. A publish opens it once the share materials are written, an unpublish closes it before the connector is asked for anything, and neither fails when the doorway could not be told. Each sync pass asserts it open for every workspace the connector lists as shared, once for each host while the app runs and again after a failure. A pass only opens: one that read the connector's list just before an unpublish may open the listener the unpublish closed, which then stays open until the next unpublish. That grants nothing, since the listener serves only requests the workspace's owner signed, and without a share nothing routes the web to it.
+
+- A workspace record's encrypted part names the key its workspace's doorway signs answers with (`doorway_answer_key`, set by the new action `SET_DOORWAY_ANSWER_KEY`). The web writes it when it creates a workspace, from the key the claim answers as the one the machine's doorway reported (`doorway_answer_key`), and writes nothing when the claim names none. A desktop writes the key where the record names another or none. For a workspace with a machine of its own, it writes the key in the step in which that machine's doorway reports it, which is the answer to an open sent by a publish or by a sync pass, and keeps no copy: a pass that sends the doorway nothing writes nothing, and a write that could not be made is made by asking the doorway again on the next pass. A device that is locked, or whose account has no master password, writes none and does not ask again. For a published workspace on local Docker or Lima, it writes the key this computer's doorway signs with, at a publish and on each sync pass. A workspace whose record names none says on the web that its permissions can't be managed from there yet, and to open it in Imbue Studio on a computer and manage them there. The payload format number is unchanged, and the shared record cases cover the action and the field.
+
+- This computer's doorway is started with a second port for its signed listener and a file for its answer key (`doorway/answer_key` in the state directory), and `mngr latchkey forward` is told the port. It serves the web only for workspaces this computer hosts (local Docker, Lima): a workspace with no machine of its own that runs elsewhere, such as a Modal sandbox, gets no web access to a desktop's doorway and no answer key in its record. A local workspace's owner key, the public half of the host's own client key, is what the doorway is told may sign for it; a host still reached with a key its whole provider shares gets no web access to this computer's doorway.
+
+- The packaged app stages the doorway's own runtime dependencies, the HPKE packages, inside the doorway it ships, at the versions the doorway pins (`scripts/doorway-dependencies.js`). Of the doorway's dependencies, only latchkey comes from the bundle around it.
+
+- The registry row named `machine` is left out of what a workspace offers to open and to share.
+
+- `imbue.minds.config.doorway_default.is_doorway_on_by_default_for_tier` answers whether a tier has the doorway on by default (dev and ci), for the env deploy and the pool bake to share.
+
+Phases 3 to 5 of the web and desktop consolidation land together from this branch, on top of `main`. What they change in this project is described in the entries beside this one, one for each step that touched it: `mngr-web-only-phase-3.md`, `mngr-web-only-phase-4-routes.md`, `mngr-web-only-phase-5-build.md`, `mngr-web-only-phase-5-operations.md`, `mngr-web-only-phase-5-records.md`, `mngr-web-only-phase-5-swap.md`, `mngr-web-only-phase-5-web.md`, `mngr-web-phase-5-followups.md`, `mngr-web-only-phase-5-review.md`.
+
+- A workspace's Updates page has a "Release channel" select, in the desktop app and on the web: Stable, Beta or Alpha. The workspace holds the channel in its own update settings and updates to the newest release on it. A workspace moved to a channel whose newest release is older than its own version stays as it is until that channel catches up; nothing downgrades it. Opening a workspace in a client on another channel does not move it back.
+
+- The web's Settings has "Channel for new workspaces", under the account: the release channel a workspace created from that browser starts on. Without a choice it is Stable. The desktop app shows no such setting, since a workspace it creates starts on the channel of the app's own build.
+
+- The desktop's fetch of the template's release tags into a workspace that names no version is marked for removal: a workspace that arms its own updates now fetches them itself.
+
+- A workspace created on the web shows its progress: the bar on the creating page moves on an estimate of how long each step usually takes, where it used to stand still until the workspace was ready.
+
+- Imbue Studio in a browser tells a workspace that it relays no AI provider sign-in (`declinesProviderRelay`, embed contract version 20). The workspace's sign-in chooser then opens the provider's page in a new tab by itself and goes straight to the step that takes the code. The desktop app relays sign-ins as before.
+
+- Imbue Studio in a browser has the account menu in its bar, as the desktop app does: it names the account the browser is signed in to and offers "Switch account...", which goes to the sign-in page's "Choose an account" and comes back as the account chosen there. A browser shows one account at a time, in every tab.
+
+- On the web, a workspace's Sharing page draws each app with its own icon, where it drew a letter for every app.
+
+- On the web, the arrow on a workspace's card on the home page is a link that opens the workspace in a new tab, at Imbue Studio's own page for it. It opened the workspace's bare address, without Imbue Studio's bar around it, and still does in a browser the page reports as unsupported, where that address is the one way to see the workspace. Outside the desktop app, the arrow and the same entry in the card's menu are both named "Open in new tab".
+
+Fixes to a workspace's Updates tab, found by running updates end to end against a dev env.
+
+- A new workspace's Updates tab names its version within seconds of the workspace coming up. The desktop asked a workspace for its status once as it started and again five minutes later, and the tab read "Version unknown" in between.
+
+- Until a workspace's update state has been read, the tab says "Checking for updates" with nothing to press, where it drew "Version unknown" with "Schedule update" and "Update now".
+
+- A workspace scheduled to update to a version its owner named is no longer offered "Schedule update" for the supported version when it is already on that version or past it.
+
+- A client that knows no update feed leaves a workspace the feed address it holds, where opening the workspace from such a client cleared it and the workspace stopped reading its release channel.
+
+An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is what the entries of those branches and of the phases under them in this directory describe, where the branches meet, and what testing the result turned up:
+
+- The web client offers a machine's permissions, a browser sign-in in a sandbox, a machine's own update and the backups of a workspace together. It accepts an answer padded by doubling above 64 KiB and refuses one whose padding is not zeros.
+
+- The web client asks the connector only who is signed in when it opens and on each poll (`GET /accounts/api/me`), and draws a spinner while it does. It read the account's plan and usage for that, which could take half a minute on a dev env; the page that shows them reads them now.
+
+- The home page says what it is still reading ("Loading your workspaces...", "Loading workspaces shared with you...", "Loading your apps...") where it drew an account with nothing. The workspaces message says whether the shares have been listed (`is_shared_listing_read`). On the web the list is drawn before each workspace has been asked how it is. A request popup opened with no request named shows its spinner until the pending requests have been read, where on the web it said "You're all caught up" while the bell counted requests.
+
+- On the web, a workspace opened by its address says what it is when there is nothing to load: a stopped one offers Start workspace and Back to workspaces, one that is stopping or starting says so, and an id the account's list does not hold says it may have been removed. Each was a blank page. The frame loads by itself once the workspace runs.
+
+- The web opens nothing of an account whose email address is not verified (its gate goes to the check-inbox page and comes back), opens a workspace shared with the account without asking which account to go on as, and reads an answer of the connector's with no content (a 204) as an answer. Its notice for a failed sign-in handoff says the handoff failed and names a blocked session cookie as the usual cause.
+
+- On the web, Escape puts away a popup the workspace opened: the popup takes focus from the workspace's frame and gives it back when it closes. A workspace created on the web stays under its cover until its first-run page is on screen.
+
+- An app link (`imbue-studio://install`) and its install page are the desktop's; the web client has no such page. Adding an app is asked of this computer through the front end's computer client, and a create's app install is reported with the create's end.
+
+- The desktop names a permission request after the workspace that asked for it, going by the request's host where it went by an agent id nothing held to that workspace (issue #3468). A request this computer's own gateway keeps is placed by the permissions file its filing agent's token names, so its dialog, its folder sync and its grant are the asking workspace's.
+
+- An Approve or Deny whose answer never came back is read from the machine, and the dialog closes on a recorded verdict. A request that could not be read says so and offers to try again. Approve waits while the machine is asked whether the stored account it would use still works. "Remember this browser on this workspace" starts checked for a workspace whose owner was never asked.
+
+- The share panel lists no row for the workspace's own owner, whose grant from Imbue Cloud read as "Hasn't signed up for Imbue Studio yet". A grant whose invitation could not be emailed says "Invite email failed: send the link to them yourself", a create refused at a plan limit of one says "1 running workspace", and the Updates page draws "Sign in, then try again." as emphasis, not between asterisks.
+
+- Fields that take a credential's values, a storage's connection details, a workspace's name and colour or a version no longer have the browser's spellcheck on; the front end's lint refuses the text "false" for it.
+
+- A new workspace's first chat is the workspace's own on the desktop too: the app seeds no welcome chat, and the creation page's `welcome-chat` route and the backend's seed are gone. The page enters the workspace when the create is done and keeps its cover up until the workspace reports its provider page or a chat of its own on screen (45 seconds at most). A create with an app passes `--hand-over-to-first-chat` to the workspace's installer; when the installer says the chat did not take the install's turn, the cover says the app is installed but its setup was not started, with the reason behind "See details".
+
+- The app's backend lets the exit signals behind the first do nothing. A handler run inside the first could wait forever on a lock it held, so the backend never stopped and the next launch refused to start beside it.
+
+- `apps/minds/scripts/stop_local_workspaces.py` asks a running app, over its same-machine socket, to stop the workspaces running on this computer; `just minds-stop` runs it, since a quit by signal stops none. The desktop app doc names the quit-time requests by the paths they are served at.
+
+- The smoke suite runs against a dev env (`just minds-smoke dev-<you>`), reading the env's persistent account from `smoke_account.json` beside its `client.toml`; `MINDS_SMOKE_TEMPLATE_DIR` creates from a template checkout's branch on Imbue Cloud. `docs/testing-overview.md`, section 1.10, describes it. The four environment variables that decide what a dev launch creates from are named once, in `desktop_client/workspace_defaults.py`.
+
+- The dev setup guide and the pool hosts runbook describe a `just minds-start` first run, launching against a pool baked from a template worktree, and when a bake rebuilds the doorway's package. The environments and Vault docs name an env's state root, and the deploy notes name the rotation sweep's index migration as 076.
+
+- Tests: the hosted web's release tests follow what it does now (no master password asked of a verified account, the check-inbox page after sign-up); the latchkey end-to-end test accepts the bridge firewall the doorway's package loads; the sync end-to-end tests set backups up through the Backup page's form; the Electron tests' display is exported to each test, where every one after the first failed with "Missing X server or $DISPLAY"; the Electron runner kills what is left of Electron's process group, which had kept the app's socket; and the sealing rule's shared cases cover the action that names a doorway's answer key.
+
 ## 2026-12-01
 
 The desktop app's dependency cooldown no longer exempts Electron 45.1.0 or zod 4.6.7, both now older than its 14-day window.

@@ -1,1 +1,0 @@
-The Claude Code dialog registry is read against Claude Code 2.1.331, which rewords its LSP plugin offer to "Install this LSP plugin?" with "Not now" as the decline; mngr still recognizes it and declines it. Claude Code 2.1.331 has no `memory import` background-task label, and labels a Monitor-tool watch `monitor`, so such a watch is recorded as kind `MONITOR` rather than `SHELL`.

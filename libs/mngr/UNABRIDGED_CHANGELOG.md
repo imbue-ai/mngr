@@ -4,6 +4,50 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+The release Dockerfile installs Claude Code 2.1.331 (was 2.1.323), the current `stable` release and the version default-workspace-template pins.
+
+`mngr event <target> <source>... --follow` now delivers a named source that did not exist when the follow started within about a second of its first event, as long as it appears within 60 seconds of the follow starting, another source appearing, or the target coming online. It used to wait for the next 10-second scan for new sources, which delayed `mngr forward` routing to a workspace that had just started whenever its `services` follow began before the workspace registered its first service. Outside that window, once every named source has appeared, and for a follow that names none, the scan keeps its 10-second cadence, so a source that never appears costs no more than before.
+
+- A process that watches for the death of its parent, its grandparent or a named process (`mngr forward`, `mngr latchkey forward`, `mngr observe`, `mngr event`, `mngr wait`) no longer spends up to three seconds exiting. The watcher slept out its poll on an event nothing set, and the exit of the command's concurrency group waited for it; it now wakes when the group begins to exit.
+
+The `mngr pair` command reference lists the new `--no-local-deletions` option.
+
+An agent whose process `ps` lists by path reads RUNNING or WAITING, with its main process id. macOS `ps` lists a process the way it was launched, so an agent started by a path, an npm-installed codex, or a Claude Code or grok that re-executed itself shows up as e.g. `/Users/me/.local/bin/claude`, which mngr did not take for `claude`. Such an agent read REPLACED, or DONE when a shell or a launch script (as opencode's) held the window's foreground, or the right state with no main process id. mngr now compares the final component of such a path with the agent's process name; a different program in the window still reads REPLACED.
+
+An agent class can declare `alternate_process_names`, further exact names its process is listed under, and the lifecycle probe takes a process under any of them for the agent's.
+
+The shared `mngr_common_transcript_lib.sh` gives an agent's poll loops a way to skip a cycle with nothing to do and to wait between cycles without starting a process (`mngr_common_transcript_mark_pass`, `mngr_common_transcript_changed_since`, `mngr_common_transcript_poll_wait`). The claude, codex and antigravity transcript streamers and converters use them, so an idle agent no longer costs a gVisor workspace a steady share of its CPU.
+
+- The generated command docs follow the Imbue Cloud plugin: `imbue_cloud sync` lists its new `default-key`, `sealed-blobs` and `rekey` verbs, and `imbue_cloud sync bundle push` its `--if-absent` and `--if-wrapped-dek` options.
+
+The command reference of `mngr latchkey` lists the two new options of `forward` and `set-machine-generation`, `--doorway-repository` and `--doorway-channel`.
+
+The image mngr's tests run in installs `gnupg`: the tests of `apps/apt_mirror` that sign a repository with gpg were skipped there for want of it.
+
+`mngr create --upload-file` takes an optional mode: `LOCAL:REMOTE:MODE`, three or four octal digits after a second colon (`./token.json:/app/token.json:0600`). A file that names a mode has it from the moment it is on the host, so a file that holds a credential is never there with the default permissions. The same holds for every file `write_file` is given a mode for: it is created readable by its owner alone, and no longer under the login shell's umask until its chmod. Digits after the second colon that are no such mode (`0800`, `0o600`) are refused, so a mistyped mode never leaves the file there under another name. An upload that names no mode is written as before. The files a create uploads to a remote host now travel in one transfer for each directory they land in, where they travelled in one transfer into the directory they all shared: two uploads under unrelated directories (`/run/secrets` and a home directory) were sent into `/`, which was left with the permissions of the temporary directory they were staged in.
+
+- The generated command docs follow the Imbue Cloud plugin: `create`'s list of that provider's build args no longer names `backup_storage_document`, and `imbue_cloud machines resize` no longer lists the allowed sizes.
+
+The test of SSH client keypair generation no longer cites the owner-exec daemon, which is deleted, as the reason the keys are Ed25519. No behaviour changes.
+
+The generated reference for `mngr latchkey` (`docs/commands/secondary/latchkey.md`) covers the new `set-machine-generation` command and the `--gateway-port` and `--doorway-package-directory` options of `forward`.
+
+The generated reference for `mngr latchkey` follows the commands' help: `register-agent` reads nothing from and sends nothing to a machine that keeps a policy of its own, and `set-machine-generation` keeps a machine's key, its gateway's password and its credential store, while a doorway rewrites the machine's policy in format 2, after which the machine is not moved back to the `mngr-latchkey` package.
+
+The generated reference of `mngr latchkey forward` lists `--signed-listener-port`.
+
+Phases 3 to 5 of the web and desktop consolidation land together from this branch, on top of `main`. What they change in this project is described in the entries beside this one, one for each step that touched it: `mngr-web-only-phase-5-operations.md`, `mngr-web-only-phase-5-swap.md`, `mngr-web-only-phase-5-review.md`.
+
+An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is what the entries of `mngr-web-only-phase-9`, `mngr-web-only-phase-10` and `mngr-master-password-connector`, and those of the phases under them in this directory describe.
+
+Two release tests of the documentation links (`test_main_pinned_doc_url_resolves`, `test_missing_doc_url_404s`) are marked flaky: each failed once when github.com answered 503. Their status read now asks again after a 5xx answer, which says nothing of the link.
+
+The release test `test_troubleshoot_destroy_and_recreate_modal` is marked flaky too: its create failed once while Modal had not yet finished deploying the app's snapshot endpoint (the lookup of `snapshot_and_shutdown` answered not found, as tracked under MIND-647).
+
+The project's trailing comments ratchet records no violation, where it recorded one: what it counted was the tmux window title format `#S  #T`, a string the rule no longer takes for a comment.
+
 ## 2026-12-01
 
 `mngr list --sort` orders agents through `sort_by_cel_keys` in `imbue.mngr.utils.cel_utils`, which other tools can call to sort with the same syntax and semantics; its behavior is unchanged. `is_tolerant_miss`, which tells a missing schemaless key apart from other CEL evaluation errors, is public in the same module.

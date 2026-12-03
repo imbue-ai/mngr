@@ -14,16 +14,22 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Shared pytest markers `ratchet_scan(source_dir)` (preloads a ratchet test's file scan during setup, via new `preload_text_scan`, `preload_python_ast_scan` and `preload_ratchet_scan_for_test`) and `harness_internals(harness)`.
 - Added: `imbue_common.public_email_domains.PUBLIC_EMAIL_DOMAINS`, the shared list of public mail providers that the desktop and connector use to refuse whole-domain share grants.
 - Added: `find_sentry_scrubbed_substrings` in `imbue_common.sentry.testing`, for checking that a log line survives Sentry's default scrubber.
+- Added: `secret_wrapping.compute_key_check`, a one-way check value of a data key, letting a client tell whether its key is the account's current one.
 
 ### Changed
 
-- Changed: The owner-exec client's HTTP requests now use `httpx2` (dependency `httpx2>=2.13.1` in place of `httpx`); TLS is verified against the OS trust store unless `SSL_CERT_FILE` names a bundle.
 - Changed: `check_no_type_errors` now fails on any ty diagnostic, warnings included, and lists warnings in its failure message.
 - Changed: `find_bash_scripts_without_strict_mode` excludes sourced `*_lib.sh` shell libraries.
 - Changed: The shared conftest hooks extend a test's `pytest-timeout` deadline from 10s to 60s the first time it starts a child program (subprocess, exec, spawn); an explicit `@pytest.mark.timeout` still wins.
 - Changed: `check_no_type_errors` runs `uv run --no-sync ty check`, type-checking the environment as it is instead of syncing it first; an out-of-date environment shows up as unresolved imports.
 - Changed: The async/await ratchet (`check_async_await`, via new `find_async_await_usages`) counts `async def` and `await` from the Python syntax tree instead of a keyword regex, so prose and JavaScript in strings no longer count.
-- Changed: Heavy dependencies are no longer installed by default: `boto3`, `sentry-sdk`, `traceback-with-variables` and `urllib3` move to a new `sentry` extra (needed by `imbue.imbue_common.sentry`), and `cryptography`, `argon2-cffi` and `httpx2` to a new `crypto` extra (needed by `secret_wrapping` and `owner_exec_client`).
+- Changed: Heavy dependencies are no longer installed by default: `boto3`, `sentry-sdk`, `traceback-with-variables` and `urllib3` move to a new `sentry` extra (needed by `imbue.imbue_common.sentry`), and `cryptography` and `argon2-cffi` to a new `crypto` extra (needed by `secret_wrapping`).
+- Changed: `check_time_sleep` takes `excluded_patterns`.
+- Changed: The trailing-comments ratchet no longer counts a `#name` that ends at a string literal's closing quote (e.g. a CSS id or tmux format token).
+
+### Removed
+
+- Removed: `imbue.imbue_common.owner_exec_client` and its test vectors, and with them the `httpx` dependency; projects that use an HTTP client declare it themselves.
 
 ### Fixed
 

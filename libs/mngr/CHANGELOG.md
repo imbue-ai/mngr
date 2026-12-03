@@ -22,6 +22,9 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `InteractiveTuiAgent._on_message_taken_before_turn` hook (no-op by default), called when a strict send no probe confirmed is settled from the screen as taken.
 - Added: `imbue.mngr.utils.cel_utils.sort_by_cel_keys` (the sorting behind `mngr list --sort`) and `is_tolerant_miss` are public.
 - Added: The exit-time close of cached provider instances logs each instance it closes and a final count, including how many paramiko SSH transports (and `ProxyCommand` ones) remain, at info when a `ProxyCommand` transport is still running; new `outer_host.take_ssh_transport_census()` counts them.
+- Added: `mngr create --upload-file LOCAL:REMOTE:MODE` sets an uploaded file's octal mode from creation; any `write_file` given a mode creates the file owner-only before its chmod, and invalid modes are refused.
+- Added: Agent classes can declare `alternate_process_names`, other exact `ps` names the lifecycle probe accepts as the agent's process.
+- Added: `mngr_common_transcript_lib.sh` helpers (`mngr_common_transcript_mark_pass`, `mngr_common_transcript_changed_since`, `mngr_common_transcript_poll_wait`) let agent poll loops skip unchanged cycles without spawning processes.
 
 ### Changed
 
@@ -31,13 +34,16 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `mngr event` with an id-pinned address uses only a provider discovery would load; a removed or disabled provider now fails as target-not-found.
 - Changed: The `agent_release_testing` helpers and `DEFAULT_HOST_LOCK_TIMEOUT_SECONDS` are public.
 - Changed: The in-host idle watcher (`activity_watcher.sh`) reads `data.json` with one `jq` call per check instead of six (~0.84% to ~0.17% of a core); its per-check `DEBUG` event is gone.
-- Changed: The mngr Docker image (`resources/Dockerfile`) installs Claude Code 2.1.323 (was 2.1.307), whose `fable` alias is Claude Fable 5.2.
+- Changed: The mngr Docker image (`resources/Dockerfile`) installs Claude Code 2.1.331 (was 2.1.307), whose `fable` alias is Claude Fable 5.2.
 - Changed: An SSH connect that fails because the process ran out of file descriptors raises `LocalFileDescriptorsExhaustedError` at once instead of being retried.
 - Changed: `mngr observe`'s per-poll log lines are TRACE instead of DEBUG, so `logs/mngr/events.jsonl` no longer grows ~24 MB a day on an idle workspace.
 - Changed: The log line naming the client keys a host admits is worded so Sentry's default scrubber no longer blanks it; adds `is_per_host_key_path`.
 - Changed: mngr caches pyinfra's connector lookup for the life of the process instead of rescanning installed packages per host, speeding up commands that build several hosts; a missing connector raises `PyinfraConnectorUnavailableError` from every provider, and since an empty first lookup is cached too, a process that first looks while pyinfra's metadata is missing keeps raising it until restarted.
 - Changed: The agent capability matrix lists antigravity, codex, grok, opencode and pi-coding agents as supporting `mngr upgrade`.
 - Changed: Host setup creates the parent directory of a host dir symlinked onto a host volume (e.g. `/home/user/.mngr` on a bare image).
+- Changed: `mngr event ... --follow` delivers a named source that appears shortly after the follow starts within about a second instead of waiting for the 10-second scan, so `mngr forward` routes to a just-started workspace sooner.
+- Changed: Processes that watch a parent or named process (`mngr forward`, `mngr latchkey forward`, `mngr observe`, `mngr event`, `mngr wait`) exit promptly instead of taking up to three seconds.
+- Changed: Files uploaded by a remote create travel in one transfer per destination directory, so uploads to unrelated directories no longer leave `/` with a staging directory's permissions.
 
 ### Fixed
 
@@ -50,6 +56,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Outer-host SSH connections through a `ProxyCommand` from `~/.ssh/config` no longer leak the proxy process and its pipes, which exhausted file descriptors in long-running processes like `mngr latchkey forward`.
 - Fixed: On macOS, an agent no longer loses its background-task supervisor (or leaks a `ttyd`) after `mngr create --reuse --update` on a stopped agent or two concurrent restarts; `mngr stop`/`start`/`destroy` now also kill the agent's reparented helpers whose arguments name its `commands/` directory.
 - Fixed: Long-running processes (e.g. the latchkey forward service) no longer fail with `KeyError: 'ssh'` after their venv is rewritten (#2310).
+- Fixed: An agent whose process `ps` lists by path (common on macOS, e.g. `/Users/me/.local/bin/claude`) reads RUNNING or WAITING with its main process id instead of REPLACED or DONE.
 
 ### Security
 

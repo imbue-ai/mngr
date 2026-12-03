@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is where those branches meet `main`, which moved the request guard and the identity header's rules here from the default workspace template:
+
+- `install_request_guard_with_web_client_routes(app, exempt_rules, web_client_rules)` is the request guard for an app with routes the hosted web client's page may call. A request to one of those routes from another origin is admitted when its identity carries the share gateway's word that the web client's page sent it (`RequestIdentity.is_from_web_client`, read by `is_vouched_web_client_request`); that page is refused on every other route, like any other origin's.
+
+- `RequestProvenance` carries `is_web_client_route`, which `request_provenance()` fills from the rules the guard was installed with.
+
 ## 2026-11-29
 
 New library: `imbue-app-sdk` (`imbue.app_sdk`), what an Imbue Studio workspace app is built on. It carries the request guard and the identity header's rules, the route helpers and the OpenAPI document built from an app's routes, and test assertions for an app's own suite (`imbue.app_sdk.app_testing`, behind the `testing` extra), all moved from the default workspace template so that an app can lock and run outside a workspace.

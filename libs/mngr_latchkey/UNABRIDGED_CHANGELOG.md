@@ -4,6 +4,88 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+- The latchkey version installed on remote hosts, and the minimum version a local CLI must have (`LATCHKEY_MIN_VERSION`), both move to 3.30.1. The minimum only keeps the pins in lockstep with the doorway, which loads that release as a library: nothing here runs a command that needs 3.30.1.
+
+- The bundled service catalog follows detent 1.18.1: the descriptions of the GitHub repository permissions and of the Fastmail DAV discovery permission are reworded.
+
+A machine that runs the doorway is installed from Imbue's apt repository (`specs/web-desktop-consolidation/phase_10_machine_update.md`).
+
+- A provisioning pass sends such a machine the doorway's installer, with the repository and the channel to follow. It installs the doorway where the machine holds none that can update itself, and afterwards leaves the machine's version to its workspace's update, which asks the doorway for it.
+
+- A build that holds a package of its own for the machine's architecture, as a checkout does after `just doorway-package`, uploads and installs that package on every pass, and tells the installer its version, so that the command sent again after a lost connection is not taken for an install where the first one failed. One that holds packages for other architectures alone fails the pass and says which architecture was not built.
+
+- `mngr latchkey forward` and `mngr latchkey set-machine-generation` take `--doorway-repository` (`release` or `dev`) and `--doorway-channel` (`stable`, `beta` or `alpha`), beside `--doorway-package-directory`, whose directory now holds the installer and a manifest that names it and any packages built with it.
+
+- The pass's first command also reads the machine's Debian architecture.
+
+- A pass whose machine could not read the doorway's repository is tried again with each discovery cycle and reported once if it goes on failing, as a pass that met an outage is.
+
+- A pass warns of a machine its install left with no apt entry for the doorway, because the repository holds no index apt accepts: that machine can update its doorway from nowhere until a later install finds the repository there.
+
+- Skipped plugins are reported for the `mngr-latchkey` package alone: the doorway's package carries its plugins.
+
+- `mngr latchkey set-machine-generation` says, when the install that follows the mark fails, that the machine was left marked as the new generation, and how to finish the move or go back.
+
+New module `catalog_registrations` with `registered_service_entry_from_catalog_registration` and `hold_mcp_sign_in_to_what_its_server_publishes`, moved from the minds desktop client so that anything running a browser sign-in against a machine's catalog holds a registration to the same rules. Behaviour is unchanged.
+
+The permission dialog describes `minds-workspaces-backups-manage` as updating a workspace's backup service and cancelling a waiting update or restore, which is all it still covers: configuring backups, turning them off and toggling their verification are done in Imbue Studio's window. The verb no longer admits `/backup-service/setup/retry`, a route Imbue Studio no longer has.
+
+A build now drives a remote machine by its generation, and can install the doorway (`imbue-doorway`, generation 2) on one that is marked for it.
+
+- Every command to a machine reads the machine's generation where it runs and hands its document to whichever software is there: `curl` against the doorway's socket for generation 2, the `mngr-latchkey` command for generation 1. A doorway reports a document it could not apply as `MNGR_LATCHKEY_OUTCOME=FAILED`, which raises `MachineTransferError`. A machine of generation 3 or more is left alone, as a machine of generation 2 was before.
+
+- A provisioning pass installs the package of the generation it finds and never changes the generation. For generation 2 it uploads the doorway's package and runs the doorway's bootstrap script, from the directory given with the new `mngr latchkey forward --doorway-package-directory`; it looks at no container and wires no reverse tunnel. Without the directory such a machine is left alone (`DoorwayPackageUnavailableError`), and so is one whose policy is in a format the doorway's package does not know (`MachineNewerError`). `machine_generation_write_command` marks a machine ahead of an install.
+
+- New command `mngr latchkey set-machine-generation --host-id --agent-id --generation <1|2>` moves one machine between the two, keeping its key, password, credential store and policy. A machine that needs the reverse tunnel is not moved to the doorway, and one marked as a generation the build does not know is not moved at all. The `mngr-latchkey` bootstrap purges the doorway's package before it installs, and fails on a machine marked for the doorway.
+
+- New `mngr latchkey forward --gateway-port <port>`: the caller runs the gateway on that port and has prepared the latchkey directory, so the forward starts no gateway, migrates nothing and installs no plugin. `Latchkey` gains `external_gateway_port`, `prepare_gateway_directory` and `build_gateway_environment`, and `gateway_preparation.prepare_desktop_gateway_directory` does everything a gateway needs done before it starts. `LatchkeyForwardSupervisor` passes both new flags through (`gateway_port`, `doorway_package_directory`). `core.GatewayOutputTail` and `core.secrets_in_gateway_environment` are public, so whoever starts the gateway can report what one that did not come up said.
+
+- New `remote.doorway_owner.send_doorway_owner_request` carries one request to the owner side of a machine's doorway, as one remote command that runs `curl` against its socket, and tells apart a machine that runs no doorway (`MachineHasNoDoorwayError`), one of a newer generation, and a doorway that did not answer in time (`DoorwayOwnerRequestTimeoutError`). `remote.doorway_package.doorway_machine_marking_command` is the command that marks a new machine for the doorway.
+
+- Latchkey is pinned at 3.27.0: on a machine (`LATCHKEY_VERSION`) and as the minimum for the latchkey this package runs (`LATCHKEY_MIN_VERSION`), so a user's own older latchkey is refused. The doorway loads that release as a library; no command this package runs needs it.
+
+- `permissions.mjs` and `permission_requests.mjs` read their data files from the directory `DOORWAY_EXTENSION_DATA_DIRECTORY` names when it is set. The doorway carries its own copy of the five extension files, and `doorway_alignment_test.py` holds the copies, the pinned downloads, the latchkey version and the plugins of the two identical.
+
+A machine whose doorway serves the owner's operations is changed through them and each computer keeps the grants for its own features (`specs/web-desktop-consolidation/phase_8_owner_operations.md`, steps 8a and 8b).
+
+- A read of a machine records the operations its doorway names (the `OPERATIONS` line of `read-state`). A push of a credential, a clearing, a registration or a policy to a machine that names the operation that owns it raises `MachineOperationOwnedError`, naming the operation.
+
+- `mngr latchkey forward` announces this computer with the doorway's `devices/announce` operation where the machine names it, and with the `announce-device` document otherwise.
+
+- `Latchkey` can end a running `latchkey auth` command (a shutdown event), so an embedder can cancel a browser sign-in.
+
+- New `Latchkey.read_auth_list`: lists the stored accounts as `auth_list` does, and raises `LatchkeyAuthListError` where `auth_list` answers no accounts, for a caller that must tell an empty store from one that could not be listed.
+
+- New `remote/sign_in_store.py`: a directory for one browser sign-in, which shares this computer's browser session, and the export of the one account it stored as a bundle under a key of its own, for a doorway's `credentials/add`.
+
+- A test holds the doorway's copies of the service catalog, the additional services, the pinned plugins' services, the baseline permission names and the policy's format version to this package's.
+
+- For a machine whose doorway names `policy.route`, this computer's file for the host is its own policy, not a copy of the machine's: a provisioning pass sends the machine no policy or config and adopts none, and `register-agent` writes locally only.
+
+- New `computer_policy.py`: takes this computer's own grants over once, from its old copy and from what the machine kept of them at its migration, and drops the grants that are the machine's or another computer's. New `COMPUTER_BASELINE_PERMISSIONS`, the agent baseline plus the machine's signal that its requests changed. `reconcile_baseline_permissions` takes the baseline to reconcile a policy against. A file taken over stays this computer's own whatever its machine names afterwards.
+
+- A machine's policy stamped with a format newer than this build reads is no longer copied to this computer by a read or a provisioning pass: the copy here stays as it was, nothing is pushed on top of the machine's, and `read_host_policy_format_version` answers the machine's format.
+
+- `mngr latchkey set-machine-generation` no longer moves a machine back from the doorway to the `mngr-latchkey` package once its doorway has rewritten its policy in format 2, which that package's side does not read.
+
+- Removed, as nothing in this repository reads them any more: `custom_services.domain_warning`, `custom_services.DomainWarning`, `custom_services.is_capture_login_flow` and `custom_services.is_capture_login_registration`; `core.LATCHKEY_AUTH_OPTION_SET` and `core.is_scopes_not_granted_failure`; `desktop_egress.DesktopEgressMode`, `desktop_egress.desktop_egress_mode_for_route` and `desktop_egress.desktop_egress_route_for_service`; and `MachineCredentials.connect_service_with_permissions_and_desktop_egress_rules`, with the desktop egress rules that `push_credentials_with_permissions` carried for it. An embedder's front end works out a domain's warning, and what a switch shows for a route, itself.
+
+- `custom_services` refuses a sign-in URL that holds a username or a password, or a backslash, white space or a control character (which a browser reads another host out of than `urlsplit` does), as the doorway does and as the gateway extension now does where a request is filed, and gains `is_same_custom_service_description`, which says whether two registrations describe one service the same way. A service registered under an IPv4 address signs in on that address alone: a host a browser reads as another address (`3.4`, for `1.2.3.4`) is not taken for its parent domain. An `mcp` sign-in whose `mcpEndpoint` holds a `.` or `..` path segment, written out or percent-encoded, is refused, there and in the gateway extension: what the server publishes about its sign-in is read at that path behind a well-known prefix, and a path that climbs out of it would have any file on the origin vouch for the OAuth endpoints. `ServicePermissionInfo` keeps a scope's permission names in the catalog's order (`permission_names_in_catalog_order`). `mcp_metadata.published_authorization_servers` asks at most the first five authorization servers an MCP server lists (`MAX_AUTHORIZATION_SERVERS_READ`), as the doorway does, and `verify_mcp_login` no longer raises for a published authorization server or endpoint that is not a URL: the server is left out, and the endpoint matches nothing.
+
+What a desktop and a pool bake need for the signed path from the web client (`specs/web-desktop-consolidation/phase_9_signed_path.md`).
+
+- `mngr latchkey forward` takes `--signed-listener-port` beside `--gateway-port`: the loopback port of the signed listener of the doorway the caller runs as the gateway. Every agent wired to that gateway through a reverse tunnel then gets a second one, from port 1990 of its own loopback (`AGENT_SIDE_SIGNED_LISTENER_PORT`), set up and removed with the first. Without the flag nothing changes, and the two flags cannot name one port. `LatchkeyForwardSupervisor` takes the port as `signed_listener_port`.
+
+- `remote/doorway_owner.py` gains `set_web_access_by_operation`, which sends a machine's doorway `POST doorway/v1/machine/web-access` to open or close its signed listener for a host, and `parse_signed_listener_status` for what a doorway says of that listener. A doorway that serves nothing at the path is a `DoorwayOperationNotServedError`.
+
+- `install_doorway_on_new_machine` marks a machine for the doorway, installs the doorway's package and sends the machine its docker bridge address, with no key and no listen password, for whatever creates a machine before any desktop reaches it. A provisioning pass does what it did.
+
+Phases 3 to 5 of the web and desktop consolidation land together from this branch, on top of `main`. What they change in this project is described in the entry beside this one, one for each step that touched it: `mngr-web-only-phase-5-operations.md`.
+
+An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is what the entries of phases 9, 10 and 11, and those of the phases under them in this directory describe.
+
 ## 2026-12-01
 
 A host permissions file that holds grants but no per-agent Minds API gate is now repaired the next time an agent is registered for the host, or the host's agent list is synced, instead of failing every such edit with "is missing the 'minds-api-proxy-per-agent-unauthorized' scope schema". The gate comes back listing only the agents being registered, ahead of the gateway-self rule, and the file's existing grants are kept as they were.

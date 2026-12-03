@@ -9,6 +9,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: `thread_utils.get_frame_code_name` and `get_frame_stack_code_names` return a frame's (or its whole stack's) `module.qualname` with no file paths or locals, safe to log.
+- Added: `ConcurrencyGroup.wait_until_exiting(timeout)` blocks until the group begins to exit, so long-lived polling strands no longer delay the group's exit by a full sleep.
 
 ### Changed
 

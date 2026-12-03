@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `mngr pair --no-local-deletions` never deletes anything in the local directory; local deletions still reach the agent.
+
 ### Changed
 
 - Changed: `write_ssh_wrapper_script` returns an `SshWrapper`, and `UnisonSyncer` takes `ssh_wrapper` instead of `ssh_wrapper_path`.

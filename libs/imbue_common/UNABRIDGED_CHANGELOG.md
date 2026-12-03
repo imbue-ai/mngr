@@ -4,6 +4,24 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+`check_time_sleep` takes `excluded_patterns`, like `check_while_true`, so a project can exempt files that hold programs run elsewhere (such as inside a workspace) rather than its own code.
+
+`imbue.imbue_common.secret_wrapping` gained `compute_key_check`: the check value of a data key, `HMAC-SHA256(data key, "imbue-studio/data-key-check/v1")`. It is a one-way fingerprint by which a client tells whether the key it holds is an account's without holding the master password. The connector and the web client compute the same value, and shared cases hold the three to it.
+
+Removed `imbue.imbue_common.owner_exec_client`, its tests and its copy of the owner-exec test cases (`owner_exec_vectors/`). The in-container owner-exec daemon it signed requests for is deleted from the workspace template, and nothing called the client.
+
+`httpx2` is no longer a dependency of `imbue-common`: that client was its only user. A project that imports `httpx2` declares it itself.
+
+Phases 3 to 5 of the web and desktop consolidation land together from this branch, on top of `main`. What they change in this project is described in the entry beside this one, one for each step that touched it: `mngr-web-only-phase-5-swap.md`.
+
+An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is what the entry of `mngr-master-password` and those of the phases under it in this directory describe. Where they meet `main`:
+
+- The `crypto` extra lists no `httpx2`. `main` moved that dependency into the extra for `owner_exec_client`, which these branches remove.
+
+One change is this branch's own: the trailing comments ratchet no longer counts a `#name` that runs up to a string literal's closing quote, such as the last id of a CSS selector or a tmux format token. It is not a comment, and a string that ended in one was counted as a comment after code.
+
 ## 2026-11-29
 
 `imbue-common` no longer installs its heavy dependencies by default. `boto3`, `sentry-sdk`, `traceback-with-variables`, and `urllib3` moved to the new `sentry` extra, which `imbue.imbue_common.sentry` needs, and `cryptography`, `argon2-cffi`, and `httpx2` moved to the new `crypto` extra, which `imbue.imbue_common.secret_wrapping` and `imbue.imbue_common.owner_exec_client` need. A project that imports one of those modules declares the extra (`imbue-common[sentry]`, `imbue-common[crypto]`); everything else in the package installs as before.

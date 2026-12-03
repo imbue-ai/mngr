@@ -13,30 +13,34 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Latchkey 3.22.0's `mcp` login flow for custom services, with the new `mcp_metadata` module checking OAuth endpoints against the MCP server's published metadata; capture-flow URLs may be on a parent domain.
 - Added: `set_registered_agents_for_host` and `list_registered_agent_ids_for_host` in `agent_setup`.
 - Added: `is_system_browser` option on `Latchkey.auth_browser` and `auth_browser_login` (`latchkey auth browser --system`), `LatchkeyServiceInfo.is_system_browser_login_supported` and `custom_services.is_system_browser_login_flow`; combining it with the ephemeral browser raises `LatchkeyError`.
-- Added: `is_chrome_profile_missing_failure` and `is_scopes_not_granted_failure` classify those sign-in failures.
+- Added: `is_chrome_profile_missing_failure` classifies that sign-in failure.
 - Added: The `permission-requests` extension accepts `"proxy": true` on `custom-service` requests (booleans only, else HTTP 400) and stores it on the request's payload.
 - Added: Latchkey service plugins: `imbue.mngr_latchkey.service_plugins` pins Garmin Connect, Spotify and Strava (`KNOWN_SERVICE_PLUGINS`), installed by `mngr latchkey forward` before the gateway starts and by the `mngr-latchkey` Debian package on remote machines; the service catalog lists their services.
-- Added: `is_capture_login_flow` and `is_capture_login_registration` tell whether a custom service signs in by capturing a cookie or token (`cookie-capture`, `token-capture`).
-- Added: Machine generations: `mngr-latchkey` records generation 1 in `/etc/mngr-machine/generation`, and every command sent to a machine first checks it, raising `MachineNewerError` on a newer machine. `mngr latchkey forward` then records a `machine_newer` marker and leaves the host alone until it stops, moves or the forward restarts; `register-agent` registers locally and errors asking to update.
+- Added: Machine generations, recorded in `/etc/mngr-machine/generation`: every command reads a machine's generation and drives the doorway (generation 2) or the `mngr-latchkey` package (generation 1), raising `MachineNewerError` on a newer machine (`mngr latchkey forward` then records a `machine_newer` marker and leaves the host alone until it stops, moves or the forward restarts; `register-agent` registers locally and errors asking to update). New `mngr latchkey set-machine-generation` moves a machine between generations 1 and 2, and `install_doorway_on_new_machine` installs the doorway at creation.
 - Added: `can_edit_host_policy_without_reading(data_dir, host_id)` says whether a writer can skip the read before a policy edit.
+- Added: `mngr latchkey forward` gains `--gateway-port`, `--signed-listener-port`, `--doorway-package-directory`, `--doorway-repository` and `--doorway-channel`; provisioning installs the doorway from Imbue's apt repository, or a locally built package when present.
+- Added: `remote.doorway_owner` (`send_doorway_owner_request`, `set_web_access_by_operation`), `remote/sign_in_store.py`, `computer_policy.py` (per-computer grants for machines whose doorway names `policy.route`), `Latchkey.read_auth_list`, cancellable `latchkey auth`, and the `catalog_registrations` module moved from minds.
 
 ### Changed
 
-- Changed: Bumped Latchkey to 3.26.0, which is also the remote-host version and the new minimum locally-installed version (`LATCHKEY_MIN_VERSION`); the bundled service catalog now includes Asana.
+- Changed: Bumped Latchkey to 3.30.1, which is also the remote-host version and the new minimum locally-installed version (`LATCHKEY_MIN_VERSION`); the bundled service catalog now includes Asana and follows detent 1.18.1.
 - Changed: Custom services belong to their machine (each machine store has its own `config.json`, migrated from the old symlink) and are deregistered with their last account; adds `Latchkey.deregister_custom_service` and `ServicesCatalog(is_including_every_machine=True)`.
 - Changed: The services catalog marks protocol-handshake permissions `is_implicit`; `ServicePermissionInfo` lists them under `implicit_permission_schemas` and `with_implicit_permissions` adds them to any non-empty grant.
 - Changed: `Latchkey.auth_browser` pins Imbue Studio's redirect URI before every MCP OAuth sign-in that registers a client (builtin `*-mcp` and custom `mcp` flow, per new `is_mcp_oauth_service`); `MINDS_OAUTH_REDIRECT_URI` replaces `MINDS_OAUTH_REDIRECT_URI_BY_SERVICE`.
-- Changed: The `minds-workspaces-backups-manage` verb admits `/backup-service/setup/retry`.
 - Changed: A wiring-step failure that retrying cannot fix now names the step and when it last succeeded for the host.
 - Changed: Discovery reports a wiring step that failed from file-descriptor exhaustion as an error at once instead of after 10 transient cycles.
 - Changed: Remote machine commands (`read-state`, `apply-state`, `announce-device`, `forget-request`, `list-requests`) raise `MachineTransferError` (a `RemoteGatewayError`) with typed `sent`/`expected` parts and take the host id instead of `failure_description`; failing to store a read machine state locally is now a `LatchkeyStoreError`.
 - Changed: A remote machine keeps its latchkey encryption key and gateway password on disk in `~/.latchkey/` instead of only in RAM, so its gateway returns after a VPS reboot without reprovisioning (except over the legacy reverse tunnel), and a disk snapshot can now read them; `postinst` migrates existing machines; desktop reads and sign-outs no longer send the machine's key, and the desktop no longer records its gateway password.
 - Changed: Every policy push to a machine is conditional on the machine's policy fingerprint (reported by `read-state`/`apply-state`, recorded in `hosts/<host_id>/machine-policy-record.json`); `set_permissions`, `set_permissions_and_desktop_egress_rules` and grant pushes raise `MachinePolicyChangedError` when the machine's policy changed or none is on record. Machines on older packages check no fingerprint.
+- Changed: Pushes to a machine that owns the relevant operation raise `MachineOperationOwnedError`, and a machine policy in a newer format than this build reads is no longer copied locally.
+- Changed: `custom_services` refuses sign-in URLs with credentials, backslashes, whitespace or control characters, and `mcp` endpoints with `.`/`..` segments; `mcp_metadata` reads at most five authorization servers and ignores non-URL entries.
+- Changed: The permission dialog describes `minds-workspaces-backups-manage` as updating a workspace's backup service and cancelling a waiting update or restore; configuring, disabling and verifying backups are done in Imbue Studio's window.
 
 ### Removed
 
 - Removed: The `on_host_created` hook that pointed a new container lacking `host.docker.internal` at the reverse-tunneled `http://127.0.0.1:1989`, with `fall_back_to_reverse_tunneled_gateway_url` and `CONTAINER_HOSTS_FILE_PATH`; outer hosts must create containers with the mapping.
 - Removed: `owner_exec_vm.py` and its version pin.
+- Removed: `custom_services.domain_warning`/`DomainWarning`, `core.LATCHKEY_AUTH_OPTION_SET`, the `desktop_egress` helpers and `MachineCredentials.connect_service_with_permissions_and_desktop_egress_rules`.
 
 ### Fixed
 

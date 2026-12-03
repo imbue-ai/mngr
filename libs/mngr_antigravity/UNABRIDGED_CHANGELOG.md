@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+An idle antigravity agent's transcript streamer no longer starts `python3` every second. It runs the decoder only when the agent's conversation-ids file or one of its conversations' `.db` or `.db-wal` files was written since the decoder's last run (agy commits through its WAL, so a new step may not touch the `.db`), retries a decode that failed, and waits between cycles without starting a process. The common-transcript converter likewise skips a cycle whose input has not been written and waits without starting a process. Measured idle under gVisor against a synthetic 400-step conversation database held open in WAL mode (not a live agy chat), the streamer went from about 9% of a core to about 0.1%. Existing agents pick this up when `mngr upgrade` rewrites their scripts.
+
+This project's changes reached this branch from `mngr/idle-agent-watcher-cpu`, which was merged into it. The entry `mngr-idle-agent-watcher-cpu.md` in this directory describes them.
+
 ## 2026-11-24
 
 `mngr upgrade` covers antigravity agents. It rewrites mngr's `commands/` scripts and shared shell libraries, and mngr's entries in the agent's agy `settings.json` (the `statusLine`) and `hooks.json` (the `mngr` hook), keeping every other key and hook; the common-transcript scripts are rewritten only where the agent has them. `GEMINI.md` and every other file stay as they are. An idle agent restarts and resumes its conversation.

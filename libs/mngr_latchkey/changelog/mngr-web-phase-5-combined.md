@@ -1,1 +1,0 @@
-Phases 3 to 5 of the web and desktop consolidation land together from this branch, on top of `main`. What they change in this project is described in the entry beside this one, one for each step that touched it: `mngr-web-only-phase-5-operations.md`.

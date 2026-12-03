@@ -4,6 +4,40 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+`mngr list` finds an agent's process on an Imbue Cloud host under the alternate names its agent class declares, so a grok agent whose npm-installed grok re-executed itself, which Linux lists as `grok-native`, reads RUNNING or WAITING instead of DONE.
+
+- `mngr imbue_cloud sync` gains the verbs of an optional master password (`specs/master-password/spec.md`): `default-key` prints the data key of an account that has none, `sealed-blobs` lists every record and document holding a client-encrypted blob, and `rekey` replaces the key bundle and all of those blobs together. A rekey request may carry `sealing_key_check`, the check value of the key its blobs are sealed under, which is sent with it; the connector's refusal of one that names another key than the account is left with is `ImbueCloudKeyNotCurrentError` (`key_not_current`).
+
+- `sync bundle push` takes `--if-absent` and `--if-wrapped-dek <base64>`, and a bundle's `key_check` is passed through. `sync records push` and `sync documents push` send a `sealing_key_check` member, which they used to drop.
+
+- The connector's refusals over an account's data key are typed (`ImbueCloudDataKeyError` and its subclasses), and the JSON error carries their `code`, with the rows a refusal names under `records` and `documents`.
+
+- `ImbueCloudRecordFormatTooNewError` carries the stored row, printed under `stored`.
+
+- `ImbueCloudConnectorClient.admin_run_default_key_rotation_sweep` runs one batch of the connector's sweep for a rotation of its default-key secret, and answers a `DefaultKeyRotationSweepBatch`. A connector that is not rotating is the typed `ImbueCloudDefaultKeyRotationNotInProgressError` (`rotation_not_in_progress`).
+
+- `mngr imbue_cloud sync records push` sends only the fields its document gives. It used to send every field of a record, with a default for each one the document left out, so pushing a record without `color` or `backup_bucket` cleared them. The connector keeps its stored value for an optional field a push leaves out, and clears one given as null.
+
+- The fast path of `mngr create` writes the files the create names with `--upload-file`, each with the mode it names (`LOCAL:REMOTE:MODE`). It used to skip them with the rest of the provisioning a pre-baked pool host does not need.
+
+- `-b backup_storage_document=<absolute remote path>` names one of a create's uploads as the JSON document that says where the new host's backups go. Where the document names Imbue Cloud and carries no storage, the provider asks the connector for the leased host's backup repository, once, adds the credentials to the document, and writes it with mode 0600 before the agent starts, on the fast path and the slow one. A plan with no room for another repository, or a backup store that cannot be reached, leaves the storage out and does not fail the create.
+
+- A backup repository answer the connector client cannot read raises `ImbueCloudBackupRepositoryError`, which names the members at fault and quotes nothing of the answer, where it raised pydantic's `ValidationError` with the answer, the repository's token included, in its text.
+
+- `mngr imbue_cloud sync records push` sends only the fields its document gives. It used to send every field of a record, with a default for each one the document left out, so pushing a record without `color` or `backup_bucket` cleared them. The connector keeps its stored value for an optional field a push leaves out, and clears one given as null.
+
+- The provider no longer asks the connector for a new host's backup storage. The `backup_storage_document` build arg is gone, with the merging of storage credentials into one of a create's uploads. A create's `--upload-file` uploads are still written on the fast path, with their modes.
+
+- `mngr imbue_cloud machines resize` leaves the judging of a size to the connector and prints the connector's own sentence when it refuses one. The command no longer holds a copy of the allowed sizes, so a size the connector does not take is refused after the request and not before it.
+
+The note on why a leased host's RSA client key is rotated to Ed25519 names the reason that still holds: the hosted web client reads and signs with Ed25519 keys only. No behaviour changes.
+
+Phases 3 to 5 of the web and desktop consolidation land together from this branch, on top of `main`. What they change in this project is described in the entries beside this one, one for each step that touched it: `mngr-web-only-phase-5-build.md`, `mngr-web-only-phase-5-operations.md`, `mngr-web-only-phase-5-records.md`, `mngr-web-only-phase-5-swap.md`, `mngr-web-only-phase-5-review.md`.
+
+An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is what the entry of `mngr-master-password-connector` and those of the phases under it in this directory describe.
+
 ## 2026-12-01
 
 Added `ImbueCloudConnectorClient.admin_resize_machine`, the admin-key client for the connector's operator machine-resize route, used by the new `minds-admin machines resize`.

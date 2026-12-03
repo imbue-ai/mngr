@@ -12,6 +12,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: antigravity agents record `turn_end` from agy's `terminationReason` (`COMPLETED`, `FAILED`, `INTERRUPTED`) via a new `turn_end_hook.sh`; existing agents need `mngr c <name> --reuse --update`.
 - Added: `mngr upgrade` support: rewrites mngr's `commands/` scripts, shell libraries and its entries in agy's `settings.json` and `hooks.json`, then restarts an idle agent and resumes its conversation; agents with older launch commands are skipped until `mngr create NAME --reuse --update`.
 
+### Changed
+
+- Changed: An idle antigravity agent's transcript streamer and converter only run when their inputs changed (about 9% to 0.1% of a core under gVisor); existing agents pick this up via `mngr upgrade`.
+
 ### Fixed
 
 - Fixed: A message starting with `?` is pasted, so agy no longer opens its help screen and swallows the message.

@@ -1,1 +1,0 @@
-- The machine's updater runs apt with no terminal for dpkg (`Dpkg::Use-Pty=0`). On one, dpkg drew "(Reading database ... N%" again for every few percent, which filled the end of the update's log, where the reason for an update that did not apply is read from.

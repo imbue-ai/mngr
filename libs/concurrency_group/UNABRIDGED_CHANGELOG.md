@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-02
+
+- `ConcurrencyGroup.wait_until_exiting(timeout)` blocks until the group has begun to exit. A strand that runs for the life of its group and sleeps between checks can sleep on it, where a sleep on anything else held the group's exit, which waits for every strand, for the rest of that sleep.
+
+- Tests only: `test_run_background_timeout_parameter` no longer asserts that a 0.1 second process timeout ends within half a second, a bound a loaded machine broke in CI. It now waits up to five seconds and asserts that the process ended with a failure, which only its own timeout can cause.
+
+An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is what the entry of `mngr-master-password-connector` in this directory describes.
+
 ## 2026-12-01
 
 New `get_frame_code_name` and `get_frame_stack_code_names` in `thread_utils` give a frame's `module.qualname`, or that of every frame on its stack, with no file paths or locals, so the result is safe to log. `RunningProcess.get_reader_thread_stack` now uses them; its output is unchanged.
