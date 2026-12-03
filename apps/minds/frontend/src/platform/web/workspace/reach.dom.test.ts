@@ -4,7 +4,11 @@
 // where nobody sees it, and gone once the handoff has had its time.
 
 import { afterEach, describe, expect, it } from "vitest";
-import { FakeClock, FakeConnector } from "../fakeConnector.testing";
+import {
+  FakeClock,
+  FakeConnector,
+  OWNER_USER_ID,
+} from "../fakeConnector.testing";
 import { FakeGateway, SHELL_ORIGIN } from "./fakeGateway.testing";
 import { createWorkspaceReach, HANDOFF_ASK_INTERVAL_MS } from "./reach";
 
@@ -19,6 +23,7 @@ describe("the handoff's frame in the page", () => {
     const gateway = new FakeGateway();
     const machine = connector.addMachine("garden");
     const reach = createWorkspaceReach({
+      accountId: () => OWNER_USER_ID,
       connector: connector.fetcher,
       hostIdOf: async () => machine.host_id,
       fetchWorkspace: gateway.fetchWorkspace,
@@ -31,7 +36,9 @@ describe("the handoff's frame in the page", () => {
 
     const frames = document.body.querySelectorAll("iframe");
     expect(frames).toHaveLength(1);
-    expect(frames[0].getAttribute("src")).toBe(`${SHELL_ORIGIN}/api/health`);
+    expect(frames[0].getAttribute("src")).toBe(
+      `${SHELL_ORIGIN}/api/health?imbue_expected_user_id=${OWNER_USER_ID}`,
+    );
     expect(frames[0].hidden).toBe(true);
     expect(frames[0].getAttribute("aria-hidden")).toBe("true");
     expect(frames[0].tabIndex).toBe(-1);

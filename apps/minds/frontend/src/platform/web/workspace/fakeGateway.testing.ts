@@ -4,10 +4,19 @@
 // request the gateway lets through.
 
 import { jsonResponse } from "../../../testing";
-import { SHELL_LABEL, WORKSPACE_DOMAIN } from "../fakeConnector.testing";
+import {
+  OWNER_USER_ID,
+  SHELL_LABEL,
+  WORKSPACE_DOMAIN,
+} from "../fakeConnector.testing";
+import { EXPECTED_USER_ID_PARAMETER } from "./expectedUser";
 
 /** Who the gateway takes this browser for. */
 export type GatewaySession = "NONE" | "OWNER" | "VISITOR";
+
+/** The account a `VISITOR` session is: another account this browser was
+ * signed in to, which does not own the workspace. */
+export const VISITOR_USER_ID = "user-visitor-8842";
 
 export interface WorkspaceRequest {
   readonly method: string;
@@ -56,6 +65,9 @@ export class FakeGateway {
       });
   /** Whether the gateway names the label of its own routes to the owner. */
   isAuthLabelNamed = true;
+  /** Whether the gateway is one that reads the account a frame names, and
+   * so says whose a session is; an older one does neither. */
+  isUserIdNamed = true;
   /** The labels the gateway names its services by, and its own routes by. */
   serviceLabels: Record<string, string> = SERVICE_LABELS;
   authLabel = AUTH_LABEL;
@@ -85,6 +97,7 @@ export class FakeGateway {
         gateway: "ok",
         backend: "ok",
         owner: isOwner,
+        ...(this.isUserIdNamed ? { user_id: this.sessionUserId() } : {}),
         ...(isOwner ? { services: this.serviceLabels } : {}),
         ...(isOwner && this.isAuthLabelNamed
           ? { auth_label: this.authLabel }
@@ -118,9 +131,24 @@ export class FakeGateway {
     this.machineAnswer = answer;
   }
 
+  /** The account whose session the gateway holds, or null with none. */
+  sessionUserId(): string | null {
+    if (this.session === "NONE") return null;
+    return this.session === "OWNER" ? OWNER_USER_ID : VISITOR_USER_ID;
+  }
+
   readonly openHiddenFrame = (url: string): (() => void) => {
     this.framesOpened.push(url);
-    this.onFrame();
+    // As the real gateway does: a frame is signed in when the browser holds
+    // no session, or, at a gateway that reads it, when its address names an
+    // account whose session the browser does not hold; any other frame just
+    // loads.
+    const named = this.isUserIdNamed
+      ? new URL(url).searchParams.get(EXPECTED_USER_ID_PARAMETER)
+      : null;
+    const sessionUserId = this.sessionUserId();
+    if (sessionUserId === null || (named !== null && named !== sessionUserId))
+      this.onFrame();
     return () => {
       this.closedFrameCount += 1;
     };

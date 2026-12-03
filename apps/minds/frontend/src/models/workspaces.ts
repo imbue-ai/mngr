@@ -128,13 +128,14 @@ export class WorkspacesStore {
     return this.chosenSharedLinkByShareKey.get(entry.share.share_key) ?? primaryLink(entry.share);
   }
 
-  /** What a shared row's frame loads: the open's redeem URL while one is pending, else the link itself. */
+  /** What a shared row's frame loads: the open's redeem URL while one is pending, else the link as the platform
+   * frames it. */
   private sharedFrameLoadUrl(anyId: string): string | null {
     const link = this.sharedFrameLink(anyId);
     if (link === null) return null;
     const entry = this.entryByAnyId(anyId);
     const shareKey = entry !== null && isSharedEntry(entry) ? entry.share.share_key : shareKeyOfRouteId(anyId);
-    return this.pendingSharedLoadUrlByShareKey.get(shareKey) ?? link;
+    return this.pendingSharedLoadUrlByShareKey.get(shareKey) ?? this.platform.workspace.addresses.sharedFrameUrl(link);
   }
 
   /** Whether a route id names a shared row: the `shared-` alias always does, a coordinate when its current row is

@@ -108,6 +108,7 @@ export function createWebWorkspaceClient(
       reach.addresses,
       deps.routePrefix,
       reach.browser,
+      deps.accountId,
     ),
     backupBrowser: createWebBackupBrowser({
       routes,

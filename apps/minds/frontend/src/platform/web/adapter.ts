@@ -258,6 +258,7 @@ export function createWebAdapter(
   const reach = createWorkspaceReach({
     connector: connectorFetcher,
     hostIdOf,
+    accountId: session.accountId,
     fetchWorkspace: options.fetchWorkspace,
     openHiddenFrame: options.openHiddenFrame,
     schedule: options.schedule,
@@ -351,8 +352,14 @@ export function createWebAdapter(
     const sharedWithMe = createSharedWithMe(connectorFetcher, accountId, {
       now,
       onChanged: () => later.refresh(),
-      // An open the connector was not told of still loads: the frame's
-      // visitor is then asked which account to go on as.
+      // A share gateway that reads the account the frame's address names
+      // (expectedUser.ts) asks the frame's visitor nothing; an older one
+      // asks unless the connector was told here. An open the connector was
+      // not told of still loads.
+      // CLEANUP: drop this, the connector's POST /share/confirm and
+      // confirm_share_for_web_client_frame once every shared workspace runs
+      // a share gateway that reads `imbue_expected_user_id` (the first
+      // template release that carries default-workspace-template#1331).
       confirmAccountFor: async (link) => {
         const confirmed = await requestJson(
           connectorFetcher,

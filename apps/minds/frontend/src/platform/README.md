@@ -697,6 +697,7 @@ A view hides the feature behind the same capability, so the branch for a missing
 | `entryUrl(id)` | The address that enters the workspace, which a page names as where to go back to |
 | `tabUrl(id)` | The address that opens the workspace in a browser tab of its own |
 | `frameUrl(id, soloWindowId, isSoloReopened)` | What the workspace's frame loads |
+| `sharedFrameUrl(link)` | What the frame of a workspace shared with the account loads to show the share at `link` |
 | `appUrl(id, label)` | Where one of the workspace's apps is reached, or null |
 | `isFrameOrigin(origin)` | Whether a page at that origin may be what an owned workspace's frame holds |
 | `workspaceIdOf(address)` | The workspace an entry, frame or app address reaches, or null |
@@ -704,6 +705,7 @@ A view hides the feature behind the same capability, so the branch for a missing
 The desktop's implementation (`desktop/workspace/addresses.ts`) is the local forward's: `/goto/<id>/`, the bridge the frame goes through, and the `<label>.<id>.localhost` origins.
 It reads the forward's origin from the state the page was served with.
 A workspace shared with the account is framed at its share address, which the stores carry, on every platform.
+On the web every address a frame loads, a shared one included, also names the page's account (`web/workspace/expectedUser.ts`): every account a browser signs in to shares the partition a frame's session cookie is kept in, so the workspace's share gateway signs the frame in again when its session there is another account's.
 
 ## An account's plan
 
@@ -905,7 +907,7 @@ The web's page is served by the connector, so `web/transport.ts` sends every con
 | `web/workspace/reach.ts` | `createWorkspaceReach(deps)`: where a workspace is, whether this browser is its owner there, and how a request reaches its shell |
 | `web/workspace/routes.ts` | `createWebWorkspaceRoutes(reach, hooks)`: `workspace/routes.ts` over that reach, which says when a workspace turned out too new and hands on each answer a workspace gives of its backup state |
 | `web/workspace/pictures.ts` | `createWorkspacePictures(deps)`: a workspace's apps, their icons and its wallpaper, read through the workspace's own routes |
-| `web/workspace/addresses.ts` | `createWebAddresses(reach.addresses, routePrefix, reach.browser)`: a workspace's addresses, answered from its share address, except the tab address, which is the app's own page for the workspace (in a browser the check below finds unsupported, the workspace's own address, which is not framed) |
+| `web/workspace/addresses.ts` | `createWebAddresses(reach.addresses, routePrefix, reach.browser, accountId)`: a workspace's addresses, answered from its share address, except the tab address, which is the app's own page for the workspace (in a browser the check below finds unsupported, the workspace's own address, which is not framed) |
 
 Every answer the web's connector fetcher hands back carries the mark a pass-through puts on what it forwards, since nothing stands between the page and the connector.
 A failed connector call therefore reads `answeredBy: "upstream"` on both platforms, and `connector/failure.ts` needs no branch for the web.
@@ -916,7 +918,8 @@ The only credential a request from the page carries is the share gateway's parti
 - `reach.probe(id)` asks the connector for the workspace's share status and the gateway's `/_health` who this browser is there, and runs nothing.
   An ask of the gateway is given ten seconds, and one that ran out of them reads as a workspace that is not answering.
   The gateway names its services' labels itself, so a label is used only when it is one hostname label, the rule the connector holds its own to.
-- `reach.ensureOwner(id)` does the same, and for a browser with no session there loads the shell's `/api/health` in a hidden frame, which runs the handoff, and asks again every second until the owner answers or 30 seconds have passed.
+- `reach.ensureOwner(id)` does the same, and for a browser with no session there, or with another account's at a gateway whose `/_health` says whose it is (`user_id`), loads the shell's `/api/health`, naming the page's account, in a hidden frame, which runs the handoff, and asks again every second until the owner answers or 30 seconds have passed.
+  A probe says whether it would (`isHandoffDue`).
 - `reach.shellFetcher(id)` is what `createWorkspaceRoutes` sends through: it makes sure of the owner before the first request, sends only what the gateway admits from the page (`credentials: "include"`, `Content-Type`, and the methods the routes use), and on a 401 runs the handoff once more and sends the request once more.
   Each request is given a minute, which is what the desktop's backend gives one it passes on to a workspace, so a request that is accepted and never answered ends as a workspace that was not reached.
 - `reach.browser` is the browser check. A handoff that had its time in a browser that has never been any workspace's owner, while the account is still signed in to the connector, means the browser does not keep such a cookie: every workspace is then one this browser cannot act on, and `onUnsupported` is called once.
@@ -1085,7 +1088,7 @@ A record that is not bare is a workspace like any other once its claim has ended
 A running machine with no answer that this tab is starting or restarting (`lifecycle.bringingUp`) is being brought back and not unwell: its health reads as recovering, with which of the two it is, and the workspaces are read again when the operation ends.
 A workspace a desktop runs itself that does not answer reads as not answering too, and its recovery state says which computer it runs on, since the web has no machine of it to start.
 The first poll gives the stores the account's rows before it probes any workspace, so that a list that is being read is never drawn as an account with no workspaces; a store that nothing has answered yet says so (`WorkspacesStore.isLoaded`), and the home page draws that as loading.
-A poll probes each workspace (`reach.probe`) and runs no sign-in handoff; the feed runs one (`reach.ensureOwner`) for a workspace that answers and names no session, once in five minutes.
+A poll probes each workspace (`reach.probe`) and runs no sign-in handoff; the feed runs one (`reach.ensureOwner`) for a workspace whose probe says a handoff is due, once in five minutes.
 The update facts name the workspaces this browser is the owner at, and keep one whose update is under way while it does not answer: the tracker drops what it holds of a workspace the facts no longer name, and an update takes a workspace's services down.
 `isConnected` is whether the connector answered the last poll.
 
@@ -1146,7 +1149,7 @@ Both are groups of the connector client, written once against the connector's ow
 | What differs | The web | The desktop |
 |---|---|---|
 | The home page's rows | The feed asks `rows()` on every poll | The backend's workspaces frame, from its own copy of the listing and the entries |
-| Signing a share's frame in (`redeemUrlFor`, `confirmAccountFor`) | The browser holds the account's session, so the share's own sign-in runs in the frame, which is shown as it loads (`is_confirmed_in_frame`). The page first tells the connector that its account is the one the share opens as (`POST /share/confirm`), so that sign-in does not ask the frame's visitor which account to go on as | `POST /ui/api/shared-with-me/handoff`, which mints a single-use code; the frame loads the address it answers first |
+| Signing a share's frame in (`redeemUrlFor`, `confirmAccountFor`) | The browser holds the account's session, so the share's own sign-in runs in the frame, which is shown as it loads (`is_confirmed_in_frame`). The frame's address names the page's account, so a share gateway that reads it has that sign-in ask the frame's visitor nothing; for an older gateway the page first tells the connector that its account is the one the share opens as (`POST /share/confirm`), to the same end | `POST /ui/api/shared-with-me/handoff`, which mints a single-use code; the frame loads the address it answers first |
 | Checking a pasted link's address (`isShareOrigin`) | The page asks the address's `/_health`, which the share's gateway admits from a page the connector serves | `POST /ui/api/shared-with-me/link-check`: the gateway does not admit the app's own page |
 | After a change (`onChanged`) | The feed reads the workspaces again | `POST /ui/api/shared-with-me/refresh`: the backend reads the listing and the entries again, for its frame's rows and for the gate that refuses every owner action on a workspace that is only shared with an account |
 

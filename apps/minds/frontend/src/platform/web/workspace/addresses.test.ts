@@ -10,6 +10,8 @@ const ORCHARD = "agent-fedcba9876543210fedcba9876543210";
 const UNKNOWN = "agent-00000000000000000000000000000000";
 const GARDEN_DOMAIN = "k3j9.a1b2.us1.shares.example";
 const ORCHARD_DOMAIN = "p7q2.c3d4.us2.shares.example";
+const PAGE_ACCOUNT = "user-page-3391";
+const NAMED = `imbue_expected_user_id=${PAGE_ACCOUNT}`;
 
 function addressBook(): WorkspaceAddressBook {
   const known = new Map<string, WorkspaceShareAddress>([
@@ -31,9 +33,12 @@ function addressBook(): WorkspaceAddressBook {
   };
 }
 
-const addresses = createWebAddresses(addressBook(), "/web", {
-  isUnsupported: () => false,
-});
+const addresses = createWebAddresses(
+  addressBook(),
+  "/web",
+  { isUnsupported: () => false },
+  () => PAGE_ACCOUNT,
+);
 
 describe("createWebAddresses", () => {
   it("enters a workspace by a path of the app's own", () => {
@@ -47,33 +52,63 @@ describe("createWebAddresses", () => {
   });
 
   it("opens a workspace in a tab of its own at the workspace's own address in a browser that keeps no session for a framed one", () => {
-    const unframed = createWebAddresses(addressBook(), "/web", {
-      isUnsupported: () => true,
-    });
+    const unframed = createWebAddresses(
+      addressBook(),
+      "/web",
+      { isUnsupported: () => true },
+      () => PAGE_ACCOUNT,
+    );
 
     expect(unframed.tabUrl(GARDEN)).toBe(
-      `https://shell-7f3a.${GARDEN_DOMAIN}/`,
+      `https://shell-7f3a.${GARDEN_DOMAIN}/?${NAMED}`,
     );
     expect(unframed.workspaceIdOf(unframed.tabUrl(GARDEN))).toBe(GARDEN);
     expect(unframed.tabUrl(UNKNOWN)).toBe(`/web/workspace/${UNKNOWN}`);
   });
 
-  it("frames a workspace at the label it is entered through", () => {
+  it("frames a workspace at the label it is entered through, naming the page's account", () => {
     expect(addresses.frameUrl(GARDEN, null, false)).toBe(
-      `https://shell-7f3a.${GARDEN_DOMAIN}/`,
+      `https://shell-7f3a.${GARDEN_DOMAIN}/?${NAMED}`,
     );
     expect(addresses.frameUrl(ORCHARD, null, false)).toBe(
-      `https://shell-22c0.${ORCHARD_DOMAIN}/`,
+      `https://shell-22c0.${ORCHARD_DOMAIN}/?${NAMED}`,
     );
   });
 
   it("frames one window of a workspace through the shell's own parameter", () => {
     expect(addresses.frameUrl(GARDEN, "window 7", false)).toBe(
-      `https://shell-7f3a.${GARDEN_DOMAIN}/?solo=window%207`,
+      `https://shell-7f3a.${GARDEN_DOMAIN}/?solo=window%207&${NAMED}`,
     );
     expect(addresses.frameUrl(GARDEN, "window-7", true)).toBe(
-      `https://shell-7f3a.${GARDEN_DOMAIN}/?solo=window-7&reopened=1`,
+      `https://shell-7f3a.${GARDEN_DOMAIN}/?solo=window-7&reopened=1&${NAMED}`,
     );
+  });
+
+  it("frames a workspace shared with the account at its link, naming the page's account and keeping the rest", () => {
+    expect(
+      addresses.sharedFrameUrl(`https://web-1a2b.${ORCHARD_DOMAIN}/panel`),
+    ).toBe(`https://web-1a2b.${ORCHARD_DOMAIN}/panel?${NAMED}`);
+    expect(
+      addresses.sharedFrameUrl(
+        `https://web-1a2b.${ORCHARD_DOMAIN}/panel?tab=a%2Fb#top`,
+      ),
+    ).toBe(`https://web-1a2b.${ORCHARD_DOMAIN}/panel?tab=a%2Fb&${NAMED}#top`);
+  });
+
+  it("names no account while none is signed in", () => {
+    const signedOut = createWebAddresses(
+      addressBook(),
+      "/web",
+      { isUnsupported: () => false },
+      () => "",
+    );
+
+    expect(signedOut.frameUrl(GARDEN, null, false)).toBe(
+      `https://shell-7f3a.${GARDEN_DOMAIN}/`,
+    );
+    expect(
+      signedOut.sharedFrameUrl(`https://web-1a2b.${ORCHARD_DOMAIN}/panel`),
+    ).toBe(`https://web-1a2b.${ORCHARD_DOMAIN}/panel`);
   });
 
   it("has no page to load for a workspace whose address is not known", () => {

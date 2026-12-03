@@ -1,9 +1,10 @@
 // The workspace shell's client id, kept by main per shell hostname.
 //
 // The shell (the workspace's system interface page) identifies the browser it
-// runs in by a uuid in its own localStorage (`si-client-id`), and the workspace
-// keys that client's window layout by it. In the desktop app localStorage is
-// per session partition as well as per origin, and a window's partition is
+// runs in by a uuid in its own localStorage (`si-client-id`). The workspace
+// names a client from it for each person who signs in there, and keys each
+// client's window layout by that client's id. In the desktop app localStorage
+// is per session partition as well as per origin, and a window's partition is
 // its account's, fixed when the window is created (account-partitions.js), so
 // the same workspace shown in two windows, or in a popout and its window, or
 // before and after the partitions arrived, would read two different ids and
@@ -141,8 +142,8 @@ function createShellClientIds(dataDir, { mintClientId, warn }) {
 
   return {
     /**
-     * The client id the shell on `hostname` runs as: the stored one, else the
-     * id the frame already had (`reportedId`), else a fresh one.
+     * The shell client id for `hostname`: the stored one, else the id the frame
+     * already had (`reportedId`), else a fresh one.
      */
     clientIdFor(hostname, reportedId) {
       const known = idsByHostname.get(hostname);

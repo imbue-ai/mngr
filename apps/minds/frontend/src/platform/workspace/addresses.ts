@@ -15,6 +15,9 @@ export interface WorkspaceAddresses {
     soloWindowId: string | null,
     isSoloReopened: boolean,
   ): string;
+  /** What the frame of a workspace shared with the account loads to show the
+   * share at `link`. */
+  sharedFrameUrl(link: string): string;
   /** Where the app the workspace serves under `label` is reached, or null
    * when the app has no label yet or the platform cannot say. */
   appUrl(workspaceId: string, label: string): string | null;

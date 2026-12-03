@@ -244,6 +244,31 @@ describe("the workspaces and their health", () => {
     expect(world.gateway.framesOpened).toHaveLength(1);
   });
 
+  it("sign this browser in again as the account at its own workspace where it holds another account's session", async () => {
+    const world = new WebWorld();
+    const id = addWorkspace(world, "alpha");
+    world.gateway.session = "VISITOR";
+    const browser = world.openBrowser();
+    await browser.openAccount();
+    browser.startFeed();
+    await polled(browser);
+    expect(world.gateway.framesOpened).toHaveLength(1);
+
+    await world.clock.advance(HANDOFF_ASK_INTERVAL_MS);
+    await until(
+      () =>
+        Object.keys(
+          browser.platform.workspace.updates.rows.current().updates ?? {},
+        ).length === 1,
+    );
+
+    expect(
+      Object.keys(
+        browser.platform.workspace.updates.rows.current().updates ?? {},
+      ),
+    ).toEqual([id]);
+  });
+
   it("keep what others shared with the account through a poll that could not read it", async () => {
     const world = new WebWorld();
     const browser = world.openBrowser();

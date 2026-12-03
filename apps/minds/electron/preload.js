@@ -7,10 +7,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 if (window === window.top) exposeStudioBridge();
 else seedShellClientId();
 
-// The workspace shell, framed directly by the Imbue Studio page, reads its
-// client id from its localStorage as it boots; main keeps the id per shell
-// hostname (shell-client-ids.js) so every partition's frame of a workspace
-// is the same client. Main answers null for any frame that is not a shell's.
+// The workspace shell, framed directly by the Imbue Studio page, reads the id
+// it names its browser by from its localStorage as it boots; main keeps the id
+// per shell hostname (shell-client-ids.js) so every partition's frame of a
+// workspace names the same browser. Main answers null for any frame that is
+// not a shell's.
 function seedShellClientId() {
   if (window.parent !== window.top) return;
   const CLIENT_ID_STORAGE_KEY = 'si-client-id';

@@ -262,10 +262,10 @@ export function createWebFeed(deps: WebFeedDeps): WebFeed {
     }
   }
 
-  /** Make this browser the owner at each workspace that answers without a
-   * session for it, so that its row does not read as one for good. */
-  function runHandoffs(sessionlessIds: readonly string[]): void {
-    for (const workspaceId of sessionlessIds) {
+  /** Make this browser the owner at each workspace that answers without the
+   * account's session, so that its row does not read as one for good. */
+  function runHandoffs(handoffDueIds: readonly string[]): void {
+    for (const workspaceId of handoffDueIds) {
       const triedAt = handoffTriedAt.get(workspaceId);
       if (triedAt !== undefined && now() - triedAt < HANDOFF_RETRY_INTERVAL_MS)
         continue;
@@ -549,7 +549,7 @@ export function createWebFeed(deps: WebFeedDeps): WebFeed {
     const unreadIds = new Set(rows.unreadIds);
     giveHealth(rows.health, rows.recoveryKinds, unreadIds);
     isFirstPoll = false;
-    runHandoffs(rows.sessionlessIds);
+    runHandoffs(rows.handoffDueIds);
     readPictures(rows.ownerIds);
     const ownerIds = new Set(rows.ownerIds);
     const namedIds = new Set(factIds);

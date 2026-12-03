@@ -8,6 +8,7 @@ import { jsonResponse } from "../../../testing";
 import {
   FakeClock,
   FakeConnector,
+  OWNER_USER_ID,
   SHELL_LABEL,
   WORKSPACE_DOMAIN,
 } from "../fakeConnector.testing";
@@ -31,12 +32,16 @@ import {
 import type { OwnerReach } from "./reach";
 import { createWebWorkspaceRoutes } from "./routes";
 
-function world() {
+/** The address the handoff's frame loads: the shell's light route, naming the page's account. */
+const HANDOFF_FRAME_URL = `${SHELL_ORIGIN}/api/health?imbue_expected_user_id=${OWNER_USER_ID}`;
+
+function world(accountId = OWNER_USER_ID) {
   const clock = new FakeClock();
   const connector = new FakeConnector(clock);
   const gateway = new FakeGateway();
   const machine = connector.addMachine("garden");
   const reach = createWorkspaceReach({
+    accountId: () => accountId,
     connector: connector.fetcher,
     hostIdOf: async (workspaceId) =>
       connector.machines.find((each) => each.agent_id === workspaceId)
@@ -77,6 +82,7 @@ describe("probe", () => {
         entryLabel: SHELL_LABEL,
       },
       isShellReady: true,
+      isHandoffDue: false,
       serviceLabels: SERVICE_LABELS,
       detail: "",
     });
@@ -92,6 +98,22 @@ describe("probe", () => {
 
     expect(probe.state).toBe("NO_SESSION");
     expect(probe.isShellReady).toBeNull();
+    expect(probe.isHandoffDue).toBe(true);
+    expect(gateway.framesOpened).toEqual([]);
+  });
+
+  it("says a handoff is due over another account's session only at a gateway that says whose it is", async () => {
+    const { reach, gateway, id } = world();
+    gateway.session = "VISITOR";
+
+    const named = await reach.probe(id);
+    gateway.isUserIdNamed = false;
+    const unnamed = await reach.probe(id);
+
+    expect(named.state).toBe("NOT_OWNER");
+    expect(named.isHandoffDue).toBe(true);
+    expect(unnamed.state).toBe("NOT_OWNER");
+    expect(unnamed.isHandoffDue).toBe(false);
     expect(gateway.framesOpened).toEqual([]);
   });
 
@@ -136,6 +158,7 @@ describe("probe", () => {
     const machine = connector.addMachine("garden");
     const limits: number[] = [];
     const reach = createWorkspaceReach({
+      accountId: () => OWNER_USER_ID,
       connector: connector.fetcher,
       hostIdOf: async () => machine.host_id,
       // A gateway that takes the request and never answers it: the request
@@ -192,7 +215,7 @@ describe("ensureOwner", () => {
     const pending = reach.ensureOwner(id);
 
     await clock.advance(HANDOFF_ASK_INTERVAL_MS * 2);
-    expect(gateway.framesOpened).toEqual([`${SHELL_ORIGIN}/api/health`]);
+    expect(gateway.framesOpened).toEqual([HANDOFF_FRAME_URL]);
     expect(gateway.healthAskCount()).toBe(3);
     expect(gateway.closedFrameCount).toBe(0);
 
@@ -289,12 +312,72 @@ describe("ensureOwner", () => {
     expect(gateway.framesOpened).toEqual([]);
   });
 
-  it("opens no frame for a browser that holds a visitor's session there", async () => {
+  it("signs the browser in again as the page's account over another account's session", async () => {
+    // The browser was signed in to the workspace as another account before
+    // this one: its session there is that account's, a visitor's.
+    const { reach, gateway, clock, id } = world();
+    gateway.session = "VISITOR";
+
+    const owner = await after(
+      clock,
+      HANDOFF_ASK_INTERVAL_MS,
+      reach.ensureOwner(id),
+    );
+
+    expect(owner.isOwner).toBe(true);
+    expect(gateway.framesOpened).toEqual([HANDOFF_FRAME_URL]);
+    expect(gateway.closedFrameCount).toBe(1);
+  });
+
+  it("keeps asking past the other account's session until the owner's arrives", async () => {
+    const { reach, gateway, clock, id } = world();
+    gateway.session = "VISITOR";
+    // The frame takes a while to be signed in again, and until then the
+    // gateway still answers the other account's session.
+    gateway.onFrame = () => undefined;
+    const pending = reach.ensureOwner(id);
+
+    await clock.advance(HANDOFF_ASK_INTERVAL_MS * 2);
+    expect(gateway.closedFrameCount).toBe(0);
+
+    gateway.session = "OWNER";
+    const owner = await after(clock, HANDOFF_ASK_INTERVAL_MS, pending);
+
+    expect(owner.isOwner).toBe(true);
+    expect(gateway.closedFrameCount).toBe(1);
+  });
+
+  it("leaves another account's session alone at a gateway that does not say whose it is", async () => {
+    // An older gateway signs no frame in over a session it holds, so a
+    // handoff there could only wait out its time.
     const { reach, gateway, id } = world();
     gateway.session = "VISITOR";
+    gateway.isUserIdNamed = false;
 
     expect(refusalOf(await reach.ensureOwner(id)).state).toBe("NOT_OWNER");
     expect(gateway.framesOpened).toEqual([]);
+  });
+
+  it("leaves another account's session alone while the page has no account to name", async () => {
+    const { reach, gateway, id } = world("");
+    gateway.session = "VISITOR";
+
+    expect((await reach.probe(id)).isHandoffDue).toBe(false);
+    expect(refusalOf(await reach.ensureOwner(id)).state).toBe("NOT_OWNER");
+    expect(gateway.framesOpened).toEqual([]);
+  });
+
+  it("answers not the owner when the other account's session outlasts the handoff, without blaming the browser", async () => {
+    const { reach, gateway, clock, id } = world();
+    gateway.session = "VISITOR";
+    gateway.onFrame = () => undefined;
+
+    const refusal = refusalOf(
+      await after(clock, HANDOFF_LIMIT_MS, reach.ensureOwner(id)),
+    );
+
+    expect(refusal.state).toBe("NOT_OWNER");
+    expect(reach.browser.isUnsupported()).toBe(false);
   });
 
   it("opens no frame for a workspace with no web access", async () => {
@@ -453,6 +536,7 @@ describe("shellFetcher", () => {
     const limits: number[] = [];
     let isRouteLimitUp = true;
     const reach = createWorkspaceReach({
+      accountId: () => OWNER_USER_ID,
       connector: connector.fetcher,
       hostIdOf: async () => machine.host_id,
       // A workspace whose routes take a request and never answer it: the
@@ -498,7 +582,7 @@ describe("shellFetcher", () => {
     );
 
     expect(answered.status).toBe(200);
-    expect(gateway.framesOpened).toEqual([`${SHELL_ORIGIN}/api/health`]);
+    expect(gateway.framesOpened).toEqual([HANDOFF_FRAME_URL]);
     expect(
       gateway.lines().filter((line) => line.endsWith("/sharing")),
     ).toHaveLength(2);
@@ -972,6 +1056,7 @@ describe("the machine origin's fetcher", () => {
     const machine = connector.addMachine("garden");
     const limits: number[] = [];
     const reach = createWorkspaceReach({
+      accountId: () => OWNER_USER_ID,
       connector: connector.fetcher,
       hostIdOf: async () => machine.host_id,
       fetchWorkspace: (url) =>

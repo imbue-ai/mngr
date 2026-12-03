@@ -12,8 +12,11 @@
 // keeps no session for a workspace in a frame (reach.ts) is given the
 // workspace's own address instead: a visit there is not framed, and is the
 // one way such a browser shows the workspace.
+//
+// Every address the page loads names the page's account (expectedUser.ts).
 
 import type { WorkspaceAddresses } from "../../workspace/addresses";
+import { withExpectedUserId } from "./expectedUser";
 import type { BrowserCheck, WorkspaceAddressBook } from "./reach";
 
 /** What a frame loads for a workspace with no address known. */
@@ -36,11 +39,13 @@ function hostnameOf(address: string): string | null {
   }
 }
 
-/** `routePrefix` is the path the app's own pages are served under. */
+/** `routePrefix` is the path the app's own pages are served under, and
+ * `accountId` answers the page's account ("" when none is signed in). */
 export function createWebAddresses(
   known: WorkspaceAddressBook,
   routePrefix: string,
   browser: Pick<BrowserCheck, "isUnsupported">,
+  accountId: () => string,
 ): WorkspaceAddresses {
   /** The workspace whose domain `hostname` is under a label of. */
   function workspaceAtHost(hostname: string): string | null {
@@ -54,7 +59,10 @@ export function createWebAddresses(
     const address = known.get(workspaceId);
     return address === null
       ? NO_ADDRESS
-      : `https://${address.entryLabel}.${address.domain}/${query}`;
+      : withExpectedUserId(
+          `https://${address.entryLabel}.${address.domain}/${query}`,
+          accountId(),
+        );
   }
 
   return {
@@ -73,6 +81,7 @@ export function createWebAddresses(
           ? ""
           : `?solo=${encodeURIComponent(soloWindowId)}${isSoloReopened ? "&reopened=1" : ""}`,
       ),
+    sharedFrameUrl: (link) => withExpectedUserId(link, accountId()),
     appUrl: (workspaceId, label) => {
       const address = known.get(workspaceId);
       return label === "" || address === null

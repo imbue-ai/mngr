@@ -108,9 +108,9 @@ export interface WorkspaceRows {
   /** The account's own workspaces the web can act on, whatever each
    * answered. */
   readonly actableIds: readonly string[];
-  /** The account's own workspaces with web access where this browser holds
-   * no session yet. */
-  readonly sessionlessIds: readonly string[];
+  /** The account's own workspaces with web access where a handoff would sign
+   * this browser in as the account (`WorkspaceReachProbe.isHandoffDue`). */
+  readonly handoffDueIds: readonly string[];
   /** The account's own workspaces the connector could not say the address
    * of. Nothing new is known of one, so what was last said of it stands. */
   readonly unreadIds: readonly string[];
@@ -159,7 +159,7 @@ function isAwaitingApps(
   if (probe.state === "OWNER")
     return !reading.hasUnansweredAppsRead(workspaceId);
   // The handoff may yet make this browser the owner.
-  return probe.state === "NO_SESSION" && !reading.hasFailedHandoff(workspaceId);
+  return probe.isHandoffDue && !reading.hasFailedHandoff(workspaceId);
 }
 
 export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
@@ -172,7 +172,7 @@ export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
   const health = new Map<string, RowHealth>();
   const recoveryKinds = new Map<string, RecoveryKind>();
   const ownerIds: string[] = [];
-  const sessionlessIds: string[] = [];
+  const handoffDueIds: string[] = [];
   const unreadIds: string[] = [];
   const remoteStates: Record<string, { state: string }> = {};
   const destroyingIds: string[] = [];
@@ -290,11 +290,9 @@ export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
         health.set(id, isRunning ? silent() : "healthy");
         break;
       case "NO_SESSION":
-        sessionlessIds.push(id);
-        health.set(id, "healthy");
-        break;
       case "NOT_OWNER":
       case "BROWSER_UNSUPPORTED":
+        if (probe.isHandoffDue) handoffDueIds.push(id);
         health.set(id, "healthy");
         break;
       case "UNKNOWN":
@@ -323,7 +321,7 @@ export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
     recoveryKinds,
     ownerIds,
     actableIds: liveRows.map((row) => row.id),
-    sessionlessIds,
+    handoffDueIds,
     unreadIds,
   };
 }

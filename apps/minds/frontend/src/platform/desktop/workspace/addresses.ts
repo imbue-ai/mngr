@@ -80,6 +80,9 @@ export function createDesktopAddresses(
       const bridgeNext = entry + "?next=" + encodeURIComponent(soloPath);
       return "/forward-bridge?next=" + encodeURIComponent(bridgeNext);
     },
+    // Each window's partition is its account's alone, so the share's own
+    // sign-in already signs the frame in as the window's account.
+    sharedFrameUrl: (link) => link,
     appUrl: (workspaceId, label) => {
       const origin = forwardOrigin();
       if (label === "" || origin === "") return null;

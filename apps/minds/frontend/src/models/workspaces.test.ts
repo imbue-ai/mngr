@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { getPlatform } from "../platform/current";
 import type { UiWorkspaceEntry } from "../platform/feed/messages";
 import {
   SHARED_WORKSPACE_DOMAIN,
@@ -55,6 +56,30 @@ describe("WorkspacesStore and shared rows", () => {
     store.chooseSharedLink(key, `https://shell-1.${DOMAIN}/`, redeem);
     store.chooseSharedLink(key, `https://shell-1.${DOMAIN}/`, null);
     expect(store.workspaceFrameUrl(key)).toBe(`https://shell-1.${DOMAIN}/`);
+  });
+
+  it("loads a shared row's frame as the platform frames its link, while what the frame reports is matched to the link itself", () => {
+    const platform = getPlatform();
+    const store = new WorkspacesStore({
+      ...platform,
+      workspace: {
+        ...platform.workspace,
+        addresses: {
+          ...platform.workspace.addresses,
+          sharedFrameUrl: (link) => `${link}?imbue_expected_user_id=user-page-3391`,
+        },
+      },
+    });
+    const key = "agent-" + "8".repeat(32);
+    const message = workspacesMessage();
+    store.applyWorkspacesMessage({ ...message, workspaces: [...message.workspaces, sharedEntry(key)] });
+
+    expect(store.workspaceFrameUrl(key)).toBe(`https://shell-1.${DOMAIN}/?imbue_expected_user_id=user-page-3391`);
+    expect(store.sharedFrameLink(key)).toBe(`https://shell-1.${DOMAIN}/`);
+    // An open's redeem page is loaded as the open made it.
+    const redeem = "https://accounts.example/accounts/session?code=c1";
+    store.chooseSharedLink(key, `https://notes-1.${DOMAIN}/`, redeem);
+    expect(store.workspaceFrameUrl(key)).toBe(redeem);
   });
 
   it("resolves a pasted link's row through the shared route alias", () => {

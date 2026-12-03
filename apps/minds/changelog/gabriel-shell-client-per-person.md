@@ -1,0 +1,1 @@
+`shell-client-ids.js`, `preload.js` and the desktop app doc now say what a workspace does with the id Imbue Studio keeps per shell hostname: it is the browser's id, and the workspace names a client from it for each person who signs in there (default-workspace-template's per-person shell clients). Imbue Studio's behavior is unchanged.

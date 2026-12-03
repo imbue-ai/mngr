@@ -55,6 +55,7 @@ function machine(status: string, overrides: Partial<Machine> = {}): Machine {
 function probe(
   state: WorkspaceReachState,
   isShellReady: boolean | null = true,
+  isHandoffDue = state === "NO_SESSION",
 ): WorkspaceReachProbe {
   return {
     state,
@@ -63,6 +64,7 @@ function probe(
         ? null
         : { hostId: HOST, domain: "w.example", entryLabel: "shell-1" },
     isShellReady,
+    isHandoffDue,
     serviceLabels: {},
     detail: "",
   };
@@ -430,17 +432,25 @@ describe("a record with a running machine", () => {
     expect(unwell.recoveryKinds.size).toBe(0);
   });
 
-  it("is one to sign this browser in to when its gateway answers and names no session", () => {
-    const rows = rowsOf({
-      records: [record()],
-      machines: [machine("running")],
-      probes: new Map([[ID, probe("NO_SESSION", null)]]),
-    });
+  it.each([
+    ["names no session", probe("NO_SESSION", null)],
+    ["holds another account's session", probe("NOT_OWNER", true, true)],
+  ])(
+    "is one to sign this browser in to, and waits for its apps, when its gateway answers and %s",
+    (_name, answered) => {
+      const reading = {
+        records: [record()],
+        machines: [machine("running")],
+        probes: new Map([[ID, answered]]),
+      };
+      const rows = rowsOf(reading);
 
-    expect(rows.sessionlessIds).toEqual([ID]);
-    expect(rows.health.get(ID)).toBe("healthy");
-    expect(rows.ownerIds).toEqual([]);
-  });
+      expect(rows.handoffDueIds).toEqual([ID]);
+      expect(rows.health.get(ID)).toBe("healthy");
+      expect(rows.ownerIds).toEqual([]);
+      expect(onlyRow(reading).apps).toBeUndefined();
+    },
+  );
 
   it("keeps whatever was last said of its health when the connector could not say where it is", () => {
     const rows = rowsOf({

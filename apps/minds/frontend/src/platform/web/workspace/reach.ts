@@ -29,6 +29,7 @@ import type { Fetcher } from "../../result";
 import { WORKSPACE_SHELL_SERVICE_NAME } from "../../workspace/routes";
 import type { CarrierAnswerReader } from "../../workspace/routes";
 import { REFUSAL_CONTENT_TYPE } from "../signing/contract";
+import { withExpectedUserId } from "./expectedUser";
 
 /** Where a workspace with web access is reached. */
 export interface WorkspaceShareAddress {
@@ -69,6 +70,9 @@ export interface WorkspaceReachProbe {
   /** Whether the workspace's shell is running behind its gateway. Null when
    * the gateway did not say, which it does only to a session. */
   readonly isShellReady: boolean | null;
+  /** Whether `ensureOwner` would run the handoff there: the browser holds no
+   * session, or another account's at a gateway that says whose it is. */
+  readonly isHandoffDue: boolean;
   /** The label each of the workspace's services answers under, by the
    * service's name. Empty unless the state is `OWNER`. */
   readonly serviceLabels: Readonly<Record<string, string>>;
@@ -172,6 +176,9 @@ export interface WorkspaceReachDeps {
   /** The machine (`host-...`) a workspace runs on, or null for a workspace
    * the account has no machine for. */
   readonly hostIdOf: (workspaceId: string) => Promise<string | null>;
+  /** The page's account, which the handoff's frame names (expectedUser.ts);
+   * "" when none is signed in. */
+  readonly accountId: () => string;
   /** Sends a request to a workspace's own origin. The running app's is the
    * global `fetch`, read when a request is sent. */
   readonly fetchWorkspace?: (
@@ -288,11 +295,17 @@ type HealthAnswer =
   | {
       readonly kind: "SESSION";
       readonly isOwner: boolean;
+      /** Whose session it is, as a gateway that reads the account a frame
+       * names says; null from an older one. */
+      readonly userId: string | null;
       readonly isShellReady: boolean;
       readonly serviceLabels: Readonly<Record<string, string>>;
       readonly gatewayOrigin: string | null;
       readonly machineOrigin: string | null;
     };
+
+/** The session a handoff signs the browser in over: none, or another account's. */
+type ReplacedSession = Extract<WorkspaceReachState, "NO_SESSION" | "NOT_OWNER">;
 
 class WorkspaceNotReachedError extends Error {}
 
@@ -526,6 +539,7 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
       backend?: unknown;
       services?: unknown;
       auth_label?: unknown;
+      user_id?: unknown;
     } | null;
     if (body === null || typeof body !== "object")
       return { kind: "UNREACHABLE" };
@@ -560,6 +574,10 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
     }
     return {
       kind: "SESSION",
+      userId:
+        typeof body.user_id === "string" && body.user_id !== ""
+          ? body.user_id
+          : null,
       isOwner,
       isShellReady: body.backend === "ok",
       serviceLabels,
@@ -591,12 +609,16 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
     };
   }
 
-  /** Ask until the gateway names a session or the handoff's time is up, and
-   * answer the last thing it said. */
+  /** Ask until the handoff has done what it was run for or its time is up,
+   * and answer the last thing the gateway said. One run for a browser with no
+   * session is done at any session; one run over someone else's session only
+   * at the owner's, since until the frame is signed in again the gateway
+   * still answers the session before. */
   async function askThroughHandoff(
     workspaceId: string,
     address: WorkspaceShareAddress,
     schedule: Schedule,
+    replacedState: ReplacedSession,
   ): Promise<HealthAnswer> {
     const deadline = now() + HANDOFF_LIMIT_MS;
     for (;;) {
@@ -604,26 +626,38 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
         schedule(resolve, HANDOFF_ASK_INTERVAL_MS),
       );
       const health = await askHealth(workspaceId, address);
-      if (health.kind === "SESSION" || now() >= deadline) return health;
+      const isDone =
+        health.kind === "SESSION" &&
+        (replacedState === "NO_SESSION" || health.isOwner);
+      if (isDone || now() >= deadline) return health;
     }
   }
 
+  /** Sign the browser in to the workspace as the page's account, in a frame
+   * nobody sees, over no session or over someone else's. */
   async function runHandoff(
     workspaceId: string,
     address: WorkspaceShareAddress,
     schedule: Schedule,
+    replacedState: ReplacedSession,
   ): Promise<OwnerReach> {
     const closeFrame = openHiddenFrame(
-      `${originOf(address, address.entryLabel)}${HANDOFF_FRAME_PATH}`,
+      withExpectedUserId(
+        `${originOf(address, address.entryLabel)}${HANDOFF_FRAME_PATH}`,
+        deps.accountId(),
+      ),
     );
     const health = await askThroughHandoff(
       workspaceId,
       address,
       schedule,
+      replacedState,
     ).finally(closeFrame);
     const reached = reachOf(workspaceId, address, health);
-    // A session that is not the owner's is not one the handoff replaces.
-    if (health.kind !== "NO_SESSION") return reached;
+    // A browser that held someone else's session carries the cookie, so the
+    // browser check below is not one it can fail.
+    if (health.kind !== "NO_SESSION" || replacedState === "NOT_OWNER")
+      return reached;
     // The gateway answers and the handoff had its time. A browser that has
     // been some workspace's owner does carry such sessions, so the trouble
     // is this workspace's. Otherwise either the account is no longer signed
@@ -636,6 +670,27 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
     return refusal("BROWSER_UNSUPPORTED", UNSUPPORTED_BROWSER_SENTENCE);
   }
 
+  /** What the handoff would replace at a workspace that answered `health`,
+   * or null when it would change nothing. */
+  function sessionToReplace(health: HealthAnswer): ReplacedSession | null {
+    if (health.kind === "NO_SESSION") return "NO_SESSION";
+    // A session that is another account's (one this browser was signed in to
+    // before) is replaced as the page's account. Only a gateway that names
+    // whose a session is reads the account a frame names, so a session an
+    // older one holds is left as it is, and so is any session while the page
+    // has no account to name.
+    const accountId = deps.accountId();
+    if (
+      health.kind === "SESSION" &&
+      !health.isOwner &&
+      health.userId !== null &&
+      accountId !== "" &&
+      health.userId !== accountId
+    )
+      return "NOT_OWNER";
+    return null;
+  }
+
   async function reachAsOwner(
     workspaceId: string,
     schedule: Schedule,
@@ -643,9 +698,10 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
     const share = await shareOf(workspaceId);
     if (share.kind !== "ADDRESS") return refusal(share.kind, share.detail);
     const health = await askHealth(workspaceId, share.address);
-    return health.kind === "NO_SESSION"
-      ? runHandoff(workspaceId, share.address, schedule)
-      : reachOf(workspaceId, share.address, health);
+    const replaced = sessionToReplace(health);
+    return replaced === null
+      ? reachOf(workspaceId, share.address, health)
+      : runHandoff(workspaceId, share.address, schedule, replaced);
   }
 
   function ensureOwner(
@@ -749,6 +805,7 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
           state: share.kind,
           address: null,
           isShellReady: null,
+          isHandoffDue: false,
           serviceLabels: {},
           detail: share.detail,
         };
@@ -759,6 +816,7 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
           state: "OWNER",
           address: share.address,
           isShellReady: reached.isShellReady,
+          isHandoffDue: false,
           serviceLabels: reached.serviceLabels,
           detail: "",
         };
@@ -769,6 +827,8 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
         state: refused.state,
         address: share.address,
         isShellReady: health.kind === "SESSION" ? health.isShellReady : null,
+        isHandoffDue:
+          !isBrowserUnsupported && sessionToReplace(health) !== null,
         serviceLabels: {},
         detail: refused.detail,
       };
