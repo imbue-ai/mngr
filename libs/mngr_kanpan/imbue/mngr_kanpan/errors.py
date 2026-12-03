@@ -9,3 +9,9 @@ class KanpanError(MngrError):
     """
 
     ...
+
+
+class BoardQuitError(KanpanError):
+    """Raised when a board read finds the board has quit."""
+
+    ...

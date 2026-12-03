@@ -2,13 +2,16 @@ import os
 import subprocess
 import time
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Hashable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
+from threading import Event
 from typing import Any
 from typing import Final
 from typing import assert_never
@@ -493,6 +496,8 @@ class _KanpanState(MutableModel):
     # that field is taken, would stop happening. Hence a worker and a field of its own.
     local_refresh_future: Future[FetchResult] | None = None
     local_refresh_executor: ThreadPoolExecutor | None = None
+    # Set at quit, so a board read in flight stops at its next step.
+    quit_event: Event = Field(default_factory=Event)
     # Dired-style marks: command key an agent is flagged with, keyed by the
     # agent *instance* (``<agent_id>@<host_id>``) so two agents that share a
     # name -- or even an id (agent ids are only unique per host) -- on
@@ -1341,6 +1346,8 @@ def _attach_to_focused_agent(state: _KanpanState) -> None:  # pragma: no cover
         write_human_line(f"{CLEAR_SCREEN}  Connecting to {entry.name}...")
         result = subprocess.run(["mngr", "connect", str(entry.instance_key)], env=attach_env)
     finally:
+        # Clears the connect child's output and tmux's detach line from the screen the board quits back to.
+        loop.screen.write(CLEAR_SCREEN)
         # The attached session sets its own terminal title; take it back.
         _write_terminal_title(loop.screen, TERMINAL_TITLE)
         loop.start()
@@ -2790,6 +2797,7 @@ def _start_periodic_local_refresh(loop: MainLoop, state: _KanpanState) -> None:
         state.sections,
         state.include_filters,
         state.exclude_filters,
+        quit_event=state.quit_event,
     )
     loop.set_alarm_in(SPINNER_INTERVAL_SECONDS, _poll_periodic_local_refresh, state)
 
@@ -2861,6 +2869,7 @@ def _start_local_refresh(loop: MainLoop, state: _KanpanState) -> None:
         state.sections,
         state.include_filters,
         state.exclude_filters,
+        quit_event=state.quit_event,
     )
     _render_footer(state)
     _ensure_animation_running(state)
@@ -2890,6 +2899,7 @@ def _start_refresh(loop: MainLoop, state: _KanpanState) -> None:
         state.sections,
         state.include_filters,
         state.exclude_filters,
+        quit_event=state.quit_event,
     )
     _render_footer(state)
     _ensure_animation_running(state)
@@ -3740,16 +3750,13 @@ def _load_user_commands(mngr_ctx: MngrContext) -> dict[str, CustomCommand]:
 
 
 def _shutdown_executors(state: _KanpanState) -> None:
-    """Release every worker pool the board opened, without waiting on work still running.
+    """Release every worker pool the board opened, waiting on the board's own reads and writes.
 
-    A whole batch is submitted at once, so that queue can be deep. Its unstarted work is
-    cancelled: the interpreter joins thread-pool workers at exit, so anything left queued
-    would hold the process open until each abandoned operation had run.
+    Those run on the command's concurrency group, which closes once the board returns. A whole
+    batch is submitted at once, so that queue can be deep. Its unstarted work is cancelled before
+    that wait: the interpreter joins thread-pool workers at exit, so anything left queued would
+    hold the process open until each abandoned operation had run.
     """
-    if state.executor is not None:
-        state.executor.shutdown(wait=False)
-    if state.local_refresh_executor is not None:
-        state.local_refresh_executor.shutdown(wait=False)
     if state.peek_executor is not None:
         state.peek_executor.shutdown(wait=False)
     if state.peek_reply_executor is not None:
@@ -3758,6 +3765,22 @@ def _shutdown_executors(state: _KanpanState) -> None:
         state.prompt_executor.shutdown(wait=False)
     if state.batch_executor is not None:
         state.batch_executor.shutdown(wait=False, cancel_futures=True)
+    state.quit_event.set()
+    if state.executor is not None:
+        state.executor.shutdown(wait=True)
+    if state.local_refresh_executor is not None:
+        state.local_refresh_executor.shutdown(wait=True)
+
+
+@contextmanager
+def _logging_disabled_until_board_work_finishes(state: _KanpanState) -> Generator[None, None, None]:
+    """Keep mngr's logging off while the board runs and until its executors have shut down."""
+    logger.disable("imbue")
+    try:
+        yield
+    finally:
+        _shutdown_executors(state)
+        logger.enable("imbue")
 
 
 def _build_command_map(mngr_ctx: MngrContext) -> dict[str, KanpanCommand]:
@@ -3861,7 +3884,8 @@ def run_kanpan(
 
     input_handler = _KanpanInputHandler(state=state)
 
-    with create_urwid_screen_preserving_terminal() as screen:
+    # The executors shut down after the screen restores the terminal, so Ctrl-C works while they finish.
+    with _logging_disabled_until_board_work_finishes(state), create_urwid_screen_preserving_terminal() as screen:
         if supports_256_colors(
             read_terminfo_color_count(), os.environ.get("TERM", ""), os.environ.get("COLORTERM", "")
         ):
@@ -3884,11 +3908,8 @@ def run_kanpan(
 
         screen.write(_TITLE_STACK_PUSH)
         _write_terminal_title(screen, TERMINAL_TITLE)
-        logger.disable("imbue")
         try:
             loop.run()
         finally:
             screen.write(_TITLE_STACK_POP)
             screen.flush()
-            logger.enable("imbue")
-            _shutdown_executors(state)

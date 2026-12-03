@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from loguru import logger
+
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.interfaces.data_types import AgentDetails
@@ -242,3 +244,8 @@ def make_state_cell_config(**raw_config: Any) -> StateCellConfig:
 def make_board_sections(**raw_config: Any) -> BoardSections:
     """The board's sections from raw TOML values over the default settings, as kanpan resolves them at startup."""
     return resolve_board_sections(_load_plugin_config(**raw_config))
+
+
+def log_error_from_mngr_code(message: str) -> None:
+    """Log `message` at ERROR from a module under `imbue`, as mngr's own code does."""
+    logger.error(message)

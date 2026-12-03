@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from threading import Lock
 from typing import Any
 from typing import Final
@@ -39,6 +40,7 @@ from imbue.mngr_kanpan.data_source import now_utc
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
 from imbue.mngr_kanpan.data_types import BoardSections
 from imbue.mngr_kanpan.data_types import BoardSnapshot
+from imbue.mngr_kanpan.errors import BoardQuitError
 from imbue.mngr_kanpan.sections import arrange_board_entries
 
 # Field an agent plugin publishes a WaitingReason under, in its own `plugin.<harness>` namespace.
@@ -64,11 +66,13 @@ def fetch_board_snapshot(
     sections: BoardSections,
     include_filters: tuple[str, ...] = (),
     exclude_filters: tuple[str, ...] = (),
+    quit_event: Event | None = None,
 ) -> FetchResult:
     """Full fetch: list agents, run data sources in parallel, build board entries placed in `sections`.
 
     Cached fields from the previous cycle are passed in-memory (not persisted to disk).
     Returns a FetchResult with the snapshot and updated cached fields for the next cycle.
+    Raises BoardQuitError, before the listing or before the data sources, once `quit_event` is set.
     """
     start_time = time.monotonic()
     # Stamped before the read so `created` marks when the values below were true, which is
@@ -78,6 +82,7 @@ def fetch_board_snapshot(
 
     # Provider instances are cached per context for the life of the process, so the board re-reads every refresh.
     with _AGENT_LISTING_LOCK:
+        _raise_if_board_quit(quit_event)
         result = list_agents(
             mngr_ctx,
             is_streaming=False,
@@ -86,6 +91,7 @@ def fetch_board_snapshot(
             exclude_filters=exclude_filters,
             reset_caches=True,
         )
+    _raise_if_board_quit(quit_event)
     for error in result.errors:
         errors.append(f"{error.exception_type}: {error.message}")
 
@@ -151,6 +157,7 @@ def fetch_local_snapshot(
     sections: BoardSections,
     include_filters: tuple[str, ...] = (),
     exclude_filters: tuple[str, ...] = (),
+    quit_event: Event | None = None,
 ) -> FetchResult:
     """Local-only snapshot: runs only non-remote data sources.
 
@@ -164,7 +171,13 @@ def fetch_local_snapshot(
         sections,
         include_filters=include_filters,
         exclude_filters=exclude_filters,
+        quit_event=quit_event,
     )
+
+
+def _raise_if_board_quit(quit_event: Event | None) -> None:
+    if quit_event is not None and quit_event.is_set():
+        raise BoardQuitError("Stopped a board read because the board quit")
 
 
 @pure

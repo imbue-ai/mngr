@@ -6,6 +6,7 @@ from datetime import timezone
 from pathlib import Path
 from threading import Barrier
 from threading import BrokenBarrierError
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 from typing import Final
@@ -44,6 +45,7 @@ from imbue.mngr_kanpan.data_sources.github import PrFetchFailedField
 from imbue.mngr_kanpan.data_sources.repo_paths import parse_github_repo_path
 from imbue.mngr_kanpan.data_sources.repo_paths import repo_path_from_labels
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
+from imbue.mngr_kanpan.errors import BoardQuitError
 from imbue.mngr_kanpan.fetcher import _get_local_work_dir
 from imbue.mngr_kanpan.fetcher import _run_data_sources_parallel
 from imbue.mngr_kanpan.fetcher import _waiting_reason
@@ -361,6 +363,78 @@ def test_fetch_board_snapshot_runs_two_listings_started_together_on_one_context_
     assert not provider.is_discovery_overlapped
     assert provider.discovery_count == 2
     assert [snapshot.errors for snapshot in snapshots] == [(), ()]
+
+
+class _QuitWhileListingProvider(MockProviderInstance):
+    """Counts its discoveries, and quits the board while one runs."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    quit_event: Event
+    discovery_count: int = Field(default=0)
+
+    def discover_hosts_and_agents(
+        self,
+        cg: ConcurrencyGroup,
+        include_destroyed: bool = False,
+    ) -> dict[DiscoveredHost, list[DiscoveredAgent]]:
+        self.discovery_count += 1
+        self.quit_event.set()
+        return {}
+
+
+class _ComputeCountingDataSource(_MockDataSource):
+    """Counts how many times the board ran it."""
+
+    def __init__(self) -> None:
+        super().__init__("compute-counting", {})
+        self.compute_count = 0
+
+    def compute(
+        self,
+        agents: object,
+        cached_fields: object,
+        mngr_ctx: object,
+    ) -> tuple[dict[AgentId, dict[str, FieldValue]], list[str]]:
+        self.compute_count += 1
+        return super().compute(agents, cached_fields, mngr_ctx)
+
+
+def _register_quit_while_listing_provider(
+    mngr_ctx: MngrContext, quit_event: Event
+) -> tuple[MngrContext, _QuitWhileListingProvider]:
+    provider_name = ProviderInstanceName("quit-while-listing")
+    board_ctx = _context_listing_only(mngr_ctx, provider_name)
+    provider = _QuitWhileListingProvider(
+        name=provider_name, host_dir=board_ctx.config.default_host_dir, mngr_ctx=board_ctx, quit_event=quit_event
+    )
+    _instance_cache[(provider_name, id(board_ctx))] = provider
+    return board_ctx, provider
+
+
+def test_fetch_board_snapshot_lists_nothing_once_the_board_has_quit(temp_mngr_ctx: MngrContext) -> None:
+    quit_event = Event()
+    quit_event.set()
+    board_ctx, provider = _register_quit_while_listing_provider(temp_mngr_ctx, quit_event)
+
+    with pytest.raises(BoardQuitError):
+        fetch_board_snapshot(board_ctx, [], {}, default_board_sections(), quit_event=quit_event)
+
+    assert provider.discovery_count == 0
+
+
+def test_fetch_board_snapshot_runs_no_data_source_when_the_board_quits_during_its_listing(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    quit_event = Event()
+    board_ctx, provider = _register_quit_while_listing_provider(temp_mngr_ctx, quit_event)
+    data_source = _ComputeCountingDataSource()
+
+    with pytest.raises(BoardQuitError):
+        fetch_board_snapshot(board_ctx, [data_source], {}, default_board_sections(), quit_event=quit_event)
+
+    assert provider.discovery_count == 1
+    assert data_source.compute_count == 0
 
 
 # collect_data_sources

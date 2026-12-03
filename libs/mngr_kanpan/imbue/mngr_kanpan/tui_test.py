@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from typing import cast
+from uuid import uuid4
 
 import pytest
 from pydantic import TypeAdapter
@@ -33,6 +34,7 @@ from urwid.widget.pile import Pile
 from urwid.widget.text import Text
 from urwid.widget.widget import AbstractFlowWidget
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.primitives import AgentId
@@ -46,6 +48,7 @@ from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import TurnEnd
 from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.primitives import WaitingReason
+from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import CellRun
@@ -75,6 +78,7 @@ from imbue.mngr_kanpan.data_types import MarkableBuiltinCommand
 from imbue.mngr_kanpan.data_types import MarkableBuiltinRole
 from imbue.mngr_kanpan.data_types import OTHER_SECTION_ID
 from imbue.mngr_kanpan.default_settings import layer_over_default_settings
+from imbue.mngr_kanpan.errors import BoardQuitError
 from imbue.mngr_kanpan.fetcher import FetchResult
 from imbue.mngr_kanpan.header_status import compile_header_status
 from imbue.mngr_kanpan.primitives import SectionId
@@ -86,6 +90,7 @@ from imbue.mngr_kanpan.state_cell_config import StateCellPart
 from imbue.mngr_kanpan.terminal_colors import HIGH_COLOR_COUNT
 from imbue.mngr_kanpan.testing import EXAMPLE_STATE_AGE_COLORS
 from imbue.mngr_kanpan.testing import EXAMPLE_STATE_COLORS
+from imbue.mngr_kanpan.testing import log_error_from_mngr_code
 from imbue.mngr_kanpan.testing import make_additional_pr
 from imbue.mngr_kanpan.testing import make_agent_details
 from imbue.mngr_kanpan.testing import make_background_tasks
@@ -180,6 +185,7 @@ from imbue.mngr_kanpan.tui import _last_nonempty_line
 from imbue.mngr_kanpan.tui import _legend_markup
 from imbue.mngr_kanpan.tui import _legend_width
 from imbue.mngr_kanpan.tui import _load_user_commands
+from imbue.mngr_kanpan.tui import _logging_disabled_until_board_work_finishes
 from imbue.mngr_kanpan.tui import _make_readline_edit
 from imbue.mngr_kanpan.tui import _mark_color
 from imbue.mngr_kanpan.tui import _message_command
@@ -221,6 +227,7 @@ from imbue.mngr_kanpan.tui import _short_header
 from imbue.mngr_kanpan.tui import _show_transient_message
 from imbue.mngr_kanpan.tui import _shutdown_executors
 from imbue.mngr_kanpan.tui import _start_local_refresh
+from imbue.mngr_kanpan.tui import _start_periodic_local_refresh
 from imbue.mngr_kanpan.tui import _start_refresh
 from imbue.mngr_kanpan.tui import _submit_batch_item
 from imbue.mngr_kanpan.tui import _submit_peek_reply
@@ -5422,12 +5429,13 @@ def test_batch_progress_counts_finished_work_rather_than_naming_one_item() -> No
     running.cancel()
 
 
-def test_quitting_drops_batch_work_that_has_not_started() -> None:
+def test_quitting_drops_batch_work_that_has_not_started_before_waiting_on_board_reads() -> None:
     # Quitting abandons the batch. Leaving its queue full would hold the process open past
     # the teardown, since the interpreter joins thread-pool workers at exit.
     state = _make_state()
     state.batch_concurrency = 1
     executor = _ensure_batch_executor(state)
+    state.executor = ThreadPoolExecutor(max_workers=1)
     has_started = threading.Event()
     may_finish = threading.Event()
 
@@ -5439,11 +5447,81 @@ def test_quitting_drops_batch_work_that_has_not_started() -> None:
     assert has_started.wait(timeout=5)
     queued = executor.submit(_occupies_the_only_worker)
 
+    def _read_in_flight_at_quit() -> bool:
+        assert state.quit_event.wait(timeout=5)
+        return queued.cancelled()
+
+    read = state.executor.submit(_read_in_flight_at_quit)
+
     _shutdown_executors(state)
 
-    assert queued.cancelled()
+    assert read.result(timeout=5)
     may_finish.set()
     running.result(timeout=5)
+
+
+def test_quitting_lets_every_board_read_in_flight_finish_on_the_command_group() -> None:
+    # Board reads run on the command's concurrency group, which closes once the board returns.
+    state = _make_state()
+    full_refresh_executor = ThreadPoolExecutor(max_workers=1)
+    local_refresh_executor = ThreadPoolExecutor(max_workers=1)
+    state.executor = full_refresh_executor
+    state.local_refresh_executor = local_refresh_executor
+    reads_started = threading.Barrier(3, timeout=5)
+
+    with ConcurrencyGroup(name=f"kanpan-quit-{uuid4().hex}") as command_cg:
+
+        def _read_outlasting_the_keypress() -> None:
+            reads_started.wait()
+            assert state.quit_event.wait(timeout=5)
+            command_cg.start_new_thread(target=lambda: None)
+
+        reads = [
+            executor.submit(_read_outlasting_the_keypress)
+            for executor in (full_refresh_executor, local_refresh_executor)
+        ]
+        reads_started.wait()
+        _shutdown_executors(state)
+        is_every_read_done_when_quit_returned = all(read.done() for read in reads)
+
+    assert is_every_read_done_when_quit_returned
+    assert [read.exception() for read in reads] == [None, None]
+
+
+def test_mngr_logging_stays_off_until_the_board_reads_in_flight_at_quit_finish() -> None:
+    state = _make_state()
+    state.executor = ThreadPoolExecutor(max_workers=1)
+
+    def _read_failing_after_quit() -> None:
+        assert state.quit_event.wait(timeout=5)
+        log_error_from_mngr_code("read failed after quit")
+
+    with capture_loguru(level="ERROR") as log_output:
+        with _logging_disabled_until_board_work_finishes(state):
+            read = state.executor.submit(_read_failing_after_quit)
+        log_error_from_mngr_code("board returned")
+
+    assert read.exception() is None
+    assert log_output.getvalue() == "board returned\n"
+
+
+@pytest.mark.parametrize(
+    "start_board_read",
+    (_start_refresh, _start_local_refresh, _start_periodic_local_refresh),
+    ids=("full", "local", "periodic-local"),
+)
+def test_every_kind_of_board_read_stops_once_the_board_has_quit(
+    start_board_read: Callable[[Any, _KanpanState], None],
+) -> None:
+    state = _make_state()
+    state.loop = _make_mock_loop()
+    state.quit_event.set()
+
+    start_board_read(state.loop, state)
+
+    (read,) = [future for future in (state.refresh_future, state.local_refresh_future) if future is not None]
+    assert isinstance(read.exception(timeout=5), BoardQuitError)
+    _shutdown_executors(state)
 
 
 def test_refresh_holds_the_view_when_the_focused_row_is_deleted() -> None:
