@@ -1,0 +1,1 @@
+`ImbueCloudConnectorClient.admin_resize_machine` (behind `minds-admin machines resize`) raises the connector's own sentence when it refuses a resize, as the owner's `resize_machine` does, so an operator asking for a size the connector does not offer is told which sizes it does.

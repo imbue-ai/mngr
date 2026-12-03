@@ -12,14 +12,8 @@ doc_links_test.py.
 
 import subprocess
 from importlib.metadata import version
-from typing import Final
 
 import pytest
-from tenacity import RetryError
-from tenacity import Retrying
-from tenacity import retry_if_result
-from tenacity import stop_after_attempt
-from tenacity import wait_fixed
 
 from imbue.mngr.cli.doc_links import _IMBUE_MNGR_REPO_URL
 from imbue.mngr.cli.doc_links import imbue_mngr_doc_url
@@ -29,40 +23,38 @@ from imbue.mngr.cli.doc_links import imbue_mngr_doc_url
 # version-pinning caveat -- so we deliberately pick a stable one.)
 _STABLE_DOC = "libs/mngr/docs/concepts/idle_detection.md"
 
-# Must stay above curl's --max-time (30s) so a slow github.com surfaces as a clean
-# curl error rather than an ambient pytest-timeout SIGALRM.
+# Must stay above curl's worst case in _http_status, so a slow github.com surfaces as a
+# clean curl error rather than an ambient pytest-timeout SIGALRM. --retry-max-time does
+# not bound the total: a retry started just inside it still waits --retry-delay and then
+# runs a full --max-time attempt.
 _NETWORK_TEST_TIMEOUT_SECONDS = 60
 
-_FIRST_SERVER_ERROR_STATUS: Final[int] = 500
-_SERVER_ERROR_ATTEMPT_COUNT: Final[int] = 3
-_SERVER_ERROR_WAIT_SECONDS: Final[float] = 2.0
 
-
-def _http_status_of_one_request(url: str) -> int:
+def _http_status(url: str) -> int:
+    """The HTTP status code curl gets for ``url`` (following redirects), retrying a transient 5xx, 408 or 429."""
     result = subprocess.run(
-        ["curl", "-sSL", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "30", url],
+        [
+            "curl",
+            "-sSL",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "--max-time",
+            "20",
+            "--retry",
+            "12",
+            "--retry-delay",
+            "2",
+            "--retry-max-time",
+            "25",
+            url,
+        ],
         capture_output=True,
         text=True,
         check=True,
     )
     return int(result.stdout.strip())
-
-
-def _http_status(url: str) -> int:
-    """The HTTP status code curl gets for ``url`` (following redirects).
-
-    A 5xx answer is the server's own trouble, which a live link and a dead one get alike, so the URL is asked
-    again a few times. The last answer stands when none of them was anything else.
-    """
-    retrying = Retrying(
-        retry=retry_if_result(lambda status: status >= _FIRST_SERVER_ERROR_STATUS),
-        stop=stop_after_attempt(_SERVER_ERROR_ATTEMPT_COUNT),
-        wait=wait_fixed(_SERVER_ERROR_WAIT_SECONDS),
-    )
-    try:
-        return retrying(_http_status_of_one_request, url)
-    except RetryError as error:
-        return error.last_attempt.result()
 
 
 def _is_published_on_pypi(mngr_version: str) -> bool:
@@ -72,6 +64,7 @@ def _is_published_on_pypi(mngr_version: str) -> bool:
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.timeout(2 * _NETWORK_TEST_TIMEOUT_SECONDS)
 def test_release_pinned_doc_url_resolves() -> None:
     """The version-pinned URL imbue_mngr_doc_url builds resolves (no 404) once that version is on PyPI.

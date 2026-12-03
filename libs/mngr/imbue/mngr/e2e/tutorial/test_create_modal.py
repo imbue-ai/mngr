@@ -104,6 +104,7 @@ def test_create_provider_modal(e2e: E2eSession) -> None:
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.modal
 @pytest.mark.rsync
 @pytest.mark.timeout(660)

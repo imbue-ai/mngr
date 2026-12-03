@@ -1,0 +1,1 @@
+The doc-link release tests retry a transient GitHub or PyPI answer (5xx, 408, 429) with curl's own retry, bounded under the 60 s test timeout, instead of a separate retry loop around curl. `test_release_pinned_doc_url_resolves` and `test_create_modal_no_connect_message` are marked flaky, so offload retries them on an outside service's outage.

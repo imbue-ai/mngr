@@ -4877,6 +4877,24 @@ def test_admin_resize_machine_posts_only_the_given_targets_to_the_admin_route(
     ]
 
 
+def test_admin_resize_machine_raises_the_connectors_own_sentence_for_a_size_it_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = "target_memory_units must be a multiple of 8 between 8 and 128, got 12"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/admin/machines/00000000-0000-0000-0000-000000000042/resize"
+        return httpx2.Response(400, json={"detail": refusal})
+
+    client = _install_mock_httpx(monkeypatch, handler)
+    with pytest.raises(ImbueCloudConnectorError) as excinfo:
+        client.admin_resize_machine(
+            SecretStr("adminkey"), "00000000-0000-0000-0000-000000000042", target_memory_units=12, target_disk_gb=None
+        )
+
+    assert str(excinfo.value) == refusal
+
+
 def test_admin_resize_machine_names_a_connector_without_the_route(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(404, json={"detail": "Not Found"})

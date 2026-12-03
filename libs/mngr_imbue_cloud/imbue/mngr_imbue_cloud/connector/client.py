@@ -2232,7 +2232,9 @@ class ImbueCloudConnectorClient(MutableModel):
     ) -> dict[str, Any]:
         """Operator resize of any machine (applied at its next start); returns the recorded sizes.
 
-        The owner route's validation without its ownership and quota checks.
+        The owner route's validation without its ownership and quota checks,
+        refused on a 400/409 as :meth:`resize_machine` is: with the connector's
+        own sentence.
         """
         response = self._send(
             "POST",
@@ -2247,6 +2249,8 @@ class ImbueCloudConnectorClient(MutableModel):
                 "This connector does not serve machine resizing yet; redeploy it "
                 "(Imbue-internal: `minds-admin env deploy`)."
             )
+        if response.status_code in (400, 409):
+            raise ImbueCloudConnectorError(_detail_from_response(response))
         return self._check(response, ImbueCloudConnectorError)
 
     def admin_stop_workspace(
