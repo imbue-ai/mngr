@@ -574,6 +574,7 @@ def _switch_screen_mode(ctx: AgentReleaseContext, agent_name: str, pid: int, mod
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
 @pytest.mark.rsync

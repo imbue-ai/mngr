@@ -9,18 +9,26 @@ from typing import Final
 import pytest
 
 from imbue.mngr.agents.agent_release_testing import agent_state_dir
+from imbue.mngr.agents.agent_release_testing import count_user_steps_containing
 from imbue.mngr.agents.agent_release_testing import is_step_from
 from imbue.mngr.agents.agent_release_testing import send_expecting_success
+from imbue.mngr.agents.agent_release_testing import step_message
 from imbue.mngr.agents.agent_release_testing import wait_for_records
+from imbue.mngr.hosts.tmux import LONG_MESSAGE_THRESHOLD
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr_claude.resources.common_transcript_convert import thinking_block_kind
+from imbue.mngr_claude.resources.common_transcript_convert import unwrap_pasted_content
 from imbue.mngr_claude.testing import AGENT_DESTROY_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import ClaudeReleaseProfile
+from imbue.mngr_claude.testing import LocalLoginClaudeProfile
+from imbue.mngr_claude.testing import RAW_TRANSCRIPT_RELPATH
 from imbue.mngr_claude.testing import TURN_PROGRESS_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import content_text
 from imbue.mngr_claude.testing import created_agent
 from imbue.mngr_claude.testing import drift_note
 from imbue.mngr_claude.testing import read_session_records
+from imbue.mngr_claude.testing import session_message_text
+from imbue.mngr_claude.testing import start_held_tool_call
 from imbue.mngr_claude.testing import wait_for_native_session_file
 from imbue.mngr_claude.testing import wait_for_turn_to_end
 
@@ -192,6 +200,88 @@ def test_claude_failed_tool_call_reaches_the_common_transcript_as_an_error(tmp_p
         ), (
             f"the failed Bash call reached the common transcript as {observation}, not an error result from Bash "
             f"carrying its output {drift}; consumer: {_TOOL_RESULT_CONSUMER}"
+        )
+
+
+_PASTE_CONSUMER: Final[str] = (
+    "common_transcript_convert.unwrap_pasted_content, which leaves a user step reading as the message was sent"
+)
+_PASTE_FILLER_LINE: Final[str] = "The quick brown fox jumps over the lazy dog."
+
+
+def _message_delivered_as_a_paste(token: str) -> str:
+    message = "\n".join([f"Remember this exact value: {token}. Reply with just OK.", *[_PASTE_FILLER_LINE] * 40])
+    assert len(message) >= LONG_MESSAGE_THRESHOLD
+    return message
+
+
+def _ends_of(texts: Sequence[str]) -> list[tuple[str, str]]:
+    return [(text[:80], text[-80:]) for text in texts]
+
+
+def _wait_for_user_steps_carrying(host_dir: Path, subdir: str, token: str, drift: str) -> list[str]:
+    common_records = wait_for_records(
+        host_dir,
+        subdir,
+        lambda rs: count_user_steps_containing(rs, token) >= 1,
+        timeout=TURN_PROGRESS_TIMEOUT_SECONDS,
+        description=f"the pasted message carrying {token} never reached the common transcript as a user step {drift}; "
+        f"consumer: {_PASTE_CONSUMER}",
+    )
+    return [step_message(r) for r in common_records if is_step_from(r, "user") and token in step_message(r)]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="claude")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(1500)
+def test_claude_message_delivered_as_a_paste_becomes_a_user_step_reading_as_sent(tmp_path: Path) -> None:
+    """A message long enough that mngr pastes it becomes a user step reading exactly as sent, idle or mid-turn.
+
+    Pins how claude records a large paste in a user record: verbatim, or inside the
+    ``<pasted_content id="...">`` pair the converter removes.
+    """
+    profile = LocalLoginClaudeProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+
+    ctx = profile.setup(tmp_path)
+    agent_name = f"claude-paste-{get_short_random_string()}"
+    subdir = profile.common_transcript_subdir
+    drift = drift_note(ctx, "the user record of a pasted message")
+    with created_agent(profile, ctx, agent_name, destroy_timeout=AGENT_DESTROY_TIMEOUT_SECONDS):
+        idle_token = f"PASTEIDLE-{get_short_random_string()}"
+        idle_message = _message_delivered_as_a_paste(idle_token)
+        send_expecting_success(profile, ctx, agent_name, idle_message)
+        idle_steps = _wait_for_user_steps_carrying(ctx.host_dir, subdir, idle_token, drift)
+
+        recorded = [
+            session_message_text(record)
+            for record in read_session_records(agent_state_dir(ctx.host_dir) / RAW_TRANSCRIPT_RELPATH)
+            if record.get("type") == "user" and idle_token in session_message_text(record)
+        ]
+        assert len(recorded) == 1 and unwrap_pasted_content(recorded[0]) == idle_message, (
+            f"claude recorded the pasted message as {_ends_of(recorded)}, which is "
+            f"neither the message nor the message inside one <pasted_content> pair {drift}; "
+            f"consumer: {_PASTE_CONSUMER}"
+        )
+        assert idle_steps == [idle_message], (
+            f"the pasted message became user steps {_ends_of(idle_steps)}, not one "
+            f"reading as sent {drift}; consumer: {_PASTE_CONSUMER}"
+        )
+
+        release = start_held_tool_call(profile, ctx, agent_name, tmp_path / "held-tool-started")
+        busy_token = f"PASTEBUSY-{get_short_random_string()}"
+        busy_message = _message_delivered_as_a_paste(busy_token)
+        send_expecting_success(profile, ctx, agent_name, busy_message)
+        release.touch()
+        busy_steps = _wait_for_user_steps_carrying(ctx.host_dir, subdir, busy_token, drift)
+        assert busy_steps == [busy_message], (
+            f"the message pasted while a turn was running became user steps "
+            f"{_ends_of(busy_steps)}, not one reading as sent {drift}; "
+            f"consumer: {_PASTE_CONSUMER}"
         )
 
 

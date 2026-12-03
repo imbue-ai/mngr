@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from imbue.mngr.agents.common_transcript_records import PINNED_ATIF_SCHEMA_VERSION
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
 from imbue.mngr_claude.resources import common_transcript_convert
@@ -51,9 +53,6 @@ def _convert_complete(input_file: Path, output_file: Path) -> int:
     the mid-turn form explicitly.
     """
     return common_transcript_convert.convert(str(input_file), str(output_file), is_input_complete=True)
-
-
-# -- Header --
 
 
 def test_header_ids_differ_between_agents() -> None:
@@ -97,9 +96,6 @@ def test_no_output_means_no_header(tmp_path: Path) -> None:
 def test_pinned_schema_version_matches_the_canonical_one() -> None:
     """The converter restates the ATIF revision (it cannot import mngr on the host)."""
     assert common_transcript_convert._SCHEMA_VERSION == PINNED_ATIF_SCHEMA_VERSION
-
-
-# -- Agent steps --
 
 
 def test_converts_assistant_message_with_metrics_and_tool_calls(tmp_path: Path) -> None:
@@ -350,9 +346,6 @@ def test_content_free_assistant_message_emits_no_step(tmp_path: Path) -> None:
     assert _convert_complete(input_file, output_file) == 0
 
 
-# -- Fidelity --
-
-
 def test_large_tool_input_survives_untruncated(tmp_path: Path) -> None:
     input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
     large_input = {"content": "x" * 5000, "path": "/tmp/f", "nested": {"deep": ["a"] * 100}}
@@ -427,9 +420,6 @@ def test_images_become_a_text_placeholder(tmp_path: Path) -> None:
     assert read_observations(output_file)[0]["results"][0]["content"] == "[image omitted]"
 
 
-# -- User, system and compaction steps --
-
-
 def test_converts_user_text_message(tmp_path: Path) -> None:
     input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
     write_raw_transcript(input_file, [make_user_record("u1", text="hi there")])
@@ -439,6 +429,64 @@ def test_converts_user_text_message(tmp_path: Path) -> None:
     assert step["event_id"] == "u1-user"
     # The ATIF Step model rejects agent-only fields on a user step.
     assert "model_name" not in step and "metrics" not in step
+
+
+@pytest.mark.parametrize(
+    ("recorded", "entered"),
+    [
+        pytest.param(
+            '\n\n<pasted_content id="2f88">\nline one\nline two\n</pasted_content id="2f88">\n',
+            "line one\nline two",
+            id="whole-message",
+        ),
+        pytest.param(
+            '<pasted_content id="2f88">\nline one\nline two\n</pasted_content id="2f88">',
+            "line one\nline two",
+            id="whole-message-queued-while-a-turn-ran",
+        ),
+        pytest.param(
+            'typed before\n\n\n<pasted_content id="2f88">\nline one\n</pasted_content id="2f88">\n\n\ntyped after',
+            "typed before\nline one\ntyped after",
+            id="between-typed-lines",
+        ),
+        pytest.param(
+            'typed before \n\n<pasted_content id="2f88">\nline one\nline two\n</pasted_content id="2f88">\n\n typed after',
+            "typed before line one\nline two typed after",
+            id="between-typed-text",
+        ),
+        pytest.param(
+            '\n\n<pasted_content id="2f88">\nfirst\n</pasted_content id="2f88">\n\n and '
+            '\n\n<pasted_content id="9a01">\nsecond\n</pasted_content id="9a01">\n',
+            "first and second",
+            id="two-pastes",
+        ),
+        pytest.param(
+            '\n\n<pasted_content id="2f88">\nline one\n</pasted_content id="9a01">\n',
+            '\n\n<pasted_content id="2f88">\nline one\n</pasted_content id="9a01">\n',
+            id="mismatched-ids",
+        ),
+        pytest.param(
+            'what does <pasted_content id="2f88"> mean?',
+            'what does <pasted_content id="2f88"> mean?',
+            id="tag-quoted-in-typed-text",
+        ),
+        pytest.param("hi there", "hi there", id="typed"),
+    ],
+)
+def test_a_pasted_user_message_is_recorded_as_the_user_entered_it(tmp_path: Path, recorded: str, entered: str) -> None:
+    """Claude Code wraps a large paste in a ``<pasted_content>`` pair; the user step carries the paste itself."""
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_raw_transcript(input_file, [make_user_record("u1", text=recorded)])
+    _convert_complete(input_file, output_file)
+    assert read_steps(output_file, "user")[0]["message"] == entered
+
+
+def test_a_system_step_keeps_a_paste_wrapper_it_carries(tmp_path: Path) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    injected = '\n\n<pasted_content id="2f88">\nline one\n</pasted_content id="2f88">\n'
+    write_raw_transcript(input_file, [make_user_record("u1", text=injected, is_meta=True)])
+    _convert_complete(input_file, output_file)
+    assert read_steps(output_file, "system")[0]["message"] == injected
 
 
 def test_meta_user_message_is_a_system_step(tmp_path: Path) -> None:
@@ -478,9 +526,6 @@ def test_compaction_becomes_a_system_step_carrying_the_summary(tmp_path: Path) -
     assert step["observation"] == {"results": [{"content": summary}]}
     assert validate_common_transcript_record(step) is None
     assert read_steps(output_file, "user") == []
-
-
-# -- Messages sent mid-turn --
 
 
 def _turn_with_a_message_sent_mid_turn(
@@ -525,6 +570,14 @@ def test_a_message_sent_mid_turn_becomes_a_user_step(tmp_path: Path) -> None:
     write_raw_transcript(input_file, _turn_with_a_message_sent_mid_turn())
     _convert_complete(input_file, output_file)
     assert [step["message"] for step in read_steps(output_file, "user")] == ["also add a dark mode"]
+
+
+def test_a_paste_sent_mid_turn_becomes_a_user_step_reading_as_entered(tmp_path: Path) -> None:
+    input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    queued = '<pasted_content id="2f88">\nalso add a dark mode\nand a light one\n</pasted_content id="2f88">'
+    write_raw_transcript(input_file, _turn_with_a_message_sent_mid_turn(prompt=queued))
+    _convert_complete(input_file, output_file)
+    assert [step["message"] for step in read_steps(output_file, "user")] == ["also add a dark mode\nand a light one"]
 
 
 def test_a_message_sent_mid_turn_is_stamped_when_it_joined_the_turn(tmp_path: Path) -> None:
@@ -622,9 +675,6 @@ def test_other_attachments_emit_nothing(tmp_path: Path) -> None:
     assert _convert_complete(input_file, output_file) == 0
 
 
-# -- Observations --
-
-
 def test_tool_result_becomes_an_observation_labeled_from_its_call(tmp_path: Path) -> None:
     input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
     write_raw_transcript(
@@ -685,9 +735,6 @@ def test_user_message_with_text_and_tool_results_emits_both(tmp_path: Path) -> N
     _convert_complete(input_file, output_file)
     assert read_steps(output_file, "user")[0]["message"] == "Continue please"
     assert read_observations(output_file)[0]["results"][0]["source_call_id"] == "t1"
-
-
-# -- Trailing-group deferral --
 
 
 def test_trailing_assistant_group_is_deferred_until_a_later_line_closes_it(tmp_path: Path) -> None:
@@ -777,9 +824,6 @@ def test_a_result_of_an_already_closed_inference_is_not_deferred(tmp_path: Path)
     common_transcript_convert.convert(str(input_file), str(output_file))
     assert [s["event_id"] for s in read_steps(output_file, "agent")] == ["u1-assistant"]
     assert [o["results"][0]["source_call_id"] for o in read_observations(output_file)] == ["t1"]
-
-
-# -- Sidechain (native Task subagent) lane --
 
 
 def _main_thread_inference_around_a_sidechain_turn() -> list[dict[str, Any]]:
@@ -894,9 +938,6 @@ def test_each_lane_defers_its_own_trailing_inference(tmp_path: Path) -> None:
     assert [s["message"] for s in read_steps(output_file, "agent")] == ["main closed", "main open", "sub open"]
 
 
-# -- Robustness --
-
-
 def test_dedup_against_existing_output(tmp_path: Path) -> None:
     input_file, output_file = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
     write_raw_transcript(input_file, [make_assistant_record("u1", text="hi")])
@@ -970,9 +1011,6 @@ def test_sorts_new_records_by_timestamp(tmp_path: Path) -> None:
     )
     _convert_complete(input_file, output_file)
     assert [e["message"] for e in read_steps(output_file, "user")] == ["earlier", "later"]
-
-
-# -- The real session fixture --
 
 
 def test_real_session_tool_result_converted_a_pass_after_its_call_keeps_tool_name(tmp_path: Path) -> None:

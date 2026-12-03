@@ -39,9 +39,11 @@ import binascii
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping
 from collections.abc import Sequence
 from typing import Any
+from typing import Final
 from typing import Union
 
 # A parsed-JSON value of unspecified shape. Stdlib-only (pydantic isn't importable
@@ -95,6 +97,19 @@ _COMMAND_PLUMBING_PREFIXES = (
     "<local-command-stdout>",
     "<local-command-caveat>",
 )
+
+
+# Claude Code records a large paste into its input box (how mngr delivers a long message) between a
+# pair of tags that share an id, each on a line of its own, set off from any typed text by a blank
+# line. The tags and those newlines are Claude Code's, not the user's.
+_PASTED_CONTENT_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r'\n{0,2}<pasted_content id="([^"]+)">\n(.*?)\n</pasted_content id="\1">\n{0,2}', re.DOTALL
+)
+
+
+def unwrap_pasted_content(text: str) -> str:
+    """Return a user message as the user entered it, with each paste in place of Claude Code's wrapper around it."""
+    return _PASTED_CONTENT_PATTERN.sub(r"\2", text)
 
 
 _QUEUED_COMMAND_ATTACHMENT_TYPE = "queued_command"
@@ -538,7 +553,7 @@ def _build_user_records(
                 "emitter": _EMITTER,
                 "timestamp": timestamp,
                 "source": "system" if is_meta else "user",
-                "message": text,
+                "message": text if is_meta else unwrap_pasted_content(text),
             }
             if is_sidechain:
                 step["extra"] = {"is_sidechain": True}
