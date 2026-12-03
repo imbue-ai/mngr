@@ -1,7 +1,7 @@
-"""Claude Code TUI dialogs, for 2.1.323.
+"""Claude Code TUI dialogs, for 2.1.331.
 
 A SNAPSHOT OF ONE BINARY. Every pattern and option label below was read out of the
-shipped claude 2.1.323 executable. On a version bump, rewrite this file against the
+shipped claude 2.1.331 executable. On a version bump, rewrite this file against the
 new binary and change ``CLAUDE_CODE_VERSION`` -- do not annotate what moved, do not
 keep patterns "for compatibility". ``test_patterns_match_installed_binary`` asserts every
 pattern here still matches the claude build ``CLAUDE_CODE_VERSION`` names, and that check
@@ -47,7 +47,7 @@ from imbue.imbue_common.pure import pure
 
 # The claude build these patterns were read out of. It must equal the version the mngr
 # Dockerfile installs.
-CLAUDE_CODE_VERSION: Final[str] = "2.1.323"
+CLAUDE_CODE_VERSION: Final[str] = "2.1.331"
 
 
 # Pane predicates
@@ -399,8 +399,8 @@ class DialogPane(Protocol):
         ...
 
 
-# Max Down presses before giving up on reaching a named option. Selectors are short and
-# the highlight wraps, so every option is reachable well inside this; it is a runaway guard.
+# Max Down presses before giving up on reaching a named option. Selectors are short, so every
+# option below the highlight is reachable well inside this; it is a runaway guard.
 _MAX_OPTION_STEPS: Final[int] = 12
 
 # Passes over a chain of dialogs before giving up. Dismissing one can reveal another; the
@@ -413,10 +413,11 @@ def cycle_to_option(pane: DialogPane, option_label: str, max_steps: int = _MAX_O
 
     "Begins with" as :func:`is_option_highlighted` defines it: whitespace or the option's end follows the label.
 
-    Re-captures after every Down press rather than counting offsets, so it is correct
-    regardless of where the highlight started or how the options are ordered. Returns
-    False when the option is not reachable, which callers treat as a refusal: pressing
-    Enter on the wrong row is precisely the failure this exists to avoid.
+    Re-captures after every Down press rather than counting offsets, so it never presses
+    Enter on a row it has not read as the target. Returns False when the option is not
+    reachable, such as one above the highlight in a selector that stops at its last row,
+    which callers treat as a refusal: pressing Enter on the wrong row is precisely the
+    failure this exists to avoid.
 
     ``pane.press_down`` must not return until the pane has actually changed. tmux
     ``send-keys`` is asynchronous, so a capture issued straight afterwards still shows the
@@ -633,12 +634,12 @@ class LspPluginInstall(MatchesPattern, Answerable):
         return "LSP plugin install"
 
     def get_pattern(self) -> re.Pattern[str]:
-        return re.compile(r"Would you like to install this LSP plugin\?")
+        return re.compile(r"Install this LSP plugin\?")
 
     def get_option_label(self) -> str:
         # Declining is the inert answer; installing a plugin is not mngr's call, and the other
         # refusals ("Never for this plugin", "Disable all LSP recommendations") change settings.
-        return "No, not now"
+        return "Not now"
 
     def get_message(self) -> str:
         return "Claude is waiting for you to say whether to install an LSP plugin. Answer it in the agent's terminal."

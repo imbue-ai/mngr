@@ -113,7 +113,6 @@ BACKGROUND_TASK_KIND_BY_CLAUDE_TASK_LABEL: Final[Mapping[str, BackgroundTaskKind
     "MCP task": BackgroundTaskKind.OTHER,
     "dream": BackgroundTaskKind.OTHER,
     "auto-mode scan": BackgroundTaskKind.OTHER,
-    "memory import": BackgroundTaskKind.OTHER,
     "memory save": BackgroundTaskKind.OTHER,
     "code": BackgroundTaskKind.OTHER,
 }

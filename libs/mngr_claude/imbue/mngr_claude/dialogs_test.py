@@ -406,9 +406,9 @@ def _plugin_offer_pane(header_lines: tuple[str, ...], options: tuple[str, ...], 
     return "\n".join((*header_lines, *option_lines)) + "\n"
 
 
-# Both plugin offers laid out from their components in the 2.1.307 source: title, intro, identity
-# rows, question, then the options in the order the component lists them. Neither is a live
-# capture -- each needs a marketplace plugin to recommend.
+# Both plugin offers laid out from their components in the 2.1.331 source: title, intro, identity
+# rows, warning, question, then the options in the order the component lists them. Neither is a
+# live capture -- each needs a marketplace plugin to recommend.
 _LSP_OFFER_HEADER = (
     " LSP plugin recommendation",
     "",
@@ -417,9 +417,10 @@ _LSP_OFFER_HEADER = (
     " Marketplace: claude-plugins-official",
     " Triggered by: .py files",
     "",
-    " Would you like to install this LSP plugin?",
+    " Plugins can run code on your computer, with access to your files and shell.",
+    " Install this LSP plugin?",
 )
-_LSP_OFFER_OPTIONS = ("Yes, install", "No, not now", "Never for this plugin", "Disable all LSP recommendations")
+_LSP_OFFER_OPTIONS = ("Yes, install", "Not now", "Never for this plugin", "Disable all LSP recommendations")
 _PLUGIN_OFFER_HEADER = (
     " Plugin recommendation",
     "",
@@ -427,6 +428,7 @@ _PLUGIN_OFFER_HEADER = (
     " Plugin: deploy-tools",
     " Marketplace: claude-plugins-official",
     "",
+    " Plugins can run code on your computer, with access to your files and shell.",
     " Would you like to install it?",
 )
 _PLUGIN_OFFER_OPTIONS = ("Yes, install", "No", "No, and don't show plugin installation hints again")
@@ -440,19 +442,28 @@ def test_lsp_plugin_offer_is_declined_without_changing_settings() -> None:
     assert pane.keys == ["Down", "Enter"]
 
 
-def test_plugin_offer_is_declined_on_no_rather_than_its_longer_sibling() -> None:
-    """The highlight starts on "No, and don't show plugin installation hints again", which begins with "No".
-
-    Answering there would switch plugin hints off for good; the walk must carry on round to the
-    plain "No". Unknown-dialog answering is on too, because this offer's first option installs.
-    """
-    frames = [_plugin_offer_pane(_PLUGIN_OFFER_HEADER, _PLUGIN_OFFER_OPTIONS, idx) for idx in (2, 2, 0, 1)] + [
-        _IDLE_PANE
-    ]
+def test_plugin_offer_is_declined_on_no_from_its_first_option() -> None:
+    """The offer opens on "Yes, install"; one Down reaches the plain "No", which is answered."""
+    frames = [_plugin_offer_pane(_PLUGIN_OFFER_HEADER, _PLUGIN_OFFER_OPTIONS, idx) for idx in (0, 0, 1)] + [_IDLE_PANE]
     pane = FakePane(frames, accepts=frozenset({"Plugin install", "Unrecognized"}))
     assert isinstance(classify(frames[0]), PluginInstall)
     deal_with_dialogs(pane)
-    assert pane.keys == ["Down", "Down", "Enter"]
+    assert pane.keys == ["Down", "Enter"]
+
+
+def test_plugin_offer_is_not_answered_on_its_longer_sibling() -> None:
+    """The highlight sits on "No, and don't show plugin installation hints again", which begins with "No".
+
+    Answering there would switch plugin hints off for good. The offer stops at its last row, so
+    Down leaves the highlight there; the walk refuses rather than pressing Enter. Unknown-dialog
+    answering is on too, because this offer's first option installs.
+    """
+    frames = [_plugin_offer_pane(_PLUGIN_OFFER_HEADER, _PLUGIN_OFFER_OPTIONS, 2)]
+    pane = FakePane(frames, accepts=frozenset({"Plugin install", "Unrecognized"}))
+    assert isinstance(classify(frames[0]), PluginInstall)
+    with pytest.raises(DialogBlocked):
+        deal_with_dialogs(pane)
+    assert "Enter" not in pane.keys
 
 
 # option predicate
@@ -752,8 +763,6 @@ def _find_pinned_claude_binary() -> Path | None:
 _CLAUDE_BINARY = _find_pinned_claude_binary()
 _SKIP_REASON = f"no claude {CLAUDE_CODE_VERSION} binary installed"
 
-# Patterns whose text claude assembles at runtime, so no single literal appears in the
-# binary. Checked by the live-agent release tests instead.
 # Patterns whose text claude assembles at runtime from fragments, so no single literal
 # appears in the binary. The switch warnings interpolate the model/effort name mid-sentence
 # ("...for the current ", oPm, ". Switching to ", X, ...) and the status tab strip is laid
