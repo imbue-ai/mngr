@@ -55,6 +55,7 @@ def _wait_for_pane(ctx: AgentReleaseContext, agent_name: str, is_shown: Callable
         is_shown,
         capture=capture_agent_pane_without_input_row_hints,
         timeout=_PANE_TIMEOUT_SECONDS,
+        poll_interval=1.0,
         failure=failure,
     )
 

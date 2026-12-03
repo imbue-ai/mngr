@@ -628,6 +628,7 @@ def test_claude_bang_command_runs_and_leaves_agent_ready(tmp_path: Path) -> None
             lambda pane: _find_command_output_line(pane, "mngr-behaviors-probe") is not None,
             capture=capture_agent_pane_with_scrollback,
             timeout=90.0,
+            poll_interval=1.0,
             failure="the `!echo mngr-behaviors-probe` command's output 'mngr-behaviors-probe' never appeared "
             "in the conversation as command output",
         )

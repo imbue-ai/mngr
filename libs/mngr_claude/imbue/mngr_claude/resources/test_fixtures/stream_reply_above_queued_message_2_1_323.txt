@@ -1,0 +1,50 @@
+[48;5;237m  [38;5;231mterminal.[39m                                                                                                                                                                                             
+                                                                                                                                                                                                        
+  [38;5;231mParagraph 22: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the [39m   
+  [38;5;231mterminal.[39m                                                                                                                                                                                             
+  [38;5;231mEND[39m                                                                                                                                                                                                   
+
+[49m  [38;5;246mRan [1m1[0m[38;5;246m shell command 
+[39m                                                                                                                                                                                                        
+[38;5;231m⏺[39m Paragraph 1: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the
+  terminal.                                                                                                                                                                                             
+           
+  Paragraph 2: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the
+  terminal.                                                                                                                                                                                             
+           
+  Paragraph 3: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 4: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the     
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 5: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the     
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 6: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the     
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 7: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the     
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 8: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the     
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 9: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the     
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 10: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the    
+  terminal.                                                                                                                                                                                             
+                                                                                                                                                                                                   
+  Paragraph 11: the scroll fix keeps the newest message in view while photos and videos load, and this sentence is here to make the reply long enough that its first line scrolls off the top of the    
+  terminal.                                                                                                                                                                                         
+                                                                                                                                                                                                    
+                                                                                                                                                                                                        
+[38;5;246m[48;5;237m❯ Afterwards, reply with exactly: Got the follow-up.[39m                                                                                                                                                    
+[49m  [38;5;246mctrl+x ctrl+s to send now[39m                                                                                                                                                                             
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;246m❯ [2m[39mPress up to edit queued messages[0m                  
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;246m$0.00 | In: 50.7k Out: 82[39m  
+  [38;5;220m⏵⏵ auto mode on[38;5;246m (shift+tab to cycle)[39m                                                                                                                                                                

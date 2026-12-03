@@ -80,6 +80,13 @@ def test_render_inline_bold_italic_link_code() -> None:
     assert rendered == "This is **bold** and *italic*, a link to [Anthropic](https://anthropic.com) and `foo()` code."
 
 
+def test_render_inline_writes_a_link_to_its_own_text_as_a_bare_url() -> None:
+    line = "See \x1b]8;id=1;https://example.com/a\x1b\\https://example.com/a\x1b]8;;\x1b\\ first."
+    assert (
+        stream_snapshot.render_inline_line(line, stream_snapshot._InlineState()) == "See https://example.com/a first."
+    )
+
+
 def test_render_inline_no_empty_markers_across_lines() -> None:
     # Bold opened on a heading line and closed at the start of the next line must
     # not leave a spurious "****" behind.
@@ -137,11 +144,10 @@ def test_extract_message_region_markerless_tail() -> None:
     ]
 
 
-def test_extract_stops_at_circle_off_shell_spinner() -> None:
-    # A tool call begins as the message ends; its grey marker circle is off, so the
-    # spinner line looks like an indented continuation. It (and the tool output
-    # below it) must not be captured as assistant text -- the "⎿" connector ends
-    # the block and drops the spinner line above it.
+def test_block_above_a_tool_output_connector_is_finished_without_colors() -> None:
+    # A tool call begins as the message ends; its grey marker circle is off, so in a
+    # capture without colors its line looks like an indented continuation. The "⎿"
+    # connector under it still shows the message has ended.
     pane = (
         "\x1b[38;5;231m●\x1b[39m The answer is below.\n"
         "  Here are the details.\n"
@@ -151,23 +157,7 @@ def test_extract_stops_at_circle_off_shell_spinner() -> None:
         "\n"
         "────────\n"
     )
-    result = stream_snapshot.extract_message_region(pane)
-    assert result is not None
-    lines, _ = result
-    assert [stream_snapshot.strip_ansi(line) for line in lines] == [
-        "The answer is below.",
-        "Here are the details.",
-    ]
-
-
-def test_extract_drops_circle_off_tool_marker_before_connector() -> None:
-    # For a non-shell tool the spinner text differs, but the "⎿" connector still
-    # ends the block and drops the circle-off marker line above it.
-    pane = "\x1b[38;5;231m●\x1b[39m Reading the file now.\n  Reading config.toml…\n  ⎿  Read 12 lines\n\n────────\n"
-    result = stream_snapshot.extract_message_region(pane)
-    assert result is not None
-    lines, _ = result
-    assert [stream_snapshot.strip_ansi(line) for line in lines] == ["Reading the file now."]
+    assert stream_snapshot.extract_message_region(pane) is None
 
 
 def test_extract_keeps_assistant_text_containing_running() -> None:
@@ -186,21 +176,259 @@ def test_extract_keeps_assistant_text_containing_running() -> None:
 @pytest.mark.parametrize(
     "fixture_name",
     [
+        # The previous turn's reply, the line that ended that turn, the next message, and its tool call.
+        pytest.param("stream_previous_reply_above_sent_message.txt", id="previous_reply_above_next_message"),
+        # The same reply as the next turn starts, before Claude has drawn its message.
+        pytest.param("stream_previous_reply_above_turn_end_line.txt", id="previous_reply_above_turn_end_line"),
+        pytest.param("stream_reply_above_running_tool.txt", id="running_tool_call"),
         # The reply, the gray "Ran 3 shell commands" its tool calls collapsed into, a subagent
         # call, and the background-agents list ("● main") under the input box.
         pytest.param("stream_reply_above_ran_tool_group.txt", id="finished_tool_group_summary"),
         # A tool group starting under the reply while its gray marker is blinked off, before the
         # tool output connector has drawn.
         pytest.param("stream_reply_above_blinking_tool_marker.txt", id="blinked_off_tool_marker"),
+        # A tool call waiting on a hook, under the gray output of the one before it: tmux wrote no
+        # escape for its gray marker, since the row above ended in that gray.
+        pytest.param(
+            "stream_reply_above_pending_tool_marker_under_tool_output.txt", id="tool_marker_in_the_color_above_it"
+        ),
+        # The same in a turn that has written no message.
+        pytest.param("stream_pending_tool_marker_under_tool_output.txt", id="tool_marker_alone_in_the_color_above_it"),
     ],
 )
-def test_extract_stops_at_claude_status_line_under_reply(fixture_name: str) -> None:
-    """Real captures in which a gray status line sits right under the reply."""
+def test_block_with_more_of_the_conversation_under_it_is_not_being_written(fixture_name: str) -> None:
+    """Real captures whose last assistant block is finished."""
+    assert stream_snapshot.extract_message_region(_read_fixture(fixture_name)) is None
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "expected_first_line"),
+    [
+        # The previous turn's reply is on screen above the message this one answers.
+        pytest.param(
+            "stream_reply_being_written_under_sent_message.txt",
+            "The Instagram DMs template is now public: https://github.com/exampleuser/instagram-dms",
+            id="under_sent_message",
+        ),
+        pytest.param(
+            "stream_reply_above_queued_message_2_1_227.txt",
+            "Paragraph 1: the scroll fix keeps the newest message in view while photos and videos load, and this "
+            "sentence is here to make the reply long enough that its first line scrolls off the top of the",
+            id="above_indented_queued_message",
+        ),
+        pytest.param(
+            "stream_reply_above_queued_message_2_1_323.txt",
+            "Paragraph 1: the scroll fix keeps the newest message in view while photos and videos load, and this "
+            "sentence is here to make the reply long enough that its first line scrolls off the top of the",
+            id="above_gray_queued_message",
+        ),
+        # The spinner, with its tip under it, while the turn's Stop hooks run.
+        pytest.param(
+            "stream_table_with_wrapped_cells.txt", "| Option | What it does | Trade-off |", id="above_spinner_and_tip"
+        ),
+    ],
+)
+def test_block_with_only_transient_rows_under_it_is_being_written(fixture_name: str, expected_first_line: str) -> None:
+    """Real captures whose last assistant block is the last thing in the conversation."""
     result = stream_snapshot.extract_message_region(_read_fixture(fixture_name))
     assert result is not None
     lines, has_marker = result
     assert has_marker is True
-    assert [stream_snapshot.strip_ansi(line).strip() for line in lines] == ["Looking at what is using the disk."]
+    assert stream_snapshot.convert_block_to_markdown(lines).lines[0] == expected_first_line
+
+
+_SPINNER_ROW = "\x1b[38;5;174m✻\x1b[39m \x1b[38;5;174mThinking it over… \x1b[38;5;246m(3s)\x1b[39m"
+# The blank row and the input box Claude draws under its conversation.
+_BLANK_ROW_AND_INPUT_BOX = "\n────────\n❯\xa0\n────────\n"
+
+
+@pytest.mark.parametrize(
+    "sent_message_row",
+    [
+        pytest.param("\x1b[38;5;239m\x1b[48;5;237m❯ \x1b[38;5;231mAnd the next thing?\x1b[39m", id="claude_2_1_227"),
+        pytest.param("\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mAnd the next thing?\x1b[39m", id="claude_2_1_323"),
+        pytest.param(
+            "\x1b[38;5;239m\x1b[48;5;237m❯ \x1b[38;5;231mWait… what about the tests?\x1b[39m",
+            id="text_with_an_ellipsis",
+        ),
+    ],
+)
+def test_block_directly_above_a_sent_message_is_not_being_written(sent_message_row: str) -> None:
+    pane = f"\x1b[38;5;231m●\x1b[39m All done.\n\n{sent_message_row}\n{_BLANK_ROW_AND_INPUT_BOX}"
+    assert stream_snapshot.extract_message_region(pane) is None
+
+
+@pytest.mark.parametrize(
+    "spinner_row",
+    [
+        pytest.param(_SPINNER_ROW, id="with_its_glyph"),
+        pytest.param(
+            "  \x1b[38;5;174mRunning the tests\x1b[38;5;216m…\x1b[38;5;174m \x1b[38;5;246m(12s · ↓\x1b[39m "
+            "\x1b[38;5;246m490 tokens)",
+            id="glyph_blinked_off",
+        ),
+    ],
+)
+def test_block_above_a_spinner_with_a_verb_of_several_words_is_read_without_the_spinner(spinner_row: str) -> None:
+    pane = f"\x1b[38;5;231m●\x1b[39m Still going.\n\n{spinner_row}\n{_BLANK_ROW_AND_INPUT_BOX}"
+    result = stream_snapshot.extract_message_region(pane)
+    assert result is not None
+    assert [stream_snapshot.strip_ansi(line) for line in result[0]] == ["Still going."]
+
+
+def test_spinner_with_its_glyph_blinked_off_is_not_read_as_the_message() -> None:
+    """A real capture of a block Claude has just started, with the spinner under it drawn without its glyph."""
+    result = stream_snapshot.extract_message_region(_read_fixture("stream_spinner_under_empty_marker.txt"))
+    assert result is not None
+    assert stream_snapshot.convert_block_to_markdown(result[0]).lines == [""]
+
+
+@pytest.mark.parametrize(
+    ("block_row", "expected_text"),
+    [
+        pytest.param("  Hmm… that is odd.", "Hmm… that is odd.", id="word_in_the_text_color"),
+        pytest.param(
+            "  \x1b[38;5;153mfoo\x1b[39m… and then the rest.", "foo… and then the rest.", id="inline_code_span"
+        ),
+        pytest.param(
+            "  \x1b[38;5;153mfoo…\x1b[39m and then the rest.",
+            "foo… and then the rest.",
+            id="inline_code_span_holding_the_ellipsis",
+        ),
+        pytest.param("  \x1b[38;5;153mfoo…\x1b[39m", "foo…", id="only_an_inline_code_span"),
+        pytest.param(
+            "  \x1b[94m\x1b]8;id=1;https://example.com/a\x1b\\See more…\x1b[39m\x1b]8;;\x1b\\",
+            "See more…",
+            id="only_a_link",
+        ),
+        pytest.param(
+            '  \x1b[34mreturn\x1b[39m \x1b[31m"wait…"\x1b[39m', 'return "wait…"', id="code_with_every_token_colored"
+        ),
+    ],
+)
+def test_block_row_starting_with_a_word_and_an_ellipsis_is_not_taken_for_the_spinner(
+    block_row: str, expected_text: str
+) -> None:
+    pane = f"\x1b[38;5;231m●\x1b[39m Let me think.\n{block_row}\n  One more row.\n\n────────\n"
+    result = stream_snapshot.extract_message_region(pane)
+    assert result is not None
+    assert [stream_snapshot.strip_ansi(line) for line in result[0]] == [
+        "Let me think.",
+        expected_text,
+        "One more row.",
+    ]
+
+
+def test_block_row_starting_with_a_marker_glyph_is_read_as_a_row_of_the_block() -> None:
+    pane = (
+        "\x1b[38;5;231m●\x1b[39m Status of the services:\n"
+        "  ● api is running\n"
+        "  ● db is running\n"
+        f"\n{_SPINNER_ROW}\n{_BLANK_ROW_AND_INPUT_BOX}"
+    )
+    result = stream_snapshot.extract_message_region(pane)
+    assert result is not None
+    assert [stream_snapshot.strip_ansi(line) for line in result[0]] == [
+        "Status of the services:",
+        "● api is running",
+        "● db is running",
+    ]
+
+
+_CODE_BLOCK_WITH_TWO_BLANK_ROWS = (
+    "\x1b[38;5;231m●\x1b[39m Here is the module.\n"
+    "\n"
+    "  \x1b[34mimport\x1b[39m os\n"
+    "\n"
+    "\n"
+    "  \x1b[34mdef\x1b[39m main():\n"
+    "      \x1b[34mpass\x1b[39m\n"
+)
+
+
+@pytest.mark.parametrize(
+    "pane_above_input_box",
+    [
+        pytest.param(_CODE_BLOCK_WITH_TWO_BLANK_ROWS, id="rest_of_a_code_block"),
+        # The notice Claude right-aligns above its input box, in a color other than the status gray.
+        pytest.param(
+            "\x1b[38;5;231m●\x1b[39m Here is the module.\n\n  \x1b[34mimport\x1b[39m os\n\n\n"
+            + " " * 40
+            + "\x1b[38;5;114m✔ Update installed · /restart to apply\n",
+            id="notice_in_another_color",
+        ),
+    ],
+)
+def test_block_whose_region_two_blank_rows_ended_is_being_written(pane_above_input_box: str) -> None:
+    result = stream_snapshot.extract_message_region(f"{pane_above_input_box}{_BLANK_ROW_AND_INPUT_BOX}")
+    assert result is not None
+    assert [stream_snapshot.strip_ansi(line) for line in result[0]] == ["Here is the module.", "", "import os"]
+
+
+def test_block_whose_region_two_blank_rows_ended_is_not_being_written_above_a_tool_call() -> None:
+    tool_call_row = "\x1b[38;5;114m●\x1b[39m Bash(ls)"
+    pane = f"{_CODE_BLOCK_WITH_TWO_BLANK_ROWS}\n{tool_call_row}\n{_BLANK_ROW_AND_INPUT_BOX}"
+    assert stream_snapshot.extract_message_region(pane) is None
+
+
+def test_wrapped_table_cells_are_joined_into_their_row() -> None:
+    """A real capture of a table whose cells wrap onto a second and third line."""
+    block = stream_snapshot.extract_latest_assistant_block(_read_fixture("stream_table_with_wrapped_cells.txt"))
+    assert block is not None
+    assert stream_snapshot.convert_block_to_markdown(block).lines == [
+        "| Option | What it does | Trade-off |",
+        "| --- | --- | --- |",
+        "| Anchor | Only reads text the agent wrote after the current message, so an older reply can never come "
+        "back as a preview of the new one | Depends on how the terminal draws the message the user sent, which can "
+        "change between versions |",
+        "| Tolerant | Treats a preview as already shown when most of its words match a reply the chat already has "
+        "| A brand new reply that repeats an older one closely may lose its preview for a moment |",
+        "Both options were measured against the same recordings.",
+    ]
+
+
+def test_prose_under_a_code_block_that_ends_in_a_colored_token_is_not_read_as_code() -> None:
+    # tmux writes the escape that ends the string's color where the next cell is drawn: at the
+    # start of the prose row, since the blank row between them has no cells.
+    pane = (
+        "\x1b[38;5;231m●\x1b[39m Here is the function.\n"
+        "\n"
+        '  \x1b[34mreturn\x1b[39m \x1b[31m"hello"\n'
+        "\n"
+        "\x1b[39m  It \x1b[1malways\x1b[0m greets.\n"
+        f"{_BLANK_ROW_AND_INPUT_BOX}"
+    )
+    block = stream_snapshot.extract_latest_assistant_block(pane)
+    assert block is not None
+    assert stream_snapshot.convert_block_to_markdown(block).lines == [
+        "Here is the function.",
+        "",
+        "```",
+        'return "hello"',
+        "```",
+        "",
+        "It **always** greets.",
+    ]
+
+
+def test_each_row_starts_with_the_escapes_for_the_style_the_rows_above_left_in_force() -> None:
+    pane = "\n".join(
+        [
+            "\x1b[38;5;246mgray \x1b[1mbold",
+            # A background whose last operand is 0, which is not a reset.
+            "still gray and bold\x1b[0m\x1b[48;5;0mon black",
+            "\x1b[38;2;10;0;30mtruecolor\x1b[39m",
+            "plain on black\x1b[49m",
+            "plain",
+        ]
+    )
+    assert stream_snapshot._rows_in_their_own_style(pane) == [
+        "\x1b[38;5;246mgray \x1b[1mbold",
+        "\x1b[38;5;246m\x1b[1mstill gray and bold\x1b[0m\x1b[48;5;0mon black",
+        "\x1b[48;5;0m\x1b[38;2;10;0;30mtruecolor\x1b[39m",
+        "\x1b[48;5;0mplain on black\x1b[49m",
+        "plain",
+    ]
 
 
 def test_indented_default_color_marker_is_not_an_assistant_block() -> None:
@@ -320,6 +548,52 @@ def test_table_render_is_monotonic_as_rows_arrive() -> None:
     assert "\n".join(after_full).count("Some prose.") == 1
 
 
+def test_message_that_is_only_a_table_drops_the_prose_of_the_message_before_it() -> None:
+    state = stream_snapshot.StreamBufferState()
+    state.ingest_block(stream_snapshot.BlockConversion(lines=["Checking first."], pending_table=None), has_marker=True)
+    table_only = stream_snapshot.BlockConversion(lines=[], pending_table=["┌─┬─┐", "│ A │ B │", "└─┴─┘"])
+    state.ingest_block(table_only, has_marker=True)
+    state.ingest_block(table_only, has_marker=True)
+    assert state.body_lines == ["| A | B |", "| --- | --- |"]
+
+
+def test_message_ending_in_a_table_drops_the_table_of_the_message_before_it() -> None:
+    state = stream_snapshot.StreamBufferState()
+    first = stream_snapshot.BlockConversion(
+        lines=["First message.", ""], pending_table=["┌─┬─┐", "│ A │ B │", "└─┴─┘"]
+    )
+    state.ingest_block(first, has_marker=True)
+    state.ingest_block(first, has_marker=True)
+    second = stream_snapshot.BlockConversion(
+        lines=["Second message.", ""], pending_table=["┌─┬─┐", "│ X │ Y │", "└─┴─┘"]
+    )
+
+    state.ingest_block(second, has_marker=True)
+    assert state.body_lines == ["Second message.", ""]
+
+    state.ingest_block(second, has_marker=True)
+    assert state.body_lines == ["Second message.", "", "| X | Y |", "| --- | --- |"]
+
+
+def test_markerless_rows_of_a_table_continue_only_a_message_whose_table_is_being_read() -> None:
+    """A tool's output whose rows all hold box-drawing characters reads as a marker-less region with no prose."""
+    table_rows = stream_snapshot.BlockConversion(lines=[], pending_table=["│ 1 │ 2 │", "└─┴─┘"])
+    state = stream_snapshot.StreamBufferState()
+    assert not state.ingest_block(table_rows, has_marker=False)
+
+    message = stream_snapshot.BlockConversion(lines=["Editing the table."], pending_table=None)
+    state.ingest_block(message, has_marker=True)
+    assert not state.ingest_block(table_rows, has_marker=False)
+    assert not state.ingest_block(table_rows, has_marker=False)
+    assert state.body_lines == ["Editing the table."]
+
+    message_ending_in_a_table = stream_snapshot.BlockConversion(
+        lines=["Here it is.", ""], pending_table=["┌─┬─┐", "│ A │ B │"]
+    )
+    state.ingest_block(message_ending_in_a_table, has_marker=True)
+    assert state.ingest_block(table_rows, has_marker=False)
+
+
 def test_format_buffer_id_line_and_trailing_blank_trim() -> None:
     assert stream_snapshot.format_buffer("id-1", ["line", "", ""]) == "id-1\nline"
     assert stream_snapshot.format_buffer("", []) == ""
@@ -381,6 +655,93 @@ def test_streaming_sequence_appends_without_reset() -> None:
     # The heading from the first snapshot survives all the way through.
     assert rendered.count("**Markdown Demo**") == 1
     assert "| gamma | float | 3.14 |" in rendered
+
+
+@pytest.mark.parametrize(
+    "fixture_name",
+    [
+        pytest.param("stream_previous_reply_above_sent_message.txt", id="next_message_sent"),
+        pytest.param("stream_previous_reply_above_turn_end_line.txt", id="next_message_not_yet_drawn"),
+    ],
+)
+def test_body_is_empty_while_the_last_message_on_the_pane_is_an_earlier_turns(fixture_name: str) -> None:
+    """Real captures of the previous turn's reply as the next turn starts and runs a tool."""
+    state = stream_snapshot.StreamBufferState()
+
+    assert stream_snapshot._body_lines_for_pane(_read_fixture(fixture_name), state) == []
+
+
+def test_body_keeps_the_message_the_running_turn_finished_above_its_tool_calls() -> None:
+    """A real capture of a message with a tool call running under it, which no poll saw being written."""
+    state = stream_snapshot.StreamBufferState()
+
+    assert stream_snapshot._body_lines_for_pane(_read_fixture("stream_reply_above_running_tool.txt"), state) == [
+        "Looking at https://github.com/exampleuser/instagram-dms first."
+    ]
+
+
+def test_tool_call_whose_marker_tmux_wrote_no_color_for_is_not_read_as_a_message() -> None:
+    """Real captures of a tool call waiting on a hook under the gray output of the call before it."""
+    alone = _read_fixture("stream_pending_tool_marker_under_tool_output.txt")
+    under_a_message = _read_fixture("stream_reply_above_pending_tool_marker_under_tool_output.txt")
+
+    assert stream_snapshot.extract_running_turn_message_region(alone) is None
+    assert stream_snapshot._body_lines_for_pane(under_a_message, stream_snapshot.StreamBufferState()) == [
+        "Checking something."
+    ]
+
+
+@pytest.mark.parametrize(
+    "tool_call_rows",
+    [
+        pytest.param(
+            "  \x1b[38;5;246mRan \x1b[1m3\x1b[0m\x1b[38;5;246m shell commands \x1b[39m\n",
+            id="finished_tool_group_summary",
+        ),
+        # vitest marks a failing file with the glyph Claude draws before a message.
+        pytest.param(
+            "\x1b[38;5;114m●\x1b[39m \x1b[1mBash\x1b[0m(npx vitest run)\n"
+            "\x1b[38;5;246m  ⎿   RUN  v1.6.0 /tmp/project\x1b[39m\n"
+            "\x1b[38;5;246m      ❯ src/a.test.ts (2 tests | 1 failed)\x1b[39m\n",
+            id="tool_output_row_that_reads_as_a_queued_message",
+        ),
+    ],
+)
+def test_message_above_tool_calls_and_the_end_of_its_turn_is_not_the_running_turns(tool_call_rows: str) -> None:
+    # A turn that ended on a tool call, then the next turn's message and its own tool call.
+    pane = (
+        "\x1b[38;5;231m●\x1b[39m Checking the cache.\n"
+        "\n"
+        f"{tool_call_rows}"
+        "\n"
+        "\x1b[38;5;246m✻\x1b[39m \x1b[38;5;246mWorked for 4s\x1b[39m\n"
+        "\n"
+        "\x1b[38;5;239m\x1b[48;5;237m❯ \x1b[38;5;231mAnd the next thing?\x1b[39m\n"
+        "\n"
+        "  \x1b[38;5;246mRan \x1b[1m1\x1b[0m\x1b[38;5;246m shell command \x1b[39m\n"
+        f"{_BLANK_ROW_AND_INPUT_BOX}"
+    )
+    assert stream_snapshot.extract_running_turn_message_region(pane) is None
+    assert stream_snapshot.extract_message_region(pane) is None
+
+
+def test_body_is_empty_for_a_markerless_region_the_stitched_message_does_not_continue() -> None:
+    """A tool's output taller than the pane reads as a marker-less region."""
+    state = stream_snapshot.StreamBufferState()
+    under_the_conversation = f"\n{_SPINNER_ROW}\n{_BLANK_ROW_AND_INPUT_BOX}"
+    message_pane = f"\x1b[38;5;231m●\x1b[39m First row.\n  Second row.\n{under_the_conversation}"
+    # A row of an Edit's diff, drawn as in stream_table_with_wrapped_cells.txt.
+    diff_row = "     \x1b[2m\x1b[38;5;231m 20 \x1b[0m\x1b[38;5;231m 20\n"
+    tool_output_pane = f"{diff_row * 40}{under_the_conversation}"
+    scrolled_message_pane = f"  Second row.\n  Third row.\n{under_the_conversation}"
+
+    assert stream_snapshot._body_lines_for_pane(message_pane, state) == ["First row.", "Second row."]
+    assert stream_snapshot._body_lines_for_pane(tool_output_pane, state) == []
+    assert stream_snapshot._body_lines_for_pane(scrolled_message_pane, state) == [
+        "First row.",
+        "Second row.",
+        "Third row.",
+    ]
 
 
 def test_read_last_complete_assistant_id(tmp_path: Path) -> None:

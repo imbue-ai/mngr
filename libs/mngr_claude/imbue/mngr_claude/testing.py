@@ -583,37 +583,59 @@ def _agent_pane_target(ctx: AgentReleaseContext, agent_name: str) -> TmuxWindowT
 
 
 def _capture_agent_pane_output(
-    ctx: AgentReleaseContext, agent_name: str, *, is_scrollback_included: bool, is_styled: bool
+    ctx: AgentReleaseContext,
+    agent_name: str,
+    *,
+    is_scrollback_included: bool,
+    is_styled: bool,
+    is_wrapped_lines_joined: bool,
 ) -> str:
-    """The output of ``tmux capture-pane`` on the agent's primary tmux window pane."""
+    """The output of ``tmux capture-pane`` on the agent's primary tmux window pane, with ``-J`` when ``is_wrapped_lines_joined``."""
     capture_command = build_tmux_capture_pane_command(
         _agent_pane_target(ctx, agent_name), include_scrollback=is_scrollback_included, include_styles=is_styled
     )
+    capture_args = [*shlex.split(capture_command), *(["-J"] if is_wrapped_lines_joined else [])]
     result = subprocess.run(
-        shlex.split(capture_command),
+        capture_args,
         capture_output=True,
         text=True,
         check=False,
         timeout=_TMUX_COMMAND_TIMEOUT_SECONDS,
     )
-    assert result.returncode == 0, f"`{capture_command}` failed: {result.stderr.strip()}"
+    assert result.returncode == 0, f"`{shlex.join(capture_args)}` failed: {result.stderr.strip()}"
     return result.stdout
 
 
 def capture_agent_pane(ctx: AgentReleaseContext, agent_name: str) -> str:
     """Capture the agent's primary tmux window pane as plain text (colors stripped, like mngr)."""
-    return _capture_agent_pane_output(ctx, agent_name, is_scrollback_included=False, is_styled=False)
+    return _capture_agent_pane_output(
+        ctx, agent_name, is_scrollback_included=False, is_styled=False, is_wrapped_lines_joined=False
+    )
+
+
+def capture_agent_pane_as_reply_stream(ctx: AgentReleaseContext, agent_name: str) -> str:
+    """Capture the agent's primary tmux window pane as the reply stream does (``tmux capture-pane -e -J -p``).
+
+    ``-J`` changes which escapes tmux writes: a row that starts in the color the row above ended in carries none.
+    """
+    return _capture_agent_pane_output(
+        ctx, agent_name, is_scrollback_included=False, is_styled=True, is_wrapped_lines_joined=True
+    )
 
 
 def capture_agent_pane_with_scrollback(ctx: AgentReleaseContext, agent_name: str) -> str:
     """Capture the agent's primary tmux window pane as plain text, including the scrollback above the fold."""
-    return _capture_agent_pane_output(ctx, agent_name, is_scrollback_included=True, is_styled=False)
+    return _capture_agent_pane_output(
+        ctx, agent_name, is_scrollback_included=True, is_styled=False, is_wrapped_lines_joined=False
+    )
 
 
 def capture_agent_pane_without_input_row_hints(ctx: AgentReleaseContext, agent_name: str) -> str:
     """Capture the agent's primary tmux window pane as mngr reads it for dialogs: without the input row's hints."""
     return get_pane_text_without_input_row_hints(
-        _capture_agent_pane_output(ctx, agent_name, is_scrollback_included=False, is_styled=True)
+        _capture_agent_pane_output(
+            ctx, agent_name, is_scrollback_included=False, is_styled=True, is_wrapped_lines_joined=False
+        )
     )
 
 
@@ -624,6 +646,7 @@ def wait_for_agent_pane(
     *,
     capture: Callable[[AgentReleaseContext, str], str],
     timeout: float,
+    poll_interval: float,
     failure: str,
 ) -> str:
     """Poll ``capture`` of the agent's pane until ``is_shown`` holds and return that pane, failing with the last one."""
@@ -633,7 +656,7 @@ def wait_for_agent_pane(
         captured.append(capture(ctx, agent_name))
         return is_shown(captured[-1])
 
-    assert poll_until(shown, timeout=timeout, poll_interval=1.0), f"{failure}; last pane:\n{captured[-1]}"
+    assert poll_until(shown, timeout=timeout, poll_interval=poll_interval), f"{failure}; last pane:\n{captured[-1]}"
     return captured[-1]
 
 
@@ -651,6 +674,7 @@ def wait_for_agent_prompt(ctx: AgentReleaseContext, agent_name: str, *, failure:
         has_input_prompt_line,
         capture=capture_agent_pane,
         timeout=_INPUT_PROMPT_TIMEOUT_SECONDS,
+        poll_interval=1.0,
         failure=failure,
     )
 

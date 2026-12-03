@@ -1,0 +1,50 @@
+[38;5;174m│[39m                                                    [2m[38;5;174m│[0m Gateway: Added `error.details.error_code: spend_limit_reached` to the 429 for a user's reached spend limit                 [38;5;174m│
+│[39m   [38;5;246mSonnet 5 with high effort · Claude Team · Acme [39m  [2m[38;5;174m│[0m [3m[38;5;246m/release-notes for more[0m                                                                                                    [38;5;174m│
+│[39m              [38;5;246m/private/tmp/ccx/lab/work[39m             [2m[38;5;174m│[0m                                                                                                                            [38;5;174m│
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+[38;5;239m[48;5;237m❯ [38;5;231mReply with exactly the text between BEGIN and END, verbatim (keep every markdown character), and nothing else.[39m                                                                                        
+  [38;5;231mBEGIN[39m                                                                                                                                                                                                 
+  [38;5;231mThe Instagram DMs template is now public: https://github.com/exampleuser/instagram-dms[39m                                                                                                                
+                                                                                                                                                                                                        
+  [38;5;231mThe page loads, the thumbnail shows, and the "Open in Imbue Studio" button and the copy-paste line both point at the new repo. Anyone with Studio can start a workspace from it and connect their own[39m 
+  [38;5;231mInstagram.[39m                                                                                                                                                                                            
+                                                                                                                                                                                                        
+  [38;5;231mGitHub doesn't let you turn these off on a public repo:[39m                                                                                                                                               
+  [38;5;231m- Anyone can copy the code into their own repo.[39m                                                                                                                                                       
+  [38;5;231m- Anyone can suggest changes. I limited that as far as GitHub allows, but it can't be switched off completely.[39m                                                                                        
+                                                                                                                                                                                                        
+  [38;5;231mYour working app is unchanged.[39m                                                                                                                                                                        
+  [38;5;231mEND[39m                                                                                                                                                                                                   
+
+[38;5;231m[49m⏺[39m The Instagram DMs template is now public: [94m]8;id=2k21i9;https://github.com/exampleuser/instagram-dms\https://github.com/exampleuser/instagram-dms]8;;\
+[39m                                                                                                                                                                                                       
+  The page loads, the thumbnail shows, and the "Open in Imbue Studio" button and the copy-paste line both point at the new repo. Anyone with Studio can start a workspace from it and connect their own
+  Instagram.                                                                                                                                                                                            
+                                                         
+  GitHub doesn't let you turn these off on a public repo:                                                                                                                                               
+  - Anyone can copy the code into their own repo.                                                                                                                                                       
+  - Anyone can suggest changes. I limited that as far as GitHub allows, but it can't be switched off completely.
+                                                                                                                
+  Your working app is unchanged.                 
+
+[38;5;246m✻[39m [38;5;246mSautéed for 1s
+
+[38;5;239m[48;5;237m❯ [38;5;231mRun these Bash commands one at a time, each as its own separate tool call, and say nothing between them: `sleep 4`, `ls -la`, `sleep 4`, `echo checked`. Then, after the last one, Reply with exactly[39m 
+  [38;5;231mthe text between BEGIN and END, verbatim (keep every markdown character), and nothing else.[39m                                                                                                           
+  [38;5;231mBEGIN[39m                                                                                                                                                                                                 
+  [38;5;231mThe wait is over and the list of files is in. Nothing in the folder changed while the commands ran, so the earlier result still holds and there is nothing else to do here.[39m                           
+  [38;5;231mEND[39m                                                                                                                                                                                                   
+
+[38;5;246m[49m [39m Listing files in current directory
+[38;5;246m  ⎿  $ ls -la[39m                                                                                                                                                                                           
+
+[38;5;174m✻[39m [38;5;174mMusing… [38;5;246m(7s · ↓[39m [38;5;246m204 tokens)[39m                            
+[38;5;246m  ⎿  Tip: You can control how big a workflow is just by prompting. Ask for a small workflow, cap it with [38;5;153m"use at most 5 agents"[38;5;246m, or set a default with [38;5;153mDynamic workflow size[38;5;246m in [38;5;153m/config[38;5;246m.
+[39m                                                                                                                                                                                                       
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;246m❯ [39m                          
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;246m$0.00 | In: 49.6k Out: 109
+[39m  [38;5;246mpaste again to expand[39m                              
