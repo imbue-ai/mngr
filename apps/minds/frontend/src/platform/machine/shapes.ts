@@ -42,6 +42,7 @@ function leaf<T>(test: (value: unknown) => boolean): Shape<T> {
 
 const text = leaf<string>((value) => typeof value === "string");
 const flag = leaf<boolean>((value) => typeof value === "boolean");
+const count = leaf<number>((value) => typeof value === "number");
 const anyObject = leaf<Record<string, unknown>>(isRecord);
 
 function nullable<T>(shape: Shape<T>): Shape<T | null> {
@@ -83,6 +84,16 @@ const snapshot: Shape<MachineSnapshot> = objectOf<
   ),
   grants: listOf(
     objectOf({ scope: text, account: text, permissions: listOf(text) }),
+  ),
+  limited_grants: optional(
+    listOf(
+      objectOf({
+        scope: text,
+        account: text,
+        permissions: listOf(text),
+        remaining_uses: count,
+      }),
+    ),
   ),
   own_permissions: ownPermissions,
   routes: listOf(objectOf({ service: text, route: listOf(text) })),

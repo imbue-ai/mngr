@@ -97,6 +97,7 @@ function renderShell(
   credentialEntrySwitch: m.Children = null,
   footer: m.Children = null,
   headerNotice: m.Children = null,
+  onceLabel?: string,
 ): ElementVnode[] {
   const instance = PermissionsShell() as unknown as m.Component;
   const attrs = {
@@ -111,6 +112,7 @@ function renderShell(
     footer,
     progressLabel: "Granting permission...",
     body: m("div", { id: "permissions-body" }),
+    ...(onceLabel === undefined ? {} : { onceLabel }),
   };
   const vnode = m(instance, attrs as unknown as m.Attributes) as m.Vnode;
   const root = (instance.view as unknown as (v: m.Vnode) => m.Vnode).call(instance, vnode);
@@ -207,6 +209,68 @@ describe("PermissionsShell layout", () => {
       ["permissions-deny-btn", "danger"],
       ["permissions-approve-btn", "success"],
     ]);
+  });
+});
+
+describe("PermissionsShell once-only answer", () => {
+  const BROWSER_DETAIL = { ...MANUAL_DETAIL, manual_credentials: null };
+
+  function renderWithOnce(model: InboxModel, onceLabel?: string): ElementVnode[] {
+    return renderShell(model, null, undefined, null, null, null, onceLabel);
+  }
+
+  it("draws it before Deny and Approve, filled in neither answer's color, for a kind that names it", () => {
+    const nodes = renderWithOnce(modelWithDetail(BROWSER_DETAIL), "Allow once");
+
+    const once = findById(nodes, "permissions-approve-once-btn");
+    expect(once?.attrs?.variant).toBe("soft");
+    expect(JSON.stringify(once?.children)).toContain("Allow once");
+    const positions = ["permissions-approve-once-btn", "permissions-deny-btn", "permissions-approve-btn"].map((id) =>
+      indexOfId(nodes, id),
+    );
+    expect(positions.every((position) => position > -1)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+  });
+
+  it("draws none for a kind that names none", () => {
+    expect(indexOfId(renderWithOnce(modelWithDetail(BROWSER_DETAIL)), "permissions-approve-once-btn")).toBe(-1);
+  });
+
+  it("goes away with Approve when the credential form has nothing to ask for", () => {
+    const deadEnd = { ...MANUAL_DETAIL, manual_credentials: { parameters: [], message: "Nothing to ask for." } };
+
+    expect(indexOfId(renderWithOnce(modelWithDetail(deadEnd), "Allow once"), "permissions-approve-once-btn")).toBe(-1);
+  });
+
+  it("is disabled whenever Approve is, and starts the once-only approval when pressed", () => {
+    const model = modelWithDetail(BROWSER_DETAIL);
+    let onceCount = 0;
+    model.approveOnce = () => {
+      onceCount += 1;
+      return Promise.resolve();
+    };
+    const allowed = findById(renderWithOnce(model, "Allow once"), "permissions-approve-once-btn");
+    (allowed?.attrs?.onclick as () => void)();
+    model.checkedPermissions = new Set();
+    const nothingChosen = findById(renderWithOnce(model, "Allow once"), "permissions-approve-once-btn");
+
+    expect(allowed?.attrs?.disabled).toBe(false);
+    expect(onceCount).toBe(1);
+    expect(nothingChosen?.attrs?.disabled).toBe(true);
+  });
+
+  it.each([
+    { name: "the once-only approval", isOnceRunning: true, once: "Allowing…", approve: "Approve" },
+    { name: "the standing approval", isOnceRunning: false, once: "Allow once", approve: "Approving…" },
+  ])("says $name is running on its own button alone", ({ isOnceRunning, once, approve }) => {
+    const model = modelWithDetail(BROWSER_DETAIL);
+    model.isApproveBusy = true;
+    model.isOnceApprovalRunning = () => isOnceRunning;
+
+    const nodes = renderWithOnce(model, "Allow once");
+
+    expect(JSON.stringify(findById(nodes, "permissions-approve-once-btn")?.children)).toContain(`"${once}"`);
+    expect(JSON.stringify(findById(nodes, "permissions-approve-btn")?.children)).toContain(`"${approve}"`);
   });
 });
 

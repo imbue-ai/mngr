@@ -52,6 +52,9 @@ export interface InboxWorld {
    * service's route and the two request operations, and answers them. Every
    * other operation still goes to the backend's route. */
   isKeptOnMachine?: boolean;
+  /** Whether the doorway of a machine that keeps its requests also names
+   * `requests.grant-limited`, and so grants one for a number of requests. */
+  isLimitedGrantServed?: boolean;
 }
 
 /** A request for Slack's `slack-api` scope, filed by an agent of workspace "alpha". */
@@ -117,6 +120,7 @@ const CHAT_MESSAGE_ROUTE = /^\/ui\/api\/passthrough\/workspace\/([^/]+)\/chat\/a
 
 /** The operations the doorway of a machine that keeps its requests names in these suites. */
 const KEPT_ON_MACHINE_OPERATIONS = ["policy.route", "requests", "requests.resolve"];
+const GRANT_LIMITED_OPERATION = "requests.grant-limited";
 
 /** The path of a machine route of workspace `workspaceId`, as these suites assert it. */
 export function machineRoute(workspaceId: string, operation: string): string {
@@ -197,7 +201,12 @@ export function inboxBackend(
   };
   const platform = platformOverFetch(async (path, init) => {
     if (isMachineStatusRequest(path))
-      return world.isKeptOnMachine === true ? doorwayStatusResponse(KEPT_ON_MACHINE_OPERATIONS) : noDoorwayResponse();
+      return world.isKeptOnMachine === true
+        ? doorwayStatusResponse([
+            ...KEPT_ON_MACHINE_OPERATIONS,
+            ...(world.isLimitedGrantServed === true ? [GRANT_LIMITED_OPERATION] : []),
+          ])
+        : noDoorwayResponse();
     const request: SentRequest = {
       path,
       method: init?.method ?? "GET",

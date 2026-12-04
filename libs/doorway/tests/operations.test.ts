@@ -228,6 +228,7 @@ describe('the snapshot', () => {
       policy_format: 'CURRENT',
       accounts: [],
       grants: [],
+      limited_grants: [],
       own_permissions: [],
       routes: [],
       grants_before_split: null,

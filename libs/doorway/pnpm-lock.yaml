@@ -17,6 +17,9 @@ importers:
       '@hpke/dhkem-x25519':
         specifier: 1.8.1
         version: 1.8.1
+      '@imbue-ai/detent':
+        specifier: 1.18.1
+        version: 1.18.1
       latchkey:
         specifier: 3.30.1
         version: 3.30.1

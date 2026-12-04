@@ -142,10 +142,13 @@ A doorway that names `policy.route`, `requests` and `requests.resolve` is one wh
 | Records a verdict | `requests.resolveKept`, with the grant an approval of a third-party request writes, and then tells the agent itself (`workspace.chatMessages`) | `policy.grant`, then `requests.resolve`, whose backend sends the agent the notice it is handed |
 | Approves a request for a computer's own feature | `requests.grant`, which does the computer's part and answers the notice, then `requests.resolveKept` | `requests.grant` |
 | Denies any request | `requests.resolveKept` | `requests.resolve` for a third-party kind, `requests.deny` for the others |
+| Allows a request for a predefined service once | `requests.grantKeptLimited`, where the doorway also names `requests.grant-limited`, and then tells the agent itself | Not offered |
 
 `policy.route` is chosen like every shared method, since the backend answers a route of the same path.
 `listKept` and `resolveKept` have no route in the backend, so they are built over the doorway's sender alone: a caller sends them for a request the backend says its machine keeps (`is_kept_on_machine`, which the backend knows from what the machine last listed, so a machine that cannot be reached just now is not asked).
 `resolveKept` refuses a request another client gave the other verdict with `REQUEST_RESOLVED`, which carries the verdict the request has.
+`grantKeptLimited` is built the same way, and is refused the same way: it gives a request the verdict `GRANTED` with a grant that holds for a number of requests, which the machine keeps beside its policy.
+A request's dialog offers it only where the machine's status names `requests.grant-limited` (`isLimitedGrantServed` in `models/requestMaterial.ts`).
 A page whose `resolveKept` got no answer that says what became of the request reads `listKept` for the verdict the machine holds: the one it sent stands, and it then tells the agent as it would have.
 `requests.list` and `requests.get` answer the requests of both kinds of machine, which the backend reads from each.
 

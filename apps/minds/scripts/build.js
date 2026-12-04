@@ -32,7 +32,7 @@ const {
   assertUploadFitsToDesktopLimit,
 } = require('./download-binaries.js');
 const { BUNDLE_MANIFEST_FILENAME, writeBundleManifest } = require('./bundle-manifest.js');
-const { stageDoorwayOwnDependencies } = require('./doorway-dependencies.js');
+const { requireSharedDependenciesInBundle, stageDoorwayOwnDependencies } = require('./doorway-dependencies.js');
 const { stageDoorwayMachineInstaller } = require('./doorway-machine-installer.js');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -374,9 +374,10 @@ function buildDoorwayMachineInstaller(outputDir) {
  * The doorway imports latchkey as a library, and Node.js resolves that import
  * from the ``node_modules`` directories above the importing file. Staged
  * here, it finds the very latchkey the app's ``latchkey`` commands run, so
- * the app ships one latchkey and not two. Its other runtime dependencies are
- * its own, and are staged in a ``node_modules`` inside it
- * (``doorway-dependencies.js``).
+ * the app ships one latchkey and not two. The same holds for the permission
+ * library latchkey depends on, which the doorway imports too. Its other
+ * runtime dependencies are its own, and are staged in a ``node_modules``
+ * inside it (``doorway-dependencies.js``).
  *
  * It is copied from libs/doorway, not installed as a dependency of this
  * package: ToDesktop's build agents install this package's dependencies from
@@ -389,13 +390,7 @@ function stageDoorwayBesideLatchkey(latchkeyNodeModules) {
     throw new Error(`${sourceDist} holds no main.js: the doorway was not built`);
   }
   const doorwayPkg = readJson(path.join(DOORWAY_PROJECT_DIR, 'package.json'));
-  const latchkeyPkg = readJson(path.join(latchkeyNodeModules, 'latchkey', 'package.json'));
-  if (doorwayPkg.dependencies.latchkey !== latchkeyPkg.version) {
-    throw new Error(
-      `The doorway is built against latchkey ${doorwayPkg.dependencies.latchkey} and the app bundles ` +
-      `${latchkeyPkg.version}: bump them together (see the bump-latchkey skill)`
-    );
-  }
+  requireSharedDependenciesInBundle(DOORWAY_PROJECT_DIR, latchkeyNodeModules);
   const destDir = path.join(latchkeyNodeModules, DOORWAY_PACKAGE_NAME);
   fs.cpSync(sourceDist, path.join(destDir, 'dist'), { recursive: true });
   // What makes the modules beside it ES modules, and what the doorway reads

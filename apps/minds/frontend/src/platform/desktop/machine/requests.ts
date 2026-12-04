@@ -1,5 +1,5 @@
 import { jsonPost, readAnswer } from "../../machine/sender";
-import type { MachineRequests } from "../../machine/requests";
+import type { KeptMachineRequests, MachineRequests } from "../../machine/requests";
 import {
   isEmptyAnswer,
   isRequestGetAnswer,
@@ -11,7 +11,7 @@ import { machineRoutePrefix } from "./backendSender";
 
 export function createDesktopRequests(
   transport: DesktopTransport,
-): Omit<MachineRequests, "listKept" | "resolveKept"> {
+): Omit<MachineRequests, keyof KeptMachineRequests> {
   const requestPath = (workspaceId: string, requestId: string): string =>
     `${machineRoutePrefix(workspaceId)}/requests/${segment(requestId)}`;
   return {

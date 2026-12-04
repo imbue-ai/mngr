@@ -1,5 +1,6 @@
 import type { ClientResult, RequestResult } from "../result";
 import type {
+  MachineRequestGrantLimitedBody,
   MachineRequestResolveAnswer,
   MachineRequestResolveBody,
   MachineRequestsAnswer,
@@ -53,6 +54,14 @@ export interface MachineRequests {
     workspaceId: string,
     verdict: MachineRequestResolveBody,
   ): Promise<ClientResult<MachineRequestResolveAnswer>>;
+  /** Grant a request for a third-party service for a number of requests, on
+   * the machine that keeps it. Only a machine whose doorway names
+   * `requests.grant-limited` takes it. A request that has a verdict already
+   * is refused as `resolveKept` refuses one, and the machine tells no agent. */
+  grantKeptLimited(
+    workspaceId: string,
+    grant: MachineRequestGrantLimitedBody,
+  ): Promise<ClientResult<MachineRequestResolveAnswer>>;
   /** The verdicts already given on one workspace's requests. */
   resolutions(workspaceId: string): Promise<RequestResult>;
   /** Approve a request for a computer's own feature with the choices made in
@@ -65,7 +74,7 @@ export interface MachineRequests {
 
 export type KeptMachineRequests = Pick<
   MachineRequests,
-  "listKept" | "resolveKept"
+  "listKept" | "resolveKept" | "grantKeptLimited"
 >;
 
 /** `sender` reaches the machine's own doorway: no backend answers these for a
@@ -82,6 +91,11 @@ export function createKeptRequests(sender: OperationSender): KeptMachineRequests
         await sender.send(workspaceId, "requests.resolve", verdict, {
           isKeptAlive: verdict.verdict === "DENIED",
         }),
+        isMachineRequestResolveAnswer,
+      ),
+    grantKeptLimited: async (workspaceId, grant) =>
+      readAnswer(
+        await sender.send(workspaceId, "requests.grant-limited", grant),
         isMachineRequestResolveAnswer,
       ),
   };

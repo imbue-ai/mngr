@@ -11,6 +11,7 @@ import {
   BROWSER_STATE_FILENAME,
   CONFIG_FILENAME,
   DESKTOP_EGRESS_RULES_FILENAME,
+  LIMITED_GRANTS_FILENAME,
   PERMISSIONS_FILENAME,
   PERMISSIONS_FORMAT_VERSION_FILENAME,
 } from '../src/machine/files.js';
@@ -97,6 +98,7 @@ const MACHINE_FILE_NAMES = [
 /** The files a case of a machine's browser state is held to as well. */
 const BROWSER_STATE_FILE_NAMES = [BROWSER_STATE_CHOICE_FILENAME, BROWSER_STATE_FILENAME];
 const BROWSER_STATE_OPERATIONS_PREFIX = 'browser-state/';
+const GRANT_LIMITED_OPERATION = 'requests/grant-limited';
 /** The files a case gives as their text, which is compared without the whitespace around it. */
 const TEXT_FILE_NAMES: ReadonlySet<string> = new Set([PERMISSIONS_FORMAT_VERSION_FILENAME, BROWSER_STATE_CHOICE_FILENAME]);
 const READ_OPERATIONS: ReadonlySet<string> = new Set(['snapshot', 'catalog', 'devices', 'requests', 'update']);
@@ -441,6 +443,7 @@ function filesKeptBy(machine: OperatedMachine, vector: OperationCase): Readonly<
     ...MACHINE_FILE_NAMES,
     ...Object.keys(vector.files_before ?? {}),
     ...(vector.operation.startsWith(BROWSER_STATE_OPERATIONS_PREFIX) ? BROWSER_STATE_FILE_NAMES : []),
+    ...(vector.operation === GRANT_LIMITED_OPERATION ? [LIMITED_GRANTS_FILENAME] : []),
     ...listFilesUnder(requestsDirectory).map((name) => `${REQUESTS_DIRECTORY_NAME}/${name}`),
     ...listFilesUnder(machine.devicesDirectory).map((name) => `${DEVICE_RECORDS_PREFIX}${name}`),
     ...listFilesUnder(machine.updateStateDirectory).map((name) => `${UPDATE_STATE_PREFIX}${name}`),

@@ -17,11 +17,10 @@ import {
 import { isCustomServiceName } from '../policy/customServices.js';
 import type { JsonObject } from '../policy/json.js';
 import { removeServiceRegistration } from '../policy/latchkeyConfig.js';
-import { readPolicy, writePolicy } from '../policy/policyFile.js';
 import { isBase64, optionalObject, requireKnownMembers, requireNonEmptyText, requireText } from './body.js';
 import type { CatalogServiceRecord } from './catalog.js';
 import type { ServiceDescription } from './host.js';
-import { requireCurrentPolicyFormat, withoutAccountGrants } from './policy.js';
+import { removeAccountGrants, requireCurrentPolicyFormat } from './policy.js';
 import { OperationRefusal } from './refusal.js';
 import type { Operation, OperationCall } from './route.js';
 import type { OperationRuntime } from './runtime.js';
@@ -301,7 +300,7 @@ async function clear(runtime: OperationRuntime, call: OperationCall): Promise<Sn
   }
   // The policy last: a clear that stops before it leaves grants with nothing
   // behind them, which the same clear sent again removes.
-  writePolicy(call.policy, withoutAccountGrants(readPolicy(call.policy), scopeNames, account));
+  removeAccountGrants(call.policy, scopeNames, account);
   return { snapshot: await readSnapshot(runtime, call.policy) };
 }
 

@@ -1,7 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import type * as http from 'node:http';
+import { isAbsolute, join } from 'node:path';
 
 import {
+  Config as LatchkeyConfig,
   createEmbeddedGateway,
   CurlNotFoundError,
   EncryptedStorageError,
@@ -16,6 +19,7 @@ import {
   type Extension,
   type GatewayRequestHandler,
   type LatchkeyEnvironment,
+  type PermissionCheck,
 } from 'latchkey';
 
 import { describeError, DoorwayError } from './errors.js';
@@ -55,9 +59,26 @@ export interface LatchkeyDirectoryEnvironment {
   readonly variables: LatchkeyEnvironment;
 }
 
+/** A request to a service that the policy its caller is held to refused. */
+export interface RefusedRequest {
+  /** The request as it would be sent, before any credential is put into it. */
+  readonly request: Request;
+  /** The account whose credentials the request would be sent with. */
+  readonly account: string;
+  /** The policy file the gateway held the caller to. */
+  readonly policyPath: string;
+  /** Whether the gateway reads its policies without the permission library's own schemas. */
+  readonly isWithoutBuiltinSchemas: boolean;
+}
+
+/** Whether a request its caller's policy refused is let through all the same. */
+export type RefusedRequestCheck = (refused: RefusedRequest) => Promise<boolean>;
+
 export interface GatewayRequest extends LatchkeyDirectoryEnvironment {
   readonly maxBodySizeBytes: number;
   readonly extensions: readonly Extension[];
+  /** A second look at each request to a service that its caller's policy refused, or null for a gateway that takes none. */
+  readonly checkRefused: RefusedRequestCheck | null;
 }
 
 export interface BuildFailure {
@@ -194,6 +215,86 @@ async function withBrokenPluginsSetAside<T>(
 }
 
 /**
+ * The policy file a caller's token names, or null for a text that is no such
+ * token. The token is read and not verified: latchkey verifies it before it
+ * checks any permission, and answers a request whose token it cannot verify
+ * without checking one, so only a verified token is ever read here.
+ */
+function policyPathNamedBy(token: string): string | null {
+  const segments = token.split('.');
+  const payloadSegment = segments[1];
+  if (segments.length !== 3 || payloadSegment === undefined) {
+    return null;
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(Buffer.from(payloadSegment, 'base64url').toString('utf-8'));
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return null;
+    }
+    throw error;
+  }
+  const policyPath =
+    typeof payload === 'object' && payload !== null && 'permissionsConfig' in payload
+      ? payload.permissionsConfig
+      : undefined;
+  return typeof policyPath === 'string' && isAbsolute(policyPath) ? policyPath : null;
+}
+
+/**
+ * What tells a gateway's permission check which policy a request's caller is
+ * held to. Latchkey hands a check the request and the account alone, so the
+ * headers a request to the gateway arrived with are kept for as long as it
+ * is handled, and the check reads the caller's token from them.
+ */
+interface RefusedRequestRouting {
+  readonly checkPermission: PermissionCheck;
+  /** The handler that keeps each request's headers while `handler` handles it. */
+  wrap(handler: GatewayRequestHandler): GatewayRequestHandler;
+}
+
+function routeRefusedRequests(variables: LatchkeyEnvironment, checkRefused: RefusedRequestCheck): RefusedRequestRouting {
+  const headersOfRequest = new AsyncLocalStorage<http.IncomingHttpHeaders>();
+  // What latchkey reads its own configuration from, so that the policy of a
+  // caller with no token, and whether the library's schemas are read, are
+  // the gateway's own answers.
+  const latchkeyConfig = new LatchkeyConfig((name) => variables[name]);
+  return {
+    checkPermission: async (request, metadata, defaultCheck) => {
+      if (await defaultCheck()) {
+        return true;
+      }
+      const headers = headersOfRequest.getStore();
+      const account = metadata.account;
+      // A request to an extension is sent with no account's credentials.
+      if (headers === undefined || account === undefined) {
+        return false;
+      }
+      const token = headers[GATEWAY_PERMISSIONS_OVERRIDE_HEADER.toLowerCase()];
+      const policyPath = typeof token === 'string' ? policyPathNamedBy(token) : latchkeyConfig.permissionsConfigPath;
+      if (policyPath === null) {
+        return false;
+      }
+      return checkRefused({
+        request,
+        account,
+        policyPath,
+        isWithoutBuiltinSchemas: latchkeyConfig.permissionsDoNotUseBuiltinSchemas,
+      });
+    },
+    wrap: (handler) => ({
+      handleRequest: (request, response) => {
+        headersOfRequest.run(request.headers, () => {
+          handler.handleRequest(request, response);
+        });
+      },
+      close: () => handler.close(),
+    }),
+  };
+}
+
+/**
  * Build the gateway's request handler over a latchkey directory, which starts
  * its extensions. Latchkey does first what its program does when it starts:
  * it checks for curl and for files others can read, and migrates the
@@ -201,6 +302,8 @@ async function withBrokenPluginsSetAside<T>(
  */
 export async function buildGateway(request: GatewayRequest, logger: Logger): Promise<GatewayBuildResult> {
   try {
+    const routing =
+      request.checkRefused === null ? null : routeRefusedRequests(request.variables, request.checkRefused);
     const built = await withBrokenPluginsSetAside<GatewayRequestHandler>(request.directory, logger, async () => {
       try {
         const handler = await createEmbeddedGateway({
@@ -209,8 +312,9 @@ export async function buildGateway(request: GatewayRequest, logger: Logger): Pro
           maxBodySize: request.maxBodySizeBytes,
           log: logger.info,
           errorLog: logger.error,
+          ...(routing === null ? {} : { checkPermission: routing.checkPermission }),
         });
-        return { kind: 'done', value: handler };
+        return { kind: 'done', value: routing === null ? handler : routing.wrap(handler) };
       } catch (error) {
         if (error instanceof PluginLoadError) {
           return { kind: 'pluginFailed', message: error.message };

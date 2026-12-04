@@ -24,6 +24,7 @@ export const CONFIG_FILENAME = 'config.json';
 export const PERMISSIONS_FILENAME = 'permissions.json';
 export const PERMISSIONS_FORMAT_VERSION_FILENAME = 'permissions-format-version';
 export const DESKTOP_EGRESS_RULES_FILENAME = 'proxyRules.json';
+export const LIMITED_GRANTS_FILENAME = 'limited_grants.json';
 export const MACHINE_ENCRYPTION_KEY_FILENAME = 'machine_encryption_key';
 export const MACHINE_GATEWAY_PASSWORD_FILENAME = 'machine_gateway_password';
 export const GATEWAY_CONF_FILENAME = 'gateway.conf';

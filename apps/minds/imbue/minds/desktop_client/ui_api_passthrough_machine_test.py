@@ -197,7 +197,10 @@ def _is_machine_read_on_the_next_pass(workspace: _RemoteWorkspace, reader: Machi
     return len(workspace.machine.recorded) > asked_before_the_pass
 
 
-def test_a_verdict_a_machines_doorway_took_has_that_machines_requests_read_again(tmp_path: Path) -> None:
+@pytest.mark.parametrize("verdict_operation", ["requests/resolve", "requests/grant-limited"])
+def test_a_verdict_a_machines_doorway_took_has_that_machines_requests_read_again(
+    tmp_path: Path, verdict_operation: str
+) -> None:
     """A computer that runs no doorway of its own is never told by the machine that its requests changed."""
     workspace, reader = _remote_workspace_whose_requests_are_read(
         tmp_path, _doorway_answer(200, "application/json", b'{"verdict": "DENIED"}')
@@ -207,7 +210,7 @@ def test_a_verdict_a_machines_doorway_took_has_that_machines_requests_read_again
     workspace.client.get(_route(workspace.agent_id, "doorway/v1/requests"), headers=PASSTHROUGH_REQUEST_HEADERS)
     workspace.client.post(_route(workspace.agent_id, "doorway/v1/policy/grant"), data=b"{}", headers=headers)
     is_read_before_the_verdict = _is_machine_read_on_the_next_pass(workspace, reader)
-    workspace.client.post(_route(workspace.agent_id, "doorway/v1/requests/resolve"), data=b"{}", headers=headers)
+    workspace.client.post(_route(workspace.agent_id, f"doorway/v1/{verdict_operation}"), data=b"{}", headers=headers)
 
     assert not is_read_before_the_verdict
     assert _is_machine_read_on_the_next_pass(workspace, reader)

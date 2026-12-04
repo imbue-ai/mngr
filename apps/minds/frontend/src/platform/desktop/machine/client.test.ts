@@ -688,6 +688,21 @@ describe("the requests a machine keeps", () => {
     ]);
   });
 
+  it("are granted for a number of requests there, by the operation of its own", async () => {
+    const { machine, sent } = harness([serving("requests", "requests.resolve", "requests.grant-limited")], () =>
+      forwardedResponse({ snapshot: machineSnapshot(), verdict: "GRANTED" }),
+    );
+    const grant = { scope: "slack-api", account: "", permissions: ["slack-chat-read"] };
+    const once = { request_id: "req-1", grant, use_limit: 1 };
+
+    const granted = await machine.requests.grantKeptLimited(AGENT, once);
+
+    expect(granted.ok && granted.body.snapshot).toEqual(machineSnapshot());
+    expect(sent).toEqual([
+      { path: `${DOORWAY}/requests/grant-limited`, method: "POST", body: once, isPassthrough: true, isKeptAlive: false },
+    ]);
+  });
+
   it("answer the verdict another client gave first as a refusal that carries it", async () => {
     const refusal = { code: "REQUEST_RESOLVED", error: "The request was already granted.", detail: null, verdict: "GRANTED" };
     const { machine } = harness([serving("requests.resolve")], () => forwardedResponse(refusal, 409));

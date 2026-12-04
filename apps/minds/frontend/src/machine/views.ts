@@ -87,6 +87,10 @@ export interface PermissionToggle {
   label: string;
   description: string;
   is_granted: boolean;
+  /** How many more requests "Allow once" answers let through for a
+   * permission that is off; 0 where there is none, and for one that is on,
+   * which needs none. */
+  limited_uses_left: number;
 }
 
 export interface PermissionToggleGroup {

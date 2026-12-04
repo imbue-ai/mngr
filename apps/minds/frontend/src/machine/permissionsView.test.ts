@@ -378,6 +378,44 @@ describe("which services are connected and which are offered", () => {
     expect(view.waiting_requests).toEqual([]);
   });
 
+  it("says how many more requests a permission that is off is allowed for, by the grants for a number of requests", () => {
+    const snapshot = machineSnapshot({
+      accounts: storedAccounts({ slack: [ACCOUNT, "bob@example.com"] }),
+      grants: [{ scope: "slack-api", account: ACCOUNT, permissions: ["slack-chat-read"] }],
+      limited_grants: [
+        { scope: "slack-api", account: ACCOUNT, permissions: ["slack-chat-write", "slack-chat-read"], remaining_uses: 1 },
+        { scope: "slack-api", account: ACCOUNT, permissions: ["slack-chat-write"], remaining_uses: 2 },
+        { scope: "slack-api", account: "bob@example.com", permissions: ["any"], remaining_uses: 5 },
+      ],
+    });
+
+    const usesLeftOf = (account: string): Record<string, number> => {
+      const connection = viewOf(snapshot).connections.find((entry) => entry.account === account);
+      return Object.fromEntries(
+        (connection?.scopes[0].groups ?? []).flatMap((group) =>
+          group.toggles.map((toggle) => [toggle.permission, toggle.limited_uses_left]),
+        ),
+      );
+    };
+
+    // Two grants name the write permission, and the read one is on already, which needs none.
+    expect(usesLeftOf(ACCOUNT)).toEqual({
+      any: 0,
+      "slack-read-all": 0,
+      "slack-write-all": 0,
+      "slack-chat-read": 0,
+      "slack-chat-write": 3,
+    });
+    expect(usesLeftOf("bob@example.com")).toMatchObject({ any: 5, "slack-chat-write": 0 });
+  });
+
+  it("allows no permission for a number of requests on a machine whose snapshot names no such grants", () => {
+    const view = viewOf(machineSnapshot({ accounts: storedAccounts({ slack: [ACCOUNT] }) }));
+
+    const toggles = view.connections[0].scopes[0].groups.flatMap((group) => group.toggles);
+    expect(toggles.map((toggle) => toggle.limited_uses_left)).toEqual(toggles.map(() => 0));
+  });
+
   it("carries the grouped, human-readable wording of every permission", () => {
     const view = viewOf(machineSnapshot({ accounts: storedAccounts({ slack: [ACCOUNT] }) }));
 

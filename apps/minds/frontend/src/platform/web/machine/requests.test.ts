@@ -18,6 +18,7 @@ describe("the web's reads of one machine's requests", () => {
             landings.push((body) => resolve({ ok: true, status: 200, body }));
           }),
         resolveKept: () => Promise.reject(new Error("no verdict is sent")),
+        grantKeptLimited: () => Promise.reject(new Error("no verdict is sent")),
       },
       book,
       workspaceOf: () => ({ name: "Alpha", accent: "#0b292b" }),

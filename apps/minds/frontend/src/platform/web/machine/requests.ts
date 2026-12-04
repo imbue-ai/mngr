@@ -13,7 +13,7 @@
 // for the user's computer to record (`resolve`), and no feature of a computer
 // to grant or deny through one (`grant`, `deny`).
 
-import type { MachineRequests } from "../../machine/requests";
+import type { KeptMachineRequests, MachineRequests } from "../../machine/requests";
 import { refusalCodeOf } from "../../machine/sender";
 import type {
   MachineRequest,
@@ -188,9 +188,9 @@ function resolutionsOf(resolved: readonly RecordedVerdict[]): {
 }
 
 export interface WebRequestsDeps {
-  /** The two operations of a machine that keeps its requests, over the
-   * signed path. */
-  readonly kept: Pick<MachineRequests, "listKept" | "resolveKept">;
+  /** The operations of a machine that keeps its requests, over the signed
+   * path. */
+  readonly kept: KeptMachineRequests;
   readonly book: PendingRequestsBook;
   /** A workspace's name and colour, from its record. */
   readonly workspaceOf: (workspaceId: string) => RequestWorkspace;
@@ -215,6 +215,21 @@ export function createWebRequests(deps: WebRequestsDeps): MachineRequests {
       book.noteAnswer(workspaceId, answered.body);
     }
     return answered;
+  }
+
+  /** Hold a request as answered once its machine says it has a verdict, whoever gave it. */
+  function noteVerdict<Answer>(
+    workspaceId: string,
+    requestId: string,
+    resolved: ClientResult<Answer>,
+  ): ClientResult<Answer> {
+    const code = refusalCodeOf(resolved);
+    const hasVerdict =
+      resolved.ok ||
+      code === REQUEST_RESOLVED_CODE ||
+      code === UNKNOWN_REQUEST_CODE;
+    if (hasVerdict) book.noteResolved(workspaceId, requestId);
+    return resolved;
   }
 
   return {
@@ -269,14 +284,11 @@ export function createWebRequests(deps: WebRequestsDeps): MachineRequests {
     listKept,
 
     async resolveKept(workspaceId, verdict) {
-      const resolved = await kept.resolveKept(workspaceId, verdict);
-      const code = refusalCodeOf(resolved);
-      const hasVerdict =
-        resolved.ok ||
-        code === REQUEST_RESOLVED_CODE ||
-        code === UNKNOWN_REQUEST_CODE;
-      if (hasVerdict) book.noteResolved(workspaceId, verdict.request_id);
-      return resolved;
+      return noteVerdict(workspaceId, verdict.request_id, await kept.resolveKept(workspaceId, verdict));
+    },
+
+    async grantKeptLimited(workspaceId, grant) {
+      return noteVerdict(workspaceId, grant.request_id, await kept.grantKeptLimited(workspaceId, grant));
     },
 
     async resolutions(workspaceId) {

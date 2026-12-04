@@ -100,6 +100,23 @@ export function grantedPermissionsOf(
   return granted;
 }
 
+/** How many more requests each permission is allowed for by the grants that
+ * hold for a number of requests, for one account within one scope. A
+ * permission several such grants name is allowed for the sum of them. */
+export function limitedUsesLeftOf(
+  snapshot: MachineSnapshot,
+  scope: string,
+  account: string,
+): Map<string, number> {
+  const usesLeft = new Map<string, number>();
+  for (const grant of snapshot.limited_grants ?? []) {
+    if (grant.scope !== scope || grant.account !== account) continue;
+    for (const permission of grant.permissions)
+      usesLeft.set(permission, (usesLeft.get(permission) ?? 0) + grant.remaining_uses);
+  }
+  return usesLeft;
+}
+
 /** Where a service's requests leave from: its route, or the machine itself
  * when the snapshot names none. */
 export function routeOf(snapshot: MachineSnapshot, serviceName: string): string[] {

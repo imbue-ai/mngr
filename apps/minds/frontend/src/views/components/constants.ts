@@ -28,7 +28,7 @@ export const BTN_SIZES: Record<ButtonSize, string> = {
 };
 
 export type ButtonVariant =
-  "primary" | "secondary" | "danger" | "danger-soft" | "success" | "ghost";
+  "primary" | "secondary" | "soft" | "danger" | "danger-soft" | "success" | "ghost";
 
 // Variant recipes (Figma "Button" component, node 342-4059). Every variant
 // carries a 1px border -- visible on secondary, transparent elsewhere -- so
@@ -40,6 +40,9 @@ export const BTN_VARIANTS: Record<ButtonVariant, string> = {
     "bg-surface-inverse text-inverse-primary border border-transparent hover:opacity-80",
   secondary:
     "bg-transparent text-primary border border-default hover:bg-fill-hover",
+  // Neutral and filled: for an action that ranks under the solid ones beside
+  // it and still has to read as a button at rest, which `ghost` does not.
+  soft: "bg-fill-hover text-primary border border-transparent hover:bg-fill-active",
   danger: "bg-important text-white border border-transparent hover:opacity-90",
   // Destructive, but ranked under `danger` rather than beside it: for a
   // destructive action that is subordinate to another one in the same view.

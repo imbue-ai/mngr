@@ -90,6 +90,7 @@ TEST_ONLY_HELPER_PATTERN = re.compile(r"(^|/)([^/]*_)?testing\.py$")
 _DOWNLOAD_BINARIES_PATH: Final[Path] = APP_ROOT / "scripts" / "download-binaries.js"
 _BUNDLE_MANIFEST_PATH: Final[Path] = APP_ROOT / "scripts" / "bundle-manifest.js"
 _DOORWAY_DEPENDENCIES_PATH: Final[Path] = APP_ROOT / "scripts" / "doorway-dependencies.js"
+_DOORWAY_PROJECT_DIR: Final[Path] = MONOREPO_ROOT / "libs" / "doorway"
 _ENSURE_BINARIES_PATH: Final[Path] = APP_ROOT / "scripts" / "ensure-binaries.js"
 _INSTALL_LINUX_PATH: Final[Path] = APP_ROOT / "scripts" / "install-linux.sh"
 _VERIFY_LINUX_ARTIFACTS_PATH: Final[Path] = APP_ROOT / "scripts" / "verify-linux-artifacts.sh"
@@ -697,17 +698,21 @@ def _write_stand_in_doorway_project(project_dir: Path, pinned_version_by_name: M
     )
 
 
-def _stage_doorway_own_dependencies(project_dir: Path, staged_doorway_dir: Path) -> subprocess.CompletedProcess[str]:
+def _call_doorway_dependencies(
+    function_name: str, project_dir: Path, target_dir: Path
+) -> subprocess.CompletedProcess[str]:
+    """Call one function of ``doorway-dependencies.js`` on a doorway project and a directory, and print what it returns."""
     assert _NODE_BINARY is not None
     return subprocess.run(
         [
             _NODE_BINARY,
             "-e",
             "console.log(JSON.stringify("
-            "require(process.argv[1]).stageDoorwayOwnDependencies(process.argv[2], process.argv[3])));",
+            "require(process.argv[1])[process.argv[2]](process.argv[3], process.argv[4]) ?? null));",
             str(_DOORWAY_DEPENDENCIES_PATH),
+            function_name,
             str(project_dir),
-            str(staged_doorway_dir),
+            str(target_dir),
         ],
         capture_output=True,
         text=True,
@@ -716,19 +721,22 @@ def _stage_doorway_own_dependencies(project_dir: Path, staged_doorway_dir: Path)
 
 
 def test_doorway_dependencies_are_staged_inside_the_staged_doorway_as_real_files(tmp_path: Path) -> None:
-    """Every dependency of the doorway but latchkey is copied out of pnpm's store into the staged doorway.
+    """Every dependency of the doorway but the ones the bundle holds is copied out of pnpm's store into the staged doorway.
 
-    The packaged app stages the doorway inside the latchkey bundle, which holds latchkey and nothing else the
-    doorway imports, so a dependency left out is a doorway that cannot load.
+    The packaged app stages the doorway inside the latchkey bundle, which holds latchkey and the permission library
+    latchkey depends on, and nothing else the doorway imports, so a dependency left out is a doorway that cannot load.
     """
     project_dir = tmp_path / "doorway"
-    _write_stand_in_doorway_project(project_dir, {"latchkey": "3.0.0", "@scope/first": "1.2.3", "second": "0.4.0"})
+    _write_stand_in_doorway_project(
+        project_dir, {"latchkey": "3.0.0", "@imbue-ai/detent": "1.0.0", "@scope/first": "1.2.3", "second": "0.4.0"}
+    )
     _install_node_package(project_dir, "latchkey", "3.0.0", {"unrelated": "^1.0.0"})
+    _install_node_package(project_dir, "@imbue-ai/detent", "1.0.0", {"unrelated": "^1.0.0"})
     _install_node_package(project_dir, "@scope/first", "1.2.3", {"second": "^0.4.0"})
     _install_node_package(project_dir, "second", "0.4.0", {})
     staged_doorway_dir = tmp_path / "bundle" / "node_modules" / "stand-in-doorway"
 
-    staged = _stage_doorway_own_dependencies(project_dir, staged_doorway_dir)
+    staged = _call_doorway_dependencies("stageDoorwayOwnDependencies", project_dir, staged_doorway_dir)
 
     assert staged.returncode == 0, staged.stderr
     assert json.loads(staged.stdout) == ["@scope/first@1.2.3", "second@0.4.0"]
@@ -760,11 +768,76 @@ def test_doorway_dependencies_that_would_stage_a_doorway_that_cannot_load_are_re
     if installed_version is not None:
         _install_node_package(project_dir, "second", installed_version, installed_dependencies)
 
-    staged = _stage_doorway_own_dependencies(project_dir, tmp_path / "staged")
+    staged = _call_doorway_dependencies("stageDoorwayOwnDependencies", project_dir, tmp_path / "staged")
 
     assert staged.returncode != 0
     assert expected_refusal in staged.stderr
     assert not (tmp_path / "staged" / "node_modules" / "second").exists()
+
+
+@pytest.mark.skipif(
+    not (_DOORWAY_PROJECT_DIR / "node_modules").is_dir(),
+    reason="staging the doorway's dependencies needs them installed (pnpm install in libs/doorway)",
+)
+def test_this_checkouts_doorway_dependencies_can_be_staged(tmp_path: Path) -> None:
+    """Guard: a dependency ``libs/doorway`` names must be one the app's build can stage, or takes from the bundle.
+
+    One with dependencies of its own that the doorway does not name fails the build of the app, and nothing before it.
+    """
+    staged = _call_doorway_dependencies("stageDoorwayOwnDependencies", _DOORWAY_PROJECT_DIR, tmp_path / "staged")
+
+    assert staged.returncode == 0, staged.stderr
+
+
+_STAND_IN_SHARED_PINS: Final[Mapping[str, str]] = {"latchkey": "3.0.0", "@imbue-ai/detent": "1.0.0"}
+
+
+def _require_shared_dependencies_in_bundle(
+    tmp_path: Path, bundled_version_by_name: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """Check a bundle that holds ``bundled_version_by_name`` for what a stand-in doorway takes from it."""
+    project_dir = tmp_path / "doorway"
+    _write_stand_in_doorway_project(project_dir, {**_STAND_IN_SHARED_PINS, "second": "0.4.0"})
+    bundle_dir = tmp_path / "bundle"
+    for name, version in bundled_version_by_name.items():
+        _install_node_package(bundle_dir, name, version, {})
+    return _call_doorway_dependencies("requireSharedDependenciesInBundle", project_dir, bundle_dir / "node_modules")
+
+
+def test_a_bundle_that_holds_what_the_doorway_takes_from_it_at_the_pinned_versions_is_accepted(tmp_path: Path) -> None:
+    checked = _require_shared_dependencies_in_bundle(tmp_path, _STAND_IN_SHARED_PINS)
+
+    assert checked.returncode == 0, checked.stderr
+
+
+@pytest.mark.parametrize(
+    ("bundled_version_by_name", "expected_refusal"),
+    [
+        pytest.param(
+            {"latchkey": "3.1.0", "@imbue-ai/detent": "1.0.0"},
+            "built against latchkey 3.0.0 and the app bundles 3.1.0",
+            id="another-latchkey-bundled",
+        ),
+        pytest.param(
+            {"latchkey": "3.0.0", "@imbue-ai/detent": "1.1.0"},
+            "built against @imbue-ai/detent 1.0.0 and the app bundles 1.1.0",
+            id="another-permission-library-bundled",
+        ),
+        pytest.param(
+            {"latchkey": "3.0.0"},
+            "built against @imbue-ai/detent 1.0.0 and the app bundles none",
+            id="permission-library-not-bundled",
+        ),
+    ],
+)
+def test_a_bundle_that_does_not_hold_what_the_doorway_takes_from_it_is_refused(
+    tmp_path: Path, bundled_version_by_name: Mapping[str, str], expected_refusal: str
+) -> None:
+    """The staged doorway loads the bundle's copies, which it was tested against at the versions it pins."""
+    checked = _require_shared_dependencies_in_bundle(tmp_path, bundled_version_by_name)
+
+    assert checked.returncode != 0
+    assert expected_refusal in checked.stderr
 
 
 def test_bundle_manifest_round_trips_into_the_backend_integrity_check(tmp_path: Path) -> None:

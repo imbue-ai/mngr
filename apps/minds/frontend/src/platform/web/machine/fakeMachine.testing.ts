@@ -508,7 +508,8 @@ export class FakeMachine {
           status: 200,
           body: { pending: this.pending, resolved: this.resolved },
         };
-      case "requests/resolve": {
+      case "requests/resolve":
+      case "requests/grant-limited": {
         const body = inner.body ?? {};
         const requestId = body["request_id"];
         const request = this.pending.find(
@@ -542,7 +543,8 @@ export class FakeMachine {
           request_id: request.request_id,
           agent_id: request.agent_id,
           kind: request.kind,
-          verdict: String(body["verdict"]),
+          // Granting for a number of requests names no verdict: it is `GRANTED`.
+          verdict: String(body["verdict"] ?? "GRANTED"),
           resolved_at: new Date(this.now() * 1000).toISOString(),
         });
         return { status: 200, body: { snapshot: this.snapshot } };

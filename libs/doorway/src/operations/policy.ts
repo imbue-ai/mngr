@@ -4,6 +4,12 @@ import { buildAccountGrant, listAccountGrants } from '../policy/accountScopes.js
 import { memberOf, type JsonObject } from '../policy/json.js';
 import { computeConnectorPermissions, PermissionNotGrantableError } from '../policy/connectorPermissions.js';
 import {
+  readLimitedGrants,
+  withLimitedGrant,
+  withoutAccountLimitedGrants,
+  writeLimitedGrants,
+} from '../policy/limitedGrants.js';
+import {
   readPolicy,
   readPolicyFormat,
   withoutRules,
@@ -12,7 +18,12 @@ import {
   type PolicyDocument,
   type PolicyLocation,
 } from '../policy/policyFile.js';
-import { grantablePermissionNames, withImplicitPermissions, type ServiceScope } from '../policy/servicesCatalog.js';
+import {
+  grantablePermissionNames,
+  implicitPermissionNames,
+  withImplicitPermissions,
+  type ServiceScope,
+} from '../policy/servicesCatalog.js';
 import { requireBoolean, requireKnownMembers, requireNonEmptyText, requireText, requireTextList } from './body.js';
 import type { BuiltCatalog } from './catalog.js';
 import { readRoutes, requireRoute, routeThroughDesktopFirst, writeRoute } from './egressRoutes.js';
@@ -52,7 +63,7 @@ function requireScope(catalog: BuiltCatalog, scopeName: string): ServiceScope {
 }
 
 /** The policy without every grant one account holds under the scopes given. */
-export function withoutAccountGrants(
+function withoutAccountGrants(
   policy: PolicyDocument,
   scopeNames: ReadonlySet<string>,
   account: string
@@ -61,6 +72,23 @@ export function withoutAccountGrants(
     .filter((grant) => scopeNames.has(grant.scope) && grant.account === account)
     .map((grant) => grant.ruleKey);
   return withoutRules(policy, new Set(ruleKeys));
+}
+
+/**
+ * Take from one account every grant it holds under the scopes given: the
+ * ones the policy holds, and the ones that hold for a number of requests.
+ */
+export function removeAccountGrants(
+  policyLocation: PolicyLocation,
+  scopeNames: ReadonlySet<string>,
+  account: string
+): void {
+  writePolicy(policyLocation, withoutAccountGrants(readPolicy(policyLocation), scopeNames, account));
+  const limited = readLimitedGrants(policyLocation);
+  const kept = withoutAccountLimitedGrants(limited, scopeNames, account);
+  if (kept.length !== limited.length) {
+    writeLimitedGrants(policyLocation, kept);
+  }
 }
 
 /**
@@ -100,16 +128,30 @@ function withGrant(
   return withRule(policy, grant.ruleKey, grant.permissions, grant.schemas);
 }
 
+/** What makes a grant one that holds for a number of requests, and no part of the policy. */
+export interface GrantLimit {
+  /** The permission request the grant answers. */
+  readonly requestId: string;
+  readonly useLimit: number;
+  readonly grantedAt: Date;
+}
+
 /**
  * Set what one account may do within one scope, from the body `policy/grant`
  * takes, and with it put a desktop first on the route of the scope's service
  * when the body names one. Everything is checked before anything is written,
  * and the policy is written last.
+ *
+ * With a `limit`, the policy's rules stay as they are and the grant is kept
+ * beside the policy, for the number of requests the limit names. A host
+ * with no policy file is then given the one it starts from: the gateway
+ * holds a caller to a file, and answers no request of one that has none.
  */
 export async function carryOutGrant(
   runtime: OperationRuntime,
   policyLocation: PolicyLocation,
-  body: JsonObject
+  body: JsonObject,
+  limit: GrantLimit | null = null
 ): Promise<void> {
   requireKnownMembers(body, ['scope', 'account', 'permissions', 'proxy_device_id']);
   const scopeName = requireNonEmptyText(body, 'scope');
@@ -141,6 +183,19 @@ export async function carryOutGrant(
     throw new OperationRefusal('ACCOUNT_NOT_STORED', 'No credential is stored for that account.');
   }
   const policy = readPolicyToGrantInto(runtime, policyLocation);
+  const limitedGrants =
+    limit === null
+      ? null
+      : withLimitedGrant(readLimitedGrants(policyLocation), {
+          request_id: limit.requestId,
+          scope: scope.scope,
+          account,
+          permissions: [...permissions],
+          implicit_permissions: [...implicitPermissionNames(scope)],
+          schemas: buildAccountGrant(scope.scope, account, permissions, scope.scopeSchema).schemas,
+          remaining_uses: limit.useLimit,
+          granted_at: limit.grantedAt.toISOString(),
+        });
   if (proxyDeviceId !== null) {
     const routeByServiceName = readRoutes(policyLocation, policy, catalog);
     writeRoute(
@@ -150,7 +205,12 @@ export async function carryOutGrant(
       routeThroughDesktopFirst(routeByServiceName, scope.serviceName, proxyDeviceId)
     );
   }
-  writePolicy(policyLocation, withGrant(policy, scope, account, withImplicitPermissions(scope, permissions)));
+  if (limitedGrants === null) {
+    writePolicy(policyLocation, withGrant(policy, scope, account, withImplicitPermissions(scope, permissions)));
+    return;
+  }
+  writePolicy(policyLocation, policy);
+  writeLimitedGrants(policyLocation, limitedGrants);
 }
 
 async function grant(runtime: OperationRuntime, call: OperationCall): Promise<SnapshotAnswer> {
@@ -244,7 +304,7 @@ async function revoke(runtime: OperationRuntime, call: OperationCall): Promise<S
   // removed) may still have grants, which a snapshot shows. They are under
   // the one scope such a service has, which is named after it.
   const scopeNames = new Set(service === undefined ? [serviceName] : service.entry.scopes.map((scope) => scope.scope));
-  writePolicy(call.policy, withoutAccountGrants(readPolicy(call.policy), scopeNames, account));
+  removeAccountGrants(call.policy, scopeNames, account);
   return { snapshot: await readSnapshot(runtime, call.policy) };
 }
 

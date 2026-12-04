@@ -212,7 +212,8 @@ PREVENT_NAMEDTUPLE = RegexRatchetRule(
 PREVENT_YAML_USAGE = RegexRatchetRule(
     rule_name="yaml usage",
     rule_description="NEVER use YAML files. Use TOML for configuration instead",
-    pattern_string=r"yaml",
+    # The lookbehind keeps the name of pnpm's lockfile, which pnpm chooses and no project does, from matching.
+    pattern_string=r"(?<!pnpm-lock\.)yaml",
     is_multiline=True,
 )
 

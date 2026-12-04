@@ -39,11 +39,15 @@ const WORKSPACE = "agent-alpha";
 const CHAT = "agent-1";
 
 const RESOLVE = doorwayRoute(WORKSPACE, "requests/resolve");
+const GRANT_LIMITED = doorwayRoute(WORKSPACE, "requests/grant-limited");
 const KEPT = doorwayRoute(WORKSPACE, "requests");
 const AGREEMENT = machineRoute(WORKSPACE, "device-grants/route-agreement");
 const TELL = chatMessageRoute(WORKSPACE, CHAT);
 
 const SLACK_GRANTED = "Your permission request for Slack was granted with the following permissions: slack-read-all.";
+const SLACK_GRANTED_ONCE =
+  `${SLACK_GRANTED} The grant holds for one request only: each request these permissions let through counts, ` +
+  "whether or not the service then answers it, and so does a dry run. Ask again when you need more.";
 const SLACK_DENIED = "Your permission request for Slack was denied.";
 const SLACK_GRANT = { scope: "slack-api", account: "", permissions: ["slack-read-all"] };
 
@@ -535,6 +539,106 @@ describe("approving a request for a third-party service on a machine that keeps 
       expect(model.approvalError?.message).toBe("This request was already answered.");
       expect(resolved).toEqual([]);
     });
+  });
+});
+
+describe("allowing a request for a third-party service once", () => {
+  /** The grant as the machine's doorway is sent it, for one request. */
+  const grantedOnce = post(GRANT_LIMITED, { request_id: "evt-a", grant: SLACK_GRANT, use_limit: 1 });
+
+  it("has the machine grant the request for one request, and tells the agent that it holds for one", async () => {
+    const { model, sent, resolved, isClosed } = await openRequest(keptWorld({ isLimitedGrantServed: true }));
+
+    await model.approveOnce();
+    await settle();
+
+    expect(model.isOnceOffered()).toBe(true);
+    expect(writesOf(sent)).toEqual([grantedOnce, told(SLACK_GRANTED_ONCE, "granted")]);
+    expect(resolved).toEqual([{ requestId: "evt-a", agentId: WORKSPACE, verdict: "granted" }]);
+    expect(isClosed()).toBe(true);
+  });
+
+  it.each([
+    { name: "whose doorway names no grant for a number of requests", world: keptWorld() },
+    { name: "whose requests the user's computer keeps", world: { requests: [REQUEST] } },
+  ])("is not offered for a machine $name, and sends nothing", async ({ world }) => {
+    const { model, sent } = await openRequest(world);
+
+    await model.approveOnce();
+    await settle();
+
+    expect(model.isOnceOffered()).toBe(false);
+    expect(writesOf(sent)).toEqual([]);
+  });
+
+  it("is not offered for a request to create a connection", async () => {
+    const request = slackRequest({
+      kind: "custom-service",
+      payload: { domain: "api.example.com", scheme: "https" },
+    });
+    const { model } = await openRequest(keptWorld({ requests: [request], isLimitedGrantServed: true }));
+
+    expect(model.detail?.kind).toBe("custom_service");
+    expect(model.isOnceOffered()).toBe(false);
+  });
+
+  it("leaves the request pending when the machine refuses, and an Approve after it grants for good", async () => {
+    let isRefusing = true;
+    const { model, sent, isClosed } = await openRequest(
+      keptWorld({ isLimitedGrantServed: true }),
+      answering({ [GRANT_LIMITED]: () => (isRefusing ? refusal("INTERNAL_ERROR", 500) : null) }),
+    );
+
+    await model.approveOnce();
+    await settle();
+    const isClosedAfterRefusal = isClosed();
+    isRefusing = false;
+    await model.approve();
+    await settle();
+
+    expect(isClosedAfterRefusal).toBe(false);
+    expect(writesOf(sent)).toEqual([grantedOnce, verdict("GRANTED", SLACK_GRANT), told(SLACK_GRANTED, "granted")]);
+    expect(isClosed()).toBe(true);
+  });
+
+  it("says the once-only approval is the one running while it runs, and of no other approval", async () => {
+    const isOnceRunningWhenSent: boolean[] = [];
+    const { model } = await openRequest(
+      keptWorld({ isLimitedGrantServed: true }),
+      answering({
+        [GRANT_LIMITED]: () => {
+          isOnceRunningWhenSent.push(model.isOnceApprovalRunning());
+          return refusal("INTERNAL_ERROR", 500);
+        },
+        [RESOLVE]: () => {
+          isOnceRunningWhenSent.push(model.isOnceApprovalRunning());
+          return null;
+        },
+      }),
+    );
+
+    await model.approveOnce();
+    await settle();
+    const isOnceRunningAfterRefusal = model.isOnceApprovalRunning();
+    await model.approve();
+    await settle();
+
+    expect(isOnceRunningWhenSent).toEqual([true, false]);
+    expect(isOnceRunningAfterRefusal).toBe(false);
+  });
+
+  it("closes and says which verdict another client gave first", async () => {
+    const { model, sent, raised, isClosed } = await openRequest(
+      keptWorld({ isLimitedGrantServed: true }),
+      answering({ [GRANT_LIMITED]: () => refusal("REQUEST_RESOLVED", 409, { verdict: "DENIED" }) }),
+    );
+
+    await model.approveOnce();
+    await settle();
+
+    expect(writesOf(sent)).toEqual([grantedOnce]);
+    expect(raised).toEqual([noticeOf(alreadyResolvedNotice("DENIED"))]);
+    expect(isClosed()).toBe(true);
   });
 });
 

@@ -7,7 +7,8 @@ The design is [`specs/web-desktop-consolidation/phase_7_the_doorway.md`](../../s
 
 This is a TypeScript project with no Python in it.
 It runs on Node.js 20 or newer.
-Its runtime dependencies are latchkey and three packages of the `hpke-js` family (`@hpke/core`, `@hpke/dhkem-x25519` and `@hpke/common`), each pinned to one exact version, which encrypt what travels on the signed listener.
+Its runtime dependencies are latchkey, three packages of the `hpke-js` family (`@hpke/core`, `@hpke/dhkem-x25519` and `@hpke/common`), which encrypt what travels on the signed listener, and `@imbue-ai/detent`, the permission library latchkey reads a policy with, which the doorway reads a grant for a number of requests with.
+Each is pinned to one exact version, and detent to the one latchkey ships, so the doorway holds one copy of it.
 
 ## Roles
 
@@ -129,7 +130,7 @@ The design is [`specs/web-desktop-consolidation/phase_8_owner_operations.md`](..
 
 | Operation | Request | What it does |
 |---|---|---|
-| `snapshot` | `GET snapshot` | Answers what the machine holds: its stored accounts, its grants, the permissions of a computer's own features, each service's route, the format of its policy, and what its policy held for the user's computers before those grants left it. It holds no credential. |
+| `snapshot` | `GET snapshot` | Answers what the machine holds: its stored accounts, its grants, the grants that hold for a number of requests, the permissions of a computer's own features, each service's route, the format of its policy, and what its policy held for the user's computers before those grants left it. It holds no credential. |
 | `catalog` | `GET catalog` | Answers what the machine's latchkey and plugins support: each service, its scopes and permissions, and how it is signed in to. A service the machine registered itself is answered with its registration: its origin, the header a typed value is sent under, and its browser sign-in with the flow's own parameters, which is all a desktop needs to run that sign-in. Its `version` is a digest of its content, which every snapshot names. |
 | `credentials.add` | `POST credentials/add` | Stores one account, from values a user typed or from a bundle encrypted under a key made for that one delivery. |
 | `credentials.clear` | `POST credentials/clear` | Signs one account out: clears its credential, removes its grants, and removes a registered service whose last account it was. |
@@ -142,6 +143,7 @@ The design is [`specs/web-desktop-consolidation/phase_8_owner_operations.md`](..
 | `policy.route` | `POST policy/route` | Sets where one service's requests leave from: the user's computers to try, in order, with `self` last for the machine itself. It writes the rules file alone, and a route of `self` alone takes the service out of it. |
 | `requests` | `GET requests` | Answers the pending permission requests, oldest first, and the verdicts of the last day. |
 | `requests.resolve` | `POST requests/resolve` | Gives one request its verdict, and writes the grant of a granted request for a third-party service in the same change. |
+| `requests.grant-limited` | `POST requests/grant-limited` | Grants one request for a third-party service for a number of requests: the verdict is `GRANTED`, and the grant is kept beside the policy and never written into it. |
 | `browser-state.export` | `POST browser-state/export` | Hands the machine's browser state out, encrypted under a key made for one sign-in, when the machine's owner chose to keep one. It answers that choice too, and changes nothing. |
 | `browser-state.import` | `POST browser-state/import` | Takes a browser state back in place of the one the machine held, or removes the one it held, and records which of the two its owner chose. |
 | `devices.announce` | `POST devices/announce` | Records one of the user's desktops as connected to the machine. |
@@ -151,7 +153,7 @@ The design is [`specs/web-desktop-consolidation/phase_8_owner_operations.md`](..
 | `machine.gateway-password` | `POST machine/gateway-password` | Gives a machine that holds none its gateway's password, and has the gateway built. Answers `{"agent_listener": ...}` as the status holds it. |
 
 A read answers its own shape, and so does `browser-state.export`.
-Every other operation but the two of the machine group answers `{"snapshot": ...}` as the machine stands afterwards, `services.register` also the name the service was registered under, `requests.resolve` also the verdict, and `browser-state.import` also the choice it recorded.
+Every other operation but the two of the machine group answers `{"snapshot": ...}` as the machine stands afterwards, `services.register` also the name the service was registered under, `requests.resolve` and `requests.grant-limited` also the verdict, and `browser-state.import` also the choice it recorded.
 The doorway carries out one operation that changes state at a time, in the order they arrive, and a document takes its turn among them.
 A read is answered at once.
 Every operation leaves the same state and answers the same when it is delivered twice.
@@ -357,6 +359,29 @@ For a granted `predefined` or `custom-service` request, `grant` is what `policy/
 For a denial, and for a granted request for a computer's feature, it records the verdict alone, and a `grant` is refused.
 Resolving a request with the verdict it has succeeds, and with the other is `REQUEST_RESOLVED`.
 
+**A grant for a number of requests.**
+`requests/grant-limited` takes `{"request_id", "grant", "use_limit"}`, for a `predefined` or `custom-service` request alone.
+`grant` is what `policy/grant` takes and is checked as it is, and `use_limit` is a whole number from 1 to 1000.
+The request is given the verdict `GRANTED`, as `requests/resolve` gives it, and a request that has a verdict already is answered as there.
+The policy's rules stay as they are.
+The grant is kept in `limited_grants.json` beside the policy, as one entry: the request it answers, the scope, the account, the permissions that were chosen, the scope's implicit permissions, and the uses it has left.
+A `proxy_device_id` sets the route as it does with any grant, and a host that has no policy file yet is given the one every host starts from.
+
+The gateway looks at that file only for a request to a service that its caller's policy refused.
+Such a request that one of a grant's chosen permissions covers, for the grant's account and within its scope, is let through and takes one of the grant's uses, and a grant with none left is removed.
+One that the scope's implicit permissions cover is let through for as long as the grant has a use left, and takes none, whether or not a chosen permission covers it too: it is the handshake a client makes before it can ask for anything.
+A use is taken when the request is let through, before it is sent, so a request the service then fails has taken one, and so has a dry run (`latchkey curl --dry-run`).
+Two requests that arrive together cannot both take a grant's last use.
+A file of grants that cannot be read lets nothing through, which the log says.
+`policy/revoke` and `credentials/clear` remove an account's grants of this kind with its others.
+The snapshot answers them apart from the policy's own grants, as `limited_grants`: each one's scope, account, chosen permissions and the uses it has left, in the order they were granted.
+A file of them that cannot be read answers none there, which the log says.
+
+Latchkey hands the doorway's check a request and the account it would be sent with, and not the policy its caller is held to.
+So the doorway keeps the headers each request to the gateway arrived with for as long as it is handled, and reads the policy from the caller's token (`X-Latchkey-Gateway-Permissions-Override`), or takes the gateway's default for a caller with none.
+It does not verify the token again: latchkey verifies it before it checks any permission, and answers a request whose token it cannot verify with a 401 and no check, which `tests/limitedGrants.test.ts` holds it to.
+On the user's computer the policy has to be that of a local workspace's host, and on a machine the machine's own.
+
 **Telling the desktops.**
 When a request is filed, answered or withdrawn, a machine's doorway sends `POST /permission-requests/changed`, with no body, to each desktop that announced itself, over that desktop's tunnel and with the password and the token it announced.
 It waits five seconds at most for each, and for none before it answers.
@@ -397,7 +422,7 @@ Only a plain `ssh-ed25519` key may sign: a line with an option before the key ty
 A nonce is remembered, in memory, for as long as its request would be accepted again.
 
 **What is carried.**
-An inner request may name `status`, `snapshot`, `catalog`, the three `credentials` operations, the two `services` operations, the four `policy` operations, `requests`, `requests/resolve`, the two `browser-state` operations and `update`, which is a read.
+An inner request may name `status`, `snapshot`, `catalog`, the three `credentials` operations, the two `services` operations, the four `policy` operations, `requests`, `requests/resolve`, `requests/grant-limited`, the two `browser-state` operations and `update`, which is a read.
 A doorway of the user's computer serves no `update`, and answers it as it answers any path it serves nothing at.
 Any other path is answered a 404 inside the envelope: the documents, the `devices` operations, the machine group and `requests/follow` are never carried, and no path starts an update.
 The two `browser-state` operations are answered a 404 by the doorway of the user's computer, which serves neither.

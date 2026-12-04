@@ -26,7 +26,12 @@ import {
   listOperationNames,
   type SocketOnlyOperations,
 } from './operations/operations.js';
-import { hostOfPolicyPath, resolveHostPolicyLocation } from './operations/policyLocation.js';
+import {
+  hasMachineOfItsOwn,
+  hostOfPolicyPath,
+  hostPolicyLocation,
+  resolveHostPolicyLocation,
+} from './operations/policyLocation.js';
 import { OperationRefusal } from './operations/refusal.js';
 import {
   createOwnerCarrier,
@@ -39,6 +44,7 @@ import {
 import { agentBaselinePolicy } from './policy/baseline.js';
 import { createDesktopAgentExtension } from './requests/agentRoutes.js';
 import { createRequestsFollowRoute, RequestChangeFeed } from './requests/changes.js';
+import { createLimitedGrantCheck } from './requests/limitedGrantCheck.js';
 import type { RunningDesktopDoorway } from './running.js';
 import { SerialQueue } from './serialQueue.js';
 import type { AudienceResolution } from './signed/profile.js';
@@ -245,6 +251,13 @@ export async function startDesktopDoorway(
         createDesktopAgentExtension(runtime, configuration.hostsDirectory, requestChanges),
         ...(await loadDesktopExtensions()),
       ],
+      // A host with a machine of its own has its grants on that machine, and its policy here is a copy.
+      checkRefused: createLimitedGrantCheck(runtime, (policyPath) => {
+        const hostId = hostOfPolicyPath(configuration.hostsDirectory, policyPath);
+        return hostId === null || hasMachineOfItsOwn(configuration.hostsDirectory, hostId)
+          ? null
+          : hostPolicyLocation(configuration.hostsDirectory, hostId);
+      }),
     },
     logger
   );

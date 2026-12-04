@@ -2927,6 +2927,67 @@ describe("the This computer panel", () => {
   });
 });
 
+describe("PermissionsTab permissions allowed for a number of requests", () => {
+  function chatPanel(usesLeftForRead: number) {
+    return {
+      scope: "slack-api",
+      heading: "Slack",
+      implicit_note: "",
+      groups: [
+        {
+          heading: "Chat",
+          toggles: [
+            {
+              permission: "slack-chat-read",
+              label: "Read chat",
+              description: "",
+              is_granted: false,
+              limited_uses_left: usesLeftForRead,
+            },
+            {
+              permission: "slack-chat-write",
+              label: "Post messages",
+              description: "",
+              is_granted: false,
+              limited_uses_left: 0,
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  it("badges the permission it is allowed for beside its switch, and no other", async () => {
+    const { root } = await render(permissionsView({ connections: [slackConnection({ scopes: [chatPanel(1)] })] }));
+
+    const badges = withAttr(root, "data-limited-grant");
+    expect(badges.map((badge) => attrsOf(badge)["data-limited-grant"])).toEqual(["slack-chat-read"]);
+    expect(allText(badges[0])).toContain("Allowed once");
+    expect(attrsOf(badges[0]).variant).toBe("warn");
+    expect(attrsOf(badges[0])["data-tooltip"]).toBe(
+      "The next request that needs this permission goes through, although the switch is off. " +
+        "After that the agent has to ask again.",
+    );
+  });
+
+  it("draws the badge in the row's right column, ahead of the switch that reads as off", async () => {
+    const { root } = await render(permissionsView({ connections: [slackConnection({ scopes: [chatPanel(2)] })] }));
+
+    const nodes = collectVnodes(root);
+    const badgeIndex = nodes.findIndex((node) => attrsOf(node)["data-limited-grant"] === "slack-chat-read");
+    const switchIndex = nodes.findIndex((node) => classesOf(node).includes("perm-switch"));
+    expect(allText(nodes[badgeIndex])).toContain("Allowed 2 more times");
+    expect(badgeIndex).toBeGreaterThan(-1);
+    expect(badgeIndex).toBeLessThan(switchIndex);
+  });
+
+  it("says nothing where no permission is allowed for a number of requests", async () => {
+    const { root } = await render(permissionsView({ connections: [slackConnection({ scopes: [chatPanel(0)] })] }));
+
+    expect(withAttr(root, "data-limited-grant")).toEqual([]);
+  });
+});
+
 describe("PermissionsTab implicit permissions", () => {
   const NOTE = "Granted along with anything below: Open and maintain an MCP session.";
 
@@ -2942,7 +3003,15 @@ describe("PermissionsTab implicit permissions", () => {
       groups: [
         {
           heading: "Full access",
-          toggles: [{ permission: `${scope}-read-all`, label: "Read everything", description: "", is_granted: true }],
+          toggles: [
+            {
+              permission: `${scope}-read-all`,
+              label: "Read everything",
+              description: "",
+              is_granted: true,
+              limited_uses_left: 0,
+            },
+          ],
         },
       ],
     };

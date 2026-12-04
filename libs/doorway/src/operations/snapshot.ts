@@ -3,9 +3,11 @@ import { listAccountGrants } from '../policy/accountScopes.js';
 import { DesktopEgressError } from '../policy/desktopEgress.js';
 import { readGrantsBeforeSplit } from '../policy/grantsSplit.js';
 import { compareText } from '../policy/json.js';
+import { readLimitedGrants } from '../policy/limitedGrants.js';
 import { listOwnPermissions } from '../policy/ownPermissions.js';
 import {
   listRules,
+  PolicyFileError,
   readPolicy,
   readPolicyFormat,
   type PolicyDocument,
@@ -15,7 +17,7 @@ import type { BuiltCatalog } from './catalog.js';
 import { readRoutes } from './egressRoutes.js';
 import type { Operation } from './route.js';
 import type { OperationRuntime } from './runtime.js';
-import type { MachineSnapshot, PolicyFragment, SnapshotRoute } from './types.js';
+import type { MachineSnapshot, PolicyFragment, SnapshotLimitedGrant, SnapshotRoute } from './types.js';
 
 /**
  * Each service's route, for every service that has one other than the
@@ -42,6 +44,28 @@ function listRoutes(
   return [...routeByServiceName]
     .map(([service, route]) => ({ service, route }))
     .sort((left, right) => compareText(left.service, right.service));
+}
+
+/**
+ * The grants that hold for a number of requests. A file of them that cannot
+ * be read answers none, and says so in the log: the gateway lets nothing
+ * through by such a file, so none is what holds.
+ */
+function listLimitedGrants(runtime: OperationRuntime, policyLocation: PolicyLocation): readonly SnapshotLimitedGrant[] {
+  try {
+    return readLimitedGrants(policyLocation).map((grant) => ({
+      scope: grant.scope,
+      account: grant.account,
+      permissions: grant.permissions,
+      remaining_uses: grant.remaining_uses,
+    }));
+  } catch (error) {
+    if (error instanceof PolicyFileError) {
+      runtime.host.logger.warning(`Answering no grant for a number of requests: ${describeError(error)}`);
+      return [];
+    }
+    throw error;
+  }
 }
 
 /**
@@ -79,6 +103,7 @@ export async function readSnapshot(
       account: grant.account,
       permissions: grant.permissions,
     })),
+    limited_grants: listLimitedGrants(runtime, policyLocation),
     own_permissions: listOwnPermissions(policy).map((permission) => ({
       name: permission.name,
       is_granted: permission.isGranted,

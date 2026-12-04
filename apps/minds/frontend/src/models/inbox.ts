@@ -367,6 +367,7 @@ export interface ResolvedRequest {
  * handled), so without a floor the two close a loop: a machine whose gateway
  * is down would be asked for its list as fast as the window redraws. */
 const LIST_RETRY_MS = 3000;
+const ONCE_USE_LIMIT = 1;
 
 export interface InboxModelOptions {
   /** Where the page's requests are sent; the running app's platform unless a test hands its own. */
@@ -504,6 +505,9 @@ export class InboxModel {
   private accountCheck: CredentialsCheckAnswer | null = null;
   /** What the steps of the selected request's approval came to so far. */
   private approvalProgress: ApprovalProgress | null = null;
+  /** The number of requests the approval last started grants for, or null for
+   * a grant that stands. Each click that starts an approval says which. */
+  private approvalUseLimit: number | null = null;
   /** The verdict the selected request's last approval sent the machine that
    * keeps it, when nothing came back to say what became of it. */
   private unconfirmedVerdict: UnconfirmedVerdict | null = null;
@@ -1158,8 +1162,38 @@ export class InboxModel {
    * that cannot say whether it is due is read as "not due" rather than holding
    * the approval up. */
   async approve(): Promise<void> {
+    await this.startApproval(null);
+  }
+
+  /** Whether the dialog offers "Allow once": a request for a predefined
+   * service whose machine can grant it for a number of requests. */
+  isOnceOffered(): boolean {
+    const material = this.material;
+    return (
+      this.detail?.kind === "predefined" &&
+      material !== null &&
+      material.kind === "THIRD_PARTY" &&
+      material.isLimitedGrantServed
+    );
+  }
+
+  /** "Allow once": approve as Approve does, with a grant that lets one
+   * request through and leaves the machine's standing permissions as they
+   * are. */
+  async approveOnce(): Promise<void> {
+    if (!this.isOnceOffered()) return;
+    await this.startApproval(ONCE_USE_LIMIT);
+  }
+
+  /** Whether the approval that is running was started with "Allow once". */
+  isOnceApprovalRunning(): boolean {
+    return this.isApproveBusy && this.approvalUseLimit !== null;
+  }
+
+  private async startApproval(useLimit: number | null): Promise<void> {
     if (this.selectedId === null || !this.isApproveAllowed()) return;
     if (this.showRefusalOfSelectedRequest()) return;
+    this.approvalUseLimit = useLimit;
     // Busy across the status read, so a second click cannot start a second
     // approval while the first is finding out whether to ask.
     this.isApproveBusy = true;
@@ -1301,6 +1335,7 @@ export class InboxModel {
       thisComputer: material.thisComputer,
       progress: this.approvalProgress,
       isProxyOn: this.isProxyOn,
+      useLimit: this.approvalUseLimit,
       typed,
       onSignInRunning: (isRunning) => {
         this.isSignInRunning = isRunning;

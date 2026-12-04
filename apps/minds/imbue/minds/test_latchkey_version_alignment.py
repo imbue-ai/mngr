@@ -13,7 +13,9 @@ This test reads both pins and asserts the bundled one is new enough.
 A packaged app also ships the doorway (``libs/doorway``), which loads that same
 bundled latchkey as a library. The app's build refuses a doorway built against
 another latchkey, which is too late to learn of it, so the two pins are held
-together here.
+together here. The doorway loads the permission library that latchkey depends
+on (``@imbue-ai/detent``) from the app's bundle too, so its pin of that library
+is held to the version the app's lockfile resolves in the same way.
 """
 
 import json
@@ -27,6 +29,12 @@ from imbue.mngr_latchkey.core import LATCHKEY_MIN_VERSION
 
 _PACKAGE_JSON_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "package.json"
 _DOORWAY_PACKAGE_JSON_PATH: Final[Path] = Path(__file__).resolve().parents[4] / "libs" / "doorway" / "package.json"
+_LOCKFILE_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "pnpm-lock.yaml"
+_DETENT_PACKAGE_NAME: Final[str] = "@imbue-ai/detent"
+# A package the lockfile resolves, as its entry is keyed.
+_LOCKED_DETENT_PATTERN: Final[re.Pattern[str]] = re.compile(
+    rf"^  '{re.escape(_DETENT_PACKAGE_NAME)}@([^'(]+)':$", re.MULTILINE
+)
 
 # The dependency is pinned as a caret/tilde range (``^3.3.0``, ``~3.3.0``) or as
 # an exact version (``3.3.0``); all three resolve to something no older than the
@@ -67,4 +75,16 @@ def test_bundled_latchkey_is_the_one_the_doorway_is_built_against() -> None:
         f"The Imbue Studio app bundles latchkey {specifier}, but the doorway it ships is built and tested "
         f"against latchkey {doorway_pin} ({_DOORWAY_PACKAGE_JSON_PATH}), and loads the app's copy as a "
         "library. Bump the two together (see the bump-latchkey skill)."
+    )
+
+
+def test_bundled_detent_is_the_one_the_doorway_is_built_against() -> None:
+    """The app's lockfile resolves one ``@imbue-ai/detent``, the exact version ``libs/doorway/package.json`` depends on."""
+    bundled_versions = set(_LOCKED_DETENT_PATTERN.findall(_LOCKFILE_PATH.read_text()))
+    doorway_pin = json.loads(_DOORWAY_PACKAGE_JSON_PATH.read_text())["dependencies"][_DETENT_PACKAGE_NAME]
+
+    assert bundled_versions == {doorway_pin}, (
+        f"The Imbue Studio app bundles {_DETENT_PACKAGE_NAME} {sorted(bundled_versions)} ({_LOCKFILE_PATH}), but the "
+        f"doorway it ships is built and tested against {doorway_pin} ({_DOORWAY_PACKAGE_JSON_PATH}), and loads the "
+        "app's copy as a library. Bump the two together (see the bump-latchkey skill)."
     )

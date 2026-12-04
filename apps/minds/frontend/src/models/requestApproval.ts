@@ -159,6 +159,10 @@ export interface ApprovalContext {
   progress: ApprovalProgress;
   /** Whether the dialog's proxy switch is on; read only when the dialog drew it. */
   isProxyOn: boolean;
+  /** The number of requests the grant holds for, or null for a grant that
+   * stands. Only a machine that keeps the request, and whose doorway names
+   * `requests.grant-limited`, takes a limit. */
+  useLimit: number | null;
   /** The open credential form's values, or null when no form is up. */
   typed: TypedCredentials | null;
   /** Called around a browser sign-in, so the page can offer Cancel while it runs. */
@@ -335,11 +339,18 @@ async function recordVerdict(
     if (!resolved.ok) return verdictRefused(context, RESOLVE_REQUEST, resolved);
     return { kind: verdict, telling: Promise.resolve(true) };
   }
-  const resolved = await platform.machine.requests.resolveKept(workspaceId, {
-    request_id: request.request_id,
-    verdict,
-    ...(onMachine.grant === undefined ? {} : { grant: onMachine.grant }),
-  });
+  const resolved =
+    onMachine.grant !== undefined && context.useLimit !== null
+      ? await platform.machine.requests.grantKeptLimited(workspaceId, {
+          request_id: request.request_id,
+          grant: onMachine.grant,
+          use_limit: context.useLimit,
+        })
+      : await platform.machine.requests.resolveKept(workspaceId, {
+          request_id: request.request_id,
+          verdict,
+          ...(onMachine.grant === undefined ? {} : { grant: onMachine.grant }),
+        });
   if (!resolved.ok) return verdictRefused(context, onMachine.action, resolved, { verdict, notice });
   context.progress.state = { ...context.progress.state, snapshot: resolved.body.snapshot };
   return { kind: verdict, telling: tellAgent(platform, request, notice, resolution) };
@@ -366,6 +377,8 @@ async function grantAndResolve(context: ApprovalContext, granted: GrantedRequest
   // requests/<id>/resolve route, in phase 14 of specs/web-desktop-consolidation/spec.md, once every machine keeps and
   // answers its own requests.
   if (!context.isKeptOnMachine) {
+    if (context.useLimit !== null)
+      throw new Error("Only a machine that keeps its requests grants one for a number of requests.");
     const grantKey = JSON.stringify([grant.account, grant.permissions]);
     if (progress.grantKey !== grantKey) {
       const written = await platform.machine.policy.grant(workspaceId, grant);
@@ -517,7 +530,8 @@ export async function approvePredefinedRequest(
     grantAction: approvalGrantAction(detail.display_name),
     routeAction: approvalRouteAction(detail.display_name),
     messageFor: (proxy) =>
-      predefinedGrantedMessage(detail.display_name, permissions, account) + proxyNoteFor(proxy, serviceLabel),
+      predefinedGrantedMessage(detail.display_name, permissions, account, context.useLimit) +
+      proxyNoteFor(proxy, serviceLabel),
   });
 }
 

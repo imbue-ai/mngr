@@ -167,6 +167,41 @@ second gateway URL or a different agent skill.
    `remote-execution`, `workspace`, `accounts`) is granted by
    `POST /requests/<id>/grant`, whose handler writes the grant, records the
    verdict and sends the notice itself.
+   **Allow once.** The dialog of a request for a predefined service has a
+   third, quieter answer beside Deny and Approve: **Allow once** ("Sign in &
+   allow once" where Approve would sign in). It runs the same steps as
+   Approve, with whatever the dialog has selected, and differs in the last
+   one: the front end sends the machine's doorway `requests/grant-limited`
+   with a `use_limit` of 1 in place of `requests/resolve`. The machine gives
+   the request the verdict `GRANTED` and keeps the grant beside its policy
+   (`limited_grants.json`), which it does not change. The grant lets one
+   request through that the policy would have refused and is then removed,
+   so the next one is refused and the agent asks again. A request the
+   standing permissions already allow takes nothing from it, and neither
+   does the handshake a scope's implicit permissions cover. The one use is
+   taken when the request is let through: a request the service then fails
+   has taken it, and so has a dry run, which the notice tells the agent.
+   Signing in, a registered proxy route and the account's credentials stay,
+   as after any approval.
+
+   The workspace's Permissions tab shows a grant that has not been used as
+   a badge beside the switch of the permission it is for, while that switch
+   is off: "Allowed once" (or "Allowed N more times" where several such
+   grants add up). The badge sits in the column of switches because that is
+   the column read for what is allowed, and a switch that is off would
+   otherwise say that nothing is; pointing at it says that the next request
+   goes through although the switch is off. It is read from the snapshot's
+   `limited_grants`, so it is as current as the tab's last read of the
+   machine. A permission whose switch is on shows none, since the standing
+   permission already covers it. Revoking the
+   account's access there, or signing it out, removes a grant that was not
+   used.
+
+   The answer is offered only where the machine keeps its own requests and
+   its doorway names `requests.grant-limited`: a machine that runs no
+   doorway, one from before the operation, and a request to create a
+   connection get Deny and Approve alone. How the doorway counts is in
+   `libs/doorway/README.md` ("A grant for a number of requests").
 7. **User denies.** For a third-party request the front end sends
    `requests.resolve` alone, with the verdict `DENIED` and its notice; for a
    request for a computer's own feature, `POST /requests/<id>/deny`. Either
@@ -204,7 +239,7 @@ client chooses between the two from the operations the machine's status names.
 
 | Operation | What it does |
 |---|---|
-| `GET snapshot` | What the machine holds, without any credential: its stored accounts, its grants for third-party services, the permissions for a computer's own features and for the Studio API, each service's route, and whether its policy is in the format this build writes |
+| `GET snapshot` | What the machine holds, without any credential: its stored accounts, its grants for third-party services, the ones among them that hold for a number of requests, the permissions for a computer's own features and for the Studio API, each service's route, and whether its policy is in the format this build writes |
 | `GET catalog` | What the machine's latchkey supports: each service's scopes and permissions, how an account of it is connected, and the registration of a service the machine registered itself |
 | `POST credentials/add` | Stores typed values as one account of one service, and checks that it works |
 | `POST credentials/clear` | Signs one account out, removes its grants, and removes a registered service with its last account |
@@ -215,8 +250,10 @@ client chooses between the two from the operations the machine's status names.
 A doorway of a machine that keeps its own requests serves more:
 `POST policy/route` (where one service's requests leave from), which the
 backend answers too, for a machine whose doorway does not name it (the table
-of the backend's own routes below); `GET requests` and
-`POST requests/resolve`, which have no twin in the backend (see
+of the backend's own routes below); `GET requests`,
+`POST requests/resolve` and `POST requests/grant-limited` (a grant that
+holds for a number of requests, which "Allow once" sends), which have no
+twin in the backend (see
 [A machine that keeps its own policy and requests](#a-machine-that-keeps-its-own-policy-and-requests)); and on a machine
 `POST devices/announce`, which `mngr latchkey forward` calls, and
 `GET devices`. A machine's own doorway also serves

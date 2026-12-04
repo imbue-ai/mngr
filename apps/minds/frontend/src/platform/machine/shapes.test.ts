@@ -64,6 +64,7 @@ const ANSWER_SHAPES: Readonly<Record<string, Shape<unknown>>> = {
   "policy/route": isMaybeSnapshotAnswer,
   requests: isMachineRequestsAnswer,
   "requests/resolve": isMachineRequestResolveAnswer,
+  "requests/grant-limited": isMachineRequestResolveAnswer,
   "browser-state/export": isBrowserStateExportAnswer,
   "browser-state/import": isBrowserStateImportAnswer,
   update: isMachineUpdate,
@@ -230,6 +231,15 @@ describe("the shape of a snapshot", () => {
   it("reads a snapshot, and one that says more than this build reads", () => {
     expect(isMachineSnapshot(machineSnapshot())).toBe(true);
     expect(isMachineSnapshot({ ...machineSnapshot(), grants_before_split: [] })).toBe(true);
+  });
+
+  it("reads the grants that hold for a number of requests, and refuses one that names no number", () => {
+    const limited = { scope: "slack-api", account: "", permissions: ["slack-chat-write"], remaining_uses: 1 };
+
+    expect(isMachineSnapshot(machineSnapshot({ limited_grants: [limited] }))).toBe(true);
+    expect(isMachineSnapshot({ ...machineSnapshot(), limited_grants: [{ ...limited, remaining_uses: "1" }] })).toBe(
+      false,
+    );
   });
 
   it("refuses one that lacks a member or holds one of another type", () => {

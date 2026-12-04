@@ -94,6 +94,15 @@ class SnapshotGrant(FrozenModel):
     permissions: tuple[str, ...] = Field(description="Every permission the rule holds, in the policy's order")
 
 
+class SnapshotLimitedGrant(FrozenModel):
+    """One grant for a third-party service that holds for a number of requests."""
+
+    scope: str = Field(description="The scope the grant is for, as the catalog names it")
+    account: str = Field(description="The account the grant is gated on")
+    permissions: tuple[str, ...] = Field(description="The permissions that were chosen")
+    remaining_uses: int = Field(description="How many more requests the grant lets through")
+
+
 class SnapshotOwnPermission(FrozenModel):
     """One permission for a computer's own feature or for the Studio API."""
 
@@ -117,6 +126,9 @@ class MachineSnapshot(FrozenModel):
     policy_format: PolicyFormatState = Field(description="How the policy's format compares with this build's")
     accounts: tuple[SnapshotAccount, ...] = Field(description="Every stored account, by service and then account")
     grants: tuple[SnapshotGrant, ...] = Field(description="Every third-party grant, in the policy's order")
+    limited_grants: tuple[SnapshotLimitedGrant, ...] = Field(
+        description="The grants that hold for a number of requests; always empty here, since only a doorway keeps any"
+    )
     own_permissions: tuple[SnapshotOwnPermission, ...] = Field(
         description="The granted ones in the rule's order, then the ones only defined, by name"
     )
@@ -278,6 +290,7 @@ def build_machine_snapshot(
             SnapshotGrant(scope=grant.scope, account=grant.account, permissions=grant.permissions)
             for grant in list_account_grants(config)
         ),
+        limited_grants=(),
         own_permissions=build_own_permissions(config),
         routes=tuple(
             SnapshotRoute(service=service, route=route_by_service_name[service].hops)

@@ -348,6 +348,9 @@ export function PredefinedPermissionDetailView(): m.Component<PredefinedPermissi
         // (and for AWS and the like never contradicts the credential form
         // right below the button).
         approveLabel: model.isBrowserSignInPending() ? "Sign in & approve" : "Approve",
+        ...(model.isOnceOffered()
+          ? { onceLabel: model.isBrowserSignInPending() ? "Sign in & allow once" : "Allow once" }
+          : {}),
         // Read off the live selection, like the label, so credentials typed
         // in instead of a sign-in never get a browser promised.
         progressLabel: model.isBrowserSignInPending()

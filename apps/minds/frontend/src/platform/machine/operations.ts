@@ -25,6 +25,7 @@ export const OPERATION_NAMES = [
   "policy.route",
   "requests",
   "requests.resolve",
+  "requests.grant-limited",
   "browser-state.export",
   "browser-state.import",
   "update",
@@ -98,6 +99,17 @@ export interface SnapshotGrant {
   readonly permissions: readonly string[];
 }
 
+/** One grant for a third-party service that holds for a number of requests,
+ * which a machine keeps beside its policy and is no part of `grants`. */
+export interface SnapshotLimitedGrant {
+  readonly scope: string;
+  readonly account: string;
+  /** The permissions that were chosen, without the scope's implicit ones. */
+  readonly permissions: readonly string[];
+  /** How many more requests the grant lets through. */
+  readonly remaining_uses: number;
+}
+
 /** One grant for a computer's own feature or for the Studio API, by the name
  * the policy knows it by. `src/machine/ownPermissions.ts` reads what it means. */
 export interface SnapshotOwnPermission {
@@ -126,6 +138,8 @@ export interface MachineSnapshot {
   readonly policy_format: PolicyFormatState | string;
   readonly accounts: readonly SnapshotAccount[];
   readonly grants: readonly SnapshotGrant[];
+  /** Absent from a doorway that keeps no such grant yet, which holds none. */
+  readonly limited_grants?: readonly SnapshotLimitedGrant[];
   /** Empty on a machine whose computers each keep their own grants
    * (`computer.deviceGrants`). */
   readonly own_permissions: readonly SnapshotOwnPermission[];
@@ -452,6 +466,15 @@ export interface MachineRequestResolveBody {
 /** The machine as the verdict left it. The answer names the verdict the
  * request has beside it, which is the one that was sent. */
 export type MachineRequestResolveAnswer = SnapshotAnswer;
+
+/** What a machine that keeps its requests takes to grant one for a number of
+ * requests: the verdict is `GRANTED`, and the grant lets `use_limit` requests
+ * through and is never written into the machine's policy. */
+export interface MachineRequestGrantLimitedBody {
+  readonly request_id: string;
+  readonly grant: PolicyGrantBody;
+  readonly use_limit: number;
+}
 
 /** Whether a machine's owner wants a browser kept on it between sign-ins.
  * `UNSET` is a machine whose owner was never asked. */

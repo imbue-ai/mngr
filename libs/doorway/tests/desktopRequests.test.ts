@@ -15,6 +15,7 @@ import { RequestStore } from '../src/requests/store.js';
 import type { RunningDesktopDoorway } from '../src/running.js';
 import type { DoorwayStatus } from '../src/status.js';
 import {
+  addDesktopHost,
   closeAfterTest,
   DESKTOP_DEVICE_ID,
   DESKTOP_GATEWAY_PASSWORD,
@@ -38,6 +39,7 @@ import {
   storeBearerToken,
   type DesktopLayout,
   type HttpAnswer,
+  type KnownHost,
   type OperationAnswer,
 } from './support.js';
 
@@ -48,13 +50,6 @@ const MACHINE_HOST = 'host-with-a-machine';
 const ACCOUNT = 'alice@example.com';
 const SHARED_PATH = join(tmpdir(), 'doorway-shared-48213');
 const CHANGED_PERMISSION = 'latchkey-self-permission-requests-changed';
-
-interface KnownHost {
-  readonly hostId: string;
-  readonly policyPath: string;
-  /** The token a caller held to this host's policy presents. */
-  readonly token: string;
-}
 
 interface StartedDesktop {
   readonly layout: DesktopLayout;
@@ -90,16 +85,14 @@ function machineHostPolicy(): JsonObject {
  * say its requests changed.
  */
 async function addHost(layout: DesktopLayout, hostId: string, isMachine = false): Promise<KnownHost> {
-  const hostDirectory = join(layout.configuration.hostsDirectory, hostId);
-  mkdirSync(hostDirectory, { recursive: true });
-  const policyPath = join(hostDirectory, 'latchkey_permissions.json');
-  writeFileSync(policyPath, JSON.stringify(isMachine ? machineHostPolicy() : agentBaselinePolicy()));
-  writeFileSync(join(hostDirectory, 'permissions-format-version'), '1\n');
+  const host = await addDesktopHost(layout, hostId, isMachine ? machineHostPolicy() : agentBaselinePolicy());
   if (isMachine) {
-    writeFileSync(join(hostDirectory, 'machine_encryption_key'), 'the-key-of-that-machine\n');
+    writeFileSync(
+      join(layout.configuration.hostsDirectory, hostId, 'machine_encryption_key'),
+      'the-key-of-that-machine\n'
+    );
   }
-  const { latchkeyDirectory, encryptionKey } = layout.configuration;
-  return { hostId, policyPath, token: await mintPermissionsToken(latchkeyDirectory, encryptionKey, policyPath) };
+  return host;
 }
 
 async function startDesktopWithHosts(): Promise<StartedDesktop & { readonly local: KnownHost; readonly machine: KnownHost }> {

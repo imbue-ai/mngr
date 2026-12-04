@@ -33,6 +33,7 @@ function makeLocation(): PolicyLocation {
     rulesPath: join(directory, 'proxyRules.json'),
     formatVersion: 1,
     grantsBeforeSplitPath: null,
+    limitedGrantsPath: join(directory, 'limited_grants.json'),
   };
 }
 

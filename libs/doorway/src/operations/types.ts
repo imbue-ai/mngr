@@ -51,6 +51,7 @@ export const OPERATION_NAMES = [
   'policy.route',
   'requests',
   'requests.resolve',
+  'requests.grant-limited',
   'browser-state.export',
   'browser-state.import',
   'devices.announce',
@@ -137,6 +138,19 @@ export interface SnapshotGrant {
 }
 
 /**
+ * One grant for a third-party service that holds for a number of requests,
+ * which is kept beside the policy and is no part of `grants`.
+ */
+export interface SnapshotLimitedGrant {
+  readonly scope: string;
+  readonly account: string;
+  /** The permissions that were chosen, without the scope's implicit ones. */
+  readonly permissions: readonly string[];
+  /** How many more requests the grant lets through. */
+  readonly remaining_uses: number;
+}
+
+/**
  * One permission of the rule for the gateway's own routes that is not part of
  * the baseline: a grant for a computer's own feature or for the Studio API.
  */
@@ -166,6 +180,8 @@ export interface MachineSnapshot {
   readonly accounts: readonly SnapshotAccount[];
   /** In the order the policy lists the rules. */
   readonly grants: readonly SnapshotGrant[];
+  /** In the order they were granted. */
+  readonly limited_grants: readonly SnapshotLimitedGrant[];
   /** The granted ones in the order the rule lists them, then the ones only defined, sorted by name. */
   readonly own_permissions: readonly SnapshotOwnPermission[];
   /** Sorted by service. */
@@ -437,6 +453,18 @@ export interface RequestsResolveBody {
 
 export interface RequestsResolveAnswer extends SnapshotAnswer {
   readonly verdict: RequestVerdictValue;
+}
+
+/**
+ * Grants a `predefined` or `custom-service` request for a number of requests:
+ * the verdict is `GRANTED`, and the grant is kept beside the policy and never
+ * written into it.
+ */
+export interface RequestsGrantLimitedBody {
+  readonly request_id: string;
+  readonly grant: PolicyGrantBody;
+  /** How many requests the grant lets through. */
+  readonly use_limit: number;
 }
 
 /** A `REQUEST_RESOLVED` refusal carries the verdict the request already has. */

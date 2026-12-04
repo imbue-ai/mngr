@@ -19,7 +19,7 @@ describe('building a gateway', () => {
     writeFileSync(join(directory, 'plugins'), 'not a directory');
 
     const result = await buildGateway(
-      { directory, variables: variablesOf(directory), maxBodySizeBytes: 1024, extensions: [] },
+      { directory, variables: variablesOf(directory), maxBodySizeBytes: 1024, extensions: [], checkRefused: null },
       createRecordingLogger()
     );
 

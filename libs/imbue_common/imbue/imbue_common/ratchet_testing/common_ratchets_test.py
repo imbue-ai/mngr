@@ -8,10 +8,12 @@ import pytest
 from imbue.imbue_common.ratchet_testing.common_ratchets import PREVENT_BARE_TMUX_TARGETS
 from imbue.imbue_common.ratchet_testing.common_ratchets import PREVENT_INLINE_IMPORTS
 from imbue.imbue_common.ratchet_testing.common_ratchets import PREVENT_TRAILING_COMMENTS
+from imbue.imbue_common.ratchet_testing.common_ratchets import PREVENT_YAML_USAGE
 from imbue.imbue_common.ratchet_testing.common_ratchets import check_ratchet_rule
 
 _BARE_TMUX_TARGET_PATTERN = re.compile(PREVENT_BARE_TMUX_TARGETS.pattern_string, re.MULTILINE)
 _INLINE_IMPORT_PATTERN = re.compile(PREVENT_INLINE_IMPORTS.pattern_string, re.MULTILINE)
+_YAML_USAGE_PATTERN = re.compile(PREVENT_YAML_USAGE.pattern_string, re.MULTILINE)
 
 
 def _commit_module(git_repo: Path, source: str) -> None:
@@ -176,3 +178,27 @@ def test_inline_import_rule_match_stops_at_the_end_of_the_import_line() -> None:
         "    import os",
         "    import sys",
     ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import yaml",
+        "settings = yaml.safe_load(text)",
+        'CONFIG_PATH = ROOT / "config.yaml"',
+        'OTHER_LOCK_PATH = ROOT / "my-lock.yaml"',
+    ],
+)
+def test_yaml_usage_rule_flags_a_yaml_library_and_a_yaml_file_of_the_projects_own(line: str) -> None:
+    assert _YAML_USAGE_PATTERN.search(line) is not None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'LOCKFILE_PATH = APP_ROOT / "pnpm-lock.yaml"',
+        "Bump the package.json dependency (and refresh pnpm-lock.yaml).",
+    ],
+)
+def test_yaml_usage_rule_ignores_the_name_of_pnpms_lockfile(line: str) -> None:
+    assert _YAML_USAGE_PATTERN.search(line) is None

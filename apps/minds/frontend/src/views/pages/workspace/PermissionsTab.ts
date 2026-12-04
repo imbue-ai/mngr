@@ -50,6 +50,7 @@ import type {
   WaitingPermissionRequest,
   WorkspacePermissionsView,
 } from "../../../machine/views";
+import { limitedGrantLabel, limitedGrantNote } from "../../../machine/wording";
 import type { PermissionsModel } from "../../../models/workspacePermissions";
 import type { ClientPermissionsModel } from "../../../models/clientPermissions";
 import {
@@ -715,6 +716,22 @@ function renderConnectionPanel(
                   ? m("p", { class: "type-helper text-tertiary mt-0.5" }, toggle.description)
                   : null,
               ]),
+              // Beside the switch, where the column is read for what is
+              // allowed: a switch that is off would otherwise say that nothing is.
+              toggle.limited_uses_left > 0
+                ? m(
+                    StatusBadge,
+                    {
+                      variant: "warn",
+                      size: "xs",
+                      extra: "ml-auto shrink-0 whitespace-nowrap cursor-help",
+                      tabindex: 0,
+                      "data-limited-grant": toggle.permission,
+                      "data-tooltip": limitedGrantNote(toggle.limited_uses_left),
+                    },
+                    limitedGrantLabel(toggle.limited_uses_left),
+                  )
+                : null,
               renderSwitch({
                 isGranted: toggle.is_granted,
                 isBusy: model.isRowBusy(rowKey),

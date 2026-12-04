@@ -14,6 +14,7 @@ import {
   findScope,
   grantedPermissionsOf,
   isExperimentalService,
+  limitedUsesLeftOf,
   routeOf,
   scopeInfosOf,
   storedAccountsOf,
@@ -74,7 +75,11 @@ export interface PermissionsViewContext {
   hasComputer: boolean;
 }
 
-function buildScopePanel(info: ScopeInfo, granted: ReadonlySet<string>): PermissionScopePanel {
+function buildScopePanel(
+  info: ScopeInfo,
+  granted: ReadonlySet<string>,
+  limitedUsesLeft: ReadonlyMap<string, number>,
+): PermissionScopePanel {
   return {
     scope: info.scope,
     heading: info.displayName,
@@ -85,6 +90,7 @@ function buildScopePanel(info: ScopeInfo, granted: ReadonlySet<string>): Permiss
         label: classified.label,
         description: info.descriptionByPermissionName.get(classified.permission) ?? "",
         is_granted: granted.has(classified.permission),
+        limited_uses_left: granted.has(classified.permission) ? 0 : (limitedUsesLeft.get(classified.permission) ?? 0),
       })),
     })),
     implicit_note: describeImplicitPermissions(info),
@@ -154,7 +160,13 @@ function connectionsOfService(
       is_connected: stored.includes(account),
       show_account_label: panelAccounts.length > 1,
       granted_count: grantedCount(snapshot, infos, account),
-      scopes: infos.map((info) => buildScopePanel(info, grantedPermissionsOf(snapshot, info.scope, account))),
+      scopes: infos.map((info) =>
+        buildScopePanel(
+          info,
+          grantedPermissionsOf(snapshot, info.scope, account),
+          limitedUsesLeftOf(snapshot, info.scope, account),
+        ),
+      ),
       sign_in: signIn,
       desktop_egress: desktopEgress,
       is_experimental: isExperimental,

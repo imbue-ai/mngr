@@ -105,6 +105,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null
@@ -278,6 +279,7 @@
           }
         ],
         "grants": [],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null
@@ -471,6 +473,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null
@@ -659,6 +662,7 @@
         "policy_format": "CURRENT",
         "accounts": [],
         "grants": [],
+        "limited_grants": [],
         "own_permissions": [
           {
             "name": "minds-file-server-write-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/projects",
@@ -817,6 +821,7 @@
         "policy_format": "CURRENT",
         "accounts": [],
         "grants": [],
+        "limited_grants": [],
         "own_permissions": [
           {
             "name": "minds-file-server-read-host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42:/home/me/notes",
@@ -1024,6 +1029,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [
           {
@@ -1307,6 +1313,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [
           {
@@ -1536,6 +1543,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null
@@ -1720,6 +1728,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null
@@ -1905,6 +1914,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null
@@ -2018,6 +2028,7 @@
         "policy_format": "CURRENT",
         "accounts": [],
         "grants": [],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null
@@ -2202,6 +2213,7 @@
             ]
           }
         ],
+        "limited_grants": [],
         "own_permissions": [],
         "routes": [],
         "grants_before_split": null

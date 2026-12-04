@@ -44,6 +44,8 @@ import {
   predefinedDeniedCannotSetUpMessage,
   predefinedDeniedMessage,
   predefinedDeniedNeedsBrowserSignInMessage,
+  limitedGrantLabel,
+  limitedGrantNote,
   predefinedGrantedMessage,
   removeRegistrationAction,
   requestAnsweredMessage,
@@ -696,6 +698,24 @@ describe("the notice an agent is sent for an answered request", () => {
   });
 });
 
+describe("what the Permissions tab says of a permission allowed for a number of requests", () => {
+  it("labels it once for one request, and by the number for more", () => {
+    expect(limitedGrantLabel(1)).toBe("Allowed once");
+    expect(limitedGrantLabel(3)).toBe("Allowed 3 more times");
+  });
+
+  it("says why a request goes through although the switch is off", () => {
+    expect(limitedGrantNote(1)).toBe(
+      "The next request that needs this permission goes through, although the switch is off. " +
+        "After that the agent has to ask again.",
+    );
+    expect(limitedGrantNote(3)).toBe(
+      "The next 3 requests that need this permission go through, although the switch is off. " +
+        "After that the agent has to ask again.",
+    );
+  });
+});
+
 describe("what an agent is told of a predefined request", () => {
   it("names the service and the permissions that were granted", () => {
     const message = predefinedGrantedMessage("Slack", ["slack-read-all", "slack-write-all"], DEFAULT_ACCOUNT);
@@ -704,6 +724,19 @@ describe("what an agent is told of a predefined request", () => {
       "Your permission request for Slack was granted with the following permissions: slack-read-all, slack-write-all.",
     );
     expect(message.toLowerCase()).toContain("granted");
+  });
+
+  it.each([
+    { useLimit: 1, count: "one request" },
+    { useLimit: 3, count: "3 requests" },
+  ])("says how many requests a grant holds for, and what counts as one: $count", ({ useLimit, count }) => {
+    const message = predefinedGrantedMessage("Slack", ["slack-chat-write"], DEFAULT_ACCOUNT, useLimit);
+
+    expect(message).toBe(
+      "Your permission request for Slack was granted with the following permissions: slack-chat-write. " +
+        `The grant holds for ${count} only: each request these permissions let through counts, ` +
+        "whether or not the service then answers it, and so does a dry run. Ask again when you need more.",
+    );
   });
 
   it("names the account a grant was made for, when it is a named one", () => {

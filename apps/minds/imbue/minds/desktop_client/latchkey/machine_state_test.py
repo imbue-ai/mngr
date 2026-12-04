@@ -188,10 +188,12 @@ def test_snapshot_is_written_with_the_field_names_of_the_contract() -> None:
         "policy_format",
         "accounts",
         "grants",
+        "limited_grants",
         "own_permissions",
         "routes",
         "grants_before_split",
     ]
+    assert snapshot.limited_grants == ()
     assert snapshot.grants_before_split is None
 
 

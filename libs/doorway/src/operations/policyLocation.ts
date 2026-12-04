@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import {
   DESKTOP_EGRESS_RULES_FILENAME,
   isSafeName,
+  LIMITED_GRANTS_FILENAME,
   MACHINE_ENCRYPTION_KEY_FILENAME,
   PERMISSIONS_FILENAME,
   PERMISSIONS_FORMAT_VERSION_FILENAME,
@@ -33,6 +34,7 @@ export function machinePolicyLocation(latchkeyDirectory: string): PolicyLocation
     formatVersion: MACHINE_POLICY_FORMAT_VERSION,
     // CLEANUP: the file goes in phase 14 of specs/web-desktop-consolidation, once every computer took its part of it.
     grantsBeforeSplitPath: join(latchkeyDirectory, GRANTS_BEFORE_SPLIT_FILENAME),
+    limitedGrantsPath: join(latchkeyDirectory, LIMITED_GRANTS_FILENAME),
   };
 }
 
@@ -87,6 +89,7 @@ export function hostPolicyLocation(hostsDirectory: string, hostId: string): Poli
     rulesPath: join(hostDirectory, DESKTOP_EGRESS_RULES_FILENAME),
     formatVersion: DESKTOP_POLICY_FORMAT_VERSION,
     grantsBeforeSplitPath: null,
+    limitedGrantsPath: join(hostDirectory, LIMITED_GRANTS_FILENAME),
   };
 }
 

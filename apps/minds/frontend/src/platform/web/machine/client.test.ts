@@ -1198,6 +1198,22 @@ describe("the requests group on the web", () => {
     ]);
   });
 
+  it("drops a request from what it lists as soon as the machine granted it for a number of requests", async () => {
+    const { machine, client, book } = await world();
+    machine.pending = [machineRequest()];
+    await client.requests.listKept(WORKSPACE_ID);
+
+    const granted = await client.requests.grantKeptLimited(WORKSPACE_ID, {
+      request_id: "req-1",
+      grant: { scope: "slack-api", account: "", permissions: ["slack-chat-read"] },
+      use_limit: 1,
+    });
+
+    expect(granted.ok).toBe(true);
+    expect(book.pending()).toEqual([]);
+    expect(machine.resolved).toMatchObject([{ request_id: "req-1", verdict: "GRANTED" }]);
+  });
+
   it.each([
     ["has a verdict another client gave first", "REQUEST_RESOLVED", true],
     ["is kept by the machine no more", "UNKNOWN_REQUEST", false],

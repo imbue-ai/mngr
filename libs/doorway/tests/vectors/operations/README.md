@@ -16,7 +16,7 @@ A file is `{ "cases": [...] }`, and a case names:
 - `operation`: the operation's path after `/doorway/v1/`, such as `policy/grant`.
   `snapshot`, `catalog`, `devices`, `requests` and `update` are sent with `GET`, and every other with `POST`.
   A path that names no operation is a case too, of how such a request is refused.
-- `only`: `"doorway"` for a case of what only a doorway serves: a `policy/route` that is carried out or refused for its route, `requests`, `requests/resolve`, `devices`, `devices/announce`, `browser-state/export`, `browser-state/import`, `update`, and a `policy/grant` that names a `proxy_device_id`.
+- `only`: `"doorway"` for a case of what only a doorway serves: a `policy/route` that is carried out or refused for its route, `requests`, `requests/resolve`, `requests/grant-limited`, `devices`, `devices/announce`, `browser-state/export`, `browser-state/import`, `update`, a `policy/grant` that names a `proxy_device_id`, and a `policy/revoke` or `credentials/clear` of an account that holds a grant for a number of requests.
   The backend's test passes such a case over, and the doorway's and the front end's run it.
   A case that does not name it is run against all three.
   The backend has a route of its own at `policy/route`, which answers another shape than a doorway's when it writes a route and the same refusal for a service that is not known, so that refusal is a case for all three.
@@ -27,7 +27,7 @@ A file is `{ "cases": [...] }`, and a case names:
   A file whose content is JSON is given as the JSON value, and any other as a string.
   A file that is not named does not exist.
   The files a case may name are `permissions.json`, `permissions-format-version`, `config.json` and `proxyRules.json`.
-  A case only a doorway is run against may also name a pending request (`permission_requests/v3/<request id>.json`), a verdict (`permission_requests/resolved/v1/<request id>.json`) and the record of a connected desktop (`devices/<device id>.json`).
+  A case only a doorway is run against may also name a pending request (`permission_requests/v3/<request id>.json`), a verdict (`permission_requests/resolved/v1/<request id>.json`), the grants that hold for a number of requests (`limited_grants.json`) and the record of a connected desktop (`devices/<device id>.json`).
   A machine keeps those records in a directory of their own, outside its latchkey directory, and `devices/` stands for it.
   In a file, the string `"<policy>"` stands for the path of the machine's policy, which a request and a verdict name as their `target`.
   A case of a machine's browser state may also name the owner's choice about one (`browser_state_choice`), as its text, and the state itself (`browser_state.json.enc`).

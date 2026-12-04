@@ -113,8 +113,20 @@ export function slackConnection(overrides: Partial<PermissionConnection> = {}): 
           {
             heading: "Chat",
             toggles: [
-              { permission: "slack-chat-read", label: "Read chat", description: "Read messages", is_granted: false },
-              { permission: "slack-chat-write", label: "Post messages", description: "", is_granted: true },
+              {
+                permission: "slack-chat-read",
+                label: "Read chat",
+                description: "Read messages",
+                is_granted: false,
+                limited_uses_left: 0,
+              },
+              {
+                permission: "slack-chat-write",
+                label: "Post messages",
+                description: "",
+                is_granted: true,
+                limited_uses_left: 0,
+              },
             ],
           },
         ],

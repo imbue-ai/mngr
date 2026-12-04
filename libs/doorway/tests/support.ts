@@ -17,6 +17,8 @@ import type { OperationHost } from '../src/operations/host.js';
 import { createOperationRuntime, createOwnerOperations } from '../src/operations/operations.js';
 import { machinePolicyLocation } from '../src/operations/policyLocation.js';
 import { createOwnerRequestListener, type OwnerRoute } from '../src/owner.js';
+import { agentBaselinePolicy } from '../src/policy/baseline.js';
+import type { JsonObject } from '../src/policy/json.js';
 import { machineSeedPolicy } from '../src/policy/machinePolicy.js';
 import { SerialQueue } from '../src/serialQueue.js';
 import type { RunningDesktopDoorway, RunningDoorway } from '../src/running.js';
@@ -433,15 +435,17 @@ export interface AgentServingMachine {
 /**
  * Start a machine whose doorway serves agents, under the policy it gives a
  * machine that has none. `prepare` runs once the machine's directory is there
- * and before its doorway starts.
+ * and before its doorway starts, and `curlPath` is the program its latchkey
+ * runs for curl.
  */
 export async function startAgentServingMachine(
-  prepare?: (layout: MachineLayout) => void
+  prepare?: (layout: MachineLayout) => void,
+  curlPath: string = writeStandInCurl(200)
 ): Promise<AgentServingMachine> {
   const bare = makeMachineLayout();
   const layout: MachineLayout = {
     ...bare,
-    configuration: { ...bare.configuration, latchkeyVariables: { LATCHKEY_CURL: writeStandInCurl(200) } },
+    configuration: { ...bare.configuration, latchkeyVariables: { LATCHKEY_CURL: curlPath } },
   };
   prepare?.(layout);
   const logger = createRecordingLogger();
@@ -538,6 +542,31 @@ export function readMachineKey(layout: MachineLayout): string {
 export function writeStandInCurl(statusCode: number, delaySeconds = 0): string {
   const path = join(makeTemporaryDirectory(), 'curl');
   writeFileSync(path, `#!/bin/sh\nsleep ${String(delaySeconds)}\nprintf '{"ok":true}\\n${String(statusCode)}'\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+/**
+ * A program that stands in for curl as the gateway runs it to send an
+ * agent's request to a service: it answers every request with a 200 and a
+ * JSON body. Latchkey hands curl its arguments in a config file, so the file
+ * the response's headers go to is read from the `-D` line of that file.
+ */
+export function writeStandInServiceCurl(): string {
+  const path = join(makeTemporaryDirectory(), 'curl');
+  writeFileSync(
+    path,
+    '#!/bin/sh\n' +
+      // The gateway hands a request's body over on the standard input.
+      'cat > /dev/null\n' +
+      'while [ "$#" -gt 1 ]; do\n' +
+      '  if [ "$1" = "--config" ]; then config="$2"; fi\n' +
+      '  shift\n' +
+      'done\n' +
+      `headers=$(sed -n 's/^-D "\\(.*\\)"$/\\1/p' "$config")\n` +
+      `printf 'HTTP/1.1 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n' > "$headers"\n` +
+      `printf '{"ok":true}'\n`
+  );
   chmodSync(path, 0o755);
   return path;
 }
@@ -656,6 +685,29 @@ export async function mintPermissionsToken(
 ): Promise<string> {
   const minted = await runLatchkey(directory, encryptionKey, ['gateway', 'create-jwt', permissionsPath]);
   return minted.stdout.trim();
+}
+
+/** A host the user's computer keeps a policy for. */
+export interface KnownHost {
+  readonly hostId: string;
+  readonly policyPath: string;
+  /** The token a caller held to this host's policy presents. */
+  readonly token: string;
+}
+
+/** Give the computer a policy for one host, stamped as this build writes it. */
+export async function addDesktopHost(
+  layout: DesktopLayout,
+  hostId: string,
+  policy: JsonObject = agentBaselinePolicy()
+): Promise<KnownHost> {
+  const hostDirectory = join(layout.configuration.hostsDirectory, hostId);
+  mkdirSync(hostDirectory, { recursive: true });
+  const policyPath = join(hostDirectory, 'latchkey_permissions.json');
+  writeFileSync(policyPath, JSON.stringify(policy));
+  writeFileSync(join(hostDirectory, 'permissions-format-version'), '1\n');
+  const { latchkeyDirectory, encryptionKey } = layout.configuration;
+  return { hostId, policyPath, token: await mintPermissionsToken(latchkeyDirectory, encryptionKey, policyPath) };
 }
 
 /** The encrypted file that holds `text` under a latchkey key, as base64: how a browser state travels. */

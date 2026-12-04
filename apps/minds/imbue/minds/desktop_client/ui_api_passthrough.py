@@ -141,7 +141,10 @@ _LEGACY_PATH_SEGMENT: Final[str] = "legacy"
 # A segment is a plain name. The doorway and curl both resolve a ``..`` segment, encoded or not,
 # before they route, so no segment that could be read as one is forwarded.
 _OWNER_PATH_SEGMENT_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_~-][A-Za-z0-9._~-]*")
-_REQUESTS_RESOLVE_PATH: Final[str] = f"{DOORWAY_OWNER_PATH_PREFIX}requests/resolve"
+# The operations that give a request its verdict. Granting one for a number of requests gives it one too.
+_VERDICT_PATHS: Final[frozenset[str]] = frozenset(
+    f"{DOORWAY_OWNER_PATH_PREFIX}{operation}" for operation in ("requests/resolve", "requests/grant-limited")
+)
 # The operations that register or remove a custom service. Clearing a registered service's last account removes it.
 _REGISTRATION_CHANGING_PATHS: Final[frozenset[str]] = frozenset(
     f"{DOORWAY_OWNER_PATH_PREFIX}{operation}"
@@ -547,7 +550,7 @@ def _read_requests_again_after_a_verdict(host_id: HostId, upstream_path: str, re
     reader = get_state().machine_requests_reader
     is_verdict_answered_by_doorway = (
         request.method == "POST"
-        and upstream_path == _REQUESTS_RESOLVE_PATH
+        and upstream_path in _VERDICT_PATHS
         and PASSTHROUGH_UPSTREAM_HEADER in response.headers
     )
     if reader is not None and is_verdict_answered_by_doorway:

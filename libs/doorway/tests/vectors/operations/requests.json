@@ -243,6 +243,7 @@
           "policy_format": "CURRENT",
           "accounts": [],
           "grants": [],
+          "limited_grants": [],
           "own_permissions": [],
           "routes": [],
           "grants_before_split": null
@@ -363,6 +364,7 @@
               ]
             }
           ],
+          "limited_grants": [],
           "own_permissions": [],
           "routes": [],
           "grants_before_split": null
@@ -487,6 +489,7 @@
           "policy_format": "CURRENT",
           "accounts": [],
           "grants": [],
+          "limited_grants": [],
           "own_permissions": [],
           "routes": [],
           "grants_before_split": null
@@ -573,6 +576,7 @@
           "policy_format": "CURRENT",
           "accounts": [],
           "grants": [],
+          "limited_grants": [],
           "own_permissions": [],
           "routes": [],
           "grants_before_split": null
@@ -865,6 +869,375 @@
           "effect": {},
           "created_at": "2026-11-28T09:15:00.000Z"
         }
+      }
+    },
+    {
+      "name": "Granting a request for a number of requests keeps its grant beside the policy, which stays as it is, records the verdict and removes the pending request",
+      "operation": "requests/grant-limited",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "grant": {
+          "scope": "slack-api",
+          "account": "hynek@imbue-ai",
+          "permissions": [
+            "slack-read-all"
+          ]
+        },
+        "use_limit": 1
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 200,
+      "answer": {
+        "snapshot": {
+          "catalog_version": "<any>",
+          "is_store_shared": false,
+          "policy_format": "CURRENT",
+          "accounts": [
+            {
+              "service": "slack",
+              "account": "hynek@imbue-ai",
+              "credential_type": "rawCurl"
+            }
+          ],
+          "grants": [],
+          "limited_grants": [
+            {
+              "scope": "slack-api",
+              "account": "hynek@imbue-ai",
+              "permissions": [
+                "slack-read-all"
+              ],
+              "remaining_uses": 1
+            }
+          ],
+          "own_permissions": [],
+          "routes": [],
+          "grants_before_split": null
+        },
+        "verdict": "GRANTED"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": null,
+        "limited_grants.json": {
+          "grants": [
+            {
+              "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+              "scope": "slack-api",
+              "account": "hynek@imbue-ai",
+              "permissions": [
+                "slack-read-all"
+              ],
+              "implicit_permissions": [],
+              "schemas": {
+                "slack-api:hynek@imbue-ai": {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/slack-api"
+                    },
+                    {
+                      "properties": {
+                        "customMetadata": {
+                          "type": "object",
+                          "properties": {
+                            "account": {
+                              "const": "hynek@imbue-ai"
+                            }
+                          },
+                          "required": [
+                            "account"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "customMetadata"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "remaining_uses": 1,
+              "granted_at": "2026-11-28T12:00:00.000Z"
+            }
+          ]
+        },
+        "permission_requests/resolved/v1/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "kind": "predefined",
+          "verdict": "GRANTED",
+          "resolved_at": "2026-11-28T12:00:00.000Z",
+          "target": "<policy>"
+        }
+      }
+    },
+    {
+      "name": "Granting a request for a number of requests that is no whole number from 1 to 1000 is refused, and the request stays pending",
+      "operation": "requests/grant-limited",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+        "grant": {
+          "scope": "slack-api",
+          "account": "hynek@imbue-ai",
+          "permissions": [
+            "slack-read-all"
+          ]
+        },
+        "use_limit": 0
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        }
+      },
+      "accounts_before": [
+        {
+          "service": "slack",
+          "account": "hynek@imbue-ai"
+        }
+      ],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e.json": {
+          "request_id": "0f3c5a7e9b1d4f6a8c0e2b4d6f8a1c3e",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To read the team's channels.",
+          "request_type": "predefined",
+          "payload": {
+            "scope": "slack-api",
+            "permissions": [
+              "slack-read-all"
+            ],
+            "account": null
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T09:15:00.000Z"
+        },
+        "limited_grants.json": null
+      }
+    },
+    {
+      "name": "Granting a request for a computer's feature for a number of requests is refused, and the request stays pending",
+      "operation": "requests/grant-limited",
+      "only": "doorway",
+      "now": "2026-11-28T12:00:00.000Z",
+      "body": {
+        "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+        "grant": {
+          "scope": "slack-api",
+          "account": "hynek@imbue-ai",
+          "permissions": [
+            "slack-read-all"
+          ]
+        },
+        "use_limit": 1
+      },
+      "files_before": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "permission_requests/v3/5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02.json": {
+          "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To run the project's tests on the laptop.",
+          "request_type": "remote-execution",
+          "payload": {
+            "program": "pytest"
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T10:30:00.000Z",
+          "devices": [
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+          ]
+        }
+      },
+      "accounts_before": [],
+      "status": 400,
+      "answer": {
+        "code": "BAD_REQUEST",
+        "error": "<any>",
+        "detail": "<any>"
+      },
+      "files_after": {
+        "permissions.json": {
+          "rules": [
+            {
+              "latchkey-self": [
+                "latchkey-self-create-permission-request",
+                "latchkey-self-delete-permission-request",
+                "latchkey-self-read-self-permissions",
+                "latchkey-self-read-available-permissions",
+                "latchkey-self-read-devices",
+                "minds-api-proxy-per-agent",
+                "minds-api-schema-read",
+                "minds-app-version-read",
+                "minds-api-timezone-read"
+              ]
+            }
+          ],
+          "schemas": {}
+        },
+        "permissions-format-version": "1",
+        "config.json": null,
+        "proxyRules.json": null,
+        "permission_requests/v3/5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02.json": {
+          "request_id": "5d2a8c4e6f0b4a1c9e3d7b5f1a8c6e02",
+          "agent_id": "agent-0123456789abcdef0123456789abcdef",
+          "rationale": "To run the project's tests on the laptop.",
+          "request_type": "remote-execution",
+          "payload": {
+            "program": "pytest"
+          },
+          "target": "<policy>",
+          "effect": {},
+          "created_at": "2026-11-28T10:30:00.000Z",
+          "devices": [
+            "host-3f9c2a7d5e8b4c1f9a6d0b3e7c5a1f42"
+          ]
+        },
+        "limited_grants.json": null
       }
     }
   ]

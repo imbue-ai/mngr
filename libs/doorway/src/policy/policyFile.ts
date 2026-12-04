@@ -38,6 +38,8 @@ export interface PolicyLocation {
    * was ever split, as on the user's own computer.
    */
   readonly grantsBeforeSplitPath: string | null;
+  /** Where the grants that hold for a number of requests are kept, which the policy's own file never holds. */
+  readonly limitedGrantsPath: string;
 }
 
 export type PolicyFormatState = 'CURRENT' | 'OLD' | 'NEWER';

@@ -13,7 +13,7 @@ import { LOAD_PERMISSIONS, machineFailure } from "../machine/wording";
 import type { MachineFailure } from "../machine/wording";
 import type { PlatformAdapter } from "../platform/adapter";
 import { THIRD_PARTY_REQUEST_KINDS } from "../platform/machine/operations";
-import type { PermissionRequest } from "../platform/machine/operations";
+import type { OperationName, PermissionRequest } from "../platform/machine/operations";
 import { refusalCodeOf } from "../platform/machine/sender";
 import type { JsonObject } from "../platform/result";
 import { readMachineState, readThisComputer } from "./machineState";
@@ -28,8 +28,15 @@ interface PendingRequest {
 }
 
 export type RequestMaterial =
-  /** A request for a third-party service, with the machine it would change. */
-  | ({ kind: "THIRD_PARTY"; state: MachineState; thisComputer: ThisComputer } & PendingRequest)
+  /** A request for a third-party service, with the machine it would change.
+   * `isLimitedGrantServed` says the machine can grant it for a number of
+   * requests, which is what "Allow once" asks of it. */
+  | ({
+      kind: "THIRD_PARTY";
+      state: MachineState;
+      thisComputer: ThisComputer;
+      isLimitedGrantServed: boolean;
+    } & PendingRequest)
   /** A request for a computer's own feature, with its dialog's content.
    * `otherDeviceIds` names the computers it was addressed to when this one is
    * none of them, and is null for a request this computer may approve.
@@ -68,6 +75,21 @@ function isThirdPartyRequest(request: PermissionRequest): boolean {
 
 const GONE_MESSAGE = "It may have expired, or it was opened from an old link.";
 
+const GRANT_LIMITED_OPERATION: OperationName = "requests.grant-limited";
+
+/** Whether the machine that keeps a request grants one for a number of
+ * requests. A machine whose status cannot be read is taken not to: the
+ * dialog then offers the approval every machine takes. */
+async function readIsLimitedGrantServed(
+  platform: PlatformAdapter,
+  workspaceId: string,
+  isKeptOnMachine: boolean,
+): Promise<boolean> {
+  if (!isKeptOnMachine) return false;
+  const status = await platform.machine.doorway.keptStatus(workspaceId);
+  return status.ok && status.body.operations.includes(GRANT_LIMITED_OPERATION);
+}
+
 /** Read one request and what its dialog is drawn from.
  *
  * A request its machine says is gone is shown as no longer available. Throws
@@ -105,9 +127,10 @@ export async function loadRequestMaterial(
     const otherDeviceIds = named === null || named.includes(deviceId) ? null : named;
     return { kind: "COMPUTER", request, detail, otherDeviceIds, isClientWithoutComputer: false, isKeptOnMachine };
   }
-  const [state, thisComputer] = await Promise.all([
+  const [state, thisComputer, isLimitedGrantServed] = await Promise.all([
     readMachineState(platform.machine, request.workspace_id),
     readThisComputer(platform),
+    readIsLimitedGrantServed(platform, request.workspace_id, isKeptOnMachine),
   ]);
   if (!state.ok)
     return {
@@ -116,5 +139,5 @@ export async function loadRequestMaterial(
       failure: machineFailure(LOAD_PERMISSIONS, state, gettingCurrent),
       isKeptOnMachine,
     };
-  return { kind: "THIRD_PARTY", request, state: state.body, thisComputer, isKeptOnMachine };
+  return { kind: "THIRD_PARTY", request, state: state.body, thisComputer, isLimitedGrantServed, isKeptOnMachine };
 }

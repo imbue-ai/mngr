@@ -134,6 +134,7 @@ interface ShellAttrs {
   credentialEntrySwitch?: m.Children;
   footer?: m.Children;
   approveLabel?: string;
+  onceLabel?: string;
   progressLabel: string;
   body: m.Children;
 }
@@ -379,6 +380,18 @@ describe("PredefinedPermissionDetailView account states", () => {
 
   it("says plain Approve once an account is signed in", () => {
     expect(renderShell(makeModel(), DETAIL).approveLabel).toBe("Approve");
+  });
+
+  it("offers the once-only answer where the model offers it, worded as Approve is", () => {
+    const signedIn = makeModel();
+    signedIn.isOnceOffered = () => true;
+    const firstConnection = withChoices([NEW_ACCOUNT]);
+    const signingIn = makeModel(firstConnection);
+    signingIn.isOnceOffered = () => true;
+
+    expect(renderShell(signedIn, DETAIL).onceLabel).toBe("Allow once");
+    expect(renderShell(signingIn, firstConnection).onceLabel).toBe("Sign in & allow once");
+    expect(renderShell(makeModel(), DETAIL).onceLabel).toBeUndefined();
   });
 
   it("says Approve will sign in once the picker is on 'Add account'", () => {

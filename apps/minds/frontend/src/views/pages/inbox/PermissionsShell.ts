@@ -150,6 +150,10 @@ export interface PermissionsShellAttrs {
   /** Approve's wording, when the kind wants to say what approving will do
    * (a first connection signs in before it grants). Defaults to "Approve". */
   approveLabel?: string;
+  /** The wording of the quieter answer beside Approve, which grants for one
+   * request and leaves the standing permissions as they are. Absent for a
+   * dialog that does not offer it. */
+  onceLabel?: string;
   /** Notice shown while an approval is running (kind-specific copy). */
   progressLabel: string;
   body: m.Children;
@@ -170,12 +174,16 @@ export function PermissionsShell(): m.Component<PermissionsShellAttrs> {
         progressLabel,
         body,
         footer,
+        onceLabel,
       } = vnode.attrs;
       const approveLabel = vnode.attrs.approveLabel ?? "Approve";
       // A credential form with no inputs is a dead end (Imbue Studio cannot work out
       // what to ask for), so Approve goes away entirely.
       const manualPrompt = model.manualCredentialsPrompt();
       const isApproveHidden = manualPrompt !== null && manualPrompt.parameters.length === 0;
+      // The busy wording goes on the answer that is running, so an approval
+      // for one request never reads as the standing one.
+      const isOnceRunning = model.isOnceApprovalRunning();
       return m("div", { class: "flex flex-col gap-4" }, [
         // The asking machine is named in the popup's eyebrow, so the header is
         // just the marked square and what is being asked for.
@@ -209,8 +217,9 @@ export function PermissionsShell(): m.Component<PermissionsShellAttrs> {
         manualCredentialsForm(model),
         credentialEntrySwitch ?? null,
         body,
-        // Right-aligned, Deny then Approve, each in its answer's color. Gone
-        // with the request: once it has left the pending set nothing answers it.
+        // Right-aligned, Deny then Approve, each in its answer's color, with
+        // the once-only answer before them in a neutral fill. Gone with the
+        // request: once it has left the pending set nothing answers it.
         model.isRequestGone ? null : m("div", { class: "flex items-center justify-end gap-2" }, [
           // A sign-in the user gave up on is ended from here: the browser it
           // waits on may be long gone, and the approval waits for as long as
@@ -222,6 +231,18 @@ export function PermissionsShell(): m.Component<PermissionsShellAttrs> {
                 "Cancel",
               )
             : null,
+          isApproveHidden || onceLabel === undefined
+            ? null
+            : m(
+                Button,
+                {
+                  variant: "soft",
+                  id: "permissions-approve-once-btn",
+                  disabled: !model.isApproveAllowed(),
+                  onclick: () => void model.approveOnce(),
+                },
+                isOnceRunning ? [m(Spinner, { size: "sm", extra: "mr-1.5" }), "Allowing…"] : onceLabel,
+              ),
           m(
             Button,
             {
@@ -242,7 +263,7 @@ export function PermissionsShell(): m.Component<PermissionsShellAttrs> {
                   disabled: !model.isApproveAllowed(),
                   onclick: () => void model.approve(),
                 },
-                model.isApproveBusy
+                model.isApproveBusy && !isOnceRunning
                   ? [m(Spinner, { size: "sm", tone: "inverse", extra: "mr-1.5" }), "Approving…"]
                   : approveLabel,
               ),

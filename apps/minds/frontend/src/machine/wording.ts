@@ -834,15 +834,37 @@ export function resolutionNotice(message: string, resolution: ResolutionWord, re
   return `${message} (resolution: ${resolution}, request_id: ${requestId})`;
 }
 
+/** The badge the Permissions tab draws beside the switch of a permission
+ * that is off and that "Allow once" answers still let `usesLeft` requests
+ * through for. */
+export function limitedGrantLabel(usesLeft: number): string {
+  return usesLeft === 1 ? "Allowed once" : `Allowed ${String(usesLeft)} more times`;
+}
+
+/** What that badge says when it is pointed at: the switch beside it reads as
+ * off, so this says why a request still goes through. */
+export function limitedGrantNote(usesLeft: number): string {
+  const requests = usesLeft === 1 ? "The next request that needs" : `The next ${String(usesLeft)} requests that need`;
+  const goes = usesLeft === 1 ? "goes" : "go";
+  return `${requests} this permission ${goes} through, although the switch is off. After that the agent has to ask again.`;
+}
+
+/** `useLimit` is the number of requests a grant holds for, or null for one that stands. */
 export function predefinedGrantedMessage(
   displayName: string,
   grantedPermissions: readonly string[],
   account: string,
+  useLimit: number | null = null,
 ): string {
   const accountClause = account === DEFAULT_ACCOUNT ? "" : ` for account '${account}'`;
-  return (
+  const granted =
     `Your permission request for ${displayName} was granted${accountClause} with the ` +
-    `following permissions: ${grantedPermissions.join(", ")}.`
+    `following permissions: ${grantedPermissions.join(", ")}.`;
+  if (useLimit === null) return granted;
+  const requestCount = useLimit === 1 ? "one request" : `${String(useLimit)} requests`;
+  return (
+    `${granted} The grant holds for ${requestCount} only: each request these permissions let through counts, ` +
+    "whether or not the service then answers it, and so does a dry run. Ask again when you need more."
   );
 }
 

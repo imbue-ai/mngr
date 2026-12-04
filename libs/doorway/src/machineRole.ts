@@ -9,7 +9,7 @@ import type { MachineGatewayControl } from './documents/context.js';
 import { DocumentDispatcher, isDocumentName } from './documents/dispatch.js';
 import { describeError, MachineFileError } from './errors.js';
 import { loadMachineExtensions } from './extensions/load.js';
-import { buildGateway, GATEWAY_STOP_DEADLINE_MILLISECONDS } from './gateway.js';
+import { buildGateway, GATEWAY_STOP_DEADLINE_MILLISECONDS, type RefusedRequestCheck } from './gateway.js';
 import {
   BodyTooLargeError,
   boundPortOf,
@@ -29,7 +29,7 @@ import {
   createSocketOnlyOperations,
   listOperationNames,
 } from './operations/operations.js';
-import { machinePolicyLocation } from './operations/policyLocation.js';
+import { isSamePolicyFile, machinePolicyLocation } from './operations/policyLocation.js';
 import type { OperationRuntime } from './operations/runtime.js';
 import {
   CREDENTIAL_STORE_FILENAME,
@@ -61,6 +61,7 @@ import { writePolicyFormatStamp, type PolicyLocation } from './policy/policyFile
 import { createMachineAgentExtension } from './requests/agentRoutes.js';
 import { DesktopSignal } from './requests/desktopSignal.js';
 import { adoptFiledRequests } from './requests/filedRequests.js';
+import { createLimitedGrantCheck } from './requests/limitedGrantCheck.js';
 import type { RunningDoorway } from './running.js';
 import { SerialQueue } from './serialQueue.js';
 import type { AudienceResolution } from './signed/profile.js';
@@ -123,6 +124,7 @@ class MachineGateway implements MachineGatewayControl {
   private readonly configuration: MachineConfiguration;
   private readonly logger: Logger;
   private readonly extensions: readonly Extension[];
+  private readonly checkRefused: RefusedRequestCheck;
   private readonly reportAgentListener: (status: AgentListenerStatus) => void;
   private serving: ServingGateway | null = null;
   private agentListener: AgentListenerStatus = { state: 'NOT_SERVING', reason: 'KEY_MISSING' };
@@ -135,11 +137,13 @@ class MachineGateway implements MachineGatewayControl {
     configuration: MachineConfiguration,
     logger: Logger,
     extensions: readonly Extension[],
+    checkRefused: RefusedRequestCheck,
     reportAgentListener: (status: AgentListenerStatus) => void
   ) {
     this.configuration = configuration;
     this.logger = logger;
     this.extensions = extensions;
+    this.checkRefused = checkRefused;
     this.reportAgentListener = reportAgentListener;
   }
 
@@ -279,6 +283,7 @@ class MachineGateway implements MachineGatewayControl {
         },
         maxBodySizeBytes: this.configuration.maxBodySizeBytes,
         extensions: this.extensions,
+        checkRefused: this.checkRefused,
       },
       this.logger
     );
@@ -510,6 +515,9 @@ export async function startMachineDoorway(configuration: MachineConfiguration, l
     configuration,
     logger,
     [createMachineAgentExtension(runtime, policyLocation.permissionsPath), ...(await loadMachineExtensions())],
+    createLimitedGrantCheck(runtime, (policyPath) =>
+      isSamePolicyFile(policyPath, policyLocation.permissionsPath) ? policyLocation : null
+    ),
     reportHealth
   );
   // The signed listener carries the status, which describes that listener, so

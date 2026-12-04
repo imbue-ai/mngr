@@ -33,6 +33,7 @@ import type { ButtonVariant } from "../components/constants";
 const BUTTON_VARIANTS: ButtonVariant[] = [
   "primary",
   "secondary",
+  "soft",
   "danger",
   "danger-soft",
   "success",

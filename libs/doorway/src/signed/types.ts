@@ -141,6 +141,7 @@ export const SIGNED_OPERATION_PATHS = [
   '/doorway/v1/policy/route',
   '/doorway/v1/requests',
   '/doorway/v1/requests/resolve',
+  '/doorway/v1/requests/grant-limited',
   '/doorway/v1/browser-state/export',
   '/doorway/v1/browser-state/import',
   '/doorway/v1/update',

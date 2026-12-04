@@ -50,6 +50,7 @@ describe("warmRequestDetail", () => {
         isCommandExecutionAllowed: false,
         isFolderSyncSupported: true,
       },
+      isLimitedGrantServed: false,
       isKeptOnMachine: false,
     });
     expect(sent.map((request) => request.path)).toEqual(
