@@ -24,7 +24,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rsync \
     tini \
     tmux \
-    unison \
     util-linux \
     wget \
     xxd \
@@ -63,6 +62,42 @@ RUN export RESTIC_VERSION=0.18.1 && \
     rm -f /tmp/restic.bz2 && \
     chmod 0755 /usr/local/bin/restic && \
     restic version
+
+# unison for `mngr pair`: 2.54.0, the version mngr installs on a remote host too
+# (REMOTE_UNISON_VERSION in libs/mngr_pair/imbue/mngr_pair/remote.py; keep the
+# version and the binary tarball's SHA256 in sync). On x86_64 it is that same
+# static release build, whose tarball also carries unison-fsmonitor. Upstream
+# publishes no Linux binary for any other architecture, so elsewhere both are
+# built from the release source (a few seconds with Debian's OCaml, which is
+# removed again in the same layer). The distro package is 2.53 with no
+# fsmonitor, below the floor mngr pair enforces.
+RUN export UNISON_VERSION=2.54.0 && \
+    export UNISON_BINARY_SHA256=d279dff18682c909d3ddb0b280ab151229b4798b9399b1d227084da424337d24 && \
+    export UNISON_SOURCE_SHA256=0f14154611a2dfebb8c229be85ceda29a750eace4fb75d06e0d43fe5b58a6e87 && \
+    ARCH=$(uname -m) && \
+    if [ "$ARCH" = x86_64 ]; then \
+        UNISON_URL="https://github.com/bcpierce00/unison/releases/download/v${UNISON_VERSION}/unison-${UNISON_VERSION}-ubuntu-22.04-x86_64-static.tar.gz" ; \
+        UNISON_SHA256=$UNISON_BINARY_SHA256 ; \
+    else \
+        UNISON_URL="https://github.com/bcpierce00/unison/archive/refs/tags/v${UNISON_VERSION}.tar.gz" ; \
+        UNISON_SHA256=$UNISON_SOURCE_SHA256 ; \
+    fi && \
+    for attempt in 1 2 3 4 5; do \
+        curl -fsSL --retry 3 --retry-delay 5 --retry-connrefused "$UNISON_URL" -o /tmp/unison.tar.gz && break ; \
+        echo "unison download attempt $attempt failed, retrying in $((attempt * 5))s..." ; \
+        sleep $((attempt * 5)) ; \
+    done && \
+    echo "${UNISON_SHA256}  /tmp/unison.tar.gz" | sha256sum -c - && \
+    mkdir -p /tmp/unison && tar -xzf /tmp/unison.tar.gz -C /tmp/unison --strip-components=1 && \
+    if [ "$ARCH" != x86_64 ]; then \
+        apt-get update && apt-get install -y --no-install-recommends ocaml && \
+        make -C /tmp/unison -j"$(nproc)" tui fsmonitor && \
+        mkdir -p /tmp/unison/bin && cp /tmp/unison/src/unison /tmp/unison/src/unison-fsmonitor /tmp/unison/bin/ && \
+        apt-get purge -y ocaml && apt-get autoremove -y --purge && rm -rf /var/lib/apt/lists/* ; \
+    fi && \
+    install -m 0755 /tmp/unison/bin/unison /tmp/unison/bin/unison-fsmonitor /usr/local/bin/ && \
+    rm -rf /tmp/unison /tmp/unison.tar.gz && \
+    unison -version && unison-fsmonitor -version
 
 # Install ttyd binary from GitHub releases (not available via apt).
 # Retry with backoff because github.com releases intermittently reset the

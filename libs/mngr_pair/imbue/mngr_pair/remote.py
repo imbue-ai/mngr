@@ -10,7 +10,9 @@ Two separate reasons the host's unison cannot simply be assumed:
 
 *Version.* Since 2.52 unison interoperates across versions freely (manual, "Version
 interoperability"), but anything older than 2.52 has *no* interop with a modern client
--- and Ubuntu 22.04 still ships 2.51.5.
+-- and Ubuntu 22.04 still ships 2.51.5. From 2.54 on unison no longer starts over by
+itself in repeat mode after a lost connection, which ``mngr pair`` handles instead; a
+2.52 or 2.53 would race it, so 2.54 is the floor (Debian ships 2.53).
 
 *The watcher.* Continuous sync (``-repeat watch``) needs a ``unison-fsmonitor`` helper
 for each replica, and the far side's runs on the host. The unison packaged by Debian
@@ -25,6 +27,7 @@ unusable.
 
 import re
 import shlex
+import socket
 import stat
 from pathlib import Path
 from typing import Final
@@ -41,9 +44,12 @@ from imbue.mngr.hosts.common import build_ssh_transport_command
 from imbue.mngr.hosts.common import get_ssh_known_hosts_file
 from imbue.mngr.interfaces.host import OnlineHostInterface
 
-# Both ends must be at least this version or the protocol simply will not negotiate.
-# See the interop matrix in the unison manual under "Version interoperability".
-MINIMUM_UNISON_VERSION: Final[tuple[int, int]] = (2, 52)
+# Both ends must be at least this version. 2.52 is where unison versions began to
+# interoperate at all (see the unison manual under "Version interoperability");
+# 2.54 is where unison stopped starting over by itself in repeat mode after a lost
+# connection -- blindly, every ten seconds -- which would race the reconnect that
+# ``mngr pair`` does once the host answers.
+MINIMUM_UNISON_VERSION: Final[tuple[int, int]] = (2, 54)
 
 # The build mngr installs on a host that has no usable unison: a fully static Linux
 # x86_64 ELF, so it runs on any glibc/musl Linux without sudo -- and nowhere else.
@@ -57,6 +63,19 @@ REMOTE_UNISON_SHA256: Final[str] = "d279dff18682c909d3ddb0b280ab151229b4798b9399
 _INSTALL_TIMEOUT_SECONDS: Final[float] = 180.0
 _VERSION_PROBE_TIMEOUT_SECONDS: Final[float] = 30.0
 
+# How ssh notices that a connection has silently died: it asks the server for a
+# reply every interval, and gives up after this many go unanswered. A pairing
+# holds one connection open for hours and mostly idle, so without this a
+# laptop that slept or changed networks keeps a dead connection until TCP
+# gives up on it -- many minutes during which nothing is synced and nothing
+# says so. Fifteen seconds rides out a brief wireless gap and is still short
+# enough that the reconnect that follows feels like part of the same moment.
+SSH_SERVER_ALIVE_INTERVAL_SECONDS: Final[int] = 5
+SSH_SERVER_ALIVE_COUNT_MAX: Final[int] = 3
+# Without this, an ssh to a host that is not answering sits in the operating
+# system's TCP connect timeout, over a minute on macOS, before it fails.
+SSH_CONNECT_TIMEOUT_SECONDS: Final[int] = 10
+
 # ``unison -version`` prints e.g. "unison version 2.54.0 (ocaml 5.4.1)".
 _VERSION_RE: Final[re.Pattern[str]] = re.compile(r"version\s+(\d+)\.(\d+)")
 
@@ -68,13 +87,13 @@ class UnisonVersionError(MngrError):
     """Raised when a unison binary is missing, too old, or has no file watcher with it."""
 
     user_help_text = (
-        "unison 2.52 or newer is required on both ends. Versions older than 2.52 cannot "
-        "talk to a modern unison at all. Continuous sync also needs the unison-fsmonitor "
-        "helper alongside each unison. On macOS: brew install unison and "
-        "brew install autozimu/formulas/unison-fsmonitor. Elsewhere, take both binaries "
-        "from a release at https://github.com/bcpierce00/unison/releases -- the unison "
-        "packaged by Debian and Ubuntu includes no unison-fsmonitor, and Ubuntu 22.04's "
-        "is 2.51, which is too old regardless."
+        "unison 2.54 or newer is required on both ends: older versions start over by "
+        "themselves after a lost connection, which mngr handles instead. Continuous sync "
+        "also needs the unison-fsmonitor helper alongside each unison. On macOS: "
+        "brew install unison and brew install autozimu/formulas/unison-fsmonitor. "
+        "Elsewhere, take both binaries from a release at "
+        "https://github.com/bcpierce00/unison/releases -- the unison packaged by Debian "
+        "and Ubuntu is too old and includes no unison-fsmonitor."
     )
 
 
@@ -117,6 +136,18 @@ class SshEndpoint(FrozenModel):
     def as_transport_command(self) -> str:
         """The ``ssh ...`` prefix mngr uses for this host, shell-quoted."""
         return build_ssh_transport_command(self.key_path, self.port, self.known_hosts_path)
+
+    def accepts_connections(self, timeout_seconds: float) -> bool:
+        """Whether a TCP connection to the host's ssh port is accepted within ``timeout_seconds``.
+
+        One SYN and a close, nothing of ssh itself: cheap enough to ask every few
+        seconds for as long as it takes a network to come back.
+        """
+        try:
+            with socket.create_connection((self.hostname, self.port), timeout=timeout_seconds):
+                return True
+        except OSError:
+            return False
 
 
 class UnisonRoot(FrozenModel):
@@ -364,6 +395,10 @@ def write_ssh_wrapper_script(endpoint: SshEndpoint, directory: Path) -> SshWrapp
     the destination, which looks wrong but is fine -- OpenSSH re-enters its option
     loop once it has consumed the hostname.
 
+    The keep-alive options are what let a dropped connection be noticed while
+    the sync is idle; see ``SSH_SERVER_ALIVE_INTERVAL_SECONDS``. The connect
+    timeout bounds how long a start against a host that stopped answering can take.
+
     ssh's stderr goes to a file beside the script rather than to unison's own stderr,
     which is what unison would otherwise hand it. The two would then share one open
     file description, and OpenSSH puts every non-tty stdio descriptor of its session
@@ -379,8 +414,13 @@ def write_ssh_wrapper_script(endpoint: SshEndpoint, directory: Path) -> SshWrapp
     directory.mkdir(parents=True, exist_ok=True)
     script_path = directory / "ssh-wrapper.sh"
     stderr_log_path = directory / "ssh-stderr.log"
+    liveness = (
+        f"-o ServerAliveInterval={SSH_SERVER_ALIVE_INTERVAL_SECONDS}"
+        f" -o ServerAliveCountMax={SSH_SERVER_ALIVE_COUNT_MAX}"
+        f" -o ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}"
+    )
     script_path.write_text(
-        f'#!/bin/sh\nexec {endpoint.as_transport_command()} "$@" 2>>{shlex.quote(str(stderr_log_path))}\n'
+        f'#!/bin/sh\nexec {endpoint.as_transport_command()} {liveness} "$@" 2>>{shlex.quote(str(stderr_log_path))}\n'
     )
     script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR)
     return SshWrapper(script_path=script_path, stderr_log_path=stderr_log_path)

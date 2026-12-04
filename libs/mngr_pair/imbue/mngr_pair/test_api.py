@@ -1,7 +1,6 @@
 import os
 import shutil
 import subprocess
-import sys
 import threading
 from pathlib import Path
 from typing import cast
@@ -29,6 +28,7 @@ from imbue.mngr_pair.api import sync_git_state
 from imbue.mngr_pair.remote import SshEndpoint
 from imbue.mngr_pair.remote import UnisonRoot
 from imbue.mngr_pair.remote import write_ssh_wrapper_script
+from imbue.mngr_pair.testing import write_fake_ssh_that_serves_unison_locally
 
 
 @pytest.fixture
@@ -384,7 +384,7 @@ def test_a_target_whose_deletions_are_blocked_keeps_what_the_source_deletes_or_m
         conflict_mode=ConflictMode.NEWER,
         is_target_deletion_blocked=True,
         # A restricted sync polls instead of watching, so the changes after the first pass
-        # cross without unison-fsmonitor, which the test image does not have.
+        # cross on unison's schedule rather than through unison-fsmonitor.
         include_patterns=("docs",),
         on_transfer_change=lambda is_transferring, _progress: None if is_transferring else first_pass_settled.set(),
         cg=cg,
@@ -541,29 +541,6 @@ def test_unison_syncer_handles_process_crash(tmp_path: Path, cg: ConcurrencyGrou
         syncer.stop()
 
 
-def _write_fake_ssh_that_serves_unison_locally(directory: Path) -> Path:
-    """A stand-in ssh that does what OpenSSH does to its stdio, then runs the server end here.
-
-    OpenSSH's client session puts each non-tty stdio descriptor it inherited into
-    non-blocking mode, its stderr included, and then relays the remote command's
-    stdio. This one sets that flag and execs the unison server it was asked to
-    start, so the "remote" replica is a local directory and the only ssh
-    behaviour in play is the one that matters.
-    """
-    directory.mkdir(parents=True, exist_ok=True)
-    fake_ssh = directory / "ssh"
-    fake_ssh.write_text(
-        f"#!{sys.executable}\n"
-        "import os, sys\n"
-        "os.set_blocking(2, False)\n"
-        "args = sys.argv[1:]\n"
-        "server = args.index('-server') - 1\n"
-        "os.execv(args[server], args[server:])\n"
-    )
-    fake_ssh.chmod(0o755)
-    return fake_ssh
-
-
 @pytest.mark.unison
 def test_remote_syncer_survives_a_narration_burst_while_ssh_runs(
     tmp_path: Path, cg: ConcurrencyGroup, monkeypatch: pytest.MonkeyPatch
@@ -585,7 +562,7 @@ def test_remote_syncer_survives_a_narration_burst_while_ssh_runs(
         (remote / f"f{i}.txt").write_text(f"file {i}\n")
 
     # The wrapper resolves ssh from PATH, so the stand-in goes first on it.
-    fake_ssh = _write_fake_ssh_that_serves_unison_locally(tmp_path / "bin")
+    fake_ssh = write_fake_ssh_that_serves_unison_locally(tmp_path / "bin")
     monkeypatch.setenv("PATH", f"{fake_ssh.parent}{os.pathsep}{os.environ['PATH']}")
     unison_path = shutil.which("unison")
     assert unison_path is not None, "the unison mark means unison is installed"

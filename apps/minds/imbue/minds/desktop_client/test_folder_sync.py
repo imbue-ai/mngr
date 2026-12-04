@@ -8,6 +8,7 @@ signalled, exactly as a real pairing blocks until Ctrl+C.
 """
 
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.folder_sync import FolderSyncManager
+from imbue.minds.desktop_client.folder_sync import FolderSyncStatus
 from imbue.minds.desktop_client.folder_sync import _MAX_STEPS_PER_DESTINATION
 from imbue.minds.desktop_client.folder_sync import _WORKSPACE_OUTCOME_PREFIX
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncActivity
@@ -27,6 +29,7 @@ from imbue.minds.desktop_client.folder_sync_store import FolderSyncRecord
 from imbue.minds.desktop_client.folder_sync_store import FolderSyncStore
 from imbue.minds.desktop_client.testing import FAKE_WORKSPACE_HOME
 from imbue.minds.desktop_client.testing import OneMachineBackendResolver
+from imbue.minds.desktop_client.testing import read_fake_mngr_pair_pids
 from imbue.minds.desktop_client.testing import release_held_fake_mngr_exec
 from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
 from imbue.minds.desktop_client.testing import wait_for_held_fake_mngr_exec
@@ -38,6 +41,8 @@ from imbue.minds.errors import FolderSyncError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostState
+from imbue.mngr.utils.polling import poll_for_value
+from imbue.mngr.utils.polling import poll_until
 
 _AGENT_ID = "agent-000102030405060708090a0b0c0d0e0f"
 
@@ -699,6 +704,58 @@ def test_a_failed_sync_starts_again_when_its_own_workspace_answers_again(
 
     manager.wait_until_started(_AGENT_ID, str(local_folder), _START_TIMEOUT_SECONDS)
     wait_until_synced(manager, _AGENT_ID, str(local_folder), _START_TIMEOUT_SECONDS)
+    manager.stop_all()
+
+
+def _reconnecting_status_or_none(manager: FolderSyncManager, local_path: str) -> FolderSyncStatus | None:
+    status = manager.status_for_path(_AGENT_ID, local_path)
+    return status if status is not None and status.state == FolderSyncState.RECONNECTING else None
+
+
+def _is_process_gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signal.pause and SIGTERM are POSIX-only")
+def test_a_sync_reconnecting_on_its_own_is_replaced_when_its_workspace_comes_back(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+    folder_sync_store: FolderSyncStore,
+) -> None:
+    """A pairing resolves the machine's address once; a machine that was stopped and started may have a new one."""
+    manager = _manager_rooted_at(
+        tmp_path,
+        root_concurrency_group,
+        write_fake_mngr_pair_script(tmp_path, tmp_path / "argv.json", is_losing_connection=True),
+        store=folder_sync_store,
+    )
+    local_folder = tmp_path / "notes"
+    _start_syncing(manager, local_folder)
+    manager.wait_until_started(_AGENT_ID, str(local_folder), _START_TIMEOUT_SECONDS)
+    reconnecting, _polls, _elapsed = poll_for_value(
+        lambda: _reconnecting_status_or_none(manager, str(local_folder)), timeout=_START_TIMEOUT_SECONDS
+    )
+    assert reconnecting is not None
+    assert "Broken pipe" in reconnecting.message
+    (first_pid,) = read_fake_mngr_pair_pids(tmp_path)
+
+    manager.on_workspace_recovered(AgentId(_AGENT_ID))
+
+    assert manager.wait_until_settled(_AGENT_ID, str(local_folder), _START_TIMEOUT_SECONDS)
+    pids, _polls, _elapsed = poll_for_value(
+        lambda: read_fake_mngr_pair_pids(tmp_path) if len(read_fake_mngr_pair_pids(tmp_path)) == 2 else None,
+        timeout=_START_TIMEOUT_SECONDS,
+    )
+    assert pids is not None and pids[0] == first_pid
+    assert poll_until(lambda: _is_process_gone(first_pid), timeout=_START_TIMEOUT_SECONDS), (
+        "the pairing that was reconnecting must be stopped, not left running beside the new one"
+    )
     manager.stop_all()
 
 

@@ -2603,6 +2603,24 @@ describe("PermissionsTab shared paths", () => {
     stopping.remove();
   });
 
+  it("says why a sync is reconnecting, and offers no retry while it does that on its own", async () => {
+    const reconnecting = await renderLocalFiles(
+      permissionsView({
+        shared_paths: [
+          sharedPath({
+            sync: pathSync({ state: "RECONNECTING", message: "ssh reported: Broken pipe" }),
+          }),
+        ],
+      }),
+    );
+    const text = allText(renderDeep(reconnecting.root));
+    expect(text).toContain("Reconnecting");
+    expect(text).toContain("ssh reported: Broken pipe");
+    expect(text).not.toContain("Try again");
+    expect(withAttr(reconnecting.root, "data-sync-retry-path")).toHaveLength(0);
+    reconnecting.remove();
+  });
+
   it("warns about another workspace's sync only while this folder is syncing", async () => {
     // It describes what two running syncs do to each other, which is not yet
     // true of a folder whose copy is not being kept.

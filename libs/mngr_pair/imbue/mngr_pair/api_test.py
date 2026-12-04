@@ -577,6 +577,68 @@ def test_a_first_pass_that_moves_bytes_settles_once(tmp_path: Path, cg: Concurre
     assert reports == [True, False]
 
 
+# Test: what a syncer learns about its connection, for the caller deciding whether to start it again
+
+
+def test_a_connection_that_never_came_up_is_lost_but_was_never_connected(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    """unison says the same thing about a refused key as about a dropped line; the difference is what came before."""
+    syncer = _remote_syncer(tmp_path, cg)
+
+    syncer._on_output("Unison 2.54.0 (ocaml 5.4.1): Contacting server...", False)
+    syncer._on_output("Error: Lost connection with the server", False)
+
+    assert syncer.is_connection_lost
+    assert not syncer.has_ever_connected
+    assert not syncer.is_connected_in_this_run
+
+
+def test_a_connection_that_answered_and_then_went_away_is_lost_and_had_connected(
+    tmp_path: Path, cg: ConcurrencyGroup
+) -> None:
+    syncer = _remote_syncer(tmp_path, cg)
+
+    syncer._on_output("Connected [//host//work/repo -> //here//local]", False)
+    syncer._on_output("Looking for changes", False)
+    syncer._on_output("Error: Lost connection with the server", False)
+
+    assert syncer.is_connection_lost
+    assert syncer.has_ever_connected
+    assert syncer.is_connected_in_this_run
+
+
+def test_a_syncer_that_ended_without_losing_its_connection_says_so(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    syncer = _remote_syncer(tmp_path, cg)
+
+    syncer._on_output("Connected [//host//work/repo -> //here//local]", False)
+    syncer._on_output("Fatal error: Server: No file monitoring helper program found", False)
+
+    assert not syncer.is_connection_lost
+    assert syncer.has_ever_connected
+
+
+def test_ignoring_archives_lasts_only_until_a_first_pass_has_settled(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    """unison writes its archive at the end of the first pass; a restart that ignored it would undo deletions."""
+    syncer = UnisonSyncer(
+        source_root=UnisonRoot(path=tmp_path / "source"),
+        target_root=UnisonRoot(path=tmp_path / "target"),
+        is_ignoring_archives=True,
+        cg=cg,
+    )
+    assert "-ignorearchives" in syncer._build_unison_command()
+
+    syncer._on_output("Propagating updates", True)
+    assert "-ignorearchives" in syncer._build_unison_command(), "a pass that is still moving bytes has written nothing"
+
+    syncer._on_output("Synchronization complete at 13:09:34  (3 items transferred, 0 skipped, 0 failed)", True)
+    assert "-ignorearchives" not in syncer._build_unison_command()
+
+
+def test_a_syncer_never_told_to_ignore_archives_does_not_start_doing_so(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    syncer = _make_syncer(tmp_path, cg)
+    syncer._on_output("Nothing to do: replicas have not changed since last sync.", True)
+    assert "-ignorearchives" not in syncer._build_unison_command()
+
+
 def test_unison_syncer_never_deletes_in_a_target_whose_deletions_are_blocked(
     tmp_path: Path, cg: ConcurrencyGroup
 ) -> None:

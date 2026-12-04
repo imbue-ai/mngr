@@ -325,6 +325,7 @@ const FOLDER_SYNC_STATE_LABELS: Record<FolderSyncState, string> = {
   RESTARTING: "Restarting",
   SYNCING: "Syncing",
   SYNCED: "Synced",
+  RECONNECTING: "Reconnecting",
   DEACTIVATING: "Stopping",
   DISCARDING: "Removing",
   STOPPED: "Stopped",
@@ -373,6 +374,7 @@ export function isPathSyncLive(row: SharedPath): boolean {
     state === "RESTARTING" ||
     state === "SYNCING" ||
     state === "SYNCED" ||
+    state === "RECONNECTING" ||
     state === "DEACTIVATING" ||
     state === "DISCARDING"
   );

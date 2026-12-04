@@ -1699,6 +1699,7 @@ FAKE_WORKSPACE_HOME: Final[str] = "/home/agent"
 _FAKE_MNGR_EXEC_HELD_NAME: Final[str] = "fake-mngr-exec-held"
 _FAKE_MNGR_EXEC_RELEASE_NAME: Final[str] = "fake-mngr-exec-release"
 _FAKE_MNGR_PAIR_ATTEMPTS_NAME: Final[str] = "fake-mngr-pair-attempts"
+_FAKE_MNGR_PAIR_PIDS_NAME: Final[str] = "fake-mngr-pair-pids"
 
 
 class OneMachineBackendResolver(StaticBackendResolver):
@@ -1725,6 +1726,7 @@ def write_fake_mngr_pair_script(
     unanswered_exec_count_path: Path | None = None,
     held_exec_containing: str = "",
     failing_pair_attempts: int = 0,
+    is_losing_connection: bool = False,
 ) -> Path:
     """A stand-in ``mngr`` for folder-sync tests: records its argv, then waits.
 
@@ -1749,6 +1751,11 @@ def write_fake_mngr_pair_script(
     With ``unanswered_exec_count_path``, that file holds how many more
     ``mngr exec`` calls fail as they do against a workspace that does not
     answer -- exit 1 and nothing said -- and each one counts it down.
+
+    With ``is_losing_connection``, every ``mngr pair`` reports losing its
+    connection right after settling -- a ``pair_reconnecting`` event -- and
+    then waits as one that is trying to get it back would. Each such run also
+    appends its pid to a file; see :func:`read_fake_mngr_pair_pids`.
     """
     exec_hold = ""
     if held_exec_containing:
@@ -1773,6 +1780,13 @@ def write_fake_mngr_pair_script(
             "    sys.stderr.write('Error: the fake pairing failed\\n')\n"
             "    sys.exit(1)\n"
         )
+    lost_connection = ""
+    if is_losing_connection:
+        lost_connection = (
+            f"open({str(directory / _FAKE_MNGR_PAIR_PIDS_NAME)!r}, 'a').write(str(os.getpid()) + '\\n')\n"
+            "sys.stdout.write(json.dumps({'event': 'pair_reconnecting', "
+            "'reason': 'Unison lost its connection to the host. ssh reported: Broken pipe'}) + '\\n')\n"
+        )
     script = directory / "fake-mngr"
     script.write_text(
         "#!/usr/bin/env python3\n"
@@ -1795,11 +1809,20 @@ def write_fake_mngr_pair_script(
         f"open({str(argv_record_path)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
         "sys.stdout.write(json.dumps({'event': 'pair_syncing'}) + '\\n')\n"
         "sys.stdout.write(json.dumps({'event': 'pair_transferring', 'is_transferring': False}) + '\\n')\n"
+        f"{lost_connection}"
         "sys.stdout.flush()\n"
         "signal.pause()\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return script
+
+
+def read_fake_mngr_pair_pids(directory: Path) -> tuple[int, ...]:
+    """The pid of every ``mngr pair`` a connection-losing stand-in has run, oldest first."""
+    pids_path = directory / _FAKE_MNGR_PAIR_PIDS_NAME
+    if not pids_path.exists():
+        return ()
+    return tuple(int(line) for line in pids_path.read_text().split())
 
 
 def wait_for_held_fake_mngr_exec(directory: Path, timeout: float) -> bool:

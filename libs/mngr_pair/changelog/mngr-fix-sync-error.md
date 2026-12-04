@@ -1,0 +1,9 @@
+`mngr pair` now survives losing its connection to a remote host. unison exits when the ssh under it dies (a laptop that slept, a network that went away; from 2.54 on its own restart in repeat mode is disabled upstream), and the pairing used to end there with `Unison exited with code 3. ssh reported: Read from remote host ...: Operation timed out`. The command now starts unison again, as long as the host had answered at least once in this pairing. While the host is away it only probes the host's ssh port for a TCP connection every 2 seconds, and starts unison once the port answers, so the sync is back within seconds of the network and nothing heavy runs in the meantime; between runs that reach the port but still end without connecting it waits 1, 2, 5 and then 10 seconds. A connection that never came up at all (a refused key, a host that is not there) is still reported at once.
+
+`mngr pair` now requires unison 2.54 or newer on both ends (it was 2.52). Older versions start over by themselves after a lost connection, blindly every 10 seconds, which would race the command's own reconnect. The build mngr installs on a remote host was already 2.54.0.
+
+With `--format jsonl` a new `pair_reconnecting` event carries `reason` (what unison and ssh said) each time, and `pair_syncing` is emitted again once unison is back. Human output prints `Lost the connection to the host; reconnecting once it answers again.` with the reason.
+
+The ssh wrapper unison runs now passes `ServerAliveInterval=5`, `ServerAliveCountMax=3` and `ConnectTimeout=10`, so a connection that died while the sync was idle is noticed within about 15 seconds instead of when TCP gives up on it, and a start against a host that stopped answering fails within 10 seconds.
+
+A pairing started with `--ignore-archives` drops that flag for the runs after its first pass has settled, since unison writes its archive then and a restart that ignored it would bring deleted files back from the other side.

@@ -10,15 +10,16 @@ A plugin for [mngr](https://github.com/imbue-ai/mngr) that adds the `mngr pair` 
 
 ## Requirements
 
-- `unison` (file synchronization tool), version 2.52 or newer, plus its
+- `unison` (file synchronization tool), version 2.54 or newer, plus its
   `unison-fsmonitor` helper -- unison watches for changes through that helper, so
-  continuous sync needs both binaries.
+  continuous sync needs both binaries. (2.52 is where unison versions began to
+  interoperate; 2.54 is where unison stopped starting over by itself after a lost
+  connection, which `mngr pair` handles instead -- see below.)
   - macOS: `brew install unison` and `brew install autozimu/formulas/unison-fsmonitor`
   - Linux: take both from a [unison release](https://github.com/bcpierce00/unison/releases).
     `apt-get install unison` is not enough: the Debian and Ubuntu package contains no
     `unison-fsmonitor` (and no separate package provides one), and Ubuntu 22.04's unison
-    is 2.51, which is too old regardless -- versions below 2.52 cannot interoperate with
-    newer ones at all.
+    is 2.51 and Debian's is 2.53, both too old regardless.
 
 Pairing with an agent on a remote host needs the same two binaries *on that host*,
 because unison is a client/server protocol rather than a one-shot copy: a second unison
@@ -84,6 +85,26 @@ slower to notice a change and otherwise identical.
 Press Ctrl+C to stop the sync. `SIGTERM` stops it the same way, so a supervising
 process can shut pairing down cleanly. Either way unison is stopped with it.
 
+### A lost connection is reconnected
+
+unison exits when its connection to the remote host goes away (its repeat mode
+has code to start over, but from 2.54 on upstream has it disabled "until a
+better retry strategy is devised"). `mngr pair` starts it again instead, as long
+as the host had answered at least once in this pairing. Starting unison is an
+ssh handshake and a walk of both replicas, so while the host is away the command
+only asks its ssh port for a TCP connection every 2 seconds, and starts unison
+once the port accepts one: the sync is back within seconds of the network, and
+nothing heavy runs in the meantime. Between runs that reach the port but still
+end without connecting it waits 1, 2, 5 and then 10 seconds, so a host whose
+sshd is up but whose unison is not is not hammered. (unison before 2.54 would
+start over by itself instead, blindly every 10 seconds, racing this; that is why
+2.54 is the floor.) The ssh it runs asks the host for a sign of life every 5
+seconds and gives the connection
+up after 15 seconds without one, so a laptop that slept or changed networks
+notices within about 15 seconds rather than when TCP gives up, and no connect
+attempt is allowed more than 10 seconds. A connection that never came up at all
+(a refused key, a host that is not there) is reported at once, as before.
+
 ### Machine-readable output
 
 With `--format jsonl` the command streams one JSON object per line. Three of them
@@ -95,11 +116,13 @@ moving bytes and again when it settles -- a sync spends nearly all its life up
 but idle. The first pass always ends with one carrying `is_transferring: false`,
 even when it found nothing to move, so that event is the word that the two
 replicas have been compared and are level; `pair_syncing` alone only says
-unison is up.
+unison is up. A fifth, `pair_reconnecting`, says unison lost its connection to
+the host and will be started again once the host answers: it carries `reason`
+(what unison and ssh said), and the next `pair_syncing` says it is back.
 
 ## Limitations
 
-- Remote hosts need unison 2.52+ *and* `unison-fsmonitor`; mngr can only install those
+- Remote hosts need unison 2.54+ *and* `unison-fsmonitor`; mngr can only install those
   for Linux x86_64, so elsewhere (notably Linux arm64, for which upstream publishes no
   binary at all) you must install them yourself. A host carrying only the distro unison
   counts as not having them.

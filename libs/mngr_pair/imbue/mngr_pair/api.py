@@ -67,6 +67,13 @@ _GIT_DIRECTORY_NAME: Final[str] = ".git"
 _UNISON_TRANSFER_STARTED: Final[tuple[str, ...]] = ("Propagating updates", "[BGN] ")
 _UNISON_TRANSFER_FINISHED: Final[tuple[str, ...]] = ("Synchronization complete", "Nothing to do")
 
+# What unison prints once the server end has answered, and what it prints when
+# that end goes away: the host asleep, this computer off its network, ssh
+# killed. The second is also what a connection that never came up says, which
+# is why both are tracked -- see ``UnisonSyncer.has_ever_connected``.
+_UNISON_CONNECTED: Final[str] = "Connected ["
+_UNISON_LOST_CONNECTION: Final[str] = "Lost connection with the server"
+
 # unison's own progress narration, e.g. `` 70%  1/3  (12.0 MiB of 17.0 MiB)  --:-- ETA``.
 # It rewrites one terminal line, so these arrive separated by carriage returns
 # rather than newlines -- see :meth:`UnisonSyncer._on_output`.
@@ -214,6 +221,11 @@ class UnisonSyncer(MutableModel):
     )
     _is_transferring: bool = PrivateAttr(default=False)
     _has_settled_once: bool = PrivateAttr(default=False)
+    _is_connected_in_this_run: bool = PrivateAttr(default=False)
+    _is_connection_lost: bool = PrivateAttr(default=False)
+    # Across every run of unison this syncer has started, not only the current one.
+    _has_ever_settled: bool = PrivateAttr(default=False)
+    _has_ever_connected: bool = PrivateAttr(default=False)
     _progress: "TransferProgress | None" = PrivateAttr(default=None)
     _progress_reported_at: float = PrivateAttr(default=0.0)
     _running_process: RunningProcess | None = PrivateAttr(default=None)
@@ -250,7 +262,13 @@ class UnisonSyncer(MutableModel):
         # it to start fresh is what makes re-pairing an emptied directory work;
         # the alternative it offers -- turning off that safety check -- would
         # let it delete the other replica instead.
-        if self.is_ignoring_archives:
+        #
+        # Only until a first pass has settled, though. unison writes its archive
+        # at the end of that pass, and from then on the archive describes these
+        # two directories: a unison started again after a lost connection must
+        # read it, or a file deleted on one side meanwhile comes back from the
+        # other instead of being deleted there too.
+        if self.is_ignoring_archives and not self._has_ever_settled:
             cmd.append("-ignorearchives")
         if self.is_target_deletion_blocked:
             cmd.extend(["-nodeletion", target_arg])
@@ -311,7 +329,16 @@ class UnisonSyncer(MutableModel):
         # returns. Splitting on them is what makes the newest one visible;
         # without it the whole run looks like one unparsable line.
         for segment in stripped.split("\r"):
+            self._note_connection_state(segment)
             self._note_transfer_state(segment)
+
+    def _note_connection_state(self, line: str) -> None:
+        """Record the server end answering, and the connection to it going away."""
+        if _UNISON_CONNECTED in line:
+            self._has_ever_connected = True
+            self._is_connected_in_this_run = True
+        if _UNISON_LOST_CONNECTION in line:
+            self._is_connection_lost = True
 
     def _note_transfer_state(self, line: str) -> None:
         """Flip the transferring flag on unison's own progress narration.
@@ -340,6 +367,7 @@ class UnisonSyncer(MutableModel):
             return
         if not is_transferring:
             self._has_settled_once = True
+            self._has_ever_settled = True
             # Nothing outstanding once it settles, and a stale "12 of 17 MB"
             # beside a finished sync reads as a transfer that stopped halfway.
             self._progress = None
@@ -370,10 +398,49 @@ class UnisonSyncer(MutableModel):
         """Whether unison is moving bytes right now, rather than sitting idle."""
         return self._is_transferring
 
+    @property
+    def is_connection_lost(self) -> bool:
+        """Whether the current (or last) run of unison reported losing its connection to the server end.
+
+        unison says the same thing about a connection that never came up -- a
+        refused key, a host that is not there -- as about one that dropped, so
+        this alone does not say whether starting again could help.
+        """
+        return self._is_connection_lost
+
+    @property
+    def has_ever_connected(self) -> bool:
+        """Whether any run of unison this syncer started reached the server end.
+
+        With :attr:`is_connection_lost`, the difference between a transport
+        that works and went away, and one that has never worked.
+        """
+        return self._has_ever_connected
+
+    @property
+    def is_connected_in_this_run(self) -> bool:
+        """Whether the current (or last) run of unison reached the server end."""
+        return self._is_connected_in_this_run
+
+    @property
+    def remote_endpoint(self) -> SshEndpoint | None:
+        """How the remote replica's host is reached, or None when both replicas are local."""
+        return self.source_root.ssh or self.target_root.ssh
+
     def start(self) -> None:
-        """Start the unison sync process."""
+        """Start the unison sync process.
+
+        May be called again once a previous run has ended, which is how a sync
+        comes back after unison lost its connection. What was learned from the
+        earlier runs -- that the server end has answered before, that a first
+        pass has settled -- carries over; what describes one run does not.
+        """
         self._started_event.clear()
         self._has_settled_once = False
+        self._is_transferring = False
+        self._progress = None
+        self._is_connected_in_this_run = False
+        self._is_connection_lost = False
         cmd = self._build_unison_command()
         logger.debug("Starting unison with command: {}", " ".join(cmd))
 

@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import socket
 from pathlib import Path
 
 import pytest
@@ -17,13 +18,19 @@ from imbue.mngr.primitives import OutputFormat
 from imbue.mngr_pair.api import UnisonSyncer
 from imbue.mngr_pair.cli import PairCliOptions
 from imbue.mngr_pair.cli import SyncStopSignal
+from imbue.mngr_pair.cli import _emit_pair_reconnecting
 from imbue.mngr_pair.cli import _emit_pair_started
 from imbue.mngr_pair.cli import _emit_pair_stopped
 from imbue.mngr_pair.cli import _emit_pair_syncing
 from imbue.mngr_pair.cli import _resolve_source
 from imbue.mngr_pair.cli import _sigterm_requests_stop
+from imbue.mngr_pair.cli import describe_lost_connection
 from imbue.mngr_pair.cli import describe_unison_exit
+from imbue.mngr_pair.cli import is_worth_reconnecting
 from imbue.mngr_pair.cli import pair
+from imbue.mngr_pair.cli import reconnect_delay_seconds
+from imbue.mngr_pair.cli import wait_until_host_answers
+from imbue.mngr_pair.remote import SshEndpoint
 from imbue.mngr_pair.remote import UnisonRoot
 
 
@@ -261,3 +268,133 @@ def test_unison_exit_quotes_only_the_end_of_a_long_ssh_log() -> None:
 
     assert "line 29" not in message
     assert message.endswith("line 30\n" + "\n".join(f"line {i}" for i in range(31, 50)))
+
+
+# Test: starting unison again after it lost its connection
+
+
+@pytest.mark.parametrize("output_format", [OutputFormat.HUMAN, OutputFormat.JSON, OutputFormat.JSONL])
+def test_emit_pair_reconnecting_exercises_all_format_branches(
+    output_format: OutputFormat,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_opts = OutputOptions(output_format=output_format)
+    _emit_pair_reconnecting("Unison exited with code 3. ssh reported:\nBroken pipe", output_opts)
+    captured = capsys.readouterr()
+    if output_format == OutputFormat.HUMAN:
+        assert "reconnecting once it answers again" in captured.out
+        assert "Broken pipe" in captured.out
+    elif output_format == OutputFormat.JSONL:
+        event = json.loads(captured.out)
+        assert event["event"] == "pair_reconnecting"
+        assert "Broken pipe" in event["reason"]
+    else:
+        assert captured.out == ""
+
+
+def _remote_syncer_that_said(lines: tuple[str, ...], cg: ConcurrencyGroup) -> UnisonSyncer:
+    syncer = UnisonSyncer(
+        source_root=UnisonRoot(
+            path=Path("/work/repo"),
+            ssh=SshEndpoint(user="root", hostname="10.0.0.4", port=22, key_path=Path("/keys/id")),
+        ),
+        target_root=UnisonRoot(path=Path("/dst")),
+        cg=cg,
+    )
+    for line in lines:
+        syncer._on_output(line, False)
+    return syncer
+
+
+def test_a_connection_that_worked_and_went_away_is_worth_reconnecting() -> None:
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        syncer = _remote_syncer_that_said(
+            ("Connected [//h//work/repo -> //here//dst]", "Error: Lost connection with the server"), cg
+        )
+        assert is_worth_reconnecting(syncer)
+
+
+def test_a_connection_that_never_came_up_is_not_worth_reconnecting() -> None:
+    """A refused key reads the same to unison as a dropped line, and starting again will not fix a key."""
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        syncer = _remote_syncer_that_said(("Error: Lost connection with the server",), cg)
+        assert not is_worth_reconnecting(syncer)
+
+
+def test_a_unison_that_died_of_something_else_is_not_worth_reconnecting() -> None:
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        syncer = _remote_syncer_that_said(
+            (
+                "Connected [//h//work/repo -> //here//dst]",
+                "Fatal error: Server: No file monitoring helper program found",
+            ),
+            cg,
+        )
+        assert not is_worth_reconnecting(syncer)
+
+
+def test_the_delay_grows_with_every_run_that_could_not_reach_the_host_and_then_stops_growing() -> None:
+    delays = [reconnect_delay_seconds(failed_runs) for failed_runs in range(8)]
+
+    assert delays[0] == 1.0, "a run that had the host and lost it is tried again almost at once"
+    assert delays == sorted(delays)
+    assert delays[-1] == delays[-2] == 10.0
+
+
+def test_a_stop_asked_for_before_the_next_run_is_prepared_is_not_lost() -> None:
+    """The reset clears the event a signal sets; the stop it carried must survive that."""
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        stop_signal = _stop_signal(cg)
+        stop_signal.exit_code = 3
+        stop_signal.on_signal(signal.SIGTERM, None)
+
+        stop_signal.reset_for_next_run()
+
+        assert stop_signal.exit_code is None
+        assert stop_signal.wait_for_stop(timeout=10.0), "the wait must return at once, not after the whole delay"
+
+
+def test_preparing_the_next_run_without_a_stop_waits_out_the_whole_delay() -> None:
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        stop_signal = _stop_signal(cg)
+        stop_signal.exit_code = 3
+
+        stop_signal.reset_for_next_run()
+
+        assert not stop_signal.wait_for_stop(timeout=0.01)
+
+
+def test_a_lost_connection_is_described_with_what_ssh_said() -> None:
+    assert describe_lost_connection("") == "Unison lost its connection to the host"
+    assert describe_lost_connection("client_loop: send disconnect: Broken pipe\n") == (
+        "Unison lost its connection to the host. ssh reported:\nclient_loop: send disconnect: Broken pipe"
+    )
+
+
+def _endpoint_on(port: int) -> SshEndpoint:
+    return SshEndpoint(user="root", hostname="127.0.0.1", port=port, key_path=Path("/keys/id"))
+
+
+def test_a_host_whose_port_accepts_connections_is_answered_for_at_once(cg: ConcurrencyGroup) -> None:
+    stop_signal = SyncStopSignal(syncer=_make_local_syncer(cg))
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        assert wait_until_host_answers(_endpoint_on(listener.getsockname()[1]), stop_signal, delay_seconds=0.0)
+
+
+def test_a_pairing_with_no_remote_host_is_ready_once_the_delay_has_passed(cg: ConcurrencyGroup) -> None:
+    stop_signal = SyncStopSignal(syncer=_make_local_syncer(cg))
+    assert wait_until_host_answers(None, stop_signal, delay_seconds=0.0)
+
+
+def test_a_stop_asked_for_while_the_host_is_away_ends_the_wait(cg: ConcurrencyGroup) -> None:
+    stop_signal = SyncStopSignal(syncer=_make_local_syncer(cg))
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+    stop_signal.on_signal(signal.SIGTERM, None)
+    assert not wait_until_host_answers(_endpoint_on(port), stop_signal, delay_seconds=10.0), (
+        "the wait must return at once, not after the delay or a probe"
+    )
+
+
+def _make_local_syncer(cg: ConcurrencyGroup) -> UnisonSyncer:
+    return UnisonSyncer(source_root=UnisonRoot(path=Path("/a")), target_root=UnisonRoot(path=Path("/b")), cg=cg)

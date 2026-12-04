@@ -14,6 +14,7 @@ export type FolderSyncState =
   | "RESTARTING"
   | "SYNCING"
   | "SYNCED"
+  | "RECONNECTING"
   | "DEACTIVATING"
   | "DISCARDING"
   | "STOPPED"

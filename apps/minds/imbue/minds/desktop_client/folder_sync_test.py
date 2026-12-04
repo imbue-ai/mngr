@@ -313,6 +313,66 @@ def test_sink_shows_syncing_only_while_bytes_are_moving() -> None:
     assert sink.state == FolderSyncState.SYNCED
 
 
+_LOST_CONNECTION = json.dumps(
+    {
+        "event": "pair_reconnecting",
+        "reason": "Unison lost its connection to the host. ssh reported:\nclient_loop: send disconnect: Broken pipe",
+    }
+)
+
+
+def test_sink_reads_reconnecting_with_the_reason_when_the_connection_is_lost() -> None:
+    sink = _PairEventSink()
+    sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    sink.on_output(_FIRST_PASS_SETTLED, True)
+    sink.on_output(
+        json.dumps({"event": "pair_transferring", "is_transferring": True, "bytes_done": 5, "bytes_total": 9}), True
+    )
+
+    sink.on_output(_LOST_CONNECTION, True)
+
+    assert sink.state == FolderSyncState.RECONNECTING
+    assert "Broken pipe" in sink.message
+    # The transfer that was under way died with the connection.
+    assert (sink.bytes_done, sink.bytes_total) == (0, 0)
+
+
+def test_sink_is_syncing_again_with_nothing_to_report_once_unison_is_back() -> None:
+    """The reason for a reconnect is news only while it is happening."""
+    sink = _PairEventSink()
+    sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    sink.on_output(_FIRST_PASS_SETTLED, True)
+    sink.on_output(_LOST_CONNECTION, True)
+
+    sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    assert sink.state == FolderSyncState.SYNCING
+    assert sink.message == ""
+
+    sink.on_output(_FIRST_PASS_SETTLED, True)
+    assert sink.state == FolderSyncState.SYNCED
+
+
+def test_a_reconnecting_sync_that_dies_for_good_is_a_failure() -> None:
+    sink = _PairEventSink()
+    sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    sink.on_output(_LOST_CONNECTION, True)
+
+    sink.on_exit(1)
+
+    assert sink.state == FolderSyncState.FAILED
+
+
+def test_a_reconnect_event_never_revives_a_sync_that_has_ended() -> None:
+    sink = _PairEventSink()
+    sink.on_output(json.dumps({"event": "pair_syncing"}), True)
+    sink.is_stop_requested = True
+    sink.on_exit(143)
+
+    sink.on_output(_LOST_CONNECTION, True)
+
+    assert sink.state == FolderSyncState.STOPPED
+
+
 def test_a_transfer_event_never_revives_a_sync_that_has_ended() -> None:
     """A late event from a dying process must not undo STOPPED or FAILED."""
     sink = _PairEventSink()

@@ -1296,7 +1296,7 @@ function renderAccessChoice(model: PermissionsModel, row: SharedPath): m.Childre
 
 /** The card's sync band: the shared setting, wired to the model's writes and
  * carrying what only the card has to say -- the live status, the set-aside
- * copy, and a failed sync's reason and retry. */
+ * copy, a failed sync's reason and retry, and a reconnecting one's reason. */
 function renderSyncChoice(model: PermissionsModel, row: SharedPath, isSynced: boolean): m.Children {
   const sync = row.sync ?? null;
   const rowKey = folderSyncToggleRowKey(row.path);
@@ -1359,8 +1359,10 @@ function syncStateVariant(state: FolderSyncState): StatusBadgeVariant {
   }
   if (state === "FAILED") return "error";
   // Wanted, and not happening. Not an error -- nothing reported one -- but not
-  // the neutral grey of a folder the user turned off either.
-  if (state === "UNKNOWN") return "warn";
+  // the neutral grey of a folder the user turned off either. A sync that lost
+  // its connection and is getting it back on its own reads the same way: the
+  // user may want to know their network is the reason, but has nothing to do.
+  if (state === "UNKNOWN" || state === "RECONNECTING") return "warn";
   return "neutral";
 }
 

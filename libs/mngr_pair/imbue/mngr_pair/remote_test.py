@@ -3,6 +3,7 @@
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -19,6 +20,9 @@ from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr_pair.remote import MINIMUM_UNISON_VERSION
 from imbue.mngr_pair.remote import REMOTE_UNISON_SHA256
 from imbue.mngr_pair.remote import REMOTE_UNISON_VERSION
+from imbue.mngr_pair.remote import SSH_CONNECT_TIMEOUT_SECONDS
+from imbue.mngr_pair.remote import SSH_SERVER_ALIVE_COUNT_MAX
+from imbue.mngr_pair.remote import SSH_SERVER_ALIVE_INTERVAL_SECONDS
 from imbue.mngr_pair.remote import SshEndpoint
 from imbue.mngr_pair.remote import SshWrapper
 from imbue.mngr_pair.remote import UnisonRoot
@@ -51,9 +55,11 @@ def test_parse_unison_version_reads_major_minor(output: str, expected: tuple[int
     ("version", "is_compatible"),
     [
         ((2, 54), True),
-        ((2, 52), True),
-        # 2.51 has no interop at all with a client newer than 2.53.8, which is why
-        # presence of the binary is not enough to go on.
+        # 2.52 and 2.53 interoperate, but start over by themselves after a lost
+        # connection, racing mngr's reconnect; 2.51 has no interop at all with a
+        # client newer than 2.53.8. Presence of the binary is not enough to go on.
+        ((2, 53), False),
+        ((2, 52), False),
         ((2, 51), False),
         ((2, 48), False),
         ((3, 0), True),
@@ -66,9 +72,9 @@ def test_is_version_compatible_enforces_the_interop_floor(
     assert is_version_compatible(version) is is_compatible
 
 
-def test_minimum_version_is_the_documented_interop_boundary() -> None:
-    """2.52 is where unison gained cross-version interop; below it there is none."""
-    assert MINIMUM_UNISON_VERSION == (2, 52)
+def test_minimum_version_is_where_unison_stopped_restarting_itself() -> None:
+    """Below 2.54 unison dials the host again by itself after a lost connection, racing mngr's reconnect."""
+    assert MINIMUM_UNISON_VERSION == (2, 54)
 
 
 # Test: UnisonRoot rendering
@@ -187,6 +193,34 @@ def test_ssh_wrapper_is_executable_and_pins_host_key_checking(tmp_path: Path) ->
     # Without these, a BatchMode child can hang on the macOS agent socket.
     assert "IdentitiesOnly=yes" in body
     assert "IdentityAgent=none" in body
+
+
+def test_ssh_wrapper_asks_the_server_to_prove_it_is_still_there(tmp_path: Path) -> None:
+    """A pairing's connection sits idle for hours; without keep-alives a dead one is noticed only by TCP, minutes later."""
+    endpoint = SshEndpoint(user="root", hostname="h", port=22, key_path=tmp_path / "id")
+
+    body = write_ssh_wrapper_script(endpoint, tmp_path / "wrapper").script_path.read_text()
+
+    assert f"-o ServerAliveInterval={SSH_SERVER_ALIVE_INTERVAL_SECONDS}" in body
+    assert f"-o ServerAliveCountMax={SSH_SERVER_ALIVE_COUNT_MAX}" in body
+    assert f"-o ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}" in body
+    # Before unison's own arguments, which end in the command the server runs.
+    assert body.index("ConnectTimeout") < body.index('"$@"')
+
+
+def test_an_endpoint_whose_port_is_listening_accepts_connections(tmp_path: Path) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        endpoint = SshEndpoint(
+            user="root", hostname="127.0.0.1", port=listener.getsockname()[1], key_path=tmp_path / "id"
+        )
+        assert endpoint.accepts_connections(timeout_seconds=1.0)
+
+
+def test_an_endpoint_whose_port_is_closed_does_not_accept_connections(tmp_path: Path) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+    endpoint = SshEndpoint(user="root", hostname="127.0.0.1", port=port, key_path=tmp_path / "id")
+    assert not endpoint.accepts_connections(timeout_seconds=1.0)
 
 
 def _write_fake_ssh_that_makes_its_stderr_non_blocking(directory: Path) -> Path:
@@ -425,13 +459,13 @@ def test_running_the_script_reuses_a_previously_installed_copy_at_the_exact_floo
     leaves things -- the other place unison looks.
     """
     stub_dir, home = _make_provisioning_sandbox(tmp_path)
-    installed = _write_stub(home / ".mngr" / "bin", "unison", 'echo "unison version 2.52.1 (ocaml 4.14.0)"')
+    installed = _write_stub(home / ".mngr" / "bin", "unison", 'echo "unison version 2.54.0 (ocaml 4.14.3)"')
     _write_stub(home / ".mngr" / "bin", "unison-fsmonitor", "exit 0")
 
     result = _run_provisioning_script(stub_dir, home)
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"MNGR_UNISON {installed} 2.52.1"
+    assert result.stdout.strip() == f"MNGR_UNISON {installed} 2.54.0"
     assert not (tmp_path / "curl-ran").exists(), "an installed copy must short-circuit the download"
 
 
@@ -444,7 +478,7 @@ def test_running_the_script_rejects_a_new_enough_unison_that_has_no_file_watcher
     "Server: No file monitoring helper program found".
     """
     stub_dir, home = _make_provisioning_sandbox(tmp_path)
-    _write_stub(stub_dir, "unison", 'echo "unison version 2.53.7 (ocaml 5.2.0)"')
+    _write_stub(stub_dir, "unison", 'echo "unison version 2.54.0 (ocaml 4.14.3)"')
     _write_stub(stub_dir, "uname", _uname_stub_body("Linux", "aarch64"))
 
     result = _run_provisioning_script(stub_dir, home)

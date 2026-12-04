@@ -71,7 +71,11 @@ class FolderSyncState(UpperCaseStrEnum):
     owed the difference. After that a sync is SYNCING until unison's first
     pass has compared the two sides and left them level, and then alternates
     between SYNCING (moving bytes right now) and SYNCED (level, and watching
-    for the next change) -- which is where it spends nearly all its time. DEACTIVATING and
+    for the next change) -- which is where it spends nearly all its time.
+    RECONNECTING is a sync that lost its connection to the machine -- this
+    computer slept, or left its network -- and is being brought back by
+    ``mngr pair`` on its own, which carries on until the machine answers
+    again; it goes back through SYNCING when it does. DEACTIVATING and
     DISCARDING are the same idea in the other direction: the sync has stopped
     and the machine is being told what to do with its copy.
 
@@ -90,6 +94,7 @@ class FolderSyncState(UpperCaseStrEnum):
     RESTARTING = auto()
     SYNCING = auto()
     SYNCED = auto()
+    RECONNECTING = auto()
     DEACTIVATING = auto()
     DISCARDING = auto()
     STOPPED = auto()

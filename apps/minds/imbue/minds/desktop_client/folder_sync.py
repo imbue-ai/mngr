@@ -23,6 +23,9 @@ One ``mngr pair`` subprocess per sync, supervised here:
   sync is shown in: STARTING until ``pair_syncing`` says unison is watching
   both replicas, then SYNCING until ``pair_transferring`` says its first pass
   has left the two level, and from there SYNCED or SYNCING as bytes move.
+  ``pair_reconnecting`` says unison lost its connection to the machine and
+  ``mngr pair`` is starting it again, which reads as RECONNECTING until the
+  next ``pair_syncing``.
 
 A sync runs only while Imbue Studio does, but the *choice* to keep a folder synced
 outlives it: :mod:`folder_sync_store` records it, and :meth:`restore_all`
@@ -112,6 +115,7 @@ _STOP_TIMEOUT_SECONDS: Final[float] = 10.0
 # the one that says unison is up, and mngr's own fatal-error report.
 _PAIR_SYNCING_EVENT: Final[str] = "pair_syncing"
 _PAIR_TRANSFERRING_EVENT: Final[str] = "pair_transferring"
+_PAIR_RECONNECTING_EVENT: Final[str] = "pair_reconnecting"
 _PAIR_ERROR_EVENT: Final[str] = "error"
 
 # Where synced paths land in the workspace, relative to the agent's home. One
@@ -162,7 +166,13 @@ _RESTORE_HOST_WAIT_SECONDS: Final[float] = 120.0
 _RESTORE_HOST_POLL_SECONDS: Final[float] = 1.0
 
 _LIVE_STATES: Final[frozenset[FolderSyncState]] = frozenset(
-    {FolderSyncState.STARTING, FolderSyncState.RESTARTING, FolderSyncState.SYNCING, FolderSyncState.SYNCED}
+    {
+        FolderSyncState.STARTING,
+        FolderSyncState.RESTARTING,
+        FolderSyncState.SYNCING,
+        FolderSyncState.SYNCED,
+        FolderSyncState.RECONNECTING,
+    }
 )
 
 _CENSUS_MIN_INTERVAL_SECONDS: Final[float] = 30.0
@@ -246,7 +256,9 @@ class FolderSyncStatus(FrozenModel):
 
     spec: FolderSyncSpec = Field(frozen=True, description="The sync's settings")
     state: FolderSyncState = Field(frozen=True, description="How far along it is")
-    message: str = Field(default="", description="Why it failed, when it did; empty otherwise")
+    message: str = Field(
+        default="", description="Why it failed, or why it is reconnecting, when it is; empty otherwise"
+    )
     bytes_done: int = Field(default=0, description="Bytes carried across so far in the transfer running now")
     bytes_total: int = Field(default=0, description="Bytes that transfer set out to carry; 0 when none is running")
     notice: str = Field(
@@ -535,7 +547,9 @@ class _PairEventSink(MutableModel):
     """
 
     state: FolderSyncState = Field(default=FolderSyncState.STARTING, description="How far along the sync is")
-    message: str = Field(default="", description="Why it failed, when it did; empty otherwise")
+    message: str = Field(
+        default="", description="Why it failed, or why it is reconnecting, when it is; empty otherwise"
+    )
     bytes_done: int = Field(default=0, description="Bytes carried across so far in the transfer running now")
     bytes_total: int = Field(default=0, description="Bytes that transfer set out to carry; 0 when none is running")
     recent_output: tuple[str, ...] = Field(default=(), description="Tail of what the subprocess wrote")
@@ -612,8 +626,11 @@ class _PairEventSink(MutableModel):
         ``pair_transferring`` reports that pass settled (which ``mngr pair``
         always does for the first one, even when it moved nothing). From then
         on that event moves it between SYNCED and SYNCING as bytes actually
-        move. mngr's ``error`` event is kept as the verdict a failure is
-        reported with.
+        move. ``pair_reconnecting`` says the connection to the machine was
+        lost and ``mngr pair`` is bringing unison back on its own: the row
+        reads RECONNECTING, with the reason, until the next ``pair_syncing``.
+        mngr's ``error`` event is kept as the verdict a failure is reported
+        with.
         Every line joins the tail regardless -- mngr's own logging, on stderr,
         is what a death neither of those events explains is diagnosed from.
         """
@@ -627,9 +644,24 @@ class _PairEventSink(MutableModel):
         if event.get("event") == _PAIR_SYNCING_EVENT and self.state in (
             FolderSyncState.STARTING,
             FolderSyncState.RESTARTING,
+            FolderSyncState.RECONNECTING,
         ):
             self.state = FolderSyncState.SYNCING
+            self.message = ""
             self._left_starting.set()
+        if event.get("event") == _PAIR_RECONNECTING_EVENT and self.state in (
+            FolderSyncState.STARTING,
+            FolderSyncState.RESTARTING,
+            FolderSyncState.SYNCING,
+            FolderSyncState.SYNCED,
+        ):
+            self.state = FolderSyncState.RECONNECTING
+            reason = event.get("reason")
+            self.message = reason if isinstance(reason, str) else ""
+            # Whatever transfer was under way died with the connection.
+            self.bytes_done = 0
+            self.bytes_total = 0
+            self._wake_waiters()
         if event.get("event") == _PAIR_TRANSFERRING_EVENT and self.state in (
             FolderSyncState.SYNCED,
             FolderSyncState.SYNCING,
@@ -1149,19 +1181,29 @@ class FolderSyncManager(MutableModel):
         would come back without a click otherwise. One retry per event, so a
         sync that fails for a reason of its own stays failed.
 
+        A sync still reconnecting on its own is replaced too. It would come
+        back by itself if the machine kept its address, but a machine that was
+        stopped and started may not have, and ``mngr pair`` resolved the
+        address once, at its start; a fresh one resolves it again.
+
         Fast enough for the callers' callback threads: each retry only records
         a destination and hands it to a worker.
         """
         with self._lock:
-            failed_paths = [
-                key.local_path
+            runs_to_restart = [
+                (key.local_path, run)
                 for key, run in self._runs_by_key.items()
                 if key.agent_id == agent_id
-                and run.sink.state == FolderSyncState.FAILED
+                and run.sink.state in (FolderSyncState.FAILED, FolderSyncState.RECONNECTING)
                 and self._is_desired_active(key)
             ]
             unrestored_paths = [key.local_path for key in self._restore_failures if key.agent_id == agent_id]
-        for local_path in (*failed_paths, *unrestored_paths):
+        for _local_path, run in runs_to_restart:
+            # ``retry`` only forgets the run; one still trying has a process to stop.
+            if run.is_live():
+                run.terminate()
+        restarted_paths = [local_path for local_path, _run in runs_to_restart]
+        for local_path in (*restarted_paths, *unrestored_paths):
             logger.info("The workspace for {} is back; starting its folder sync again", local_path)
             try:
                 self.retry(str(agent_id), local_path)

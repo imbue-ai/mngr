@@ -13,6 +13,7 @@ from loguru import logger
 from pydantic import Field
 from pydantic import PrivateAttr
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.errors import ConcurrencyGroupError
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
@@ -51,6 +52,7 @@ from imbue.mngr.utils.thread_cleanup import start_mngr_thread
 from imbue.mngr_pair.api import TransferProgress
 from imbue.mngr_pair.api import UnisonSyncer
 from imbue.mngr_pair.api import pair_files
+from imbue.mngr_pair.remote import SshEndpoint
 
 
 class PairCliOptions(CommonCliOptions):
@@ -142,6 +144,20 @@ _BYTE_UNITS: Final[tuple[str, ...]] = ("B", "KB", "MB", "GB", "TB")
 
 _SSH_STDERR_LINES_QUOTED: Final[int] = 20
 
+# How long to wait before starting unison again after it lost its connection:
+# the first entry after a run that had reached the host, then one step further
+# along for every run since that could not. Starting unison is not cheap -- an
+# ssh handshake and a full walk of both replicas -- so this is a guard against
+# doing it in a tight loop against a host whose port answers but whose unison
+# does not; a network that is simply gone is waited out by probing instead.
+_RECONNECT_DELAYS_SECONDS: Final[tuple[float, ...]] = (1.0, 2.0, 5.0, 10.0)
+
+# While the host is not answering, its ssh port is asked for a TCP connection
+# this often, each attempt given this long. One SYN every two seconds costs
+# nothing, and brings the sync back within seconds of the network doing so.
+_HOST_PROBE_INTERVAL_SECONDS: Final[float] = 2.0
+_HOST_PROBE_TIMEOUT_SECONDS: Final[float] = 3.0
+
 
 @pure
 def format_byte_size(byte_count: int) -> str:
@@ -170,6 +186,22 @@ def _transfer_human_line(is_transferring: bool, progress: TransferProgress | Non
     )
 
 
+def _emit_pair_reconnecting(reason: str, output_opts: OutputOptions) -> None:
+    """Emit a message when unison has lost its connection and will be started again once the host answers.
+
+    ``reason`` is what unison and ssh said about the loss, so a caller showing
+    the sync as reconnecting can also say why.
+    """
+    data: dict[str, object] = {"reason": reason}
+    match output_opts.output_format:
+        case OutputFormat.JSON | OutputFormat.JSONL:
+            emit_event("pair_reconnecting", data, output_opts.output_format)
+        case OutputFormat.HUMAN:
+            write_human_line("Lost the connection to the host; reconnecting once it answers again. {}", reason)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _emit_pair_stopped(output_opts: OutputOptions) -> None:
     """Emit a message when pairing stops."""
     data: dict[str, str] = {}
@@ -183,19 +215,28 @@ def _emit_pair_stopped(output_opts: OutputOptions) -> None:
 
 
 @pure
-def describe_unison_exit(exit_code: int, ssh_stderr: str) -> str:
-    """The error for a unison that ended on its own, with ssh's side of it when there is one.
+def _with_ssh_report(message: str, ssh_stderr: str) -> str:
+    """``message`` with ssh's side of it when there is one.
 
     unison reports a lost connection as just that, and the reason -- a refused
     key, a host that went away -- is in what ssh wrote. Only the end of it is
     quoted: a long-running session can accumulate plenty that is beside the point.
     """
-    message = f"Unison exited with code {exit_code}"
     ssh_lines = ssh_stderr.strip().splitlines()
     if not ssh_lines:
         return message
     quoted = "\n".join(ssh_lines[-_SSH_STDERR_LINES_QUOTED:])
     return f"{message}. ssh reported:\n{quoted}"
+
+
+def describe_unison_exit(exit_code: int, ssh_stderr: str) -> str:
+    """The error for a unison that ended on its own."""
+    return _with_ssh_report(f"Unison exited with code {exit_code}", ssh_stderr)
+
+
+def describe_lost_connection(ssh_stderr: str) -> str:
+    """The reason a sync is reconnecting: unison lost the host, and what ssh said about it."""
+    return _with_ssh_report("Unison lost its connection to the host", ssh_stderr)
 
 
 class SyncStopSignal(MutableModel):
@@ -239,6 +280,104 @@ class SyncStopSignal(MutableModel):
     def wait(self) -> None:
         """Block until unison ends or a signal asks for the sync to stop."""
         self._event.wait()
+
+    def wait_for_stop(self, timeout: float) -> bool:
+        """Block for up to ``timeout`` seconds unless a stop is asked for first, and say whether one was."""
+        self._event.wait(timeout=timeout)
+        return self.is_stop_requested
+
+    def reset_for_next_run(self) -> None:
+        """Forget the run of unison that just ended, ahead of starting another.
+
+        A stop asked for before this ran is kept: the handler runs on this
+        thread, so it has either run entirely before the event is cleared --
+        in which case the flag it set is seen here and the event set again --
+        or runs entirely after, and sets the cleared event itself.
+        """
+        self.exit_code = None
+        self._event.clear()
+        if self.is_stop_requested:
+            self._event.set()
+
+
+def is_worth_reconnecting(syncer: UnisonSyncer) -> bool:
+    """Whether a unison that ended on its own should be started again.
+
+    Only for a connection that worked and then went away. unison reports a
+    connection that never came up in the same words, but there the cause is
+    something starting again will not change -- a refused key, no unison on
+    the host, a host that is not there -- and the user is better told at once.
+    """
+    return syncer.is_connection_lost and syncer.has_ever_connected
+
+
+@pure
+def reconnect_delay_seconds(failed_runs_since_connected: int) -> float:
+    """How long to wait before the next run of unison.
+
+    ``failed_runs_since_connected`` counts the runs that ended without ever
+    reaching the host since one last did; the run that lost a working
+    connection counts zero and is retried almost at once.
+    """
+    index = min(failed_runs_since_connected, len(_RECONNECT_DELAYS_SECONDS) - 1)
+    return _RECONNECT_DELAYS_SECONDS[index]
+
+
+def wait_until_host_answers(endpoint: SshEndpoint | None, stop_signal: SyncStopSignal, delay_seconds: float) -> bool:
+    """Block until the host's ssh port accepts a connection, and say whether it did rather than a stop arriving.
+
+    ``delay_seconds`` passes first in any case; see ``_RECONNECT_DELAYS_SECONDS``.
+    A pairing with no remote host (``endpoint`` None) has nothing to probe and
+    is ready once that has passed.
+    """
+    if stop_signal.wait_for_stop(delay_seconds):
+        return False
+    while endpoint is not None and not endpoint.accepts_connections(_HOST_PROBE_TIMEOUT_SECONDS):
+        if stop_signal.wait_for_stop(_HOST_PROBE_INTERVAL_SECONDS):
+            return False
+    return True
+
+
+def supervise_sync(
+    syncer: UnisonSyncer, stop_signal: SyncStopSignal, output_opts: OutputOptions, cg: ConcurrencyGroup
+) -> int | None:
+    """Keep ``syncer``'s unison running until a stop is asked for, starting it again when it loses its connection.
+
+    unison itself exits on a lost connection -- its repeat mode has code to
+    start over, but upstream has it disabled "until a better retry strategy is
+    devised" -- so this is where a sync survives a laptop sleeping or a
+    network going away for a while. A ``pair_reconnecting`` event (and in
+    human output a line) says so each time, with the reason; unison is started
+    again once the host's ssh port answers, and ``pair_syncing`` is emitted
+    again once it is back up.
+
+    Returns None when a stop was asked for, and otherwise the exit code of a
+    unison that ended for a reason starting again would not help with, which
+    the caller reports.
+    """
+    failed_runs_since_connected = 0
+    while not stop_signal.is_stop_requested:
+        start_mngr_thread(
+            concurrency_group=cg,
+            target=stop_signal.wait_for_syncer,
+            name="mngr-pair-syncer-waiter",
+            daemon=True,
+            is_checked=False,
+        )
+        _emit_pair_syncing(output_opts)
+        stop_signal.wait()
+        if stop_signal.is_stop_requested:
+            return None
+        exit_code = stop_signal.exit_code
+        if exit_code in (None, 0) or not is_worth_reconnecting(syncer):
+            return exit_code
+        failed_runs_since_connected = 0 if syncer.is_connected_in_this_run else failed_runs_since_connected + 1
+        _emit_pair_reconnecting(describe_lost_connection(syncer.read_ssh_stderr()), output_opts)
+        stop_signal.reset_for_next_run()
+        delay_seconds = reconnect_delay_seconds(failed_runs_since_connected)
+        if wait_until_host_answers(syncer.remote_endpoint, stop_signal, delay_seconds):
+            syncer.start()
+    return None
 
 
 @contextmanager
@@ -506,22 +645,11 @@ def pair(ctx: click.Context, **kwargs) -> None:
             on_transfer_change=PairActivityReporter(output_opts=output_opts).on_transfer_change,
         ) as syncer:
             stop_signal = SyncStopSignal(syncer=syncer)
-            start_mngr_thread(
-                concurrency_group=mngr_ctx.concurrency_group,
-                target=stop_signal.wait_for_syncer,
-                name="mngr-pair-syncer-waiter",
-                daemon=True,
-                is_checked=False,
-            )
-            _emit_pair_syncing(output_opts)
-
             with _sigterm_requests_stop(stop_signal):
-                stop_signal.wait()
+                exit_code = supervise_sync(syncer, stop_signal, output_opts, mngr_ctx.concurrency_group)
 
-            # A nonzero code after a stop was asked for is just how the process
-            # died on the way out, not a failure worth reporting.
-            if not stop_signal.is_stop_requested and stop_signal.exit_code not in (None, 0):
-                raise MngrError(describe_unison_exit(stop_signal.exit_code, syncer.read_ssh_stderr()))
+            if exit_code not in (None, 0):
+                raise MngrError(describe_unison_exit(exit_code, syncer.read_ssh_stderr()))
     except KeyboardInterrupt:
         logger.debug("Received keyboard interrupt")
     finally:
@@ -543,12 +671,17 @@ Remote agents are supported. unison is a client/server protocol, so pairing
 with a remote agent runs a second unison on the host over mngr's own SSH
 transport. mngr uses whatever usable unison is already installed there, and
 otherwise installs a pinned static build into ~/.mngr/bin on the host. Both
-ends need unison 2.52 or newer -- older versions cannot interoperate at all --
-along with the unison-fsmonitor helper that unison watches for changes
+ends need unison 2.54 or newer -- older versions start over by themselves
+after a lost connection, which mngr handles instead -- along with the
+unison-fsmonitor helper that unison watches for changes
 through. The unison packaged by Debian and Ubuntu has no such helper, so it
 does not count as usable. mngr only installs that build for Linux x86_64
 (upstream publishes no Linux arm64 binary at all), so on any other platform
 both binaries have to be installed by hand.
+
+A sync survives losing its connection to a remote host -- a laptop that
+slept, a network that went away -- as long as the host had answered once: unison
+is started again as soon as the host answers, and the sync picks up where it was.
 
 Press Ctrl+C to stop the sync.
 
