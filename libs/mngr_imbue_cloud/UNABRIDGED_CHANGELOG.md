@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03
+
+`ImbueCloudConnectorClient.admin_resize_machine` (behind `minds-admin machines resize`) raises the connector's own sentence when it refuses a resize, as the owner's `resize_machine` does, so an operator asking for a size the connector does not offer is told which sizes it does.
+
 ## 2026-12-02
 
 `mngr list` finds an agent's process on an Imbue Cloud host under the alternate names its agent class declares, so a grok agent whose npm-installed grok re-executed itself, which Linux lists as `grok-native`, reads RUNNING or WAITING instead of DONE.

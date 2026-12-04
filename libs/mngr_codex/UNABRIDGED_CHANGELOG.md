@@ -4,6 +4,20 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03
+
+`mngr observe` now catches a codex agent dying again within seconds of being started or restarted on a local host (by `mngr message --start`, a chat send, or `mngr upgrade`). Before, it missed that for up to five minutes, until its next full read, because no codex hook reports the agent's launch. Once codex's start wait sees the TUI's conversation loaded, it records an activity event, which makes observe re-read the host and watch the new TUI.
+
+A codex agent's `codex app-server` daemon and its `--remote` TUI now go down together. codex's TUI does not exit when its daemon dies; it keeps showing "Reconnecting to server…". So when an out-of-memory shed (or anything else) killed the daemon, the agent still looked alive, nothing could reach it, and nothing revived it.
+
+- When the daemon exits, its tmux window now ends the TUI, so the agent reads DONE as soon as the TUI's process is gone, and a message to it relaunches both.
+
+- When the TUI exits, the primary window now closes the daemon's window, so a daemon nothing can reach stops holding its memory.
+
+- The lifecycle probe also reads a live TUI with no live `codex-app-server` window as DONE, for agents still running a launch command from before this change. On their next start, existing agents' stored launch commands are upgraded to the new behavior.
+
+When mngr starts a stopped codex agent on its way to another command (such as `mngr message --start`, `mngr connect` or `mngr exec`), or relaunches a DONE one for `mngr message --start`, it now waits until the agent can take input, as it already did for a claude agent: until the daemon takes connections and, on a local host, the TUI has opened its conversation. A TUI that never opens it is logged, and the start goes ahead. Before, the start returned before the daemon was listening, so `mngr message --start` to a stopped or DONE codex agent failed its first delivery with "could not connect to the codex app-server".
+
 ## 2026-12-02
 
 An idle codex agent no longer costs its host a steady slice of a core. Its transcript streamer, converter and background supervisor each started processes on every poll cycle whether or not anything had changed; under gVisor, where a process start costs tens of milliseconds of CPU, the transcript streamers of 22 live chats on one production workspace took about 2.5 of its 8 cores.

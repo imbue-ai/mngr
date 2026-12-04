@@ -25,6 +25,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `mngr create --upload-file LOCAL:REMOTE:MODE` sets an uploaded file's octal mode from creation; any `write_file` given a mode creates the file owner-only before its chmod, and invalid modes are refused.
 - Added: Agent classes can declare `alternate_process_names`, other exact `ps` names the lifecycle probe accepts as the agent's process.
 - Added: `mngr_common_transcript_lib.sh` helpers (`mngr_common_transcript_mark_pass`, `mngr_common_transcript_changed_since`, `mngr_common_transcript_poll_wait`) let agent poll loops skip unchanged cycles without spawning processes.
+- Added: `imbue.mngr.api.activity_events.record_agent_started`, which makes a running `mngr observe` re-read the host and watch an agent's new process; `ACTIVITY_EVENT_SOURCE` moved there from `imbue.mngr.api.observe`.
+- Added: `imbue.mngr.api.find.start_agent_for_delivery`, which relaunches a DONE agent or starts any other one so a message can be delivered; `mngr message` uses it.
 
 ### Changed
 
@@ -57,6 +59,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: On macOS, an agent no longer loses its background-task supervisor (or leaks a `ttyd`) after `mngr create --reuse --update` on a stopped agent or two concurrent restarts; `mngr stop`/`start`/`destroy` now also kill the agent's reparented helpers whose arguments name its `commands/` directory.
 - Fixed: Long-running processes (e.g. the latchkey forward service) no longer fail with `KeyError: 'ssh'` after their venv is rewritten (#2310).
 - Fixed: An agent whose process `ps` lists by path (common on macOS, e.g. `/Users/me/.local/bin/claude`) reads RUNNING or WAITING with its main process id instead of REPLACED or DONE.
+- Fixed: Two callers reviving the same DONE agent at once no longer restart it twice; the revive re-reads the agent's state under the host lock.
 
 ### Security
 

@@ -15,11 +15,15 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Board help and the README's working-agents filter include mngr's new `RUNNING_BACKGROUND` state.
 - Changed: Board sections are user-defined rules: each `[[plugins.kanpan.sections]]` has an `id`, `title`, optional `subtitle`/`color` and a CEL `when` over `mngr list` fields plus the board's `fields`/`cells`/`is_muted`; `section_order` sets display order, unmatched agents go to a built-in `Other` section, and the seven default PR sections ship in the default settings file. New `sort` orders rows within each section using `mngr list --sort` syntax.
 - Changed: The `STATE` column shows mngr's published state as `<state> [<age>] [· <reason>]` (e.g. `WAITING 6h · FAILED rate_limit`), configurable via `state_cell_parts`, `[plugins.kanpan.state_colors]` and `[plugins.kanpan.state_age_colors]` (256-color values like `h40` supported). Defaults ship as a packaged TOML file printed by `mngr kanpan --print-default-settings`; `--format json` gains `turn_end`, `waiting_reason`, `background_tasks`, `host_state` and `cells.state`.
+- Changed: `enter` on a running local agent runs `tmux attach` directly, attaching in tens of milliseconds instead of one to two seconds; stopped and remote agents, and any custom connect configuration, still go through `mngr connect`.
+- Changed: The `mngr connect`, `transcript` and `message` commands the board runs address the agent as `<agent_id>@<host_id>.<provider>`, looking it up on that one host.
 
 ### Fixed
 
 - Fixed: Each refresh re-reads every provider, so a remote agent whose host started after kanpan launched no longer shows `STOPPED`.
 - Fixed: A cell wider than the terminal no longer hides its column and all later ones; the widest column is truncated with `…` instead, and cells with wide characters (CJK, emoji) no longer wrap.
+- Fixed: Quitting during a refresh no longer prints `ERROR: Error processing host <id>` or logs a false discovery error.
+- Fixed: Quitting after attaching and detaching no longer leaves the `Connecting to <agent>...` and tmux `[detached ...]` lines in the terminal.
 
 ## [v0.3.1] - 2026-10-28
 

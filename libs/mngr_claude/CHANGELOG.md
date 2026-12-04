@@ -22,6 +22,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The Claude common transcript files the progress updates Claude 5 models write between tool calls as the step's `message` instead of `reasoning_content` ("(thinking)").
 - Changed: `mngr create` refuses a `settings_overrides` hook value not shaped as Claude reads it (non-map `hooks`, or an event that is not a list of hook groups), naming the key.
 - Changed: An idle claude agent's transcript streamer and converter skip cycles whose inputs are unchanged (about 6.5% to 0.3% of a core under gVisor); existing agents pick this up via `mngr upgrade`.
+- Changed: `stream_snapshot.extract_message_region` returns a reply only while Claude is still writing it; the new `extract_running_turn_message_region` also returns a finished one above the turn's tool calls, and `StreamBufferState.ingest_block` returns False for rows that continue nothing read before.
+- Changed: The claude common transcript (`mngr transcript`) records a pasted user message as entered, removing the `<pasted_content>` wrapper Claude Code 2.1.331+ adds to large pastes (how mngr delivers messages of 1024+ characters).
 
 ### Fixed
 
@@ -35,6 +37,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: A message sent while Claude's SessionStart hooks run leaves the agent RUNNING from the moment `mngr message` returns, so a restart of an apparently idle agent (e.g. `mngr upgrade`) no longer loses the message.
 - Fixed: A claude agent with `auto_allow_permissions` reads RUNNING while a hook-approved tool call runs, instead of WAITING with `waiting_reason` `PERMISSIONS` (which made `mngr message` refuse it); prompts still on screen (`AskUserQuestion`, `ExitPlanMode`, MCP input) still read `PERMISSIONS`. Existing agents need `mngr upgrade`.
 - Fixed: Hooks recognize the main Claude Code process when `ps` lists it by path (macOS), so a second claude started in the work dir can no longer overwrite the agent's session and activity markers; existing agents need `mngr upgrade`.
+- Fixed: The response stream (`streaming_snapshot_interval_seconds`) no longer re-sends the previous turn's reply at the start of a new turn.
+- Fixed: Streamed reply text is closer to what Claude wrote: bare URLs are not turned into `[url](url)`, wrapped table cells stay whole, and leading `●` lines, the spinner and queued tool calls such as `Skill(name)` are no longer misread.
 
 ## [v0.3.1] - 2026-10-28
 

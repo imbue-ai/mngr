@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03
+
+New `imbue.mngr.api.activity_events` module. Its `record_agent_started(host, agent_id)` appends an event to the host's `mngr/activity` events, so a running `mngr observe` re-reads the host and watches the agent's new process, for agent types whose hooks report nothing at launch. `ACTIVITY_EVENT_SOURCE` moved there from `imbue.mngr.api.observe`.
+
+New `start_agent_for_delivery` in `imbue.mngr.api.find`: brings an agent up so a message can be delivered to it. It relaunches a DONE agent (process exited, tmux session still open) and does an additive start for anything else. `mngr message` now goes through it, and so can callers that deliver messages without mngr's own send, such as the chat app's codex sends.
+
+Reviving a DONE agent no longer restarts it twice when two callers read DONE at once, such as two messages sent to an agent the memory guard shed. The revive now reads the agent's state again once it holds the host lock, and leaves an agent another caller already relaunched running.
+
+The doc-link release tests retry a transient GitHub or PyPI answer (5xx, 408, 429) with curl's own retry, bounded under the 60 s test timeout, instead of a separate retry loop around curl. `test_release_pinned_doc_url_resolves` and `test_create_modal_no_connect_message` are marked flaky, so offload retries them on an outside service's outage.
+
 ## 2026-12-02
 
 The release Dockerfile installs Claude Code 2.1.331 (was 2.1.323), the current `stable` release and the version default-workspace-template pins.

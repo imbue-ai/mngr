@@ -1,1 +1,0 @@
-New `imbue.mngr.api.activity_events` module. Its `record_agent_started(host, agent_id)` appends an event to the host's `mngr/activity` events, so a running `mngr observe` re-reads the host and watches the agent's new process, for agent types whose hooks report nothing at launch. `ACTIVITY_EVENT_SOURCE` moved there from `imbue.mngr.api.observe`.

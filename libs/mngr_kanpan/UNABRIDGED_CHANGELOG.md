@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03
+
+Changed: `enter` on a running local agent attaches with `tmux attach` straight to its session instead of starting `mngr connect`, so the session appears in tens of milliseconds rather than after one to two seconds. Stopped and remote agents still go through `mngr connect`, which can start them, and so does every agent when `connect_command`, a `connect` pre-command script or a `[commands.connect]` table is set.
+
+Changed: the `mngr connect`, `mngr transcript` (peek) and `mngr message` (peek reply) commands the board runs name the agent by its host and provider (`<agent_id>@<host_id>.<provider>`), so each looks the agent up on that one host instead of resolving it across providers first.
+
+Fixed: quitting the board while a refresh was running printed `ERROR: Error processing host <id>` and wrote a false discovery error to the discovery event log. The board now lets that refresh finish before it exits, and a refresh that sees the board has quit skips its remaining steps, so quitting waits only for the agent listing or data sources a refresh was already running.
+
+Fixed: after attaching to an agent with `enter` and detaching, quitting the board no longer leaves the attach's `Connecting to <agent>...` line and tmux's `[detached ...]` line in the terminal.
+
 ## 2026-12-02
 
 Docs-only: the `PrColumnField` docstring's example of a nested repository no longer names a specific repo, which the mngr-level terminology ratchets count as a reference to the app built on top of mngr.

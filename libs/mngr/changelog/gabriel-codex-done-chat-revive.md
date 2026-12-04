@@ -1,3 +1,0 @@
-New `start_agent_for_delivery` in `imbue.mngr.api.find`: brings an agent up so a message can be delivered to it. It relaunches a DONE agent (process exited, tmux session still open) and does an additive start for anything else. `mngr message` now goes through it, and so can callers that deliver messages without mngr's own send, such as the chat app's codex sends.
-
-Reviving a DONE agent no longer restarts it twice when two callers read DONE at once, such as two messages sent to an agent the memory guard shed. The revive now reads the agent's state again once it holds the host lock, and leaves an agent another caller already relaunched running.

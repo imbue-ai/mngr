@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-03
+
+The release test `test_grok_agent_keeps_its_state_and_pid_after_grok_re_executes_itself` is marked flaky: on Linux runners it intermittently times out waiting for grok to re-execute itself with `--minimal` after `/minimal`.
+
 ## 2026-12-02
 
 A grok agent keeps reading RUNNING or WAITING, with its main process id, after grok re-executes itself in place, as it does to switch screen mode (`/minimal`, `/fullscreen`) under `GROK_SCREEN_MODE_SWITCH=exec`. Linux then lists an npm-installed grok as `grok-native`, the file it runs from, and macOS can list it by its path; the agent read DONE, and `mngr message` refused it as not running.
