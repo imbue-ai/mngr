@@ -51,7 +51,7 @@ import { SharedWorkspaceAbout } from "./settings/SharedWorkspaceAbout";
 import type { SettingsPlace, SettingsTab, WorkspaceSettingsGroup as WorkspaceGroupName } from "./settings/settings-route";
 import { currentSettingsPlace, rememberSettingsPlace } from "./settings/settings-route";
 import { PermissionsTab, permissionsNav } from "./workspace/PermissionsTab";
-import { WorkspaceSettingsGroup, updatesNavDot } from "./workspace/SettingsGroups";
+import { WorkspaceSettingsGroup, timezoneNavDot, updatesNavDot } from "./workspace/SettingsGroups";
 import { ShareTab, sharingNav } from "./workspace/ShareTab";
 
 /** `needs` names the capability a tab or a page of one needs: a platform without it does not list it. */
@@ -73,6 +73,7 @@ const WORKSPACE_ENTRIES: readonly {
   { id: "sharing", icon: "share", label: "Sharing" },
   { id: "backup", icon: "cloud", label: "Backup" },
   { id: "updates", icon: "restart", label: "Updates" },
+  { id: "timezone", icon: "globe", label: "Timezone", needs: "hasComputer" },
   { id: "suggestions", icon: "message-square", label: "Suggestions" },
 ];
 
@@ -453,6 +454,7 @@ export function SettingsPage(): m.Component {
           m(Icon16, { name: entry.icon, extra: "shrink-0" }),
           m("span", { class: "truncate flex-1" }, entry.label),
           entry.id === "updates" ? updatesNavDot(agentId) : null,
+          entry.id === "timezone" ? timezoneNavDot(agentId) : null,
           // Its agents are waiting on an answer.
           entry.id === "permissions" && stores.requests.hasPendingForWorkspace(agentId)
             ? m(Badge, { id: "settings-permissions-badge" })

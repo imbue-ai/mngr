@@ -1,7 +1,12 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests } from "../../app-context";
-import { OUT_OF_DATE_UPDATE, updatesShell } from "../../testing";
+import {
+  OUT_OF_DATE_UPDATE,
+  timezoneData,
+  timezoneStoreAnswering,
+  updatesShell,
+} from "../../testing";
 import { titlebarStatusFor } from "./workspace-notices";
 
 const BEHIND = "agent-" + "a".repeat(8);
@@ -86,5 +91,56 @@ describe("the titlebar status for the workspace on screen", () => {
     titlebarStatusFor(shell, DECIDING)?.onClick();
     expect(openWorkspaceChat).toHaveBeenCalledWith(DECIDING, CHAT);
     expect(dismissOutcome).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the titlebar's offer to switch a workspace's timezone", () => {
+  const TRAVELLER = "agent-" + "9".repeat(8);
+
+  async function shellWithTimezone(answer: ReturnType<typeof timezoneData>) {
+    const shell = shellWithUpdates();
+    shell.stores.timezones = timezoneStoreAnswering(answer);
+    await shell.stores.timezones.refresh(TRAVELLER);
+    await shell.stores.timezones.refresh(BEHIND);
+    return shell;
+  }
+
+  it("offers a quiet switch that opens the Timezone group, and stands down while the band speaks", async () => {
+    const shell = await shellWithTimezone(timezoneData());
+    const openTimezoneSettings = vi
+      .spyOn(shell, "openTimezoneSettings")
+      .mockImplementation(() => undefined);
+
+    const status = titlebarStatusFor(shell, TRAVELLER);
+    expect(status).toMatchObject({
+      key: "timezone-differs",
+      label: "Timezone",
+      tone: "quiet",
+    });
+    expect(status?.tooltip).toContain("Pacific Time — Los Angeles, Seattle");
+    expect(status?.tooltip).toContain("Eastern Time — New York, Toronto");
+    status?.onClick();
+    expect(openTimezoneSettings).toHaveBeenCalledWith(TRAVELLER);
+
+    vi.spyOn(shell.stores.health, "statusFor").mockReturnValue("stuck");
+    expect(titlebarStatusFor(shell, TRAVELLER)).toBeNull();
+  });
+
+  it("waits behind an update on offer", async () => {
+    const shell = await shellWithTimezone(timezoneData());
+
+    expect(titlebarStatusFor(shell, BEHIND)?.key).toBe("update-out-of-date");
+  });
+
+  it("says nothing once the user has chosen the zone, or when the workspace could not be read", async () => {
+    const chosen = await shellWithTimezone(
+      timezoneData({ is_chosen_by_user: true, is_switch_offered: false }),
+    );
+    expect(titlebarStatusFor(chosen, TRAVELLER)).toBeNull();
+
+    const unread = await shellWithTimezone(
+      timezoneData({ is_available: false }),
+    );
+    expect(titlebarStatusFor(unread, TRAVELLER)).toBeNull();
   });
 });

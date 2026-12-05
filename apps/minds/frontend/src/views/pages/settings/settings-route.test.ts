@@ -80,7 +80,7 @@ describe("parseSettingsPlace", () => {
     });
   });
 
-  it("accepts each of the three tabs and each of the six groups, and no others", () => {
+  it("accepts each of the three tabs and each of the seven groups, and no others", () => {
     expect(SETTINGS_TABS).toEqual(["studio", "account", "workspace"]);
     for (const tab of SETTINGS_TABS) expect(parseSettingsPlace(`tab=${tab}`).tab).toBe(tab);
     expect(WORKSPACE_SETTINGS_GROUPS).toEqual([
@@ -89,6 +89,7 @@ describe("parseSettingsPlace", () => {
       "sharing",
       "backup",
       "updates",
+      "timezone",
       "suggestions",
     ]);
     for (const group of WORKSPACE_SETTINGS_GROUPS) expect(parseSettingsPlace(`group=${group}`).group).toBe(group);
@@ -113,7 +114,7 @@ describe("parseSettingsPlace", () => {
   });
 
   it("finds a page of a workspace's own settings by its name, and none in anything else", () => {
-    expect(WORKSPACE_OWN_SETTINGS_GROUPS).toEqual(["general", "backup", "updates", "suggestions"]);
+    expect(WORKSPACE_OWN_SETTINGS_GROUPS).toEqual(["general", "backup", "updates", "timezone", "suggestions"]);
     for (const group of WORKSPACE_OWN_SETTINGS_GROUPS) expect(findWorkspaceOwnSettingsGroup(group)).toBe(group);
     // Permissions and Sharing are rail entries, but not pages a workspace asks for by this name.
     for (const raw of ["permissions", "sharing", "account", "Suggestions", "", undefined, 4]) {

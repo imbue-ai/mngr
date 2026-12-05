@@ -31,6 +31,7 @@ from imbue.minds.testing import exec_in_workspace_container
 from imbue.minds.testing import run_workspace_program_in_container
 from imbue.minds.workspace_programs import backup_gate_probe
 from imbue.minds.workspace_programs import update_workspace
+from imbue.minds.workspace_programs import workspace_timezone
 from imbue.minds.workspace_programs.backup_protocol import GATE_RESULT_MARKER
 from imbue.minds.workspace_programs.update_dispatcher import AGENT_PIDS_DIR
 from imbue.minds.workspace_programs.update_dispatcher import DISPATCHER_ARCHIVE_PATH
@@ -42,6 +43,7 @@ from imbue.minds.workspace_programs.update_protocol import RUN_RECORD_PATH
 from imbue.minds.workspace_programs.update_protocol import SCHEDULE_FILE_PATH
 from imbue.minds.workspace_programs.update_protocol import UPDATE_COMMAND_RESULT_MARKER
 from imbue.minds.workspace_programs.update_protocol import UPDATE_STATE_DIR
+from imbue.minds.workspace_programs.workspace_timezone import TIMEZONE_RESULT_MARKER
 
 _LIVE_CRON_PATH = f"{LIVE_CRON_DIRECTORY}/{DISPATCHER_CRON_NAME}"
 
@@ -250,3 +252,57 @@ def test_the_dispatcher_holds_an_in_flight_runs_agents_and_releases_them_once_it
                 ]
             ),
         )
+
+
+_TIMEZONE_STATE_SNAPSHOT_SCRIPT = (
+    "for f in data/.state/user_timezone data/.state/user_timezone_source /etc/timezone; do "
+    'if [ -e "$f" ]; then printf "%s=%s\\n" "$f" "$(base64 -w0 "$f")"; else printf "%s=ABSENT\\n" "$f"; fi; done; '
+    'printf "/etc/localtime=%s\\n" "$(readlink /etc/localtime)"'
+)
+
+
+def _restore_timezone_state_script(snapshot: str) -> str:
+    """The shell that puts the timezone files and the localtime link back as ``snapshot`` recorded them."""
+    clauses: list[str] = []
+    for line in snapshot.strip().splitlines():
+        path, _, value = line.partition("=")
+        if path == "/etc/localtime":
+            # A localtime that was not a link has no target to put back.
+            if value:
+                clauses.append(f"ln -sfn {shlex.quote(value)} /etc/localtime")
+        elif value == "ABSENT":
+            clauses.append(f"rm -f {shlex.quote(path)}")
+        else:
+            clauses.append(f"printf %s {shlex.quote(value)} | base64 -d > {shlex.quote(path)}")
+    return " && ".join(clauses)
+
+
+@pytest.mark.minds_snapshot_resume
+@pytest.mark.docker
+@pytest.mark.timeout(600)
+def test_timezone_program_switches_the_real_containers_clock_and_records_who_chose_it(
+    running_workspace: RunningWorkspaceContainer,
+) -> None:
+    snapshot = _run_in_workspace_root(running_workspace, _TIMEZONE_STATE_SNAPSHOT_SCRIPT)
+    try:
+        chosen = run_workspace_program_in_container(
+            running_workspace, workspace_timezone, ("--set", "Pacific/Chatham", "--chosen-by-user"), timeout=120
+        )
+        assert chosen.returncode == 0, (chosen.stdout, chosen.stderr)
+        payload = extract_marker_json(chosen.stdout, TIMEZONE_RESULT_MARKER)
+        assert payload is not None, (chosen.stdout, chosen.stderr)
+        assert payload["set_outcome"] == "applied", payload
+        assert payload["timezone"] == "Pacific/Chatham"
+        assert payload["is_chosen_by_user"] is True
+        # A program started after the change runs on the new zone (Chatham is +12:45, or +13:45 in summer).
+        assert _run_in_workspace_root(running_workspace, "date +%z").strip() in ("+1245", "+1345")
+
+        inherited = run_workspace_program_in_container(
+            running_workspace, workspace_timezone, ("--set", "Asia/Kathmandu"), timeout=120
+        )
+        inherited_payload = extract_marker_json(inherited.stdout, TIMEZONE_RESULT_MARKER)
+        assert inherited_payload is not None, (inherited.stdout, inherited.stderr)
+        assert inherited_payload["is_chosen_by_user"] is False
+        assert _run_in_workspace_root(running_workspace, "cat /etc/timezone").strip() == "Asia/Kathmandu"
+    finally:
+        _run_in_workspace_root(running_workspace, _restore_timezone_state_script(snapshot))

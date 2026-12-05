@@ -154,11 +154,13 @@ from imbue.minds.desktop_client.testing import capture_error_logs
 from imbue.minds.desktop_client.testing import drain_ui_channel_frames
 from imbue.minds.desktop_client.testing import flushed_trace_events
 from imbue.minds.desktop_client.testing import forward_supervisor_holding_the_doorway_package
+from imbue.minds.desktop_client.testing import host_offline_exec_result
 from imbue.minds.desktop_client.testing import install_stub_mngr_on_path
 from imbue.minds.desktop_client.testing import is_span_within
 from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
 from imbue.minds.desktop_client.testing import restic_backup_a_file
 from imbue.minds.desktop_client.testing import routing_workspace_forward
+from imbue.minds.desktop_client.testing import timezone_program_answer
 from imbue.minds.desktop_client.testing import too_new_workspace_forward
 from imbue.minds.desktop_client.testing import trace_spans_named
 from imbue.minds.desktop_client.testing import wait_until_synced
@@ -3251,6 +3253,133 @@ def test_patch_workspace_color_shows_the_pick_before_the_label_write_and_reverts
     assert response.status_code == 502
     assert colors_at_each_change == ["#abcdef", "#0b292b"]
     assert resolver.get_workspace_color(agent_id) == "#0b292b"
+
+
+def _timezone_program_answer(**overrides: object) -> MngrCallResult:
+    return timezone_program_answer(
+        **{
+            "timezone": "Europe/Paris",
+            "is_chosen_by_user": True,
+            "container_timezone": "Europe/Paris",
+            "set_outcome": "applied",
+            **overrides,
+        }
+    )
+
+
+def _timezone_client(tmp_path: Path, agent_id: AgentId, caller: RecordingMngrCaller) -> FlaskClient:
+    return _build_client(tmp_path, make_resolver_with_data(make_agents_json(agent_id)), mngr_caller=caller)
+
+
+def test_patch_workspace_timezone_applies_a_zone_the_user_chose(tmp_path: Path) -> None:
+    agent_id = AgentId()
+    caller = RecordingMngrCaller(result=_timezone_program_answer())
+
+    response = _timezone_client(tmp_path, agent_id, caller).patch(
+        f"/api/v1/workspaces/{agent_id}", headers=_auth_header(), json={"timezone": "Europe/Paris"}
+    )
+
+    assert response.status_code == 200
+    body = json.loads(response.data)
+    assert body["timezone"] == "Europe/Paris"
+    assert body["is_timezone_chosen_by_user"] is True
+    (argv,) = caller.calls
+    assert argv[0] == "exec" and "--no-start" in argv
+    assert "--set Europe/Paris --chosen-by-user;" in argv[2]
+
+
+def test_patch_workspace_timezone_null_follows_this_computers_zone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    agent_id = AgentId()
+    caller = RecordingMngrCaller(
+        result=_timezone_program_answer(
+            timezone="Asia/Tokyo", container_timezone="Asia/Tokyo", is_chosen_by_user=False
+        )
+    )
+
+    response = _timezone_client(tmp_path, agent_id, caller).patch(
+        f"/api/v1/workspaces/{agent_id}", headers=_auth_header(), json={"timezone": None}
+    )
+
+    assert response.status_code == 200
+    assert json.loads(response.data)["is_timezone_chosen_by_user"] is False
+    (argv,) = caller.calls
+    assert "--set Asia/Tokyo;" in argv[2]
+
+
+def test_patch_workspace_timezone_null_is_refused_when_this_computers_zone_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Not/AZone")
+    agent_id = AgentId()
+    caller = RecordingMngrCaller(result=_timezone_program_answer())
+
+    response = _timezone_client(tmp_path, agent_id, caller).patch(
+        f"/api/v1/workspaces/{agent_id}", headers=_auth_header(), json={"timezone": None}
+    )
+
+    assert response.status_code == 409
+    assert caller.calls == []
+
+
+@pytest.mark.parametrize("zone", ["Mars/Olympus_Mons", "Europe", "../../etc/passwd"])
+def test_patch_workspace_timezone_refuses_a_name_that_is_not_a_zone(tmp_path: Path, zone: str) -> None:
+    agent_id = AgentId()
+    caller = RecordingMngrCaller(result=_timezone_program_answer())
+
+    response = _timezone_client(tmp_path, agent_id, caller).patch(
+        f"/api/v1/workspaces/{agent_id}", headers=_auth_header(), json={"timezone": zone}
+    )
+
+    assert response.status_code == 400
+    assert caller.calls == []
+
+
+@pytest.mark.parametrize(
+    ("result", "status_code"),
+    [
+        (_timezone_program_answer(set_outcome="unknown_zone", set_error="no such zone here"), 400),
+        (_timezone_program_answer(set_outcome="failed", set_error="read-only /etc"), 502),
+    ],
+)
+def test_patch_workspace_timezone_says_why_the_workspace_did_not_take_it(
+    tmp_path: Path, result: MngrCallResult, status_code: int
+) -> None:
+    agent_id = AgentId()
+
+    response = _timezone_client(tmp_path, agent_id, RecordingMngrCaller(result=result)).patch(
+        f"/api/v1/workspaces/{agent_id}", headers=_auth_header(), json={"timezone": "Europe/Paris"}
+    )
+
+    assert response.status_code == status_code
+    assert json.loads(response.data)["error"]
+
+
+def test_patch_workspace_timezone_tells_the_user_to_start_an_unreachable_workspace(tmp_path: Path) -> None:
+    agent_id = AgentId()
+
+    response = _timezone_client(tmp_path, agent_id, RecordingMngrCaller(result=host_offline_exec_result())).patch(
+        f"/api/v1/workspaces/{agent_id}", headers=_auth_header(), json={"timezone": "Europe/Paris"}
+    )
+
+    assert response.status_code == 409
+    assert json.loads(response.data)["error"] == (
+        "Could not reach the workspace to set its timezone: "
+        "Host 'host-1' is offline and automatic starting is disabled. Start the workspace, then try again."
+    )
+
+
+def test_patch_workspace_timezone_unknown_workspace(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(result=_timezone_program_answer())
+
+    response = _timezone_client(tmp_path, AgentId(), caller).patch(
+        f"/api/v1/workspaces/{AgentId()}", headers=_auth_header(), json={"timezone": "Europe/Paris"}
+    )
+
+    assert response.status_code == 404
+    assert caller.calls == []
 
 
 def _record_owning_session_store(

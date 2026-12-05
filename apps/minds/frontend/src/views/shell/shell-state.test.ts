@@ -11,6 +11,7 @@ import { recoveryRoute } from "../../models/create";
 import { takePendingHelpLaunch } from "../../models/help";
 import { ErrorDialogQueue } from "../../models/errorDialog";
 import { WebLoginModel } from "../../models/webLogin";
+import { READ_FRESH_MS } from "../../models/workspaceTimezone";
 import type { ClientPermissionAnswer } from "../../electron-bridge";
 import { ClientPermissionPromptModel } from "../../models/clientPermissions";
 import { clientPermissionAsk } from "../../models/clientPermissions.testing";
@@ -27,6 +28,8 @@ import {
   renderRoot,
   secondAccountEntry,
   settle,
+  timezoneData,
+  timezoneStoreAnswering,
   sharedWorkspace,
   sharedWorkspaceEntry,
   signInSessionOf,
@@ -97,6 +100,11 @@ function displayingRoute(shell: ShellState, path: string, search: string): void 
 // remount it either. Keying off the frame is what covers those windows.
 const WORKSPACE_ID = "agent-ab12";
 
+beforeEach(() => {
+  // Arriving at a listed workspace reads its timezone, whose answer redraws;
+  // these tests have nothing mounted to redraw.
+  vi.spyOn(m, "redraw").mockImplementation(() => undefined);
+});
 /** The Modals a test left on screen, taken down after it: the count of them is the Modal module's own. */
 const raisedModalRemovals: (() => void)[] = [];
 
@@ -4062,6 +4070,99 @@ describe("ShellState's account", () => {
     expect(shell.isAccountSignedOut()).toBe(true);
     land(shell, "/account/local/");
     expect(shell.isAccountSignedOut()).toBe(false);
+  });
+});
+
+describe("ShellState and the workspace's timezone", () => {
+  function shellReadingTimezones(nowMs: () => number = Date.now): {
+    shell: ShellState;
+    requests: string[];
+  } {
+    const shell = new ShellState(createEmptyStores());
+    shell.stores.workspaces.applyWorkspacesMessage(workspacesMessage());
+    const requests: string[] = [];
+    shell.stores.timezones = timezoneStoreAnswering(timezoneData(), {
+      onRequest: (url) => requests.push(url),
+      nowMs,
+    });
+    return { shell, requests };
+  }
+
+  it("reads a workspace's timezone on arriving at it, and not on every redraw", () => {
+    const { shell, requests } = shellReadingTimezones();
+    stubAccentPainting();
+
+    land(shell, "/workspace/agent-aa11");
+    land(shell, "/workspace/agent-aa11");
+
+    expect(requests).toEqual(["/ui/api/workspaces/agent-aa11/timezone"]);
+  });
+
+  it("reads again on a redraw of the same workspace once its last read has gone stale", async () => {
+    let nowMs = 0;
+    const { shell, requests } = shellReadingTimezones(() => nowMs);
+    stubAccentPainting();
+
+    land(shell, "/workspace/agent-aa11");
+    await settle();
+    nowMs = READ_FRESH_MS + 1;
+    land(shell, "/workspace/agent-aa11");
+
+    expect(requests).toHaveLength(2);
+  });
+
+  it("reads a workspace the list starts carrying after the route landed", () => {
+    const { shell, requests } = shellReadingTimezones();
+    stubAccentPainting();
+    shell.stores.workspaces.applyWorkspacesMessage(
+      workspacesMessage({ workspaces: [] }),
+    );
+
+    land(shell, "/workspace/agent-aa11");
+    expect(requests).toEqual([]);
+
+    shell.stores.workspaces.applyWorkspacesMessage(workspacesMessage());
+    land(shell, "/workspace/agent-aa11");
+
+    expect(requests).toEqual(["/ui/api/workspaces/agent-aa11/timezone"]);
+  });
+
+  it("reads nothing for a route naming a workspace the list does not carry", () => {
+    const { shell, requests } = shellReadingTimezones();
+    stubAccentPainting();
+
+    land(shell, "/workspace/agent-ffffffff");
+
+    expect(requests).toEqual([]);
+  });
+
+  it("reads nothing for a workspace shared with the window's account", () => {
+    const { shell, requests } = shellReadingTimezones();
+    stubAccentPainting();
+    shell.stores.workspaces.applyWorkspacesMessage(
+      workspacesMessage({
+        workspaces: [sharedWorkspaceEntry({ status: "accepted" })],
+      }),
+    );
+
+    land(shell, `/workspace/${sharedWorkspace().share_key}`);
+
+    expect(requests).toEqual([]);
+  });
+
+  it("opens Settings on the workspace's Timezone page, naming it by its agent id", () => {
+    const { shell } = shellReadingTimezones();
+    stubAccentPainting();
+    land(shell, "/");
+    const routeSet = vi
+      .spyOn(m.route, "set")
+      .mockImplementation(() => undefined);
+
+    shell.openTimezoneSettings("host-bb22");
+
+    expect(routeSet.mock.calls).toEqual([
+      ["/settings", { tab: "workspace", group: "timezone", settings_workspace: "agent-aa11", account: "local" }, undefined],
+    ]);
   });
 });
 

@@ -1,5 +1,5 @@
 // A workspace's own settings, one page each: General (name, colour, size,
-// owner, the danger zone), Backup, Updates, and Suggestions. Settings'
+// owner, the danger zone), Backup, Updates, Timezone, and Suggestions. Settings'
 // Workspace & apps tab lists them in its rail (SettingsPage.ts) and draws the
 // selected one here.
 
@@ -40,6 +40,7 @@ import { updateNavDotFor } from "../../../models/updateSurfaces";
 import { shownUpdatePill } from "../../shell/workspace-notices";
 import { BackupGroup } from "./BackupGroup";
 import { SuggestionsGroup } from "./SuggestionsGroup";
+import { TimezoneGroup } from "./TimezoneGroup";
 import { UpdatesGroup } from "./UpdatesGroup";
 import { Spinner } from "../../components/Spinner";
 import type { WorkspaceOwnSettingsGroup } from "../settings/settings-route";
@@ -117,6 +118,7 @@ export function WorkspaceSettingsGroup(): m.Component<WorkspaceSettingsGroupAttr
         group === "general" ? renderGeneralGroup(model, local) : null,
         group === "backup" ? m(BackupGroup, { agentId: data.agent_id }) : null,
         group === "updates" ? m(UpdatesGroup, { agentId: data.agent_id }) : null,
+        group === "timezone" ? m(TimezoneGroup, { agentId: data.agent_id }) : null,
         group === "suggestions" ? m(SuggestionsGroup, { agentId: data.agent_id }) : null,
         // Fixed-position when open and nothing at all when closed, so they ride
         // beside the page rather than inside it.
@@ -134,6 +136,17 @@ export function updatesNavDot(agentId: string): m.Children {
   return m("span", {
     id: "updates-nav-dot",
     class: `ml-auto shrink-0 size-1.5 rounded-full ${dot === "success" ? "bg-success" : "bg-warning"}`,
+    "aria-hidden": "true",
+  });
+}
+
+/** The Timezone entry's dot, in the titlebar pill's colour, while a switch is offered. */
+export function timezoneNavDot(agentId: string): m.Children {
+  const timezone = getAppContext().stores.timezones.dataFor(agentId);
+  if (timezone === null || !timezone.is_switch_offered) return null;
+  return m("span", {
+    id: "timezone-nav-dot",
+    class: "ml-auto shrink-0 size-1.5 rounded-full bg-warning",
     "aria-hidden": "true",
   });
 }

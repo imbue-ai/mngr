@@ -55,7 +55,7 @@
       "method": "PATCH",
       "path": { "kind": "targeted", "suffix": "$" },
       "display_name": "Update a workspace",
-      "description": "Update the selected workspace's settings (color, account association)."
+      "description": "Update the selected workspace's settings (color, account association, timezone)."
     },
     {
       "permission": "minds-workspaces-account-settings",

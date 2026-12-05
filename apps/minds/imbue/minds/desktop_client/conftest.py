@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 import tempfile
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -109,8 +110,10 @@ from imbue.minds.desktop_client.sync_scheduler import WorkspaceSyncScheduler
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_STORE_URL
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_USER_SEGMENT
 from imbue.minds.desktop_client.testing import FakeLeasingWorkspace
+from imbue.minds.desktop_client.testing import StagedTimezonePaths
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.testing import install_fake_leasing_workspace
+from imbue.minds.desktop_client.testing import stage_timezone_paths
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.desktop_client.workspace_record_store import encode_encrypted_secrets
@@ -118,6 +121,7 @@ from imbue.minds.primitives import ServiceName
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
+from imbue.minds.workspace_programs.workspace_timezone import ZONEINFO_DIR
 from imbue.mngr.api.discovery_events import DiscoveredProvider
 from imbue.mngr.api.discovery_events import DiscoveryError
 from imbue.mngr.primitives import AgentId
@@ -1768,6 +1772,17 @@ def build_desktop_client_with_accounts(
 def agent_id() -> AgentId:
     """A fresh workspace agent id, for tests that need exactly one."""
     return AgentId.generate()
+
+
+@pytest.fixture
+def staged_timezone_paths(tmp_path: Path) -> StagedTimezonePaths:
+    """A workspace with no timezone files, beside an /etc whose localtime points at UTC."""
+    if not Path(ZONEINFO_DIR, "Europe", "Paris").is_file():
+        pytest.skip("this machine has no zoneinfo database to point the staged localtime at")
+    etc_dir = tmp_path / "etc"
+    etc_dir.mkdir()
+    os.symlink(f"{ZONEINFO_DIR}/UTC", etc_dir / "localtime")
+    return stage_timezone_paths(tmp_path, etc_dir)
 
 
 @pytest.fixture

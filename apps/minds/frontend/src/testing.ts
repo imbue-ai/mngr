@@ -46,6 +46,8 @@ import type {
 } from "./platform/desktop/profiling";
 import type { SharePanelModelOptions } from "./models/sharePanel";
 import type { SharedWorkspaceRow } from "./models/sharedWorkspaces";
+import type { WorkspaceTimezoneData } from "./models/workspaceTimezone";
+import { WorkspaceTimezoneStore } from "./models/workspaceTimezone";
 import type { BackupReading } from "./platform/workspace/readings";
 import type { WorkspaceSettingsOptions } from "./platform/workspace/settingsOptions";
 import { triggerIdFor } from "./views/components/Collapsible";
@@ -1310,6 +1312,53 @@ export function withAttr(node: unknown, name: string): AnyVnode[] {
 /** The vnode with this `id`, from a tree or an already collected list. */
 export function byId(node: unknown, id: string): AnyVnode | undefined {
   return collectVnodes(node).find((vnode) => attrsOf(vnode).id === id);
+}
+
+/** A workspace timezone read, by default one that offers a switch to this computer's zone. */
+export function timezoneData(
+  overrides: Partial<WorkspaceTimezoneData> = {},
+): WorkspaceTimezoneData {
+  return {
+    is_available: true,
+    timezone: "America/Los_Angeles",
+    is_chosen_by_user: false,
+    computer_timezone: "America/New_York",
+    is_different_from_computer: true,
+    is_switch_offered: true,
+    timezone_name: "Pacific Time — Los Angeles, Seattle",
+    computer_timezone_name: "Eastern Time — New York, Toronto",
+    timezone_choices: [
+      {
+        zone: "America/Los_Angeles",
+        label: "(UTC-08:00) Pacific Time — Los Angeles, Seattle",
+      },
+      {
+        zone: "America/New_York",
+        label: "(UTC-05:00) Eastern Time — New York, Toronto",
+      },
+      { zone: "Etc/UTC", label: "(UTC+00:00) UTC" },
+    ],
+    selected_timezone_choice: "America/Los_Angeles",
+    ...overrides,
+  };
+}
+
+/** A timezone store whose every request answers `answer`; `onRequest` sees each request as it is sent. */
+export function timezoneStoreAnswering(
+  answer: WorkspaceTimezoneData,
+  options: {
+    onRequest?: (url: string, init?: RequestInit) => void;
+    nowMs?: () => number;
+  } = {},
+): WorkspaceTimezoneStore {
+  return new WorkspaceTimezoneStore({
+    platform: platformOverJson((url, init) => {
+      options.onRequest?.(url, init);
+      return Promise.resolve({ ok: true, status: 200, body: answer });
+    }),
+    redraw: () => undefined,
+    nowMs: options.nowMs,
+  });
 }
 
 /** A vnode the test expects to find; the assertion names the gap when it is missing. */

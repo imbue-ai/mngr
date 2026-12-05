@@ -12,5 +12,13 @@ export function createDesktopWorkspaceSettings(
         headers: JSON_HEADERS,
         body: JSON.stringify({ account_id: accountId }),
       }),
+    timezone: (workspaceId) =>
+      transport.json(`/ui/api/workspaces/${segment(workspaceId)}/timezone`),
+    setTimezone: (workspaceId, zone) =>
+      transport.json(`/api/v1/workspaces/${segment(workspaceId)}`, {
+        method: "PATCH",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ timezone: zone }),
+      }),
   };
 }

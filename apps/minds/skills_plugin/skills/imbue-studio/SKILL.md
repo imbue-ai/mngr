@@ -108,7 +108,7 @@ These are the verbs:
 | `minds-workspaces-backups-manage` | update a workspace's backup service, and cancel a waiting update or restore | yes |
 | `minds-workspaces-destroy` | destroy a workspace | yes |
 | `minds-workspaces-lifecycle` | start / stop the host | yes |
-| `minds-workspaces-update` | update settings (color, account) | yes |
+| `minds-workspaces-update` | update settings (color, account, timezone) | yes |
 | `minds-workspaces-account-settings` | save keyboard-shortcut changes to the workspace's account | yes |
 | `minds-workspaces-recover` | health check, restart, machine resize | yes |
 

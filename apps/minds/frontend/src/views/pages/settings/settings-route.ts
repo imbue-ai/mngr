@@ -16,13 +16,21 @@ export const SETTINGS_TABS: readonly SettingsTab[] = ["studio", "account", "work
 const LEGACY_ACCOUNT_TAB = "accounts";
 
 /** An entry of the Workspace & apps rail for one of the account's own workspaces. */
-export type WorkspaceSettingsGroup = "general" | "permissions" | "sharing" | "backup" | "updates" | "suggestions";
+export type WorkspaceSettingsGroup =
+  | "general"
+  | "permissions"
+  | "sharing"
+  | "backup"
+  | "updates"
+  | "timezone"
+  | "suggestions";
 export const WORKSPACE_SETTINGS_GROUPS: readonly WorkspaceSettingsGroup[] = [
   "general",
   "permissions",
   "sharing",
   "backup",
   "updates",
+  "timezone",
   "suggestions",
 ];
 
@@ -33,6 +41,7 @@ export const WORKSPACE_OWN_SETTINGS_GROUPS = [
   "general",
   "backup",
   "updates",
+  "timezone",
   "suggestions",
 ] as const satisfies readonly WorkspaceSettingsGroup[];
 export type WorkspaceOwnSettingsGroup = (typeof WORKSPACE_OWN_SETTINGS_GROUPS)[number];

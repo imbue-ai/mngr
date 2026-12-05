@@ -718,7 +718,8 @@ describe("Settings with no computer, and with a capability missing", () => {
     view();
     await settle();
 
-    // Permissions are the machine's, hidden by a capability of their own.
+    // Permissions are the machine's, hidden by a capability of their own, and Timezone compares the workspace
+    // with this computer.
     expect(groups(view())).toEqual([
       "general",
       "sharing",
@@ -841,6 +842,7 @@ describe("Settings with no computer, and with a capability missing", () => {
       "sharing",
       "backup",
       "updates",
+      "timezone",
       "suggestions",
     ]);
     // The page asked for is not one this platform lists, so General stands in for it.

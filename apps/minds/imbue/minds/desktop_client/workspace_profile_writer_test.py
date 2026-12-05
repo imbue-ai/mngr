@@ -18,7 +18,6 @@ from imbue.minds.desktop_client.testing import routing_workspace_forward
 from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.testing import workspace_status_response
 from imbue.minds.desktop_client.workspace_profile_writer import SNAPSHOT_FORMAT
-from imbue.minds.desktop_client.workspace_profile_writer import USER_TIMEZONE_PATH
 from imbue.minds.desktop_client.workspace_profile_writer import WORKSPACE_PROFILE_SNAPSHOT_PATH
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
 from imbue.minds.desktop_client.workspace_profile_writer import _timezone_once_clause
@@ -30,6 +29,7 @@ from imbue.minds.desktop_client.workspace_routes import WorkspaceOperation
 from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.testing import RecordingMngrCaller
+from imbue.minds.workspace_programs.workspace_timezone import USER_TIMEZONE_PATH
 from imbue.mngr.primitives import AgentId
 
 _NOW = datetime(2026, 10, 28, tzinfo=timezone.utc)

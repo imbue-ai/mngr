@@ -1361,7 +1361,7 @@ describe("Settings › Workspace & apps: one of the account's own workspaces", (
   }
 
   describe("the rail", () => {
-    it("lists General, Permissions, Sharing, Backup, Updates, and Suggestions, on General", () => {
+    it("lists General, Permissions, Sharing, Backup, Updates, Timezone, and Suggestions, on General", () => {
       const view = openSettings(ON_ALPHA).draw();
 
       expect(railEntries(view, "data-settings-group")).toEqual([
@@ -1370,6 +1370,7 @@ describe("Settings › Workspace & apps: one of the account's own workspaces", (
         ["sharing", false],
         ["backup", false],
         ["updates", false],
+        ["timezone", false],
         ["suggestions", false],
       ]);
       expect(withAttr(pane(view).rail, "data-settings-group").map((entry) => allText(entry))).toEqual([
@@ -1378,6 +1379,7 @@ describe("Settings › Workspace & apps: one of the account's own workspaces", (
         "Sharing",
         "Backup",
         "Updates",
+        "Timezone",
         "Suggestions",
       ]);
     });

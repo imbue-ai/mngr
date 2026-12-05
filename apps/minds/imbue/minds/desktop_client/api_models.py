@@ -501,6 +501,14 @@ class PatchWorkspaceRequest(ApiRequestModel):
             "null/empty to disassociate. An id/email that matches no signed-in account is rejected (404)."
         ),
     )
+    timezone: str | None = Field(
+        default=None,
+        description=(
+            "An IANA zone the user chose for the workspace, which Imbue Studio then stops offering to change; "
+            "null to have the workspace follow this computer's zone again (set to it now, and offered again "
+            "whenever the two differ). Applied to the running workspace, so it must be running (409 otherwise)."
+        ),
+    )
 
 
 class AccountKeybindingsPutRequest(ApiRequestModel):

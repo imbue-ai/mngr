@@ -25,13 +25,15 @@ import {
   renderDeep,
   required,
   settle,
+  timezoneData,
+  timezoneStoreAnswering,
   withMindsNative,
   workspaceOptionsData,
 } from "../../../testing";
 import { CopyField } from "../../components/Layout";
 import type { WorkspaceOwnSettingsGroup } from "../settings/settings-route";
 import { BackupGroup } from "./BackupGroup";
-import { WorkspaceSettingsGroup, updatesNavDot } from "./SettingsGroups";
+import { WorkspaceSettingsGroup, timezoneNavDot, updatesNavDot } from "./SettingsGroups";
 import { SuggestionsGroup } from "./SuggestionsGroup";
 import { UpdatesGroup } from "./UpdatesGroup";
 
@@ -341,6 +343,25 @@ describe("the Updates entry's dot in Settings' rail", () => {
     });
     // A schedule asks nothing, so there is no pill and no dot.
     expect(updatesNavDot(BACKED)).toBeNull();
+  });
+});
+
+describe("the Timezone entry's dot in Settings' rail", () => {
+  async function readTimezoneAnswering(answer: ReturnType<typeof timezoneData>): Promise<void> {
+    const stores = getAppContext().stores;
+    stores.timezones = timezoneStoreAnswering(answer);
+    await stores.timezones.refresh(BACKED);
+  }
+
+  it("wears the titlebar pill's colour while a switch is offered, and nothing otherwise", async () => {
+    harness();
+    expect(timezoneNavDot(BACKED)).toBeNull();
+
+    await readTimezoneAnswering(timezoneData());
+    expect(classesOf(timezoneNavDot(BACKED) as AnyVnode)).toContain("bg-warning");
+
+    await readTimezoneAnswering(timezoneData({ is_chosen_by_user: true, is_switch_offered: false }));
+    expect(timezoneNavDot(BACKED)).toBeNull();
   });
 });
 

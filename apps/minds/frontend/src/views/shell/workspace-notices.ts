@@ -6,6 +6,7 @@ import { electronBridge } from "../../electron-bridge";
 import type { UpdatePill } from "../../models/updateSurfaces";
 import { isPillSettledByOpening, updatePillFor } from "../../models/updateSurfaces";
 import { updateChatAgentIdFor } from "../../models/updates";
+import { timezoneSwitchTooltip } from "../../models/workspaceTimezone";
 import type { NoticePayload } from "./notice-band";
 import { noticeBandFor } from "./notice-band";
 import type { ShellState } from "./shell-state";
@@ -104,7 +105,7 @@ export function titlebarStatusFor(
 ): TitlebarStatus | null {
   if (workspaceAnyId === null) return null;
   const pill = shownUpdatePill(shell, workspaceAnyId);
-  if (pill === null) return null;
+  if (pill === null) return timezoneStatusFor(shell, workspaceAnyId);
   const agentScoped = shell.stores.workspaces.toAgentScopedId(workspaceAnyId);
   const chatAgentId = updateChatAgentIdOf(shell, agentScoped);
   return {
@@ -124,5 +125,26 @@ export function titlebarStatusFor(
             });
           }
         : () => shell.openUpdatesTab(agentScoped),
+  };
+}
+
+/**
+ * The quiet pill offering to switch a workspace to this computer's zone, or
+ * null. It waits behind the band and any update pill, and shows only while
+ * the clocks differ and the user has not chosen the workspace's zone.
+ */
+function timezoneStatusFor(shell: ShellState, workspaceAnyId: string): TitlebarStatus | null {
+  if (surfaceNoticeBand(shell, workspaceAnyId) !== null) return null;
+  const agentScoped = shell.stores.workspaces.toAgentScopedId(workspaceAnyId);
+  const data = shell.stores.timezones.dataFor(agentScoped);
+  if (data === null || !data.is_available || !data.is_switch_offered) return null;
+  return {
+    key: "timezone-differs",
+    label: "Timezone",
+    tone: "quiet",
+    dot: "warning",
+    isDotPulsing: false,
+    tooltip: timezoneSwitchTooltip(data),
+    onClick: () => shell.openTimezoneSettings(agentScoped),
   };
 }

@@ -13,6 +13,7 @@ import { ProvidersStore } from "../../models/providers";
 import { RequestsStore } from "../../models/requests";
 import { UpdatesStore } from "../../models/updates";
 import { WorkspacesStore } from "../../models/workspaces";
+import { WorkspaceTimezoneStore } from "../../models/workspaceTimezone";
 import type { FeedHandlers, PlatformAdapter } from "../adapter";
 import type {
   UiHealthMessage,
@@ -279,6 +280,7 @@ export class WebWorld {
           platform,
         ),
         deviceResources: new DeviceResourcesStore(),
+        timezones: new WorkspaceTimezoneStore({ platform }),
       } satisfies AppStores,
     });
     return browser;

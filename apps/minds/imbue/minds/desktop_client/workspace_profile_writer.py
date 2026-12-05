@@ -5,7 +5,8 @@ settings a workspace's apps consume, written only by a client outside the worksp
 the workspace's account and owner, and carries the owning account's keybindings (the one
 setting a workspace app reads). The timezone (``data/.state/user_timezone``) is the creating
 client's zone, written exactly once, when the file does not exist (spec section 8.4); the
-template's bootstrap applies it at boot.
+template's bootstrap applies it at boot. Later changes are the user's, made from Workspace
+settings through ``workspace_timezone.py``.
 
 A workspace that serves ``PUT /api/workspace/profile`` and ``PUT /api/workspace/timezone`` is
 written by the front end, through those routes, while a window is open: when the workspace is
@@ -50,13 +51,13 @@ from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
 from imbue.minds.desktop_client.workspace_update_state import is_workspace_readable
 from imbue.minds.utils.mngr_caller import MngrCaller
+from imbue.minds.workspace_programs.workspace_timezone import USER_TIMEZONE_PATH
 from imbue.mngr.primitives import AgentId
 
-# The snapshot and timezone paths inside a workspace, relative to its root. The template's
+# The snapshot path inside a workspace, relative to its root. The template's
 # ``workspace_profile`` library reads the snapshot; the contract fixture beside this module
 # pins its format and keys cross-repo.
 WORKSPACE_PROFILE_SNAPSHOT_PATH: Final[str] = "data/.state/profile/account.json"
-USER_TIMEZONE_PATH: Final[str] = "data/.state/user_timezone"
 
 # The snapshot shape this build writes; bumped only when a reader must tell shapes apart.
 SNAPSHOT_FORMAT: Final[int] = 1

@@ -2,13 +2,16 @@
 
 One read endpoint serves everything a workspace's General, Sharing, Backup and
 Updates pages in Settings render: ``GET /ui/api/workspaces/<agent_id>/options``.
+Facts that cost a round trip of their own have their own read routes.
 
 Writes deliberately have no /ui twin here: rename, color, account
-association, destroy, and the machine-sharing document all ride the existing
+association, timezone, destroy, and the machine-sharing document all ride the existing
 cookie-authed ``/api/v1`` routes, which already carry the concurrency story
 those records support (sharing writes are whole-document replaces serialized
 client-side; name/color/account are pass-throughs to mngr labels guarded by
-mngr's own host/agent locks, so there is no version owned by Imbue Studio to If-Match).
+mngr's own host/agent locks, so there is no version owned by Imbue Studio to If-Match;
+the timezone is set live in the running workspace, whose program replaces each file
+atomically and lets the last set win).
 
 The small context helpers here are the successors of ``app.py``'s private
 ``_build_workspace_context`` family, deleted with the legacy pages. The
@@ -20,6 +23,8 @@ label map.
 import json
 import re
 from collections.abc import Sequence
+from datetime import datetime
+from datetime import timezone
 from typing import Final
 
 from flask import Blueprint
@@ -35,6 +40,7 @@ from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
 from imbue.minds.desktop_client.connections.primitives import IMBUE_CLOUD_PROVIDER_NAME_PREFIX
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
+from imbue.minds.desktop_client.host_timezone import read_host_timezone
 from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_AUTH_ERROR_CLASS
 from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS
 from imbue.minds.desktop_client.machine_size import is_machine_disk_resizable_provider
@@ -60,6 +66,15 @@ from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRe
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationStatus
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
 from imbue.minds.desktop_client.workspace_record_store import is_account_synced_provider
+from imbue.minds.desktop_client.workspace_timezone import TimezoneChoice
+from imbue.minds.desktop_client.workspace_timezone import WorkspaceTimezoneFacts
+from imbue.minds.desktop_client.workspace_timezone import describe_timezone
+from imbue.minds.desktop_client.workspace_timezone import is_workspace_timezone_different_from_computer
+from imbue.minds.desktop_client.workspace_timezone import list_timezone_choices
+from imbue.minds.desktop_client.workspace_timezone import read_workspace_timezone
+from imbue.minds.desktop_client.workspace_timezone import zone_to_select
+from imbue.minds.desktop_client.workspace_update_state import is_workspace_readable
+from imbue.minds.utils.mngr_caller import get_default_mngr_caller
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 
@@ -184,6 +199,36 @@ class WorkspaceOptionsData(FrozenModel):
         ),
     )
     ssh_command: str = Field(description="Copy-pasteable SSH command for the machine's host, '' when unknown")
+
+
+class WorkspaceTimezoneData(FrozenModel):
+    """A workspace's timezone beside this computer's, for the settings page and the titlebar's offer.
+
+    ``is_available`` is False when the workspace could not be read (it is stopped, or offline);
+    the workspace facts are then empty, and this computer's zone is still answered.
+    """
+
+    is_available: bool = Field(description="Whether the workspace's timezone could be read")
+    timezone: str = Field(description="The zone the workspace runs on; '' when unknown")
+    is_chosen_by_user: bool = Field(
+        description="Whether the user chose the workspace's zone; when not, it was inherited from a computer"
+    )
+    computer_timezone: str = Field(description="This computer's zone; '' when it cannot be determined")
+    is_different_from_computer: bool = Field(
+        description="Whether the workspace's clock reads differently from this computer's (False when either is unknown)"
+    )
+    is_switch_offered: bool = Field(
+        description=(
+            "Whether the app offers to switch the workspace to this computer's zone: the clocks differ and "
+            "the user has not chosen the workspace's zone"
+        )
+    )
+    timezone_name: str = Field(description="What a person calls the workspace's zone; '' when unknown")
+    computer_timezone_name: str = Field(description="What a person calls this computer's zone; '' when unknown")
+    timezone_choices: tuple[TimezoneChoice, ...] = Field(description="The zones the settings page offers")
+    selected_timezone_choice: str = Field(
+        description="The choice that keeps the workspace's clock, which the list shows selected; '' when unknown"
+    )
 
 
 class ConnectorMachineReference(FrozenModel):
@@ -466,6 +511,56 @@ def _imbue_cloud_machine_reference(
     )
 
 
+def build_workspace_timezone_data(
+    facts: WorkspaceTimezoneFacts | None, computer_timezone: str, now: datetime
+) -> WorkspaceTimezoneData:
+    workspace_timezone = facts.effective_timezone if facts is not None else ""
+    is_chosen_by_user = facts is not None and facts.is_chosen_by_user
+    is_different = is_workspace_timezone_different_from_computer(workspace_timezone, computer_timezone, now)
+    return WorkspaceTimezoneData(
+        is_available=facts is not None,
+        timezone=workspace_timezone,
+        is_chosen_by_user=is_chosen_by_user,
+        computer_timezone=computer_timezone,
+        is_different_from_computer=is_different,
+        is_switch_offered=is_different and not is_chosen_by_user,
+        timezone_name=describe_timezone(workspace_timezone, now),
+        computer_timezone_name=describe_timezone(computer_timezone, now),
+        timezone_choices=list_timezone_choices((workspace_timezone, computer_timezone), now),
+        selected_timezone_choice=zone_to_select(workspace_timezone, now),
+    )
+
+
+def _handle_workspace_timezone(agent_id: str) -> Response:
+    """The workspace's timezone and this computer's, read from the workspace over ``mngr exec``.
+
+    Served on its own so the settings page and the titlebar can ask for it lazily: the read is a
+    round trip into the workspace. A workspace whose host is known not to be running is not
+    exec'd into at all.
+    """
+    if not is_ui_request_authenticated():
+        return _json_error_response(401, "Not authenticated")
+    try:
+        parsed_agent_id = AgentId(agent_id)
+    except InvalidRandomIdError:
+        return _json_error_response(404, "Unknown workspace")
+    state = get_state()
+    backend_resolver = state.backend_resolver
+    if parsed_agent_id not in backend_resolver.list_known_workspace_ids():
+        return _json_error_response(404, "Unknown workspace")
+    host_state_by_agent = backend_resolver.list_active_workspace_host_states()
+    is_readable = parsed_agent_id in host_state_by_agent and is_workspace_readable(
+        host_state_by_agent[parsed_agent_id]
+    )
+    facts = (
+        read_workspace_timezone(parsed_agent_id, state.mngr_caller or get_default_mngr_caller(), backend_resolver)
+        if is_readable
+        else None
+    )
+    data = build_workspace_timezone_data(facts, read_host_timezone(), datetime.now(timezone.utc))
+    return make_response(content=data.model_dump_json(), status_code=200, media_type="application/json")
+
+
 def register_options_routes(blueprint: Blueprint) -> None:
     """Register this area's /ui/api routes on the shared /ui blueprint."""
     blueprint.add_url_rule(
@@ -476,5 +571,10 @@ def register_options_routes(blueprint: Blueprint) -> None:
     blueprint.add_url_rule(
         "/api/workspaces/<agent_id>/machine-size",
         view_func=_handle_workspace_machine_size,
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/api/workspaces/<agent_id>/timezone",
+        view_func=_handle_workspace_timezone,
         methods=["GET"],
     )

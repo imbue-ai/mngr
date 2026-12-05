@@ -1,6 +1,7 @@
 """Unit tests for the T3 /ui/api options-data endpoint and its pure helpers."""
 
 import json
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -28,14 +29,17 @@ from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provid
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_connection
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.state import get_state
+from imbue.minds.desktop_client.testing import timezone_program_answer
 from imbue.minds.desktop_client.ui_api_options import _workspace_host_coordinate_for_options
 from imbue.minds.desktop_client.ui_api_options import accepted_service_icon
 from imbue.minds.desktop_client.workspace_color import DEFAULT_WORKSPACE_COLOR
 from imbue.minds.desktop_client.workspace_color import WORKSPACE_PALETTE
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationKind
+from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.mngr.api.discovery_events import DiscoveryError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import DiscoveredHostSize
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr_forward.ssh_tunnel import RemoteSSHInfo
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
@@ -652,3 +656,105 @@ def test_machine_size_reports_the_restart_this_app_is_running(tmp_path: Path) ->
     unavailable = json.loads(client.get(f"/ui/api/workspaces/{unknown_agent_id}/machine-size").data)
     assert unavailable["is_available"] is False
     assert unavailable["is_restart_in_progress"] is True
+
+
+class _HostStateResolver(StaticBackendResolver):
+    """Static resolver whose one workspace's host is in a known state."""
+
+    host_state: HostState = Field(frozen=True)
+
+    def list_active_workspace_host_states(self) -> Mapping[AgentId, HostState | None]:
+        return {agent_id: self.host_state for agent_id in self.list_active_workspace_ids()}
+
+
+def _timezone_client(
+    tmp_path: Path, caller: RecordingMngrCaller, resolver: StaticBackendResolver | None = None
+) -> FlaskClient:
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        backend_resolver=resolver or StaticBackendResolver(url_by_agent_and_service={_AGENT_ID: {}}),
+        mngr_caller=caller,
+    )
+    return client
+
+
+def _read_timezone(
+    tmp_path: Path, caller: RecordingMngrCaller, resolver: StaticBackendResolver | None = None
+) -> dict[str, Any]:
+    return json.loads(
+        _timezone_client(tmp_path, caller, resolver).get(f"/ui/api/workspaces/{_AGENT_ID}/timezone").data
+    )
+
+
+def test_workspace_timezone_requires_authentication(tmp_path: Path) -> None:
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path, is_authenticated=False, backend_resolver=StaticBackendResolver(url_by_agent_and_service={})
+    )
+
+    assert client.get(f"/ui/api/workspaces/{_AGENT_ID}/timezone").status_code == 401
+
+
+def test_workspace_timezone_offers_a_switch_when_an_inherited_zone_differs_from_this_computers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "America/New_York")
+    caller = RecordingMngrCaller(result=timezone_program_answer())
+
+    body = _read_timezone(tmp_path, caller)
+
+    assert body["is_available"] is True
+    assert body["timezone"] == "Asia/Tokyo"
+    assert body["computer_timezone"] == "America/New_York"
+    assert body["is_different_from_computer"] is True
+    assert body["is_switch_offered"] is True
+    assert body["timezone_name"] == "Tokyo, Seoul"
+    assert body["computer_timezone_name"] == "Eastern Time — New York, Toronto"
+    assert body["selected_timezone_choice"] == "Asia/Tokyo"
+    assert {"zone": "Asia/Tokyo", "label": "(UTC+09:00) Tokyo, Seoul"} in body["timezone_choices"]
+    assert "--no-start" in caller.calls[0]
+
+
+def test_workspace_timezone_offers_nothing_for_a_zone_the_user_chose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "America/New_York")
+    caller = RecordingMngrCaller(result=timezone_program_answer(is_chosen_by_user=True))
+
+    body = _read_timezone(tmp_path, caller)
+
+    assert body["is_chosen_by_user"] is True
+    assert body["is_different_from_computer"] is True
+    assert body["is_switch_offered"] is False
+
+
+def test_workspace_timezone_offers_nothing_when_the_clocks_agree_under_another_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Calcutta")
+    caller = RecordingMngrCaller(result=timezone_program_answer(timezone="Asia/Kolkata"))
+
+    body = _read_timezone(tmp_path, caller)
+
+    assert body["is_different_from_computer"] is False
+    assert body["is_switch_offered"] is False
+
+
+def test_workspace_timezone_does_not_exec_into_a_stopped_workspace(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(result=timezone_program_answer())
+    resolver = _HostStateResolver(url_by_agent_and_service={_AGENT_ID: {}}, host_state=HostState.STOPPED)
+
+    body = _read_timezone(tmp_path, caller, resolver)
+
+    assert body["is_available"] is False
+    assert body["is_switch_offered"] is False
+    assert caller.calls == []
+
+
+def test_workspace_timezone_is_unknown_for_a_workspace_the_app_does_not_know(tmp_path: Path) -> None:
+    caller = RecordingMngrCaller(result=timezone_program_answer())
+
+    response = _timezone_client(tmp_path, caller).get(f"/ui/api/workspaces/agent-{'b' * 32}/timezone")
+
+    assert response.status_code == 404
+    assert caller.calls == []

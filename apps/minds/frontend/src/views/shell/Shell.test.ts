@@ -151,6 +151,7 @@ function makeShell(overrides: Partial<ShellState> = {}): FakeShell {
         unresolvedCount: 0,
       },
       updates: updatesStoreStub("UP_TO_DATE"),
+      timezones: { dataFor: () => null },
     },
     isRecoveryModalOpenFor: () => false,
     // Never loaded, so it never offers: suites not about it see no prompt.
@@ -640,6 +641,7 @@ describe("Shell notifications overlay", () => {
           recoveryKindFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
+        timezones: { dataFor: () => null },
         notifications: {
           entries: [],
           unresolvedCount: 0,
@@ -1382,6 +1384,7 @@ describe("Shell toast layer", () => {
           recoveryKindFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
+        timezones: { dataFor: () => null },
         notifications: { entries: [liveEntry] },
       } as unknown as ShellState["stores"],
     });
@@ -1456,6 +1459,7 @@ describe("Shell toast layer", () => {
           recoveryKindFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
+        timezones: { dataFor: () => null },
         notifications: { entries: [notificationEntry("n1")] },
       } as unknown as ShellState["stores"],
     });

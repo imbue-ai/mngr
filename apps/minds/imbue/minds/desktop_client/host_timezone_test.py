@@ -25,6 +25,8 @@ def test_validate_iana_timezone_accepts_known_names() -> None:
         # Not a real IANA tz: must never be reported as a real timezone.
         "Not/AZone",
         "America/Nowhere",
+        # A database area, which names a directory of zones rather than a zone.
+        "Europe",
     ],
 )
 def test_validate_iana_timezone_returns_empty_for_missing_or_unknown(raw_timezone: object) -> None:
@@ -38,3 +40,13 @@ def test_read_host_timezone_returns_empty_or_loadable_name() -> None:
     name = read_host_timezone()
     if name:
         ZoneInfo(name)
+
+
+def test_read_host_timezone_follows_a_zone_change_while_the_app_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    # tzlocal reads TZ before the OS config, so changing it stands in for the
+    # computer moving to another zone while the app stays open.
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    assert read_host_timezone() == "Asia/Tokyo"
+
+    monkeypatch.setenv("TZ", "Europe/Paris")
+    assert read_host_timezone() == "Europe/Paris"

@@ -232,6 +232,7 @@ from imbue.minds.desktop_client.data_types import ShareRemovalOutcome
 from imbue.minds.desktop_client.host_names import normalize_host_name_slug
 from imbue.minds.desktop_client.host_names import resolve_create_host_name
 from imbue.minds.desktop_client.host_timezone import read_host_timezone
+from imbue.minds.desktop_client.host_timezone import validate_iana_timezone
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudEmailNotVerifiedCliError
@@ -349,6 +350,11 @@ from imbue.minds.desktop_client.workspace_recovery import RecoveryDispatchOutcom
 from imbue.minds.desktop_client.workspace_recovery import dispatch_host_recovery
 from imbue.minds.desktop_client.workspace_routes import is_workspace_setting_up_its_own_backups
 from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
+from imbue.minds.desktop_client.workspace_timezone import WorkspaceTimezoneError
+from imbue.minds.desktop_client.workspace_timezone import WorkspaceTimezoneFacts
+from imbue.minds.desktop_client.workspace_timezone import WorkspaceTimezoneUnknownZoneError
+from imbue.minds.desktop_client.workspace_timezone import WorkspaceTimezoneUnreachableError
+from imbue.minds.desktop_client.workspace_timezone import set_workspace_timezone
 from imbue.minds.desktop_client.workspace_update_state import ORIGINAL_MINDS_VERSION_LABEL
 from imbue.minds.desktop_client.workspace_update_state import is_below_in_place_update_floor
 from imbue.minds.envs.docker_cleanup import DockerCleanupError
@@ -3920,19 +3926,22 @@ def _agent_folder_sync(row: UiFolderSyncRow) -> AgentFolderSync | None:
     )
 
 
-# Workspace metadata update route (color + account association)
+# Workspace settings update route
 
 
 @require_api_or_cookie_auth
 @API_SPEC.validate(json=PatchWorkspaceRequest)
 def _handle_patch_workspace(agent_id: str) -> Response:
-    """Partially update a workspace's metadata (color and/or account association).
+    """Partially update a workspace's settings (color, account association, timezone).
 
     JSON body may carry any of: ``color`` (a hex string, normalized + written via
     ``mngr label``); ``account_id`` (a string to associate, or ``null`` / empty
-    string to disassociate). Only the keys present in the body are applied.
-    Returns 200 with the applied fields (``agent_id`` plus each of ``color`` /
-    ``account_id`` that was set).
+    string to disassociate); ``timezone`` (an IANA zone the user chose, or
+    ``null`` to follow this computer's zone). Only the keys present in the body
+    are applied. Returns 200 with the applied fields (``agent_id`` plus each of
+    ``color`` / ``account_id`` / ``timezone`` that was set, with
+    ``account_email`` beside an associated account and
+    ``is_timezone_chosen_by_user`` beside a timezone).
     """
     parsed_id = AgentId(agent_id)
     # The spectree model validates the (all-optional) body shape; only keys present
@@ -3992,7 +4001,44 @@ def _handle_patch_workspace(agent_id: str) -> Response:
             if state.sync_scheduler is not None:
                 state.sync_scheduler.kick()
 
+    if "timezone" in body:
+        timezone_result = _apply_workspace_timezone_change(parsed_id, body.get("timezone"), state)
+        if isinstance(timezone_result, Response):
+            return timezone_result
+        applied["timezone"] = timezone_result.effective_timezone
+        applied["is_timezone_chosen_by_user"] = timezone_result.is_chosen_by_user
+
     return _json_response(applied)
+
+
+def _apply_workspace_timezone_change(
+    agent_id: AgentId, requested_zone: object, state: DesktopClientState
+) -> WorkspaceTimezoneFacts | Response:
+    """Set a workspace's zone: a named zone as the user's choice, or (null) this computer's zone as inherited."""
+    if agent_id not in state.backend_resolver.list_known_workspace_ids():
+        return _json_error(f"Unknown workspace {agent_id}", 404)
+    is_chosen_by_user = requested_zone is not None
+    zone_name = validate_iana_timezone(requested_zone) if is_chosen_by_user else read_host_timezone()
+    if not zone_name:
+        return (
+            _json_error(f"{requested_zone!r} is not an IANA timezone", 400)
+            if is_chosen_by_user
+            else _json_error("This computer's timezone could not be determined", 409)
+        )
+    try:
+        return set_workspace_timezone(
+            agent_id,
+            zone_name,
+            is_chosen_by_user,
+            state.mngr_caller or get_default_mngr_caller(),
+            state.backend_resolver,
+        )
+    except WorkspaceTimezoneUnknownZoneError as exc:
+        return _json_error(str(exc), 400)
+    except WorkspaceTimezoneUnreachableError as exc:
+        return _json_error(f"{str(exc).rstrip('.')}. Start the workspace, then try again.", 409)
+    except WorkspaceTimezoneError as exc:
+        return _json_error(str(exc), 502)
 
 
 @require_api_or_cookie_auth
@@ -6421,8 +6467,7 @@ def create_api_v1_blueprint() -> Blueprint:
         methods=["GET"],
     )
 
-    # Workspace metadata update (color + account association). Gated by
-    # ``minds-workspaces-update`` at the gateway.
+    # Workspace settings update. Gated by ``minds-workspaces-update`` at the gateway.
     blueprint.add_url_rule(
         "/workspaces/<agent_id>",
         view_func=_handle_patch_workspace,

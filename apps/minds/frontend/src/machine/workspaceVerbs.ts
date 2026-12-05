@@ -61,7 +61,7 @@ export const WORKSPACE_VERBS: readonly WorkspaceVerb[] = [
   {
     permission: "minds-workspaces-update",
     displayName: "Update a workspace",
-    description: "Update the selected workspace's settings (color, account association).",
+    description: "Update the selected workspace's settings (color, account association, timezone).",
     isTargeted: true,
   },
   {

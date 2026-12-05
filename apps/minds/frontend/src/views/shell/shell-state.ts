@@ -1513,6 +1513,12 @@ export class ShellState {
     this.openSettings({ tab: "workspace", group: "updates", settings_workspace: agentId });
   }
 
+  /** Open Settings on the workspace's Timezone page, where a switch the titlebar offers is made. */
+  openTimezoneSettings(anyId: string): void {
+    const agentId = this.stores.workspaces.toAgentScopedId(anyId);
+    this.openSettings({ tab: "workspace", group: "timezone", settings_workspace: agentId });
+  }
+
   /** Take the pending Updates-tab request if it is for this machine, so it is acted on once. */
   takeUpdatesTabArrival(agentId: string): UpdatesTabArrival | null {
     const arrival = this.pendingUpdatesTabArrival;
@@ -1622,6 +1628,13 @@ export class ShellState {
       this.displayedWorkspaceAnyId === null
         ? null
         : this.stores.workspaces.toAgentScopedId(this.displayedWorkspaceAnyId);
+    // Asked on every redraw, not only on arrival, so the titlebar's offer to
+    // switch still appears for a workspace listed after the route landed, or a
+    // computer that changes zones while the window stays put. The store paces it.
+    // Someone else's workspace has no settings of the account's to offer.
+    const timezoneEntry = agentScoped === null ? null : this.stores.workspaces.entryByAnyId(agentScoped);
+    if (agentScoped !== null && timezoneEntry !== null && !isSharedEntry(timezoneEntry))
+      this.stores.timezones.refreshIfStale(agentScoped);
     // A card belongs to one machine; arriving anywhere else does not carry it
     // along. Keyed on the card's own machine rather than on "the route
     // changed", so a card opened for a machine the window is still navigating

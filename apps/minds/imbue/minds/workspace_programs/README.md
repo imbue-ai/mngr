@@ -104,6 +104,9 @@ initialised with it.
 - `update_workspace.py`: the update program (its modes `arm`, `now`, `cancel`,
   `read`, `tick` and `busy`); `update_dispatcher.py`: the dispatcher its `tick` runs,
   and what the modes share with it.
+- `workspace_timezone.py`: reads the workspace's timezone and whether the user
+  chose it, and sets it (applied to the running container, recorded for the
+  next boot) when the user changes it in Workspace settings.
 - `background_task_markers.py`: reads the template's background-task marker
   files where the template has no CLI of its own to read them, for the
   dispatcher's watchdog and the `busy` mode.

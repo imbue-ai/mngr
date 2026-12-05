@@ -176,6 +176,7 @@ from imbue.minds.workspace_programs.update_dispatcher import AGENT_PIDS_DIR
 from imbue.minds.workspace_programs.update_dispatcher import AgentEnvironment
 from imbue.minds.workspace_programs.update_dispatcher import ProgramContext
 from imbue.minds.workspace_programs.update_protocol import UPDATE_COMMAND_RESULT_MARKER
+from imbue.minds.workspace_programs.workspace_timezone import TIMEZONE_RESULT_MARKER
 from imbue.mngr.api.discovery_events import DiscoveredProvider
 from imbue.mngr.api.discovery_events import DiscoveryError
 from imbue.mngr.api.discovery_events import PersistedProviderInstanceConfig
@@ -1556,6 +1557,20 @@ def host_offline_exec_result() -> MngrCallResult:
     )
 
 
+def timezone_program_answer(**overrides: object) -> MngrCallResult:
+    """What ``mngr exec`` returns when the workspace timezone program answers; by default, a read of an inherited zone."""
+    payload = {
+        "schema": 1,
+        "timezone": "Asia/Tokyo",
+        "is_chosen_by_user": False,
+        "container_timezone": "Asia/Tokyo",
+        "set_outcome": "not_requested",
+        "set_error": "",
+        **overrides,
+    }
+    return MngrCallResult(returncode=0, stdout=exec_result_stdout(f"{TIMEZONE_RESULT_MARKER}{json.dumps(payload)}\n"))
+
+
 def script_exit_stdout(exit_code: int, inner_stdout: str = "", inner_stderr: str = "") -> str:
     """The exec stdout of a ``build_message_chat_command`` run whose script exited with ``exit_code``."""
     return exec_result_stdout(f"{inner_stdout}{EXIT_SENTINEL}{exit_code}\n", inner_stderr)
@@ -2254,6 +2269,25 @@ _SERVICES_AGENT: Final[dict[str, str]] = {
     "state": "RUNNING",
     "is_primary": "true",
 }
+
+
+class StagedTimezonePaths(FrozenModel):
+    """The files the workspace timezone program touches, under a temporary root."""
+
+    user_timezone: Path = Field(description="The workspace's data/.state/user_timezone")
+    user_timezone_source: Path = Field(description="The workspace's data/.state/user_timezone_source")
+    localtime: Path = Field(description="The container's /etc/localtime")
+    timezone_name: Path = Field(description="The container's /etc/timezone")
+
+
+def stage_timezone_paths(root: Path, etc_dir: Path) -> StagedTimezonePaths:
+    state_dir = root / "workspace" / "data" / ".state"
+    return StagedTimezonePaths(
+        user_timezone=state_dir / "user_timezone",
+        user_timezone_source=state_dir / "user_timezone_source",
+        localtime=etc_dir / "localtime",
+        timezone_name=etc_dir / "timezone",
+    )
 
 
 class StagedUpdateWorkspace(FrozenModel):

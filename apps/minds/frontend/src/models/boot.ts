@@ -12,6 +12,7 @@ import { ProvidersStore } from "./providers";
 import { RequestsStore } from "./requests";
 import { UpdatesStore } from "./updates";
 import { WorkspacesStore } from "./workspaces";
+import { WorkspaceTimezoneStore } from "./workspaceTimezone";
 
 export interface AppStores {
   workspaces: WorkspacesStore;
@@ -21,6 +22,7 @@ export interface AppStores {
   accounts: AccountsStore;
   providers: ProvidersStore;
   updates: UpdatesStore;
+  timezones: WorkspaceTimezoneStore;
   deviceResources: DeviceResourcesStore;
 }
 
@@ -52,6 +54,7 @@ export function createEmptyStores(): AppStores {
     accounts: new AccountsStore(),
     providers: new ProvidersStore(),
     updates: new UpdatesStore((agentId) => workspaces.entryByAnyId(agentId)?.liveness ?? ""),
+    timezones: new WorkspaceTimezoneStore(),
     deviceResources: new DeviceResourcesStore(),
   };
 }
