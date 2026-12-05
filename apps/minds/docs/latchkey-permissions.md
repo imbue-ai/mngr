@@ -581,34 +581,42 @@ connection, wait on it as they do on the desktop.
   sandbox's service and its streamed desktop. The connector is given the
   digests of the two tokens and never a token, the key or a credential. Modal
   and Imbue can read what is in a sandbox for as long as it lives, so the
-  layer says who runs the browser: "This browser is run by Imbue on Modal. It
-  is closed when you finish signing in." Starting the sign-in is the owner's
-  consent, and none is stored.
+  layer says where the browser runs: its title reads "Sign in to <service>
+  via remote desktop", and the info button beside it opens a dialog that
+  explains the remote desktop. Starting the sign-in is the owner's consent,
+  and none is stored.
 - **The layer.** The shell draws the streamed browser in a frame, in a layer
-  over the request's dialog and the Settings. Its header names the service
-  and holds a countdown of the ten minutes a sign-in has ("N:NN left to finish
-  signing in"), Cancel, and a link that opens the same browser in a tab of its
-  own for a frame that stays blank. The frame keeps the browser's shape, 1288
-  by 806, scaled to fit the window. Cancel and Escape end the sign-in and
-  destroy the sandbox; a click outside the layer does nothing. Escape does so
-  only while the page has the keyboard: after a click in the frame it goes to
-  the streamed browser, as every key does. A login that failed is tried again
-  in the same sandbox, and a sign-in whose time ran out starts over in another.
+  over the request's dialog and the Settings
+  (`specs/sign-in-layer-cleanup/spec.md`). Its header is the title with its
+  info button and a close button in the corner; a countdown of the ten minutes
+  a sign-in has ("N:NN left to finish signing in") with "Open in new tab"
+  after it, which opens the same browser in a tab of its own; and the "Save
+  login" checkbox with an info button of its own, on a row of its own on a
+  phone and at the right end of the countdown's line on a wide window. On a
+  wide window the frame keeps the browser's shape, 1288 by 806,
+  scaled to fit; on a phone it takes the rest of the screen under the header,
+  with the picture anchored to its top. The close button ends the sign-in and
+  destroys the sandbox. Escape never does, since a stray one meant for the
+  streamed browser must not end the sandbox: with a help dialog open it
+  closes that dialog alone. A click outside the layer does nothing. A login
+  that failed is tried again in the same sandbox, and a sign-in whose time
+  ran out starts over in another.
 - **Delivering the account.** The tab asks the sandbox how the sign-in stands
   once a second, reads the one account it stored, and hands it to the
   workspace's machine with the doorway's `credentials/add`, as the desktop's
   backend does. A delivery that did not reach the machine is sent again from
   the layer, with no second login.
 - **Remembering the browser.** A machine keeps a browser between sign-ins
-  unless its owner chose otherwise, with the layer's "Remember this browser on
-  this workspace", which starts checked until the owner has unchecked it for
-  that machine. The choice is kept on the machine, beside the browser. A
-  remembered browser is handed to the sandbox when the sign-in starts
-  (`browser-state/export`), so a second service is a consent click, and taken
-  back when it ends (`browser-state/import`). A browser too large for a
-  machine to take back is left out, and the layer says it was not remembered:
-  the account is stored all the same. A sign-in of another account of a
-  service that has one starts from an empty browser and carries none back.
+  unless its owner chose otherwise, with the layer's "Save login" checkbox,
+  which starts checked until the owner has unchecked it for that machine. The
+  choice is kept on the machine, beside the browser. A remembered browser is
+  handed to the sandbox when the sign-in starts (`browser-state/export`), so
+  a second service is a consent click, and taken back when it ends
+  (`browser-state/import`). A browser too large for a machine to take back is
+  left out, as is one the machine refused: the account is stored all the
+  same, the sign-in ends as any other, and the failure is logged in the
+  browser's console. A sign-in of another account of a service that has one
+  starts from an empty browser and carries none back.
 - **A workspace on the user's own computer** is signed in to the same way.
   That computer's browser is never handed to a sandbox, so its sign-in always
   starts from an empty browser, and the layer offers no remembering.

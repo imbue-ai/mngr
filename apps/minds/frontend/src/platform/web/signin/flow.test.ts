@@ -6,7 +6,8 @@
 // that is new, a machine that keeps no browser, a browser too large to keep,
 // and each of the web's own refusals.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MockInstance } from "vitest";
 import {
   catalogScope,
   catalogService,
@@ -27,11 +28,6 @@ import type { FakeMachine } from "../machine/fakeMachine.testing";
 import { WebWorld, count } from "../world.testing";
 import type { Browser } from "../world.testing";
 import type { FakeSandbox } from "./fakeSandbox.testing";
-import {
-  BROWSER_NOT_REMEMBERED_SENTENCE,
-  BROWSER_STILL_REMEMBERED_SENTENCE,
-  BROWSER_TOO_LARGE_SENTENCE,
-} from "./flow";
 import { tokenSha256 } from "./secrets";
 
 const SLACK: CredentialsSignInBody = {
@@ -235,7 +231,6 @@ describe("a sign-in from start to end", () => {
       phase: "SIGNING_IN",
       expiresAt: askedAt + 10 * MINUTE_MS,
       remember: { isOn: true },
-      notice: null,
       failure: null,
     });
     expect(session()).toBeNull();
@@ -1246,7 +1241,23 @@ describe("what the machine keeps of the browser", () => {
 });
 
 describe("a browser that is not remembered", () => {
-  it("is not sent when it holds more than a machine takes back, and the session stays to say so", async () => {
+  /** The console line a browser the machine could not keep, or could not forget, is reported with (D15). */
+  let warn: MockInstance<typeof console.warn>;
+
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  /** What was warned, each call's sentence. */
+  function warnings(): string[] {
+    return warn.mock.calls.map((call) => String(call[0]));
+  }
+
+  it("is not sent when it holds more than a machine takes back, and the sign-in ends all the same", async () => {
     const { machine, sandbox, session, signingIn, askedAgain, allDestroyed } =
       await scene();
     machine.browserStateChoice = "KEEP";
@@ -1260,19 +1271,14 @@ describe("a browser that is not remembered", () => {
     sandbox().succeed("me");
     await askedAgain();
     const result = await ending;
-    const parting = session();
-    parting?.cancel();
 
     expect(result).toMatchObject({ ok: true, body: { account: "me" } });
     expect(bodiesOf(machine, IMPORT)).toEqual([]);
     expect(machine.browserState).toBe(MACHINE_STATE);
-    expect(parting).toMatchObject({
-      service: "Slack",
-      notice: BROWSER_TOO_LARGE_SENTENCE,
-      frameUrl: null,
-      failure: null,
-    });
     expect(session()).toBeNull();
+    expect(warnings()).toEqual([
+      "The sign-in browser was not remembered: it holds more than a workspace takes back",
+    ]);
     await allDestroyed();
   });
 
@@ -1289,6 +1295,7 @@ describe("a browser that is not remembered", () => {
     await ending;
 
     expect(machine.browserState).toBe(sandbox().browserStateAfter);
+    expect(warnings()).toEqual([]);
   });
 
   it.each([
@@ -1296,19 +1303,22 @@ describe("a browser that is not remembered", () => {
       "the machine refuses it",
       (machine: FakeMachine) =>
         refuse(machine, IMPORT, "BROWSER_STATE_UNREADABLE"),
+      "the workspace refused it",
     ],
     [
       "the sandbox does not hand it out",
       (_machine: FakeMachine, sandbox: FakeSandbox) =>
         sandbox.dropNext("GET /browser-state"),
+      "the sandbox's browser state could not be read",
     ],
     [
       "the sandbox has none",
       (_machine: FakeMachine, sandbox: FakeSandbox) => {
         sandbox.browserStateAfter = null;
       },
+      "the sandbox handed out no browser state",
     ],
-  ])("does not fail the sign-in when %s", async (_name, arrange) => {
+  ])("does not fail the sign-in when %s", async (_name, arrange, reason) => {
     const { machine, sandbox, session, signingIn, askedAgain } = await scene();
     machine.browserStateChoice = "KEEP";
     machine.browserState = MACHINE_STATE;
@@ -1320,11 +1330,14 @@ describe("a browser that is not remembered", () => {
     const result = await ending;
 
     expect(result).toMatchObject({ ok: true, body: { account: "me" } });
-    expect(session()?.notice).toBe(BROWSER_NOT_REMEMBERED_SENTENCE);
+    expect(session()).toBeNull();
     expect(machine.browserState).toBe(MACHINE_STATE);
+    expect(warnings()).toEqual([
+      `The sign-in browser was not remembered: ${reason}`,
+    ]);
   });
 
-  it("says the machine still remembers its browser when it could not be told to forget it", async () => {
+  it("ends the sign-in when the machine could not be told to forget the browser it remembers", async () => {
     const { machine, sandbox, session, signingIn, askedAgain } = await scene();
     machine.browserStateChoice = "KEEP";
     machine.browserState = MACHINE_STATE;
@@ -1337,7 +1350,11 @@ describe("a browser that is not remembered", () => {
     const result = await ending;
 
     expect(result).toMatchObject({ ok: true });
-    expect(session()?.notice).toBe(BROWSER_STILL_REMEMBERED_SENTENCE);
+    expect(session()).toBeNull();
+    expect(machine.browserState).toBe(MACHINE_STATE);
+    expect(warnings()).toEqual([
+      "The workspace could not be told to forget its sign-in browser",
+    ]);
   });
 
   it("answers with the account when the layer is closed while the machine is still being told", async () => {

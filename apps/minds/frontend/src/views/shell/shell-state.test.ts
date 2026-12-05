@@ -39,6 +39,7 @@ import {
 } from "../../testing";
 import type { AnyVnode } from "../../testing";
 import { Modal, isAnyModalOpen } from "../components/Modal";
+import { REMOTE_DESKTOP_HELP_DIALOG_ID } from "./SignInLayer";
 import type { WaitingRequestList } from "./shell-state";
 import { ShellState } from "./shell-state";
 
@@ -110,8 +111,8 @@ const raisedModalRemovals: (() => void)[] = [];
 
 /** Put a Modal on screen the way a mount would, by drawing it and running the hooks that register it; returns its
  * removal, which is what its owner's redraw does once `onClose` has flipped it shut. */
-function raiseModal(onClose?: () => void): () => void {
-  const backdrop = renderRoot(Modal, { isOpen: true, onClose }) as unknown as AnyVnode;
+function raiseModal(onClose?: () => void, attrs: m.Attributes = {}): () => void {
+  const backdrop = renderRoot(Modal, { isOpen: true, onClose, ...attrs }) as unknown as AnyVnode;
   const hooks = attrsOf(backdrop) as { oncreate: () => void; onremove: () => void };
   hooks.oncreate();
   let isRemoved = false;
@@ -3086,20 +3087,43 @@ describe("ShellState.handleEscape", () => {
     });
   }
 
-  it("gives the key to the layer a service's sign-in is shown in, which ends the sign-in and leaves what is under it", () => {
-    let cancelCount = 0;
+  /** The shell with a Slack sign-in shown over the browser sign-in modal that asked for it, counting the sign-in's
+   * cancels. */
+  function shellOverSignIn(): { webLoginModel: WebLoginModel; cancelCount: () => number } {
+    let cancels = 0;
     const webLoginModel = new WebLoginModel(
       undefined,
       () => {},
       () => {},
     );
     webLoginModel.state = "waiting";
-    const platform = platformShowing(signInSession("Slack", () => (cancelCount += 1)));
+    const platform = platformShowing(signInSession("Slack", () => (cancels += 1)));
     shell = new ShellState(createEmptyStores(), webLoginModel, undefined, undefined, undefined, platform);
+    return { webLoginModel, cancelCount: () => cancels };
+  }
+
+  it("keeps the key on the layer a service's sign-in is shown in: the sign-in goes on, and what is under it stays", () => {
+    const { webLoginModel, cancelCount } = shellOverSignIn();
 
     expect(shell.handleEscape()).toBe(true);
 
-    expect(cancelCount).toBe(1);
+    expect(cancelCount()).toBe(0);
+    expect(webLoginModel.isOpen).toBe(true);
+  });
+
+  it("puts away a help dialog open over the sign-in layer, and nothing under the layer", () => {
+    const { webLoginModel, cancelCount } = shellOverSignIn();
+    let closes = 0;
+    const removeHelp = raiseModal(() => (closes += 1), { id: REMOTE_DESKTOP_HELP_DIALOG_ID });
+
+    expect(shell.handleEscape()).toBe(true);
+    expect(closes).toBe(1);
+
+    // The layer's redraw takes the shut dialog down; the next Escape has nothing of the layer's to put away.
+    removeHelp();
+    expect(shell.handleEscape()).toBe(true);
+    expect(closes).toBe(1);
+    expect(cancelCount()).toBe(0);
     expect(webLoginModel.isOpen).toBe(true);
   });
 

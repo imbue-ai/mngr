@@ -71,19 +71,6 @@ import type {
 } from "./sandbox";
 import { makeSignInSecrets } from "./secrets";
 
-/** Said under the frame when the machine was to keep the browser and does not. */
-export const BROWSER_NOT_REMEMBERED_SENTENCE =
-  "You're signed in, but this browser wasn't remembered on this workspace. The next sign-in starts from the " +
-  "browser the workspace had before.";
-/** The same, for a browser that holds more than a machine takes back. */
-export const BROWSER_TOO_LARGE_SENTENCE =
-  "You're signed in, but this browser holds more than a workspace can keep, so it wasn't remembered. The next " +
-  "sign-in starts from the browser the workspace had before.";
-/** Said when the machine was to keep no browser any more, and still has one. */
-export const BROWSER_STILL_REMEMBERED_SENTENCE =
-  "You're signed in, but this workspace couldn't be told to forget the browser it remembers. Sign in again with " +
-  '"Remember this browser on this workspace" turned off to try again.';
-
 const POLL_INTERVAL_MS = 1_000;
 /** How long a sandbox that was made for this sign-in is given to come up. */
 const HEALTH_WAIT_MS = 180_000;
@@ -273,8 +260,6 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     deps.fetchAddress ?? ((address, init) => fetch(address, init));
 
   let current: Run | null = null;
-  /** What a sign-in that has ended still has to say. */
-  let parting: { service: string; notice: string } | null = null;
 
   const pause = (delayMs: number): Promise<void> =>
     new Promise((resolve) => {
@@ -310,13 +295,7 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     redraw();
   }
 
-  function succeed(
-    run: Run,
-    snapshot: MachineSnapshot,
-    account: string,
-    notice: string | null = null,
-  ): void {
-    if (notice !== null) parting = { service: run.serviceLabel, notice };
+  function succeed(run: Run, snapshot: MachineSnapshot, account: string): void {
     finish(run, { ok: true, status: 200, body: { snapshot, account } });
   }
 
@@ -753,22 +732,38 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     }
     const isStale = enter(run, "REMEMBERING");
     const browserState = deps.machine.browserState;
-    let notice: string | null = null;
+    // What the machine keeps of the browser is settled on a best effort: the
+    // account is stored either way, and a browser that could not be kept or
+    // forgotten is a line in the console, not a sentence for the person
+    // (specs/sign-in-layer-cleanup/spec.md, D15).
     if (isRememberOn(run)) {
       const left = await claimed.client.browserState();
       if (isStale()) return;
       const state = left.ok ? left.body.browser_state : null;
-      if (state === null) {
-        notice = BROWSER_NOT_REMEMBERED_SENTENCE;
+      if (!left.ok) {
+        console.warn(
+          "The sign-in browser was not remembered: the sandbox's browser state could not be read",
+          left,
+        );
+      } else if (state === null) {
+        console.warn(
+          "The sign-in browser was not remembered: the sandbox handed out no browser state",
+        );
       } else if (decodedLengthOf(state) > BROWSER_STATE_TAKE_BACK_LIMIT_BYTES) {
-        notice = BROWSER_TOO_LARGE_SENTENCE;
+        console.warn(
+          "The sign-in browser was not remembered: it holds more than a workspace takes back",
+        );
       } else {
         const taken = await browserState.import(run.workspaceId, {
           key: claimed.key,
           browser_state: state,
         });
         if (isStale()) return;
-        if (!taken.ok) notice = BROWSER_NOT_REMEMBERED_SENTENCE;
+        if (!taken.ok)
+          console.warn(
+            "The sign-in browser was not remembered: the workspace refused it",
+            taken,
+          );
       }
     } else if (exported.choice !== DISCARD) {
       const forgotten = await browserState.import(run.workspaceId, {
@@ -778,9 +773,12 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       if (isStale()) return;
       // A machine that kept none has none to forget, whatever it answered.
       if (!forgotten.ok && exported.choice === KEEP)
-        notice = BROWSER_STILL_REMEMBERED_SENTENCE;
+        console.warn(
+          "The workspace could not be told to forget its sign-in browser",
+          forgotten,
+        );
     }
-    succeed(run, snapshot, account, notice);
+    succeed(run, snapshot, account);
   }
 
   /** Carry a sign-in that was asked for from its sandbox to its end. */
@@ -862,7 +860,6 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       tabUrl: address,
       expiresAt: run.expiresAt,
       remember: rememberOf(run),
-      notice: null,
       failure: run.failure,
       retry: () => {
         const step = run.retryStep;
@@ -871,27 +868,6 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
         step();
       },
       cancel: () => cancel(run),
-    };
-  }
-
-  function partingSession(ended: {
-    service: string;
-    notice: string;
-  }): SignInSession {
-    return {
-      service: ended.service,
-      phase: "REMEMBERING",
-      frameUrl: null,
-      tabUrl: null,
-      expiresAt: null,
-      remember: null,
-      notice: ended.notice,
-      failure: null,
-      retry: () => undefined,
-      cancel: () => {
-        if (parting === ended) parting = null;
-        redraw();
-      },
     };
   }
 
@@ -908,7 +884,6 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
         return Promise.resolve(
           signInFailed("Another sign-in is under way in this tab."),
         );
-      parting = null;
       let run = current;
       const isUsable =
         run !== null &&
@@ -952,8 +927,6 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     },
     signInSession() {
       const run = current;
-      if (parting !== null && (run === null || run.request === null))
-        return partingSession(parting);
       return run === null ? null : sessionOf(run);
     },
   };

@@ -67,21 +67,32 @@ export function failedResult(
   return result;
 }
 
-/** Render a component to its root vnode by instantiating the closure and
- * calling view() directly -- the inner-app idiom of testing render logic
- * without a DOM. m() normalizes attrs/children exactly as mithril would at
- * runtime. */
+/** Instantiate a closure component once over `attrs` and hand back its view,
+ * to draw it again after a handler of one draw has changed its state -- the
+ * inner-app idiom of testing render logic without a DOM. m() normalizes
+ * attrs/children exactly as mithril would at runtime. */
+export function mountRoot<A>(
+  component: () => m.Component<A>,
+  attrs: A,
+  ...children: m.Children[]
+): () => m.Vnode {
+  const instance = component() as unknown as m.Component;
+  const vnode = m(instance, attrs as m.Attributes, ...children) as m.Vnode;
+  return () =>
+    (instance.view as unknown as (v: m.Vnode) => m.Vnode).call(
+      instance,
+      vnode,
+    );
+}
+
+/** Render a component to its root vnode: one instance, one view (`mountRoot`
+ * keeps the instance for another draw). */
 export function renderRoot<A>(
   component: () => m.Component<A>,
   attrs: A,
   ...children: m.Children[]
 ): m.Vnode {
-  const instance = component() as unknown as m.Component;
-  const vnode = m(instance, attrs as m.Attributes, ...children) as m.Vnode;
-  return (instance.view as unknown as (v: m.Vnode) => m.Vnode).call(
-    instance,
-    vnode,
-  );
+  return mountRoot(component, attrs, ...children)();
 }
 
 /**
@@ -1646,7 +1657,6 @@ export function signInSessionOf(overrides: Partial<SignInSession> = {}): SignInS
     tabUrl: null,
     expiresAt: null,
     remember: null,
-    notice: null,
     failure: null,
     retry: () => undefined,
     cancel: () => undefined,

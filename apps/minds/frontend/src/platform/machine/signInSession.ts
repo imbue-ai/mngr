@@ -1,7 +1,8 @@
 // A browser sign-in that runs in a browser the page itself has to show: what
 // the shell draws of it, and what a person can do with it from there
 // (specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, section
-// 4.9). A platform whose sign-in opens a browser of its own has none.
+// 4.9, and specs/sign-in-layer-cleanup/spec.md). A platform whose sign-in
+// opens a browser of its own has none.
 
 import type { RequestOutcome } from "../result";
 
@@ -40,9 +41,6 @@ export interface SignInSession {
   readonly expiresAt: number | null;
   /** Null where the machine cannot keep a browser, or is not asked to. */
   readonly remember: SignInRemember | null;
-  /** A sentence to show under the frame. Once there is one the sign-in has
-   * ended, and the session stands only until it has been read (`cancel`). */
-  readonly notice: string | null;
   /** The refusal, when the phase is `FAILED` or `EXPIRED`. */
   readonly failure: RequestOutcome | null;
   /** Run the step that failed again, or start over after the time ran out. */

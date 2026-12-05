@@ -44,6 +44,7 @@ import type {
 import type { PopoutReattachAsk, TearOutReport } from "../../electron-bridge";
 import { electronBridge } from "../../electron-bridge";
 import { dismissTopmostModal, isAnyModalOpen } from "../components/Modal";
+import { dismissSignInHelpDialog } from "./SignInLayer";
 import { recoveryRoute } from "../../models/create";
 import { bugReportTextFor } from "../../models/errors";
 import type { UserFacingError } from "../../models/errors";
@@ -1446,8 +1447,10 @@ export class ShellState {
    * The error dialog leads: it is drawn above every other surface, the
    * two menus included. Then the menus (z-[200]), then the layer a service's
    * browser sign-in is shown in, which the Shell emits last of all the
-   * z-[110] surfaces and which closing ends the sign-in of. Then the
-   * client-permission prompt, emitted last but for that layer, then the
+   * z-[110] surfaces: it keeps the key, spending it on nothing but a help
+   * dialog of its own, since a stray Escape meant for the streamed browser
+   * must not end the sign-in (specs/sign-in-layer-cleanup/spec.md, D5). Then
+   * the client-permission prompt, emitted last but for that layer, then the
    * browser sign-in modal: the Shell emits it after every other z-[110]
    * surface but those two, so it sits over the Settings that opened it, and
    * over the recovery card too.
@@ -1473,9 +1476,8 @@ export class ShellState {
       this.closeAccountSwitcher();
       return true;
     }
-    const signIn = this.shownSignIn();
-    if (signIn !== null) {
-      signIn.cancel();
+    if (this.shownSignIn() !== null) {
+      dismissSignInHelpDialog();
       return true;
     }
     if (this.clientPermissionPrompt.isOpen) {

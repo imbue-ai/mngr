@@ -7,6 +7,7 @@ import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SignInSession } from "../../platform/machine/signInSession";
 import { mountInBody, signInSessionOf } from "../../testing";
+import { isAnyModalOpen } from "../components/Modal";
 import { SignInLayer } from "./SignInLayer";
 
 const FRAME_URL = "https://ta-screen-1.w.modal.host/?owner_token=one&strip=off";
@@ -133,6 +134,35 @@ describe("the sign-in layer's frame in the page", () => {
     expect(second).not.toBe(first);
     expect(second?.getAttribute("src")).toBe(OTHER_FRAME_URL);
     expect(root.querySelector("#sign-in-layer")).toBeNull();
+    m.mount(root, null);
+  });
+
+  it("drops a help dialog with the sign-in it was opened over, when a browser readied for the next follows at once", () => {
+    const shown = { session: sessionOf(COUNTING) as SignInSession | null };
+    const root = mounted(shown);
+    root
+      .querySelector<HTMLButtonElement>("#sign-in-layer-remote-desktop-help")
+      ?.click();
+    m.redraw.sync();
+    const isDialogOpenWhileShown =
+      root.querySelector("#sign-in-layer-remote-desktop-dialog") !== null;
+
+    // The finished sign-in's caller prepares the next browser before the
+    // page is drawn again: the layer never sees a null session between.
+    shown.session = sessionOf({ phase: "PREPARING" });
+    m.redraw.sync();
+    const isDialogOpenWhileHidden =
+      root.querySelector("#sign-in-layer-remote-desktop-dialog") !== null;
+    const isModalRegisteredWhileHidden = isAnyModalOpen();
+    shown.session = sessionOf(COUNTING);
+    m.redraw.sync();
+
+    expect(isDialogOpenWhileShown).toBe(true);
+    expect(isDialogOpenWhileHidden).toBe(false);
+    expect(isModalRegisteredWhileHidden).toBe(false);
+    expect(
+      root.querySelector("#sign-in-layer-remote-desktop-dialog"),
+    ).toBeNull();
     m.mount(root, null);
   });
 });

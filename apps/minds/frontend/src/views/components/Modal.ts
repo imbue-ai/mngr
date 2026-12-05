@@ -32,8 +32,9 @@ interface ModalAttrs extends m.Attributes {
   card?: ModalCard;
 }
 
-/** One Modal on screen, and how it is put away (nothing, for one that must be answered). */
+/** One Modal on screen: its `id` attr, if any, and how it is put away (nothing, for one that must be answered). */
 interface OpenModal {
+  id: string | null;
   onClose: (() => void) | undefined;
 }
 
@@ -53,6 +54,13 @@ export function dismissTopmostModal(): boolean {
   if (top === undefined) return false;
   top.onClose?.();
   return true;
+}
+
+/** The `id` of the topmost Modal, or null where there is none or it has no id: for a surface that must tell its
+ * own dialogs, drawn over it, from the Modals it covers. */
+export function topmostModalId(): string | null {
+  const top = openModals[openModals.length - 1];
+  return top === undefined ? null : top.id;
 }
 
 /**
@@ -78,7 +86,7 @@ export function dismissTopmostModal(): boolean {
 export function Modal(): m.Component<ModalAttrs> {
   let isPressStartedOnBackdrop = false;
   let isPressEndedOnBackdrop = false;
-  const openModal: OpenModal = { onClose: undefined };
+  const openModal: OpenModal = { id: null, onClose: undefined };
   return {
     view(vnode) {
       const {
@@ -94,6 +102,7 @@ export function Modal(): m.Component<ModalAttrs> {
         return null;
       }
       openModal.onClose = onClose;
+      openModal.id = typeof vnode.attrs.id === "string" ? vnode.attrs.id : null;
       return m(
         "div",
         {
