@@ -1266,3 +1266,12 @@ def test_a_pulled_bundle_carries_its_key_check_only_when_the_stored_one_does() -
     assert without_check.sync_bundle_pull(_SYNC_ACCOUNT) == bundle
     assert with_check.sync_bundle_pull(_SYNC_ACCOUNT) == {**bundle, "key_check": "Y2hlY2s="}
     assert with_none.sync_bundle_pull(_SYNC_ACCOUNT) is None
+
+
+@pytest.mark.parametrize("answer", [{}, {"bundles": None}, {"bundle": "wrapped"}, [], None])
+def test_a_bundle_answer_that_does_not_say_whether_one_is_stored_is_not_read_as_none_stored(answer: object) -> None:
+    """A device acts on no stored bundle as on the master password having been removed."""
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps(answer)))
+
+    with pytest.raises(ImbueCloudCliError):
+        cli.sync_bundle_pull(_SYNC_ACCOUNT)

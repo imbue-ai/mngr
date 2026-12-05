@@ -835,6 +835,10 @@ def test_build_workspace_list_says_why_a_cloud_row_cannot_open_from_this_device(
     # A bundle mirror without a DEK is a locked account: the password opens it.
     delete_dek(paths, "user-1")
     assert _build_workspace_list(backend_resolver, session_store)[0]["key_state"] == "locked"
+    # The connector stores no bundle for the account, so there is none to unlock: the row asks for no password.
+    record_store.reconcile_key_bundle("user-1", "a@b.com")
+    assert record_store.is_master_password_removal_unconfirmed("user-1")
+    assert _build_workspace_list(backend_resolver, session_store)[0]["key_state"] == "syncing"
     # With the key on disk the row opens like any other, whatever the lock state.
     found = record_store.find_active_record(str(agent_id))
     assert found is not None

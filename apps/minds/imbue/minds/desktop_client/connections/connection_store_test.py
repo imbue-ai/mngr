@@ -1,4 +1,5 @@
 import json
+from base64 import b64decode
 from base64 import b64encode
 from pathlib import Path
 from typing import Any
@@ -8,12 +9,14 @@ import pytest
 from pydantic import SecretStr
 
 from imbue.imbue_common.secret_wrapping import compute_key_check
+from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.imbue_common.secret_wrapping import encrypt_secrets
 from imbue.imbue_common.secret_wrapping import generate_dek
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import TEST_MASTER_PASSWORD
 from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
+from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.conftest import protect_account_for_test
 from imbue.minds.desktop_client.conftest import rename_connection_for_test
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
@@ -293,6 +296,59 @@ def test_a_scrubbed_payload_leaves_the_connection_without_credentials_but_listed
     (record,) = store.list_connections(user_id)
     assert store.decrypt_credentials(user_id, record) is None
     assert store.credentials_by_connection_id([user_id]) == {}
+
+
+def test_a_payload_the_connector_answers_on_another_connection_is_not_read(tmp_path: Path) -> None:
+    """The connector cannot make a payload under the account's key, but it could move one between documents."""
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    user_id, email = _unlocked_account(store)
+    _add_aws(store, user_id)
+    (added,) = store.list_connections(user_id)
+    assert store.decrypt_credentials(user_id, added) is not None
+    moved_id = ConnectionId.generate()
+    cli.seed_connection_document(
+        email,
+        str(moved_id),
+        {"backend": "aws", "alias": "moved", "connection_format": 1},
+        encrypted_payload=added.encrypted_payload,
+    )
+    store.pull(user_id, email)
+
+    moved = next(record for record in store.list_connections(user_id) if record.doc_id == str(moved_id))
+    assert store.decrypt_credentials(user_id, moved) is None
+    assert set(store.credentials_by_connection_id([user_id])) == {added.doc_id}
+
+
+def test_a_payload_a_later_release_sealed_with_more_in_the_row_it_names_is_still_read(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    user_id, email = _unlocked_account(store)
+    _add_aws(store, user_id)
+    (added,) = store.list_connections(user_id)
+    dek = load_dek(store.paths, user_id)
+    assert dek is not None and added.encrypted_payload is not None
+    payload = json.loads(decrypt_secrets(dek, b64decode(added.encrypted_payload)))
+    later_id = ConnectionId.generate()
+    payload_of_a_later_release = {
+        **payload,
+        "sealed_for": {**payload["sealed_for"], "doc_id": str(later_id), "rollback_count": 4},
+    }
+    cli.seed_connection_document(
+        email,
+        str(later_id),
+        {"backend": "aws", "alias": "from a later release", "connection_format": 1},
+        encrypted_payload=b64encode(
+            encrypt_secrets(dek, json.dumps(payload_of_a_later_release).encode("utf-8"))
+        ).decode("ascii"),
+    )
+    store.pull(user_id, email)
+
+    later = next(record for record in store.list_connections(user_id) if record.doc_id == str(later_id))
+    credentials = store.decrypt_credentials(user_id, later)
+    assert credentials is not None and credentials.aws_secret_access_key is not None
+    assert credentials.aws_secret_access_key.get_secret_value() == "very-secret"
+    assert store.availability(user_id, later) is ConnectionAvailability.AVAILABLE
 
 
 def test_pull_reports_an_unreachable_connector_without_touching_the_replica(tmp_path: Path) -> None:
@@ -836,7 +892,31 @@ def test_a_push_sealed_under_a_replaced_key_is_refused_stays_owed_and_has_the_de
 
 def test_a_push_for_an_account_whose_master_password_was_removed_elsewhere_asks_for_one(tmp_path: Path) -> None:
     """The connector refuses the key the push names, the check that follows finds no bundle, and the dialog is
-    answered as it is for an account that never had a master password."""
+    answered as it is for an account that never had a master password. The check itself drops nothing: the
+    removal is the account's owner's to confirm."""
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    record_store = make_session_store_for_test(tmp_path, cli, connection_store=store).record_store
+    assert record_store is not None
+    store.check_account_key = record_store.reconcile_key_bundle
+    store.is_master_password_removal_unconfirmed = record_store.is_master_password_removal_unconfirmed
+    user_id, email = _unlocked_account(store)
+    key_before = load_dek(store.paths, user_id)
+    connection_id = _add_aws(store, user_id)
+    del cli.sync_bundle_by_email[email]
+
+    with pytest.raises(ConnectionRequiresMasterPasswordError):
+        store.push_connection(user_id, email, str(connection_id))
+
+    assert cli.sync_documents_by_email.get(email, {}).get(CONNECTION_DOCUMENT_KIND, {}) == {}
+    assert record_store.is_master_password_removal_unconfirmed(user_id)
+    assert load_dek(store.paths, user_id) == key_before
+
+
+def test_a_push_refused_for_its_key_asks_for_a_master_password_where_the_check_left_this_device_with_none(
+    tmp_path: Path,
+) -> None:
+    """The removal was confirmed on this device while the push was on its way, so the check finds no mirror."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
     user_id, email = _unlocked_account(store)

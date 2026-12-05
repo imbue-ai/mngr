@@ -12,6 +12,7 @@ from imbue.imbue_common.secret_wrapping import derive_kek
 from imbue.imbue_common.secret_wrapping import encrypt_secrets
 from imbue.imbue_common.secret_wrapping import generate_dek
 from imbue.imbue_common.secret_wrapping import generate_kdf_parameters
+from imbue.imbue_common.secret_wrapping import normalize_password
 from imbue.imbue_common.secret_wrapping import unwrap_dek
 from imbue.imbue_common.secret_wrapping import wrap_dek
 
@@ -57,6 +58,23 @@ def test_derive_kek_differs_for_different_salts() -> None:
     assert derive_kek(SecretStr("hunter2"), _FAST_PARAMETERS) != derive_kek(
         SecretStr("hunter2"), other_salt_parameters
     )
+
+
+def test_derive_kek_is_the_same_for_one_password_in_each_form_unicode_has_for_it() -> None:
+    parameters = _FAST_PARAMETERS
+    composed = "p\u00e4ssw\u00f6rd"
+    decomposed = "pa\u0308sswo\u0308rd"
+    full_width = "\uff50\u00e4ssw\u00f6rd"
+
+    assert composed.encode("utf-8") != decomposed.encode("utf-8")
+    assert derive_kek(SecretStr(decomposed), parameters) == derive_kek(SecretStr(composed), parameters)
+    assert derive_kek(SecretStr(full_width), parameters) == derive_kek(SecretStr(composed), parameters)
+
+
+def test_normalizing_a_password_trims_nothing_and_leaves_plain_text_as_it_is() -> None:
+    assert normalize_password("  hunter22 ") == "  hunter22 "
+    assert normalize_password("correct horse battery staple") == "correct horse battery staple"
+    assert derive_kek(SecretStr("hunter22 "), _FAST_PARAMETERS) != derive_kek(SecretStr("hunter22"), _FAST_PARAMETERS)
 
 
 def test_empty_password_is_a_valid_kdf_input() -> None:

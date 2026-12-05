@@ -35,6 +35,7 @@ export const SETTLED_LANDING_EXTRAS = {
   destroying_status_by_agent_id: {},
   orphaned_failed_destroys: [],
   locked_account_emails: [],
+  master_password_removed_account_emails: [],
 };
 
 /** The page constructed and initialized as the router would, `fetchImpl` answering its fetches. */

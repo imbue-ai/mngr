@@ -971,7 +971,14 @@ def test_workspace_backups_lists_snapshots_newest_first(tmp_path: Path) -> None:
 
 
 def _backups_listing_of_a_recorded_workspace(
-    tmp_path: Path, *, is_cloud_row: bool, is_account_protected: bool, is_backed_up: bool, is_not_now_recorded: bool
+    tmp_path: Path,
+    *,
+    is_cloud_row: bool,
+    is_account_protected: bool,
+    is_backed_up: bool,
+    is_not_now_recorded: bool,
+    # The provider this device's own discovery places the workspace on, or None for a workspace it does not know.
+    discovered_provider_kind: str | None = None,
 ) -> dict[str, Any]:
     """The backups listing of a workspace whose record is under a signed-in account, as the Backup page reads it.
 
@@ -984,7 +991,9 @@ def _backups_listing_of_a_recorded_workspace(
     paths = InstallationPaths(data_dir=tmp_path / "minds")
     cli = make_fake_imbue_cloud_cli()
     cli.add_account(user_id=user_id, email=email)
-    session_store = make_session_store_for_test(paths.data_dir, cli=cli)
+    session_store = make_session_store_for_test(
+        paths.data_dir, cli=cli, discovered_provider_kind_of={str(agent_id): discovered_provider_kind}.get
+    )
     if is_account_protected:
         protect_account_for_test(cli, paths, user_id, email)
     session_store.associate_created_workspace(
@@ -1092,6 +1101,25 @@ def test_workspace_backups_says_when_own_storage_needs_a_master_password(
     )
 
     assert listing["is_master_password_needed_for_own_storage"] is expected
+
+
+# this tests: IF the record of a workspace this device runs itself names Imbue Cloud, under an account with no
+# master password THEN: its backups read as they do for the provider discovery places the workspace on
+@pytest.mark.timeout(120)
+def test_workspace_backups_judges_a_record_by_the_provider_discovery_places_its_workspace_on(tmp_path: Path) -> None:
+    """The record's own provider is the connector's to answer, and nothing of such a workspace is sealed."""
+    listing = _backups_listing_of_a_recorded_workspace(
+        tmp_path,
+        is_cloud_row=True,
+        is_account_protected=False,
+        is_backed_up=True,
+        is_not_now_recorded=False,
+        discovered_provider_kind="docker",
+    )
+
+    assert listing["is_restorable_from_this_device_only"] is True
+    assert listing["is_master_password_question_raised_by_enabling"] is True
+    assert listing["is_master_password_needed_for_own_storage"] is False
 
 
 @pytest.mark.timeout(120)

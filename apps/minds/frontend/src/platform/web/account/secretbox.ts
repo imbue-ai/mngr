@@ -100,14 +100,23 @@ export function generateKdfParameters(): KdfParameters {
   };
 }
 
-/** The 32-byte key the master password derives, which wraps the data key.
- * Throws for an empty password, which the derivation refuses. */
+/** A password in the one form a key is derived from: Unicode NFKC, with
+ * nothing trimmed. The same password typed on another keyboard or operating
+ * system can arrive as other code points, which this brings to the same
+ * ones. */
+export function normalizePassword(password: string): string {
+  return password.normalize("NFKC");
+}
+
+/** The 32-byte key the master password derives, which wraps the data key,
+ * with the password taken in its normalized form. Throws for an empty
+ * password, which the derivation refuses. */
 export async function deriveKek(
   password: string,
   parameters: KdfParameters,
 ): Promise<Uint8Array> {
   return argon2id({
-    password,
+    password: normalizePassword(password),
     salt: base64ToBytes(parameters.saltB64),
     iterations: parameters.timeCost,
     memorySize: parameters.memoryKib,

@@ -223,6 +223,8 @@ export function createWebMasterPassword(
       };
     if (loaded.body.keyState === "DEFAULT")
       return { ok: true, value: { state: "NOT_SET" } };
+    if (loaded.body.keyState === "REMOVED_ELSEWHERE")
+      return { ok: true, value: { state: "REMOVED_ELSEWHERE" } };
     if (loaded.body.key === null)
       return { ok: true, value: { state: "LOCKED" } };
     const sealed = await connectorResult(api.GET("/sync/sealed-blobs"));
@@ -245,5 +247,7 @@ export function createWebMasterPassword(
       ended(accountId, () => dataKey.removePassword(accountId)),
     unlock: (accountId, password, isRemembered) =>
       ended(accountId, () => dataKey.unlock(accountId, password, isRemembered)),
+    confirmRemoval: (accountId) =>
+      ended(accountId, () => dataKey.confirmRemoval(accountId)),
   };
 }

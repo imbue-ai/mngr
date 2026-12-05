@@ -16,6 +16,10 @@
  * - `LOCKED`: the account is signed in, has a master password, and its data
  *   key is not held here. Entering the password
  *   (`account.masterPassword.unlock`) is what opens it.
+ * - `MASTER_PASSWORD_REMOVED`: the account is signed in, this browser has
+ *   seen a master password for it, and Imbue Studio's servers now answer
+ *   that it has none. Confirming that
+ *   (`account.masterPassword.confirmRemoval`) is what opens it.
  * - `UNREACHABLE`: the account could not be asked about. */
 export type AccountAccess =
   | { readonly kind: "OPEN"; readonly accountId: string | null }
@@ -27,6 +31,11 @@ export type AccountAccess =
     }
   | {
       readonly kind: "LOCKED";
+      readonly accountId: string;
+      readonly email: string;
+    }
+  | {
+      readonly kind: "MASTER_PASSWORD_REMOVED";
       readonly accountId: string;
       readonly email: string;
     }

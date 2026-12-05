@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { AccountGateModel } from "../../models/accountGate";
 import type { AccountGateState } from "../../models/accountGate";
+import { CONFIRM_REMOVAL_LABEL } from "../../models/masterPassword";
 import type { MasterPasswordResult } from "../../platform/account/masterPassword";
 import type { PlatformAdapter } from "../../platform/adapter";
 import { allText, attrsOf, byId, renderRoot, required } from "../../testing";
@@ -19,6 +20,7 @@ const LOCKED: AccountGateState = {
 function gateIn(state: AccountGateState): {
   model: AccountGateModel;
   unlock: ReturnType<typeof vi.fn>;
+  confirmRemoval: ReturnType<typeof vi.fn>;
 } {
   const unlock = vi.fn((): Promise<MasterPasswordResult<null>> =>
     Promise.resolve({
@@ -26,12 +28,21 @@ function gateIn(state: AccountGateState): {
       refusal: { kind: "WRONG_PASSWORD", message: "Wrong master password." },
     }),
   );
+  const confirmRemoval = vi.fn((): Promise<MasterPasswordResult<null>> =>
+    Promise.resolve({
+      ok: false,
+      refusal: {
+        kind: "DEFAULT_KEY_UNAVAILABLE",
+        message: "The account's key could not be had just now.",
+      },
+    }),
+  );
   const platform = {
-    account: { masterPassword: { unlock } },
+    account: { masterPassword: { unlock, confirmRemoval } },
   } as unknown as PlatformAdapter;
   const model = new AccountGateModel(platform, () => undefined);
   model.state = state;
-  return { model, unlock };
+  return { model, unlock, confirmRemoval };
 }
 
 describe("the account gate's page", () => {
@@ -126,6 +137,42 @@ describe("the account gate's page", () => {
     );
     expect(byId(root, "account-gate-form")).toBeUndefined();
     expect(byId(root, "account-gate-sign-in")).toBeUndefined();
+  });
+
+  it("tells an account whose master password is no longer stored so, asks for no password, and hands a confirmation to the model", async () => {
+    const { model, confirmRemoval } = gateIn({
+      kind: "MASTER_PASSWORD_REMOVED",
+      accountId: "user-1",
+      email: "owner@example.com",
+    });
+
+    const page = renderRoot(AccountGate, { model });
+
+    expect(allText(byId(page, "account-gate-removed"))).toContain(
+      "owner@example.com",
+    );
+    expect(byId(page, "account-gate-form")).toBeUndefined();
+    expect(byId(page, "account-gate-password")).toBeUndefined();
+    expect(allText(byId(page, "account-gate-confirm-removal"))).toBe(
+      CONFIRM_REMOVAL_LABEL,
+    );
+
+    (
+      attrsOf(required(byId(page, "account-gate-confirm-removal")))
+        .onclick as () => void
+    )();
+    await vi.waitFor(() =>
+      expect(model.error).toBe("The account's key could not be had just now."),
+    );
+
+    expect(confirmRemoval).toHaveBeenCalledWith("user-1");
+    expect(
+      attrsOf(
+        required(
+          byId(renderRoot(AccountGate, { model }), "account-gate-error"),
+        ),
+      ).role,
+    ).toBe("alert");
   });
 
   it("says why the account could not be reached, and offers to ask again", () => {

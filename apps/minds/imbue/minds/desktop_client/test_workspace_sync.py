@@ -57,6 +57,7 @@ from imbue.minds.desktop_client.master_password import set_master_password
 from imbue.minds.desktop_client.master_password import unlock_with_master_password
 from imbue.minds.desktop_client.mock_machine_operator_test import RecordingMachineOperator
 from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
+from imbue.minds.desktop_client.sealed_blob_binding import without_sealed_for
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.sync_scheduler import WorkspaceSyncScheduler
 from imbue.minds.desktop_client.testing import device_id_for_test
@@ -662,12 +663,13 @@ def test_a_change_of_backup_destination_told_to_the_store_reaches_the_record(tmp
 
 
 def _server_secrets(paths: InstallationPaths, cli: FakeImbueCloudCli, agent_id: AgentId) -> dict[str, object]:
-    """The encrypted part of the record the fake connector holds, decrypted with this device's key."""
+    """The encrypted part of the record the fake connector holds, decrypted with this device's key: its own
+    contents, without the record it names."""
     dek = load_dek(paths, _USER_ID)
     assert dek is not None
     blob = cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"]
     assert isinstance(blob, str)
-    return json.loads(decrypt_secrets(dek, b64decode(blob)))
+    return without_sealed_for(json.loads(decrypt_secrets(dek, b64decode(blob))))
 
 
 def _rewrite_server_secrets(

@@ -32,6 +32,7 @@ from imbue.minds.desktop_client.backup_reaper import parse_destroyed_at
 from imbue.minds.desktop_client.backup_reaper import user_id_prefix_for
 from imbue.minds.desktop_client.conftest import FAKE_CONNECTOR_URL
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
+from imbue.minds.desktop_client.conftest import TEST_CLOUD_PROVIDER_NAME
 from imbue.minds.desktop_client.conftest import hold_data_key_for_test
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.dek_store import delete_dek
@@ -413,6 +414,8 @@ def test_the_credentials_in_a_destroyed_workspaces_record_decide_whether_its_gon
             host_id="host-moved",
             agent_id=_AGENT_MOVED,
             display_name="ws-moved",
+            # With no master password a part is read only of an Imbue Cloud record.
+            provider_kind=TEST_CLOUD_PROVIDER_NAME,
             state=RECORD_STATE_DESTROYED,
             destroyed_at=(datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
             backup_bucket=f"{FAKE_BACKUP_USER_SEGMENT}/{_AGENT_MOVED}",

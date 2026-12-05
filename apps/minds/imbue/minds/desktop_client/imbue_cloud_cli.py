@@ -1712,8 +1712,14 @@ class ImbueCloudCli(MutableModel):
     def sync_bundle_pull(self, account: str) -> dict[str, Any] | None:
         result = self._run(["sync", "bundle", "pull", "--account", account], cg_name="imbue-cloud-sync-bundle-pull")
         body = self._expect_success(result, "sync bundle pull")
-        bundle = body.get("bundle") if isinstance(body, dict) else None
-        return bundle if isinstance(bundle, dict) else None
+        # An answer that does not say whether a bundle is stored is not read as none being stored: a device
+        # acts on that as on the account's master password having been removed.
+        if not isinstance(body, dict) or "bundle" not in body:
+            raise ImbueCloudCliError("sync bundle pull: the answer does not say whether a bundle is stored")
+        bundle = body["bundle"]
+        if bundle is not None and not isinstance(bundle, dict):
+            raise ImbueCloudCliError("sync bundle pull: the answer's bundle is not an object")
+        return bundle
 
     def sync_bundle_push(self, account: str, bundle: Mapping[str, Any], expected_wrapped_dek: str) -> None:
         """Replace the account's key bundle, only while the stored one's wrapped key is ``expected_wrapped_dek``.

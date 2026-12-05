@@ -4,7 +4,7 @@
 
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stubSessionStorage } from "../../../testing";
+import { stubLocalStorage, stubSessionStorage } from "../../../testing";
 import type { Fetcher } from "../../result";
 import {
   connectorKeyCheckOf,
@@ -14,7 +14,12 @@ import {
 } from "../fakeConnector.testing";
 import { createDataKeyStore } from "./dataKey";
 import type { DataKeyStore } from "./dataKey";
-import { decryptRecordSecrets, encryptRecordSecrets } from "./recordSecrets";
+import {
+  decryptRecordSecrets,
+  encryptRecordSecrets,
+  recordPartSealedFor,
+  UnreadableRecordSecretsError,
+} from "./recordSecrets";
 import { REKEY_REBUILD_LIMIT } from "./rekey";
 import { openRememberedKeys } from "./rememberedKeys";
 import {
@@ -190,9 +195,11 @@ function namedKeyOf(rekey: Record<string, unknown>): unknown {
 }
 
 let session: Map<string, string>;
+let seenNotes: Map<string, string>;
 
 beforeEach(() => {
   session = stubSessionStorage();
+  seenNotes = stubLocalStorage();
 });
 
 afterEach(async () => {
@@ -292,35 +299,107 @@ describe("an account with no master password", () => {
     expect(store.currentFor(ALICE)).toBeNull();
   });
 
-  it("drops the key of a master password that was removed elsewhere, from the tab and from the device, and holds the default key", async () => {
+  it("does not follow the connector's word that a master password it has seen is gone: it keeps what it holds, hands out no key, and reads no default key", async () => {
+    const dek = generateDek();
+    const { store, connector } = await storeWithPassword(dek, "hunter22");
+    await store.unlock(ALICE, "hunter22", true);
+    const rememberedBefore = await rememberedEntries();
+    connector.keyBundle = null;
+
+    const loaded = await store.loadForAccount(ALICE);
+
+    expect(loaded).toMatchObject({
+      ok: true,
+      body: { keyState: "REMOVED_ELSEWHERE", key: null },
+    });
+    expect(await store.sealingKeyFor(ALICE)).toMatchObject({
+      ok: true,
+      body: null,
+    });
+    expect(store.heldKeyFor(ALICE)).toBeNull();
+    expect(b64(store.currentFor(ALICE))).toBe(bytesToBase64(dek));
+    expect(await rememberedEntries()).toEqual(rememberedBefore);
+    expect(count(connector, GET_DEFAULT_KEY)).toBe(0);
+  });
+
+  it("holds the key again, with nothing lost, once the connector stores the bundle again", async () => {
+    const dek = generateDek();
+    const { store, connector } = await storeWithPassword(dek, "hunter22");
+    await store.unlock(ALICE, "hunter22", false);
+    const bundle = storedBundle(connector);
+    connector.keyBundle = null;
+    await store.loadForAccount(ALICE);
+
+    connector.keyBundle = { ...bundle };
+
+    expect(await loadedKey(store, ALICE)).toBe(bytesToBase64(dek));
+    expect(store.heldKeyFor(ALICE)).toMatchObject({ keyState: "PROTECTED" });
+  });
+
+  it("follows the removal once it is confirmed: it drops the key it kept, from the tab and from the device, and holds the default key", async () => {
     const { store, connector } = await storeWithPassword(
       generateDek(),
       "hunter22",
     );
     await store.unlock(ALICE, "hunter22", true);
     connector.keyBundle = null;
+    await store.loadForAccount(ALICE);
 
-    const sealing = await store.sealingKeyFor(ALICE);
+    expect(await store.confirmRemoval(ALICE)).toEqual({ ok: true });
 
-    expect(sealing).toMatchObject({ ok: true, body: { keyState: "DEFAULT" } });
     expect(b64(store.currentFor(ALICE))).toBe(DEFAULT_KEY_B64);
+    expect(store.heldKeyFor(ALICE)).toMatchObject({ keyState: "DEFAULT" });
     expect(await rememberedEntries()).toEqual({});
+    // The browser no longer takes the account for one with a master password.
+    expect(await store.loadForAccount(ALICE)).toMatchObject({
+      ok: true,
+      body: { keyState: "DEFAULT" },
+    });
   });
 
-  it("drops the key of a removed master password even where the default key cannot be read in its place", async () => {
-    const { store, connector } = await storeWithPassword(
-      generateDek(),
-      "hunter22",
-    );
-    await store.unlock(ALICE, "hunter22", false);
+  it("changes nothing when a removal is confirmed and the connector cannot answer the default key", async () => {
+    const dek = generateDek();
+    const { store, connector } = await storeWithPassword(dek, "hunter22");
+    await store.unlock(ALICE, "hunter22", true);
+    const rememberedBefore = await rememberedEntries();
     connector.keyBundle = null;
+    await store.loadForAccount(ALICE);
     connector.defaultKey = null;
 
-    expect(await store.sealingKeyFor(ALICE)).toMatchObject({
+    expect(await store.confirmRemoval(ALICE)).toEqual({
       ok: false,
-      status: 503,
+      failure: { kind: "DEFAULT_KEY_UNAVAILABLE" },
     });
-    expect(store.currentFor(ALICE)).toBeNull();
+
+    expect(b64(store.currentFor(ALICE))).toBe(bytesToBase64(dek));
+    expect(await rememberedEntries()).toEqual(rememberedBefore);
+    expect(await store.loadForAccount(ALICE)).toMatchObject({
+      ok: true,
+      body: { keyState: "REMOVED_ELSEWHERE", key: null },
+    });
+  });
+
+  it("drops nothing when a removal is confirmed for an account that has a master password after all", async () => {
+    const dek = generateDek();
+    const { store } = await storeWithPassword(dek, "hunter22");
+    await store.unlock(ALICE, "hunter22", false);
+
+    expect(await store.confirmRemoval(ALICE)).toEqual({ ok: true });
+
+    expect(b64(store.currentFor(ALICE))).toBe(bytesToBase64(dek));
+  });
+
+  it("opens with no question in a browser that removed the master password itself", async () => {
+    const dek = generateDek();
+    const { store } = await storeWithPassword(dek, "hunter22");
+    await store.unlock(ALICE, "hunter22", false);
+
+    expect(await store.removePassword(ALICE)).toEqual({ ok: true });
+
+    expect(await store.loadForAccount(ALICE)).toMatchObject({
+      ok: true,
+      body: { keyState: "DEFAULT" },
+    });
   });
 
   it("stops handing out the default key once a master password was set elsewhere, and locks the tab", async () => {
@@ -534,6 +613,91 @@ describe("setting a first master password", () => {
         ssh_private_key: "k",
       });
       expect(connector.records.get(id)?.["revision"]).toBe(revisionBefore + 1);
+    },
+    SEVERAL_DERIVATIONS_MS,
+  );
+
+  it(
+    "leaves as stored what no client seals under the default key, which only the connector could have made",
+    async () => {
+      const connector = connectorStoring(null);
+      const cloudId = await addImbueCloudRecord(connector, OWNER_DEFAULT_KEY, {
+        ssh_private_key: "k",
+      });
+      const localId = await addLocalRecord(connector, OWNER_DEFAULT_KEY);
+      // The record's own field names Imbue Cloud, and the part says it was
+      // sealed for a workspace on Docker.
+      const relabelledId = await addImbueCloudRecord(
+        connector,
+        OWNER_DEFAULT_KEY,
+        recordPartSealedFor({ restic_env: "x" }, ALICE, null, "docker"),
+      );
+      const payload = await encryptRecordSecrets(OWNER_DEFAULT_KEY, {
+        token: "t",
+      });
+      connector.documents.set("connection/conn-1", {
+        revision: 2,
+        encrypted_payload: payload,
+      });
+      const leftAsStored = [localId, relabelledId].map((id) => ({
+        id,
+        record: { ...connector.records.get(id) },
+      }));
+      const store = createDataKeyStore(connector.fetcher);
+
+      expect(await store.setPassword(ALICE, "first-password")).toEqual({
+        ok: true,
+      });
+
+      const newKey = store.currentFor(ALICE) ?? new Uint8Array();
+      expect(await secretsOf(connector, cloudId, newKey)).toEqual({
+        ssh_private_key: "k",
+      });
+      for (const { id, record } of leftAsStored) {
+        expect(connector.records.get(id)).toEqual(record);
+        await expect(secretsOf(connector, id, newKey)).rejects.toThrow(
+          UnreadableRecordSecretsError,
+        );
+      }
+      expect(connector.documents.get("connection/conn-1")).toEqual({
+        revision: 2,
+        encrypted_payload: payload,
+      });
+    },
+    SEVERAL_DERIVATIONS_MS,
+  );
+
+  it(
+    "set again in a tab that kept the key of the one the connector no longer stores, keeps what that key opens",
+    async () => {
+      const keyBefore = generateDek();
+      const { store, connector } = await storeWithPassword(
+        keyBefore,
+        "hunter22",
+      );
+      const underTheKeyBefore = await addLocalRecord(connector, keyBefore);
+      const underTheDefaultKey = await addImbueCloudRecord(
+        connector,
+        OWNER_DEFAULT_KEY,
+        { ssh_private_key: "k" },
+      );
+      await store.unlock(ALICE, "hunter22", false);
+      connector.keyBundle = null;
+      await store.loadForAccount(ALICE);
+
+      expect(await store.setPassword(ALICE, "second-password")).toEqual({
+        ok: true,
+      });
+
+      const newKey = store.currentFor(ALICE) ?? new Uint8Array();
+      expect(bytesToBase64(newKey)).not.toBe(bytesToBase64(keyBefore));
+      expect(await secretsOf(connector, underTheKeyBefore, newKey)).toEqual({
+        restic_env: "x",
+      });
+      expect(await secretsOf(connector, underTheDefaultKey, newKey)).toEqual({
+        ssh_private_key: "k",
+      });
+      expect(store.heldKeyFor(ALICE)).toMatchObject({ keyState: "PROTECTED" });
     },
     SEVERAL_DERIVATIONS_MS,
   );
@@ -1041,25 +1205,6 @@ describe("removing the master password", () => {
     expect(await rememberedEntries()).toEqual({});
   });
 
-  it("reads the part of an Imbue Cloud record that was left under the default key, and seals it again", async () => {
-    const dek = generateDek();
-    const { store, connector } = await storeWithPassword(dek, "hunter22");
-    const id = await addImbueCloudRecord(connector, OWNER_DEFAULT_KEY, {
-      ssh_private_key: "k",
-    });
-    const sealedBefore = connector.records.get(id)?.["encrypted_secrets"];
-    await store.unlock(ALICE, "hunter22", false);
-
-    expect(await store.removePassword(ALICE)).toEqual({ ok: true });
-
-    expect(connector.records.get(id)?.["encrypted_secrets"]).not.toBe(
-      sealedBefore,
-    );
-    expect(await secretsOf(connector, id, OWNER_DEFAULT_KEY)).toEqual({
-      ssh_private_key: "k",
-    });
-  });
-
   it("is refused, naming what stands in the way, while the account holds what only a master password may protect, and sends no rekey", async () => {
     const dek = generateDek();
     const { store, connector } = await storeWithPassword(dek, "hunter22");
@@ -1170,9 +1315,6 @@ describe("removing the master password", () => {
       ssh_private_key: "k",
     });
     await store.unlock(ALICE, "hunter22", false);
-    // The tab has read the default key, which the connector's secret is
-    // then rotated away from.
-    expect(b64(await store.defaultKeyForReading(ALICE))).toBe(DEFAULT_KEY_B64);
     connector.rotateDefaultKey(ROTATED_DEFAULT_KEY);
 
     expect(await store.removePassword(ALICE)).toEqual({ ok: true });
@@ -1262,47 +1404,6 @@ describe("removing the master password", () => {
   });
 });
 
-describe("the default key, for reading what an earlier desktop left under it", () => {
-  it("is answered to a tab that holds the key of a bundle, and read from the connector once", async () => {
-    const { store, connector } = await storeWithPassword(
-      generateDek(),
-      "hunter22",
-    );
-    await store.unlock(ALICE, "hunter22", false);
-
-    expect(b64(await store.defaultKeyForReading(ALICE))).toBe(DEFAULT_KEY_B64);
-    expect(b64(await store.defaultKeyForReading(ALICE))).toBe(DEFAULT_KEY_B64);
-
-    expect(count(connector, GET_DEFAULT_KEY)).toBe(1);
-  });
-
-  it("is not answered to a tab that holds no key, the default key itself, or another account's", async () => {
-    const { store, connector } = await storeWithPassword(
-      generateDek(),
-      "hunter22",
-    );
-    expect(await store.defaultKeyForReading(ALICE)).toBeNull();
-    await store.unlock(BOB, "hunter22", false);
-    expect(await store.defaultKeyForReading(ALICE)).toBeNull();
-
-    const ofDefaultAccount = createDataKeyStore(connectorStoring(null).fetcher);
-    await ofDefaultAccount.loadForAccount(ALICE);
-    expect(await ofDefaultAccount.defaultKeyForReading(ALICE)).toBeNull();
-    expect(count(connector, GET_DEFAULT_KEY)).toBe(0);
-  });
-
-  it("is null where the connector cannot answer it", async () => {
-    const { store, connector } = await storeWithPassword(
-      generateDek(),
-      "hunter22",
-    );
-    await store.unlock(ALICE, "hunter22", false);
-    connector.defaultKey = null;
-
-    expect(await store.defaultKeyForReading(ALICE)).toBeNull();
-  });
-});
-
 describe("what the browser holds for each account", () => {
   it("remembers the key under the account that unlocked, and under nothing else", async () => {
     const dek = generateDek();
@@ -1351,19 +1452,50 @@ describe("what the browser holds for each account", () => {
     expect(b64(store.currentFor(ALICE))).toBe(bytesToBase64(dek));
   });
 
-  it("forgets the key the device remembers when a new tab finds the master password removed", async () => {
+  it("keeps the key the device remembers when a new tab finds no master password stored, until that is confirmed", async () => {
     const { store, connector } = await storeWithPassword(
       generateDek(),
       "hunter22",
     );
     await store.unlock(ALICE, "hunter22", true);
+    const rememberedBefore = await rememberedEntries();
     connector.keyBundle = null;
     session.clear();
 
     const inNewTab = createDataKeyStore(connector.fetcher);
 
+    expect(await loadedKey(inNewTab, ALICE)).toBeNull();
+    expect(await rememberedEntries()).toEqual(rememberedBefore);
+
+    expect(await inNewTab.confirmRemoval(ALICE)).toEqual({ ok: true });
+
     expect(await loadedKey(inNewTab, ALICE)).toBe(DEFAULT_KEY_B64);
     expect(await rememberedEntries()).toEqual({});
+  });
+
+  it("takes a key the device remembers as knowing the master password, where the browser holds no note of it", async () => {
+    const { store, connector } = await storeWithPassword(
+      generateDek(),
+      "hunter22",
+    );
+    await store.unlock(ALICE, "hunter22", true);
+    const rememberedBefore = await rememberedEntries();
+    connector.keyBundle = null;
+    session.clear();
+    seenNotes.clear();
+
+    const inNewTab = createDataKeyStore(connector.fetcher);
+
+    expect(await inNewTab.loadForAccount(ALICE)).toMatchObject({
+      ok: true,
+      body: { keyState: "REMOVED_ELSEWHERE", key: null },
+    });
+    expect(await rememberedEntries()).toEqual(rememberedBefore);
+    expect(count(connector, GET_DEFAULT_KEY)).toBe(0);
+
+    expect(await inNewTab.confirmRemoval(ALICE)).toEqual({ ok: true });
+
+    expect(await loadedKey(inNewTab, ALICE)).toBe(DEFAULT_KEY_B64);
   });
 
   it("finds the tab's key again after a reload, for the account it was unlocked for", async () => {
@@ -1445,6 +1577,28 @@ describe("what the browser holds for each account", () => {
     },
     SEVERAL_DERIVATIONS_MS,
   );
+
+  it("asks a tab that removed the master password for no confirmation when a read of the bundle before it was under way", async () => {
+    const { store, connector } = await storeWithPassword(
+      generateDek(),
+      "hunter22",
+    );
+    await store.unlock(ALICE, "hunter22", false);
+
+    const answerHeldRead = connector.holdNext(GET_BUNDLE);
+    const sealing = store.sealingKeyFor(ALICE);
+    expect(await store.removePassword(ALICE)).toEqual({ ok: true });
+    answerHeldRead();
+
+    expect(await sealing).toMatchObject({
+      ok: true,
+      body: { keyState: "DEFAULT" },
+    });
+    expect(await store.loadForAccount(ALICE)).toMatchObject({
+      ok: true,
+      body: { keyState: "DEFAULT" },
+    });
+  });
 
   it("opens again with the key of the current bundle once the account has unlocked with its new password", async () => {
     const { store, connector } = await storeWithPassword(

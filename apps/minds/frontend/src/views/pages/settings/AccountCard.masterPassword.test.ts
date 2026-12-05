@@ -8,11 +8,13 @@ import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountsDetailModel } from "../../../models/accountsDetail";
 import {
+  CONFIRM_REMOVAL_LABEL,
   LOCKED_SENTENCE,
   MASTER_PASSWORD_SET_SENTENCE,
   NO_MASTER_PASSWORD_SENTENCE,
   PASSWORDS_DIFFER_SENTENCE,
   REMOVAL_BLOCKED_SENTENCE,
+  REMOVED_ELSEWHERE_SENTENCE,
 } from "../../../models/masterPassword";
 import type { PlatformAdapter } from "../../../platform/adapter";
 import {
@@ -56,7 +58,7 @@ afterEach(() => {
 });
 
 interface BackendStatus {
-  state: "NOT_SET" | "SET" | "LOCKED";
+  state: "NOT_SET" | "SET" | "LOCKED" | "REMOVED_ELSEWHERE";
   removal_blockers: {
     kind: string;
     id: string;
@@ -107,7 +109,10 @@ class FakeBackend {
       return Promise.resolve(jsonResponse(refusal.body, refusal.status));
     }
     this.status = {
-      state: operation === "remove" ? "NOT_SET" : "SET",
+      state:
+        operation === "remove" || operation === "confirm-removal"
+          ? "NOT_SET"
+          : "SET",
       removal_blockers: [],
     };
     return Promise.resolve(jsonResponse(this.status));
@@ -429,6 +434,38 @@ describe("the card of an account that is locked on this device", () => {
       root.querySelector<HTMLInputElement>("#master-password-unlock")?.value,
     ).toBe("not it");
     expect(root.querySelector("#master-password-unlock-form")).not.toBeNull();
+  });
+});
+
+describe("the card of an account whose master password the servers no longer store", () => {
+  it("says so, and follows the removal once that is chosen", async () => {
+    const backend = new FakeBackend("REMOVED_ELSEWHERE");
+    const root = await mountOnDesktop(backend);
+    expect(sectionOf(root).textContent).toContain(REMOVED_ELSEWHERE_SENTENCE);
+    expect(root.querySelector("#master-password-unlock-form")).toBeNull();
+
+    buttonLabelled(root, CONFIRM_REMOVAL_LABEL).click();
+    await settle();
+    m.redraw.sync();
+
+    expect(backend.posts).toEqual([
+      { path: `${BASE_PATH}/confirm-removal`, body: null },
+    ]);
+    expect(sectionOf(root).textContent).toContain(NO_MASTER_PASSWORD_SENTENCE);
+  });
+
+  it("sets a master password again instead, from the same card", async () => {
+    const backend = new FakeBackend("REMOVED_ELSEWHERE");
+    const root = await mountOnDesktop(backend);
+
+    type(root, "#master-password-new", "correct horse");
+    type(root, "#master-password-confirm", "correct horse");
+    await pressEnterIn(root, "#master-password-set-form");
+
+    expect(backend.posts).toEqual([
+      { path: `${BASE_PATH}/set`, body: { password: "correct horse" } },
+    ]);
+    expect(sectionOf(root).textContent).toContain(MASTER_PASSWORD_SET_SENTENCE);
   });
 });
 

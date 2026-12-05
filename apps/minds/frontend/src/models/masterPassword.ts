@@ -41,6 +41,14 @@ export const LOCKED_SENTENCE =
   "Your account's synced keys are encrypted with your master password, which Imbue never sees. " +
   "Enter it to unlock them on this device.";
 
+export const REMOVED_ELSEWHERE_SENTENCE =
+  "This account had a master password on this device, and Imbue Studio now has none stored for it. " +
+  "It was removed on another device, or reset. If that was not you, sign out of all devices from your " +
+  "account page, then set a master password again here. None of this account's keys are synced until you choose.";
+export const CONFIRM_REMOVAL_LABEL = "Continue without a master password";
+export const SET_AGAIN_SENTENCE =
+  "Or set a master password again, which keeps what this device still holds under the one before:";
+
 export const PASSWORDS_DIFFER_SENTENCE =
   "The two passwords don't match. Type the same one in both fields.";
 
@@ -218,6 +226,14 @@ export class MasterPasswordSectionModel {
     );
     this.refusedRemovalBlockers =
       refusal?.kind === "REMOVAL_BLOCKED" ? refusal.removalBlockers : [];
+    this.redraw();
+  }
+
+  async confirmRemoval(): Promise<void> {
+    if (this.isBusy) return;
+    await this.run(() =>
+      this.platform.account.masterPassword.confirmRemoval(this.accountId),
+    );
     this.redraw();
   }
 

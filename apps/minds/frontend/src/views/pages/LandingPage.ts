@@ -298,6 +298,20 @@ export function isUnlockBannerDue(
   return extras.locked_account_emails.length > 0;
 }
 
+/**
+ * Whether the banner of a master password removed elsewhere is up: the
+ * loaded extras answer for the window's own account, and name it as one
+ * whose removal has yet to be confirmed on this device.
+ */
+export function isMasterPasswordRemovedBannerDue(
+  extras: LandingExtras | null,
+  extrasAccountId: string | null,
+  windowAccountId: string,
+): boolean {
+  if (extras === null || extrasAccountId !== windowAccountId) return false;
+  return extras.master_password_removed_account_emails.length > 0;
+}
+
 /** Which tab a share's card or icon is on (specs/home-screen-redesign, 4.3). */
 export function homeTabOfShare(share: UiSharedWorkspace): HomeTab {
   if (isInvitation(share) || isDeclinedInvitation(share)) return "invitations";
@@ -2252,6 +2266,31 @@ export const LandingPage: m.ClosureComponent = () => {
                       state.unlockError,
                     )
                   : null,
+              ]),
+            ])
+          : null,
+        extras !== null &&
+        isMasterPasswordRemovedBannerDue(extras, state.extrasAccountId, shell.accountId)
+          ? m(Notice, { extra: "mb-4", id: "master-password-removed-banner" }, [
+              m("div", { class: "flex flex-col gap-2" }, [
+                m(
+                  "span",
+                  { class: "type-body text-primary" },
+                  `The master password of ${extras.master_password_removed_account_emails.join(", ")} was removed on another device, or reset. None of this account's keys are synced until you choose how to go on.`,
+                ),
+                m(
+                  "div",
+                  m(
+                    Button,
+                    {
+                      variant: "secondary",
+                      id: "master-password-removed-review-btn",
+                      onclick: () =>
+                        shell.openSettings({ tab: "accounts", settings_account: shell.accountId }),
+                    },
+                    "Review in Settings",
+                  ),
+                ),
               ]),
             ])
           : null,

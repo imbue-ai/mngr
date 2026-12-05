@@ -25,6 +25,14 @@
 // The accounts pages clear both copies by name when the user signs out there
 // (apps/remote_service_connector/frontend/src/webChromeKeys.ts), so the names
 // stay as they are.
+//
+// The connector is the one party a master password keeps out, so its answer
+// that an account has none is not followed by itself. The browser notes, in
+// localStorage, each account it has seen a bundle for, and a key the device
+// remembers for an account says the same. When the connector
+// then stores none for such an account, the tab keeps what it holds, holds no
+// default key, and reads the account as one whose master password was removed
+// elsewhere, until the account's owner confirms that it is to have none.
 
 import type { components } from "../../../generated/connector";
 import { connectorResult, createConnectorApi } from "../../connector/api";
@@ -48,6 +56,7 @@ import {
   keyCheckOf,
   keyCheckOfBundle,
   MalformedCiphertextError,
+  normalizePassword,
   unwrapBundle,
   wrapDekToBundle,
   WrongPasswordOrCorruptDataError,
@@ -55,17 +64,20 @@ import {
 import type { KeyBundle } from "./secretbox";
 
 const SESSION_KEY = "minds-web-dek";
+const PROTECTED_MARK_PREFIX = "minds-web-master-password-seen:";
+const PROTECTED_MARK = "1";
 const NO_BUNDLE_STATUS = 404;
 const REFUSED_STATUS = 409;
 const BUNDLE_CHANGED_CODE = "bundle_changed";
 const DEFAULT_KEY_UNAVAILABLE_CODE = "default_key_unavailable";
 const FIRST_KEY_EPOCH = 1;
 
-/** The least a new master password may have, counted in Unicode code points.
- * A shorter one set before this rule keeps unlocking until it is changed. */
+/** The least a new master password may have, counted in Unicode code points
+ * of its normalized form. A shorter one set before this rule keeps unlocking
+ * until it is changed. */
 export const MASTER_PASSWORD_MIN_CODE_POINTS = 8;
 
-type SessionStorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 /** Why an operation on the data key did not happen. */
 export type DataKeyFailure =
@@ -99,7 +111,10 @@ export type DataKeyResult =
 
 export interface DataKeyStoreOptions {
   /** Where the tab's copy is kept; `sessionStorage` when left out. */
-  session?: SessionStorageLike;
+  session?: StorageLike;
+  /** Where the browser notes the accounts it has seen a master password
+   * for; `localStorage` when left out. */
+  seen?: StorageLike;
   /** Opens the store of remembered keys; this origin's IndexedDB when left out. */
   openRemembered?: () => Promise<KeyValueStore>;
 }
@@ -107,13 +122,26 @@ export interface DataKeyStoreOptions {
 /** What one read of an account's stored bundle says of its key: which state
  * the account is in, and the account's key as this tab holds it afterwards.
  * An account with a master password whose key the tab does not hold is
- * locked. */
+ * locked. `REMOVED_ELSEWHERE` is an account this browser has seen a master
+ * password for, for which the connector now stores none: the tab holds no
+ * key it may seal under until that is confirmed (`confirmRemoval`). */
 export type AccountKeyReading =
   | { readonly keyState: "DEFAULT"; readonly key: Uint8Array }
-  | { readonly keyState: "PROTECTED"; readonly key: Uint8Array | null };
+  | { readonly keyState: "PROTECTED"; readonly key: Uint8Array | null }
+  | { readonly keyState: "REMOVED_ELSEWHERE"; readonly key: null };
+
+/** The key a tab holds, with the account it is for and which of the
+ * account's keys it is. */
+export interface HeldAccountKey {
+  readonly userId: string;
+  readonly key: Uint8Array;
+  readonly keyState: AccountKeyState;
+}
 
 /** The account's key for something about to be sealed under it. */
 export interface CheckedSealingKey {
+  /** The account the key is for, which what is sealed under it names. */
+  readonly userId: string;
   readonly key: Uint8Array;
   /** The key's check value, as base64, which a write that carries a blob
    * sealed under the key names it by. */
@@ -157,9 +185,17 @@ export interface DataKeyStore {
   /** Which of the account's keys that is: its default key, the key of a
    * bundle, or none. It is the tab's own account of it, with nothing read. */
   keyStateFor(userId: string): AccountKeyState | null;
+  /** The key the tab holds for `userId` with which of the account's keys it
+   * is, for reading what is sealed under it; null when it holds none, and
+   * while the connector stores no master password for an account this
+   * browser has seen one for. */
+  heldKeyFor(userId: string): HeldAccountKey | null;
   /** Read the account's key state as the page does when it loads. With no
-   * stored bundle, the default key is read from the connector and held. With
-   * one, the key the tab holds, or else the one the device remembers, is
+   * stored bundle, the default key is read from the connector and held,
+   * unless this browser has seen a master password for the account: the read
+   * then answers `REMOVED_ELSEWHERE`, reads no default key, and leaves what
+   * the tab and the device hold as it is (`confirmRemoval`). With a stored
+   * bundle, the key the tab holds, or else the one the device remembers, is
    * kept when it is the stored bundle's key, and the tab is otherwise left
    * holding none. The tab's copy is dropped on the way when it is another
    * account's. */
@@ -172,11 +208,6 @@ export interface DataKeyStore {
   sealingKeyFor(
     userId: string,
   ): Promise<ClientResult<CheckedSealingKey | null>>;
-  /** The account's default key, for reading the part of an Imbue Cloud
-   * record that the account's own key does not open. Answered only while the
-   * tab holds the key of a bundle for the account; null otherwise, and when
-   * the connector did not answer it. */
-  defaultKeyForReading(userId: string): Promise<Uint8Array | null>;
   /** Forget every key this browser holds: the tab's, and every account's
    * remembered one. Signing out and locking the device both mean all of
    * them. */
@@ -191,10 +222,12 @@ export interface DataKeyStore {
     isRemembered: boolean,
   ): Promise<DataKeyResult>;
   /** Give an account that has no master password one: a new random key,
-   * wrapped under it, with everything the account had sealed under its
-   * default key sealed again under the new key in the same request. The
-   * default key is read from the connector for each request the set
-   * builds. */
+   * wrapped under it, with the parts of the account's Imbue Cloud records,
+   * which are what it had sealed under its default key, sealed again under
+   * the new key in the same request. The default key is read from the
+   * connector for each request the set builds. A tab that kept the key of a
+   * master password the connector no longer stores tries that key on every
+   * blob, so what it opens is kept. */
   setPassword(userId: string, password: string): Promise<DataKeyResult>;
   /** Wrap the key this tab holds for the account under a new master
    * password, with no need of the old one: the tab that holds the key has
@@ -210,6 +243,12 @@ export interface DataKeyStore {
    * as `DEFAULT_KEY_KEPT_CHANGING` when the default key was replaced under
    * every request it built. */
   removePassword(userId: string): Promise<DataKeyResult>;
+  /** Follow the connector's answer that an account this browser has seen a
+   * master password for has none, on the word of the account's owner. The
+   * browser then drops the key it kept and holds the account's default key.
+   * Where the connector stores a bundle after all, or cannot answer the
+   * default key, nothing is dropped. */
+  confirmRemoval(userId: string): Promise<DataKeyResult>;
 }
 
 interface HeldKey {
@@ -278,10 +317,14 @@ export function isSameKey(left: Uint8Array, right: Uint8Array): boolean {
   );
 }
 
-/** Whether a password may be set as a new master password: it is counted as
- * typed, in Unicode code points, with nothing trimmed. */
+/** Whether a password may be set as a new master password: it is counted in
+ * Unicode code points, in the form a key is derived from, with nothing
+ * trimmed. */
 export function isNewMasterPasswordLongEnough(password: string): boolean {
-  return Array.from(password).length >= MASTER_PASSWORD_MIN_CODE_POINTS;
+  return (
+    Array.from(normalizePassword(password)).length >=
+    MASTER_PASSWORD_MIN_CODE_POINTS
+  );
 }
 
 /** Whether a key a client holds is the account's data key, given the bundle
@@ -346,11 +389,13 @@ export function createDataKeyStore(
   options: DataKeyStoreOptions = {},
 ): DataKeyStore {
   const api = createConnectorApi(fetcher);
-  const session = (): SessionStorageLike => options.session ?? sessionStorage;
+  const session = (): StorageLike => options.session ?? sessionStorage;
+  const seen = (): StorageLike => options.seen ?? localStorage;
   const openRemembered = options.openRemembered ?? openRememberedKeys;
   let cached: HeldKey | null = null;
-  // The default key as the connector last answered it.
-  let readDefaultKey: { userId: string; key: Uint8Array } | null = null;
+  // The account whose stored bundle was last read as gone while this browser
+  // has seen one for it. What the tab holds for it is then not handed out.
+  let removedElsewhereUserId: string | null = null;
   // How many times this store has changed what the connector stores as the
   // account's bundle. A read of the stored bundle that one of them overtook
   // answered what was stored before it.
@@ -383,6 +428,7 @@ export function createDataKeyStore(
     wrappedDek: string | null,
   ): void {
     cached = { userId, dek, wrappedDek };
+    if (removedElsewhereUserId === userId) removedElsewhereUserId = null;
     session().setItem(
       SESSION_KEY,
       JSON.stringify({
@@ -399,6 +445,13 @@ export function createDataKeyStore(
     const remembered = await openRemembered();
     await remembered.delete(rememberedNameFor(userId));
     await remembered.delete(rememberedBundleNameFor(userId));
+  }
+
+  async function isKeyRemembered(userId: string): Promise<boolean> {
+    const remembered = await openRemembered();
+    return (
+      typeof (await remembered.get(rememberedNameFor(userId))) === "string"
+    );
   }
 
   /** Have the device's copy of `dek`, where it keeps one, name the bundle
@@ -440,9 +493,7 @@ export function createDataKeyStore(
       : null;
   }
 
-  async function fetchDefaultKey(
-    userId: string,
-  ): Promise<ClientResult<Uint8Array>> {
+  async function fetchDefaultKey(): Promise<ClientResult<Uint8Array>> {
     const fetched = await connectorResult(api.GET("/sync/default-key"));
     if (!fetched.ok) return fetched;
     const encoded: unknown = fetched.body?.default_key;
@@ -457,7 +508,6 @@ export function createDataKeyStore(
         },
         answeredBy: "upstream",
       };
-    readDefaultKey = { userId, key };
     return { ok: true, status: fetched.status, body: key };
   }
 
@@ -485,8 +535,11 @@ export function createDataKeyStore(
         const stored = fetched.body;
         const kept = await keptOfBundle(userId, stored);
         // Judged by what this tab has since replaced, the key it now holds
-        // would read as one the account no longer uses.
+        // would read as one the account no longer uses, and an account whose
+        // master password it has since removed as one that still has it.
         if (storedBundleCount !== storedBefore) continue;
+        seen().setItem(PROTECTED_MARK_PREFIX + userId, PROTECTED_MARK);
+        if (removedElsewhereUserId === userId) removedElsewhereUserId = null;
         if (kept === null) {
           dropHeld();
         } else {
@@ -503,6 +556,23 @@ export function createDataKeyStore(
       const defaultKeyInTab = heldFor(userId);
       const isDefaultKeyHeld =
         defaultKeyInTab !== null && defaultKeyInTab.wrappedDek === null;
+      // The connector stores no bundle for an account this browser has seen
+      // one for. Its word alone is not followed: what is kept stays kept,
+      // and no default key is read or held. A tab that already holds the
+      // default key settled that when it came to hold it.
+      const isSeenProtected =
+        seen().getItem(PROTECTED_MARK_PREFIX + userId) !== null ||
+        (defaultKeyInTab !== null && !isDefaultKeyHeld) ||
+        (!isDefaultKeyHeld && (await isKeyRemembered(userId)));
+      if (isSeenProtected) {
+        if (storedBundleCount !== storedBefore) continue;
+        removedElsewhereUserId = userId;
+        return {
+          ok: true,
+          status: 200,
+          body: { keyState: "REMOVED_ELSEWHERE", key: null },
+        };
+      }
       if (isDefaultKeyHeld && !isDefaultKeyReadAgain) {
         if (storedBundleCount !== storedBefore) continue;
         return {
@@ -511,15 +581,9 @@ export function createDataKeyStore(
           body: { keyState: "DEFAULT", key: defaultKeyInTab.dek },
         };
       }
-      const read = await fetchDefaultKey(userId);
+      const read = await fetchDefaultKey();
       if (storedBundleCount !== storedBefore) continue;
-      // The key of a bundle the connector no longer stores is not the
-      // account's, whether or not the default key could be read in its place,
-      // and neither is the copy of it the device may remember, which a tab
-      // that holds no key yet may still find there.
-      if (defaultKeyInTab !== null && !isDefaultKeyHeld) dropHeld();
       if (read.ok) hold(userId, read.body, null);
-      await forgetRemembered(userId);
       if (!read.ok) return read;
       return {
         ok: true,
@@ -585,7 +649,6 @@ export function createDataKeyStore(
           ok: false,
           failure: { kind: "REQUEST_FAILED", outcome: fetched },
         };
-      if (inTab !== null && inTab.wrappedDek !== null) dropHeld();
       return { ok: false, failure: { kind: "NOT_SET" } };
     }
     if (inTab === null) return { ok: false, failure: { kind: "LOCKED" } };
@@ -611,34 +674,39 @@ export function createDataKeyStore(
       return inTab.wrappedDek === null ? "DEFAULT" : "PROTECTED";
     },
 
+    heldKeyFor(userId) {
+      const inTab = heldFor(userId);
+      if (inTab === null || removedElsewhereUserId === userId) return null;
+      return {
+        userId,
+        key: inTab.dek,
+        keyState: inTab.wrappedDek === null ? "DEFAULT" : "PROTECTED",
+      };
+    },
+
     loadForAccount: (userId) => readKeyState(userId, true),
 
     async sealingKeyFor(userId) {
       const read = await readKeyState(userId, false);
       if (!read.ok) return read;
-      const { key, keyState } = read.body;
+      const reading = read.body;
       return {
         ...read,
         body:
-          key === null
+          reading.keyState === "REMOVED_ELSEWHERE" || reading.key === null
             ? null
-            : { key, keyCheck: await keyCheckOf(key), keyState },
+            : {
+                userId,
+                key: reading.key,
+                keyCheck: await keyCheckOf(reading.key),
+                keyState: reading.keyState,
+              },
       };
-    },
-
-    async defaultKeyForReading(userId) {
-      // CLEANUP: remove the default-key read of a part the account's own key does not
-      // open once no desktop from before the default key is supported.
-      const inTab = heldFor(userId);
-      if (inTab === null || inTab.wrappedDek === null) return null;
-      if (readDefaultKey?.userId === userId) return readDefaultKey.key;
-      const read = await fetchDefaultKey(userId);
-      return read.ok ? read.body : null;
     },
 
     async forget() {
       dropHeld();
-      readDefaultKey = null;
+      removedElsewhereUserId = null;
       await (await openRemembered()).clear();
     },
 
@@ -662,6 +730,7 @@ export function createDataKeyStore(
           return failed("DAMAGED_KEY_BUNDLE");
         throw error;
       }
+      seen().setItem(PROTECTED_MARK_PREFIX + userId, PROTECTED_MARK);
       hold(userId, dek, stored.wrapped_dek);
       if (isRemembered) {
         const remembered = await openRemembered();
@@ -687,6 +756,12 @@ export function createDataKeyStore(
         return failed("ALREADY_SET");
       }
       if (fetched.status !== NO_BUNDLE_STATUS) return requestFailed(fetched);
+      // A tab that still holds the key of a master password the connector no
+      // longer stores tries it on every blob, so that setting one again keeps
+      // what the one before protected.
+      const inTab = heldFor(userId);
+      const keptKeys =
+        inTab !== null && inTab.wrappedDek !== null ? [inTab.dek] : [];
       // The default key is one the connector can derive, so wrapping it under
       // a password would protect nothing.
       const newKey = generateDek();
@@ -694,12 +769,16 @@ export function createDataKeyStore(
       const end = await rekeyUntilAccepted(
         api,
         // Read from the connector for each request, as a removal reads it.
-        () => fetchDefaultKey(userId),
+        () => fetchDefaultKey(),
         async (blobs, defaultKey) => ({
           kind: "SEND",
           request: await buildRekeyRequest(
             blobs,
-            { heldKey: defaultKey, defaultKey: null, newKey },
+            {
+              openingKeys: keptKeys,
+              defaultKeyForImbueCloudParts: defaultKey,
+              newKey,
+            },
             null,
             bundle,
           ),
@@ -708,6 +787,7 @@ export function createDataKeyStore(
       switch (end.kind) {
         case "ACCEPTED":
           storedBundleCount += 1;
+          seen().setItem(PROTECTED_MARK_PREFIX + userId, PROTECTED_MARK);
           hold(userId, newKey, bundle.wrapped_dek);
           await forgetRemembered(userId);
           return { ok: true };
@@ -764,18 +844,19 @@ export function createDataKeyStore(
         // Read from the connector for each request, and never taken from
         // what the tab holds: a rotation of the connector's secret replaces
         // the default key.
-        () => fetchDefaultKey(userId),
+        () => fetchDefaultKey(),
         async (blobs, defaultKey) => {
-          const blockers = await findRemovalBlockers(blobs, [
-            key,
-            defaultKey,
-          ]);
+          const blockers = await findRemovalBlockers(blobs, [key]);
           if (hasSealedBlobKeys(blockers)) return { kind: "BLOCKED", blockers };
           return {
             kind: "SEND",
             request: await buildRekeyRequest(
               blobs,
-              { heldKey: key, defaultKey, newKey: defaultKey },
+              {
+                openingKeys: [key],
+                defaultKeyForImbueCloudParts: null,
+                newKey: defaultKey,
+              },
               stored.wrapped_dek,
               null,
             ),
@@ -785,6 +866,7 @@ export function createDataKeyStore(
       switch (end.kind) {
         case "ACCEPTED":
           storedBundleCount += 1;
+          seen().removeItem(PROTECTED_MARK_PREFIX + userId);
           hold(userId, end.defaultKey, null);
           await forgetRemembered(userId);
           return { ok: true };
@@ -803,6 +885,26 @@ export function createDataKeyStore(
         case "REQUEST_FAILED":
           return defaultKeyFailure(end.outcome);
       }
+    },
+
+    async confirmRemoval(userId) {
+      const fetched = await connectorResult(api.GET("/sync/bundle"));
+      if (!fetched.ok && fetched.status !== NO_BUNDLE_STATUS)
+        return requestFailed(fetched);
+      if (fetched.ok) {
+        const read = await readKeyState(userId, true);
+        return read.ok ? { ok: true } : defaultKeyFailure(read);
+      }
+      // Read before anything kept is dropped: a confirmation that is refused
+      // leaves the kept key for setting a master password again.
+      const defaultKey = await fetchDefaultKey();
+      if (!defaultKey.ok) return defaultKeyFailure(defaultKey);
+      // The key of a bundle the connector no longer stores is not the
+      // account's, and neither is the copy of it the device may remember.
+      seen().removeItem(PROTECTED_MARK_PREFIX + userId);
+      hold(userId, defaultKey.body, null);
+      await forgetRemembered(userId);
+      return { ok: true };
     },
   };
 }

@@ -58,6 +58,7 @@ describe("reading an account's master password on the desktop", () => {
   it.each([
     ["NOT_SET", { state: "NOT_SET" }],
     ["LOCKED", { state: "LOCKED" }],
+    ["REMOVED_ELSEWHERE", { state: "REMOVED_ELSEWHERE" }],
   ])("reads %s from the account's own route", async (state, expected) => {
     const { masterPassword, backend } = desktop(() =>
       jsonResponse({ state, removal_blockers: [] }),
@@ -185,6 +186,24 @@ describe("changing an account's master password on the desktop", () => {
     await masterPassword.unlock(ACCOUNT, "hunter22", false);
 
     expect(backend.sent[0]).toEqual(backend.sent[1]);
+  });
+
+  it("posts the confirmation of a removal made elsewhere with no body", async () => {
+    const { masterPassword, backend } = desktop(() =>
+      jsonResponse({ state: "NOT_SET", removal_blockers: [] }),
+    );
+
+    expect(await masterPassword.confirmRemoval(ACCOUNT)).toEqual({
+      ok: true,
+      value: null,
+    });
+    expect(backend.sent).toEqual([
+      {
+        method: "POST",
+        path: `${BASE}/confirm-removal`,
+        credentials: "same-origin",
+      },
+    ]);
   });
 
   it("posts a removal with no body", async () => {

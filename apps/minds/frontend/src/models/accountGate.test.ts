@@ -19,8 +19,15 @@ const LOCKED: AccountAccess = {
   email: "owner@example.com",
 };
 
-/** An account whose gate the test answers for: what stands in the way, and
- * how an attempt to enter its master password ends. */
+const MASTER_PASSWORD_REMOVED: AccountAccess = {
+  kind: "MASTER_PASSWORD_REMOVED",
+  accountId: "user-1",
+  email: "owner@example.com",
+};
+
+/** An account whose gate the test answers for: what stands in the way, how
+ * an attempt to enter its master password ends, and that confirming its
+ * master password's removal opens it. */
 class FakeAccess implements AccountAccessGate {
   readonly calls: string[] = [];
   /** Why the next unlock is refused, or null when it opens the account. */
@@ -41,6 +48,12 @@ class FakeAccess implements AccountAccessGate {
     this.calls.push(`unlock ${accountId} ${password} ${isRemembered}`);
     if (this.refusal !== null)
       return Promise.resolve({ ok: false, refusal: this.refusal });
+    this.access = { kind: "OPEN", accountId: "user-1" };
+    return Promise.resolve({ ok: true, value: null });
+  };
+
+  confirmRemoval = (accountId: string): Promise<MasterPasswordResult<null>> => {
+    this.calls.push(`confirmRemoval ${accountId}`);
     this.access = { kind: "OPEN", accountId: "user-1" };
     return Promise.resolve({ ok: true, value: null });
   };
@@ -67,7 +80,13 @@ function gateOver(access: FakeAccess): {
   opened: Promise<string | null>;
 } {
   const platform = {
-    account: { access, masterPassword: { unlock: access.unlock } },
+    account: {
+      access,
+      masterPassword: {
+        unlock: access.unlock,
+        confirmRemoval: access.confirmRemoval,
+      },
+    },
   } as unknown as PlatformAdapter;
   const gate = new AccountGateModel(platform, () => undefined);
   const shown: number[] = [];
@@ -144,24 +163,37 @@ describe("the account gate", () => {
     expect(gate.password).toBe("not it");
   });
 
-  it("opens with no password once the master password was removed elsewhere meanwhile", async () => {
+  it("shows that the master password was removed elsewhere when an unlock finds none to enter", async () => {
     const access = new FakeAccess(LOCKED);
     access.refusal = {
       kind: "NOT_SET",
       message: "This account has no master password.",
     };
-    const { gate, opened } = gateOver(access);
+    const { gate } = gateOver(access);
     await Promise.resolve();
     await Promise.resolve();
     // The next read finds the account in the state the refusal named.
-    access.access = { kind: "OPEN", accountId: "user-1" };
+    access.access = MASTER_PASSWORD_REMOVED;
 
     gate.password = "the password before";
     await gate.submit();
 
-    expect(await opened).toBe("user-1");
+    expect(gate.state).toEqual(MASTER_PASSWORD_REMOVED);
     expect(gate.error).toBe("");
     expect(gate.password).toBe("");
+  });
+
+  it("opens an account whose master password was removed elsewhere once that is confirmed", async () => {
+    const access = new FakeAccess(MASTER_PASSWORD_REMOVED);
+    const { gate, opened } = gateOver(access);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await gate.confirmRemoval();
+
+    expect(access.calls).toEqual(["read", "confirmRemoval user-1", "read"]);
+    expect(await opened).toBe("user-1");
+    expect(gate.isBusy).toBe(false);
   });
 
   it("says what went wrong when the account could not be read at all", async () => {

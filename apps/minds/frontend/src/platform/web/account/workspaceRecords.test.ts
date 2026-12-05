@@ -9,9 +9,18 @@ import { jsonResponse } from "../../../testing";
 import type { Fetcher, JsonObject } from "../../result";
 import { UnknownRecordChangeError } from "./recordChanges";
 import type { RecordChange, RecordSecretsAction } from "./recordChanges";
-import { uncheckedSealingKey } from "../lifecycle/fakes.testing";
+import { OWNER_USER_ID } from "../fakeConnector.testing";
+import {
+  heldAccountKey,
+  uncheckedSealingKey,
+} from "../lifecycle/fakes.testing";
 import type { SealingKey } from "./dataKey";
-import { decryptRecordSecrets, encryptRecordSecrets } from "./recordSecrets";
+import {
+  decryptRecordSecrets,
+  encryptRecordSecrets,
+  recordPartSealedFor,
+  withoutSealedFor,
+} from "./recordSecrets";
 import { keyCheckOf } from "./secretbox";
 import { createWebWorkspaceRecords } from "./workspaceRecords";
 import type {
@@ -202,7 +211,7 @@ async function storedRecord(
 function unlocked(connector: FakeConnector): WebWorkspaceRecords {
   return createWebWorkspaceRecords(
     connector.fetcher,
-    () => DEK,
+    heldAccountKey(() => DEK, "PROTECTED"),
     uncheckedSealingKey(() => DEK, "PROTECTED"),
   );
 }
@@ -221,7 +230,11 @@ function holdingKeyChecked(
   connector: FakeConnector,
   sealingKey: SealingKey,
 ): WebWorkspaceRecords {
-  return createWebWorkspaceRecords(connector.fetcher, () => DEK, sealingKey);
+  return createWebWorkspaceRecords(
+    connector.fetcher,
+    heldAccountKey(() => DEK, "PROTECTED"),
+    sealingKey,
+  );
 }
 
 /** A tab of an account with no master password, which holds its default
@@ -229,7 +242,7 @@ function holdingKeyChecked(
 function holdingDefaultKey(connector: FakeConnector): WebWorkspaceRecords {
   return createWebWorkspaceRecords(
     connector.fetcher,
-    () => DEFAULT_KEY,
+    heldAccountKey(() => DEFAULT_KEY, "DEFAULT"),
     uncheckedSealingKey(() => DEFAULT_KEY, "DEFAULT"),
   );
 }
@@ -241,7 +254,7 @@ function unlockedWith(
 ): WebWorkspaceRecords {
   return createWebWorkspaceRecords(
     connector.fetcher,
-    () => DEK,
+    heldAccountKey(() => DEK, "PROTECTED"),
     uncheckedSealingKey(() => DEK, "PROTECTED"),
     hooks,
   );
@@ -262,11 +275,17 @@ function failureKindOf<T>(result: RecordResult<T>): string {
   return result.failure.kind;
 }
 
-async function secretsStoredAt(connector: FakeConnector): Promise<JsonObject> {
+/** The stored part as it was sealed, the record it names included. */
+async function partStoredAt(connector: FakeConnector): Promise<JsonObject> {
   return decryptRecordSecrets(
     DEK,
     connector.stored()["encrypted_secrets"] as string,
   );
+}
+
+/** The stored part's own contents, without the record it names. */
+async function secretsStoredAt(connector: FakeConnector): Promise<JsonObject> {
+  return withoutSealedFor(await partStoredAt(connector));
 }
 
 const SET_BACKUP_CREDENTIALS: RecordChange = {
@@ -834,7 +853,7 @@ describe("a default key a rotation of the connector's secret replaced", () => {
     const held: { key: Uint8Array } = { key: DEFAULT_KEY };
     const records = createWebWorkspaceRecords(
       connector.fetcher,
-      () => held.key,
+      heldAccountKey(() => held.key, "DEFAULT"),
       uncheckedSealingKey(() => held.key, "DEFAULT"),
       {
         onKeyNotCurrent: () => {
@@ -911,7 +930,7 @@ describe("a default key a rotation of the connector's secret replaced", () => {
     let readCount = 0;
     const records = createWebWorkspaceRecords(
       connector.fetcher,
-      () => DEFAULT_KEY,
+      heldAccountKey(() => DEFAULT_KEY, "DEFAULT"),
       uncheckedSealingKey(() => DEFAULT_KEY, "DEFAULT"),
       {
         defaultKeyReadAgain: () => {
@@ -1154,72 +1173,16 @@ describe("what an account with no master password seals", () => {
   });
 });
 
-describe("a part an earlier desktop left under the default key", () => {
-  const underDefaultKey = async (extra: StoredRecord = {}) =>
-    fakeConnector(
+describe("a part under the default key, of an account with a master password", () => {
+  it("is not read, since the connector derives that key and could have made the part", async () => {
+    const connector = fakeConnector(
       await storedRecord(null, {
         encrypted_secrets: await encryptRecordSecrets(DEFAULT_KEY, {
           ssh_private_key: PRIVATE_KEY,
         }),
-        ...extra,
       }),
     );
-  const hooks: RecordKeyHooks = {
-    defaultKeyForReading: () => Promise.resolve(DEFAULT_KEY),
-  };
-
-  it("is read from an Imbue Cloud record of an account with a master password", async () => {
-    const connector = await underDefaultKey();
-    const [record] = valueOf(await unlocked(connector).list());
-
-    const secrets = valueOf(
-      await unlockedWith(connector, hooks).secretsOf(record),
-    );
-
-    expect(secrets).toEqual({ ssh_private_key: PRIVATE_KEY });
-  });
-
-  it("is sealed under the account's own key at the next write of the part", async () => {
-    const connector = await underDefaultKey();
-
-    valueOf(
-      await unlockedWith(connector, hooks).applyChange(
-        WORKSPACE,
-        SET_BACKUP_CREDENTIALS,
-      ),
-    );
-
-    expect(await secretsStoredAt(connector)).toEqual({
-      payload_format: 1,
-      ssh_private_key: PRIVATE_KEY,
-      restic_env: "export A=1\n",
-    });
-    const [write] = connector.writes();
-    expect(write.body?.["sealing_key_check"]).toBe(await keyCheckOf(DEK));
-  });
-
-  it("is left as stored by a change that names only fields", async () => {
-    const connector = await underDefaultKey();
-    const sealedBefore = connector.stored()["encrypted_secrets"];
-
-    valueOf(
-      await unlockedWith(connector, hooks).applyChange(WORKSPACE, {
-        fields: { display_name: "journal" },
-      }),
-    );
-
-    expect(connector.stored()["encrypted_secrets"]).toBe(sealedBefore);
-  });
-
-  it("is not tried on the part of a record that is not an Imbue Cloud record", async () => {
-    const connector = await underDefaultKey({ provider_kind: "docker" });
-    let askCount = 0;
-    const records = unlockedWith(connector, {
-      defaultKeyForReading: () => {
-        askCount += 1;
-        return Promise.resolve(DEFAULT_KEY);
-      },
-    });
+    const records = unlocked(connector);
     const [record] = valueOf(await records.list());
 
     expect(failureKindOf(await records.secretsOf(record))).toBe(
@@ -1230,40 +1193,91 @@ describe("a part an earlier desktop left under the default key", () => {
         await records.applyChange(WORKSPACE, SET_BACKUP_CREDENTIALS),
       ),
     ).toBe("UNREADABLE_SECRETS");
-    expect(askCount).toBe(0);
+    expect(connector.writes()).toEqual([]);
+  });
+});
+
+describe("the record a part names itself as sealed for", () => {
+  const PROVIDER_KIND = "imbue_cloud_alice-example-com";
+  const OTHER_WORKSPACE = "agent-" + "9".repeat(32);
+
+  it("is named by a part the tab writes, and is no part of what the tab reads back", async () => {
+    const connector = fakeConnector(await storedRecord(null));
+    const records = unlocked(connector);
+
+    valueOf(await records.applyChange(WORKSPACE, SET_BACKUP_CREDENTIALS));
+
+    expect((await partStoredAt(connector))["sealed_for"]).toEqual({
+      user_id: OWNER_USER_ID,
+      workspace_id: WORKSPACE,
+      provider_kind: PROVIDER_KIND,
+    });
+    const [record] = valueOf(await records.list());
+    expect(valueOf(await records.secretsOf(record))).toEqual({
+      payload_format: 1,
+      restic_env: "export A=1\n",
+    });
+  });
+
+  it("makes a part the connector answers on another record unreadable, and leaves it as stored", async () => {
+    const partOfAnotherRecord = recordPartSealedFor(
+      { ssh_private_key: PRIVATE_KEY },
+      OWNER_USER_ID,
+      OTHER_WORKSPACE,
+      PROVIDER_KIND,
+    );
+    const connector = fakeConnector(await storedRecord(partOfAnotherRecord));
+    const records = unlocked(connector);
+    const [record] = valueOf(await records.list());
+
+    expect(failureKindOf(await records.secretsOf(record))).toBe(
+      "UNREADABLE_SECRETS",
+    );
+    expect(
+      failureKindOf(
+        await records.applyChange(WORKSPACE, SET_BACKUP_CREDENTIALS),
+      ),
+    ).toBe("UNREADABLE_SECRETS");
     expect(connector.writes()).toEqual([]);
   });
 
-  it("is not asked for while the account's own key opens the part", async () => {
-    const connector = fakeConnector(await storedRecord({ restic_env: "x" }));
-    let askCount = 0;
-    const records = unlockedWith(connector, {
-      defaultKeyForReading: () => {
-        askCount += 1;
-        return Promise.resolve(DEFAULT_KEY);
-      },
+  it("keeps the provider a part was first sealed for when the part is written again", async () => {
+    const connector = fakeConnector(
+      await storedRecord(
+        recordPartSealedFor(
+          { ssh_private_key: PRIVATE_KEY },
+          OWNER_USER_ID,
+          WORKSPACE,
+          "docker",
+        ),
+      ),
+    );
+
+    valueOf(
+      await unlocked(connector).applyChange(WORKSPACE, SET_BACKUP_CREDENTIALS),
+    );
+
+    expect((await partStoredAt(connector))["sealed_for"]).toEqual({
+      user_id: OWNER_USER_ID,
+      workspace_id: WORKSPACE,
+      provider_kind: "docker",
     });
+  });
+});
+
+describe("with no master password, a record that is not an Imbue Cloud record", () => {
+  it("has no part read: the tab's key is one the connector derives, and no client seals such a part", async () => {
+    const connector = fakeConnector(
+      await storedRecord(null, {
+        provider_kind: "docker",
+        encrypted_secrets: await encryptRecordSecrets(DEFAULT_KEY, {
+          restic_env: "export FROM_THE_CONNECTOR=1\n",
+        }),
+      }),
+    );
+    const records = holdingDefaultKey(connector);
     const [record] = valueOf(await records.list());
 
-    valueOf(await records.secretsOf(record));
-
-    expect(askCount).toBe(0);
-  });
-
-  it("stays unreadable where the default key may not be read with, or does not open it either", async () => {
-    const connector = await underDefaultKey();
-    const [record] = valueOf(await unlocked(connector).list());
-
-    for (const defaultKeyForReading of [
-      () => Promise.resolve(null),
-      () => Promise.resolve(OTHER_DEK),
-    ])
-      expect(
-        failureKindOf(
-          await unlockedWith(connector, { defaultKeyForReading }).secretsOf(
-            record,
-          ),
-        ),
-      ).toBe("UNREADABLE_SECRETS");
+    expect(valueOf(await records.secretsOf(record))).toBeNull();
   });
 });

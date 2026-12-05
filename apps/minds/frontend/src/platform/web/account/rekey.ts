@@ -9,6 +9,13 @@
 // left: the blobs moved meanwhile, or the key it names is not the one the
 // rekey would leave the account with.
 //
+// The connector can derive an account's default key, so it could store a blob
+// of its own making under one. A set would seal such a blob under the new key,
+// and every device would then take it for what the master password protects.
+// So a set tries the default key only where a client seals under it, which is
+// the part of an Imbue Cloud record, and leaves any other blob that is under
+// it as stored.
+//
 // `rekey-cases.json` at the front end's root holds the cases both
 // implementations are tested against.
 
@@ -19,6 +26,7 @@ import { connectorFailureOf } from "../../connector/failure";
 import type { ClientResult, JsonObject, RequestOutcome } from "../../result";
 import { holdsOwnStorageCredentials } from "../../workspace/resticEnv";
 import { isImbueCloudProviderKind } from "./recordChanges";
+import { providerKindSealedIn } from "./recordSecrets";
 import {
   aeadDecrypt,
   aeadEncrypt,
@@ -59,12 +67,13 @@ export interface SealedBlobKeys {
 
 /** The keys a rekey is built with. */
 export interface RekeyKeys {
-  /** The key the client opens blobs with. */
-  readonly heldKey: Uint8Array;
-  /** Also tried on the part of an Imbue Cloud record that the held key does
-   * not open; null to try the held key alone. */
-  readonly defaultKey: Uint8Array | null;
-  /** The key every blob is sealed under again. */
+  /** The keys the client tries on each blob, in order. */
+  readonly openingKeys: readonly Uint8Array[];
+  /** The account's default key, which a set tries on the part of an Imbue
+   * Cloud record that none of `openingKeys` opens, and on no other blob. Null
+   * to try none. */
+  readonly defaultKeyForImbueCloudParts: Uint8Array | null;
+  /** The key every blob that opens is sealed under again. */
   readonly newKey: Uint8Array;
 }
 
@@ -103,14 +112,20 @@ async function openedBlob(
   return null;
 }
 
-/** Whether a record's encrypted part holds backup credentials for storage of
- * the user's own. A part that none of `openingKeys` opens, or that does not
- * read, is taken to hold none. */
-async function isPartHoldingOwnStorageCredentials(
-  encodedPart: string,
+/** Whether a record's encrypted part is one only a master password may
+ * protect: the part of a record that is not an Imbue Cloud record, by the
+ * record's own field or by the provider the part itself names, and the part
+ * of an Imbue Cloud record that holds backup credentials for storage of the
+ * user's own. The record's field is the connector's to answer, so a part
+ * that was sealed for a workspace on another provider stays protected
+ * material whatever that field says now. A part that none of `openingKeys`
+ * opens, or that does not read, is judged by the field alone. */
+async function isRecordPartProtectedMaterial(
+  record: SealedBlobs["records"][number],
   openingKeys: readonly Uint8Array[],
 ): Promise<boolean> {
-  const plaintext = await openedBlob(encodedPart, openingKeys);
+  if (!isImbueCloudProviderKind(record.provider_kind)) return true;
+  const plaintext = await openedBlob(record.encrypted_secrets, openingKeys);
   if (plaintext === null) return false;
   let secrets: unknown;
   try {
@@ -119,6 +134,12 @@ async function isPartHoldingOwnStorageCredentials(
     return false;
   }
   if (!isJsonObject(secrets)) return false;
+  const sealedProviderKind = providerKindSealedIn(secrets);
+  if (
+    sealedProviderKind !== null &&
+    !isImbueCloudProviderKind(sealedProviderKind)
+  )
+    return true;
   const { restic_env: envInUse, restic_env_archived: archived } = secrets;
   return holdsOwnStorageCredentials(
     typeof envInUse === "string" ? envInUse : null,
@@ -129,24 +150,17 @@ async function isPartHoldingOwnStorageCredentials(
 }
 
 /** What, among an account's sealed blobs, only a master password may
- * protect: every document's payload, the encrypted part of every record that
- * is not an Imbue Cloud record, and the part of an Imbue Cloud record that
- * holds backup credentials for storage of the user's own, destroyed records
- * included. `openingKeys` are tried on the part of an Imbue Cloud record, in
- * order. The connector cannot read a part, so the last of these is a rule
- * only a client keeps. */
+ * protect: every document's payload and every record's part that is
+ * protected material, destroyed records included. `openingKeys` are tried on
+ * a record's part, in order. The connector cannot read a part, so what a
+ * part itself says is a rule only a client keeps. */
 export async function findRemovalBlockers(
   blobs: SealedBlobs,
   openingKeys: readonly Uint8Array[],
 ): Promise<SealedBlobKeys> {
   const isBlocking = await Promise.all(
-    blobs.records.map(
-      async (record) =>
-        !isImbueCloudProviderKind(record.provider_kind) ||
-        (await isPartHoldingOwnStorageCredentials(
-          record.encrypted_secrets,
-          openingKeys,
-        )),
+    blobs.records.map((record) =>
+      isRecordPartProtectedMaterial(record, openingKeys),
     ),
   );
   return {
@@ -160,14 +174,60 @@ export async function findRemovalBlockers(
   };
 }
 
-/** A sealed blob sealed again under `newKey`, or null when none of
- * `openingKeys` opens it. */
-async function resealedBlob(
-  encodedBlob: string,
-  openingKeys: readonly Uint8Array[],
+/** Whether what a record's part holds names no provider other than Imbue
+ * Cloud as the one it was sealed for. A part from before parts named their
+ * records names none. What does not read as a part names nothing that can be
+ * judged, and is not one. */
+function isSealedForNoProviderButImbueCloud(plaintext: Uint8Array): boolean {
+  let secrets: unknown;
+  try {
+    secrets = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(plaintext),
+    );
+  } catch {
+    return false;
+  }
+  if (!isJsonObject(secrets)) return false;
+  const sealedProviderKind = providerKindSealedIn(secrets);
+  return (
+    sealedProviderKind === null || isImbueCloudProviderKind(sealedProviderKind)
+  );
+}
+
+/** What a record's part holds, or null when no key the rekey may try on it
+ * opens it. The default key is tried only on a part the listing names as an
+ * Imbue Cloud record's, and the part it opens is taken as opened only when
+ * the part itself names no other provider: the listing's field is the
+ * connector's to answer. */
+async function openedRecordPart(
+  record: SealedBlobs["records"][number],
+  keys: RekeyKeys,
+): Promise<Uint8Array | null> {
+  const plaintext = await openedBlob(
+    record.encrypted_secrets,
+    keys.openingKeys,
+  );
+  if (
+    plaintext !== null ||
+    keys.defaultKeyForImbueCloudParts === null ||
+    !isImbueCloudProviderKind(record.provider_kind)
+  )
+    return plaintext;
+  const underDefaultKey = await openedBlob(record.encrypted_secrets, [
+    keys.defaultKeyForImbueCloudParts,
+  ]);
+  return underDefaultKey !== null &&
+    isSealedForNoProviderButImbueCloud(underDefaultKey)
+    ? underDefaultKey
+    : null;
+}
+
+/** What a sealed blob holds sealed under `newKey`, or null for a blob that
+ * did not open. */
+async function sealedUnder(
   newKey: Uint8Array,
+  plaintext: Uint8Array | null,
 ): Promise<string | null> {
-  const plaintext = await openedBlob(encodedBlob, openingKeys);
   return plaintext === null
     ? null
     : bytesToBase64(await aeadEncrypt(newKey, plaintext));
@@ -181,19 +241,17 @@ async function resealedBlob(
  * the bundle the account is to be left with, or null to leave it with none.
  *
  * A blob that does not open is listed with no new blob, and the connector
- * leaves it as stored: it was unreadable before and is unreadable after. The
- * request names the new key by its check value, as the key its blobs are
- * sealed under. */
+ * leaves it as stored: it was unreadable before and is unreadable after. So
+ * is a blob that only the default key opens, where a set does not try that
+ * key on it. What a blob holds is sealed again as it is, the row it names
+ * included. The request names the new key by its check value, as the key its
+ * blobs are sealed under. */
 export async function buildRekeyRequest(
   blobs: SealedBlobs,
   keys: RekeyKeys,
   expectedWrappedDek: string | null,
   bundle: KeyBundle | null,
 ): Promise<RekeyRequest> {
-  // CLEANUP: remove the default-key read of a part the account's own key does not
-  // open once no desktop from before the default key is supported.
-  const keysForAnImbueCloudPart =
-    keys.defaultKey === null ? [keys.heldKey] : [keys.heldKey, keys.defaultKey];
   return {
     expected_wrapped_dek: expectedWrappedDek,
     // `updated_at` is the connector's own stamp, which a request leaves out.
@@ -202,12 +260,9 @@ export async function buildRekeyRequest(
       blobs.records.map(async (record) => ({
         workspace_id: record.workspace_id,
         revision: record.revision,
-        encrypted_secrets: await resealedBlob(
-          record.encrypted_secrets,
-          isImbueCloudProviderKind(record.provider_kind)
-            ? keysForAnImbueCloudPart
-            : [keys.heldKey],
+        encrypted_secrets: await sealedUnder(
           keys.newKey,
+          await openedRecordPart(record, keys),
         ),
       })),
     ),
@@ -216,10 +271,9 @@ export async function buildRekeyRequest(
         kind: document.kind,
         doc_id: document.doc_id,
         revision: document.revision,
-        encrypted_payload: await resealedBlob(
-          document.encrypted_payload,
-          [keys.heldKey],
+        encrypted_payload: await sealedUnder(
           keys.newKey,
+          await openedBlob(document.encrypted_payload, keys.openingKeys),
         ),
       })),
     ),

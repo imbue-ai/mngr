@@ -50,8 +50,14 @@ import { newerWorkspaceSentence } from "../../workspace/routes";
 import { isDefaultKeyReplaced } from "../account/dataKey";
 import type { CheckedSealingKey } from "../account/dataKey";
 import { initialUpdateSettingsOf } from "../account/heldSettings";
-import { applySecretsActions } from "../account/recordChanges";
-import { encryptRecordSecrets } from "../account/recordSecrets";
+import {
+  applySecretsActions,
+  IMBUE_CLOUD_PROVIDER_KIND,
+} from "../account/recordChanges";
+import {
+  encryptRecordSecrets,
+  recordPartSealedFor,
+} from "../account/recordSecrets";
 import type { SessionAccount } from "../account/session";
 import { webEntryUrl } from "../workspace/addresses";
 import {
@@ -462,11 +468,19 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
         region: region === "" ? null : region,
         channel: (deps.channel ?? readWebChannel)(),
         // What `SET_SSH_KEY` leaves on a record that had no encrypted part.
+        // The workspace has no id until the claim answers it, so the part
+        // names the account alone, and the first client to write it again
+        // names the workspace.
         encrypted_secrets: await encryptRecordSecrets(
           sealedUnder.key,
-          applySecretsActions(null, [
-            { action: "SET_SSH_KEY", ssh_private_key: key.privateKeyPem },
-          ]),
+          recordPartSealedFor(
+            applySecretsActions(null, [
+              { action: "SET_SSH_KEY", ssh_private_key: key.privateKeyPem },
+            ]),
+            sealedUnder.userId,
+            null,
+            IMBUE_CLOUD_PROVIDER_KIND,
+          ),
         ),
         sealing_key_check: sealedUnder.keyCheck,
         color: stringOf(request["color"]) || null,

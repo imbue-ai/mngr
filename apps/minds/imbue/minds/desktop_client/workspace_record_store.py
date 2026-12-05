@@ -48,6 +48,18 @@ carries a part names the key it was sealed under, and the device checks on
 every pass that the key it holds is still the account's
 (:meth:`WorkspaceRecordStore.reconcile_key_bundle`).
 
+The connector is the one party a master password keeps out, and three rules
+keep its own answers from undoing that. A device that knows an account to
+have a master password does not follow the connector's answer that it has
+none: it keeps its key and seals nothing for the account until the account's
+owner has said which it is to be. A part names, inside what is encrypted, the
+record it was sealed for (``sealed_blob_binding.py``), and one found on
+another record is unreadable. And whether a workspace is on Imbue Cloud is
+judged by this device's own discovery where it knows the workspace, since the
+record's own field is the connector's to answer; with no master password a
+part the sealing rule excludes is not read, and with one no key but the
+account's own is tried on a part.
+
 A default key stops being the account's when the connector's secret is
 rotated. The connector then seals each part again itself, so this device's
 only part is to fetch the key again: when a write is refused for naming the
@@ -144,6 +156,8 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCl
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudRecordFormatTooNewCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeMatchCliInfo
+from imbue.minds.desktop_client.sealed_blob_binding import is_record_part_sealed_for
+from imbue.minds.desktop_client.sealed_blob_binding import record_part_sealed_for
 from imbue.minds.desktop_client.workspace_color import normalize_workspace_color
 from imbue.minds.desktop_client.workspace_record_changes import AccountKeyState
 from imbue.minds.desktop_client.workspace_record_changes import RECORD_TOO_NEW_MESSAGE
@@ -157,7 +171,6 @@ from imbue.minds.desktop_client.workspace_record_changes import RecordWriteRefus
 from imbue.minds.desktop_client.workspace_record_changes import SUPPORTED_PAYLOAD_FORMAT
 from imbue.minds.desktop_client.workspace_record_changes import apply_record_change
 from imbue.minds.desktop_client.workspace_record_changes import apply_secrets_actions
-from imbue.minds.desktop_client.workspace_record_changes import is_imbue_cloud_provider_kind
 from imbue.minds.desktop_client.workspace_record_changes import is_record_part_sealable
 from imbue.minds.errors import BackupProvisioningError
 from imbue.minds.errors import MindError
@@ -681,12 +694,30 @@ def _still_owing(acked: ReplicaRecord, current: ReplicaRecord) -> ReplicaRecord:
 
 
 def _send_record_write(
-    cli: ImbueCloudCli, account_email: str, dek: bytes | None, write: RecordWrite
+    cli: ImbueCloudCli,
+    account_email: str,
+    user_id: str,
+    dek: bytes | None,
+    # The provider this device's own discovery places the workspace on, or None for one it does not know.
+    discovered_provider_kind: str | None,
+    write: RecordWrite,
 ) -> Mapping[str, Any] | RecordWriteRefusal:
-    """Send one request for a record, encrypting the part of it that is secret and naming the key it is sealed under."""
+    """Send one request for a record, encrypting the part of it that is secret and naming the key it is sealed under.
+
+    The part names the record it is sealed for, inside what is encrypted (``sealed_blob_binding.py``).
+    A part that names no provider yet takes the one discovery places the
+    workspace on, and the record's own field, which the connector answers,
+    only for a workspace this device does not know.
+    """
     wire = dict(write.record)
     if write.is_secrets_named and write.secrets is not None and dek is not None:
-        plaintext = serialize_record_secrets(write.secrets).encode("utf-8")
+        sealed_secrets = record_part_sealed_for(
+            write.secrets,
+            user_id,
+            str(write.record["agent_id"]),
+            discovered_provider_kind or str(write.record.get("provider_kind", "")),
+        )
+        plaintext = serialize_record_secrets(sealed_secrets).encode("utf-8")
         wire["encrypted_secrets"] = encode_encrypted_secrets(dek, plaintext)
         wire["sealing_key_check"] = b64encode(compute_key_check(dek)).decode("ascii")
     try:
@@ -715,24 +746,14 @@ def _with_dirty_fields_of_an_earlier_build(record: ReplicaRecord) -> ReplicaReco
     return record.model_copy_update(to_update(record.field_ref().dirty_fields, names))
 
 
-def _open_record_part(keys: Sequence[bytes], encrypted: str) -> bytes:
-    """The plaintext of an encrypted part under the first of ``keys`` that opens it.
-
-    Raises ``SecretWrappingError`` or ``ValueError`` when none does.
-    """
-    blob = b64decode(encrypted)
-    *keys_tried_first, last_key = keys
-    for key in keys_tried_first:
-        try:
-            return decrypt_secrets(key, blob)
-        except SecretWrappingError as e:
-            logger.trace("An encrypted part did not open with the account's own key: {}", e)
-    return decrypt_secrets(last_key, blob)
+def _open_record_part(key: bytes, encrypted: str) -> bytes:
+    """The plaintext of an encrypted part. Raises ``SecretWrappingError`` or ``ValueError`` when ``key`` does not open it."""
+    return decrypt_secrets(key, b64decode(encrypted))
 
 
 def _is_part_opened_by(key: bytes, encrypted: str) -> bool:
     try:
-        _open_record_part((key,), encrypted)
+        _open_record_part(key, encrypted)
     except (SecretWrappingError, ValueError) as e:
         logger.trace("An encrypted part did not open with the key tried: {}", e)
         return False
@@ -1001,6 +1022,16 @@ class WorkspaceRecordStore(MutableModel):
             "post-construction, once this computer's doorway exists; None names no key for any workspace"
         ),
     )
+    discovered_provider_kind_of: Callable[[str], str | None] | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "Given a workspace's agent id, the provider instance this device's own discovery places it on; None "
+            "for a workspace it does not know. It is what says whether a record's encrypted part may be sealed "
+            "or read with no master password, in place of the record's own field, which the connector answers. "
+            "None judges every record by its own field"
+        ),
+    )
     record_write_failure_notice_period: timedelta = Field(
         default=RECORD_WRITE_FAILURE_NOTICE_PERIOD,
         frozen=True,
@@ -1018,10 +1049,12 @@ class WorkspaceRecordStore(MutableModel):
     # the app. In memory on purpose: a key file is trusted to hold the default
     # key only once it has been compared with one fetched in the same run.
     _default_key_by_user_id: dict[str, bytes] = PrivateAttr(default_factory=dict)
-    # The accounts with a master password whose default key this run has
-    # already asked for once, so a connector that cannot answer it is not
-    # asked again on every pass.
-    _default_key_asked_user_ids: set[str] = PrivateAttr(default_factory=set)
+    # The accounts this device knows to have a master password while the
+    # connector answers that they have none. Following that answer is the
+    # account's owner's to decide, so until then this device keeps its key
+    # files and seals nothing for the account. In memory on purpose: every
+    # check of the key reads the connector's answer again.
+    _unconfirmed_removal_user_ids: set[str] = PrivateAttr(default_factory=set)
     # For each account with no master password, the parts that did not open
     # under the default key when it was last fetched again for them: each as
     # its workspace, its record's revision and that key's check value. None of
@@ -1232,10 +1265,12 @@ class WorkspaceRecordStore(MutableModel):
         """The account's data key when this device may seal under it now, else None.
 
         With a master password that is the key file's key, which a locked
-        device lacks. With none it is the default key, and only once this
+        device lacks, and under which nothing is sealed while the connector
+        answers that the account has none (:meth:`reconcile_key_bundle`).
+        With none it is the default key, and only once this
         device has fetched it in this run of the app and its key file holds
         it: until then the key file may hold a key an earlier release left
-        there, or the key of a master password that was removed elsewhere.
+        there.
 
         The caller holds the key lock, and read ``key_state`` under that hold.
         """
@@ -1244,7 +1279,7 @@ class WorkspaceRecordStore(MutableModel):
             return None
         match key_state:
             case AccountKeyState.PROTECTED:
-                return held_key
+                return None if user_id in self._unconfirmed_removal_user_ids else held_key
             case AccountKeyState.DEFAULT:
                 is_default_key_held = dek_store.is_held_key_current(
                     held_key,
@@ -1268,39 +1303,37 @@ class WorkspaceRecordStore(MutableModel):
             key_state = self.key_state_of_account(user_id)
             return _AccountSealing(key_state=key_state, key=self._secrets_sync_key(user_id, key_state))
 
-    def _keys_that_may_open_a_part(self, user_id: str, provider_kind: str, account_key: bytes) -> tuple[bytes, ...]:
-        """The keys to try on a record's encrypted part, in order.
+    def provider_kind_a_part_is_judged_by(self, record: ReplicaRecord) -> str:
+        """The provider that says whether a record's part may be sealed or read with no master password.
 
-        The account's own, and for the part of an Imbue Cloud record of an
-        account with a master password, its default key: a desktop from before
-        the default key can set a password and leave such a part as it was.
+        That is the provider this device's own discovery places the workspace
+        on, where it knows one. The record's own field is the connector's to
+        answer, and a workspace it named as on Imbue Cloud would otherwise
+        have its secrets sealed, and a part of the connector's making read,
+        under a key the connector derives.
         """
-        # CLEANUP: remove the default-key read of a part the account's own key does not
-        # open once no desktop from before the default key is supported.
-        if self.key_state_of_account(user_id) is AccountKeyState.PROTECTED and is_imbue_cloud_provider_kind(
-            provider_kind
-        ):
-            with self._key_lock:
-                default_key = self._default_key_by_user_id.get(user_id)
-            if default_key is not None and default_key != account_key:
-                return (account_key, default_key)
-        return (account_key,)
+        return self.discovered_provider_kind(record.agent_id) or record.provider_kind
+
+    def discovered_provider_kind(self, agent_id: str) -> str | None:
+        """The provider this device's own discovery places a workspace on, or None for one it does not know."""
+        if self.discovered_provider_kind_of is None:
+            return None
+        return self.discovered_provider_kind_of(agent_id) or None
 
     def _read_record_secrets(
-        self, user_id: str, provider_kind: str, account_key: bytes, encrypted: str | None, agent_id: str
+        self, user_id: str, account_key: bytes, encrypted: str | None, agent_id: str
     ) -> dict[str, Any] | None:
         """A record's encrypted part as its raw JSON object (unknown keys intact), or None for a record with none.
 
         Raises ``_UnreadableRecordSecretsError`` for a part this device's key
-        does not open or that is not a JSON object: applying an action to it
-        would replace what another client stored.
+        does not open, that is not a JSON object, or that was sealed for
+        another record: applying an action to it would replace what another
+        client stored.
         """
         if encrypted is None:
             return None
         try:
-            plaintext = _open_record_part(
-                self._keys_that_may_open_a_part(user_id, provider_kind, account_key), encrypted
-            )
+            plaintext = _open_record_part(account_key, encrypted)
         except (SecretWrappingError, ValueError) as e:
             raise _UnreadableRecordSecretsError(f"could not decrypt the secrets of {agent_id}: {e}") from e
         try:
@@ -1311,25 +1344,32 @@ class WorkspaceRecordStore(MutableModel):
             raise _UnreadableRecordSecretsError(
                 f"the secrets of {agent_id} are not a JSON object (got {type(raw).__name__})"
             )
+        if not is_record_part_sealed_for(raw, user_id, agent_id):
+            raise _UnreadableRecordSecretsError(f"the secrets stored for {agent_id} were sealed for another record")
         return raw
 
     def decrypt_record_secrets(self, user_id: str, record: ReplicaRecord) -> WorkspaceSecretsPayload | None:
-        """Decrypt a record's secrets with the key this device holds for the account; None when it holds none,
-        or the part is absent or does not read."""
+        """Decrypt a record's secrets with the key this device holds for the account.
+
+        None when it holds none, or the part is absent, does not read, was
+        sealed for another record, or is one the sealing rule excludes: with
+        no master password only the part of an Imbue Cloud record is ever
+        sealed, so no other is read.
+        """
         if record.encrypted_secrets is None:
             return None
         dek = dek_store.load_dek(self.paths, user_id)
         if dek is None:
             return None
-        try:
-            plaintext = _open_record_part(
-                self._keys_that_may_open_a_part(user_id, record.provider_kind, dek), record.encrypted_secrets
-            )
-        except (SecretWrappingError, ValueError) as e:
-            logger.warning("Could not decrypt the secrets for machine {}: {}", record.agent_id, e)
+        if not self._is_part_sealable(user_id, record):
             return None
         try:
-            return WorkspaceSecretsPayload.model_validate_json(plaintext)
+            raw = self._read_record_secrets(user_id, dek, record.encrypted_secrets, record.agent_id)
+        except _UnreadableRecordSecretsError as e:
+            logger.warning("Could not read the secrets for machine {}: {}", record.agent_id, e)
+            return None
+        try:
+            return WorkspaceSecretsPayload.model_validate(raw)
         except ValidationError as e:
             logger.warning(
                 "Malformed decrypted secrets payload for machine {}: {}",
@@ -1408,7 +1448,9 @@ class WorkspaceRecordStore(MutableModel):
             _record_as_last_answered(record),
             change,
             lambda answered: self._secrets_a_change_reads(user_id, dek, change, answered, record.agent_id),
-            lambda write: _send_record_write(cli, account_email, dek, write),
+            lambda write: _send_record_write(
+                cli, account_email, user_id, dek, self.discovered_provider_kind(record.agent_id), write
+            ),
         )
 
     def _secrets_a_change_reads(
@@ -1418,13 +1460,7 @@ class WorkspaceRecordStore(MutableModel):
         if dek is None or not change.secrets:
             return None
         encrypted = answered_record.get("encrypted_secrets")
-        return self._read_record_secrets(
-            user_id,
-            str(answered_record.get("provider_kind", "")),
-            dek,
-            str(encrypted) if encrypted is not None else None,
-            agent_id,
-        )
+        return self._read_record_secrets(user_id, dek, str(encrypted) if encrypted is not None else None, agent_id)
 
     def _write_owed_change(
         self,
@@ -1535,7 +1571,8 @@ class WorkspaceRecordStore(MutableModel):
         if is_record_too_new(record):
             raise WorkspaceRecordTooNewError(RECORD_TOO_NEW_MESSAGE)
         sealing = self._account_sealing(user_id)
-        dek = sealing.key_for(record.provider_kind)
+        judged_provider_kind = self.provider_kind_a_part_is_judged_by(record)
+        dek = sealing.key_for(judged_provider_kind)
         is_part_change_waiting = dek is not None and self._is_part_change_waiting(record, dek)
         change = self._pending_change(user_id, record, None if is_part_change_waiting else dek, reported_actions)
         try:
@@ -1551,7 +1588,7 @@ class WorkspaceRecordStore(MutableModel):
         is_part_left_owed = dek is None or is_part_change_waiting or part_refusal_reason is not None
         still_owed_actions = (
             record.pending_secrets_actions
-            if sealing.is_part_sealable(record.provider_kind) and is_part_left_owed
+            if sealing.is_part_sealable(judged_provider_kind) and is_part_left_owed
             else ()
         )
         unwritten_actions = (
@@ -1722,7 +1759,10 @@ class WorkspaceRecordStore(MutableModel):
 
     def _with_parity_stamps(self, user_id: str, record: ReplicaRecord) -> ReplicaRecord:
         """``record`` with the digests of its secrets that this device's own files agree with."""
-        if record.encrypted_secrets is None or self._account_sealing(user_id).key_for(record.provider_kind) is None:
+        if (
+            record.encrypted_secrets is None
+            or self._account_sealing(user_id).key_for(self.provider_kind_a_part_is_judged_by(record)) is None
+        ):
             return record
         payload = self.decrypt_record_secrets(user_id, record)
         local = self._collect_secrets_payload(user_id, record.agent_id, record.host_id, record.provider_kind)
@@ -1765,7 +1805,7 @@ class WorkspaceRecordStore(MutableModel):
         """
         if is_record_too_new(record):
             raise WorkspaceRecordTooNewError(RECORD_TOO_NEW_MESSAGE)
-        owable_actions = secrets_actions if self._is_part_sealable(user_id, record.provider_kind) else ()
+        owable_actions = secrets_actions if self._is_part_sealable(user_id, record) else ()
         with self._lock:
             self._load_unlocked()
             previous = self._records_by_user_id.get(user_id, {}).get(record.agent_id)
@@ -1791,8 +1831,10 @@ class WorkspaceRecordStore(MutableModel):
             logger.warning("Queued machine record for {} (push failed: {})", record.agent_id, e)
             self._note_failed_push(record.agent_id, e)
 
-    def _is_part_sealable(self, user_id: str, provider_kind: str) -> bool:
-        return is_record_part_sealable(self.key_state_of_account(user_id), provider_kind)
+    def _is_part_sealable(self, user_id: str, record: ReplicaRecord) -> bool:
+        return is_record_part_sealable(
+            self.key_state_of_account(user_id), self.provider_kind_a_part_is_judged_by(record)
+        )
 
     def _is_push_owed(self, record: ReplicaRecord, sealing: _AccountSealing) -> bool:
         """Whether a row has something a push would do: a changed field, or owed actions to apply or to drop.
@@ -1805,7 +1847,7 @@ class WorkspaceRecordStore(MutableModel):
             return True
         if not record.pending_secrets_actions:
             return False
-        if not sealing.is_part_sealable(record.provider_kind):
+        if not sealing.is_part_sealable(self.provider_kind_a_part_is_judged_by(record)):
             return True
         return sealing.key is not None and not self._is_part_change_waiting(record, sealing.key)
 
@@ -1848,7 +1890,7 @@ class WorkspaceRecordStore(MutableModel):
                 if is_record_too_new(row):
                     logger.warning("Not telling machine record {} of {}: {}", agent_id, kind, RECORD_TOO_NEW_MESSAGE)
                     return None
-                if not self._is_part_sealable(user_id, row.provider_kind):
+                if not self._is_part_sealable(user_id, row):
                     return user_id, row
                 owed = row.model_copy_update(
                     to_update(
@@ -1969,7 +2011,7 @@ class WorkspaceRecordStore(MutableModel):
         user_id, record = found
         if is_record_too_new(record) or _BACKUP_CREDENTIALS_ACTIONS.intersection(record.pending_secrets_actions):
             return None
-        if self._account_sealing(user_id).key_for(record.provider_kind) is None:
+        if self._account_sealing(user_id).key_for(self.provider_kind_a_part_is_judged_by(record)) is None:
             return None
         if record.encrypted_secrets is None:
             return ""
@@ -2375,7 +2417,7 @@ class WorkspaceRecordStore(MutableModel):
                 return None
             if row.encrypted_secrets is not None or is_record_too_new(row):
                 return None
-            if not self._is_part_sealable(user_id, row.provider_kind):
+            if not self._is_part_sealable(user_id, row):
                 return None
             owed = _row_with_local_change(row, row, (RecordSecretsActionKind.FILL_MISSING,))
             if owed != row:
@@ -2691,9 +2733,17 @@ class WorkspaceRecordStore(MutableModel):
     def locked_account_user_ids(self, signed_in_user_ids: Sequence[str]) -> list[str]:
         """The signed-in accounts that are locked on this device: each has a master password, and its key is not here.
 
-        These are the accounts the unlock banner prompts for.
+        These are the accounts the unlock banner prompts for. An account
+        whose master password the connector no longer stores is not one of
+        them, even with no key here: there is no bundle for a password to
+        unlock (:meth:`is_master_password_removal_unconfirmed`).
         """
-        return [user_id for user_id in signed_in_user_ids if dek_store.is_account_locked(self.paths, user_id)]
+        return [
+            user_id
+            for user_id in signed_in_user_ids
+            if dek_store.is_account_locked(self.paths, user_id)
+            and not self.is_master_password_removal_unconfirmed(user_id)
+        ]
 
     # The account's key
     def default_key_of_account(self, user_id: str, account_email: str) -> bytes:
@@ -2741,7 +2791,6 @@ class WorkspaceRecordStore(MutableModel):
         """
         with self._key_lock:
             self._default_key_by_user_id.pop(user_id, None)
-            self._default_key_asked_user_ids.discard(user_id)
         self.reconcile_key_bundle(user_id, account_email)
 
     def _check_key_after_refused_write(self, user_id: str, account_email: str) -> bool:
@@ -2816,6 +2865,7 @@ class WorkspaceRecordStore(MutableModel):
         """
         with self._key_lock:
             self._key_change_count_by_user_id[user_id] = self._key_change_count_by_user_id.get(user_id, 0) + 1
+            self._unconfirmed_removal_user_ids.discard(user_id)
             if bundle is None:
                 dek_store.delete_bundle_mirror(self.paths, user_id)
                 dek_store.write_dek(self.paths, user_id, key)
@@ -2832,8 +2882,11 @@ class WorkspaceRecordStore(MutableModel):
 
         - No bundle, no mirror: the account has no master password. The key
           file is made to hold the default key, replacing a key that differs.
-        - No bundle, a mirror: the password was removed or reset elsewhere.
-          The mirror is deleted and the key file made to hold the default key.
+        - No bundle, a mirror: the connector answers that the account has no
+          master password, and this device knows it to have one. Nothing on
+          this device is changed, and nothing is sealed for the account,
+          until the account's owner has said which it is to be
+          (:meth:`is_master_password_removal_unconfirmed`).
         - A bundle, no mirror: a password was set elsewhere. The key file is
           deleted and the bundle written as the mirror, so the account is
           locked here.
@@ -2845,6 +2898,11 @@ class WorkspaceRecordStore(MutableModel):
           locked here.
         - A bundle, a mirror, and no key file: the mirror is replaced when it
           differs, and the account stays locked here.
+
+        The second of these is not followed, because the connector is the
+        one party a master password keeps out: following it would have this
+        device seal the keys of the account's Imbue Cloud workspaces under a
+        key the connector derives, on the connector's word alone.
 
         Whether a key is the bundle's is read from the bundle's key check
         value, and for a bundle that carries none, from the mirror's wrapped
@@ -2865,28 +2923,40 @@ class WorkspaceRecordStore(MutableModel):
         except ImbueCloudCliError as e:
             logger.warning("Could not read the key bundle of account {}: {}", user_id[:8], e)
             return
-        default_key = self._default_key_for_check(user_id, account_email, is_bundle_stored=stored_bundle is not None)
+        is_default_key_needed = stored_bundle is None and not dek_store.is_master_password_set_for_account(
+            self.paths, user_id
+        )
+        default_key = self._default_key_for_check(user_id, account_email) if is_default_key_needed else None
         with self._key_lock:
             if self._key_change_count_by_user_id.get(user_id, 0) != key_change_count_before_read:
                 return
-            if stored_bundle is None:
-                self._follow_no_stored_bundle_unlocked(user_id, default_key)
-            else:
+            if stored_bundle is not None:
+                self._unconfirmed_removal_user_ids.discard(user_id)
                 self._follow_stored_bundle_unlocked(user_id, stored_bundle)
+            elif dek_store.is_master_password_set_for_account(self.paths, user_id):
+                if user_id not in self._unconfirmed_removal_user_ids:
+                    logger.info(
+                        "The connector stores no master password for account {}, which has one on this device; "
+                        "keeping its key until the account's owner confirms",
+                        user_id[:8],
+                    )
+                self._unconfirmed_removal_user_ids.add(user_id)
+            else:
+                self._follow_no_stored_bundle_unlocked(user_id, default_key)
 
-    def _default_key_for_check(self, user_id: str, account_email: str, is_bundle_stored: bool) -> bytes | None:
-        """The account's default key for a check of its key, or None when it could not be fetched.
+    def is_master_password_removal_unconfirmed(self, user_id: str) -> bool:
+        """Whether the connector answers that the account has no master password while this device knows it to have one.
 
-        An account with no bundle needs it on every check until it has been
-        fetched. One with a bundle reads with it only an Imbue Cloud record's
-        part its own key does not open, so it is asked for once in a run.
+        That is what a removal on another device, a reset by support, and a
+        connector that is mistaken or dishonest all look like from here. The
+        account's owner settles it, by confirming that the account is to have
+        none or by setting a master password again (``master_password.py``).
         """
         with self._key_lock:
-            is_asked_already = user_id in self._default_key_asked_user_ids
-            self._default_key_asked_user_ids.add(user_id)
-        if is_bundle_stored and is_asked_already:
-            with self._key_lock:
-                return self._default_key_by_user_id.get(user_id)
+            return user_id in self._unconfirmed_removal_user_ids
+
+    def _default_key_for_check(self, user_id: str, account_email: str) -> bytes | None:
+        """The default key of an account with no master password, for a check of its key; None when it could not be fetched."""
         try:
             return self.default_key_of_account(user_id, account_email)
         except ImbueCloudCliError as e:
@@ -2894,19 +2964,16 @@ class WorkspaceRecordStore(MutableModel):
             return None
 
     def _follow_no_stored_bundle_unlocked(self, user_id: str, default_key: bytes | None) -> None:
-        if dek_store.is_master_password_set_for_account(self.paths, user_id):
-            dek_store.delete_bundle_mirror(self.paths, user_id)
-            logger.info("The master password of account {} was removed on another device", user_id[:8])
         if default_key is None:
             return
-        if self._readable_held_key(user_id) != default_key:
+        if self.readable_held_key(user_id) != default_key:
             dek_store.write_dek(self.paths, user_id, default_key)
             logger.debug("Account {} holds its default key on this device", user_id[:8])
 
     def _follow_stored_bundle_unlocked(self, user_id: str, stored_bundle: Mapping[str, object]) -> None:
         mirror = dek_store.read_bundle_mirror(self.paths, user_id)
         mirror_wrapped_dek = mirror.get("wrapped_dek") if mirror is not None else None
-        held_key = self._readable_held_key(user_id)
+        held_key = self.readable_held_key(user_id)
         is_held_key_the_bundles = held_key is not None and dek_store.is_held_key_current(
             held_key,
             held_wrapped_dek=mirror_wrapped_dek if isinstance(mirror_wrapped_dek, str) else None,
@@ -2924,8 +2991,8 @@ class WorkspaceRecordStore(MutableModel):
             dek_store.write_bundle_mirror(self.paths, user_id, stored_bundle)
             logger.debug("Mirrored the stored key bundle of account {}", user_id[:8])
 
-    def _readable_held_key(self, user_id: str) -> bytes | None:
-        """The key in the account's key file, or None when there is no file or it holds no key."""
+    def readable_held_key(self, user_id: str) -> bytes | None:
+        """The key in the account's key file on this device, or None when there is no file or it holds no key."""
         try:
             return dek_store.load_dek(self.paths, user_id)
         except SyncCryptoError as e:
@@ -3180,7 +3247,7 @@ class WorkspaceRecordStore(MutableModel):
         if self._is_part_change_waiting(record, dek):
             return ()
         try:
-            raw = self._read_record_secrets(user_id, provider_kind, dek, record.encrypted_secrets, record.agent_id)
+            raw = self._read_record_secrets(user_id, dek, record.encrypted_secrets, record.agent_id)
         except _UnreadableRecordSecretsError as e:
             logger.warning("Leaving the secrets of machine {} as stored: {}", record.agent_id, e)
             with self._lock:

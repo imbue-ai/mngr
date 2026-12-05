@@ -1260,6 +1260,80 @@ def test_last_good_topology_prunes_provider_host_absent_from_clean_snapshot(tmp_
     assert set(resolver.list_restorable_workspace_ids()) == {docker_agent}
 
 
+def test_an_agent_the_live_snapshot_lacks_is_placed_on_the_provider_its_hosts_last_complete_enumeration_named(
+    tmp_path: Path,
+) -> None:
+    topology_path = tmp_path / "last_good_agent_topology.json"
+    host = HostId.generate()
+    workspace_agent = AgentId.generate()
+    services_agent = AgentId.generate()
+    resolver = MngrCliBackendResolver(last_good_agents_path=topology_path)
+    assert resolver.get_discovered_provider_name(workspace_agent) is None
+    resolver.update_agents(
+        ParsedAgentsResult(
+            agent_ids=(workspace_agent, services_agent),
+            discovered_agents=_pair_snapshot(host, workspace_agent, services_agent),
+        )
+    )
+    assert resolver.get_discovered_provider_name(workspace_agent) == "docker"
+
+    # The Docker daemon stops answering, and discovery loses every agent on the host.
+    resolver.update_agents(ParsedAgentsResult())
+
+    assert resolver.get_agent_display_info(workspace_agent) is None
+    assert resolver.get_discovered_provider_name(workspace_agent) == "docker"
+    assert resolver.get_discovered_provider_name(services_agent) == "docker"
+    assert resolver.get_discovered_provider_name(AgentId.generate()) is None
+    # A run of the app that has discovered nothing yet places the agent from the file.
+    restarted = MngrCliBackendResolver(last_good_agents_path=topology_path)
+    assert restarted.get_discovered_provider_name(workspace_agent) == "docker"
+
+
+def test_an_agent_is_placed_by_the_live_snapshot_before_what_an_earlier_enumeration_remembers() -> None:
+    """A workspace that moved keeps its old host in the last-good topology until that host is known to be gone."""
+    docker_host, cloud_host = sorted((HostId.generate(), HostId.generate()), key=str)
+    agent_id = AgentId.generate()
+    resolver = MngrCliBackendResolver()
+    resolver.update_agents(
+        ParsedAgentsResult(
+            agent_ids=(agent_id,),
+            discovered_agents=(_services_agent_for_provider(docker_host, agent_id, "docker"),),
+        )
+    )
+
+    resolver.update_agents(
+        ParsedAgentsResult(
+            agent_ids=(agent_id,),
+            discovered_agents=(_services_agent_for_provider(cloud_host, agent_id, "imbue_cloud_user"),),
+        )
+    )
+
+    assert resolver.get_discovered_provider_name(agent_id) == "imbue_cloud_user"
+
+
+def test_an_agent_whose_host_a_clean_snapshot_of_its_provider_omits_is_placed_on_no_provider() -> None:
+    host = HostId.generate()
+    agent_id = AgentId.generate()
+    resolver = MngrCliBackendResolver()
+    resolver.update_agents(
+        ParsedAgentsResult(
+            agent_ids=(agent_id,), discovered_agents=(_services_agent_for_provider(host, agent_id, "docker"),)
+        )
+    )
+    resolver.update_agents(ParsedAgentsResult())
+    assert resolver.get_discovered_provider_name(agent_id) == "docker"
+
+    resolver.update_providers(
+        provider_name=ProviderInstanceName("docker"),
+        provider=None,
+        error=None,
+        last_snapshot_at=datetime.now(timezone.utc),
+        clean_snapshot_host_ids=(),
+    )
+
+    assert resolver.get_discovered_provider_name(agent_id) is None
+
+
 def test_last_good_topology_retains_provider_hosts_on_errored_snapshot(tmp_path: Path) -> None:
     """An errored provider poll proves nothing: its remembered hosts are retained.
 

@@ -1343,13 +1343,16 @@ def make_session_store_for_test(
     cli: ImbueCloudCli | None = None,
     mngr_host_dir: Path | None = None,
     connection_store: ConnectionStore | None = None,
+    discovered_provider_kind_of: Callable[[str], str | None] | None = None,
 ) -> MultiAccountSessionStore:
     """Build a :class:`MultiAccountSessionStore` (with its record store) over a fake CLI by default.
 
     ``mngr_host_dir`` (default None: disabled) enables the identity cache's
     on-disk sessions-dir coherence check, exactly as the app wires it;
     ``connection_store`` (default None) lets the record store classify
-    connection rows, as the app wires it.
+    connection rows, as the app wires it; ``discovered_provider_kind_of``
+    (default None: the device knows no workspace) answers the provider this
+    device's discovery places a workspace on, as the app wires it.
     """
     effective_cli = cli or make_fake_imbue_cloud_cli()
     record_store = WorkspaceRecordStore(
@@ -1358,6 +1361,7 @@ def make_session_store_for_test(
         device_id=device_id_for_test("session-store"),
         device_label="test-device",
         connection_store=connection_store,
+        discovered_provider_kind_of=discovered_provider_kind_of,
     )
     return MultiAccountSessionStore(
         data_dir=data_dir, cli=effective_cli, record_store=record_store, mngr_host_dir=mngr_host_dir

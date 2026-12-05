@@ -9,7 +9,7 @@ import type {
   WorkspaceInitialData,
   WorkspaceStatusRead,
 } from "../../workspace/routes";
-import type { SealingKey } from "../account/dataKey";
+import type { HeldAccountKey, SealingKey } from "../account/dataKey";
 import type { AccountKeyState } from "../account/recordChanges";
 import { keyCheckOf } from "../account/secretbox";
 import { createWebSession } from "../account/session";
@@ -18,6 +18,7 @@ import { createWebWorkspaceRecords } from "../account/workspaceRecords";
 import {
   FakeClock,
   FakeConnector,
+  OWNER_USER_ID,
   SHELL_LABEL,
   WORKSPACE_DOMAIN,
 } from "../fakeConnector.testing";
@@ -39,6 +40,18 @@ export const PUBLIC_KEY_LINE =
 export const PRIVATE_KEY_PEM =
   "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n";
 
+/** `key()` as a tab holds it for the fakes' account (`OWNER_USER_ID`), in
+ * `keyState`. */
+export function heldAccountKey(
+  key: () => Uint8Array | null,
+  keyState: AccountKeyState,
+): () => HeldAccountKey | null {
+  return () => {
+    const held = key();
+    return held === null ? null : { userId: OWNER_USER_ID, key: held, keyState };
+  };
+}
+
 /** A sealing key that is `key()` as it stands, with no stored bundle to
  * check it against, for an account in `keyState`. */
 export function uncheckedSealingKey(
@@ -53,7 +66,12 @@ export function uncheckedSealingKey(
       body:
         held === null
           ? null
-          : { key: held, keyCheck: await keyCheckOf(held), keyState },
+          : {
+              userId: OWNER_USER_ID,
+              key: held,
+              keyCheck: await keyCheckOf(held),
+              keyState,
+            },
     };
   };
 }
@@ -243,7 +261,7 @@ export class World {
   });
   readonly records = createWebWorkspaceRecords(
     this.fetcher,
-    () => DATA_KEY,
+    heldAccountKey(() => DATA_KEY, "DEFAULT"),
     uncheckedSealingKey(() => DATA_KEY, "DEFAULT"),
   );
   /** Whether the account's settings document can be read. */

@@ -18,11 +18,14 @@ import { accountReadError } from "../../../models/accountsDetail";
 import type { ErrorAction } from "../../../models/errors";
 import type { MasterPasswordSectionModel, NewPasswordDraft } from "../../../models/masterPassword";
 import {
+  CONFIRM_REMOVAL_LABEL,
   LOCKED_SENTENCE,
   MASTER_PASSWORD_SET_SENTENCE,
   NO_MASTER_PASSWORD_SENTENCE,
   REMOVAL_BLOCKED_SENTENCE,
+  REMOVED_ELSEWHERE_SENTENCE,
   REMOVE_CONFIRMATION,
+  SET_AGAIN_SENTENCE,
   masterPasswordReadError,
   removalBlockerLabel,
 } from "../../../models/masterPassword";
@@ -549,6 +552,28 @@ function removal(section: MasterPasswordSectionModel): m.Children {
   ]);
 }
 
+/** The two ways on from a master password that was removed elsewhere: follow the removal, or set one again. */
+function removedElsewhere(section: MasterPasswordSectionModel): m.Children {
+  return [
+    m(
+      "div",
+      { class: "mb-3" },
+      m(
+        Button,
+        {
+          id: "master-password-confirm-removal-btn",
+          variant: "secondary",
+          disabled: section.isBusy,
+          onclick: () => void section.confirmRemoval(),
+        },
+        CONFIRM_REMOVAL_LABEL,
+      ),
+    ),
+    m("p", { class: "type-helper text-tertiary mb-2" }, SET_AGAIN_SENTENCE),
+    setForm(section),
+  ];
+}
+
 function unlockForm(section: MasterPasswordSectionModel): m.Children {
   return sectionForm("master-password-unlock-form", () => void section.unlock(), [
     m("div", [
@@ -613,6 +638,8 @@ function masterPasswordSection(section: MasterPasswordSectionModel): m.Children 
     body = [sentence(NO_MASTER_PASSWORD_SENTENCE), setForm(section)];
   } else if (status.state === "SET") {
     body = [sentence(MASTER_PASSWORD_SET_SENTENCE), changeForm(section), removal(section)];
+  } else if (status.state === "REMOVED_ELSEWHERE") {
+    body = [sentence(REMOVED_ELSEWHERE_SENTENCE), removedElsewhere(section)];
   } else {
     body = [sentence(LOCKED_SENTENCE), unlockForm(section)];
   }

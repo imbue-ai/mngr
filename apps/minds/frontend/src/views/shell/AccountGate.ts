@@ -3,6 +3,7 @@
 
 import m from "mithril";
 import type { AccountGateModel } from "../../models/accountGate";
+import { CONFIRM_REMOVAL_LABEL } from "../../models/masterPassword";
 import { Button, ButtonLink, ButtonSubmit } from "../components/Button";
 import { INPUT_BASE } from "../components/constants";
 import { PageNarrowContainer } from "../components/Layout";
@@ -83,6 +84,47 @@ function lockedForm(model: AccountGateModel, email: string): m.Children {
       ),
     ],
   );
+}
+
+function removedNotice(model: AccountGateModel, email: string): m.Children {
+  return m("div", { id: "account-gate-removed", class: "flex flex-col gap-3" }, [
+    m(
+      "h1",
+      { class: "type-heading text-primary" },
+      "Your master password is no longer set",
+    ),
+    m(
+      "p",
+      { class: "type-body text-secondary" },
+      `${email} had a master password in this browser, and Imbue Studio now has none stored for it. It was removed on another device, or reset.`,
+    ),
+    m(
+      "p",
+      { class: "type-body text-secondary" },
+      "If that was not you, sign out of all devices from your account page before you continue. You can set a new master password afterwards, under Settings > Accounts.",
+    ),
+    model.error
+      ? m(
+          "p",
+          {
+            id: "account-gate-error",
+            class: "type-helper text-important",
+            role: "alert",
+          },
+          model.error,
+        )
+      : null,
+    m(
+      Button,
+      {
+        id: "account-gate-confirm-removal",
+        variant: "primary",
+        disabled: model.isBusy,
+        onclick: () => void model.confirmRemoval(),
+      },
+      model.isBusy ? "Working…" : CONFIRM_REMOVAL_LABEL,
+    ),
+  ]);
 }
 
 export function AccountGate(): m.Component<AccountGateAttrs> {
@@ -180,7 +222,9 @@ export function AccountGate(): m.Component<AccountGateAttrs> {
                       ),
                     ),
                   ]
-                : lockedForm(model, state.email);
+                : state.kind === "MASTER_PASSWORD_REMOVED"
+                  ? removedNotice(model, state.email)
+                  : lockedForm(model, state.email);
       return m(
         "div",
         { id: "account-gate", class: "h-screen bg-surface-app" },

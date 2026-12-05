@@ -303,6 +303,12 @@ class LandingExtrasResponse(FrozenModel):
     locked_account_emails: tuple[str, ...] = Field(
         description="The window's account when it has synced secrets but no local key here, else empty"
     )
+    master_password_removed_account_emails: tuple[str, ...] = Field(
+        description=(
+            "The window's account when this device knows it to have a master password and Imbue Cloud "
+            "answers that it has none, which its owner has yet to confirm here; else empty"
+        )
+    )
     is_discovery_complete: bool = Field(description="Whether initial discovery has completed")
     has_restorable_workspaces: bool = Field(
         description="Whether the window's account has a workspace that is live or in the last-good topology"
@@ -679,6 +685,7 @@ def _handle_landing_extras() -> Response:
     # about, and the device's local profile has no synced secrets to unlock.
     window_account_id = request.args.get(ACCOUNT_QUERY_PARAMETER, LOCAL_PROFILE_USER_ID)
     locked_emails: tuple[str, ...] = ()
+    master_password_removed_emails: tuple[str, ...] = ()
     if (
         window_account_id != LOCAL_PROFILE_USER_ID
         and session_store is not None
@@ -688,6 +695,10 @@ def _handle_landing_extras() -> Response:
         account = session_store.get_session(window_account_id)
         if account is not None and session_store.record_store.locked_account_user_ids([str(account.user_id)]):
             locked_emails = (str(account.email),)
+        if account is not None and session_store.record_store.is_master_password_removal_unconfirmed(
+            str(account.user_id)
+        ):
+            master_password_removed_emails = (str(account.email),)
     # A workspace not yet re-listed this session has no row, so its account is
     # read from its record's association, as its row's would be.
     has_restorable_workspaces = any(
@@ -705,6 +716,7 @@ def _handle_landing_extras() -> Response:
         destroying_status_by_agent_id=_destroying_statuses(records),
         orphaned_failed_destroys=_orphaned_failed_destroys(records, backend_resolver, session_store),
         locked_account_emails=locked_emails,
+        master_password_removed_account_emails=master_password_removed_emails,
         is_discovery_complete=backend_resolver.has_completed_initial_discovery(),
         has_restorable_workspaces=has_restorable_workspaces,
     )

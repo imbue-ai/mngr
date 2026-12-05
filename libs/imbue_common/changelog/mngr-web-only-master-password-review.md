@@ -1,0 +1,1 @@
+`secret_wrapping.derive_kek` now derives the key from the password's Unicode NFKC form, so the same master password unwraps a key bundle however its accented or full-width characters were typed. `normalize_password` is the function that brings a password to that form; nothing is trimmed.

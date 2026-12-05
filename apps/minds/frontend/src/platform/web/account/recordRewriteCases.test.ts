@@ -17,14 +17,21 @@ import {
   FakeConnector,
   storedBundleOf,
 } from "../fakeConnector.testing";
-import { uncheckedSealingKey } from "../lifecycle/fakes.testing";
+import {
+  heldAccountKey,
+  uncheckedSealingKey,
+} from "../lifecycle/fakes.testing";
 import {
   RECORD_REWRITE_LIMIT,
   SUPPORTED_PAYLOAD_FORMAT,
   SUPPORTED_RECORD_FORMAT,
 } from "./recordChanges";
 import type { RecordChange } from "./recordChanges";
-import { decryptRecordSecrets, encryptRecordSecrets } from "./recordSecrets";
+import {
+  decryptRecordSecrets,
+  encryptRecordSecrets,
+  withoutSealedFor,
+} from "./recordSecrets";
 import { keyCheckOf } from "./secretbox";
 import { createWebWorkspaceRecords } from "./workspaceRecords";
 import type { RecordFailure, WebWorkspaceRecords } from "./workspaceRecords";
@@ -136,8 +143,16 @@ async function writesSentTo(
         sealing_key_check: _named,
         ...record
       }) =>
+        // The record a sent part names is left out: the cases are of what a
+        // write carries, and `secrets-encryption-cases.json` holds what a
+        // part names.
         typeof encrypted === "string"
-          ? { record, secrets: await decryptRecordSecrets(DATA_KEY, encrypted) }
+          ? {
+              record,
+              secrets: withoutSealedFor(
+                await decryptRecordSecrets(DATA_KEY, encrypted),
+              ),
+            }
           : { record },
     ),
   );
@@ -192,7 +207,7 @@ async function runCase(testCase: RecordRewriteCase): Promise<unknown> {
   const key = testCase.holds_key === false ? null : DATA_KEY;
   const records = createWebWorkspaceRecords(
     fetcher,
-    () => key,
+    heldAccountKey(() => key, "PROTECTED"),
     uncheckedSealingKey(() => key, "PROTECTED"),
   );
 

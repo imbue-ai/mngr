@@ -103,14 +103,33 @@ export class AccountGateModel {
       this.isRemembered,
     );
     this.isBusy = false;
-    // A master password that was removed somewhere else meanwhile leaves
-    // nothing in the way either, which the next read finds.
+    // A master password that was removed somewhere else meanwhile is no
+    // longer what stands in the way, and the next read finds what is.
     if (unlocked.ok || unlocked.refusal.kind === "NOT_SET") {
       this.password = "";
       await this.read();
       return;
     }
     this.error = unlocked.refusal.message;
+    this.redraw();
+  }
+
+  /** Go on without the master password the account no longer has. */
+  async confirmRemoval(): Promise<void> {
+    const state = this.state;
+    if (state.kind !== "MASTER_PASSWORD_REMOVED" || this.isBusy) return;
+    this.error = "";
+    this.isBusy = true;
+    this.redraw();
+    const confirmed = await this.platform.account.masterPassword.confirmRemoval(
+      state.accountId,
+    );
+    this.isBusy = false;
+    if (confirmed.ok) {
+      await this.read();
+      return;
+    }
+    this.error = confirmed.refusal.message;
     this.redraw();
   }
 }

@@ -4,8 +4,8 @@
 record's encrypted part in each direction, and the account's master password
 set and changed in each direction, with what unlocking a stored key bundle
 answers, which passwords may be set as a new one, the check value of a key,
-and whether a client keeps a key it holds given the bundle the connector
-stores. The front end's tests (``recordSecrets.test.ts`` and
+whether a client keeps a key it holds given the bundle the connector stores,
+and the record a part names itself as sealed for. The front end's tests (``recordSecrets.test.ts`` and
 ``masterPasswordCases.test.ts`` in ``src/platform/web/account``) hold the
 TypeScript to the half it writes and read the half Python wrote; this is the
 other side.
@@ -52,6 +52,8 @@ from imbue.minds.desktop_client.master_password import change_master_password
 from imbue.minds.desktop_client.master_password import is_new_master_password_long_enough
 from imbue.minds.desktop_client.master_password import set_master_password
 from imbue.minds.desktop_client.master_password import unlock_with_master_password
+from imbue.minds.desktop_client.sealed_blob_binding import is_record_part_sealed_for
+from imbue.minds.desktop_client.sealed_blob_binding import record_part_sealed_for
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceSecretsPayload
 from imbue.minds.desktop_client.workspace_record_store import host_access_material_from_payload
 from imbue.minds.desktop_client.workspace_record_store import serialize_record_secrets
@@ -298,3 +300,21 @@ def test_a_held_key_is_kept_or_dropped_as_its_shared_case_expects(case: Mapping[
     )
 
     assert is_current is case["is_current"]
+
+
+@pytest.mark.parametrize(
+    "case", _CASES["sealed_for"]["written"], ids=[case["name"] for case in _CASES["sealed_for"]["written"]]
+)
+def test_a_part_names_the_record_it_is_sealed_for_as_its_shared_case_expects(case: Mapping[str, Any]) -> None:
+    sealed = record_part_sealed_for(case["secrets"], case["user_id"], case["workspace_id"], case["provider_kind"])
+
+    assert sealed == case["expect"]
+
+
+@pytest.mark.parametrize(
+    "case", _CASES["sealed_for"]["read"], ids=[case["name"] for case in _CASES["sealed_for"]["read"]]
+)
+def test_a_part_is_its_records_or_another_records_as_its_shared_case_expects(case: Mapping[str, Any]) -> None:
+    is_sealed_for_the_record = is_record_part_sealed_for(case["secrets"], case["user_id"], case["workspace_id"])
+
+    assert is_sealed_for_the_record is case["is_sealed_for_the_record"]

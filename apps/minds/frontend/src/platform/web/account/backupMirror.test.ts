@@ -15,10 +15,18 @@ import {
   FakeConnector,
   storedBundleOf,
 } from "../fakeConnector.testing";
-import { DATA_KEY, uncheckedSealingKey } from "../lifecycle/fakes.testing";
+import {
+  DATA_KEY,
+  heldAccountKey,
+  uncheckedSealingKey,
+} from "../lifecycle/fakes.testing";
 import { createBackupMirror } from "./backupMirror";
 import type { AccountKeyState } from "./recordChanges";
-import { decryptRecordSecrets, encryptRecordSecrets } from "./recordSecrets";
+import {
+  decryptRecordSecrets,
+  encryptRecordSecrets,
+  withoutSealedFor,
+} from "./recordSecrets";
 import { createWebWorkspaceRecords } from "./workspaceRecords";
 import type { WorkspaceRecord } from "./workspaceRecords";
 
@@ -54,12 +62,12 @@ async function world(
   const workspace = new FakeBackupWorkspace();
   const records = createWebWorkspaceRecords(
     connector.fetcher,
-    dataKey,
+    heldAccountKey(dataKey, keyState),
     uncheckedSealingKey(dataKey, keyState),
   );
   const unlocked = createWebWorkspaceRecords(
     connector.fetcher,
-    () => DATA_KEY,
+    heldAccountKey(() => DATA_KEY, keyState),
     uncheckedSealingKey(() => DATA_KEY, keyState),
   );
   const id = connector.addMachine("garden").agent_id;
@@ -99,10 +107,14 @@ async function world(
     answerCredentials,
     decryptCount: () => decryptCount,
     revision: () => connector.records.get(id)?.["revision"] as number,
-    secrets: () =>
-      decryptRecordSecrets(
-        DATA_KEY,
-        connector.records.get(id)?.["encrypted_secrets"] as string,
+    /** The record's part as stored: its own contents, without the record
+     * it names. */
+    secrets: async () =>
+      withoutSealedFor(
+        await decryptRecordSecrets(
+          DATA_KEY,
+          connector.records.get(id)?.["encrypted_secrets"] as string,
+        ),
       ),
     /** Have the record hold `envText` as the credentials in use. */
     holding: async (envText: string) => {
@@ -384,7 +396,7 @@ describe("the mirror of a workspace's backup credentials", () => {
       routes: new FakeBackupWorkspaceWith(FIRST_ENV).routes,
       records: createWebWorkspaceRecords(
         connector.fetcher,
-        () => DATA_KEY,
+        heldAccountKey(() => DATA_KEY, "PROTECTED"),
         uncheckedSealingKey(() => DATA_KEY, "PROTECTED"),
       ),
       recordOf: () => stale as unknown as WorkspaceRecord,

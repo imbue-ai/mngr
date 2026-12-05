@@ -8,6 +8,8 @@ Each names one signed-in account, by its user id:
 - ``POST .../master-password/change`` changes it, with no need of the old one.
 - ``POST .../master-password/remove`` leaves the account with none.
 - ``POST .../master-password/unlock`` enters it on this device.
+- ``POST .../master-password/confirm-removal`` has this device follow Imbue
+  Cloud's answer that an account it knows to have a master password has none.
 - ``POST .../master-password/decline-local-backups`` records "Not now": the
   answer to whether to set one, asked when a workspace that is not on Imbue
   Cloud is to be backed up under an account that has none (section 5.11).
@@ -43,6 +45,7 @@ from pydantic import ValidationError
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.minds.desktop_client.connections.data_types import ProviderMaterializationOutcome
 from imbue.minds.desktop_client.master_password import change_master_password
+from imbue.minds.desktop_client.master_password import confirm_master_password_removal
 from imbue.minds.desktop_client.master_password import name_removal_blockers
 from imbue.minds.desktop_client.master_password import read_master_password_status
 from imbue.minds.desktop_client.master_password import remove_master_password
@@ -282,6 +285,23 @@ def _handle_master_password_unlock(user_id: str) -> Response:
     return _status_response(account)
 
 
+def _handle_master_password_confirm_removal(user_id: str) -> Response:
+    """POST /ui/api/accounts/<user_id>/master-password/confirm-removal."""
+    account = _requested_account(user_id)
+    if isinstance(account, Response):
+        return account
+    try:
+        confirm_master_password_removal(account.record_store, account.user_id, account.email)
+    except MasterPasswordError as e:
+        return _refusal_response(account, e)
+    except SyncCryptoError as e:
+        return _key_file_failure_response(e)
+    sync_scheduler = get_state().sync_scheduler
+    if sync_scheduler is not None:
+        sync_scheduler.kick()
+    return _status_response(account)
+
+
 def _forget_declined_local_backups(account: _RequestedAccount) -> None:
     """Forget the account's "Not now" on this device. A config file that cannot be written leaves the set as done."""
     minds_config = get_state().minds_config
@@ -317,4 +337,7 @@ def register_master_password_routes(blueprint: Blueprint) -> None:
     blueprint.add_url_rule(f"{base}/change", view_func=_handle_master_password_change, methods=["POST"])
     blueprint.add_url_rule(f"{base}/remove", view_func=_handle_master_password_remove, methods=["POST"])
     blueprint.add_url_rule(f"{base}/unlock", view_func=_handle_master_password_unlock, methods=["POST"])
+    blueprint.add_url_rule(
+        f"{base}/confirm-removal", view_func=_handle_master_password_confirm_removal, methods=["POST"]
+    )
     blueprint.add_url_rule(f"{base}/decline-local-backups", view_func=_handle_decline_local_backups, methods=["POST"])

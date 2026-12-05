@@ -8,7 +8,10 @@ import type { CreateEnd } from "../../lifecycle/creation";
 import { operationEnd } from "../../lifecycle/operation";
 import { TextResponseBody } from "../../result";
 import type { ClientResult } from "../../result";
-import { decryptRecordSecrets } from "../account/recordSecrets";
+import {
+  decryptRecordSecrets,
+  withoutSealedFor,
+} from "../account/recordSecrets";
 import {
   CLAIMED_ANSWER_KEY_LINE,
   connectorKeyCheckOf,
@@ -177,13 +180,23 @@ describe("a create on the web", () => {
         backup_destination: "IMBUE_CLOUD",
       },
     });
-    // The encrypted part is what SET_SSH_KEY leaves on a record that had none.
+    // The encrypted part is what SET_SSH_KEY leaves on a record that had
+    // none. It names the account it is sealed for, and no workspace: the
+    // claim is what answers the workspace's id.
     expect(
       await decryptRecordSecrets(
         DATA_KEY,
         claim.body?.["encrypted_secrets"] as string,
       ),
-    ).toEqual({ payload_format: 1, ssh_private_key: PRIVATE_KEY_PEM });
+    ).toEqual({
+      payload_format: 1,
+      ssh_private_key: PRIVATE_KEY_PEM,
+      sealed_for: {
+        user_id: OWNER_USER_ID,
+        workspace_id: null,
+        provider_kind: "imbue_cloud",
+      },
+    });
 
     // The workspace is asked who the browser is, then how its initial data stands.
     expect(tab.reach.asked).toEqual([workspaceId]);
@@ -230,6 +243,12 @@ describe("a create on the web", () => {
       ssh_private_key: PRIVATE_KEY_PEM,
       doorway_answer_key: CLAIMED_ANSWER_KEY_LINE,
       payload_format: 1,
+      // The write names the workspace the claim answered.
+      sealed_for: {
+        user_id: OWNER_USER_ID,
+        workspace_id: workspaceId,
+        provider_kind: "imbue_cloud",
+      },
     });
   });
 
@@ -252,11 +271,13 @@ describe("a create on the web", () => {
       `PUT /sync/records/by-workspace/${onlyWorkspaceId(refusing)}`,
     ]);
     expect(
-      await decryptRecordSecrets(
-        DATA_KEY,
-        refusing.connector.records.get(onlyWorkspaceId(refusing))?.[
-          "encrypted_secrets"
-        ] as string,
+      withoutSealedFor(
+        await decryptRecordSecrets(
+          DATA_KEY,
+          refusing.connector.records.get(onlyWorkspaceId(refusing))?.[
+            "encrypted_secrets"
+          ] as string,
+        ),
       ),
     ).toEqual({ ssh_private_key: PRIVATE_KEY_PEM, payload_format: 1 });
   });
@@ -276,11 +297,13 @@ describe("a create on the web", () => {
       expect(redirectOf(end)).toBe(`/goto/${onlyWorkspaceId(world)}/`);
       expect(recordWritesOf(world)).toEqual([]);
       expect(
-        await decryptRecordSecrets(
-          DATA_KEY,
-          world.connector.records.get(onlyWorkspaceId(world))?.[
-            "encrypted_secrets"
-          ] as string,
+        withoutSealedFor(
+          await decryptRecordSecrets(
+            DATA_KEY,
+            world.connector.records.get(onlyWorkspaceId(world))?.[
+              "encrypted_secrets"
+            ] as string,
+          ),
         ),
       ).toEqual({ ssh_private_key: PRIVATE_KEY_PEM, payload_format: 1 });
     },

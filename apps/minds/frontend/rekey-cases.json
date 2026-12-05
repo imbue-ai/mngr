@@ -5,10 +5,16 @@
     "The desktop's builder is imbue/minds/desktop_client/master_password.py; the cases are kept as JSON so that",
     "the web client's is tested against the same ones.",
     "A case is a 'listing' of the account's sealed blobs, as the connector's sealed-blobs route answers it, the",
-    "keys the client holds, and the request it must build. 'held_key_b64' is the key the client opens blobs",
-    "with. 'default_key_b64', when not null, is also tried, on the encrypted part of an Imbue Cloud record that",
-    "the held key does not open, and on no other part and on no document's payload. 'new_key_b64' is the key",
-    "every blob is sealed under again. 'expected_wrapped_dek' and 'bundle' are sent as they are given.",
+    "keys the client holds, and the request it must build. 'opening_keys_b64' are the keys the client tries on",
+    "every blob, in order: the key it holds, for a removal and for a change of key, and for a set the key of a",
+    "master password the connector no longer stores, on a device that kept it, and otherwise none.",
+    "'default_key_for_imbue_cloud_parts_b64' is the account's default key in a set, and null in every other",
+    "request. The connector derives that key, so it could have made any blob that is under it, and a set tries",
+    "it only where a client seals under it: on the part of a record the listing names as an Imbue Cloud record,",
+    "which is then taken as opened only when it is a JSON object whose 'sealed_for' names no provider that is",
+    "not Imbue Cloud. Every other blob under the default key, a document's payload among them, is left as",
+    "stored. 'new_key_b64' is the key every blob that opens is sealed under again. 'expected_wrapped_dek' and",
+    "'bundle' are sent as they are given.",
     "The request names the key its blobs are sealed under, in 'sealing_key_check': the check value of",
     "'new_key_b64', which is the value a set's bundle carries as 'key_check' and, for a removal, the check",
     "value of the account's default key.",
@@ -16,11 +22,13 @@
     "which keeps its encrypted part until its retention ends, is listed and rekeyed like any other.",
     "'removal_blockers' is what, in the listing, only a master password may protect: each record that is not an",
     "Imbue Cloud record (its provider is not imbue_cloud, nor begins with imbue_cloud and an underscore), each",
-    "Imbue Cloud record whose part the client opens and finds holding backup credentials for storage of the",
-    "user's own ('restic_env', or an entry of 'restic_env_archived', that names a repository Imbue Cloud did",
-    "not make), and each document. A part the client cannot open stands in the way of nothing. A client that",
-    "is removing a master password (the case's 'bundle' is null) sends nothing while there is any, and",
-    "'expect.request' is then null.",
+    "Imbue Cloud record whose part the client opens and finds sealed for a workspace on another provider (the",
+    "'provider_kind' of its 'sealed_for', which the listing's own, the connector's to answer, cannot overrule),",
+    "each Imbue Cloud record whose part the client opens and finds holding backup credentials for storage of",
+    "the user's own ('restic_env', or an entry of 'restic_env_archived', that names a repository Imbue Cloud did",
+    "not make), and each document. A part that none of 'opening_keys_b64' opens stands in the way of nothing.",
+    "A client that is removing a master password (the case's 'bundle' is null) sends nothing while there is",
+    "any, and 'expect.request' is then null.",
     "'expect.request' is otherwise the request: every row of the listing at the revision it was listed at.",
     "Sealing is randomized, so a row's new blob is given as 'plaintext', the text its blob must decrypt to",
     "under 'new_key_b64'. A null 'plaintext' is a blob the client could not open: the request carries null for",
@@ -33,9 +41,9 @@
   "cases": [
     {
       "name": "set_seals_every_part_under_the_new_key",
-      "about": "An account with no master password holds only the parts of Imbue Cloud records, under its default key, which is the key the client holds. A destroyed record is rekeyed like an active one.",
-      "held_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
-      "default_key_b64": null,
+      "about": "An account with no master password holds only the parts of Imbue Cloud records, under its default key. A destroyed record is rekeyed like an active one.",
+      "opening_keys_b64": [],
+      "default_key_for_imbue_cloud_parts_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
       "new_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
       "expected_wrapped_dek": null,
       "bundle": {
@@ -54,14 +62,14 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "uhwCz+cp6V6kc+Za9FU9Dx+2QZe4P+GQ7AgWbdDwjenhZioNCbmTYRlpaNvJU1zoHq9IDXXl+M9JhfRInYR4XPZN2AUvATM32kWUDrknAH3g9taeRA=="
+            "encrypted_secrets": "0NsdUguSDB0usoV6GyrpDbR0YYtnZxzr5rY6iEe3AhAIwO+WWm0t8nQBj7OdMxTIKlwe2SKebp9NfsukvAZHktnDZDjWw0vxQQrvWItOXr6qc+t89w=="
           },
           {
             "workspace_id": "agent-22222222222222222222222222222222",
             "revision": 9,
             "provider_kind": "imbue_cloud",
             "state": "destroyed",
-            "encrypted_secrets": "/f7sBme6dtxnV62rMAqIno0QqMJwORoPYW6SU1alRp7HZ+A3EKW+ePxK//Nipuy9uiDeFG0I9M1CrQu8CbtJsDawgTxbc6P/LJHfFyphae/rfTPfFvg="
+            "encrypted_secrets": "578aXyW2pvfEGLEIga7/UUX1cVAhkLWJyERA0BktjoBoN2zWkyH4Dr4rkNdYYws2prIHrqRGA7skG8NwQLuG982q2JcEKAoa480qrC96HvUJM/81dpM="
           }
         ],
         "documents": []
@@ -102,8 +110,8 @@
     {
       "name": "set_for_an_account_that_holds_nothing_sealed",
       "about": "The request still names the bundle, and lists nothing.",
-      "held_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
-      "default_key_b64": null,
+      "opening_keys_b64": [],
+      "default_key_for_imbue_cloud_parts_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
       "new_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
       "expected_wrapped_dek": null,
       "bundle": {
@@ -144,8 +152,8 @@
     {
       "name": "a_blob_that_does_not_open_is_listed_with_no_new_blob",
       "about": "The second record's part is under a key the client does not hold. It is listed at its revision, since the connector refuses a request that leaves a sealed row out, and left as stored.",
-      "held_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
-      "default_key_b64": null,
+      "opening_keys_b64": [],
+      "default_key_for_imbue_cloud_parts_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
       "new_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
       "expected_wrapped_dek": null,
       "bundle": {
@@ -164,14 +172,14 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "N/enPiQsPDey+zSqHA9WJ3Ekos/UtseM5j+62gIrNu8uIk0LeM0WSXGCiFBmSjcz3tkBX0iiFKB3QUND9sdV88bQXaOc03S3yy4VKTCRkKTvt0RCGg=="
+            "encrypted_secrets": "masdo9rn6Xn4DikTATC27AdpizK9DZcyfnp8AEM2KSE8hEWszEvShvTaNTPd/ye4g9n8XHStJZagAOFOJKw+EZP7BVxVmTW6vPniTkECxGlOh9jTQA=="
           },
           {
             "workspace_id": "agent-22222222222222222222222222222222",
             "revision": 2,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "muEdLhCkmPPS0XrzGTc/SGbKcg/rOHRzppk1MopFtYW1atqebJ99RAA62sKc8e+j5WkXrM29U3d+MItjGUfBCdFY+KPAFEc9LEqs+nEVoCtHQkLT2+I="
+            "encrypted_secrets": "BAKGTu/VeHRqoUtgLKP3FvVAzdmBQrjHpoMZPGmcrtd6HEtsgyqhomWFqc6mLjQqnQVt1pOoJTr16DqJoQNfKEWBsnlam4D3D6xNfQ268r6u/gdQrGQ="
           }
         ],
         "documents": []
@@ -210,13 +218,23 @@
       }
     },
     {
-      "name": "remove_seals_every_part_under_the_default_key",
-      "about": "The account holds only the parts of Imbue Cloud records, so nothing stands in the way. The bundle the client's key came from is named, and no bundle is left.",
-      "held_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-      "default_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
-      "new_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
-      "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
-      "bundle": null,
+      "name": "set_again_opens_what_the_key_kept_from_before_opens",
+      "about": "The connector stores no master password for an account this device knows to have had one, and the device kept that password's key. Setting one again tries the kept key on every blob, so what the account had sealed under the password before is sealed under the new key, a document's payload included. Only the user's devices ever held that key. The default key is tried on the part of the Imbue Cloud record, as in any set.",
+      "opening_keys_b64": [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "default_key_for_imbue_cloud_parts_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "new_key_b64": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=",
+      "expected_wrapped_dek": null,
+      "bundle": {
+        "kdf_salt": "AAECAwQFBgcICQoLDA0ODw==",
+        "kdf_time_cost": 3,
+        "kdf_memory_kib": 65536,
+        "kdf_parallelism": 4,
+        "wrapped_dek": "PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3",
+        "key_epoch": 1,
+        "key_check": "DlRnDGDn5IyMlU1C8Rd67TlCnfqo8X5WUagm89ecEv8="
+      },
       "listing": {
         "records": [
           {
@@ -224,26 +242,50 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "CLrTnZNQ8uCXtn/74b0AxbqNizuXPBlab3yZ+MvCU5w/LemNlGftPcHs6PuLEkiPfAWOfpU42iVPmcSftme7cZBwL2N3ZEO/7uOTzeu5O6hoZl8lOg=="
+            "encrypted_secrets": "LeR60YClHFKnp26gwfNHT3m4o4Bn1NtCgPPecj+6f3F/XgtYX6qN7WpNB/yeGbhr+aQVJ3yasS7zygjIgGUifg2N59IuxyPXacFkaiowQlFIYS77Cg=="
           },
           {
-            "workspace_id": "agent-22222222222222222222222222222222",
-            "revision": 9,
-            "provider_kind": "imbue_cloud_alice-example-com",
-            "state": "destroyed",
-            "encrypted_secrets": "fIthoRZvio+PuXuf2GZGbRx2aXFPFLk8Y/6qaFa+HXcZjT9WMzeWDwdS/PhLIHBd8po12Z+O+l5rGwE+kuXgiUM3iUhu4iyd3kJC98qra4lYxv91Pk4="
+            "workspace_id": "agent-33333333333333333333333333333333",
+            "revision": 6,
+            "provider_kind": "docker",
+            "state": "active",
+            "encrypted_secrets": "ZVFJ8jcBCYm0UgDAsXo9S4nfsor+2ZDYdQ3fV42VZ60B2qDpeio4F47mIb9tLNK5pWRBR23mbiQZDoJfs5Q5nWYUE/xdlCZsvY2iO2QHvdE944NRXgRsgwYqguTqAw=="
           }
         ],
-        "documents": []
+        "documents": [
+          {
+            "kind": "connection",
+            "doc_id": "conn-55555555555555555555555555555555",
+            "revision": 3,
+            "encrypted_payload": "WQ7XKPkf3Dj83JjNvtCUX/bnA8UILctHkiB1aFfEqCS+m4Mvgw2qOujKSMManAL3g04i6CdOaypxHmW1bzbPANJyWHFHP8MRsC6ple7sUcOX9ZQ/"
+          }
+        ]
       },
       "removal_blockers": {
-        "records": [],
-        "documents": []
+        "records": [
+          {
+            "workspace_id": "agent-33333333333333333333333333333333"
+          }
+        ],
+        "documents": [
+          {
+            "kind": "connection",
+            "doc_id": "conn-55555555555555555555555555555555"
+          }
+        ]
       },
       "expect": {
         "request": {
-          "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
-          "bundle": null,
+          "expected_wrapped_dek": null,
+          "bundle": {
+            "kdf_salt": "AAECAwQFBgcICQoLDA0ODw==",
+            "kdf_time_cost": 3,
+            "kdf_memory_kib": 65536,
+            "kdf_parallelism": 4,
+            "wrapped_dek": "PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3",
+            "key_epoch": 1,
+            "key_check": "DlRnDGDn5IyMlU1C8Rd67TlCnfqo8X5WUagm89ecEv8="
+          },
           "records": [
             {
               "workspace_id": "agent-11111111111111111111111111111111",
@@ -251,21 +293,157 @@
               "plaintext": "{\"payload_format\":1,\"ssh_private_key\":\"the key of notes\"}"
             },
             {
-              "workspace_id": "agent-22222222222222222222222222222222",
-              "revision": 9,
-              "plaintext": "{\"payload_format\":1,\"ssh_private_key\":\"the key of drafts\"}"
+              "workspace_id": "agent-33333333333333333333333333333333",
+              "revision": 6,
+              "plaintext": "{\"payload_format\":1,\"restic_env\":\"export RESTIC_PASSWORD=caf\u00e9\\n\"}"
             }
           ],
-          "documents": [],
-          "sealing_key_check": "0Msk5FXmLfh0RqJjdHciJ3U5upEozwDpWR+Nkh4spYw="
+          "documents": [
+            {
+              "kind": "connection",
+              "doc_id": "conn-55555555555555555555555555555555",
+              "revision": 3,
+              "plaintext": "{\"payload_format\":1,\"token_id\":\"ak\",\"token_secret\":\"as\"}"
+            }
+          ],
+          "sealing_key_check": "DlRnDGDn5IyMlU1C8Rd67TlCnfqo8X5WUagm89ecEv8="
         }
       }
     },
     {
-      "name": "remove_reads_an_imbue_cloud_part_left_under_the_default_key",
-      "about": "A desktop from before the default key set this account's password without sealing its parts again, so the first part is still under the default key. It is read with that key.",
-      "held_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-      "default_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "name": "set_opens_with_the_default_key_only_the_part_of_an_imbue_cloud_record",
+      "about": "Every blob is under the account's default key, which the connector derives. A client seals only the part of an Imbue Cloud record under it, so the first two parts are sealed under the new key. The others are the connector's making and are left as stored, where no key the account uses opens them: the part of a workspace on the user's own computer, a part the listing names as an Imbue Cloud record's that says it was sealed for a workspace on the user's own computer, one that is not a JSON object, and a cloud connection's payload.",
+      "opening_keys_b64": [],
+      "default_key_for_imbue_cloud_parts_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "new_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "expected_wrapped_dek": null,
+      "bundle": {
+        "kdf_salt": "AAECAwQFBgcICQoLDA0ODw==",
+        "kdf_time_cost": 3,
+        "kdf_memory_kib": 65536,
+        "kdf_parallelism": 4,
+        "wrapped_dek": "PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3",
+        "key_epoch": 1,
+        "key_check": "5rUGbM521TKzuS6Uitj4fooqB4NA1lpK1pQfCY62+k0="
+      },
+      "listing": {
+        "records": [
+          {
+            "workspace_id": "agent-11111111111111111111111111111111",
+            "revision": 4,
+            "provider_kind": "imbue_cloud_alice-example-com",
+            "state": "active",
+            "encrypted_secrets": "dgQMrMUOhrkBxjggOJqr2LcFLIH5SdupdSuZNHrJfudazU88t8klInCYxhsCrvNk6hmzRuIUzelOd+/z92MDWxkPDSopOfprusJqRrR3XRfS6MRu+olgX3sgtIXWtrBMD9fBo/cFqnz8FJN1ASbe/ZxrcpXORzf7e9QTipOp5XaLNHNi+L5hQMuX5s0iLDnMoZ6S9DIrrS3UQKvu1JjgDdfFvxkgS9Non6zDtX0ofeliT9pKUrwOcvrY7sz05jzSHT05mrpD300+LJtJNMZM003SjyXUg4GSHuGWYNbxUHD5tZ2Wlp8U0J7ttbCMaH+XJLHw6i5Jm50l092MUg=="
+          },
+          {
+            "workspace_id": "agent-22222222222222222222222222222222",
+            "revision": 9,
+            "provider_kind": "imbue_cloud",
+            "state": "active",
+            "encrypted_secrets": "xZaZYNA9MiKWIuMrokBluk7RRvan32wdRl68P+fZhCjgOl9JU0tMKSw3V8JtqaOYReojt95oDK+XwkZZjgGB1xJkHVhExl1XBtjUod9afJAbt8nbIXo="
+          },
+          {
+            "workspace_id": "agent-33333333333333333333333333333333",
+            "revision": 6,
+            "provider_kind": "docker",
+            "state": "active",
+            "encrypted_secrets": "GUQ50eHe1X5RHhhS+K35ymqRI0LHAQ1KVXxqq3Zd9xBb9nXFiVIBe4QE+ty26Y4UKTB3VuUHsIc4z7hsSkmI59oCut7TeUGJf2uCbGvXgIGHi9rI6n/cP9+eJWTY+g=="
+          },
+          {
+            "workspace_id": "agent-44444444444444444444444444444444",
+            "revision": 2,
+            "provider_kind": "imbue_cloud_alice-example-com",
+            "state": "active",
+            "encrypted_secrets": "SVROGj/P2ryBVpQA5HOjg3R3J//yijTFsvX996/AIWKuD3JkoPbF97NqnA6td99tT90zcRR8EMxat8JXqMjICrGC1yQw0Yk+d80jf8UCLLFwemKek3QUgbw7HKse201NWGRcLrT4+3A1kr6Ierl5eZoxDjKwOnYmZlduMlK1YNbKeVtq7KKHp/KC0kqLxeOuIel4iaToUukZqtjqDyFm0KmtxYU2M9ynVvxnUgVJa8aTM5A3/LwbGg084kft1rdELHL7cMo+qoVp1QlVRxRR6Mq9I4EPaBG4HTbLQf9+kA4KhbC7fn0dwNM="
+          },
+          {
+            "workspace_id": "agent-66666666666666666666666666666666",
+            "revision": 1,
+            "provider_kind": "imbue_cloud_alice-example-com",
+            "state": "active",
+            "encrypted_secrets": "Ghr70WmUPbHvD7dM7s84oGW7wOr6/aC7DgnvpYFAqAQ8nLCIDJTPgA=="
+          }
+        ],
+        "documents": [
+          {
+            "kind": "connection",
+            "doc_id": "conn-55555555555555555555555555555555",
+            "revision": 3,
+            "encrypted_payload": "g3A5fzYWq/9yLXOwMHp48tIBrTlz2OWdOJ9Rl2sLkvwzrWLlN+qGurrlka3AEp3TfYX6kx29M7JjCpNzRabgomsrpc9PsIsfq1QEhyUFa/+EAQR3"
+          }
+        ]
+      },
+      "removal_blockers": {
+        "records": [
+          {
+            "workspace_id": "agent-33333333333333333333333333333333"
+          }
+        ],
+        "documents": [
+          {
+            "kind": "connection",
+            "doc_id": "conn-55555555555555555555555555555555"
+          }
+        ]
+      },
+      "expect": {
+        "request": {
+          "expected_wrapped_dek": null,
+          "bundle": {
+            "kdf_salt": "AAECAwQFBgcICQoLDA0ODw==",
+            "kdf_time_cost": 3,
+            "kdf_memory_kib": 65536,
+            "kdf_parallelism": 4,
+            "wrapped_dek": "PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3",
+            "key_epoch": 1,
+            "key_check": "5rUGbM521TKzuS6Uitj4fooqB4NA1lpK1pQfCY62+k0="
+          },
+          "records": [
+            {
+              "workspace_id": "agent-11111111111111111111111111111111",
+              "revision": 4,
+              "plaintext": "{\"payload_format\":1,\"sealed_for\":{\"provider_kind\":\"imbue_cloud_alice-example-com\",\"user_id\":\"8f2f1c0e-5a3b-4d7c-9e61-2b7d4c0a9f13\",\"workspace_id\":\"agent-11111111111111111111111111111111\"},\"ssh_private_key\":\"the key of notes\"}"
+            },
+            {
+              "workspace_id": "agent-22222222222222222222222222222222",
+              "revision": 9,
+              "plaintext": "{\"payload_format\":1,\"ssh_private_key\":\"the key of drafts\"}"
+            },
+            {
+              "workspace_id": "agent-33333333333333333333333333333333",
+              "revision": 6,
+              "plaintext": null
+            },
+            {
+              "workspace_id": "agent-44444444444444444444444444444444",
+              "revision": 2,
+              "plaintext": null
+            },
+            {
+              "workspace_id": "agent-66666666666666666666666666666666",
+              "revision": 1,
+              "plaintext": null
+            }
+          ],
+          "documents": [
+            {
+              "kind": "connection",
+              "doc_id": "conn-55555555555555555555555555555555",
+              "revision": 3,
+              "plaintext": null
+            }
+          ],
+          "sealing_key_check": "5rUGbM521TKzuS6Uitj4fooqB4NA1lpK1pQfCY62+k0="
+        }
+      }
+    },
+    {
+      "name": "remove_seals_every_part_under_the_default_key",
+      "about": "The account holds only the parts of Imbue Cloud records, so nothing stands in the way. The bundle the client's key came from is named, and no bundle is left. A part that names the row it was sealed for is sealed again as it is.",
+      "opening_keys_b64": [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "default_key_for_imbue_cloud_parts_b64": null,
       "new_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
       "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
       "bundle": null,
@@ -276,14 +454,14 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "ognB95uGIT6d+/qirEqi2jUVkxXQrNJVAJYxaZf07hT+fdjr3WpX1mHswl1mB7vhDxrHcgz/krO9GozeFL62cnABLt58UiIuBrVGI7PDDsqs7Nt+/A=="
+            "encrypted_secrets": "sO34oAOOsQUBbfMGez05EtGXfPyk6MYkXZwtr24P9C1lPW++tCM07XBPp9aSv2JoJXaKfY5E4kL0WSRuF/vYOq0A49+Dk3gvjNNNv+rR0Q8EHw+kewE/EDyMqQzeVvo6hQ/AzyE65Yo8uE2E0k3kHQ7hNe2XJbkH8W6EG6+2rWeGgalkwhpkTtQtAvCbDvweDE+MPWER/+DfHON97JDLfT+qtDfPUiXfwRaQxdN9YaYSeiDdnYiTGiZtSIpzqTxXZVNIhfXozbzbDM2jWASOGsIGXS2oAfh6rw2bKEmM9ceq53ewb6++YsjH7FGK9lLoiREXaUMtJdjrB/pfCw=="
           },
           {
             "workspace_id": "agent-22222222222222222222222222222222",
             "revision": 9,
             "provider_kind": "imbue_cloud_alice-example-com",
-            "state": "active",
-            "encrypted_secrets": "Ea/kOcdd8digJzM/BR5FGXTuMPNKXGRJgRuWZswi+lywNPbEvZxTKe0drArro0AmfAkayKERhyVjSFrQJpSHD3d8Gmw8H9uLLGlN/CzOCf5deGvgXZg="
+            "state": "destroyed",
+            "encrypted_secrets": "FyXqGkYywav9R3iMxP+NBSJdytiVKo5+Imxn2SoNZ5YNyjFibH5WZjfPKyvxxiCIXOxWddU7Y+QKsF3W/ZS88XBZmuRcgG9tfnegsUamLi6+a1M7VvE="
           }
         ],
         "documents": []
@@ -300,7 +478,7 @@
             {
               "workspace_id": "agent-11111111111111111111111111111111",
               "revision": 4,
-              "plaintext": "{\"payload_format\":1,\"ssh_private_key\":\"the key of notes\"}"
+              "plaintext": "{\"payload_format\":1,\"sealed_for\":{\"provider_kind\":\"imbue_cloud_alice-example-com\",\"user_id\":\"8f2f1c0e-5a3b-4d7c-9e61-2b7d4c0a9f13\",\"workspace_id\":\"agent-11111111111111111111111111111111\"},\"ssh_private_key\":\"the key of notes\"}"
             },
             {
               "workspace_id": "agent-22222222222222222222222222222222",
@@ -316,8 +494,10 @@
     {
       "name": "remove_is_blocked_by_what_only_a_master_password_may_protect",
       "about": "A workspace on the user's own computer, one that was destroyed and whose record still holds its backup credentials, and a cloud connection each stand in the way. The Imbue Cloud record does not.",
-      "held_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-      "default_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "opening_keys_b64": [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "default_key_for_imbue_cloud_parts_b64": null,
       "new_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
       "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
       "bundle": null,
@@ -328,21 +508,21 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "k8mKezZdwxl28Hz05ZuXGg0zE5cKuWK/QYbuL0uR71PuM6xGBW7zmFTVkCCj0SyzvYwvBFXb8GH5UwnUzLKsF9yrsttUSHT7tzVLM1GSyS2okEX9zw=="
+            "encrypted_secrets": "/NO8WtVvBbWlU33QL6t43JkApNShDjjCb9t93kF50xVR5GWRXRHp/whUgN8IkfJI2p7c+w4zHDiKfSYhGS18WJVC1r5eZMf1ZIW7X1m0dswECC21MQ=="
           },
           {
             "workspace_id": "agent-33333333333333333333333333333333",
             "revision": 6,
             "provider_kind": "docker",
             "state": "active",
-            "encrypted_secrets": "NrMyFnQBQ1OHiI0hno+Gen4iJY4eIpZ/gLbueMy3TC7iiKtwGv3O372w3IPZKFK60T1v0jUsmKfD4p0Hpmhx7YQyLgMmEjiFi7WJHJeI0mU3a4sib7Lkp6HHvbDs7w=="
+            "encrypted_secrets": "4JusmKdhpKQAVytsarv8YsLVjC9bpJf5C3dwgqpwE95MebMsFurU5h7WsqasvmblcJdcDLVX2OOYuNLa9o58knYEqLB+go+WhmotYaHQl9mZv+8G4Ms3VX71qOWylg=="
           },
           {
             "workspace_id": "agent-44444444444444444444444444444444",
             "revision": 8,
             "provider_kind": "lima",
             "state": "destroyed",
-            "encrypted_secrets": "kiV6A1LCx45b4GwRZKHWbBq7I9K0mg+g4+Rkp/iW97D6J1v0pKFhwCN8N6WRPtyX0qf4FBelIAPQ3m61h63i+Hn55nhEpSyeeXEPA+8r+xj2o4gOfvi/ntXR7N19VA=="
+            "encrypted_secrets": "zzgJwWcQ5o/zh5aRAukcSeBzMbUGHENPkjNGEOUzjcHluVXybZyXnTLztPrLMcjcRfHyk9AaBXWwRNNnZce3jkmZTQhFqxKhZECZfoFD5wtypATSSquEWmEDc7wozA=="
           }
         ],
         "documents": [
@@ -350,7 +530,7 @@
             "kind": "connection",
             "doc_id": "conn-55555555555555555555555555555555",
             "revision": 3,
-            "encrypted_payload": "NDCc/bAnvcxxzHMPJNzURg3s/+EXnTkOuoy9a035aVHnlSOonM1LS4X9M2BXIqZpt09BdOj2cu1wVd+Bq0VMM9xEKpPYFObCWFQvwBzdoLlq0Ov9"
+            "encrypted_payload": "0damKnXKOkhASYS4IGgN2KfDW+NsUDtKEWSJFxmoZSyJxIr+Vtdfj/5XdpyMkJSeyxBvej9gjLAfVzFs13W8bGNyYMQB7A9qn9YSqVxwsWbplEsy"
           }
         ]
       },
@@ -375,10 +555,53 @@
       }
     },
     {
+      "name": "remove_is_blocked_by_a_part_sealed_for_a_workspace_on_another_provider",
+      "about": "The listing names both records as Imbue Cloud records. The second one's part says, inside what is encrypted, that it was sealed for a workspace on the user's own computer. The listing's field is the connector's to answer, so the part stands in the way.",
+      "opening_keys_b64": [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "default_key_for_imbue_cloud_parts_b64": null,
+      "new_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
+      "bundle": null,
+      "listing": {
+        "records": [
+          {
+            "workspace_id": "agent-11111111111111111111111111111111",
+            "revision": 4,
+            "provider_kind": "imbue_cloud_alice-example-com",
+            "state": "active",
+            "encrypted_secrets": "xwiCF+RgtjB41973xbsulGsWBoKl2Ho9QX3XS9dXJxIlD0dJXApsVTM+gKCZHw6FIaT09xW4jTYFJ+qiGO9xc67Wk3GvKe5gaY5iPIy/5QTAeq9urwYVxf1ZocQl6iCkj5AXCsLSGhJPastRT4Vdfuvb88SBsKTySVn79yjDImdCq4KzBDBkHuNguP/r9MXZOLi3SG64W5X/onU0/lTWgXtLe8+Q5HlfrCYq2r9CTEdu/37BfuJycB4GBOUUiSy3HjDdk1hzg0yyx6UVSMZ9G5gdrGawJ3JnyvoOwcM6M2b53CS8vYeQxAIJy0dATgBbuuVEjZkBWWBw4dArcQ=="
+          },
+          {
+            "workspace_id": "agent-33333333333333333333333333333333",
+            "revision": 6,
+            "provider_kind": "imbue_cloud_alice-example-com",
+            "state": "active",
+            "encrypted_secrets": "jXNPCqQHX6zDS9Jyipt8STGYuew46s8iROQNsPDabCJAO/28144Gs5zqnXI3fDzADl6MHaVpMox90cNvrsnpJeySPvlQtJtznpicfXPBJ3gwfH/ot4mNJ/qCXwHbRZ80hvN+KVKMQGsky5vsPLhYHhax3o2Yk5OPHrNeFxxDw3i+n3WM7ZUTW7cqIFYrLMbv6XxbN0H7o/iWtTWlx1DZMBA3j/5tt9JjeMOdwEaBC1MFIVdeb1V6eD8hN6hBrTf9jWtcvUfzQX6cNVIw6PuikGgxOI65cKTFrp1ALjNrk74+kcyeFlYxWe4="
+          }
+        ],
+        "documents": []
+      },
+      "removal_blockers": {
+        "records": [
+          {
+            "workspace_id": "agent-33333333333333333333333333333333"
+          }
+        ],
+        "documents": []
+      },
+      "expect": {
+        "request": null
+      }
+    },
+    {
       "name": "remove_is_blocked_by_an_imbue_cloud_record_that_holds_the_keys_of_the_users_own_storage",
-      "about": "Each record is an Imbue Cloud record. The first backs up to Imbue Cloud's own storage and does not stand in the way. The second backs up to storage of the user's own, and the third did before it moved to Imbue Cloud's and still holds those credentials, under the default key, so each of them does.",
-      "held_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-      "default_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "about": "Each record is an Imbue Cloud record. The first backs up to Imbue Cloud's own storage and does not stand in the way. The second backs up to storage of the user's own, and the third did before it moved to Imbue Cloud's and still holds those credentials, so each of them does.",
+      "opening_keys_b64": [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "default_key_for_imbue_cloud_parts_b64": null,
       "new_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
       "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
       "bundle": null,
@@ -389,21 +612,21 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "F9hIZ75nrynzOdgOxpQDIYRce/99UTuSB6fgqr4XLkgsVRzj0I6QsKMhgDyvurCykHxy3M5TPueNi+myBeVRvCPEnyhw1H5p4Pa+Hf6Vw3Jbf63k/nxavOq4Nmwi7y/iVyHE41OL3TugzMB/9Ghzqa89qcmhSQXeRgbhBrq9Wig6nmDvtXhHoIHsX7VGdzz5+xi5VYA+l6Y/bWHHJB6jcHlzHX04QZnO09gF8xIGTROYH6E5vGycZBJe6Hp+iN32TXS+w7iGClnl0WiUFYPLOgHz/92Fnyu9taSzimclOEEyfSNhAPu7tT9iybYABH5E5ocrWGlSOgDNhRk1+1lGl1lzVdELMN3qWRZ0N6waIcFRkTtSWrM8ohvx7U9jPzDOgvgx1TDPSwJsdmO0"
+            "encrypted_secrets": "p9zzy6SEiDELW1L0NdcMUQ0+UjAcxGQLL9atb6OmV6SpT62JMnVsnqRC8IJRYn1cOxl54hlp2NdpqAdUULMpJ+D7UQ8gHjojjQfF5IwLND7GV4SoyCWiIjgrcXzPqVdB+Xbn+FGtcgBVYkRcfnwl1a8F1Qj1Jnpn6GwH+gBYRbbVLLgVJ50vW4iG/MxeX19QftO3PGLmQajXkMN3T96TeNFBil+GL8hj3FA/egj7S7cgCyaVJwQMyLALPbhQuUB9kbV3AvrLWO/G6sCh6mdYrjMM/xrYxBac1P5bAIt/KuXwwpQUow0kv6+9+qYhoKvE10b44kOZzC2buKNrzOHSry3NQXOjMW4y9UdePDVS66pQ+sbzx8ijueRMl0lulXhEoQNFAo9OAddJojYR"
           },
           {
             "workspace_id": "agent-88888888888888888888888888888888",
             "revision": 2,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "G+llrROpAXIqedBvnO1JcQlsNHn8oSGOBA7EKAqnvj8nqsuLjtwWKUaRG0W0W1IfDlHWUodDPi3Gr/2Pmc1AT/rZjH6+FslmRINpiZeYBaPC44acBdfiiju1BsO92Tv76q2gUYSsUtB93ZKFGUsx5igxCLXoaczt1//bOwy/Jk7ADtO+nBAtirWYoY91A8e3bu1pXEB97bPjh8hKy9xM++HgeMP/SM/1xs6h10t59sBFUUBcAhT/j60apWG74y0="
+            "encrypted_secrets": "YV2x4Fl2j2hu/MfPfKIQfeXcXsxyu7xSAE4fLq9wFIxPm86padJKH3M60FPtECYZTlkm29dnXy6Jd5VvuO4gQEfPj6PCqZ2dqkWRCu96LX+1VAAMxvEvmZQRUYRRuEgYPfDu0rN5ZSC2xHh2uj95yztnFB08dQCYOL7/jyBabq0NfMHu8jxt7eWlD/lrQdDmuzq7Achb9st2L6YZc/KkzPtCLh0ZzHFpfYg6v2s2+Vn/7hgxhgFWFtYit/LHwc8="
           },
           {
             "workspace_id": "agent-99999999999999999999999999999999",
             "revision": 5,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "destroyed",
-            "encrypted_secrets": "zhqNZ1QMNCDxkZMgSdgoYQO7l2UDT+I6zKgdhz0HU7FZUZahiovTxME/DSO7n7HBV/BudVCxUXFL3EN+OoaC51385URRax/+tj3EoobY0Fn4ccGM/Ex9jzEbd4jMaQZ2Uhl9pY99ZoUrYongLHrtGjOhFx0YYWA2efzL0ZtkrlR3M+GrfWr5zME3NYe3n8Lis6Ll8TKZgOd3e37NgKC+MHlWfV60zoLe7Opj12WE0CFFqzJH1eEK7GUB5cggyapv9FQ3jaabLBoPbtA1flbpaNx4VqHg5NZsB8tJhUjKM56Hffat6ee+N/LckluIny7xZkYjP06Fuhgz97z9vCnU772BxH5rTdzhJF2CBdmnptezz+oRUi49JgoR3SXimUtsq5ebsT5/Fmx9aDIRBovvA2meg2x+Wj7aJqiFvQsZKskkbJD5CatP0BJcMrgaV1FOpVkKlIoRZk5hHOrazRm8BVZzSBeCK+ubiTklh9P3GxlYDsnOlZSshehiPc+vuZx1FBLMMBWw1qId9xD68+uZiNFmTpENV+3ZJSaYs6QPp9kRJc6lwj7OuuCbEBTs9k6aRrVqYZS8w9AjZJq9lg3faqDh2ubTU3BLMKIS5n74x//Bf1uXyahFrxmybSL5wGucJEV4vkUAjFNPrQhj"
+            "encrypted_secrets": "JUEPqmCQ8CnYBnQ+Ltk+TqSQ6EYVRLxSv6cF68STODf6lwbcHmDqBTJpgdoJ2lp+cahf7Jy6W23cRcUaLwXVm2jd2+16i8+pzBVq2faNoAtIyYigx9rfxkyzWdlMyZdKbT7MdOjVltRIOCGThJ3oUz31PuoJ9fxwcg4fZcE/wJqqPh4aFfFTOd0+h188vs+DcPFfctkGCPUNj/tbQu9NveVQ4FypzLtpIxhcdrmytmetgP+FH1nXs+taaHQ0UkscBiSA8/oSfsABM9d8D33yBJKsBHSPfOlYfaeiblE9xnlJQ/PAvj3Y2e3/O7ypI4onAt0WLQs1UaAKqTWQvtpcepfqQjB0TAfb6OLHZKjIQc8hkgxId0nEGOewgSXdKAqqxJytU49Jtk6Z6hWHFxOAvR1a5C7QC1EG10c+2E6RldMkvQZk4Bn1jHIwBQ6mQqhMzS1xy5LrNEqwz1TbaRYCmM47POb58wcH8KJZFHWnIlPq6l8mDa/AhJHS+1l5a2+8JUl2moYqs+Ehp/VhV4+SfTT4LzUTG2n7Tl2yUo+/4v8R8zZSQIMNZwgC16S+Z2eF9PIML4qcARCkqJppelGyW6VtvPFZQGgyu3WJPspAQ0Ymi7b1VTaaBTag8zAM0h37GZMOpnJu4l9bJ5Rm"
           }
         ],
         "documents": []
@@ -426,8 +649,10 @@
     {
       "name": "remove_is_not_blocked_by_an_imbue_cloud_part_the_client_cannot_open",
       "about": "The second record's part holds the keys of the user's own storage under a key the client does not hold. The client cannot tell what it holds, so it does not stand in the way: it is listed with no new blob and left as stored, under a key that is not the default key.",
-      "held_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-      "default_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "opening_keys_b64": [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "default_key_for_imbue_cloud_parts_b64": null,
       "new_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
       "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
       "bundle": null,
@@ -438,14 +663,14 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "8sZNjAiYjdfM9UmdmL1bgWxWmIjJ1QxR/OxvqYuBXMxQkgFrK3vp8qujbVzpyOfSRTGnqCYtGbZEayMQqcC2EAmHpS70xsALSlqi6JFkObQMB+vN06etQPr7TFgFQJSTfewps6cXaltEOLAD+2dwYqR/dBsTapwjwjtm4sZ3/VTfTpClKl+u4P4Sy6nR+kw3ercIOqxvPbbS/Du1QWOhvNo415jhCMfmCIdt4D4jdw0PGW/ls5yRFC9P7nFJlntdnFToLPq97n7hImRHg1CNgeR7x31BXaNLYdkVu88/HBrleE8SVixYIDZXwz7fOMR+j0jmlIglsjYMTdLZe8+4ZFnH2q85nnilYyOCeitcvQuVssOr8a74COz39m7pAux6YlXa2SwTtTtsEdna"
+            "encrypted_secrets": "iC1NXuavdhCVNj32k4ACnZOeaqHppAxBiqMzoq3qcJSEcSC6JG44zF1ndmrWxVtdNR7TOlaozjsI7bC83r6jslP25lLDTRKXJbMBhNMuhOVrf87WtIwanJC/Fyt+g9MzPlbZB8xf5qiSDUbJbemN0q+VKkv9K0VYR9usm9oOwR8xGVT9CJH+FxlPjWM7KGQN2IQSq2q+PDNsJW9pM7GNdDVQHnzfoQPIp4wDCXLHLfb9T5tjcPHZYo1TvLoJpuX/aluPPn/Wms+fXug1RgS0cmupZuOREe6TRyWpYIf2UWWrN1toUi+2GIptkmKDfM7GkKNL5MhbMDUZFFs2Jobls8SmDcgVQPH7jiv3C+HI8hxg/CnWbmeeMhe6H3xuVwegXpp3LSczABZU6j5p"
           },
           {
             "workspace_id": "agent-88888888888888888888888888888888",
             "revision": 2,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "MTEyYPY2qJvSFHM6fwTrpmZUYAjpmWx8FjIrGiiuhUbhIJ3ZSo4MyehxWuZtDlnwe0nB+EFzGNTsjAkAN8BQq/K9kAINnu5RwO9ZmkDXPInQFzhL3j0h4EYIcAhN5y+kU1jxgoSZ2+yt9J4UGxIFSxHkzPmLUhxkLpZjJryXHX4a40Hpa9Y/4dSyDQXf/VroK2kl1S3ueZJ+aingDhHLsM1GkTTTEYGhDWR/cyP03NdFYYvbuJW7UGInq8yJP0c="
+            "encrypted_secrets": "9npybHY0fR1ru/9bCEWWfylXAqCTOYow7+12REkIkzFMisQZFCkP0gV/6XWBgGlqj+a2xlyC8uEvVmpkf7tJSm6uMxiGLgLMyjmCWd7YAWWvwk6IXwndl9fshuaRWhvPg4lDlGTMYfKUnfo7mrssQpFv6BDVCnhoVeVnwhZRTuo+zV58MLKVcQWL7XoFTvR/k0UmEa48W67Fva6DPXumAmMn7uRZGlFGra1ZeHTqQuYr6xRQPWaRgpAadR6sDCY="
           }
         ],
         "documents": []
@@ -477,9 +702,11 @@
     },
     {
       "name": "a_new_key_for_an_account_that_keeps_its_master_password",
-      "about": "Every blob the held key opens is sealed under the new key. The default key is tried on the part of an Imbue Cloud record alone: the part of another record and a document's payload that are under the default key are not opened with it, and are left as stored.",
-      "held_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-      "default_key_b64": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+      "about": "Every blob the held key opens is sealed under the new key. No other key is tried: the part of an Imbue Cloud record and a document's payload that are under the account's default key are left as stored.",
+      "opening_keys_b64": [
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+      ],
+      "default_key_for_imbue_cloud_parts_b64": null,
       "new_key_b64": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=",
       "expected_wrapped_dek": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7",
       "bundle": {
@@ -498,21 +725,14 @@
             "revision": 4,
             "provider_kind": "imbue_cloud_alice-example-com",
             "state": "active",
-            "encrypted_secrets": "cwh23JrNptD9Mpx+rgRu7+oY9jlpLLSHeWKfHpvHnTFQ3ELm76bI4wK/1GMoEEgXCUL6Gm7yDxJVI+xgX48x+tkg4An4PGoKYM+yv8SS9GKkZ19lFw=="
+            "encrypted_secrets": "P0ehplUIQn/FplC2O6IJzGl2FNwpI4cGVsja2znJYIo1E+2Q5s/PKESJL1WjNzzv/P5TLxkhaO9CHyHQSklth2QY7WgTdB5+AQQViXPFJ8fSuEeD7w=="
           },
           {
             "workspace_id": "agent-33333333333333333333333333333333",
             "revision": 6,
             "provider_kind": "docker",
             "state": "active",
-            "encrypted_secrets": "CkDaTlJJ0Dr/JYVwKJNmNc8VkzREk+8L/4EGw1cFANul+VYkWQQ5mlXl7WJuQy3NdVXBgY62L3MbHwCknTS/w44Xr6K/hNHuFKQcAGyuenaaNVviX5+FBqFrTGs05Q=="
-          },
-          {
-            "workspace_id": "agent-44444444444444444444444444444444",
-            "revision": 8,
-            "provider_kind": "docker",
-            "state": "active",
-            "encrypted_secrets": "7UmKGCHKkX9yWasNaHn+kJDBKBZBOSCGOI49FKv7xzkFGSFYY+D93cB0PkPDx4xc+mtHrYsy54rPce9FkQajSPEJucdmGGTxRy3EbcjkS8rvnzj6Zv9n/3fqUfJD9g=="
+            "encrypted_secrets": "YILWjlY8Il+A2YAPyfwRRmTaL3qoGdGLNCSvNLdHhJjuP7XGscRL8GbSWuIrG7aBhlPXokiOxQkqZKiXooHcW323KScXbFnKYNy3LAkIPKKrn53jRts4UbtGAm2nKQ=="
           }
         ],
         "documents": [
@@ -520,13 +740,13 @@
             "kind": "connection",
             "doc_id": "conn-55555555555555555555555555555555",
             "revision": 3,
-            "encrypted_payload": "AFGvufN6Mopwwl0A5yBgdj7uIyKT0rw4YOO6zydmiLKUfgsZu8q2D/yml3gG6erEhpN3qXTOgX2sbX8Nf3TA9kPkW0rYC9KWAixziyJvD/qXOdx+"
+            "encrypted_payload": "yM/q09wN84X8eMPGsxIpMvk8cwO838xcaQyfSPbQvodnNXfhlIHZdZK5RFRKEJ+XLVvhmgddQggr0UTsk5F2wMJCZwJj1LEXb+IvuTf3XzvyLJRI"
           },
           {
             "kind": "connection",
             "doc_id": "conn-66666666666666666666666666666666",
             "revision": 1,
-            "encrypted_payload": "K4nwvm7swHIhvxvwNKKI7kW4Nb4LseWEK4osEKbAV42WUG2dAAUQT6TONJGNT6uaRrKjOWhoFt0u+mjw4rvt7lIFowhmL195SqYyo387ExSN/Kx7"
+            "encrypted_payload": "mF/uph9ptsu4zcNPJCZ5WRWkncpa2i9s38U7daqOnr3Ak7Pnrpb50l1lflYoNYMZtjhR/V/S/eapUH9Qaoohn6QwKjRk8gWY/MVWu8wFrrBOEuPe"
           }
         ]
       },
@@ -534,9 +754,6 @@
         "records": [
           {
             "workspace_id": "agent-33333333333333333333333333333333"
-          },
-          {
-            "workspace_id": "agent-44444444444444444444444444444444"
           }
         ],
         "documents": [
@@ -566,17 +783,12 @@
             {
               "workspace_id": "agent-11111111111111111111111111111111",
               "revision": 4,
-              "plaintext": "{\"payload_format\":1,\"ssh_private_key\":\"the key of notes\"}"
+              "plaintext": null
             },
             {
               "workspace_id": "agent-33333333333333333333333333333333",
               "revision": 6,
               "plaintext": "{\"payload_format\":1,\"restic_env\":\"export RESTIC_PASSWORD=caf\u00e9\\n\"}"
-            },
-            {
-              "workspace_id": "agent-44444444444444444444444444444444",
-              "revision": 8,
-              "plaintext": null
             }
           ],
           "documents": [

@@ -16,6 +16,7 @@ from imbue.minds.desktop_client.app_install import AppSource
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
+from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import add_modal_connection_for_test
 from imbue.minds.desktop_client.conftest import associate_hosted_workspace
 from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
@@ -435,15 +436,23 @@ def test_landing_extras_render_empty_state_for_a_minimal_app(tmp_path: Path) -> 
     assert isinstance(payload["has_restorable_workspaces"], bool)
 
 
-def test_landing_extras_report_only_the_asked_accounts_locked_state(tmp_path: Path) -> None:
-    """The sync-unlock banner is the window's: another account's locked state and the device answer nothing."""
+def _device_with_two_accounts(
+    tmp_path: Path,
+) -> tuple[FakeImbueCloudCli, ConnectionStore, MultiAccountSessionStore, str, str]:
+    """A device signed in to two accounts, each with the email its user id's first eight characters name."""
     cli = make_fake_imbue_cloud_cli()
-    locked_user_id, other_user_id = (str(uuid4()) for _ in range(2))
-    for user_id in (locked_user_id, other_user_id):
+    first_user_id, second_user_id = (str(uuid4()) for _ in range(2))
+    for user_id in (first_user_id, second_user_id):
         cli.add_account(user_id=user_id, email=f"{user_id[:8]}@example.com")
     data_dir = tmp_path / "minds"
     connection_store = make_connection_store_for_test(data_dir, cli)
     session_store = make_session_store_for_test(data_dir, cli, connection_store=connection_store)
+    return cli, connection_store, session_store, first_user_id, second_user_id
+
+
+def test_landing_extras_report_only_the_asked_accounts_locked_state(tmp_path: Path) -> None:
+    """The sync-unlock banner is the window's: another account's locked state and the device answer nothing."""
+    _cli, connection_store, session_store, locked_user_id, other_user_id = _device_with_two_accounts(tmp_path)
     lock_account_for_test(connection_store, locked_user_id)
     client, _app, _auth_store = build_desktop_client_for_test(
         tmp_path,
@@ -466,6 +475,34 @@ def test_landing_extras_report_only_the_asked_accounts_locked_state(tmp_path: Pa
     assert locked_emails_by_asked_account[LOCAL_PROFILE_USER_ID] == []
     # No account parameter reads as the device, which has nothing to unlock.
     assert no_param_payload["locked_account_emails"] == []
+
+
+def test_landing_extras_name_the_asked_account_when_its_master_password_was_removed_elsewhere(tmp_path: Path) -> None:
+    """The notice is the window's, and such an account is not asked for a password the connector no longer stores."""
+    cli, connection_store, session_store, removed_user_id, other_user_id = _device_with_two_accounts(tmp_path)
+    removed_email = f"{removed_user_id[:8]}@example.com"
+    record_store = session_store.record_store
+    assert record_store is not None
+    protect_account_for_test(cli, connection_store.paths, removed_user_id, removed_email)
+    cli.reset_master_password_as_support(removed_email)
+    record_store.reconcile_key_bundle(removed_user_id, removed_email)
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        session_store=session_store,
+        connection_store=connection_store,
+        paths=connection_store.paths,
+    )
+
+    extras_by_asked_account = {
+        asked: json.loads(client.get(f"/ui/api/create/landing-extras?account={asked}").get_data(as_text=True))
+        for asked in (removed_user_id, other_user_id, LOCAL_PROFILE_USER_ID)
+    }
+
+    assert {
+        asked: extras["master_password_removed_account_emails"] for asked, extras in extras_by_asked_account.items()
+    } == {removed_user_id: [removed_email], other_user_id: [], LOCAL_PROFILE_USER_ID: []}
+    assert extras_by_asked_account[removed_user_id]["locked_account_emails"] == []
 
 
 def _landing_extras_with_finished_destroy(

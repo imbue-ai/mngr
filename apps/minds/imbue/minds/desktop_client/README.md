@@ -279,8 +279,10 @@ they draw from the `/ui/ws` channel's ``workspaces`` frame: each live owned entr
 
 `/ui/api/accounts/<user_id>/master-password` (`ui_api_master_password.py`, requires the session):
     One signed-in account's master password (see "The account's key and its master password" below).
-    `GET` reads where it stands on this device, with no request to the connector: `{"state", "removal_blockers"}`, where `state` is `NOT_SET`, `SET` or `LOCKED` (set, and yet to be entered here), and `removal_blockers` lists, for `SET`, what stands in the way of removing it, each as `{"kind", "id", "name", "is_destroyed"}` with `kind` one of `CONNECTION`, `WORKSPACE`, `DOCUMENT`.
-    `POST .../set`, `.../change` and `.../unlock` take `{"password"}`, exactly as typed, and `POST .../remove` takes no body.
+    `GET` reads where it stands on this device, with no request to the connector: `{"state", "removal_blockers"}`, where `state` is `NOT_SET`, `SET`, `LOCKED` (set, and yet to be entered here) or `REMOVED_ELSEWHERE` (this device knows the account to have one, and the connector answers that it has none), and `removal_blockers` lists, for `SET`, what stands in the way of removing it, each as `{"kind", "id", "name", "is_destroyed"}` with `kind` one of `CONNECTION`, `WORKSPACE`, `DOCUMENT`.
+    `POST .../set`, `.../change` and `.../unlock` take `{"password"}`, with nothing trimmed from it, and `POST .../remove` and `.../confirm-removal` take no body.
+    A key is derived from the password's Unicode NFKC form, so the same password unlocks however its characters were typed.
+    `.../confirm-removal` has this device follow the connector's answer that the account's master password was removed, which it never does by itself (see "The check of the key" below).
     A write that completes answers 200 with the status after it, in the shape of the read.
     One that is refused answers `{"refusal", "error", "removal_blockers"}`: `PASSWORD_TOO_SHORT` (400, a new password of fewer than 8 Unicode code points), `WRONG_PASSWORD` (403), `LOCKED`, `KEY_NOT_CURRENT`, `ALREADY_SET`, `NOT_SET`, `REMOVAL_BLOCKED` and `BLOBS_KEPT_CHANGING` (409), `DAMAGED_KEY_BUNDLE` (422), `REQUEST_FAILED` (502) and `DEFAULT_KEY_UNAVAILABLE` (503).
     `removal_blockers` is filled for `REMOVAL_BLOCKED` alone.
@@ -388,16 +390,24 @@ It reads the stored bundle and acts only on a read that succeeded:
 | The connector stores | This device holds | What the device does |
 |---|---|---|
 | No bundle | No mirror | The key file is made to hold the default key, replacing a key that differs. |
-| No bundle | A mirror | The password was removed or reset elsewhere: the mirror is deleted and the key file made to hold the default key. |
+| No bundle | A mirror | The connector answers that an account this device knows to have a master password has none. Nothing on this device is changed, and nothing is sealed for the account, until its owner has said which it is to be. |
 | A bundle | No mirror | A password was set elsewhere: the key file is deleted and the bundle mirrored, so the account is locked here. |
 | A bundle | A mirror and the bundle's key | The mirror is replaced when it differs (the password was changed elsewhere). The key stays, and nothing is asked. |
 | A bundle | A mirror and another key | The password was set anew elsewhere: the key file is deleted and the mirror replaced, so the account is locked here. |
 | A bundle | A mirror and no key file | The mirror is replaced when it differs. The account stays locked here. |
 
 Whether a key is the bundle's is read from the bundle's check value, and for a bundle that carries none (one a released desktop stored), from the mirror's wrapped key being the stored one.
-The default key is fetched once per run of the app and kept in memory.
-Until it has been fetched in a run, the device reads with the key file it holds and seals nothing for an account with no master password, and what it owes stays owed.
+The default key of an account with no master password is fetched once per run of the app and kept in memory.
+Until it has been fetched in a run, the device reads with the key file it holds and seals nothing for such an account, and what it owes stays owed.
+An account with a master password has no default key fetched for it.
 A device never uploads its mirror, and writes one only from a bundle the connector accepted or answered.
+An answer that does not say whether a bundle is stored is a read that failed (`ImbueCloudCli.sync_bundle_pull`).
+
+**A removal the connector answers is not followed.**
+No bundle beside a mirror is what a removal on another device, a reset by support, and a connector that is mistaken or dishonest all look like from here.
+The connector is the one party a master password keeps out, so this device does not act on its word: it keeps its key file and its mirror, seals nothing for the account (`is_master_password_removal_unconfirmed`), reads the account's status as `REMOVED_ELSEWHERE`, and names the account in the home page's extras (`master_password_removed_account_emails`), where the page shows a notice.
+A stored bundle that comes back ends the state with nothing lost.
+The account's owner ends it otherwise, in the account's card: by confirming the removal (`confirm_master_password_removal`, which holds the default key), or by setting a master password again, which tries the kept key on every blob, so that what the one before protected is kept.
 
 **A default key that stops being current.**
 An operator can replace the secret the connector derives every default key from, which replaces every account's default key at once.
@@ -412,11 +422,11 @@ It does so for an account with no master password, in two places, and each time 
   A part that still does not open is under a key this device cannot have: until the connector's sweep has reached the account, that is the previous default key.
   It is left as stored, what the device owes it stays owed, and the key is not fetched again for it until its record's revision or the held key has moved.
 
-An account with a master password holds the default key for the read below alone, and fetches it again at the next run.
-
 **Setting, changing, removing and entering** a master password are in `master_password.py`, behind the routes above.
 A set makes a new random key and sends one rekey (`sync rekey`) that replaces the bundle and every sealed blob together, built from the connector's own listing (`sync sealed-blobs`) and built again, up to three times, when a record moved meanwhile.
-It opens the blobs with the default key, which it fetches from the connector for each request it builds, as a removal does, never one this run remembers: a key a rotation replaced would open none of them, and each would stay under the default key.
+It opens the parts of the account's Imbue Cloud records with the default key, which it fetches from the connector for each request it builds, as a removal does, never one this run remembers: a key a rotation replaced would open none of them, and each would stay under the default key.
+The default key is tried on nothing else (`DefaultKeyForImbueCloudParts`): the connector derives it, so a document's payload or the part of another record that is under it is the connector's making, and sealing it under the new key would make it something every device trusts.
+Such a blob is listed with no new blob and left as stored, and so is the part of a record the listing names as an Imbue Cloud record where this device's discovery places the workspace elsewhere, or where the part names another provider as the one it was sealed for.
 A change wraps the same key under the new password and replaces the stored bundle only while it is still the one that key came from, so the account's other devices keep their key.
 A removal seals everything under the default key again, and is refused, naming what stands in the way, while the account holds a cloud connection, a record that is not an Imbue Cloud record and carries an encrypted part, or an Imbue Cloud record whose part holds backup credentials for storage of the user's own, destroyed ones included.
 A rekey names the key its blobs are sealed under (`sealing_key_check`): the key of the bundle a set stores, and the default key of a removal.
@@ -447,7 +457,19 @@ A record the connector answers was written by a newer app becomes read-only here
 The record store keeps, in memory, how long each workspace's owed write has been failing: after five minutes the workspace's row in the `workspaces` frame carries the reason as `record_sync_failure`, until a write succeeds.
 A connector that cannot be reached is not counted.
 
-A device with a master password that cannot open the part of an Imbue Cloud record with the account's key tries the default key on it (a desktop from before the default key can leave such a part), and on nothing else.
+**The record a sealed blob names.**
+A sealed blob names, inside what is encrypted, the row it was sealed for (`sealed_blob_binding.py`): a record's part names the account, the workspace and the provider the workspace was on when the part was first sealed, and a connection's payload the account, the document's kind and its id.
+The connector cannot read or make a blob under a master password's key, but it could answer one on another row, so a blob that names another row than the one it was found on is unreadable, and is left as stored.
+The provider a part names is set by the client that first seals the part and kept by every later write, and a part that names one that is not Imbue Cloud stands in the way of removing a master password, whatever the record's own field says.
+This device first seals a part for the provider its own discovery places the workspace on, and for the record's field only where it does not know the workspace.
+
+**The provider a record is judged by.**
+A record's `provider_kind` is plaintext the connector answers.
+Whether a part may be sealed or read with no master password is therefore judged by the provider this device's own discovery places the workspace on, where it knows the workspace (`discovered_provider_kind_of`, wired in `cli/run.py`), and by the record's field only for a workspace it does not know.
+Discovery places a workspace by its live snapshot and, for one the snapshot lacks, by the last complete listing of the workspace's machine, which is kept on disk (`BackendResolverInterface.get_discovered_provider_name`).
+So a workspace is still placed before the first discovery of a run of the app, and while its provider cannot be reached, as when Docker is not running.
+With no master password a part the sealing rule excludes is not read at all, and with one no key but the account's own is tried on a part.
+What a workspace's backups answer of the same rule (`GET /api/v1/workspaces/<id>/backups`: whether they can be restored from this computer only, and whether a master password is asked for) is judged by that provider too (`provider_kind_a_part_is_judged_by`).
 
 **The question backups raise.**
 A workspace that is not on Imbue Cloud, backed up under an account with no master password, keeps its backup credentials on this device alone: nobody can restore its backups once the device is lost.

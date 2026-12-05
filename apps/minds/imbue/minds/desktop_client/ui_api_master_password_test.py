@@ -69,7 +69,7 @@ def test_setting_a_master_password_answers_the_status_after_it(tmp_path: Path) -
     assert client.get(_BASE).get_json() == {"state": "SET", "removal_blockers": []}
 
 
-def test_a_password_is_taken_exactly_as_typed(tmp_path: Path) -> None:
+def test_nothing_is_trimmed_from_a_password(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     client, _paths = _signed_in_client(tmp_path, cli)
     password_with_blanks = "  spaced out  "
@@ -77,6 +77,24 @@ def test_a_password_is_taken_exactly_as_typed(tmp_path: Path) -> None:
     assert client.post(f"{_BASE}/set", json={"password": password_with_blanks}).status_code == 200
 
     assert unwrap_bundle_json(cli.sync_bundle_by_email[_EMAIL], SecretStr(password_with_blanks)) is not None
+    assert client.post(f"{_BASE}/unlock", json={"password": "spaced out"}).status_code == 403
+
+
+def test_a_removal_the_connector_answers_is_read_as_such_and_followed_once_it_is_confirmed(tmp_path: Path) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    client, record_store = _signed_in_device(tmp_path, cli)
+    paths = record_store.paths
+    key_before = protect_account_for_test(cli, paths, _USER_ID, _EMAIL)
+    cli.reset_master_password_as_support(_EMAIL)
+    record_store.reconcile_key_bundle(_USER_ID, _EMAIL)
+
+    assert client.get(_BASE).get_json() == {"state": "REMOVED_ELSEWHERE", "removal_blockers": []}
+    assert load_dek(paths, _USER_ID) == key_before
+
+    confirmed = client.post(f"{_BASE}/confirm-removal")
+
+    assert (confirmed.status_code, confirmed.get_json()) == (200, {"state": "NOT_SET", "removal_blockers": []})
+    assert load_dek(paths, _USER_ID) == cli.default_key_of(_EMAIL)
 
 
 def test_a_new_password_that_is_too_short_is_refused_by_the_backend_itself(tmp_path: Path) -> None:
@@ -269,7 +287,7 @@ def test_every_route_requires_the_windows_session(tmp_path: Path) -> None:
     )
 
     assert client.get(_BASE).status_code == 401
-    for operation in ("set", "change", "remove", "unlock"):
+    for operation in ("set", "change", "remove", "unlock", "confirm-removal"):
         response = client.post(f"{_BASE}/{operation}", json={"password": _NEW_PASSWORD})
         assert (response.status_code, response.get_json()) == (401, {"error": "Not authenticated"})
     assert cli.sync_bundle_by_email == {}
@@ -294,11 +312,11 @@ def test_every_route_refuses_an_agent_on_this_machine_which_calls_over_the_local
         client.get(_BASE, environ_base=over_the_local_socket),
         *(
             client.post(f"{_BASE}/{operation}", json={"password": _NEW_PASSWORD}, environ_base=over_the_local_socket)
-            for operation in ("set", "change", "remove", "unlock", "decline-local-backups")
+            for operation in ("set", "change", "remove", "unlock", "confirm-removal", "decline-local-backups")
         ),
     ]
 
-    assert [response.status_code for response in responses] == [403] * 6
+    assert [response.status_code for response in responses] == [403] * 7
     assert all("in the app's window" in response.get_json()["error"] for response in responses)
     assert cli.sync_bundle_by_email == {}
     assert minds_config.get_is_master_password_declined_for_local_backups(_USER_ID) is False
