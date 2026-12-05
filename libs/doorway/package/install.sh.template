@@ -6,6 +6,8 @@
 #   _dw_channel                the suite of it to follow: stable, beta or alpha
 #   _dw_local_package          the path a package was uploaded to, or nothing
 #   _dw_local_package_version  the version of that package, or nothing
+#   _dw_version                the release to install from the repository, or
+#                              nothing for the newest version the suite lists
 #
 # It carries the public key of each repository, and writes the one the machine
 # is to trust with the entry that names the repository to apt.
@@ -18,8 +20,11 @@ export LC_ALL
 : "${_dw_channel:?the channel to follow is not set}"
 _dw_local_package="${_dw_local_package:-}"
 _dw_local_package_version="${_dw_local_package_version:-}"
+_dw_version="${_dw_version:-}"
 
 _dw_sources_file='{{ apt_sources_file }}'
+# Where apt keeps the doorway's index, apart from the machine's own lists.
+_dw_lists_dir='{{ apt_lists_dir }}'
 _dw_updater='{{ updater_path }}'
 _dw_update_lock='{{ update_state_dir }}/lock'
 
@@ -62,6 +67,24 @@ case "$_dw_channel" in
     _dw_stop 1
     ;;
 esac
+# Whether $1 is a release, X.Y.Z: three runs of digits and nothing else.
+_dw_is_release() {
+  case "$1" in
+    *[!0-9.]*|*.*.*.*|.*|*.|*..*) return 1 ;;
+    *.*.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# A version to install names what the repository is to be asked for: nothing
+# is both uploaded and asked for.
+if [ -n "$_dw_version" ] && ! _dw_is_release "$_dw_version"; then
+  printf '%s\n' "the version to install, $_dw_version, is not a release of the form X.Y.Z" >&2
+  _dw_stop 1
+fi
+if [ -n "$_dw_version" ] && [ -n "$_dw_local_package" ]; then
+  printf '%s\n' 'a version to install from the repository and an uploaded package were both given' >&2
+  _dw_stop 1
+fi
 
 # The public key of the repository the machine is to follow.
 _dw_print_keyring() {
@@ -239,13 +262,80 @@ _dw_distrust_repository() {
   fi
 }
 
-# The read names the doorway's entry as apt's only source, so it neither waits
-# for nor fails on any other repository of the machine, and leaves the lists
-# of the others in place.
+# apt over the doorway's entry as its only source and the doorway's own lists
+# directory, which is where the entry's index is read to and the one place the
+# doorway's package is resolved from, so a read neither waits for nor fails on
+# any other repository of the machine, and touches none of its lists. No cache
+# is kept of it, which would be a cache of the machine's packages without the
+# rest of them.
+_dw_apt_get_scoped() {
+  _dw_apt_get -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
+    -o "Dir::State::lists=$_dw_lists_dir" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "$@"
+}
+
+# The versions of the doorway the index that was read lists, one to a line.
+_dw_listed_versions() {
+  apt-cache -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
+    -o "Dir::State::lists=$_dw_lists_dir" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+    madison '{{ package_name }}' 2>/dev/null | cut -d'|' -f2 | tr -d ' '
+}
+
+# Whether the read left an index of the suite given in the doorway's lists.
+# apt passes over a repository it could not reach, and fetches nothing from
+# it, leaving the lists as they were; an index there of another suite is an
+# earlier read's answer, and not this one's.
+_dw_is_index_read() {
+  for _dw_index_file in "$_dw_lists_dir"/*_dists_"$1"_InRelease "$_dw_lists_dir"/*_dists_"$1"_Release; do
+    if [ -e "$_dw_index_file" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The suite the index that was read names, from the one InRelease file of the
+# suite given in the doorway's lists, and nothing where there is no such file
+# or more than one.
+_dw_index_suite() {
+  set -- "$_dw_lists_dir"/*_dists_"$1"_InRelease
+  [ "$#" -eq 1 ] && [ -f "$1" ] || return 0
+  sed -n 's/^Suite:[[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p' "$1" | sed -n 1p
+}
+
+# Read the repository's index through the doorway's entry, into the doorway's
+# own lists directory, made where it is missing. The indexes are no secret,
+# and apt makes the partial child it downloads into itself and gives it to its
+# download user, which keeps its sandbox. The index the read asked for is the
+# one apt files under the entry's suite; whatever earlier reads left there of
+# other suites is not this read's answer, and is passed over. An index of
+# another suite than the entry names is refused as the repository's answer,
+# before anything is downloaded from it. A read that fetched nothing, which is
+# what apt leaves of a repository it could not reach when it was not told to
+# fail on that, says nothing against the entry and is no refusal.
 _dw_read_repository() {
+  (umask 022 && mkdir -p "$_dw_lists_dir") || return 1
   _dw_apt_get_update \
     -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
-    -o APT::Get::List-Cleanup=0 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 "$@"
+    -o "Dir::State::lists=$_dw_lists_dir" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+    -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 "$@" || return 1
+  _dw_entry_suite="$(sed -n 's/^Suites:[[:space:]]*\([a-z]*\)[[:space:]]*$/\1/p' "$_dw_sources_file" | sed -n 1p)"
+  if [ -z "$_dw_entry_suite" ]; then
+    printf '%s\n' "the entry at $_dw_sources_file names no suite to hold the index that was read to" >&2
+    return 1
+  fi
+  if ! _dw_is_index_read "$_dw_entry_suite"; then
+    printf '%s\n' "the read fetched no index of $_dw_repository_url, so there is none to check" >&2
+    return 0
+  fi
+  _dw_read_suite="$(_dw_index_suite "$_dw_entry_suite")"
+  if [ -z "$_dw_read_suite" ]; then
+    printf '%s\n' "the read left no one InRelease to tell the suite of the index from, where the entry names $_dw_entry_suite" >&2
+    return 1
+  fi
+  if [ "$_dw_read_suite" != "$_dw_entry_suite" ]; then
+    printf '%s\n' "the index that was read is of the suite $_dw_read_suite, and not of $_dw_entry_suite, which the entry names" >&2
+    return 1
+  fi
 }
 
 # A machine that holds a doorway able to update itself is left with the
@@ -290,6 +380,14 @@ if [ "$_dw_is_install_wanted" = 1 ] && [ -z "$_dw_local_package" ]; then
     printf '%s\n' '{{ outcome_repository_not_read }}'
     exit 1
   fi
+  # A version the index does not list is one the machine cannot be given from
+  # it: the run stops here with the machine as it was, and says which version.
+  if [ -n "$_dw_version" ] && ! _dw_listed_versions | grep -q -x -F -e "$_dw_version"; then
+    _dw_distrust_repository
+    printf '%s\n' "the doorway's repository at $_dw_repository_url lists no {{ package_name }} $_dw_version on $_dw_channel, so nothing was installed" >&2
+    printf '%s\n' '{{ outcome_version_not_listed }}'
+    exit 1
+  fi
 elif [ "$_dw_is_entry_written" = 1 ] && ! _dw_read_repository; then
   _dw_distrust_repository
   printf '%s\n' "the doorway's repository at $_dw_repository_url holds no index apt accepts, so apt was not given it" >&2
@@ -312,15 +410,22 @@ dpkg --configure -a || printf '%s\n' 'dpkg could not finish what it was left in 
 # The package's dependencies come from the sources the machine already has,
 # whether the package was uploaded or comes from the repository. A machine
 # that lacks one may hold no list of what those sources offer, as an image
-# whose lists were removed does, so its lists are read first.
-_dw_is_dependency_missing=0
+# whose lists were removed does, so its lists are read first. apt takes the
+# dependencies of an uploaded package from them itself; the install from the
+# repository reads the doorway's own index alone, so a dependency the machine
+# lacks is installed from them before it.
+_dw_missing_dependencies=''
 for _dw_dependency in {{ debian_dependencies }}; do
   if [ "$(dpkg-query -W -f '${db:Status-Abbrev}' "$_dw_dependency" 2>/dev/null | cut -c1-2)" != ii ]; then
-    _dw_is_dependency_missing=1
+    _dw_missing_dependencies="$_dw_missing_dependencies $_dw_dependency"
   fi
 done
-if [ "$_dw_is_dependency_missing" = 1 ]; then
+if [ -n "$_dw_missing_dependencies" ]; then
   _dw_apt_get_update || _dw_stop 1
+  if [ -z "$_dw_local_package" ]; then
+    # shellcheck disable=SC2086
+    _dw_apt_get install -y $_dw_missing_dependencies || _dw_stop 1
+  fi
 fi
 
 # CLEANUP: drop this block once no machine holds the package of phase 9 of
@@ -346,10 +451,7 @@ fi
 # apt would take the machine for up to date and fetch nothing.
 _dw_newest_listed_version() {
   _dw_newest=''
-  for _dw_listed in $(apt-cache \
-    -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
-    -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
-    madison '{{ package_name }}' 2>/dev/null | cut -d'|' -f2); do
+  for _dw_listed in $(_dw_listed_versions); do
     if [ -z "$_dw_newest" ] || dpkg --compare-versions "$_dw_listed" gt "$_dw_newest"; then
       _dw_newest="$_dw_listed"
     fi
@@ -357,18 +459,23 @@ _dw_newest_listed_version() {
   printf '%s' "$_dw_newest"
 }
 _dw_package_to_install='{{ package_name }}'
+if [ -n "$_dw_version" ]; then
+  _dw_package_to_install="{{ package_name }}=$_dw_version"
+fi
 case "$(dpkg-query -W -f '${db:Status-Abbrev}' '{{ package_name }}' 2>/dev/null | cut -c2-3)" in
   ''|n*|c*|?R) ;;
   *)
     if [ ! -e "$_dw_updater" ]; then
       if [ -z "$_dw_local_package" ]; then
-        _dw_listed_version="$(_dw_newest_listed_version)"
-        if [ -z "$_dw_listed_version" ]; then
-          printf '%s\n' "the doorway's repository at $_dw_repository_url lists no {{ package_name }}, so nothing was installed" >&2
-          exit 1
+        if [ -z "$_dw_version" ]; then
+          _dw_listed_version="$(_dw_newest_listed_version)"
+          if [ -z "$_dw_listed_version" ]; then
+            printf '%s\n' "the doorway's repository at $_dw_repository_url lists no {{ package_name }}, so nothing was installed" >&2
+            exit 1
+          fi
+          _dw_package_to_install="{{ package_name }}=$_dw_listed_version"
         fi
-        _dw_package_to_install="{{ package_name }}=$_dw_listed_version"
-        _dw_apt_get install -y --download-only --allow-downgrades "$_dw_package_to_install"
+        _dw_apt_get_scoped install -y --download-only --allow-downgrades "$_dw_package_to_install"
       fi
       _dw_is_entry_kept=0
       if [ -e "$_dw_sources_file" ]; then
@@ -394,7 +501,7 @@ if [ -n "$_dw_local_package" ]; then
   _dw_apt_get install -y --allow-downgrades $_dw_reinstall "$_dw_local_package" || _dw_stop 1
   rm -f "$_dw_local_package"
 else
-  _dw_apt_get install -y $_dw_reinstall "$_dw_package_to_install"
+  _dw_apt_get_scoped install -y $_dw_reinstall "$_dw_package_to_install"
 fi
 # apt never removes a package it downloaded, and this one is tens of megabytes.
 rm -f /var/cache/apt/archives/'{{ package_name }}'_*.deb

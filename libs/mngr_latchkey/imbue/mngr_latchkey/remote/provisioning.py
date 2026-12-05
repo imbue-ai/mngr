@@ -68,6 +68,7 @@ import shlex
 import time
 from collections.abc import Callable
 from collections.abc import Sequence
+from enum import auto
 from pathlib import Path
 from typing import Final
 
@@ -75,6 +76,7 @@ from loguru import logger
 from pydantic import Field
 from pydantic import SecretStr
 
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.pure import pure
@@ -90,6 +92,7 @@ from imbue.mngr_latchkey.docker_bridge import DockerBridge
 from imbue.mngr_latchkey.docker_bridge import DockerBridgeAddressError
 from imbue.mngr_latchkey.docker_bridge import resolve_docker_bridge
 from imbue.mngr_latchkey.doorway_source import DoorwaySource
+from imbue.mngr_latchkey.doorway_source import DoorwayVersion
 from imbue.mngr_latchkey.doorway_source import doorway_channel_word
 from imbue.mngr_latchkey.doorway_source import doorway_repository_word
 from imbue.mngr_latchkey.encryption_key import LatchkeyEncryptionKeyPermissionError
@@ -106,6 +109,7 @@ from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine import NOTE_REPOSITORY_NOT_FOLLOWED_MARKER
 from imbue.mngr_latchkey.remote._machine import OUTCOME_REPOSITORY_NOT_READ_MARKER
+from imbue.mngr_latchkey.remote._machine import OUTCOME_VERSION_NOT_LISTED_MARKER
 
 # Re-exported (the redundant alias marks it as such): the desktop app's host
 # diagnostics name the machine's latchkey directory through it, to tail the
@@ -139,6 +143,7 @@ from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
 from imbue.mngr_latchkey.remote.doorway_package import doorway_machine_marking_command
 from imbue.mngr_latchkey.remote.errors import DoorwayPackageUnavailableError
 from imbue.mngr_latchkey.remote.errors import DoorwayRepositoryNotReadError
+from imbue.mngr_latchkey.remote.errors import DoorwayVersionNotListedError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 
@@ -199,6 +204,27 @@ class UploadedDoorwayPackage(FrozenModel):
     version: str = Field(description="The version of the Debian package.")
 
 
+class MachinePassOutcome(UpperCaseStrEnum):
+    """Which software a provisioning pass left a machine running, and why a generation 1 machine was not moved."""
+
+    DOORWAY = auto()
+    """The machine runs the doorway: it was found on generation 2, or this pass moved it there."""
+    GATEWAY_FOR_TUNNEL = auto()
+    """The machine keeps the ``mngr-latchkey`` package's gateway for good: its container reaches the gateway
+    over the reverse tunnel, which the doorway does not have."""
+    GATEWAY_WITHOUT_INSTALLER = auto()
+    """The machine runs the ``mngr-latchkey`` package's gateway because this process holds no doorway installer,
+    or no package for the machine's architecture, to move it with; its container does not need the tunnel, or
+    the pass holds no installer at all, so whether it could be moved is not known."""
+
+
+class _MachineReading(FrozenModel):
+    """What a pass read from a machine, with the key this computer had recorded for it before the read."""
+
+    recorded_key: SecretStr | None = Field(description="The key recorded here for the machine, or ``None``.")
+    state: RemoteMachineState = Field(description="What the machine holds, as its read answered.")
+
+
 class _PolicySeed(FrozenModel):
     """The policy a machine with none of its own is handed, and the format it is written in."""
 
@@ -237,22 +263,34 @@ def provision_remote_gateway(
     # This computer, which grants from before grants named a desktop are attributed to when the machine's policy is
     # migrated.
     migration_context: PermissionsMigrationContext,
-    # Reads what installs the doorway on a machine of generation 2, or ``None`` when this process was given
-    # none. Called only for such a machine, so a directory that cannot be read costs no other machine its pass.
+    # Reads what installs the doorway on a machine, or ``None`` when this process was given none. Called once the
+    # machine's generation is known; a directory that cannot be read, or that holds no package for the machine's
+    # architecture, fails the pass of a machine that runs the doorway, and costs a machine of generation 1 only
+    # its move (see ``_doorway_package_for_move``).
     load_doorway_package: Callable[[], DoorwayMachinePackage] | None,
     # Where a machine of generation 2 takes the doorway from when this process holds no package for it.
     doorway_source: DoorwaySource,
-) -> None:
+    # Which software the machine was left running; ``None`` for a local host, which has no machine of its own.
+) -> MachinePassOutcome | None:
     """Stand up a VPS-resident latchkey gateway where the agent's container can reach it.
 
     Which software that gateway is depends on the machine's generation, which
-    the pass's first command reads and never changes: the ``mngr-latchkey``
-    package described below for generation 1, and the doorway for generation 2,
-    which its own installer installs (``load_doorway_package``; see
+    the pass's first command reads: the ``mngr-latchkey`` package described
+    below for generation 1, and the doorway for generation 2, which its own
+    installer installs (``load_doorway_package``; see
     :func:`_install_doorway_package`). A machine that runs the doorway is
     read and handed the same things, through the same documents; what differs
     is that its container is not looked at and no reverse tunnel is wired,
     since the doorway has none.
+
+    A pass that holds the doorway's installer moves a machine of generation 1
+    to the doorway, once the generation 1 read has looked at its container:
+    the machine is marked generation 2 and provisioned as a machine found so
+    is (see :func:`_move_machine_to_doorway`). A machine whose container
+    reaches the gateway over the reverse tunnel is not moved, since the
+    doorway has none; the pass goes on as a generation 1 pass and answers
+    :attr:`MachinePassOutcome.GATEWAY_FOR_TUNNEL`, which is the caller's to
+    record. A pass that holds no installer moves nothing.
 
     Installs the package on the agent's outer host (the VPS) -- whose
     ``postinst`` loads the nftables policy that fences the gateway's port
@@ -319,41 +357,188 @@ def provision_remote_gateway(
             "Skipping remote latchkey gateway provisioning: outer host {} is local, not a remote VPS",
             host.get_name(),
         )
-        return
+        return None
     bridge = _resolve_bridge(host)
     if bridge.machine_generation == DOORWAY_MACHINE_GENERATION:
         if load_doorway_package is None:
             raise DoorwayPackageUnavailableError(host.get_name())
-        _install_doorway_package(
-            host, package_layout.artifact_dir, load_doorway_package(), doorway_source, bridge.debian_architecture
+        _provision_doorway_machine(
+            host,
+            host_id,
+            latchkey,
+            desktop_gateway_password,
+            package_layout,
+            migration_context,
+            load_doorway_package(),
+            doorway_source,
+            bridge,
         )
-        is_doorway_machine = True
+        return MachinePassOutcome.DOORWAY
     elif bridge.machine_generation == MACHINE_GENERATION:
         context = remote_package_context(package_layout)
         _install_remote_package(host, context, build_remote_package(context))
-        is_doorway_machine = False
     else:
         raise RemoteGatewayError(
             f"VPS {host.get_name()} is marked as generation {bridge.machine_generation}, which no package of "
             "this build is for"
         )
-    listen_host = bridge.address
-    latchkey_directory = latchkey.latchkey_directory
+    # The container is looked at to decide the reverse tunnel, which also decides whether the machine can move.
+    reading = _read_machine(host, host_id, latchkey.latchkey_directory, is_container_asked_about=True)
+    is_tunnel_needed = _does_container_need_reverse_tunnel(host, host_id, reading.state)
+    # The tunnel keeps the machine on its gateway whatever the directory holds, so it is not read for one.
+    doorway_package = (
+        _doorway_package_for_move(host, load_doorway_package, bridge)
+        if load_doorway_package is not None and not is_tunnel_needed
+        else None
+    )
+    if doorway_package is not None:
+        _move_machine_to_doorway(host, doorway_package, bridge, package_layout)
+        _provision_doorway_machine(
+            host,
+            host_id,
+            latchkey,
+            desktop_gateway_password,
+            package_layout,
+            migration_context,
+            doorway_package,
+            doorway_source,
+            bridge,
+        )
+        return MachinePassOutcome.DOORWAY
+    _hand_machine_what_it_should_hold(
+        host,
+        host_id,
+        container_ssh_user,
+        container_ssh_port,
+        latchkey,
+        desktop_gateway_password,
+        migration_context,
+        bridge.address,
+        reading,
+        is_tunnel_needed=is_tunnel_needed,
+    )
+    if load_doorway_package is None:
+        return MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER
+    if is_tunnel_needed:
+        return MachinePassOutcome.GATEWAY_FOR_TUNNEL
+    return MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER
+
+
+def _doorway_package_for_move(
+    host: OuterHostInterface, load_doorway_package: Callable[[], DoorwayMachinePackage] | None, bridge: DockerBridge
+) -> DoorwayMachinePackage | None:
+    """The doorway's installer a generation 1 pass may move the machine with, or ``None`` when it has none to.
+
+    A pass given no directory holds none. One whose directory cannot be read,
+    or holds packages for other architectures than the machine's alone, holds
+    none either, with a warning: the machine runs the gateway it has whatever
+    the directory holds, so such a directory costs no generation 1 machine its
+    pass, and only its move.
+    """
+    if load_doorway_package is None:
+        return None
+    try:
+        package = load_doorway_package()
+        _local_package_for_machine(host.get_name(), package, bridge.debian_architecture)
+    except RemoteGatewayError as e:
+        logger.warning(
+            "Leaving VPS {} on the mngr-latchkey package's gateway: this process holds nothing that installs the "
+            "doorway on it, so the machine cannot be moved to the doorway: {}",
+            host.get_name(),
+            e,
+        )
+        return None
+    return package
+
+
+def _provision_doorway_machine(
+    host: OuterHostInterface,
+    host_id: HostId,
+    latchkey: Latchkey,
+    desktop_gateway_password: str,
+    package_layout: RemotePackageLayout,
+    migration_context: PermissionsMigrationContext,
+    package: DoorwayMachinePackage,
+    doorway_source: DoorwaySource,
+    bridge: DockerBridge,
+) -> None:
+    """Install the doorway on a machine marked for it, then read the machine and hand it what it should hold.
+
+    What a pass does for a machine found on generation 2, and for one it has
+    just marked so. The container is not looked at: the doorway has no
+    reverse tunnel to decide.
+
+    Raises what :func:`_install_doorway_package` and
+    :func:`_hand_machine_what_it_should_hold` raise.
+    """
+    _install_doorway_package(host, package_layout.artifact_dir, package, doorway_source, bridge.debian_architecture)
+    reading = _read_machine(host, host_id, latchkey.latchkey_directory, is_container_asked_about=False)
+    _hand_machine_what_it_should_hold(
+        host,
+        host_id,
+        None,
+        None,
+        latchkey,
+        desktop_gateway_password,
+        migration_context,
+        bridge.address,
+        reading,
+        is_tunnel_needed=False,
+    )
+
+
+def _read_machine(
+    host: OuterHostInterface, host_id: HostId, latchkey_directory: Path, *, is_container_asked_about: bool
+) -> _MachineReading:
+    """Read what the machine holds, with its credential store when this computer has no key recorded for it.
+
+    Without a recorded key, deciding one may mean trying the desktop's key
+    against the machine's store, so the store comes back with this read.
+
+    Raises :class:`RemoteGatewayError` when the recorded key cannot be read,
+    and what :func:`read_remote_state` raises.
+    """
     recorded_key = _recorded_machine_encryption_key(latchkey_directory, host_id)
-    # Without a recorded key, deciding one may mean trying the desktop's key
-    # against the machine's store, so the store comes back with this read. The
-    # container is looked at only to decide the reverse tunnel, which a machine
-    # that runs the doorway never has.
     state = read_remote_state(
         host,
         RemoteStateRequest(
-            container_host_id=None if is_doorway_machine else host_id,
+            container_host_id=host_id if is_container_asked_about else None,
             is_credential_store_included=recorded_key is None,
         ),
         host_id,
     )
+    return _MachineReading(recorded_key=recorded_key, state=state)
+
+
+def _hand_machine_what_it_should_hold(
+    host: OuterHostInterface,
+    host_id: HostId,
+    container_ssh_user: str | None,
+    container_ssh_port: int | None,
+    latchkey: Latchkey,
+    desktop_gateway_password: str,
+    migration_context: PermissionsMigrationContext,
+    # The address the machine's gateway binds: its docker bridge's.
+    listen_host: str,
+    reading: _MachineReading,
+    *,
+    # Whether the agent in the host's container reaches the gateway only over the reverse tunnel, which is
+    # then wired in the same update. Never for a machine that runs the doorway.
+    is_tunnel_needed: bool,
+) -> None:
+    """Decide from what was read what the machine should hold, hand it over in one update, and adopt the rest here.
+
+    The second half of every pass, whichever software the machine runs; see
+    :func:`provision_remote_gateway` for what is decided and why.
+
+    Raises :class:`RemoteGatewayError` if a step against the machine fails,
+    and :class:`LatchkeyStoreError` if what was read from it cannot be stored
+    here.
+    """
+    state = reading.state
+    latchkey_directory = latchkey.latchkey_directory
     record_operations_named_by_machine(plugin_data_dir(latchkey_directory), host_id, state.operations)
-    key_decision = _resolve_machine_encryption_key(latchkey, host_id, state, recorded_key)
+    key_decision = _resolve_machine_encryption_key(latchkey, host_id, state, reading.recorded_key)
     listen_password = _resolve_machine_gateway_password(latchkey_directory, host_id, state, desktop_gateway_password)
     if is_host_policy_this_computers_own(plugin_data_dir(latchkey_directory), host_id):
         _provision_machine_that_keeps_its_own_policy(
@@ -365,9 +550,7 @@ def provision_remote_gateway(
     # CLEANUP: drop the tunnel target together with the reverse tunnel; see the
     # comment above ``_does_container_need_reverse_tunnel``.
     tunnel = (
-        _reverse_tunnel_target(host, host_id, container_ssh_user, container_ssh_port)
-        if not is_doorway_machine and _does_container_need_reverse_tunnel(host, host_id, state)
-        else None
+        _reverse_tunnel_target(host, host_id, container_ssh_user, container_ssh_port) if is_tunnel_needed else None
     )
     seed = _policy_to_seed(latchkey_directory, host_id, state)
     config_json = _merged_remote_config(host, state)
@@ -492,7 +675,12 @@ def set_machine_generation(
     policy in a format the ``mngr-latchkey`` package's side does not read: that
     policy lets every agent call the routes a computer answers, because each
     computer decides those for itself, and this computer would adopt it as the
-    whole of what the workspace may do here.
+    whole of what the host's agents may do here. The pass this command runs for a
+    move back is given no doorway package, whatever it was handed, so the
+    machine is left on the ``mngr-latchkey`` package; it is moved to the
+    doorway again by the next pass of any forward that holds the doorway's
+    installer (see :func:`provision_remote_gateway`): the refusal, the mark and
+    the provisioning here are the same as that pass's.
 
     A pass that fails after the mark was moved leaves the mark moved: the
     machine's software may be either generation's by then, and what a doorway
@@ -532,29 +720,26 @@ def set_machine_generation(
     is_moving_to_doorway = (
         target_generation == DOORWAY_MACHINE_GENERATION and bridge.machine_generation != DOORWAY_MACHINE_GENERATION
     )
-    if is_moving_to_doorway:
-        _refuse_machine_that_needs_reverse_tunnel(host, host_id)
-    if target_generation == DOORWAY_MACHINE_GENERATION and doorway_package is not None:
-        # Refused before the mark: a machine this build holds no package for keeps the generation it has.
-        _local_package_for_machine(host.get_name(), doorway_package, bridge.debian_architecture)
     is_moving_back_from_doorway = (
         target_generation == MACHINE_GENERATION and bridge.machine_generation == DOORWAY_MACHINE_GENERATION
     )
-    if is_moving_back_from_doorway:
-        _refuse_machine_whose_doorway_rewrote_its_policy(host, host_id)
     is_mark_moved = bridge.machine_generation != target_generation
-    if is_mark_moved:
-        with log_span(
-            "Marking VPS {} as generation {} (it was {})",
-            host.get_name(),
-            target_generation,
-            bridge.machine_generation,
-        ):
-            _mark_machine_generation(
-                host,
-                machine_generation_write_command(package_layout.generation_file, target_generation),
-                target_generation,
-            )
+    if is_moving_to_doorway and doorway_package is not None:
+        # The machine still runs the ``mngr-latchkey`` package here, whose read looks at the container. A machine
+        # no pass has provisioned has no such command, and fails the read.
+        state = read_remote_state(
+            host, RemoteStateRequest(container_host_id=host_id, is_credential_store_included=False), host_id
+        )
+        _refuse_machine_that_needs_reverse_tunnel(host, host_id, state)
+        _move_machine_to_doorway(host, doorway_package, bridge, package_layout)
+    elif target_generation == DOORWAY_MACHINE_GENERATION and doorway_package is not None:
+        # Refused before anything is sent: a machine this build holds no package for keeps what it runs.
+        _local_package_for_machine(host.get_name(), doorway_package, bridge.debian_architecture)
+    elif is_moving_back_from_doorway:
+        _refuse_machine_whose_doorway_rewrote_its_policy(host, host_id)
+        _mark_machine_generation_from(host, package_layout, target_generation, bridge.machine_generation)
+    else:
+        pass
     try:
         provision_remote_gateway(
             host,
@@ -565,7 +750,13 @@ def set_machine_generation(
             desktop_gateway_password=desktop_gateway_password,
             package_layout=package_layout,
             migration_context=migration_context,
-            load_doorway_package=None if doorway_package is None else _loader_of_package_already_read(doorway_package),
+            # A pass that holds the installer moves a generation 1 machine to the doorway, which would undo a move
+            # back (or a repair of a generation 1 machine) within this very command.
+            load_doorway_package=(
+                _loader_of_package_already_read(doorway_package)
+                if doorway_package is not None and target_generation == DOORWAY_MACHINE_GENERATION
+                else None
+            ),
             doorway_source=doorway_source,
         )
     except MachineNewerError:
@@ -578,6 +769,42 @@ def set_machine_generation(
             f"{bridge.machine_generation}), and the software of generation {target_generation} was not installed "
             f"whole: run this again to finish the move, or with generation {bridge.machine_generation} to go back"
         ) from e
+
+
+def _move_machine_to_doorway(
+    host: OuterHostInterface,
+    doorway_package: DoorwayMachinePackage,
+    bridge: DockerBridge,
+    package_layout: RemotePackageLayout,
+) -> None:
+    """Mark a machine that runs the ``mngr-latchkey`` package for the doorway, which the pass that follows installs.
+
+    The mark is what moves a machine: a pass installs the software of the
+    generation it finds. So the mark is refused for a machine this build holds
+    no package for, which would otherwise be marked for software no pass of
+    this build can give it. Whether the machine's container lets it move is
+    the caller's to settle first (:func:`_does_container_need_reverse_tunnel`).
+
+    Raises:
+        RemoteGatewayError: when this computer holds packages and none is for
+            the machine's architecture, or the mark does not land.
+    """
+    _local_package_for_machine(host.get_name(), doorway_package, bridge.debian_architecture)
+    _mark_machine_generation_from(host, package_layout, DOORWAY_MACHINE_GENERATION, bridge.machine_generation)
+
+
+def _mark_machine_generation_from(
+    host: OuterHostInterface, package_layout: RemotePackageLayout, target_generation: int, previous_generation: int
+) -> None:
+    """Mark a machine as of ``target_generation``, saying which it was. Raises :class:`RemoteGatewayError` when it does not land."""
+    with log_span(
+        "Marking VPS {} as generation {} (it was {})", host.get_name(), target_generation, previous_generation
+    ):
+        _mark_machine_generation(
+            host,
+            machine_generation_write_command(package_layout.generation_file, target_generation),
+            target_generation,
+        )
 
 
 def _mark_machine_generation(host: OuterHostInterface, marking_command: str, generation: int) -> None:
@@ -600,14 +827,17 @@ def install_doorway_on_new_machine(
     artifact_dir: Path,
     package: DoorwayMachinePackage,
     source: DoorwaySource,
+    # The release the machine is to install from the repository, or ``None`` for the newest ``source`` offers.
+    version: DoorwayVersion | None,
 ) -> None:
     """Leave a machine nobody owns yet running the doorway, with an address for it to bind.
 
     For whatever creates a machine, to run before any desktop's provisioning
     pass reaches it. In this order, the machine is marked for the doorway,
-    the doorway is installed as a pass installs it
-    (:func:`_install_doorway_package`),
-    and it is sent the address its doorway binds, which is its docker bridge's.
+    the doorway is installed as a pass installs it (:func:`_run_doorway_installer`,
+    which a pass runs with no version: a named one is for whatever creates a
+    machine, which knows the release its template names), and it is sent the
+    address its doorway binds, which is its docker bridge's.
     The address is resolved before the mark, so a machine whose software is of
     a newer generation keeps its mark, and one with no bridge to bind is left
     as it was. So is a machine of an architecture this computer holds no
@@ -624,19 +854,28 @@ def install_doorway_on_new_machine(
             generation than this build drives.
         RemoteGatewayError: when the machine is local, cannot be marked, has
             no docker bridge address, is of an architecture this computer
-            holds no package for while it holds one for another, does not
-            take the install, or does not take the address.
+            holds no package for while it holds one for another, is given a
+            ``version`` while this computer holds a package for it (the
+            installer takes one or the other), does not take the install
+            (:class:`DoorwayVersionNotListedError` when the suite it read
+            lists no ``version``), or does not take the address.
         MngrError: when the machine cannot be reached while the installer
             is sent or run, as the host itself reports it.
     """
     if host.is_local:
         raise RemoteGatewayError(f"Host {host_id} runs on this computer and has no machine of its own to install on")
     bridge = _resolve_bridge(host)
-    # Refused before the mark: a machine this build holds no package for is left as it was.
-    _local_package_for_machine(host.get_name(), package, bridge.debian_architecture)
+    # Refused before the mark: a machine this build holds no package for, or one that is asked for a release
+    # beside the package this build holds, is left as it was.
+    local_package = _local_package_for_machine(host.get_name(), package, bridge.debian_architecture)
+    if local_package is not None and version is not None:
+        raise RemoteGatewayError(
+            f"Cannot install doorway {version} from the repository on VPS {host.get_name()} beside the package "
+            f"{local_package.version} this computer holds for it: the installer takes one or the other"
+        )
     with log_span("Marking VPS {} as generation {}", host.get_name(), DOORWAY_MACHINE_GENERATION):
         _mark_machine_generation(host, doorway_machine_marking_command(), DOORWAY_MACHINE_GENERATION)
-    _install_doorway_package(host, artifact_dir, package, source, bridge.debian_architecture)
+    _run_doorway_installer(host, artifact_dir, package, source, version, bridge.debian_architecture)
     with log_span("Applying the gateway address of host {} to VPS {}", host_id, host.get_name()):
         apply_remote_state(host, RemoteStateUpdate(gateway_listen_host=bridge.address), host_id)
 
@@ -647,16 +886,14 @@ def _loader_of_package_already_read(package: DoorwayMachinePackage) -> Callable[
     return lambda: package
 
 
-def _refuse_machine_that_needs_reverse_tunnel(host: OuterHostInterface, host_id: HostId) -> None:
-    """Raise :class:`RemoteGatewayError` for a machine whose container reaches the gateway over the reverse tunnel.
+def _refuse_machine_that_needs_reverse_tunnel(
+    host: OuterHostInterface, host_id: HostId, state: RemoteMachineState
+) -> None:
+    """Raise :class:`RemoteGatewayError` for a machine whose container, as ``state`` read it, reaches the gateway over the reverse tunnel.
 
-    The machine still runs the ``mngr-latchkey`` package here, whose read
-    looks at the container. A machine no pass has provisioned has no such
-    command, and fails the read.
+    What a move by hand does where a pass records the machine as one that
+    keeps its gateway instead (:attr:`MachinePassOutcome.GATEWAY_FOR_TUNNEL`).
     """
-    state = read_remote_state(
-        host, RemoteStateRequest(container_host_id=host_id, is_credential_store_included=False), host_id
-    )
     if _does_container_need_reverse_tunnel(host, host_id, state):
         raise RemoteGatewayError(
             f"The container of host {host_id} on VPS {host.get_name()} reaches its gateway over the reverse "
@@ -788,6 +1025,25 @@ def _install_doorway_package(
     # The machine's Debian architecture, or ``None`` for a machine that named none.
     machine_architecture: DebianArchitecture | None,
 ) -> None:
+    """Run the doorway's installer as a provisioning pass runs it: with the package this computer holds, else from ``source``.
+
+    A pass names no release: the version a machine takes from the repository
+    is left to the host's own update. See :func:`_run_doorway_installer`.
+    """
+    _run_doorway_installer(host, artifact_dir, package, source, None, machine_architecture)
+
+
+def _run_doorway_installer(
+    host: OuterHostInterface,
+    # Where on the machine a package this computer holds is uploaded to before it is installed.
+    artifact_dir: Path,
+    package: DoorwayMachinePackage,
+    source: DoorwaySource,
+    # The release the installer is to take from the repository, or ``None`` for the newest ``source`` offers.
+    version: DoorwayVersion | None,
+    # The machine's Debian architecture, or ``None`` for a machine that named none.
+    machine_architecture: DebianArchitecture | None,
+) -> None:
     """Run the doorway's installer on a machine, with the package this computer holds for it when it holds one.
 
     The installer is the doorway's own, sent as the text of one remote command
@@ -800,9 +1056,11 @@ def _install_doorway_package(
       every call, whatever the machine already runs: a developer's build
       reaches a machine this way.
     - With no package at all, the installer sets the machine up to follow
-      ``source`` and installs from there only on a machine that holds no
-      doorway able to update itself. A machine that holds one keeps its
-      version, which its workspace's update changes.
+      ``source`` and installs from there: ``version`` where one is named,
+      which the suite ``source`` names has to list, and otherwise the newest
+      that suite offers, and that only on a machine that holds no doorway able
+      to update itself. A machine that holds one keeps its version, which the
+      host's own update changes.
     - With packages for other architectures alone, nothing is sent: a build
       that holds a package of its own is one whose package is meant to reach
       the machine.
@@ -816,7 +1074,9 @@ def _install_doorway_package(
     none is for the machine's architecture, or the machine named none, if the
     package cannot be read here, or if the install fails
     (:class:`DoorwayRepositoryNotReadError` when it fails because the machine
-    could not read the repository it was to install from), and
+    could not read the repository it was to install from, and
+    :class:`DoorwayVersionNotListedError` when the suite it read lists no
+    ``version``), and
     :class:`MachineNewerError` if the installer found the machine's software
     of a newer generation, or its policy in a format its build's doorway does
     not know, and installed nothing.
@@ -827,21 +1087,14 @@ def _install_doorway_package(
     """
     host_name = host.get_name()
     local_package = _local_package_for_machine(host_name, package, machine_architecture)
-    description = (
-        f"doorway package {local_package.version}"
-        if local_package is not None
-        else (
-            f"doorway from the {doorway_repository_word(source.repository)} repository's "
-            f"{doorway_channel_word(source.channel)} channel"
-        )
-    )
+    description = _describe_doorway_install(local_package, source, version)
     with log_span("Installing {} on VPS {}", description, host_name):
         uploaded_package = (
             None if local_package is None else _upload_doorway_package(host, artifact_dir, local_package)
         )
         started_at = time.monotonic()
         result = host.execute_idempotent_command(
-            doorway_install_command(package.installer_script, source, uploaded_package),
+            doorway_install_command(package.installer_script, source, version, uploaded_package),
             timeout_seconds=_INSTALL_TIMEOUT_SECONDS,
         )
         elapsed_seconds = time.monotonic() - started_at
@@ -854,6 +1107,21 @@ def _install_doorway_package(
             host_name,
             doorway_repository_word(source.repository),
         )
+
+
+@pure
+def _describe_doorway_install(
+    local_package: DoorwayLocalPackage | None, source: DoorwaySource, version: DoorwayVersion | None
+) -> str:
+    """What an install is of, for its log line and for the error of one that fails."""
+    if local_package is not None:
+        return f"doorway package {local_package.version}"
+    repository_and_channel = (
+        f"the {doorway_repository_word(source.repository)} repository's {doorway_channel_word(source.channel)} channel"
+    )
+    if version is None:
+        return f"doorway from {repository_and_channel}"
+    return f"doorway {version} from {repository_and_channel}"
 
 
 def _upload_doorway_package(
@@ -874,10 +1142,12 @@ def _upload_doorway_package(
 def doorway_install_command(
     installer_script: str,
     source: DoorwaySource,
+    # The release the installer is to take from the repository, or ``None`` for the newest the suite offers.
+    version: DoorwayVersion | None,
     # The package that was uploaded to the machine for this command, or ``None`` when none was.
     uploaded_package: UploadedDoorwayPackage | None,
 ) -> str:
-    """The doorway's installer as one remote command: the lines that set the four variables it reads, then its text.
+    """The doorway's installer as one remote command: the lines that set the five variables it reads, then its text.
 
     The command may be sent again after a connection that was lost, with no
     second upload. The installer removes the upload once it has installed it,
@@ -890,6 +1160,7 @@ def doorway_install_command(
             f"_dw_channel={shlex.quote(doorway_channel_word(source.channel))}",
             f"_dw_local_package={shlex.quote('' if uploaded_package is None else str(uploaded_package.path))}",
             f"_dw_local_package_version={shlex.quote('' if uploaded_package is None else uploaded_package.version)}",
+            f"_dw_version={shlex.quote('' if version is None else str(version))}",
             installer_script,
         )
     )
@@ -934,15 +1205,20 @@ def _judge_package_install(
 
     An install the doorway's installer ended because it could not read the
     doorway's repository raises :class:`DoorwayRepositoryNotReadError`, which a
-    later pass may not meet; any other failure raises :class:`RemoteGatewayError`.
+    later pass may not meet; one it ended because the suite it read lists no
+    version it was asked for raises :class:`DoorwayVersionNotListedError`; any
+    other failure raises :class:`RemoteGatewayError`.
     """
     if not result.success:
         message = "Failed to install {} on VPS {}: {}".format(
             package_description, host_name, result.stderr.strip() or result.stdout.strip()
         )
         stdout_lines = result.stdout.strip().splitlines()
-        if stdout_lines and stdout_lines[-1] == OUTCOME_REPOSITORY_NOT_READ_MARKER:
+        last_line = stdout_lines[-1] if stdout_lines else None
+        if last_line == OUTCOME_REPOSITORY_NOT_READ_MARKER:
             raise DoorwayRepositoryNotReadError(message)
+        if last_line == OUTCOME_VERSION_NOT_LISTED_MARKER:
+            raise DoorwayVersionNotListedError(message)
         raise RemoteGatewayError(message)
     if is_machine_newer_outcome(result.stdout):
         raise MachineNewerError(host_name)

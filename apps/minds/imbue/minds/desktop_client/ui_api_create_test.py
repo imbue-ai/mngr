@@ -41,9 +41,6 @@ from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAtte
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptStore
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
-from imbue.minds.desktop_client.testing import DOORWAY_DEFAULT_CLIENT_ENV_CONFIG
-from imbue.minds.desktop_client.testing import DOORWAY_OFFERING_CLIENT_ENV_CONFIG
-from imbue.minds.desktop_client.testing import forward_supervisor_holding_the_doorway_package
 from imbue.minds.desktop_client.testing import write_dead_destroy_marker
 from imbue.minds.desktop_client.ui_api_create import RETRY_CONNECTION_REMOVED_REASON
 from imbue.minds.desktop_client.workspace_defaults import DEFAULT_WORKSPACE_TEMPLATE_GIT_URL
@@ -124,55 +121,6 @@ def _two_cpu_docker_host() -> FakeHostProbe:
             "docker info --format {{.NCPU}}": CommandProbeResult(returncode=0, stdout="2\n"),
         },
     )
-
-
-def test_form_defaults_offer_the_doorway_for_the_modes_with_a_machine_only_where_it_can_be_asked_for(
-    tmp_path: Path,
-) -> None:
-    """The env has to offer it, and the app has to hold the package its forward installs on the machine."""
-    offering_client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path / "offering",
-        is_authenticated=True,
-        client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG,
-        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
-    )
-    plain_env_client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path / "plain",
-        is_authenticated=True,
-        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
-    )
-    no_package_client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path / "no-package", is_authenticated=True, client_env_config=DOORWAY_OFFERING_CLIENT_ENV_CONFIG
-    )
-
-    offered = json.loads(offering_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
-    plain_env = json.loads(plain_env_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
-    no_package = json.loads(no_package_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
-
-    assert set(offered["doorway_launch_modes"]) == {"VULTR", "IMBUE_CLOUD", "AWS", "GCP", "AZURE"}
-    assert offered["is_doorway_on_by_default"] is False
-    assert plain_env["doorway_launch_modes"] == []
-    assert no_package["doorway_launch_modes"] == []
-
-
-def test_form_defaults_start_the_doorway_on_where_the_env_says_so_and_the_app_can_install_it(tmp_path: Path) -> None:
-    default_client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path / "default",
-        is_authenticated=True,
-        client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG,
-        latchkey_forward_supervisor=forward_supervisor_holding_the_doorway_package(tmp_path),
-    )
-    no_package_client, _app, _auth_store = build_desktop_client_for_test(
-        tmp_path / "no-package", is_authenticated=True, client_env_config=DOORWAY_DEFAULT_CLIENT_ENV_CONFIG
-    )
-
-    by_default = json.loads(default_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
-    no_package = json.loads(no_package_client.get("/ui/api/create/form-defaults").get_data(as_text=True))
-
-    assert by_default["is_doorway_on_by_default"] is True
-    # A default is never one the app cannot follow: with no package the switch is not offered at all.
-    assert no_package["is_doorway_on_by_default"] is False
-    assert no_package["doorway_launch_modes"] == []
 
 
 def test_form_defaults_lower_the_docker_cpu_default_to_what_the_local_daemon_can_give(tmp_path: Path) -> None:

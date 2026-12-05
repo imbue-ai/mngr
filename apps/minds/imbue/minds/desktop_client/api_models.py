@@ -434,11 +434,11 @@ class CreateWorkspaceRequest(ApiRequestModel):
     use_doorway: StrictBool | None = Field(
         default=None,
         description=(
-            "Run the workspace's machine on the doorway instead of the latchkey gateway (experimental). True "
-            "only for a launch mode whose workspace has a machine of its own -- VULTR, AWS, GCP, AZURE, "
-            "IMBUE_CLOUD -- and only where the env offers it and the app has the doorway's package to install; "
-            "a 400 otherwise. Left out, a create follows the env's default: on for such a launch mode on a "
-            "development env whose app has the package, off everywhere else."
+            "Run the workspace's machine on the doorway instead of the latchkey gateway. True only for a launch "
+            "mode whose workspace has a machine of its own -- VULTR, AWS, GCP, AZURE, IMBUE_CLOUD -- and only "
+            "where the env offers it and the app has the doorway's package to install; a 400 otherwise. Left "
+            "out, a create follows the env's default: on for such a launch mode where the app has the package, "
+            "off everywhere else."
         ),
     )
     app_git_url: str | None = Field(

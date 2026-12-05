@@ -7,7 +7,10 @@ import type { UiWorkspaceUpdate } from "../platform/feed/messages";
 import type { MachineUpdateRow } from "../platform/workspace/machineUpdateRow";
 import { newerWorkspaceSentence } from "../platform/workspace/routes";
 import type { GettingCurrent } from "../platform/workspace/routes";
-import { OLDEST_IN_PLACE_UPDATABLE_VERSION } from "../platform/workspace/updateRow";
+import {
+  OLDEST_IN_PLACE_UPDATABLE_VERSION,
+  isBelowInPlaceUpdateFloor,
+} from "../platform/workspace/updateRow";
 import {
   displayVersion,
   isArmedByAutoUpdate,
@@ -260,6 +263,14 @@ export interface UpdateTabStatus {
   isSecurityShown: boolean;
 }
 
+/** What the status block says of a workspace whose machine keeps the gateway it has, so that only a new
+ * workspace takes the doorway. The template is current; the machine is what cannot move. */
+export const MACHINE_RECREATION_TITLE = "This workspace's machine can't take the new permissions system.";
+export const MACHINE_RECREATION_LINE =
+  "Its machine was set up before Imbue Studio could update a machine in place, so it keeps the software it has. " +
+  "Your work is safe and the workspace keeps updating. To get everything new, create a new workspace and ask its " +
+  "agent to move your work across.";
+
 /** Where to go when a run ended without landing: its own chat has the details. */
 const CHECK_IN_LINE = "Check in with the update agent in the update chat.";
 
@@ -461,6 +472,15 @@ export function updateTabStatusFor(
         versions: landed,
       };
     case "needs-recreation":
+      // A template at or above the in-place floor can only be here for the machine's sake.
+      if (!isBelowInPlaceUpdateFloor(update.current_version || null))
+        return {
+          ...base,
+          tone: "warn",
+          icon: "alert",
+          title: MACHINE_RECREATION_TITLE,
+          line: MACHINE_RECREATION_LINE,
+        };
       return {
         ...base,
         tone: "warn",

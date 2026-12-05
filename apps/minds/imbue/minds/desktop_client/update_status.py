@@ -467,6 +467,11 @@ class UpdateDetectionFacts(FrozenModel):
     current_version: str = Field(default="")
     supported_version: str = Field(default="")
     is_readable: bool = Field(default=False)
+    is_machine_recreation_required: bool = Field(
+        default=False,
+        description="Whether the workspace's machine keeps the gateway it has, since it cannot be moved to the "
+        "doorway, so the workspace takes the new permissions system only by being recreated",
+    )
 
 
 class UpdateRunFacts(FrozenModel):

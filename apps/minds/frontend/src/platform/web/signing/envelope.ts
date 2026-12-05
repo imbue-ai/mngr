@@ -91,15 +91,7 @@ export function unpad(padded: Uint8Array): Uint8Array {
     throw new UnreadableAnswerError(
       "the padded form names more bytes than it holds",
     );
-  // CLEANUP: a doorway from before phases 11 and 12 of
-  // specs/web-desktop-consolidation pads an answer above 64 KiB by doubling.
-  // Drop the doubled size here once phase 13 has moved every machine to a
-  // doorway of these phases: an answer then has the one size `paddedSizeOf`
-  // gives.
-  if (
-    padded.length !== paddedSizeOf(length) &&
-    padded.length !== doubledSizeOf(length)
-  )
+  if (padded.length !== paddedSizeOf(length))
     throw new UnreadableAnswerError(
       "the padded form is of no size that holds its bytes",
     );

@@ -5,20 +5,17 @@ from imbue.mngr_imbue_cloud.primitives import CI_TIER
 from imbue.mngr_imbue_cloud.primitives import DEV_TIER
 from imbue.mngr_latchkey.doorway_source import DoorwayRepository
 
-# CLEANUP: answer yes for every tier, and delete this set, in phase 13 of
-# specs/web-desktop-consolidation/spec.md, which turns the doorway on outside the development tiers.
-_TIERS_WITH_DOORWAY_ON_BY_DEFAULT: Final[frozenset[str]] = frozenset({DEV_TIER, CI_TIER})
-
 
 @pure
 def is_doorway_on_by_default_for_tier(tier: str) -> bool:
-    """Whether ``tier`` runs the doorway wherever nothing says otherwise.
+    """Whether ``tier`` runs the doorway wherever nothing says otherwise: every tier does.
 
     The one answer for everything that decides it by tier: what a deploy
     writes into an env's ``client.toml``, and whether a pool bake installs
-    the doorway on the machines it bakes.
+    the doorway on the machines it bakes. Each still asks for its tier, so
+    the answer has one place to differ by tier again should it have to.
     """
-    return tier in _TIERS_WITH_DOORWAY_ON_BY_DEFAULT
+    return True
 
 
 # The tiers whose machines take the doorway from the repository of development builds, which a key of its own signs.

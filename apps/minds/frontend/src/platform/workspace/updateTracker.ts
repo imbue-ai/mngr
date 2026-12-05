@@ -312,6 +312,10 @@ interface Tracked {
   /** When the platform's own source began saying an apply is under way, by
    * this window's clock; null while it does not say so. */
   applyingSince: number | null;
+  /** Whether the platform's own source says its machine keeps its gateway for
+   * good, which makes the workspace one that needs recreating whatever its
+   * template's version. */
+  isMachineRecreationRequired: boolean;
   /** The run the platform was last told is under way, so that it is told of
    * each run once. */
   toldRun: string;
@@ -570,6 +574,7 @@ export class WorkspaceUpdateTracker
           pendingStartTarget: null,
           failure: null,
           applyingSince: null,
+          isMachineRecreationRequired: false,
           toldRun: "",
           machine: null,
           isMachineReadOut: false,
@@ -586,6 +591,8 @@ export class WorkspaceUpdateTracker
       )
         entry.nextSweepAt = 0;
       this.noteApplying(entry, facts.is_applying === true);
+      entry.isMachineRecreationRequired =
+        facts.is_machine_recreation_required ?? false;
     }
     for (const workspaceId of [...this.tracked.keys()])
       if (!(workspaceId in message.facts)) this.tracked.delete(workspaceId);
@@ -726,6 +733,7 @@ export class WorkspaceUpdateTracker
           // Until its update state has answered, a missing ceiling says
           // nothing of the workspace's release channel.
           state === null ? "UNREAD" : "CHANNEL",
+          entry.isMachineRecreationRequired,
         ),
         current_version: currentVersion,
         supported_version: supportedVersion,

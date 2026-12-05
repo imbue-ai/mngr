@@ -5,6 +5,8 @@ record "apt-get $*"
 
 verb=""
 target=""
+sources_file=""
+lists_dir=""
 is_download_only=0
 is_reinstall=0
 is_without_sources=0
@@ -12,9 +14,11 @@ is_option_value=0
 for argument in "$@"; do
   if [ "$is_option_value" = 1 ]; then
     is_option_value=0
-    if [ "$argument" = Dir::Etc::sourcelist=/dev/null ]; then
-      is_without_sources=1
-    fi
+    case "$argument" in
+      Dir::Etc::sourcelist=/dev/null) is_without_sources=1 ;;
+      Dir::Etc::sourcelist=*) sources_file="${argument#Dir::Etc::sourcelist=}" ;;
+      Dir::State::lists=*) lists_dir="${argument#Dir::State::lists=}" ;;
+    esac
     continue
   fi
   case "$argument" in
@@ -42,6 +46,29 @@ fail_over_another_package() {
   fi
 }
 
+# Leave in the lists directory the read was given what apt leaves of a read over the entry alone: the
+# InRelease of the suite the entry names, holding the suite the scenario has the index name, which is that
+# one unless the scenario says otherwise, and none of any earlier read's. The directory is the updater's to
+# make.
+write_index() {
+  if [ -z "$lists_dir" ]; then
+    printf '%s\n' 'the stand-in for apt-get was given no lists directory of its own to read into' >&2
+    exit 64
+  fi
+  rm -f "$lists_dir"/*_InRelease
+  if [ -e "$scenario/index-has-no-inrelease" ]; then
+    return 0
+  fi
+  entry_suite="$(sed -n 's/^Suites: //p' "$sources_file")"
+  if [ -e "$scenario/index-suite" ]; then
+    index_suite="$(cat "$scenario/index-suite")"
+  else
+    index_suite="$entry_suite"
+  fi
+  printf 'Origin: Imbue\nSuite: %s\nCodename: %s\nComponents: main\n' "$index_suite" "$index_suite" \
+    > "$lists_dir/apt.imbuepackages.com_doorway_release_dists_${entry_suite}_InRelease" || exit 70
+}
+
 case "$verb" in
   update)
     reach update
@@ -53,6 +80,7 @@ case "$verb" in
       exit 100
     fi
     fail_if_told update 100
+    write_index
     ;;
   download)
     reach download

@@ -75,8 +75,8 @@ class DoorwayMachinePackage(FrozenModel):
     installer_script: str = Field(
         description=(
             "The POSIX sh script that installs the doorway, sent as the text of one remote command after lines "
-            "that set the shell variables it reads: _dw_repository, _dw_channel, _dw_local_package and "
-            "_dw_local_package_version."
+            "that set the shell variables it reads: _dw_repository, _dw_channel, _dw_local_package, "
+            "_dw_local_package_version and _dw_version."
         )
     )
     local_package_by_architecture: dict[DebianArchitecture, DoorwayLocalPackage] = Field(
@@ -84,6 +84,15 @@ class DoorwayMachinePackage(FrozenModel):
             "The packages this computer holds, by the Debian architecture each is for. Empty for a build that "
             "holds none, whose installer takes the doorway from Imbue's apt repository."
         )
+    )
+
+
+@pure
+def describe_local_packages(package: DoorwayMachinePackage) -> str:
+    """The packages ``package`` holds as ``"<architecture> <version>, ..."``, by architecture; empty when it holds none."""
+    return ", ".join(
+        f"{architecture} {local_package.version}"
+        for architecture, local_package in sorted(package.local_package_by_architecture.items())
     )
 
 

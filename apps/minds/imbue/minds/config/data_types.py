@@ -29,6 +29,7 @@ from imbue.minds.errors import MalformedMngrOutputError
 from imbue.minds.errors import ManagementPlaneConfigError
 from imbue.minds.errors import OriginsConfigError
 from imbue.minds.errors import SshCaConfigError
+from imbue.minds.errors import WebDesktopGateConfigError
 from imbue.minds.primitives import ContentDomain
 from imbue.minds.primitives import ServiceName
 from imbue.mngr.primitives import AgentId
@@ -145,18 +146,18 @@ class ClientEnvConfig(FrozenModel):
     )
 
     is_doorway_offered: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Whether a create on this env may ask for its workspace's machine to run the doorway (the create's "
-            "`use_doorway`). Off unless the file says otherwise; `minds-admin env deploy` writes it on for a dev env."
+            "`use_doorway`). On unless the file says otherwise; `minds-admin env deploy` writes it out either way."
         ),
     )
     is_doorway_on_by_default: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Whether an app on this env runs this computer's gateway as the doorway, and asks for the doorway on "
-            "a new workspace's machine, where neither the install nor the create says otherwise. Off unless the "
-            "file says otherwise; `minds-admin env deploy` writes it on for a dev env."
+            "a new workspace's machine, where neither the install nor the create says otherwise. On unless the "
+            "file says otherwise; `minds-admin env deploy` writes it out either way."
         ),
     )
     doorway_repository: DoorwayRepository = Field(
@@ -494,6 +495,8 @@ class LegacyBackupBucketsDeployConfig(FrozenModel):
 _AUTH_SANDBOX_REGION_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[a-z][a-z0-9]*")
 # The sweep's cron is ``*/<minutes>`` in the minute field.
 MAX_AUTH_SANDBOX_SWEEP_MINUTES: Final[int] = 59
+# A release, or the "0" that turns the web's desktop gate off.
+_MINIMUM_DESKTOP_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"0|\d+\.\d+\.\d+")
 
 
 class WebWorkspacesConfig(FrozenModel):
@@ -569,6 +572,24 @@ class WebWorkspacesConfig(FrozenModel):
             "overrides; the cron schedule is fixed at deploy time."
         ),
     )
+    minimum_desktop_version: NonEmptyStr | None = Field(
+        default=None,
+        description=(
+            "The release (X.Y.Z) every desktop an account was seen from in the last fourteen days must be at "
+            "least before the web is open to the account, pushed as MINDS_WEB_MINIMUM_DESKTOP_VERSION; '0' is "
+            "no gate. Unset leaves the connector's own default on a shared tier, and no gate on a dev or ci env."
+        ),
+    )
+
+    @field_validator("minimum_desktop_version")
+    @classmethod
+    def _check_minimum_desktop_version_is_a_release_or_off(cls, value: NonEmptyStr | None) -> NonEmptyStr | None:
+        if value is not None and _MINIMUM_DESKTOP_VERSION_PATTERN.fullmatch(value) is None:
+            raise WebDesktopGateConfigError(
+                f"[web_workspaces] minimum_desktop_version must be a release like '0.11.0', or '0' for no gate, "
+                f"got {value!r}"
+            )
+        return value
 
     @field_validator("auth_sandbox_pool_regions")
     @classmethod

@@ -3,6 +3,8 @@
 
 import m from "mithril";
 import type { AccountGateModel } from "../../models/accountGate";
+import { desktopUsedPhrase } from "../../models/accountGate";
+import type { BlockingDesktop } from "../../platform/account/access";
 import { CONFIRM_REMOVAL_LABEL } from "../../models/masterPassword";
 import { Button, ButtonLink, ButtonSubmit } from "../components/Button";
 import { INPUT_BASE } from "../components/constants";
@@ -84,6 +86,65 @@ function lockedForm(model: AccountGateModel, email: string): m.Children {
       ),
     ],
   );
+}
+
+/** The account's desktops that keep the web closed to it: one in a sentence,
+ * several as a list. */
+function desktopsUsed(desktops: readonly BlockingDesktop[]): m.Children {
+  if (desktops.length === 1)
+    return m(
+      "p",
+      { id: "account-gate-desktops", class: "mt-2 type-body text-secondary" },
+      `This account was used from ${desktopUsedPhrase(desktops[0])}.`,
+    );
+  return [
+    m(
+      "p",
+      { class: "mt-2 type-body text-secondary" },
+      "This account was used from these computers:",
+    ),
+    m(
+      "ul",
+      {
+        id: "account-gate-desktops",
+        class: "mt-2 list-disc pl-6 type-body text-secondary",
+      },
+      desktops.map((desktop) => m("li", desktopUsedPhrase(desktop))),
+    ),
+  ];
+}
+
+function desktopTooOld(
+  model: AccountGateModel,
+  minimumDesktopVersion: string,
+  desktops: readonly BlockingDesktop[],
+): m.Children {
+  return [
+    m(
+      "h1",
+      { class: "type-heading text-primary" },
+      "Update Imbue Studio on your other computers first.",
+    ),
+    desktopsUsed(desktops),
+    m(
+      "p",
+      { id: "account-gate-minimum", class: "mt-2 type-body text-secondary" },
+      `The web needs every computer you use this account from to run Imbue Studio ${minimumDesktopVersion} or later, so that they all understand the same workspaces. Open Imbue Studio there and let it update, then try again.`,
+    ),
+    m(
+      "div",
+      { class: "mt-4" },
+      m(
+        Button,
+        {
+          id: "account-gate-try-again",
+          variant: "primary",
+          onclick: () => void model.read(),
+        },
+        "Try again",
+      ),
+    ),
+  ];
 }
 
 function removedNotice(model: AccountGateModel, email: string): m.Children {
@@ -194,36 +255,42 @@ export function AccountGate(): m.Component<AccountGateAttrs> {
                     ),
                   ),
                 ]
-              : state.kind === "UNREACHABLE"
-                ? [
-                    m(
-                      "h1",
-                      { class: "type-heading text-primary" },
-                      "Can't reach Imbue Studio",
-                    ),
-                    m(
-                      "p",
-                      {
-                        id: "account-gate-unreachable",
-                        class: "mt-2 type-body text-secondary",
-                      },
-                      state.detail,
-                    ),
-                    m(
-                      "div",
-                      { class: "mt-4" },
+              : state.kind === "DESKTOP_TOO_OLD"
+                ? desktopTooOld(
+                    model,
+                    state.minimumDesktopVersion,
+                    state.blockingClients,
+                  )
+                : state.kind === "UNREACHABLE"
+                  ? [
                       m(
-                        Button,
-                        {
-                          variant: "primary",
-                          onclick: () => void model.read(),
-                        },
-                        "Try again",
+                        "h1",
+                        { class: "type-heading text-primary" },
+                        "Can't reach Imbue Studio",
                       ),
-                    ),
-                  ]
-                : state.kind === "MASTER_PASSWORD_REMOVED"
-                  ? removedNotice(model, state.email)
+                      m(
+                        "p",
+                        {
+                          id: "account-gate-unreachable",
+                          class: "mt-2 type-body text-secondary",
+                        },
+                        state.detail,
+                      ),
+                      m(
+                        "div",
+                        { class: "mt-4" },
+                        m(
+                          Button,
+                          {
+                            variant: "primary",
+                            onclick: () => void model.read(),
+                          },
+                          "Try again",
+                        ),
+                      ),
+                    ]
+                  : state.kind === "MASTER_PASSWORD_REMOVED"
+                    ? removedNotice(model, state.email)
                   : lockedForm(model, state.email);
       return m(
         "div",

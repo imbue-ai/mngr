@@ -51,7 +51,8 @@ import { Button } from "../../components/Button";
 import { Collapsible } from "../../components/Collapsible";
 import { richErrorText } from "../../components/errorDesign";
 import { TextInput } from "../../components/FormControls";
-import { SectionHeader } from "../../components/Layout";
+import { CopyField, SectionHeader } from "../../components/Layout";
+import { COPY_FLASH_MS, writeToClipboard } from "../../components/clipboard";
 import { Spinner } from "../../components/Spinner";
 import {
   updateDispatchErrorNotice,
@@ -108,6 +109,9 @@ interface UpdatesGroupState {
   kernelError: UpdateDispatchError | null;
   isKernelDetailsOpen: boolean;
   isMachineDetailsOpen: boolean;
+  /** The recreation prompt was just copied: its button reads so until the flash has run. */
+  isPromptCopied: boolean;
+  copyFlashHandle: ReturnType<typeof setTimeout> | null;
 }
 
 function freshState(): UpdatesGroupState {
@@ -129,6 +133,8 @@ function freshState(): UpdatesGroupState {
     kernelError: null,
     isKernelDetailsOpen: false,
     isMachineDetailsOpen: false,
+    isPromptCopied: false,
+    copyFlashHandle: null,
   };
 }
 
@@ -267,6 +273,61 @@ function versionJump(versions: UpdateTabStatus["versions"]): m.Children {
 /** The slash command the new machine's agent runs to bring this machine's work across. */
 function migrateCommandFor(workspaceName: string): string {
   return `/migrate-workspace from ${workspaceName}`;
+}
+
+/** The prompt for the new workspace's agent, under the action that creates the workspace, with the button
+ * that copies it. Drawn for either reason a workspace needs recreating: the skill does the rest. */
+function recreatePromptBox(
+  local: UpdatesGroupState,
+  workspaceName: string,
+): m.Children {
+  const prompt = migrateCommandFor(workspaceName);
+  return m(
+    "div",
+    { id: "ws-recreate-prompt-box", class: "mt-3 flex flex-col gap-2" },
+    [
+      m(
+        "p",
+        { class: "type-helper text-secondary" },
+        "Paste this into the chat of the new workspace.",
+      ),
+      m("div", { class: "flex items-center gap-2" }, [
+        m(CopyField, {
+          id: "ws-recreate-prompt",
+          value: prompt,
+          extra: "flex-1 min-w-0",
+          "aria-label": "The prompt for the new workspace's agent",
+        }),
+        m(
+          Button,
+          {
+            id: "ws-recreate-copy",
+            variant: "primary",
+            onclick: () => {
+              void copyPromptWithFlash(local, prompt);
+            },
+          },
+          local.isPromptCopied ? "Copied" : "Copy the prompt",
+        ),
+      ]),
+    ],
+  );
+}
+
+/** Write the prompt to the clipboard and have its button confirm the copy for a moment. */
+async function copyPromptWithFlash(
+  local: UpdatesGroupState,
+  prompt: string,
+): Promise<void> {
+  if (!(await writeToClipboard(prompt))) return;
+  local.isPromptCopied = true;
+  if (local.copyFlashHandle !== null) clearTimeout(local.copyFlashHandle);
+  local.copyFlashHandle = setTimeout(() => {
+    local.copyFlashHandle = null;
+    local.isPromptCopied = false;
+    m.redraw();
+  }, COPY_FLASH_MS);
+  m.redraw();
 }
 
 function noBackupConfirmPrompt(
@@ -418,6 +479,12 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
     },
     onremove() {
       settleShown();
+      // A copy's confirmation ends with the tab; a view that is gone redraws for nothing.
+      for (const local of stateByAgentId.values()) {
+        if (local.copyFlashHandle !== null) clearTimeout(local.copyFlashHandle);
+        local.copyFlashHandle = null;
+        local.isPromptCopied = false;
+      }
     },
     view(vnode) {
       const { agentId } = vnode.attrs;
@@ -526,17 +593,12 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
           (action.kind === "schedule" ? (action.targetRef ?? "") : "");
       const workspaceName =
         stores.workspaces.entryByAnyId(agentId)?.name ?? "this workspace";
-      const tooltipFor = (action: UpdateTabAction): string | undefined =>
-        action.kind === "create-workspace"
-          ? migrateCommandFor(workspaceName)
-          : undefined;
       // The tab's button as one of an error's actions, for a row it shares with one.
       const tabErrorAction = (action: UpdateTabAction): ErrorAction => ({
         id: `ws-update-${action.kind}`,
         label: action.label,
         isDisabled: isBusy,
         isBusy: isPendingFor(action),
-        tooltip: tooltipFor(action),
         onclick: () => onAction(action),
       });
 
@@ -610,7 +672,6 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
             variant: variantBesideErrors(action.variant, shownErrors),
             id: `ws-update-${action.kind}`,
             disabled: isBusy,
-            "data-tooltip": tooltipFor(action),
             onclick: () => onAction(action),
           },
           isPendingFor(action) ? m(Spinner, { size: "sm" }) : action.label,
@@ -677,6 +738,9 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
                 local,
               ),
               controls !== null ? m("div", { class: "mt-4" }, controls) : null,
+              status.situation === "needs-recreation"
+                ? recreatePromptBox(local, workspaceName)
+                : null,
               isSpecificVersionOffered(update, status)
                 ? specificVersionField(local, update, isUpdating, press)
                 : null,

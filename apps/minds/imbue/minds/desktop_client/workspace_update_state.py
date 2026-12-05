@@ -7,7 +7,9 @@ other channel, which is never prompted for; SECURITY_UPDATE when the
 workspace sorts below the hardcoded security floor and the app's ceiling does not, which
 is prompted for even when the gap is only a patch; NEEDS_RECREATION when the
 workspace's own version sorts below the hardcoded in-place cutoff, whatever the app is
-pinned to; anything else is UNKNOWN, never reported as behind but still dispatchable (the agent reads
+pinned to, or when the forward has recorded the workspace's machine as one that keeps its
+gateway (the marker beside the machine store, read where the kernel is); anything else is
+UNKNOWN, never reported as behind but still dispatchable (the agent reads
 the workspace's own upstream). The version comes from the workspace's own git. The
 create-time label never moves after an update, so it is used only when it sorts below
 the in-place cutoff: no update can have taken such a workspace past it. The git read
@@ -148,12 +150,18 @@ def is_below_in_place_update_floor(workspace_ref: str | None) -> bool:
 
 
 def derive_update_detection(
-    workspace_ref: str | None, ceiling_ref: str | None, *, channel: ReleaseChannel
+    workspace_ref: str | None,
+    ceiling_ref: str | None,
+    *,
+    channel: ReleaseChannel,
+    is_machine_recreation_required: bool = False,
 ) -> UpdateDetection:
-    """Classify one workspace against the in-place cutoff and the app's template ceiling.
+    """Classify one workspace against the in-place cutoff, its machine, and the app's template ceiling.
 
-    The cutoff is checked first and needs only the workspace's side: it is a fact
-    about the workspace, not about this build. Past it, both sides must parse as
+    The two reasons for recreation are checked first and need only the
+    workspace's side: a template below the in-place cutoff, and a machine the
+    forward recorded as one that keeps its gateway; both are facts about the
+    workspace, not about this build. Past them, both sides must parse as
     ``minds-v*``; a branch ceiling (dev build) makes every workspace UNKNOWN. With
     neither side readable the missing ceiling is reported, since it explains every
     row at once. A workspace below the security floor is SECURITY_UPDATE when the
@@ -165,7 +173,7 @@ def derive_update_detection(
     ceiling_version = parse_minds_version(ceiling_ref)
     security_floor_version = parse_minds_version(SECURITY_FLOOR_VERSION)
     assert security_floor_version is not None
-    if is_below_in_place_update_floor(workspace_ref):
+    if is_machine_recreation_required or is_below_in_place_update_floor(workspace_ref):
         return UpdateDetection(availability=UpdateAvailability.NEEDS_RECREATION)
     if ceiling_version is None:
         return UpdateDetection(
@@ -499,6 +507,9 @@ class WorkspaceUpdateFactsOfStore(FrozenModel):
     )
     is_applying: bool = Field(description="Whether the workspace's run is seen applying")
     kernel: UiWorkspaceKernel = Field(description="The kernel slice as the reader sees it")
+    is_machine_recreation_required: bool = Field(
+        description="Whether the workspace's machine keeps its gateway, so the workspace needs recreating"
+    )
 
 
 class WorkspaceUpdateStateStore(MutableModel):
@@ -550,11 +561,13 @@ class WorkspaceUpdateStateStore(MutableModel):
         current_version: str,
         supported_version: str,
         is_readable: bool,
+        is_machine_recreation_required: bool = False,
     ) -> bool:
         """Store one workspace's detection result; return whether it changed.
 
         ``is_readable`` is whether this sweep could read the workspace, which is what it
-        takes for the sweep to arm it.
+        takes for the sweep to arm it. ``is_machine_recreation_required`` is what the
+        forward recorded of the workspace's machine, which the detection was derived with.
         """
         detected = UpdateDetectionFacts(
             availability=detection.availability,
@@ -562,6 +575,7 @@ class WorkspaceUpdateStateStore(MutableModel):
             current_version=current_version,
             supported_version=supported_version,
             is_readable=is_readable,
+            is_machine_recreation_required=is_machine_recreation_required,
         )
         with self._lock:
             is_changed = self._detected_by_agent.get(str(agent_id)) != detected
@@ -1153,6 +1167,7 @@ class WorkspaceUpdateStateStore(MutableModel):
                     ),
                     is_applying=run.activity is UpdateActivity.APPLYING,
                     kernel=_compose_kernel(detected, self._kernel_by_agent.get(aid_str, _KernelFacts())),
+                    is_machine_recreation_required=detected.is_machine_recreation_required,
                 )
             return facts_by_agent
 
@@ -1325,6 +1340,12 @@ class WorkspaceUpdateDetector(MutableModel):
         frozen=True,
         description="Runs the kernel probe as root on the workspace's machine, never starting a stopped one; None "
         "when it did not answer",
+    )
+    is_machine_recreation_required_for: Callable[[AgentId], bool] = Field(
+        frozen=True,
+        description="Whether the forward has recorded the workspace's machine as one that keeps its gateway for "
+        "good (the marker beside its machine store), so the workspace takes the new permissions system only by "
+        "being recreated",
     )
     interval_seconds: float = Field(default=_DETECTION_INTERVAL_SECONDS, description="Seconds between backstop sweeps")
     unanswered_retry_seconds: float = Field(
@@ -1572,12 +1593,19 @@ class WorkspaceUpdateDetector(MutableModel):
             if is_host_readable and is_asked
             else None
         )
+        is_machine_recreation_required = self.is_machine_recreation_required_for(agent_id)
         self.store.record_detection(
             agent_id,
-            detection=derive_update_detection(version, supported_version or None, channel=channel),
+            detection=derive_update_detection(
+                version,
+                supported_version or None,
+                channel=channel,
+                is_machine_recreation_required=is_machine_recreation_required,
+            ),
             current_version=version or "",
             supported_version=supported_version,
             is_readable=facts is not None,
+            is_machine_recreation_required=is_machine_recreation_required,
         )
         # For some machines the kernel probe is a command inside the workspace.
         if is_asked:
@@ -1621,12 +1649,19 @@ class WorkspaceUpdateDetector(MutableModel):
         version = self._cached_or_fresh(
             self._cached_read_by_agent, agent_id, host_state, lambda: self._read_status_version(agent_id)
         )
+        is_machine_recreation_required = self.is_machine_recreation_required_for(agent_id)
         self.store.record_detection(
             agent_id,
-            detection=derive_update_detection(version, supported_version or None, channel=channel),
+            detection=derive_update_detection(
+                version,
+                supported_version or None,
+                channel=channel,
+                is_machine_recreation_required=is_machine_recreation_required,
+            ),
             current_version=version or "",
             supported_version=supported_version,
             is_readable=False,
+            is_machine_recreation_required=is_machine_recreation_required,
         )
         if not is_arming_itself:
             return

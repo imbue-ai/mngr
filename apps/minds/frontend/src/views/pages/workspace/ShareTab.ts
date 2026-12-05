@@ -38,6 +38,7 @@ import {
   askAgentActions,
 } from "../../components/AskAgentButton";
 import { CopyField } from "../../components/Layout";
+import { COPY_FLASH_MS, writeToClipboard } from "../../components/clipboard";
 import { Modal } from "../../components/Modal";
 import { Notice } from "../../components/Notice";
 import { Skeleton, SkeletonRegion } from "../../components/Skeleton";
@@ -69,8 +70,6 @@ import {
 } from "../../components/Switch";
 
 const JUST_ADDED_MS = 6000;
-
-const COPY_FLASH_MS = 1200;
 
 // Exported for the create form's toggle, which throws this same switch for a
 // just-created workspace: the two must read alike.
@@ -1857,15 +1856,7 @@ async function copyToClipboardWithFlash(
   target: string,
   text: string,
 ): Promise<void> {
-  const clipboard = navigator.clipboard;
-  // The text is on screen and selectable either way, so a clipboard that
-  // refuses costs the confirmation and nothing else.
-  if (!clipboard) return;
-  try {
-    await clipboard.writeText(text);
-  } catch {
-    return;
-  }
+  if (!(await writeToClipboard(text))) return;
   local.copied = { target, atMs: share.nowMs() };
   if (local.copyFlashHandle !== null) share.cancel(local.copyFlashHandle);
   local.copyFlashHandle = share.schedule(() => {

@@ -46,6 +46,7 @@ from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine import NOTE_REPOSITORY_NOT_FOLLOWED_MARKER
 from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote._machine import OUTCOME_REPOSITORY_NOT_READ_MARKER
+from imbue.mngr_latchkey.remote._machine import OUTCOME_VERSION_NOT_LISTED_MARKER
 from imbue.mngr_latchkey.remote._machine import _ANSWER_OPERATIONS
 from imbue.mngr_latchkey.remote.credentials import POLICY_ROUTE_OPERATION
 from imbue.mngr_latchkey.remote.credentials import _CREDENTIAL_CLEARING_OPERATION
@@ -296,10 +297,16 @@ def test_the_doorways_installer_reads_every_variable_a_pass_sets() -> None:
     installer = (_DOORWAY_DIR / "package" / "install.sh.template").read_text(encoding="utf-8")
 
     set_variables = re.findall(
-        r"^(\w+)=", doorway_install_command("", DEFAULT_DOORWAY_SOURCE, None), flags=re.MULTILINE
+        r"^(\w+)=", doorway_install_command("", DEFAULT_DOORWAY_SOURCE, None, None), flags=re.MULTILINE
     )
 
-    assert set_variables == ["_dw_repository", "_dw_channel", "_dw_local_package", "_dw_local_package_version"]
+    assert set_variables == [
+        "_dw_repository",
+        "_dw_channel",
+        "_dw_local_package",
+        "_dw_local_package_version",
+        "_dw_version",
+    ]
     for variable in set_variables:
         assert re.search(rf"\$\{{?{variable}\b", installer) is not None
 
@@ -321,6 +328,7 @@ def test_the_doorways_installer_says_each_thing_a_pass_reads_with_the_line_the_p
 
     assert f"outcome_machine_newer: '{OUTCOME_MACHINE_NEWER_MARKER}'," in builder
     assert f"outcome_repository_not_read: '{OUTCOME_REPOSITORY_NOT_READ_MARKER}'," in builder
+    assert f"outcome_version_not_listed: '{OUTCOME_VERSION_NOT_LISTED_MARKER}'," in builder
     assert f"note_repository_not_followed: '{NOTE_REPOSITORY_NOT_FOLLOWED_MARKER}'," in builder
 
 

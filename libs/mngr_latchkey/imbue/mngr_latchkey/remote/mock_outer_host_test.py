@@ -1281,7 +1281,8 @@ DOORWAY_TEST_PACKAGE_CONTENT: Final[bytes] = b"the doorway's package 61907"
 DOORWAY_TEST_INSTALLER_FILENAME: Final[str] = "install.sh"
 DOORWAY_TEST_INSTALLER_SCRIPT: Final[str] = (
     "set -e\n"
-    'install-the-doorway "$_dw_repository" "$_dw_channel" "$_dw_local_package" "$_dw_local_package_version"\n'
+    'install-the-doorway "$_dw_repository" "$_dw_channel" "$_dw_local_package" "$_dw_local_package_version" '
+    '"$_dw_version"\n'
     f"printf '%s\\n' '{OUTCOME_DONE_MARKER}'\n"
 )
 

@@ -44,6 +44,7 @@ from datetime import timezone
 from enum import auto
 from pathlib import Path
 from typing import Final
+from typing import assert_never
 
 import paramiko
 from loguru import logger
@@ -102,7 +103,9 @@ from imbue.mngr_latchkey.doorway_source import DEFAULT_DOORWAY_SOURCE
 from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationContext
 from imbue.mngr_latchkey.remote._machine import announce_device
+from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_newer
+from imbue.mngr_latchkey.remote._mirror import record_machine_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
 from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
@@ -115,6 +118,7 @@ from imbue.mngr_latchkey.remote.errors import DoorwayRepositoryNotReadError
 from imbue.mngr_latchkey.remote.errors import MachineHasNoDoorwayError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.provisioning import DEFAULT_REMOTE_PACKAGE_LAYOUT
+from imbue.mngr_latchkey.remote.provisioning import MachinePassOutcome
 from imbue.mngr_latchkey.remote.provisioning import provision_remote_gateway
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 from imbue.mngr_latchkey.store import permissions_path_for_host
@@ -466,6 +470,10 @@ class LatchkeyDiscoveryHandler(MutableModel):
     # sent to one; the host stopping or moving to new coordinates drops it from
     # here, so one pass looks again. Guarded by ``_remote_hosts_lock``.
     _newer_machine_hosts: set[str] = PrivateAttr(default_factory=set)
+    # host_ids whose machine a pass refused to move to the doorway, so the
+    # refusal is said once per host rather than on every pass. Guarded by
+    # ``_remote_hosts_lock``.
+    _gateway_keeping_hosts: set[str] = PrivateAttr(default_factory=set)
     _remote_hosts_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     # Successful route resolutions are reused on every discovery cycle for as
     # long as discovery keeps reporting the container endpoint they were
@@ -1097,6 +1105,57 @@ class LatchkeyDiscoveryHandler(MutableModel):
                 e,
             )
 
+    def _record_machine_software(
+        self, outer: OuterHostInterface, host_id: HostId, outcome: MachinePassOutcome | None
+    ) -> None:
+        """Keep the record of a host whose machine keeps its gateway as the pass's outcome has it.
+
+        A machine the pass refused to move to the doorway is recorded as one
+        that keeps its gateway, where the desktop app reads it (so the app
+        says the host has to be recreated), and the refusal is said once per
+        host. A machine found running the doorway drops the record. A pass
+        with no installer to move the machine says nothing of it either way.
+        """
+        host_id_str = str(host_id)
+        match outcome:
+            case None | MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER:
+                return
+            case MachinePassOutcome.DOORWAY:
+                with self._remote_hosts_lock:
+                    self._gateway_keeping_hosts.discard(host_id_str)
+                try:
+                    forget_machine_recorded_as_keeping_gateway(self.latchkey.plugin_data_dir, host_id)
+                except LatchkeyStoreError as e:
+                    logger.warning(
+                        "Could not drop the record of host {}'s machine as keeping its gateway; the desktop app "
+                        "will keep saying its host has to be recreated: {}",
+                        host_id,
+                        e,
+                    )
+            case MachinePassOutcome.GATEWAY_FOR_TUNNEL:
+                with self._remote_hosts_lock:
+                    is_first = host_id_str not in self._gateway_keeping_hosts
+                    self._gateway_keeping_hosts.add(host_id_str)
+                try:
+                    record_machine_as_keeping_gateway(self.latchkey.plugin_data_dir, host_id)
+                except LatchkeyStoreError as e:
+                    logger.warning(
+                        "Could not record the machine of host {} as keeping its gateway; the desktop app will not "
+                        "know to say its host has to be recreated: {}",
+                        host_id,
+                        e,
+                    )
+                if is_first:
+                    logger.info(
+                        "Leaving the machine of host {} on VPS {} on its gateway: its container reaches the gateway "
+                        "over the reverse tunnel, which the doorway does not have, so its agents take the "
+                        "doorway only by being recreated",
+                        host_id,
+                        outer.get_name(),
+                    )
+            case _ as unreachable:
+                assert_never(unreachable)
+
     def _record_wiring_step_success(self, host_id: HostId, step: _RemoteWiringStep) -> None:
         """Forget a host's transient-failure streak for a step that just succeeded, and note when it did."""
         key = _TransientFailureStreakKey(host_id=host_id, step=step)
@@ -1601,7 +1660,7 @@ class LatchkeyDiscoveryHandler(MutableModel):
             # loopback port here; otherwise the two coincide and we fall back.
             loopback_ssh_port = provider.get_container_loopback_ssh_port(host_id)
             container_ssh_port = loopback_ssh_port if loopback_ssh_port is not None else ssh_info.port
-            provision_remote_gateway(
+            outcome = provision_remote_gateway(
                 outer,
                 host_id=host_id,
                 container_ssh_user=ssh_info.user,
@@ -1614,6 +1673,7 @@ class LatchkeyDiscoveryHandler(MutableModel):
                 doorway_source=self.doorway_source,
             )
             self._forget_newer_machine_record(host_id)
+            self._record_machine_software(outer, host_id, outcome)
             # The machine has the command now, and this computer's tunnel is
             # up: tell it which port is this computer's before the next cycle
             # would, so the desktop-owned routes work as soon as the gateway does.

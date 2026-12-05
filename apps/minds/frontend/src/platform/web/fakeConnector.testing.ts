@@ -542,6 +542,13 @@ export class FakeConnector {
         : jsonResponse({ signed_in: false }, 401);
     if (!this.isSignedIn) return detail("unauthorised", 401);
     if (line === "GET /account") return jsonResponse(this.account());
+    if (line === "GET /account/web-access")
+      return jsonResponse({
+        is_allowed: true,
+        minimum_desktop_version: "0.11.0",
+        window_days: 14,
+        blocking_clients: [],
+      });
     const profile = this.profileAnswer(line, body);
     if (profile !== null) return profile;
     const keyed = this.keyAnswer(line, body);

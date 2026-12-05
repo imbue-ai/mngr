@@ -9,6 +9,7 @@ import type { Fetcher } from "../../result";
 import { createConnectorApi } from "../../connector/api";
 import { connectorFailureOf } from "../../connector/failure";
 import { createPlan } from "../../connector/plan";
+import { createWebAccessCheck } from "../../connector/webAccess";
 import { createProfile } from "../../connector/profile";
 import {
   connectorRefusal,
@@ -70,7 +71,12 @@ export function createWebAccountClient(deps: WebAccountDeps): AccountClient {
   const connectorProfile = createProfile(connectorApi, deps.connector);
 
   return {
-    access: createWebAccess(session, dataKey, deps.leaveFor),
+    access: createWebAccess(
+      session,
+      dataKey,
+      deps.leaveFor,
+      createWebAccessCheck(connectorApi),
+    ),
 
     aiKeys: {
       async context(workspace) {

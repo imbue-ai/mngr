@@ -53,6 +53,7 @@ from imbue.minds.desktop_client.ui_models import ErrorRemedy
 from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdate
 from imbue.minds.desktop_client.ui_models import UiWorkspaceUpdateFacts
 from imbue.minds.desktop_client.update_apply_window import AGENTS_BEGIN_SENTINEL
+from imbue.minds.desktop_client.update_channel import ReleaseChannel
 from imbue.minds.desktop_client.update_service import DISPATCH_REFUSAL_MESSAGE_BY_OUTCOME
 from imbue.minds.desktop_client.update_service import SCHEDULE_REFUSAL_MESSAGE_BY_OUTCOME
 from imbue.minds.desktop_client.update_service import UpdateDispatch
@@ -75,6 +76,7 @@ from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
 from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_update_state import AutoUpdatePolicy
 from imbue.minds.desktop_client.workspace_update_state import UpdateDetection
+from imbue.minds.desktop_client.workspace_update_state import derive_update_detection
 from imbue.minds.desktop_client.workspace_update_state import should_auto_arm
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
@@ -682,6 +684,33 @@ def test_the_frame_says_whether_each_machine_has_backups(
     )
 
     assert message.facts[str(agent_id)].is_backup_configured is False
+
+
+def test_the_frame_says_whether_each_machine_keeps_its_gateway_so_the_workspace_needs_recreating(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
+) -> None:
+    """The forward's record reaches the front end beside the row it hands over, which already says to recreate."""
+    _client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+    other_agent_id = AgentId.generate()
+    _mark_out_of_date(app, other_agent_id)
+    _service(app).state_store.record_detection(
+        agent_id,
+        detection=derive_update_detection(
+            "minds-v0.4.1", "minds-v0.4.1", channel=ReleaseChannel.STABLE, is_machine_recreation_required=True
+        ),
+        current_version="minds-v0.4.1",
+        supported_version="minds-v0.4.1",
+        is_readable=True,
+        is_machine_recreation_required=True,
+    )
+
+    kept = _handed_over(app, agent_id)
+    other = _handed_over(app, other_agent_id)
+
+    assert kept.is_machine_recreation_required is True
+    assert kept.row_state is not None
+    assert kept.row_state.availability is UpdateAvailability.NEEDS_RECREATION
+    assert other.is_machine_recreation_required is False
 
 
 def test_the_frame_carries_what_says_a_workspaces_held_settings_moved(

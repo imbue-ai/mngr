@@ -2188,6 +2188,7 @@ def test_create_workspace_refuses_the_doorway_for_a_mode_with_no_machine_of_its_
         ClientEnvConfig(
             connector_url=AnyUrl("https://connector.plain.example"),
             litellm_proxy_url=AnyUrl("https://llm.plain.example"),
+            is_doorway_offered=False,
         ),
     ],
 )

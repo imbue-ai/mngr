@@ -155,19 +155,14 @@ describe("the padding", () => {
     expect(() => unpad(padded)).toThrow(UnreadableAnswerError);
   });
 
-  it("reads an answer above 64 KiB that a doorway of an earlier build padded by doubling", () => {
-    const bytes = new Uint8Array(140_000).fill(7);
-    const doubled = new Uint8Array(262_144);
-    doubled.set(pad(bytes));
-
-    expect(pad(bytes).length).toBe(196_608);
-    expect(isSameBytes(unpad(doubled), bytes)).toBe(true);
-  });
-
   it.each([
     {
       name: "of a size between the two that hold its bytes",
       size: 196_608 + 1024,
+    },
+    {
+      name: "of the size that doubling would have given",
+      size: 262_144,
     },
     { name: "of a larger size than either", size: 327_680 },
     {
@@ -510,7 +505,7 @@ describe("an answer", () => {
     );
   });
 
-  it("opens when a doorway of an earlier build padded it by doubling above 64 KiB, and in no other size", async () => {
+  it("opens above 64 KiB in the one size that holds its bytes, and not in the doubled size an earlier doorway gave", async () => {
     const { sealed, opened } = await sealedGrant();
     const inner = { status: 200, body: { browser_state: "s".repeat(140_000) } };
     const padded = pad(new TextEncoder().encode(JSON.stringify(inner)));
@@ -521,7 +516,9 @@ describe("an answer", () => {
 
     expect(padded.length).toBe(196_608);
     expect(await sealed.open(await opened.sealPadded(padded))).toEqual(inner);
-    expect(await sealed.open(await opened.sealPadded(doubled))).toEqual(inner);
+    await expect(sealed.open(await opened.sealPadded(doubled))).rejects.toThrow(
+      UnreadableAnswerError,
+    );
     await expect(
       sealed.open(await opened.sealPadded(tooLarge)),
     ).rejects.toThrow(UnreadableAnswerError);

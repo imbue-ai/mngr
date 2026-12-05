@@ -47,12 +47,16 @@ export function recordPackageInputs(outputDirectory, digest) {
  * Whether `outputDirectory` holds the packages a build from inputs of `digest`
  * writes, and `distDirectory` the doorway they were made from: the digest
  * recorded there is this one, and everything the manifest names for each of
- * `architectures` is there.
+ * `architectures` is there. A build for no architecture is the installer
+ * alone, which is made from no built doorway.
  */
 export function isBuiltPackageCurrent({ distDirectory, outputDirectory, architectures, digest }) {
   const digestPath = join(outputDirectory, INPUTS_DIGEST_FILENAME);
   const manifestPath = join(outputDirectory, MANIFEST_FILENAME);
-  if (!existsSync(digestPath) || !existsSync(manifestPath) || !existsSync(join(distDirectory, 'main.js'))) {
+  if (!existsSync(digestPath) || !existsSync(manifestPath)) {
+    return false;
+  }
+  if (architectures.length > 0 && !existsSync(join(distDirectory, 'main.js'))) {
     return false;
   }
   if (readFileSync(digestPath, 'utf-8').trim() !== digest) {

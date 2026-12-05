@@ -26,13 +26,18 @@ const GENERATION_FILE = '/etc/mngr-machine/generation';
 const UPDATER_FILE = '/usr/lib/imbue-doorway/libexec/update';
 const UPDATER_LOCK_FILE = '/var/lib/imbue-doorway/update/lock';
 const RELEASE_KEYRING_FILE = '/usr/share/keyrings/imbue-doorway-archive-keyring.asc';
+/** Where the installer has apt keep the doorway's index, apart from the machine's own lists. */
+const APT_LISTS_DIRECTORY = '/var/lib/imbue-doorway/apt-lists';
 const APT_ARCHIVES_DIRECTORY = '/var/cache/apt/archives';
 const OUTCOME_DONE = 'MNGR_LATCHKEY_OUTCOME=DONE\n';
 const OUTCOME_MACHINE_NEWER = 'MNGR_LATCHKEY_OUTCOME=MACHINE_NEWER\n';
 const OUTCOME_REPOSITORY_NOT_READ = 'MNGR_LATCHKEY_OUTCOME=REPOSITORY_NOT_READ\n';
+const OUTCOME_VERSION_NOT_LISTED = 'MNGR_LATCHKEY_OUTCOME=VERSION_NOT_LISTED\n';
 const NOTE_REPOSITORY_NOT_FOLLOWED = 'MNGR_LATCHKEY_NOTE=REPOSITORY_NOT_FOLLOWED\n';
 /** The one version the repository's index lists, where a test names no other. */
 const LISTED_VERSION = '0.1.0~dev.20261201T101500.4f2a9c1b77de';
+/** The releases a test has the index list where it is given a release to install. */
+const LISTED_RELEASES = ['0.1.0', '0.2.0'] as const;
 /** The version of a package that was uploaded, which the repository's index does not list. */
 const UPLOADED_VERSION = '0.1.0~dev.20261202T093000.9c1b77de4f2a';
 // The stand-in for dpkg has the real one order versions.
@@ -50,7 +55,9 @@ const REAL_DPKG = HAS_DPKG ? execFileSync('sh', ['-c', 'command -v dpkg']).toStr
  * until dpkg has been through it. apt-get fails the read of a repository that is not there, and the read of
  * one it could not reach only where it is told to fail on any error. It fails a read at once while another apt
  * holds the lock on the machine's lists, which apt does not wait for, and says so in English only under the C
- * locale. apt-cache
+ * locale. A read it is given a lists directory of its own for leaves there what apt leaves of a read over the
+ * entry alone: one InRelease, of the suite the entry names, which names the suite a file says the index is of,
+ * and that of the entry where no file says. apt-cache
  * lists the versions a file names, as the index of the repository would. flock finds the updater's lock held
  * while a file says an update is under way.
  */
@@ -99,7 +106,34 @@ case " $* " in
           exit 100
           ;;
       esac
+      # apt passes over a repository it could not reach, and fetches nothing from it.
       printf '%s\\n' 'W: Failed to fetch the index' >&2
+      exit 0
+    fi
+    lists_dir=""
+    sources_file=""
+    for argument; do
+      case "$argument" in
+        Dir::State::lists=*) lists_dir="\${argument#Dir::State::lists=}" ;;
+        Dir::Etc::sourcelist=*) sources_file="\${argument#Dir::Etc::sourcelist=}" ;;
+      esac
+    done
+    if [ -n "$lists_dir" ]; then
+      rm -f "$lists_dir"/*_InRelease "$lists_dir"/*_Release
+      entry_suite="$(sed -n 's/^Suites: //p' "$sources_file")"
+      if [ -e "$root/index-suite" ]; then
+        index_suite="$(cat "$root/index-suite")"
+      else
+        index_suite="$entry_suite"
+      fi
+      # A repository with no InRelease answers a Release file instead, which apt fetches in its place.
+      if [ -e "$root/index-has-no-inrelease" ]; then
+        index_file="$lists_dir/apt.imbuepackages.com_doorway_release_dists_\${entry_suite}_Release"
+      else
+        index_file="$lists_dir/apt.imbuepackages.com_doorway_release_dists_\${entry_suite}_InRelease"
+      fi
+      printf 'Origin: Imbue\\nSuite: %s\\nCodename: %s\\nComponents: main\\n' "$index_suite" "$index_suite" \\
+        > "$index_file" || exit 70
     fi
     ;;
   *" --download-only "*)
@@ -119,7 +153,9 @@ case " $* " in
     for argument; do :; done
     case "$argument" in
       /*) ;;
-      *) keep_download ;;
+      imbue-doorway|imbue-doorway=*) keep_download ;;
+      # A dependency of the doorway, from the machine's own sources.
+      *) exit 0 ;;
     esac
     printf 'ii ' > "$root/package-state"
     mkdir -p "$root${dirname(UPDATER_FILE)}"
@@ -225,6 +261,7 @@ interface Variables {
   readonly channel?: string;
   readonly localPackage?: string;
   readonly localPackageVersion?: string;
+  readonly version?: string;
 }
 
 /**
@@ -239,6 +276,7 @@ function runInstaller(machine: Machine, variables: Variables = {}): ScriptResult
     `_dw_channel='${variables.channel ?? 'stable'}'`,
     `_dw_local_package='${variables.localPackage ?? ''}'`,
     `_dw_local_package_version='${variables.localPackageVersion ?? ''}'`,
+    `_dw_version='${variables.version ?? ''}'`,
   ];
   return runShell(`${assignments.join('\n')}\n${relocated}`, {
     PATH: `${join(machine.root, 'bin')}:${process.env['PATH'] ?? ''}`,
@@ -265,21 +303,44 @@ function uploadPackage(machine: Machine): string {
   return path;
 }
 
+/** What has apt read the doorway's entry alone, into the doorway's own lists, with no cache of it kept. */
+const SCOPE = (machine: Machine): string =>
+  `-o Dir::Etc::sourcelist=${machine.root}${APT_SOURCES_FILE} -o Dir::Etc::sourceparts=- ` +
+  `-o Dir::State::lists=${machine.root}${APT_LISTS_DIRECTORY} -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=`;
 /** The read that tells whether apt can keep an entry the installer has just written. */
 const ENTRY_READ = (machine: Machine): string =>
-  'apt-get -o DPkg::Lock::Timeout=120 update ' +
-  `-o Dir::Etc::sourcelist=${machine.root}${APT_SOURCES_FILE} -o Dir::Etc::sourceparts=- ` +
-  '-o APT::Get::List-Cleanup=0 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20';
+  `apt-get -o DPkg::Lock::Timeout=120 update ${SCOPE(machine)} ` +
+  '-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20';
 /** The read of the index an install from the repository needs, which fails on any error. */
 const SCOPED_UPDATE = (machine: Machine): string => `${ENTRY_READ(machine)} -o APT::Update::Error-Mode=any`;
+/** The listing of the versions the index that was read holds. */
+const LIST_INDEX = (machine: Machine): string => `apt-cache ${SCOPE(machine)} madison imbue-doorway`;
 const WHAT_APT_READS_OF_THE_REPOSITORY = [APT_SOURCES_FILE, RELEASE_KEYRING_FILE, DEV_KEYRING_FILE];
 /** What has dpkg finish whatever it was ended in the middle of, before apt is asked to install. */
 const FINISH_PENDING = 'dpkg --configure -a';
-const INSTALL_FROM_REPOSITORY = 'apt-get -o DPkg::Lock::Timeout=120 install -y imbue-doorway';
+/** The install of the doorway from the index that was read. */
+const INSTALL_FROM_REPOSITORY = (machine: Machine): string =>
+  `apt-get -o DPkg::Lock::Timeout=120 ${SCOPE(machine)} install -y imbue-doorway`;
+const REINSTALL_FROM_REPOSITORY = (machine: Machine): string =>
+  `apt-get -o DPkg::Lock::Timeout=120 ${SCOPE(machine)} install -y --reinstall imbue-doorway`;
 /** The fetch of the version that takes the place of a package about to be purged, and its install afterwards. */
-const FETCH_LISTED = (version: string): string =>
-  `apt-get -o DPkg::Lock::Timeout=120 install -y --download-only --allow-downgrades imbue-doorway=${version}`;
-const INSTALL_LISTED = (version: string): string => `${INSTALL_FROM_REPOSITORY}=${version}`;
+const FETCH_LISTED = (machine: Machine, version: string): string =>
+  `apt-get -o DPkg::Lock::Timeout=120 ${SCOPE(machine)} install -y --download-only --allow-downgrades imbue-doorway=${version}`;
+const INSTALL_LISTED = (machine: Machine, version: string): string => `${INSTALL_FROM_REPOSITORY(machine)}=${version}`;
+/** The read of the machine's own lists, and the install from them of what the doorway depends on and the machine lacks. */
+const READ_MACHINE_LISTS = 'apt-get -o DPkg::Lock::Timeout=120 update';
+const INSTALL_DEPENDENCIES = 'apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates nftables';
+
+/** Have the index the stand-in for apt-get leaves name the suite given, whatever the entry names. */
+function serveIndexOfSuite(machine: Machine, suite: string): void {
+  writeFileSync(join(machine.root, 'index-suite'), suite);
+}
+
+/** The InRelease files of the doorway's own lists on the machine, by name. */
+function readIndexFiles(machine: Machine): readonly string[] {
+  const directory = join(machine.root, APT_LISTS_DIRECTORY);
+  return existsSync(directory) ? readdirSync(directory).filter((name) => name.endsWith('_InRelease')) : [];
+}
 
 describe('the installer of a machine', () => {
   describe('on a machine that holds no doorway', () => {
@@ -301,7 +362,7 @@ describe('the installer of a machine', () => {
       );
       expect(existsSync(join(machine.root, DEV_KEYRING_FILE))).toBe(false);
       // Every read of an index names the doorway's entry as apt's only source.
-      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY]);
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
     });
 
     it('leaves nothing of the doorway among the packages apt keeps once it has downloaded and installed one', () => {
@@ -421,6 +482,8 @@ describe('the installer of a machine', () => {
       const result = runInstaller(machine, { localPackage });
 
       expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
+      // A read that fetched nothing has no index to hold to the entry's suite.
+      expect(result.stderr).toContain('fetched no index');
       expect(readTrusted(machine)).toEqual([APT_SOURCES_FILE, RELEASE_KEYRING_FILE]);
     });
 
@@ -453,24 +516,135 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([
         ENTRY_READ(machine),
         FINISH_PENDING,
-        'apt-get -o DPkg::Lock::Timeout=120 update',
+        READ_MACHINE_LISTS,
         `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades ${localPackage}`,
       ]);
     });
 
-    it('reads the lists of every source too, after the repository\'s own, when a package the doorway depends on is missing', () => {
+    it("reads the lists of every source too, after the repository's own, and installs from them what the doorway depends on and the machine lacks", () => {
       const machine = makeMachine();
       writeFileSync(join(machine.root, 'dependency-missing'), '');
 
       const result = runInstaller(machine);
 
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
+      // The install of the doorway reads its own index alone, which holds none of its dependencies.
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
         FINISH_PENDING,
-        'apt-get -o DPkg::Lock::Timeout=120 update',
-        INSTALL_FROM_REPOSITORY,
+        READ_MACHINE_LISTS,
+        INSTALL_DEPENDENCIES,
+        INSTALL_FROM_REPOSITORY(machine),
       ]);
+    });
+
+    it("reads the index into a lists directory of the doorway's own, which it makes for all to read, and none of the machine's", () => {
+      const machine = makeMachine();
+
+      const result = runInstaller(machine);
+
+      expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
+      const listsDirectory = join(machine.root, APT_LISTS_DIRECTORY);
+      expect(statSync(listsDirectory).mode & 0o777).toBe(0o755);
+      // The child apt downloads into is apt's to make and give to its download user.
+      expect(existsSync(join(listsDirectory, 'partial'))).toBe(false);
+      expect(readIndexFiles(machine)).toEqual(['apt.imbuepackages.com_doorway_release_dists_stable_InRelease']);
+      // Every apt that reads or resolves the doorway's package is given that directory.
+      for (const call of readCalls(machine).filter((line) => /^apt-(get|cache) .*(update|madison|imbue-doorway)/.test(line))) {
+        expect(call).toContain(`-o Dir::State::lists=${listsDirectory}`);
+      }
+    });
+
+    it('installs from an index of the suite the entry names, whichever that is', () => {
+      const machine = makeMachine();
+
+      const result = runInstaller(machine, { channel: 'alpha' });
+
+      expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
+      expect(readIndexFiles(machine)).toEqual(['apt.imbuepackages.com_doorway_release_dists_alpha_InRelease']);
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
+    });
+
+    it.each([
+      { why: 'another suite than the entry names', served: 'alpha', said: 'is of the suite alpha, and not of stable, which the entry names' },
+      { why: 'no InRelease', served: null, said: 'no one InRelease to tell the suite of the index from, where the entry names stable' },
+    ])(
+      'fails, with nothing installed and nothing of its own left behind, on an index of $why',
+      ({ served, said }) => {
+        const machine = makeMachine();
+        if (served === null) {
+          writeFileSync(join(machine.root, 'index-has-no-inrelease'), '');
+        } else {
+          serveIndexOfSuite(machine, served);
+        }
+
+        const result = runInstaller(machine, { channel: 'stable' });
+
+        expect(result.status).toBe(1);
+        expect(result.stdout).toBe(OUTCOME_REPOSITORY_NOT_READ);
+        expect(result.stderr).toContain(said);
+        expect(result.stderr).toContain('could not be read, so nothing was installed');
+        // The index was refused before anything was listed or downloaded from it.
+        expect(readCalls(machine).filter((call) => /^apt-/.test(call))).toEqual([SCOPED_UPDATE(machine)]);
+        expect(readTrusted(machine)).toEqual([]);
+      }
+    );
+
+    it('installs exactly the release it is given, from the index of the suite it was told to write the entry for', () => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'listed-versions'), LISTED_RELEASES.map((release) => `${release}\n`).join(''));
+
+      const result = runInstaller(machine, { channel: 'alpha', version: '0.2.0' });
+
+      expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_LISTED(machine, '0.2.0')]);
+      expect(readCalls(machine)).toContain(LIST_INDEX(machine));
+      // The entry stays on the suite it was written with: its workspace's first update rewrites it.
+      expect(readFileSync(join(machine.root, APT_SOURCES_FILE), 'utf-8')).toContain('Suites: alpha\n');
+    });
+
+    it('installs again exactly the release it is given, where dpkg holds the doorway in part', () => {
+      const machine = makeMachine({ packageState: 'iU ', hasUpdater: true });
+      writeFileSync(join(machine.root, 'listed-versions'), LISTED_RELEASES.map((release) => `${release}\n`).join(''));
+
+      const result = runInstaller(machine, { version: '0.2.0' });
+
+      expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
+      expect(readChanges(machine)).toEqual([
+        SCOPED_UPDATE(machine),
+        FINISH_PENDING,
+        `${REINSTALL_FROM_REPOSITORY(machine)}=0.2.0`,
+      ]);
+    });
+
+    it('fails, with nothing installed and nothing of its own left behind, for a release the index does not list, and says so', () => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'listed-versions'), LISTED_RELEASES.map((release) => `${release}\n`).join(''));
+
+      const result = runInstaller(machine, { channel: 'alpha', version: '0.3.0' });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe(OUTCOME_VERSION_NOT_LISTED);
+      expect(result.stderr).toBe(
+        "the doorway's repository at https://apt.imbuepackages.com/doorway/release lists no imbue-doorway 0.3.0 on alpha, so nothing was installed\n"
+      );
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine)]);
+      expect(readTrusted(machine)).toEqual([]);
+    });
+
+    it('refuses a release to install beside a package that was uploaded, and installs neither', () => {
+      const machine = makeMachine();
+      const localPackage = uploadPackage(machine);
+
+      const result = runInstaller(machine, { localPackage, version: '0.2.0' });
+
+      expect(result).toEqual({
+        status: 1,
+        stdout: '',
+        stderr: 'a version to install from the repository and an uploaded package were both given\n',
+      });
+      expect(readCalls(machine)).toEqual([]);
+      expect(existsSync(localPackage)).toBe(false);
     });
 
     it('keeps the entry and the key a machine already holds, which may be later ones than its own', () => {
@@ -544,6 +718,22 @@ describe('the installer of a machine', () => {
       expect(readFileSync(join(machine.root, APT_SOURCES_FILE), 'utf-8')).toContain('Suites: alpha\n');
     });
 
+    it('keeps the entry it wrote where the repository could not be reached, whatever an earlier read left of another suite', () => {
+      const machine = makeMachine({ packageState: 'ii ', hasUpdater: true });
+      writeFileSync(join(machine.root, 'repository-is-unreachable'), '');
+      // apt leaves the lists as they were after a read that fetched nothing, an index of another suite among them.
+      writeFileAt(
+        join(machine.root, APT_LISTS_DIRECTORY, 'apt.imbuepackages.com_doorway_release_dists_stable_InRelease'),
+        'Origin: Imbue\nSuite: stable\nCodename: stable\n'
+      );
+
+      const result = runInstaller(machine, { channel: 'alpha' });
+
+      expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
+      expect(result.stderr).toContain('fetched no index');
+      expect(readTrusted(machine)).toEqual([APT_SOURCES_FILE, RELEASE_KEYRING_FILE]);
+    });
+
     it('leaves that doorway alone, and no entry behind, where the repository is not there', () => {
       const machine = makeMachine({ packageState: 'ii ', hasUpdater: true });
       writeFileSync(join(machine.root, 'repository-is-missing'), '');
@@ -553,6 +743,35 @@ describe('the installer of a machine', () => {
       expect(result).toMatchObject({ status: 0, stdout: NOTE_REPOSITORY_NOT_FOLLOWED + OUTCOME_DONE });
       expect(readChanges(machine)).toEqual([ENTRY_READ(machine)]);
       expect(readTrusted(machine)).toEqual([]);
+    });
+
+    it.each([
+      { why: 'another suite than the entry names', served: 'alpha', said: 'is of the suite alpha, and not of beta, which the entry names' },
+      { why: 'no InRelease', served: null, said: 'no one InRelease to tell the suite of the index from, where the entry names beta' },
+    ])('leaves that doorway alone, and takes back the entry it wrote, where the repository answers an index of $why', ({ served, said }) => {
+      const machine = makeMachine({ packageState: 'ii ', hasUpdater: true });
+      if (served === null) {
+        writeFileSync(join(machine.root, 'index-has-no-inrelease'), '');
+      } else {
+        serveIndexOfSuite(machine, served);
+      }
+
+      const result = runInstaller(machine, { channel: 'beta' });
+
+      expect(result).toMatchObject({ status: 0, stdout: NOTE_REPOSITORY_NOT_FOLLOWED + OUTCOME_DONE });
+      expect(result.stderr).toContain(said);
+      expect(result.stderr).toContain('holds no index apt accepts');
+      expect(readChanges(machine)).toEqual([ENTRY_READ(machine)]);
+      expect(readTrusted(machine)).toEqual([]);
+    });
+
+    it('leaves the doorway it has whatever release it is given, which its workspace is to ask for', () => {
+      const machine = makeMachine({ packageState: 'ii ', hasUpdater: true });
+
+      const result = runInstaller(machine, { channel: 'alpha', version: '0.2.0' });
+
+      expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
+      expect(readChanges(machine)).toEqual([ENTRY_READ(machine)]);
     });
 
     it('reads no repository on a machine that holds its entry', () => {
@@ -625,7 +844,7 @@ describe('the installer of a machine', () => {
         expect(readChanges(machine)).toEqual([
           SCOPED_UPDATE(machine),
           FINISH_PENDING,
-          'apt-get -o DPkg::Lock::Timeout=120 install -y --reinstall imbue-doorway',
+          REINSTALL_FROM_REPOSITORY(machine),
         ]);
         expect(uploadedResult).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
         expect(readChanges(uploadedTo)).toEqual([
@@ -662,7 +881,7 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
         FINISH_PENDING,
-        'apt-get -o DPkg::Lock::Timeout=120 install -y --reinstall imbue-doorway',
+        REINSTALL_FROM_REPOSITORY(machine),
       ]);
     });
 
@@ -693,15 +912,12 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
         FINISH_PENDING,
-        FETCH_LISTED(LISTED_VERSION),
+        FETCH_LISTED(machine, LISTED_VERSION),
         'dpkg --purge imbue-doorway',
-        INSTALL_LISTED(LISTED_VERSION),
+        INSTALL_LISTED(machine, LISTED_VERSION),
       ]);
-      // The index is listed from the doorway's entry alone, as it was read.
-      expect(readCalls(machine)).toContain(
-        `apt-cache -o Dir::Etc::sourcelist=${machine.root}${APT_SOURCES_FILE} -o Dir::Etc::sourceparts=- ` +
-          '-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= madison imbue-doorway'
-      );
+      // The index is listed from the doorway's entry and lists alone, as it was read.
+      expect(readCalls(machine)).toContain(LIST_INDEX(machine));
     });
 
     it.skipIf(!HAS_DPKG)('fetches the newest of the versions the repository lists, in whatever order', () => {
@@ -717,9 +933,9 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
         FINISH_PENDING,
-        FETCH_LISTED('0.2.0'),
+        FETCH_LISTED(machine, '0.2.0'),
         'dpkg --purge imbue-doorway',
-        INSTALL_LISTED('0.2.0'),
+        INSTALL_LISTED(machine, '0.2.0'),
       ]);
     });
 
@@ -784,9 +1000,9 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
         FINISH_PENDING,
-        FETCH_LISTED(LISTED_VERSION),
+        FETCH_LISTED(machine, LISTED_VERSION),
         'dpkg --purge imbue-doorway',
-        INSTALL_LISTED(LISTED_VERSION),
+        INSTALL_LISTED(machine, LISTED_VERSION),
       ]);
       expect(existsSync(join(machine.root, APT_SOURCES_FILE))).toBe(true);
       expect(existsSync(join(machine.root, DEV_KEYRING_FILE))).toBe(true);
@@ -804,7 +1020,7 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
         FINISH_PENDING,
-        'apt-get -o DPkg::Lock::Timeout=120 install -y --reinstall imbue-doorway',
+        REINSTALL_FROM_REPOSITORY(machine),
       ]);
       expect(uploadedResult).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(uploadedTo)).toEqual([
@@ -822,7 +1038,7 @@ describe('the installer of a machine', () => {
         const result = runInstaller(machine, { repository: 'dev' });
 
         expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
-        expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY]);
+        expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
         expect(existsSync(join(machine.root, APT_SOURCES_FILE))).toBe(true);
         expect(existsSync(join(machine.root, DEV_KEYRING_FILE))).toBe(true);
       }
@@ -946,6 +1162,14 @@ describe('the installer of a machine', () => {
       { channel: 'stable beta' },
       { channel: '' },
       { localPackage: 'uploaded.deb' },
+      { version: '0.2' },
+      { version: '1.2.3.4' },
+      { version: 'v0.2.0' },
+      { version: '0.2.0~dev.20261201T101500.4f2a9c1b77de' },
+      { version: '0.2.0 --allow-downgrades' },
+      { version: '.2.0' },
+      { version: '0.2.' },
+      { version: '0..2.0' },
     ])('refuses what it was not written to read (%j), and writes nothing', (variables) => {
       const machine = makeMachine();
 

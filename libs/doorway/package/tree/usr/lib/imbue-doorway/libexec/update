@@ -29,6 +29,8 @@ DW_PACKAGE='{{ package_name }}'
 : "${DW_UPDATE_REQUEST_DIR:={{ update_request_dir }}}"
 : "${DW_UPDATE_HEALTH_FILE:={{ health_file }}}"
 : "${DW_UPDATE_SOURCES_FILE:={{ apt_sources_file }}}"
+# Where apt keeps the doorway's index, apart from the machine's own lists.
+: "${DW_UPDATE_APT_LISTS_DIR:={{ apt_lists_dir }}}"
 # Where apt keeps each package it downloads.
 : "${DW_UPDATE_APT_ARCHIVES_DIR:=/var/cache/apt/archives}"
 : "${DW_UPDATE_APT_GET:=apt-get}"
@@ -249,6 +251,15 @@ dw_apt_get() {
   "$DW_UPDATE_APT_GET" -o "DPkg::Lock::Timeout=$DW_UPDATE_DPKG_LOCK_SECONDS" -o Dpkg::Use-Pty=0 "$@" 9>&-
 }
 
+# apt over the doorway's entry as its only source and the doorway's own lists
+# directory, which is where the entry's index is read to and the one place the
+# doorway's package is resolved from. No cache is kept of it, which would be a
+# cache of the machine's packages without the rest of them.
+dw_apt_get_scoped() {
+  dw_apt_get -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
+    -o "Dir::State::lists=$DW_UPDATE_APT_LISTS_DIR" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "$@"
+}
+
 dw_dpkg_configure() {
   "$DW_UPDATE_DPKG" --configure -a 9>&-
 }
@@ -289,14 +300,11 @@ dw_set_suite() {
     && mv -f "$DW_UPDATE_SOURCES_FILE.dpkg-tmp" "$DW_UPDATE_SOURCES_FILE"
 }
 
-# The versions of the doorway the channel's index lists, one to a line. Read
-# from the doorway's entry alone, as the index is, and with no cache of it
-# kept, which would be a cache of the machine's packages without the rest of
-# them.
+# The versions of the doorway the channel's index lists, one to a line.
 dw_index_versions() {
   "$DW_UPDATE_APT_CACHE" \
     -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
-    -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+    -o "Dir::State::lists=$DW_UPDATE_APT_LISTS_DIR" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
     madison "$DW_PACKAGE" 2>/dev/null | while IFS='|' read -r _dw_name _dw_listed _dw_rest; do
     _dw_listed="$(printf '%s' "$_dw_listed" | tr -d ' ')"
     if dw_is_version "$_dw_listed"; then
@@ -305,17 +313,15 @@ dw_index_versions() {
   done
 }
 
-# Read the index of the doorway's entry, which is named as apt's only source,
-# so the read neither waits for nor fails on any other repository of the
-# machine, and leaves the lists of the others in place. apt waits for dpkg's
-# lock and for no other: a read that meets another one of the machine's lists,
-# as its own daily one, is made again for as long as apt would wait for dpkg's.
+# Read the index of the doorway's entry into the doorway's own lists directory.
+# apt removes from that directory what the read did not fetch, so it holds the
+# entry's index alone, of the suite the entry names now. apt waits for dpkg's
+# lock and for no other: a read that meets another over the lists is made
+# again for as long as apt would wait for dpkg's.
 dw_read_index() {
   _dw_deadline=$(( $(date +%s) + DW_UPDATE_DPKG_LOCK_SECONDS ))
   while :; do
-    if dw_run_kept dw_apt_get update \
-      -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
-      -o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any \
+    if dw_run_kept dw_apt_get_scoped update -o APT::Update::Error-Mode=any \
       -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20; then
       return 0
     fi
@@ -325,9 +331,18 @@ dw_read_index() {
   done
 }
 
+# The suite the index that was read names, from the one InRelease file of the
+# doorway's lists, and nothing where there is no such file or more than one.
+dw_index_suite() {
+  set -- "$DW_UPDATE_APT_LISTS_DIR"/*_InRelease
+  [ "$#" -eq 1 ] && [ -f "$1" ] || return 0
+  sed -n 's/^Suite:[[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p' "$1" | sed -n 1p
+}
+
 # Have the sources entry name the channel $1, read that channel's index, and
 # keep the versions it lists as DW_INDEX_VERSIONS. Where the index could not be
-# read, DW_READ_FAILURE is why.
+# read, DW_READ_FAILURE is why. An index of another suite than the entry names
+# is refused as the repository's answer, before anything is downloaded from it.
 dw_read_channel() {
   DW_INDEX_VERSIONS=""
   DW_READ_FAILURE=""
@@ -337,10 +352,24 @@ dw_read_channel() {
   elif ! dw_set_suite "$1"; then
     dw_note "$DW_UPDATE_SOURCES_FILE could not be written"
     DW_READ_FAILURE=REPOSITORY_NOT_REACHED
-  elif dw_read_index; then
-    DW_INDEX_VERSIONS="$(dw_index_versions)"
-  else
+  # The indexes are no secret, and apt makes the partial child it downloads
+  # into itself and gives it to its download user, which keeps its sandbox.
+  elif ! (umask 022 && mkdir -p "$DW_UPDATE_APT_LISTS_DIR"); then
+    dw_note "$DW_UPDATE_APT_LISTS_DIR could not be made"
+    DW_READ_FAILURE=REPOSITORY_NOT_REACHED
+  elif ! dw_read_index; then
     DW_READ_FAILURE="$(dw_failure_reason REPOSITORY_NOT_REACHED)"
+  else
+    DW_INDEX_SUITE="$(dw_index_suite)"
+    if [ -z "$DW_INDEX_SUITE" ]; then
+      dw_note "the read left no one InRelease to tell the suite of the index from, where the entry names $1"
+      DW_READ_FAILURE=REPOSITORY_REFUSED
+    elif [ "$DW_INDEX_SUITE" != "$1" ]; then
+      dw_note "the index that was read is of the suite $DW_INDEX_SUITE, and not of $1, which the entry names"
+      DW_READ_FAILURE=REPOSITORY_REFUSED
+    else
+      DW_INDEX_VERSIONS="$(dw_index_versions)"
+    fi
   fi
   [ -z "$DW_READ_FAILURE" ]
 }
@@ -402,7 +431,7 @@ dw_configure_pending() {
 }
 
 dw_download_installed() {
-  (cd "$DW_PREVIOUS_FETCH_DIR" && dw_apt_get download "$DW_PACKAGE=$R_FROM")
+  (cd "$DW_PREVIOUS_FETCH_DIR" && dw_apt_get_scoped download "$DW_PACKAGE=$R_FROM")
 }
 
 # Keep the package that is installed now as previous.deb, fetched from the
@@ -585,7 +614,7 @@ DOORWAY_UPDATE_VERSION=$_dw_version"
     dw_finish FAILED NOT_NEWER
   fi
 
-  if ! dw_run_kept dw_apt_get install -y --download-only "$DW_PACKAGE=$R_TARGET"; then
+  if ! dw_run_kept dw_apt_get_scoped install -y --download-only "$DW_PACKAGE=$R_TARGET"; then
     dw_finish FAILED "$(dw_failure_reason INSTALL_FAILED)"
   fi
   dw_keep_way_back
@@ -593,7 +622,10 @@ DOORWAY_UPDATE_VERSION=$_dw_version"
 
   S_ACTIVITY=INSTALLING
   dw_save_state
-  if ! dw_apt_get install -y "$DW_PACKAGE=$R_TARGET"; then
+  # The install resolves the doorway from the index that was read, and its
+  # dependencies from what the machine has installed: the doorway it replaces
+  # brought them.
+  if ! dw_apt_get_scoped install -y "$DW_PACKAGE=$R_TARGET"; then
     dw_read_installed
     if dw_is_installed_whole "$R_FROM"; then
       dw_note "the install failed before it changed anything, and $R_FROM is still installed"

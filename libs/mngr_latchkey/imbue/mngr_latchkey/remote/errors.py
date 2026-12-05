@@ -53,6 +53,15 @@ class DoorwayRepositoryNotReadError(RemoteGatewayError):
     """
 
 
+class DoorwayVersionNotListedError(RemoteGatewayError):
+    """Raised when a machine was asked to install a doorway version that the suite it read does not list.
+
+    Nothing was installed and the machine is as it was. Nothing wrong with
+    the machine: the version was never released, or was not promoted to a
+    channel yet, so no suite of the repository offers it.
+    """
+
+
 class MachineHasNoDoorwayError(RemoteGatewayError):
     """Raised when a request for the owner side of a machine's doorway finds a machine that runs none.
 

@@ -188,10 +188,6 @@ export interface CreateFormDefaults {
   local_prerequisites: LocalBackendPrerequisite[];
   /** The compute mode the local preset selects: the first local backend that is ready here. */
   local_launch_mode: string;
-  /** The compute modes whose create may ask for the machine to run the doorway; empty where the env offers none. */
-  doorway_launch_modes?: string[];
-  /** Whether a create for one of those modes runs its machine on the doorway unless it says otherwise. */
-  is_doorway_on_by_default?: boolean;
   /** Whether the first run's own create runs on this computer: an operator launch on a local template worktree. */
   is_first_run_local?: boolean;
 }

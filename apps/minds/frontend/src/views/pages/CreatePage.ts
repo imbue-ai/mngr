@@ -74,8 +74,6 @@ export interface CreatePageAttrs {
   onSubmitted?: (operationId: string) => void;
 }
 
-export const USE_DOORWAY_LABEL = "Run this workspace's machine on the doorway (experimental)";
-
 /**
  * The create form in a modal, as the sign-in page's "Use without an account"
  * and the creation page's Retry host it: one shell (size, title) around the embedded
@@ -319,8 +317,6 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
         return !model.hostNameError;
       case "backup_api_key_env":
         return model.backupProvider === "API_KEY";
-      case "use_doorway":
-        return model.isDoorwayOffered();
       default:
         return false;
     }
@@ -805,32 +801,6 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                   model.unmetPrerequisiteForRuntime(),
                   "runtime-prerequisite",
                 ),
-              ])
-            : null,
-          model.isDoorwayOffered()
-            ? m("div", { id: "use-doorway-row" }, [
-                m("div", { class: "flex items-center justify-between gap-3" }, [
-                  m(
-                    FormLabel,
-                    { target: "use_doorway", inline: true },
-                    USE_DOORWAY_LABEL,
-                  ),
-                  m("span", { class: "flex shrink-0 items-center gap-2" }, [
-                    renderSwitch({
-                      id: "use_doorway",
-                      isOn: model.useDoorway,
-                      label: USE_DOORWAY_LABEL,
-                      onFlip: (isOn) => {
-                        model.useDoorway = isOn;
-                      },
-                    }),
-                    renderSwitchWord({
-                      id: "use-doorway-word",
-                      isOn: model.useDoorway,
-                    }),
-                  ]),
-                ]),
-                fieldError("use_doorway"),
               ])
             : null,
           // Which template a workspace is made from is the release channel's

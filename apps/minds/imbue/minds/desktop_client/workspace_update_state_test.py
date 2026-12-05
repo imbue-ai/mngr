@@ -532,6 +532,8 @@ def _detector(
     read_kernel_probe: Callable[[AgentId, KernelProbeTransport], KernelProbe | None] | None = None,
     read_release_channel: Callable[[], ReleaseChannel] = lambda: ReleaseChannel.STABLE,
     workspace_routes: WorkspaceRoutesClient | None = None,
+    # The workspaces whose machine the forward recorded as keeping its gateway.
+    machine_recreation_required_agent_ids: frozenset[AgentId] = frozenset(),
 ) -> WorkspaceUpdateDetector:
     armed_ids = armed if armed is not None else []
     return WorkspaceUpdateDetector(
@@ -555,6 +557,7 @@ def _detector(
         arm_for_auto_update=armed_ids.append,
         kernel_transport_for=lambda _agent_id: kernel_transport,
         read_kernel_probe=(read_kernel_probe if read_kernel_probe is not None else lambda _agent_id, _transport: None),
+        is_machine_recreation_required_for=lambda agent_id: agent_id in machine_recreation_required_agent_ids,
     )
 
 
@@ -616,6 +619,38 @@ def test_a_workspace_whose_git_has_not_answered_needs_recreation_from_a_label_be
     state = detector.store.get(agent_id)
     assert state.current_version == "minds-v0.3.5"
     assert state.availability is UpdateAvailability.NEEDS_RECREATION
+
+
+def test_a_workspace_whose_machine_keeps_its_gateway_needs_recreation_however_current_its_template(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The forward's record of the machine is the second reason for recreation, and travels with the detection."""
+    recorded_agent_id = AgentId.generate()
+    other_agent_id = AgentId.generate()
+    resolver = _WorkspacesResolver(
+        url_by_agent_and_service={},
+        host_state_by_agent={recorded_agent_id: HostState.RUNNING, other_agent_id: HostState.RUNNING},
+    )
+    caller = _VersionReadingMngrCaller(
+        version_by_agent={str(recorded_agent_id): "minds-v0.4.1", str(other_agent_id): "minds-v0.4.1"}
+    )
+    detector = _detector(
+        tmp_path,
+        resolver,
+        caller,
+        root_concurrency_group,
+        machine_recreation_required_agent_ids=frozenset({recorded_agent_id}),
+    )
+
+    detector.run_pass()
+
+    recorded = detector.store.get(recorded_agent_id)
+    assert recorded.availability is UpdateAvailability.NEEDS_RECREATION
+    assert recorded.current_version == "minds-v0.4.1"
+    assert detector.store.get(other_agent_id).availability is UpdateAvailability.UP_TO_DATE
+    facts_by_agent = detector.store.facts_snapshot()
+    assert facts_by_agent[str(recorded_agent_id)].is_machine_recreation_required
+    assert not facts_by_agent[str(other_agent_id)].is_machine_recreation_required
 
 
 def test_an_unknown_host_state_is_still_read(tmp_path: Path, root_concurrency_group: ConcurrencyGroup) -> None:

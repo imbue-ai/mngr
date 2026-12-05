@@ -66,7 +66,8 @@ machine's doorway binds port 1990 itself. Without the flag nothing changes.
 the doorway on a machine, and `--doorway-repository <release|dev>` and
 `--doorway-channel <stable|beta|alpha>` name where a machine takes the doorway
 from when that directory holds no package for it (see
-[Machine generations](#machine-generations)).
+[Machine generations](#machine-generations)). A pass names no version: the
+newest the channel lists is what such a machine gets.
 
 ### Wiring a new agent using the CLI interface
 
@@ -673,11 +674,26 @@ on removal or on purge.
 Each package's `postinst` writes its own generation there as its last step. A
 machine can also be marked ahead of an install
 (`machine_generation_write_command`), and that is what decides which software
-it gets: **a provisioning pass installs the package of the generation it finds,
-and never changes the generation.** The pass's first command reads it.
+it gets: **a provisioning pass installs the package of the generation it
+finds.** The pass's first command reads it.
 
 - For generation 1 the pass builds and installs the `mngr-latchkey` package,
-  as described above.
+  as described above. A pass that holds the doorway's installer (see
+  [How generation 2 is installed](#how-generation-2-is-installed)) then moves
+  the machine to the doorway, once the generation 1 read has looked at its
+  container: it marks the machine generation 2 and goes on as a pass that
+  found it so. A machine whose container reaches the gateway over the
+  reverse tunnel is not moved, since the doorway has none; such a pass goes
+  on as a generation 1 pass and answers that the machine keeps its gateway
+  (`MachinePassOutcome.GATEWAY_FOR_TUNNEL`), which discovery records in a
+  `machine_keeps_gateway` marker in the host's directory here
+  (`record_machine_as_keeping_gateway`, read by the desktop app through
+  `is_machine_recorded_as_keeping_gateway` to say the host needs
+  recreating) and says once per host at `INFO`. A pass that finds the machine
+  running the doorway removes the marker. A pass with no installer moves
+  nothing and says nothing of it; one whose directory cannot be read, or holds
+  packages for other architectures than the machine's alone, warns and moves
+  nothing, so such a directory costs the machine its move and not its pass.
 - For generation 2 it runs the doorway's own installer, read from the
   directory the forward was given (`--doorway-package-directory`, see
   [How generation 2 is installed](#how-generation-2-is-installed)). Installing
@@ -720,6 +736,8 @@ is not moved
 back: the package's side does not read that policy. A running forward that drives the machine follows it with its
 next command; one that left the machine alone for want of the doorway's
 package looks at it again when it is restarted or the host stops and starts.
+A machine moved back is moved to the doorway again by the next pass of any
+forward that holds the doorway's installer, which every packaged app's does.
 Imbue Studio marks a new workspace's machine for the doorway by
 having `mngr create` run the marking command on the outer machine
 (`--post-host-create-outer-command`), so the first pass installs the doorway
@@ -727,10 +745,12 @@ and the `mngr-latchkey` package is never installed there.
 
 Whatever creates a machine before any of the user's computers reaches it can
 leave it running the doorway itself, with
-`install_doorway_on_new_machine(host, host_id, artifact_dir, package)` in
+`install_doorway_on_new_machine(host, host_id, artifact_dir, package, source, version)` in
 `remote/provisioning.py`. It marks the machine as generation 2, uploads and
-installs the doorway's package (the step a pass runs), and sends the machine
-its docker bridge address as the address to bind. It sends no key and no
+installs the doorway's package (the step a pass runs; `version`, a
+`DoorwayVersion` or `None`, names the release the machine is to install from
+the repository when the directory holds no package, which a pass never does),
+and sends the machine its docker bridge address as the address to bind. It sends no key and no
 gateway password: the doorway makes its key when
 it first starts, and serves its owner socket and no agent until the machine
 is handed a password. A machine of a newer generation is left as it is
@@ -789,13 +809,17 @@ reads:
   refused (`DoorwayPackageError`), and so fails the pass of a machine that runs
   the doorway, and of no other machine.
 - `install.sh` is the installer: a POSIX `sh` script sent as the text of one
-  remote command, after four lines that set the shell variables it reads
+  remote command, after five lines that set the shell variables it reads
   (`doorway_install_command`).
   An install that was to come from the repository and could not read it ends
   with `MNGR_LATCHKEY_OUTCOME=REPOSITORY_NOT_READ`, and the pass raises
   `DoorwayRepositoryNotReadError`: a repository that is yet to be published,
   or its outage, which the forward's next discovery cycle tries again as it
-  does a machine it could not reach.
+  does a machine it could not reach. One that was asked for a version the
+  suite it read does not list ends with
+  `MNGR_LATCHKEY_OUTCOME=VERSION_NOT_LISTED`, and the caller raises
+  `DoorwayVersionNotListedError`: nothing but a release and a promotion of
+  the doorway fixes that, and a bake checks the suite before it asks.
   An install that went on without the repository, on a machine the installer
   could give no apt entry because the repository holds no index apt accepts,
   prints `MNGR_LATCHKEY_NOTE=REPOSITORY_NOT_FOLLOWED`, and the pass logs a
@@ -809,6 +833,7 @@ reads:
 | `_dw_channel` | The suite of it the machine is to follow: `stable`, `beta` or `alpha` (`--doorway-channel`) |
 | `_dw_local_package` | Where on the machine a package was uploaded to, or empty |
 | `_dw_local_package_version` | The version of that package, or empty, by which the installer tells, when the command is sent again after a lost connection and the upload is gone, an install it already made from one that failed |
+| `_dw_version` | The release, `X.Y.Z`, the machine is to install from the repository, or empty for the newest the suite lists; a pass always leaves it empty, and a bake on a tier that follows the `release` repository sets it to the release its template names |
 
 The installer holds each repository's address and public key, so whoever sends
 it names a repository and holds no key. It writes the machine's keyring and
@@ -822,8 +847,8 @@ address and the generation:
 | The directory | What the pass does |
 |---|---|
 | Holds a package for the machine's architecture | Uploads it and runs the installer with it, on every pass, whatever version the machine runs |
-| Holds no package | Runs the installer with none: it installs the channel's version from the repository on a machine that holds no doorway able to update itself, and nothing on one that does |
-| Holds a package for other architectures alone | Fails the pass (`RemoteGatewayError`), and says which architecture no package was built for |
+| Holds no package | Runs the installer with none: it installs the version `_dw_version` names, else the newest the channel's suite lists, from the repository on a machine that holds no doorway able to update itself, and nothing on one that does |
+| Holds a package for other architectures alone | Fails the pass of a machine that runs the doorway (`RemoteGatewayError`), and says which architecture no package was built for; a generation 1 machine is left on its gateway with a warning, and not moved |
 
 So an app that ships no package installs the doorway on a machine once, and
 afterwards leaves the machine's version to its workspace's update. A checkout in which
@@ -834,7 +859,13 @@ reach the machine.
 
 Whatever creates a machine installs the same way before any desktop reaches it
 (`install_doorway_on_new_machine`, which `minds-admin pool create` runs on each
-slice it bakes), and so does `mngr latchkey set-machine-generation`.
+slice it bakes, naming the release the template's `system/config/doorway.toml`
+names where the tier follows the `release` repository), and so does `mngr
+latchkey set-machine-generation`. `doorway_source.py` holds the reader of that
+file (`read_template_doorway_version_file`, and `parse_template_doorway_version`
+for its text): a file that is absent, or whose `version` is commented out,
+names none, and a value that is not a release (`DoorwayVersion`, `X.Y.Z`) is
+refused with the file named (`TemplateDoorwayConfigError`).
 
 ## Machine stores
 

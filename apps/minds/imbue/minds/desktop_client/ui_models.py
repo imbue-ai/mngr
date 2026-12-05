@@ -910,6 +910,12 @@ class UiWorkspaceUpdateFacts(FrozenModel):
         default_factory=UiWorkspaceKernel,
         description="The machine's kernel against the app's kernel security floor, and the restart that applies it",
     )
+    is_machine_recreation_required: bool = Field(
+        default=False,
+        description="Whether this computer's forward recorded the workspace's machine as one that keeps the "
+        "gateway it has, since its container cannot take the doorway: the workspace takes the new permissions "
+        "system only by being recreated",
+    )
     is_backup_configured: bool = Field(
         default=False,
         description="Whether this computer holds backup credentials for the workspace (keys the "

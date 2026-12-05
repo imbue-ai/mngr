@@ -1,0 +1,1 @@
+- The generated command reference for `mngr latchkey set-machine-generation` says that a forward holding the doorway's installer moves a machine moved back to generation 1 onto the doorway again on its next pass.

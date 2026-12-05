@@ -122,6 +122,7 @@ from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote._machine import REMOTE_COMMAND_NAME
 from imbue.mngr_latchkey.remote._machine import _ANNOUNCE_DEVICE_SUBCOMMAND
+from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
@@ -138,7 +139,9 @@ from imbue.mngr_latchkey.remote.mock_outer_host_test import doorway_owner_answer
 from imbue.mngr_latchkey.remote.mock_outer_host_test import doorway_test_package_filename
 from imbue.mngr_latchkey.remote.mock_outer_host_test import machine_command_document
 from imbue.mngr_latchkey.remote.mock_outer_host_test import machine_command_lines
+from imbue.mngr_latchkey.remote.mock_outer_host_test import scripted_outer
 from imbue.mngr_latchkey.remote.mock_outer_host_test import write_doorway_package_directory
+from imbue.mngr_latchkey.remote.provisioning import MachinePassOutcome
 from imbue.mngr_latchkey.service_plugins import plugins_dir
 from imbue.mngr_latchkey.store import admin_permissions_path
 from imbue.mngr_latchkey.store import default_permissions_path
@@ -3775,6 +3778,52 @@ def test_a_pass_that_meets_a_newer_machine_records_it_and_is_not_run_again(
     assert not is_dispatched_next_cycle
     assert is_dispatched_after_a_restart
     assert handler._provisioned == [(agent_id, host_id)]
+
+
+def _gateway_kept_notices(captured: list[tuple[str, str]], host_id: HostId) -> list[str]:
+    return [
+        message
+        for level, message in captured
+        if level == "INFO" and str(host_id) in message and "on its gateway" in message
+    ]
+
+
+def test_a_pass_that_leaves_a_machine_on_its_gateway_records_it_once_and_a_doorway_pass_forgets_it(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """The refusal is recorded for the app and said once per host, naming the host and the VPS; a pass that finds the doorway drops it."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    host_id = HostId()
+    outer, _machine = scripted_outer(name="vps-tunnelled-6174")
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        with _captured_log_records() as captured:
+            handler._record_machine_software(outer, host_id, MachinePassOutcome.GATEWAY_FOR_TUNNEL)
+            is_recorded_after_refusal = is_machine_recorded_as_keeping_gateway(manager.plugin_data_dir, host_id)
+            handler._record_machine_software(outer, host_id, MachinePassOutcome.GATEWAY_FOR_TUNNEL)
+            # A pass without the installer says nothing of the machine either way.
+            handler._record_machine_software(outer, host_id, MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER)
+            is_recorded_without_installer = is_machine_recorded_as_keeping_gateway(manager.plugin_data_dir, host_id)
+            handler._record_machine_software(outer, host_id, MachinePassOutcome.DOORWAY)
+            is_recorded_after_doorway = is_machine_recorded_as_keeping_gateway(manager.plugin_data_dir, host_id)
+            # The machine was taken back by hand: the refusal is said again.
+            handler._record_machine_software(outer, host_id, MachinePassOutcome.GATEWAY_FOR_TUNNEL)
+
+    assert is_recorded_after_refusal
+    assert is_recorded_without_installer
+    assert not is_recorded_after_doorway
+    assert is_machine_recorded_as_keeping_gateway(manager.plugin_data_dir, host_id)
+    notices = _gateway_kept_notices(captured, host_id)
+    assert len(notices) == 2
+    assert all("vps-tunnelled-6174" in notice for notice in notices)
+    assert not any(level in ("WARNING", "ERROR") for level, _ in captured)
 
 
 def test_an_announcement_that_meets_a_newer_machine_stops_announcing_to_it(

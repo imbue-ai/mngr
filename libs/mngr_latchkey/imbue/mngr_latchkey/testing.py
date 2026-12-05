@@ -623,3 +623,28 @@ def wait_for_fake_mngr_forward_ready(plugin_dir: Path, pid: int) -> None:
     sentinel = plugin_dir / f"ready_{pid}.txt"
     if not poll_until(sentinel.exists, timeout=PROCESS_WAIT_TIMEOUT_SECONDS, poll_interval=_POLL_INTERVAL_SECONDS):
         raise AssertionError(f"forward pid {pid} never wrote {sentinel} within {PROCESS_WAIT_TIMEOUT_SECONDS}s")
+
+
+# What every reader of a template's ``system/config/doorway.toml`` in this
+# repository is held to, so they agree on which trees name a doorway release,
+# and which are refused.
+TEMPLATE_DOORWAY_CONFIGS_NAMING_NO_VERSION: Final[tuple[str, ...]] = (
+    "",
+    "# No release of the doorway is on a channel yet.\n",
+    '# version = "0.3.0"\n',
+)
+TEMPLATE_DOORWAY_CONFIGS_NAMING_A_RELEASE: Final[tuple[tuple[str, str], ...]] = (
+    ('version = "0.1.0"\n', "0.1.0"),
+    ('version = "0.3.0"\n', "0.3.0"),
+    ('# The doorway this template was released with.\nversion = "12.0.7"\n', "12.0.7"),
+)
+TEMPLATE_DOORWAY_CONFIGS_REFUSED: Final[tuple[str, ...]] = (
+    'version = "0.3"\n',
+    'version = "v0.3.0"\n',
+    'version = "0.03.0"\n',
+    'version = "0.3.0~dev.20261129.abcdef"\n',
+    'version = ""\n',
+    "version = 0.3\n",
+    "version = 3\n",
+    "version = \n",
+)

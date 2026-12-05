@@ -19,8 +19,12 @@ case "$script" in
     mkdir -p dist-package
     printf '%s\n' '#!/bin/sh' > dist-package/install.sh
     packages=''
-    # What follows the script's name is `--arch <architecture>`, once for each architecture.
+    # What follows the script's name is `--arch <architecture>`, once for each architecture, or `--no-packages`.
     while [ "$#" -gt 0 ]; do
+      if [ "$1" = --no-packages ]; then
+        shift
+        continue
+      fi
       : > "dist-package/$2.deb"
       packages="$packages${packages:+, }\"$2\": {\"filename\": \"$2.deb\"}"
       shift 2

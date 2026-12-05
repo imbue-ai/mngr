@@ -232,6 +232,15 @@ auth_sandbox_pool_size = 2
 auth_sandbox_pool_regions = []
 auth_sandbox_sweep_minutes = 5
 
+# The release every desktop an account was used from in the last fourteen days
+# must be at least before the web is open to the account, so that an older
+# desktop cannot undo what the web does to a workspace they both manage
+# (specs/web-desktop-consolidation/phase_13_release.md, section 4.6). Pushed
+# to the connector as MINDS_WEB_MINIMUM_DESKTOP_VERSION; a later release raises
+# it when it needs to. Dev and ci envs run with no gate ("0"), since a desktop
+# run from source reports the checkout's package.json version.
+minimum_desktop_version = "0.11.0"
+
 # User-facing custom-domain origin layout (sharing redesign): the hosted
 # accounts surface and the web chrome are Modal custom domains on the
 # connector, sharing one browser session via a cookie scoped to the apex.

@@ -173,6 +173,19 @@ describe("deriving a workspace's verdict against the ceiling", () => {
     ).toEqual({ availability: "NEEDS_RECREATION", unknown_reason: null });
   });
 
+  it("needs recreation for a machine that keeps its gateway, however current the template", () => {
+    const recreation = { availability: "NEEDS_RECREATION", unknown_reason: null };
+    expect(
+      deriveUpdateDetection("minds-v0.9.1", "minds-v0.9.1", "STABLE", "CHANNEL", true),
+    ).toEqual(recreation);
+    // The machine's reason needs no version of either side.
+    expect(deriveUpdateDetection(null, null, "STABLE", "UNREAD", true)).toEqual(recreation);
+    // Without it the same current template is up to date.
+    expect(
+      deriveUpdateDetection("minds-v0.9.1", "minds-v0.9.1", "STABLE", "CHANNEL", false),
+    ).toEqual({ availability: "UP_TO_DATE", unknown_reason: null });
+  });
+
   it.each([null, "", "main", "gabriel/some-branch", "my-own-template"])(
     "never counts the unreadable version %s as below the in-place floor",
     (workspaceRef) => {

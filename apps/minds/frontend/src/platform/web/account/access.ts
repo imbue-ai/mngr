@@ -1,27 +1,37 @@
 // What stands between the web's page and its account: the browser session
-// with the connector, the verification of the account's email address, and,
-// for an account that has a master password, the account's data key, which
-// the tab holds only once the password has unwrapped it. An account with no
-// master password opens with no question: its key is one the connector hands
-// to its signed-in owner. An account this browser has seen a master password
-// for, and for which the connector now stores none, opens once its owner has
-// confirmed that it is to have none.
+// with the connector, the verification of the account's email address, the
+// other computers the account is used from, and, for an account that has a
+// master password, the account's data key, which the tab holds only once the
+// password has unwrapped it. An account with no master password opens with no
+// question: its key is one the connector hands to its signed-in owner. An
+// account this browser has seen a master password for, and for which the
+// connector now stores none, opens once its owner has confirmed that it is to
+// have none.
 //
 // A sign-up signs the browser in before its address is verified, and the
 // desktop app is handed no session until it is. The page holds itself to the
 // same rule: it sends such a browser on to the page that waits for the
 // emailed link, and reads nothing of the account meanwhile.
+//
+// An account used recently from a desktop older than the release the web
+// needs is kept out until that desktop updates: such a desktop would undo
+// what the web does to a workspace they both manage. The connector keeps the
+// record and judges it; the page asks, and draws the answer.
 
 import type { AccountAccess, AccountAccessGate } from "../../account/access";
+import type { ConnectorWebAccess } from "../../connector/webAccess";
 import type { DataKeyStore } from "./dataKey";
 import { sessionFailureSentence } from "./session";
 import type { WebSession } from "./session";
+
+const HTTP_UNAUTHORIZED = 401;
 
 export function createWebAccess(
   session: WebSession,
   dataKey: DataKeyStore,
   /** Take the browser to another page of the connector's. */
   leaveFor: (url: string) => void,
+  webAccess: ConnectorWebAccess,
 ): AccountAccessGate {
   return {
     async read(): Promise<AccountAccess> {
@@ -43,6 +53,25 @@ export function createWebAccess(
         leaveFor(verifyUrl);
         return { kind: "UNVERIFIED", email: read.account.email, verifyUrl };
       }
+      const gate = await webAccess.read();
+      if (!gate.ok) {
+        // A session revoked since it was read above is a sign-out, as the
+        // session read takes it, and not an outage.
+        if (gate.status === HTTP_UNAUTHORIZED) {
+          await dataKey.forget();
+          return { kind: "SIGNED_OUT", signInUrl: session.signInUrl() };
+        }
+        return { kind: "UNREACHABLE", detail: sessionFailureSentence(gate) };
+      }
+      if (!gate.body.is_allowed)
+        return {
+          kind: "DESKTOP_TOO_OLD",
+          minimumDesktopVersion: gate.body.minimum_desktop_version,
+          blockingClients: gate.body.blocking_clients.map((client) => ({
+            version: client.version,
+            lastSeenAt: client.last_seen_at,
+          })),
+        };
       const accountId = read.account.user_id;
       const loaded = await dataKey.loadForAccount(accountId);
       if (!loaded.ok)

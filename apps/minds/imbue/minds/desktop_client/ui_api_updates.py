@@ -174,6 +174,7 @@ def build_workspace_update_facts_message(
             else None,
             is_applying=known.is_applying,
             kernel=known.kernel,
+            is_machine_recreation_required=known.is_machine_recreation_required,
             # The SPA's no-backups confirmation keys on this, so the server never refuses.
             is_backup_configured=is_backup_configured,
             is_auto_update_enabled=effective.is_enabled,

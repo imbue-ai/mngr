@@ -293,6 +293,14 @@ class AuthSandboxPoolConfigError(MindError, ValueError):
     when raised while validating the field.
     """
 
+
+class WebDesktopGateConfigError(MindError, ValueError):
+    """Raised when a deploy.toml ``[web_workspaces] minimum_desktop_version`` is neither a release nor '0'.
+
+    Subclasses ``ValueError`` so pydantic treats it as a validation failure
+    when raised while validating the field.
+    """
+
     ...
 
 

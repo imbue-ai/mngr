@@ -332,6 +332,28 @@ function handedOver(
   };
 }
 
+describe("a workspace whose machine keeps its gateway", () => {
+  it("needs recreation by the platform's own word, however current its template reads", async () => {
+    const { tracker } = await readOnce(
+      {
+        [`GET ${UPDATE}`]: () =>
+          jsonResponse(updateState({ installed_version: "minds-v0.4.1" })),
+      },
+      { is_machine_recreation_required: true },
+    );
+
+    expect(tracker.current().updates[AGENT]).toMatchObject({
+      availability: "NEEDS_RECREATION",
+      unknown_reason: null,
+      current_version: "minds-v0.4.1",
+    });
+
+    // The record is dropped once a pass finds the machine running the doorway.
+    tracker.setFacts(facts({ [AGENT]: { is_machine_recreation_required: false } }));
+    expect(tracker.current().updates[AGENT].availability).toBe("UP_TO_DATE");
+  });
+});
+
 /** The tracker with `AGENT` tracked and its update state read once. */
 async function readOnce(
   answers: Record<string, Answer | Answer[]>,

@@ -183,6 +183,10 @@ OUTCOME_MACHINE_NEWER_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}MACHINE_NEWER
 # the doorway's apt repository and could not read it, and so installed nothing.
 OUTCOME_REPOSITORY_NOT_READ_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}REPOSITORY_NOT_READ"
 
+# The last stdout line of the doorway's installer when it was asked for a
+# version the suite it read does not list, and so installed nothing.
+OUTCOME_VERSION_NOT_LISTED_MARKER: Final[str] = f"{_OUTCOME_LINE_PREFIX}VERSION_NOT_LISTED"
+
 # A stdout line of the doorway's installer when it took back the apt entry it
 # had written, because the repository holds no index apt accepts: the install
 # went on, and the machine follows no repository to update its doorway from.

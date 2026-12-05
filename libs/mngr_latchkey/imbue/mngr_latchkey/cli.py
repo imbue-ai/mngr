@@ -916,7 +916,9 @@ apt repository --doorway-repository names.
 
 A machine is not moved back to the ``mngr-latchkey`` package once its doorway
 has rewritten its policy in the format a machine keeps from then on (format
-2), which that package's side does not read.
+2), which that package's side does not read. A machine that was moved back is
+moved to the doorway again by the next provisioning pass of any forward that
+holds the doorway's installer, which every packaged app's does.
 
 This command is for moving one machine by hand.""",
     examples=(

@@ -51,6 +51,11 @@ const RELEASE_KEYRING_PATH = `/usr/share/keyrings/${RELEASE_KEYRING_FILENAME}`;
 const REPOSITORY_URL_PREFIX = 'https://apt.imbuepackages.com/doorway';
 
 // What the package depends on, which apt installs with it.
+// A dependency added here reaches a machine at its first install of the doorway alone: the installer installs
+// what the machine lacks from its own sources before it, but does nothing more on a machine that already runs
+// a self-updating doorway, and the updater installs a release from the doorway's own index alone. So an update
+// to a release that depends on something the machine does not hold fails as INSTALL_FAILED, and adding a
+// dependency needs the updater to install it from the machine's sources first.
 const DEBIAN_DEPENDENCIES = ['curl', 'ca-certificates', 'nftables'];
 
 const STATIC_CONTEXT = {
@@ -68,6 +73,8 @@ const STATIC_CONTEXT = {
   update_request_dir: '/run/imbue-doorway-update',
   systemctl_path: '/usr/bin/systemctl',
   apt_sources_file: '/etc/apt/sources.list.d/imbue-doorway.sources',
+  // Where apt keeps the doorway's own index, apart from the machine's lists.
+  apt_lists_dir: `${STATE_DIR}/apt-lists`,
   release_repository_url: `${REPOSITORY_URL_PREFIX}/release`,
   release_keyring_path: RELEASE_KEYRING_PATH,
   dev_repository_url: `${REPOSITORY_URL_PREFIX}/dev`,
@@ -93,6 +100,7 @@ const STATIC_CONTEXT = {
   outcome_done: 'MNGR_LATCHKEY_OUTCOME=DONE',
   outcome_machine_newer: 'MNGR_LATCHKEY_OUTCOME=MACHINE_NEWER',
   outcome_repository_not_read: 'MNGR_LATCHKEY_OUTCOME=REPOSITORY_NOT_READ',
+  outcome_version_not_listed: 'MNGR_LATCHKEY_OUTCOME=VERSION_NOT_LISTED',
   note_repository_not_followed: 'MNGR_LATCHKEY_NOTE=REPOSITORY_NOT_FOLLOWED',
 };
 

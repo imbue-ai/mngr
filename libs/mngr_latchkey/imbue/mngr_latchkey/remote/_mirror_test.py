@@ -19,11 +19,14 @@ from imbue.mngr_latchkey.encryption_key import ENCRYPTION_KEY_FILENAME
 from imbue.mngr_latchkey.encryption_key import encryption_key_path
 from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 from imbue.mngr_latchkey.remote._mirror import clear_machine_credentials
+from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_newer
+from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote._mirror import machine_credentials_path
 from imbue.mngr_latchkey.remote._mirror import machine_store_dir
 from imbue.mngr_latchkey.remote._mirror import materialize_machine_store
+from imbue.mngr_latchkey.remote._mirror import record_machine_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
 from imbue.mngr_latchkey.remote._mirror import store_machine_encryption_key
 from imbue.mngr_latchkey.remote._mirror import stored_machine_encryption_key
@@ -366,6 +369,30 @@ def test_a_machine_recorded_as_newer_stays_so_until_the_record_is_dropped(tmp_pa
     assert entries_while_recorded == ["machine_newer"]
     assert not is_other_host_recorded
     assert not is_machine_recorded_as_newer(data_dir, host_id)
+
+
+def test_a_machine_recorded_as_keeping_its_gateway_stays_so_until_the_record_is_dropped(tmp_path: Path) -> None:
+    """The record is one marker beside the newer-machine one, kept apart from it; recording and dropping repeat."""
+    data_dir = plugin_data_dir(tmp_path)
+    host_id = HostId.generate()
+    other_host_id = HostId.generate()
+
+    is_recorded_before = is_machine_recorded_as_keeping_gateway(data_dir, host_id)
+    record_machine_as_keeping_gateway(data_dir, host_id)
+    record_machine_as_keeping_gateway(data_dir, host_id)
+    entries_while_recorded = sorted(path.name for path in machine_store_dir(data_dir, host_id).iterdir())
+    is_recorded = is_machine_recorded_as_keeping_gateway(data_dir, host_id)
+    is_other_host_recorded = is_machine_recorded_as_keeping_gateway(data_dir, other_host_id)
+    is_recorded_as_newer = is_machine_recorded_as_newer(data_dir, host_id)
+    forget_machine_recorded_as_keeping_gateway(data_dir, host_id)
+    forget_machine_recorded_as_keeping_gateway(data_dir, host_id)
+
+    assert not is_recorded_before
+    assert is_recorded
+    assert entries_while_recorded == ["machine_keeps_gateway"]
+    assert not is_other_host_recorded
+    assert not is_recorded_as_newer
+    assert not is_machine_recorded_as_keeping_gateway(data_dir, host_id)
 
 
 def test_a_host_whose_machine_is_recorded_as_newer_has_a_machine_of_its_own(tmp_path: Path) -> None:

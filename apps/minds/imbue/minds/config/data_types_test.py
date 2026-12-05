@@ -240,6 +240,27 @@ def test_web_workspaces_rejects_a_bad_auth_sandbox_pool_setting(overrides: dict[
         WebWorkspacesConfig.model_validate(overrides)
 
 
+def test_committed_deploy_tomls_gate_the_web_on_the_release_desktops_on_the_shared_tiers() -> None:
+    """Production and staging name the release; the dev tier names none, and its deploy writes no gate."""
+    minimum_by_tier = {}
+    for tier in ("dev", "staging", "production"):
+        web_workspaces = load_deploy_config(tier).web_workspaces
+        assert web_workspaces is not None
+        minimum_by_tier[tier] = web_workspaces.minimum_desktop_version
+    assert minimum_by_tier == {"dev": None, "staging": "0.11.0", "production": "0.11.0"}
+
+
+@pytest.mark.parametrize("value", ["0.11.0", "0", "10.2.33"])
+def test_web_workspaces_takes_a_release_or_zero_as_the_minimum_desktop_version(value: str) -> None:
+    assert WebWorkspacesConfig.model_validate({"minimum_desktop_version": value}).minimum_desktop_version == value
+
+
+@pytest.mark.parametrize("value", ["0.11", "v0.11.0", "latest", "0.11.0-beta.1", ""])
+def test_web_workspaces_rejects_a_minimum_desktop_version_that_is_no_release(value: str) -> None:
+    with pytest.raises(ValidationError, match="minimum_desktop_version"):
+        WebWorkspacesConfig.model_validate({"minimum_desktop_version": value})
+
+
 def test_web_workspaces_takes_no_image_id() -> None:
     with pytest.raises(ValidationError, match="auth_sandbox_image_id"):
         WebWorkspacesConfig.model_validate({"auth_sandbox_image_id": "im-0123"})

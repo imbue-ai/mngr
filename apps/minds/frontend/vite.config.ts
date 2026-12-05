@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 
@@ -33,5 +33,9 @@ export default defineConfig({
     rolldownOptions: {
       input: path.resolve(__dirname, "src/index.ts"),
     },
+  },
+  test: {
+    // Dates the tests assert on are formatted in one zone, whichever the runner's is.
+    env: { TZ: "UTC" },
   },
 });

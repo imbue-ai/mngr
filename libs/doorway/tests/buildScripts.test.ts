@@ -12,6 +12,8 @@ import { makeTemporaryDirectory, readRecordedCalls } from './support.js';
 const STAND_IN_PNPM_PATH = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'build_stand_ins', 'pnpm');
 /** What the script that builds the doorway and its package has pnpm run for a build of the amd64 package. */
 const RUNS_OF_ONE_BUILD = ['run build', 'run package --arch amd64'];
+/** What it has pnpm run for a build of the installer alone, which is made from no built doorway. */
+const RUNS_OF_ONE_INSTALLER_BUILD = ['run package --no-packages'];
 /** Where the compiler writes a build, which is where the build's scripts are to stage it. */
 const STAGED_DIRECTORY_NAME = (
   JSON.parse(readFileSync(join(PROJECT_DIRECTORY, 'tsconfig.build.json'), 'utf-8')) as {
@@ -166,5 +168,41 @@ describe('a build of the doorway and its package', () => {
     project.build();
 
     expect(project.readPnpmRuns()).toEqual([...RUNS_OF_ONE_BUILD, ...RUNS_OF_ONE_BUILD]);
+  });
+
+  it('builds the installer alone with --no-packages, without building the doorway, and records what it read', () => {
+    const project = makePackageProject();
+
+    project.build('--no-packages');
+
+    expect(project.readPnpmRuns()).toEqual(RUNS_OF_ONE_INSTALLER_BUILD);
+    expect(existsSync(join(project.directory, 'dist'))).toBe(false);
+    expect(existsSync(join(project.directory, 'dist-package', 'install.sh'))).toBe(true);
+    expect(readFileSync(join(project.directory, 'dist-package', INPUTS_DIGEST_FILENAME), 'utf-8').trim()).toBe(
+      packageInputsDigest(project.directory, [])
+    );
+  });
+
+  it('builds nothing with --if-stale --no-packages while the installer built is what the project builds', () => {
+    const project = makePackageProject();
+
+    project.build('--if-stale', '--no-packages');
+    const saidWhileCurrent = project.build('--if-stale', '--no-packages');
+    const runsWhileCurrent = project.readPnpmRuns();
+    writeFileAt(join(project.directory, 'package', 'a-new-input'), 'read by a build\n');
+    project.build('--if-stale', '--no-packages');
+
+    expect(runsWhileCurrent).toEqual(RUNS_OF_ONE_INSTALLER_BUILD);
+    expect(saidWhileCurrent).toContain('not built again');
+    expect(project.readPnpmRuns()).toEqual([...RUNS_OF_ONE_INSTALLER_BUILD, ...RUNS_OF_ONE_INSTALLER_BUILD]);
+  });
+
+  it('builds the packages after the installer alone, since a package is not what the installer alone holds', () => {
+    const project = makePackageProject();
+
+    project.build('--if-stale', '--no-packages');
+    project.build('--if-stale');
+
+    expect(project.readPnpmRuns()).toEqual([...RUNS_OF_ONE_INSTALLER_BUILD, ...RUNS_OF_ONE_BUILD]);
   });
 });

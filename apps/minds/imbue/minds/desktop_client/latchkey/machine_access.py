@@ -37,6 +37,7 @@ is ever answered from this computer's store.
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Final
 
 import paramiko
@@ -73,6 +74,7 @@ from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
 from imbue.mngr_latchkey.remote.credentials import has_machine_of_its_own
+from imbue.mngr_latchkey.remote.credentials import is_machine_recorded_as_keeping_gateway
 from imbue.mngr_latchkey.remote.credentials import is_machine_recorded_as_newer
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 
@@ -173,6 +175,20 @@ MACHINE_EXCHANGE_FAILURES: Final[tuple[type[Exception], ...]] = (
     OSError,
     paramiko.SSHException,
 )
+
+
+def is_workspace_machine_recorded_as_keeping_gateway(
+    data_dir: Path, backend_resolver: BackendResolverInterface, workspace_agent_id: AgentId
+) -> bool:
+    """Whether the forward recorded the machine ``workspace_agent_id`` runs on as one that keeps its gateway for good.
+
+    Such a machine cannot take the doorway, so its workspace takes the new
+    permissions system only by being recreated. ``False`` for a workspace
+    discovery has not placed on a host yet. ``data_dir`` is the latchkey
+    plugin's, which holds the host's directory the marker sits in.
+    """
+    host_id = resolve_workspace_host_id(backend_resolver, str(workspace_agent_id))
+    return host_id is not None and is_machine_recorded_as_keeping_gateway(data_dir, host_id)
 
 
 class MachineAccess(MutableModel):

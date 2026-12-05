@@ -2822,11 +2822,13 @@ def save_plugin_session(
     )
 
 
-# An env on which a create may ask for its workspace's machine to run the doorway.
+# An env on which a create may ask for its workspace's machine to run the doorway, and gets the gateway's
+# package unless it does.
 DOORWAY_OFFERING_CLIENT_ENV_CONFIG: Final[ClientEnvConfig] = ClientEnvConfig(
     connector_url=AnyUrl("https://connector.doorway.example"),
     litellm_proxy_url=AnyUrl("https://llm.doorway.example"),
     is_doorway_offered=True,
+    is_doorway_on_by_default=False,
 )
 
 # An env on which a create runs its workspace's machine on the doorway unless it says otherwise.

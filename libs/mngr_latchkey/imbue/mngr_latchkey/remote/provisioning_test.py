@@ -35,6 +35,7 @@ from imbue.mngr_latchkey.doorway_source import DEFAULT_DOORWAY_SOURCE
 from imbue.mngr_latchkey.doorway_source import DoorwayChannel
 from imbue.mngr_latchkey.doorway_source import DoorwayRepository
 from imbue.mngr_latchkey.doorway_source import DoorwaySource
+from imbue.mngr_latchkey.doorway_source import DoorwayVersion
 from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 from imbue.mngr_latchkey.migrations.runner import CURRENT_PERMISSIONS_FORMAT_VERSION
 from imbue.mngr_latchkey.primitives import DebianArchitecture
@@ -45,6 +46,7 @@ from imbue.mngr_latchkey.remote._machine import NOTE_REPOSITORY_NOT_FOLLOWED_MAR
 from imbue.mngr_latchkey.remote._machine import OUTCOME_DONE_MARKER
 from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote._machine import OUTCOME_REPOSITORY_NOT_READ_MARKER
+from imbue.mngr_latchkey.remote._machine import OUTCOME_VERSION_NOT_LISTED_MARKER
 from imbue.mngr_latchkey.remote._machine import REMOTE_COMMAND_NAME
 from imbue.mngr_latchkey.remote._machine import RemoteStateRequest
 from imbue.mngr_latchkey.remote._machine import _ANNOUNCE_DEVICE_SUBCOMMAND
@@ -67,6 +69,7 @@ from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_pack
 from imbue.mngr_latchkey.remote.errors import DoorwayPackageError
 from imbue.mngr_latchkey.remote.errors import DoorwayPackageUnavailableError
 from imbue.mngr_latchkey.remote.errors import DoorwayRepositoryNotReadError
+from imbue.mngr_latchkey.remote.errors import DoorwayVersionNotListedError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.errors import MachineTransferError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
@@ -97,6 +100,7 @@ from imbue.mngr_latchkey.remote.package import GATEWAY_PROGRAM_NAME
 from imbue.mngr_latchkey.remote.package import PLUGIN_SKIPPED_MESSAGE_PREFIX
 from imbue.mngr_latchkey.remote.package import REMOTE_EXTENSIONS_DIR_NAME
 from imbue.mngr_latchkey.remote.package import TUNNEL_PROGRAM_NAME
+from imbue.mngr_latchkey.remote.provisioning import MachinePassOutcome
 from imbue.mngr_latchkey.remote.provisioning import UploadedDoorwayPackage
 from imbue.mngr_latchkey.remote.provisioning import _do_extra_hosts_resolve_outer_host
 from imbue.mngr_latchkey.remote.provisioning import _does_container_need_reverse_tunnel
@@ -145,8 +149,8 @@ def _desktop_latchkey(latchkey_directory: Path) -> Latchkey:
     )
 
 
-def _provision(outer: OuterHostInterface, latchkey_directory: Path, host_id: HostId) -> None:
-    provision_remote_gateway(
+def _provision(outer: OuterHostInterface, latchkey_directory: Path, host_id: HostId) -> MachinePassOutcome | None:
+    return provision_remote_gateway(
         outer,
         host_id=host_id,
         container_ssh_user="root",
@@ -1193,7 +1197,8 @@ _INSTALL_FROM_UPLOADED_AMD64_PACKAGE = (
     "_dw_repository=release\n"
     "_dw_channel=stable\n"
     f"_dw_local_package='{_UPLOADED_AMD64_PACKAGE_PATH}'\n"
-    f"_dw_local_package_version='{DOORWAY_TEST_PACKAGE_VERSION}'\n" + DOORWAY_TEST_INSTALLER_SCRIPT
+    f"_dw_local_package_version='{DOORWAY_TEST_PACKAGE_VERSION}'\n"
+    "_dw_version=''\n" + DOORWAY_TEST_INSTALLER_SCRIPT
 )
 
 
@@ -1215,9 +1220,9 @@ def _provision_with_doorway_package(
     # What reads the package for the pass; a read of the one a build wrote under ``tmp_path`` when not given.
     load_doorway_package: Callable[[], DoorwayMachinePackage] | None = None,
     doorway_source: DoorwaySource = DEFAULT_DOORWAY_SOURCE,
-) -> None:
+) -> MachinePassOutcome | None:
     """Run a pass as a process that was given the doorway's package directory runs it."""
-    provision_remote_gateway(
+    return provision_remote_gateway(
         outer,
         host_id=host_id,
         container_ssh_user="root",
@@ -1301,7 +1306,7 @@ def test_a_pass_of_a_build_that_holds_no_package_sends_the_installer_and_no_pack
     probe, install, read, apply = machine.recorded_commands()[:4]
     assert "addr show docker0" in probe
     assert install == (
-        "_dw_repository=dev\n_dw_channel=alpha\n_dw_local_package=''\n_dw_local_package_version=''\n"
+        "_dw_repository=dev\n_dw_channel=alpha\n_dw_local_package=''\n_dw_local_package_version=''\n_dw_version=''\n"
         + DOORWAY_TEST_INSTALLER_SCRIPT
     )
     assert machine_command_lines(read)[0] == f"{REMOTE_COMMAND_NAME} read-state"
@@ -1350,30 +1355,47 @@ def test_a_pass_fails_on_a_machine_that_names_no_architecture_when_a_package_is_
 
 
 @pytest.mark.parametrize(
-    ("source", "uploaded_package", "expected_variable_lines"),
+    ("source", "version", "uploaded_package", "expected_variable_lines"),
     [
         (
             DEFAULT_DOORWAY_SOURCE,
+            None,
             None,
             [
                 "_dw_repository=release",
                 "_dw_channel=stable",
                 "_dw_local_package=''",
                 "_dw_local_package_version=''",
+                "_dw_version=''",
+            ],
+        ),
+        (
+            DoorwaySource(repository=DoorwayRepository.RELEASE, channel=DoorwayChannel.ALPHA),
+            DoorwayVersion("0.3.0"),
+            None,
+            [
+                "_dw_repository=release",
+                "_dw_channel=alpha",
+                "_dw_local_package=''",
+                "_dw_local_package_version=''",
+                "_dw_version=0.3.0",
             ],
         ),
         (
             DoorwaySource(repository=DoorwayRepository.DEV, channel=DoorwayChannel.BETA),
+            None,
             UploadedDoorwayPackage(path=Path("/tmp/imbue-doorway_0.3.0_arm64.deb"), version="0.3.0"),
             [
                 "_dw_repository=dev",
                 "_dw_channel=beta",
                 "_dw_local_package=/tmp/imbue-doorway_0.3.0_arm64.deb",
                 "_dw_local_package_version=0.3.0",
+                "_dw_version=''",
             ],
         ),
         (
             DEFAULT_DOORWAY_SOURCE,
+            None,
             UploadedDoorwayPackage(
                 path=Path("/tmp/a dir/it's; rm -rf $HOME/imbue-doorway_0.3.0~dev_amd64.deb"), version="0.3.0~dev"
             ),
@@ -1382,14 +1404,18 @@ def test_a_pass_fails_on_a_machine_that_names_no_architecture_when_a_package_is_
                 "_dw_channel=stable",
                 "_dw_local_package='/tmp/a dir/it'\"'\"'s; rm -rf $HOME/imbue-doorway_0.3.0~dev_amd64.deb'",
                 "_dw_local_package_version='0.3.0~dev'",
+                "_dw_version=''",
             ],
         ),
     ],
 )
-def test_the_install_command_sets_the_four_variables_the_installer_reads_and_then_carries_it(
-    source: DoorwaySource, uploaded_package: UploadedDoorwayPackage | None, expected_variable_lines: list[str]
+def test_the_install_command_sets_the_five_variables_the_installer_reads_and_then_carries_it(
+    source: DoorwaySource,
+    version: DoorwayVersion | None,
+    uploaded_package: UploadedDoorwayPackage | None,
+    expected_variable_lines: list[str],
 ) -> None:
-    command = doorway_install_command(DOORWAY_TEST_INSTALLER_SCRIPT, source, uploaded_package)
+    command = doorway_install_command(DOORWAY_TEST_INSTALLER_SCRIPT, source, version, uploaded_package)
 
     assert command == "\n".join(expected_variable_lines) + "\n" + DOORWAY_TEST_INSTALLER_SCRIPT
 
@@ -1399,12 +1425,13 @@ def test_what_the_install_command_carries_of_a_package_reaches_the_installer_as_
     hostile_path = Path("/tmp/a dir/it's; touch planted $HOME/imbue-doorway_0.3.0~dev_amd64.deb")
     hostile_version = "0.3.0~dev'; touch planted-too $HOME"
     installer_that_prints_what_it_reads = (
-        "printf '%s|%s|%s|%s\\n' "
-        '"$_dw_repository" "$_dw_channel" "$_dw_local_package" "$_dw_local_package_version"\n'
+        "printf '%s|%s|%s|%s|%s\\n' "
+        '"$_dw_repository" "$_dw_channel" "$_dw_local_package" "$_dw_local_package_version" "$_dw_version"\n'
     )
     command = doorway_install_command(
         installer_that_prints_what_it_reads,
         DEFAULT_DOORWAY_SOURCE,
+        DoorwayVersion("0.3.0"),
         UploadedDoorwayPackage(path=hostile_path, version=hostile_version),
     )
 
@@ -1415,7 +1442,7 @@ def test_what_the_install_command_carries_of_a_package_reaches_the_installer_as_
         ["sh", "-c", command], cwd=working_directory, capture_output=True, text=True, check=True
     )
 
-    assert completed.stdout == f"release|stable|{hostile_path}|{hostile_version}\n"
+    assert completed.stdout == f"release|stable|{hostile_path}|{hostile_version}|0.3.0\n"
     assert list(working_directory.iterdir()) == []
 
 
@@ -1741,6 +1768,224 @@ def test_a_pass_refuses_a_machine_marked_as_a_generation_no_package_is_for(tmp_p
 # Moving a machine between generations.
 
 
+# The pass moves a machine of generation 1 to the doorway.
+
+
+_INSTALL_FROM_THE_REPOSITORY = (
+    "_dw_repository=release\n_dw_channel=stable\n_dw_local_package=''\n_dw_local_package_version=''\n_dw_version=''\n"
+    + DOORWAY_TEST_INSTALLER_SCRIPT
+)
+
+
+def _subcommands_sent(commands: Sequence[str]) -> list[str]:
+    """The machine subcommand each command carries, or what else it is, in order."""
+    names: list[str] = []
+    for command in commands:
+        lines = machine_command_lines(command)
+        if "addr show docker0" in command:
+            names.append("probe")
+        elif "dpkg -i" in command:
+            names.append("install-gateway")
+        elif command == machine_generation_write_command(DEFAULT_REMOTE_PACKAGE_LAYOUT.generation_file, 2):
+            names.append("mark-2")
+        elif command == _INSTALL_FROM_THE_REPOSITORY:
+            names.append("install-doorway")
+        elif lines and lines[0].startswith(f"{REMOTE_COMMAND_NAME} "):
+            names.append(lines[0].removeprefix(f"{REMOTE_COMMAND_NAME} "))
+        else:
+            names.append("other")
+    return names
+
+
+def test_a_pass_that_holds_the_installer_moves_a_machine_whose_container_has_the_mapping_to_the_doorway(
+    tmp_path: Path,
+) -> None:
+    """Once the generation 1 read has looked at the container, the machine is marked and installed from the repository in the same pass."""
+    outer, machine = scripted_outer(machine_generation=1, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS)
+
+    outcome = _provision_with_doorway_package(
+        outer,
+        tmp_path,
+        _latchkey_directory(tmp_path),
+        HostId.generate(),
+        lambda: _doorway_package(tmp_path, package_architectures=()),
+    )
+
+    assert outcome is MachinePassOutcome.DOORWAY
+    assert machine.machine_generation == 2
+    assert _subcommands_sent(machine.recorded_commands()) == [
+        "probe",
+        "install-gateway",
+        "read-state",
+        "mark-2",
+        "install-doorway",
+        "read-state",
+        "apply-state",
+    ]
+    # The first read asked about the container, to decide the move; the doorway's did not.
+    gateway_read, doorway_read = documents_sent(machine.recorded_commands(), "read-state")
+    assert "container_host_id" in gateway_read
+    assert "container_host_id" not in doorway_read
+    (apply_document,) = documents_sent(machine.recorded_commands(), "apply-state")
+    assert not any(entry.startswith("tunnel_") for entry in apply_document)
+    # The gateway's package went up for the generation 1 install; the doorway came from the repository.
+    assert [entry.path.endswith(".deb") for entry in machine.written] == [True]
+
+
+@pytest.mark.parametrize("is_tunnel_key_minted", [False, True])
+def test_a_pass_leaves_a_machine_whose_container_needs_the_tunnel_on_its_gateway_and_says_so(
+    tmp_path: Path, is_tunnel_key_minted: bool
+) -> None:
+    """The doorway has no tunnel: such a machine is provisioned on generation 1 as before, and the outcome says why it stays."""
+    outer = fake_vps(tmp_path)
+    vps = as_vps(outer)
+    if is_tunnel_key_minted:
+        vps.mint_tunnel_key()
+    else:
+        vps.predate_outer_host_mapping()
+    latchkey_directory = _latchkey_directory(tmp_path)
+
+    outcome = provision_remote_gateway(
+        outer,
+        host_id=HostId.generate(),
+        container_ssh_user="root",
+        container_ssh_port=2222,
+        latchkey=_desktop_latchkey(latchkey_directory),
+        desktop_gateway_password=_DESKTOP_PASSWORD,
+        package_layout=vps.layout,
+        migration_context=MIGRATION_CONTEXT,
+        load_doorway_package=lambda: _doorway_package(tmp_path, package_architectures=()),
+        doorway_source=DEFAULT_DOORWAY_SOURCE,
+    )
+
+    assert outcome is MachinePassOutcome.GATEWAY_FOR_TUNNEL
+    # The fake machine acts an install out without its postinst, so a machine never marked holds no generation file.
+    assert vps.recorded_generation() is None
+    assert not any(DOORWAY_TEST_INSTALLER_SCRIPT in command for command in vps.recorded_commands())
+    assert vps.tunnel_conf() == "LK_CONTAINER_SSH_USER='root'\nLK_CONTAINER_SSH_PORT='2222'\n"
+    assert vps.gateway_conf() == f"LK_GATEWAY_LISTEN_HOST='{DEFAULT_DOCKER_BRIDGE_ADDRESS}'\n"
+
+
+def test_a_machine_that_needs_the_tunnel_keeps_its_gateway_whatever_the_package_directory_holds(
+    tmp_path: Path,
+) -> None:
+    """The tunnel alone decides, so a directory that cannot be read is neither read nor warned about for such a machine."""
+    outer = fake_vps(tmp_path)
+    vps = as_vps(outer)
+    vps.predate_outer_host_mapping()
+    package_directory_that_is_not_there = tmp_path / "no-package-here"
+
+    with capture_loguru() as captured:
+        outcome = provision_remote_gateway(
+            outer,
+            host_id=HostId.generate(),
+            container_ssh_user="root",
+            container_ssh_port=2222,
+            latchkey=_desktop_latchkey(_latchkey_directory(tmp_path)),
+            desktop_gateway_password=_DESKTOP_PASSWORD,
+            package_layout=vps.layout,
+            migration_context=MIGRATION_CONTEXT,
+            load_doorway_package=lambda: load_doorway_machine_package(package_directory_that_is_not_there),
+            doorway_source=DEFAULT_DOORWAY_SOURCE,
+        )
+
+    assert outcome is MachinePassOutcome.GATEWAY_FOR_TUNNEL
+    assert vps.recorded_generation() is None
+    assert "cannot be moved to the doorway" not in captured.getvalue()
+    assert vps.tunnel_conf() == "LK_CONTAINER_SSH_USER='root'\nLK_CONTAINER_SSH_PORT='2222'\n"
+
+
+def test_a_pass_that_holds_no_installer_moves_nothing(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=1, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS)
+
+    outcome = provision_remote_gateway(
+        outer,
+        host_id=HostId.generate(),
+        container_ssh_user="root",
+        container_ssh_port=2222,
+        latchkey=_desktop_latchkey(_latchkey_directory(tmp_path)),
+        desktop_gateway_password=_DESKTOP_PASSWORD,
+        package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
+        migration_context=MIGRATION_CONTEXT,
+        load_doorway_package=None,
+        doorway_source=DEFAULT_DOORWAY_SOURCE,
+    )
+
+    assert outcome is MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER
+    assert machine.machine_generation == 1
+    assert _subcommands_sent(machine.recorded_commands()) == ["probe", "install-gateway", "read-state", "apply-state"]
+
+
+def test_a_pass_whose_doorway_install_fails_after_the_mark_leaves_the_machine_for_its_next_pass(
+    tmp_path: Path,
+) -> None:
+    """The machine stays marked generation 2, and the next pass finds it so and installs the doorway again."""
+    unread = CommandResult(stdout=f"{OUTCOME_REPOSITORY_NOT_READ_MARKER}\n", stderr="could not be read", success=False)
+    outer, machine = scripted_outer(
+        machine_generation=1,
+        container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS,
+        result_by_substring={"_dw_local_package=": unread},
+    )
+    latchkey_directory = _latchkey_directory(tmp_path)
+    host_id = HostId.generate()
+
+    def load_package() -> DoorwayMachinePackage:
+        return _doorway_package(tmp_path, package_architectures=())
+
+    with pytest.raises(DoorwayRepositoryNotReadError, match="could not be read"):
+        _provision_with_doorway_package(outer, tmp_path, latchkey_directory, host_id, load_package)
+
+    assert machine.machine_generation == 2
+    assert _subcommands_sent(machine.recorded_commands()) == [
+        "probe",
+        "install-gateway",
+        "read-state",
+        "mark-2",
+        "install-doorway",
+    ]
+
+    machine.result_by_substring.clear()
+    machine.recorded.clear()
+    outcome = _provision_with_doorway_package(outer, tmp_path, latchkey_directory, host_id, load_package)
+
+    assert outcome is MachinePassOutcome.DOORWAY
+    assert machine.machine_generation == 2
+    assert _subcommands_sent(machine.recorded_commands()) == ["probe", "install-doorway", "read-state", "apply-state"]
+
+
+def test_a_pass_that_finds_a_machine_on_the_doorway_says_so(tmp_path: Path) -> None:
+    outer, machine = scripted_outer(machine_generation=2)
+
+    outcome = _provision_with_doorway_package(outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate())
+
+    assert outcome is MachinePassOutcome.DOORWAY
+    assert not any("generation.tmp" in command for command in machine.recorded_commands())
+
+
+def test_a_pass_does_not_mark_a_machine_of_an_architecture_no_package_was_built_for(tmp_path: Path) -> None:
+    """A machine this build holds no doorway for is not marked for software no pass of this build can give it.
+
+    It is provisioned on generation 1 as before, with a warning: the build costs it its move and not its pass.
+    """
+    outer, machine = scripted_outer(
+        machine_generation=1, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS, debian_architecture="arm64"
+    )
+
+    with capture_loguru() as captured:
+        outcome = _provision_with_doorway_package(outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate())
+
+    assert outcome is MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER
+    assert machine.machine_generation == 1
+    assert _subcommands_sent(machine.recorded_commands()) == ["probe", "install-gateway", "read-state", "apply-state"]
+    assert "no doorway package was built for arm64" in captured.getvalue()
+
+
+def test_a_pass_on_a_host_of_this_computer_has_no_machine_to_say_anything_of(tmp_path: Path) -> None:
+    outer = fake_vps(tmp_path, is_local=True)
+
+    assert _provision(outer, _latchkey_directory(tmp_path), HostId.generate()) is None
+
+
 def _set_generation(
     outer: OuterHostInterface,
     tmp_path: Path,
@@ -1811,7 +2056,7 @@ def test_moving_a_machine_to_the_doorway_installs_from_the_repository_and_channe
 
     assert machine.written == []
     assert machine.recorded_commands()[4] == (
-        "_dw_repository=dev\n_dw_channel=alpha\n_dw_local_package=''\n_dw_local_package_version=''\n"
+        "_dw_repository=dev\n_dw_channel=alpha\n_dw_local_package=''\n_dw_local_package_version=''\n_dw_version=''\n"
         + DOORWAY_TEST_INSTALLER_SCRIPT
     )
 
@@ -1889,6 +2134,23 @@ def test_moving_a_machine_back_marks_it_and_installs_the_gateways_package(tmp_pa
     bootstrap = commands[4]
     assert bootstrap.index("dpkg --purge 'imbue-doorway'") < bootstrap.index("dpkg -i")
     assert machine.machine_generation == 1
+    assert [Path(entry.path).name.split("_")[0] for entry in machine.written] == ["mngr-latchkey"]
+
+
+def test_moving_a_machine_back_leaves_it_on_the_gateway_whatever_doorway_package_the_command_holds(
+    tmp_path: Path,
+) -> None:
+    """The command's own pass is given no installer for a move back, or it would move the machine straight back."""
+    outer, machine = scripted_outer(machine_generation=2, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS)
+
+    _set_generation(
+        outer, tmp_path, _latchkey_directory(tmp_path), HostId.generate(), 1, is_doorway_package_given=True
+    )
+
+    assert machine.machine_generation == 1
+    commands = machine.recorded_commands()
+    assert machine_generation_write_command(DEFAULT_REMOTE_PACKAGE_LAYOUT.generation_file, 2) not in commands
+    assert not any(DOORWAY_TEST_INSTALLER_SCRIPT in command for command in commands)
     assert [Path(entry.path).name.split("_")[0] for entry in machine.written] == ["mngr-latchkey"]
 
 
@@ -2003,7 +2265,7 @@ def test_a_doorway_package_that_can_no_longer_be_read_fails_the_pass_before_anyt
 def test_a_doorway_package_that_cannot_be_read_fails_only_the_pass_of_a_machine_that_runs_the_doorway(
     tmp_path: Path,
 ) -> None:
-    """The package is read once a machine is found to run the doorway, so the pass of any other never looks at it."""
+    """A machine on the gateway runs it whatever the directory holds, so a broken directory costs it only its move, with a warning."""
     package_directory_that_is_not_there = tmp_path / "no-package-here"
     gateway_outer, gateway_machine = scripted_outer(
         machine_generation=1, container_extra_hosts=_MAPPED_CONTAINER_EXTRA_HOSTS
@@ -2014,13 +2276,17 @@ def test_a_doorway_package_that_cannot_be_read_fails_only_the_pass_of_a_machine_
     gateway_desktop_directory.mkdir()
     doorway_desktop_directory.mkdir()
 
-    _provision_with_doorway_package(
-        gateway_outer,
-        tmp_path,
-        _latchkey_directory(gateway_desktop_directory),
-        HostId.generate(),
-        lambda: load_doorway_machine_package(package_directory_that_is_not_there),
-    )
+    with capture_loguru() as captured:
+        outcome = _provision_with_doorway_package(
+            gateway_outer,
+            tmp_path,
+            _latchkey_directory(gateway_desktop_directory),
+            HostId.generate(),
+            lambda: load_doorway_machine_package(package_directory_that_is_not_there),
+        )
+    assert outcome is MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER
+    assert gateway_machine.machine_generation == 1
+    assert "cannot be moved to the doorway" in captured.getvalue()
     with pytest.raises(DoorwayPackageError, match="manifest"):
         _provision_with_doorway_package(
             doorway_outer,
@@ -2184,6 +2450,7 @@ def _install_on_new_machine(
     # The architectures the build wrote a package for; none for what a packaged app ships.
     package_architectures: Sequence[str] = ("amd64",),
     source: DoorwaySource = DEFAULT_DOORWAY_SOURCE,
+    version: DoorwayVersion | None = None,
 ) -> None:
     install_doorway_on_new_machine(
         outer,
@@ -2191,6 +2458,7 @@ def _install_on_new_machine(
         DEFAULT_REMOTE_PACKAGE_LAYOUT.artifact_dir,
         _doorway_package(tmp_path, package_architectures),
         source,
+        version,
     )
 
 
@@ -2212,6 +2480,19 @@ def test_a_new_machine_is_marked_then_installed_then_sent_the_address_its_doorwa
     assert machine.events.index(f"write:{_UPLOADED_AMD64_PACKAGE_PATH}") < machine.events.index(f"run:{install}")
 
 
+def test_a_new_machine_asked_for_a_release_beside_a_package_this_build_holds_is_left_as_it_was(tmp_path: Path) -> None:
+    """The installer takes a release or an uploaded package, not both, so the pair is refused before the mark."""
+    outer, machine = scripted_outer(machine_generation=1)
+
+    with pytest.raises(RemoteGatewayError, match="takes one or the other"):
+        _install_on_new_machine(outer, tmp_path, HostId.generate(), version=DoorwayVersion("0.1.0"))
+
+    assert machine.machine_generation == 1
+    assert machine.written == []
+    (probe,) = machine.recorded_commands()
+    assert "addr show docker0" in probe
+
+
 def test_a_new_machine_is_installed_from_the_channel_it_is_given_when_the_build_holds_no_package(
     tmp_path: Path,
 ) -> None:
@@ -2229,11 +2510,61 @@ def test_a_new_machine_is_installed_from_the_channel_it_is_given_when_the_build_
     probe, mark, install, apply = machine.recorded_commands()
     assert mark == doorway_machine_marking_command()
     assert install == (
-        "_dw_repository=dev\n_dw_channel=beta\n_dw_local_package=''\n_dw_local_package_version=''\n"
+        "_dw_repository=dev\n_dw_channel=beta\n_dw_local_package=''\n_dw_local_package_version=''\n_dw_version=''\n"
         + DOORWAY_TEST_INSTALLER_SCRIPT
     )
     assert machine_command_lines(apply)[0] == f"{REMOTE_COMMAND_NAME} apply-state"
     assert machine.written == []
+
+
+def test_a_new_machine_is_installed_at_the_release_it_is_given_from_the_suite_it_is_given(tmp_path: Path) -> None:
+    """A bake on a tier that follows the release repository names the release its template names, read from alpha."""
+    outer, machine = scripted_outer(machine_generation=1)
+
+    _install_on_new_machine(
+        outer,
+        tmp_path,
+        HostId.generate(),
+        package_architectures=(),
+        source=DoorwaySource(repository=DoorwayRepository.RELEASE, channel=DoorwayChannel.ALPHA),
+        version=DoorwayVersion("0.1.0"),
+    )
+
+    _probe, mark, install, _apply = machine.recorded_commands()
+    assert mark == doorway_machine_marking_command()
+    assert install == (
+        "_dw_repository=release\n_dw_channel=alpha\n_dw_local_package=''\n_dw_local_package_version=''\n"
+        "_dw_version=0.1.0\n" + DOORWAY_TEST_INSTALLER_SCRIPT
+    )
+    assert machine.written == []
+
+
+def test_a_new_machine_asked_for_a_release_its_suite_does_not_list_fails_as_an_error_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """The installer's own outcome line names the refusal, which nothing but a release and a promotion fixes."""
+    not_listed = CommandResult(
+        stdout=f"E: Version '0.9.0' for 'imbue-doorway' was not found\n{OUTCOME_VERSION_NOT_LISTED_MARKER}\n",
+        stderr="",
+        success=False,
+    )
+    outer, machine = scripted_outer(machine_generation=1, result_by_substring={"_dw_version=0.9.0": not_listed})
+
+    with pytest.raises(
+        DoorwayVersionNotListedError, match="doorway 0.9.0 from the release repository's alpha channel"
+    ):
+        _install_on_new_machine(
+            outer,
+            tmp_path,
+            HostId.generate(),
+            package_architectures=(),
+            source=DoorwaySource(repository=DoorwayRepository.RELEASE, channel=DoorwayChannel.ALPHA),
+            version=DoorwayVersion("0.9.0"),
+        )
+
+    # The mark and the installer, and nothing after an install that refused.
+    assert len(machine.recorded_commands()) == 3
+    assert documents_sent(machine.recorded_commands()) == []
 
 
 def test_a_new_machine_of_an_architecture_no_package_was_built_for_is_neither_marked_nor_installed_on(

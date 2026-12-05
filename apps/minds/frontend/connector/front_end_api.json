@@ -346,6 +346,42 @@
         "title": "AccountUsageWithTunnelFields",
         "type": "object"
       },
+      "AccountWebAccess": {
+        "description": "Whether the account may use the web, and which of its desktops stand in the way.",
+        "properties": {
+          "blocking_clients": {
+            "description": "The desktops that keep the account from the web; empty when it is allowed",
+            "items": {
+              "$ref": "#/components/schemas/BlockingDesktopClient"
+            },
+            "title": "Blocking Clients",
+            "type": "array"
+          },
+          "is_allowed": {
+            "description": "Whether the web is open to the account",
+            "title": "Is Allowed",
+            "type": "boolean"
+          },
+          "minimum_desktop_version": {
+            "description": "The release every desktop of the account seen within the window must be at least ('0': no gate)",
+            "title": "Minimum Desktop Version",
+            "type": "string"
+          },
+          "window_days": {
+            "description": "How many days back a desktop sighting counts",
+            "title": "Window Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "is_allowed",
+          "minimum_desktop_version",
+          "window_days",
+          "blocking_clients"
+        ],
+        "title": "AccountWebAccess",
+        "type": "object"
+      },
       "AuthSandboxState": {
         "description": "What the status answer reports (lowercase: the wire value).",
         "enum": [
@@ -405,6 +441,33 @@
           "mode"
         ],
         "title": "BackupUsage",
+        "type": "object"
+      },
+      "BlockingDesktopClient": {
+        "description": "A desktop of the account that keeps it from the web: too old, and seen within the window.",
+        "properties": {
+          "client": {
+            "description": "The client string as the desktop sent it",
+            "title": "Client",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "description": "When the account was last seen from it, as an RFC 3339 UTC time",
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "version": {
+            "description": "The desktop's release version, from the client string",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client",
+          "version",
+          "last_seen_at"
+        ],
+        "title": "BlockingDesktopClient",
         "type": "object"
       },
       "ClaimBackupDestination": {
@@ -3827,6 +3890,58 @@
           }
         },
         "summary": "Set Account Plan",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/account/web-access": {
+      "get": {
+        "description": "Whether the web is open to the caller's account, and which of its desktops stand in the way.\n\nThe web refuses an account while a desktop of the account seen within the\nwindow is older than the tier's minimum, since such a desktop would undo\nwhat the web does to a workspace they both manage\n(``specs/web-desktop-consolidation/phase_13_release.md``, section 4.6).\nThe desktops are read from the client sightings the middleware records;\na client that names no desktop release never blocks.",
+        "operationId": "get_account_web_access",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountWebAccess"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Get Account Web Access",
         "tags": [
           "client-api"
         ]

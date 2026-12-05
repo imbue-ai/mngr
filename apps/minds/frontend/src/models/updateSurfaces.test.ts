@@ -5,6 +5,8 @@ import { NEWER_WORKSPACE_SENTENCE } from "../platform/workspace/routes";
 import type { MachineUpdateRow } from "../platform/workspace/machineUpdateRow";
 import { OLDEST_IN_PLACE_UPDATABLE_VERSION } from "../platform/workspace/updateRow";
 import {
+  MACHINE_RECREATION_LINE,
+  MACHINE_RECREATION_TITLE,
   isSpecificVersionOffered,
   kernelCardFor,
   machineSoftwareLinesFor,
@@ -363,6 +365,27 @@ describe("the Updates tab, for every update state", () => {
       costs: true,
     },
   };
+
+  it("names the machine when a workspace on a current template still needs recreating", () => {
+    const status = updateTabStatusFor(
+      { ...CURRENT, availability: "NEEDS_RECREATION" },
+      false,
+      false,
+      false,
+      "2:00 AM-5:00 AM",
+    );
+
+    expect(status.situation).toBe("needs-recreation");
+    expect(status.title).toBe(MACHINE_RECREATION_TITLE);
+    expect(status.line).toBe(MACHINE_RECREATION_LINE);
+    expect(status.title).toBe("This workspace's machine can't take the new permissions system.");
+    // The same action as the template's reason: both end in a new workspace.
+    expect(
+      updateTabActionsFor({ ...CURRENT, availability: "NEEDS_RECREATION" }, status, false, "").map(
+        (action) => action.label,
+      ),
+    ).toEqual(["Create a new workspace"]);
+  });
 
   it.each(Object.keys(STATES))("%s", (state) => {
     const { update, isUpdating = false } = STATES[state];

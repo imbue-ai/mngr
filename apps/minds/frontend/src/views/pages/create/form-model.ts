@@ -111,7 +111,6 @@ export interface CreateSubmitBody {
   region: string;
   instance_type: string;
   enable_web_access: boolean;
-  use_doorway?: boolean;
   /** An app to install into the workspace once it is ready; sent only when the create has one. */
   app_git_url?: string;
   app_branch?: string;
@@ -213,10 +212,6 @@ export class CreateFormModel {
   // new workspace right after its create. On by default under an account
   // (syncAccountDefaults), off without one, since a share needs an owner.
   enableWebAccess = false;
-  // Whether the new workspace's machine runs the doorway instead of the
-  // latchkey gateway. Starts where the env's default is, and is sent only
-  // for a compute mode the env offers it for.
-  useDoorway = false;
   // Whether the user set the switch or the backup provider by hand: an
   // explicit pick survives account changes, a default follows the account.
   private isWebAccessTouched = false;
@@ -250,7 +245,6 @@ export class CreateFormModel {
     this.accountId = defaults.account?.user_id ?? "";
     this.backupProvider = defaults.selected_backup_provider;
     this.runtime = defaults.selected_docker_runtime;
-    this.useDoorway = defaults.is_doorway_on_by_default === true;
     // Seed the repository/branch defaults (the shipped template, or the
     // operator's local worktree under just minds-start). A deep-link that
     // already set an explicit repository wins, and keeps its own branch
@@ -774,12 +768,6 @@ export class CreateFormModel {
     return this.launchValue === "DOCKER";
   }
 
-  /** Whether the selected compute has a machine of its own that this env lets run the doorway. */
-  isDoorwayOffered(): boolean {
-    const offered = this.defaults?.doorway_launch_modes ?? [];
-    return offered.includes(this.launchSelection().mode);
-  }
-
   /** What the name's availability is asked for: the name, and where the workspace would be created. */
   hostNameAvailabilityQuery(): HostNameAvailabilityQuery {
     const selection = this.launchSelection();
@@ -864,8 +852,6 @@ export class CreateFormModel {
           : "",
       enable_web_access: this.enableWebAccess,
     };
-    // Sent either way where it is offered: a create that leaves it out follows the env's default.
-    if (this.isDoorwayOffered()) body.use_doorway = this.useDoorway;
     if (this.isRuntimeShown()) body.runtime = this.runtime;
     const appGitUrl = this.appGitUrl.trim();
     if (appGitUrl !== "") {

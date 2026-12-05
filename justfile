@@ -142,10 +142,22 @@ test-doorway:
 # whole, so an app that runs its doorway from this checkout is never left
 # without one while it is built. The next start of that doorway runs the new
 # build.
+# Each argument is an architecture to build a package for, or a flag of
+# scripts/build-package.mjs: `--no-packages` builds the installer alone, which
+# is what a bake on a tier that follows the release repository takes.
 # Build the doorway and its machine package (libs/doorway/dist-package).
 [group("doorway")]
-doorway-package *architectures="amd64":
-  cd libs/doorway && pnpm install --frozen-lockfile && node scripts/build-package.mjs {{ prepend("--arch ", architectures) }}
+doorway-package *arguments="amd64":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  build_arguments=()
+  for argument in {{arguments}}; do
+    case "$argument" in
+      --*) build_arguments+=("$argument") ;;
+      *) build_arguments+=(--arch "$argument") ;;
+    esac
+  done
+  cd libs/doorway && pnpm install --frozen-lockfile && node scripts/build-package.mjs ${build_arguments[@]+"${build_arguments[@]}"}
 
 # Marks the machine and runs a provisioning pass, so its software changes with
 # the recipe. Run it in an activated minds env: the pass has to use the latchkey

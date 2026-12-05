@@ -113,6 +113,17 @@ describe('a package that was built before', () => {
     expect(isBuiltPackageCurrent({ ...built, architectures: ['amd64', 'arm64'], digest })).toBe(false);
   });
 
+  it('is current as the installer alone without a built doorway, which the installer alone is made from none of', () => {
+    const project = makeProject();
+    const digest = packageInputsDigest(project, []);
+    const built = makeBuilt(project, digest);
+
+    rmSync(join(built.distDirectory, 'main.js'));
+
+    expect(isBuiltPackageCurrent({ ...built, architectures: [], digest })).toBe(true);
+    expect(isBuiltPackageCurrent({ ...built, architectures: ['amd64'], digest })).toBe(false);
+  });
+
   it('is not current once the package was built again by a build that recorded no inputs', () => {
     const digest = packageInputsDigest(makeProject(), ['amd64']);
     const outputDirectory = join(makeTemporaryDirectory(), 'dist-package');

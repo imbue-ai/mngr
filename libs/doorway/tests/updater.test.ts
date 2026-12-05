@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +35,8 @@ interface Machine {
   readonly requestDirectory: string;
   readonly healthFile: string;
   readonly sourcesFile: string;
+  /** Where apt keeps the doorway's index, apart from the machine's own lists. The updater makes it. */
+  readonly listsDirectory: string;
   /** Where apt keeps the packages it downloads. */
   readonly archivesDirectory: string;
   readonly scenarioDirectory: string;
@@ -63,6 +65,7 @@ function makeMachine(options: MachineOptions = {}): Machine {
     requestDirectory: join(root, 'run-update'),
     healthFile: join(root, 'run-doorway', 'health'),
     sourcesFile: join(root, 'sources', 'imbue-doorway.sources'),
+    listsDirectory: join(root, 'apt-lists'),
     archivesDirectory: join(root, 'archives'),
     scenarioDirectory: join(root, 'scenario'),
     updaterPath: join(root, 'update'),
@@ -173,6 +176,7 @@ function startUpdater(
         DW_UPDATE_REQUEST_DIR: machine.requestDirectory,
         DW_UPDATE_HEALTH_FILE: machine.healthFile,
         DW_UPDATE_SOURCES_FILE: machine.sourcesFile,
+        DW_UPDATE_APT_LISTS_DIR: machine.listsDirectory,
         DW_UPDATE_APT_ARCHIVES_DIR: machine.archivesDirectory,
         DW_UPDATE_SH: POSIX_SHELL,
         DW_UPDATE_VERIFY_SECONDS: '1',
@@ -219,6 +223,21 @@ function runUpdater(
 }
 
 const UPDATE_TO_NEXT: Request = { channel: 'stable', version: '0.3.0' };
+
+/** What has apt read the doorway's entry alone, into the doorway's own lists, with no cache of it kept. */
+function scopeOf(machine: Machine): string {
+  return (
+    `-o Dir::Etc::sourcelist=${machine.sourcesFile} -o Dir::Etc::sourceparts=- ` +
+    `-o Dir::State::lists=${machine.listsDirectory} -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=`
+  );
+}
+
+/** The InRelease files of the doorway's own lists on the machine, by name. */
+function readIndexFiles(machine: Machine): readonly string[] {
+  return existsSync(machine.listsDirectory)
+    ? readdirSync(machine.listsDirectory).filter((name) => name.endsWith('_InRelease'))
+    : [];
+}
 
 /** Wait until something is so, looking again every few milliseconds. */
 async function waitUntil(isSo: () => boolean, what: string): Promise<void> {
@@ -393,32 +412,75 @@ describe.skipIf(!CAN_RUN_UPDATER)('the updater of a machine', () => {
       );
     });
 
-    it("reads no repository of the machine but the doorway's own", async () => {
+    it("reads no repository of the machine but the doorway's own, into a lists directory of the doorway's own", async () => {
       const machine = makeMachine();
 
       await runUpdater(machine, 'run', UPDATE_TO_NEXT);
 
       expect(readCalls(machine).slice(1, 3)).toEqual([
-        'apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 update ' +
-          `-o Dir::Etc::sourcelist=${machine.sourcesFile} -o Dir::Etc::sourceparts=- ` +
-          '-o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any ' +
-          '-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20',
-        `apt-cache -o Dir::Etc::sourcelist=${machine.sourcesFile} -o Dir::Etc::sourceparts=- ` +
-          '-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= madison imbue-doorway',
+        `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} update ` +
+          '-o APT::Update::Error-Mode=any -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20',
+        `apt-cache ${scopeOf(machine)} madison imbue-doorway`,
       ]);
     });
 
-    it("asks apt for exactly that version, waiting for dpkg's lock, and never to go back", async () => {
+    it("makes the lists directory for all to read, leaves apt to make the child it downloads into, and finds the index's InRelease there", async () => {
+      const machine = makeMachine();
+
+      await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(statSync(machine.listsDirectory).mode & 0o777).toBe(0o755);
+      expect(existsSync(join(machine.listsDirectory, 'partial'))).toBe(false);
+      expect(readIndexFiles(machine)).toEqual(['apt.imbuepackages.com_doorway_release_dists_stable_InRelease']);
+    });
+
+    it("asks apt for exactly that version, from the index it read, waiting for dpkg's lock, and never to go back", async () => {
       const machine = makeMachine();
 
       await runUpdater(machine, 'run', UPDATE_TO_NEXT);
 
       const installs = readCalls(machine).filter((call) => call.includes(' install ') || call.includes(' download '));
       expect(installs).toEqual([
-        'apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 install -y --download-only imbue-doorway=0.3.0',
-        'apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 download imbue-doorway=0.2.0',
-        'apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 install -y imbue-doorway=0.3.0',
+        `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} install -y --download-only imbue-doorway=0.3.0`,
+        `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} download imbue-doorway=0.2.0`,
+        `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} install -y imbue-doorway=0.3.0`,
       ]);
+    });
+
+    it.each([
+      { why: 'another suite than the entry names', served: 'alpha', said: 'is of the suite alpha, and not of beta, which the entry names' },
+      { why: 'no InRelease', served: null, said: 'no one InRelease to tell the suite of the index from, where the entry names beta' },
+    ])('refuses an index of $why, having downloaded nothing, and says which suites', async ({ served, said }) => {
+      const machine = makeMachine();
+      if (served === null) {
+        tell(machine, 'index-has-no-inrelease');
+      } else {
+        tell(machine, 'index-suite', served);
+      }
+
+      const exit = await runUpdater(machine, 'run', { channel: 'beta', version: '0.3.0' });
+
+      expect(exit.status).toBe(1);
+      // The index was refused before anything was listed or downloaded from it.
+      expect(stepsOf(readCalls(machine))).toEqual(['configure', 'read']);
+      expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
+      expect(readState(machine)).toMatchObject({
+        installed_version: '0.2.0',
+        activity: 'IDLE',
+        last_run: { target_version: '0.3.0', channel: 'beta', outcome: 'FAILED', reason: 'REPOSITORY_REFUSED', is_way_back_kept: false },
+      });
+      expect(readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8')).toContain(said);
+      expect(isRunUnfinished(machine)).toBe(false);
+    });
+
+    it('goes on with an index of the suite the entry names, after the entry was made to name another channel', async () => {
+      const machine = makeMachine();
+
+      const exit = await runUpdater(machine, 'run', { channel: 'beta', version: '0.3.0' });
+
+      expect(exit.status).toBe(0);
+      expect(readIndexFiles(machine)).toEqual(['apt.imbuepackages.com_doorway_release_dists_beta_InRelease']);
+      expect(readState(machine)).toMatchObject({ last_run: { channel: 'beta', outcome: 'UPDATED' } });
     });
 
     it('has the disk hold what a run cut short by a loss of power is taken up from, before it installs', async () => {

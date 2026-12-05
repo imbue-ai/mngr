@@ -16,6 +16,7 @@ from imbue.minds.desktop_client.latchkey.machine_access import MachineAccess
 from imbue.minds.desktop_client.latchkey.machine_access import MachineRecordedAsNewerError
 from imbue.minds.desktop_client.latchkey.machine_access import MachineUnreachableError
 from imbue.minds.desktop_client.latchkey.machine_access import _load_provider_context
+from imbue.minds.desktop_client.latchkey.machine_access import is_workspace_machine_recorded_as_keeping_gateway
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_operations import describe_machine_failure
@@ -34,6 +35,7 @@ from imbue.mngr.interfaces.provider_instance import ProviderInstanceInterface
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr_latchkey.remote._mirror import record_machine_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
 
 
@@ -258,6 +260,23 @@ def test_a_machine_recorded_as_newer_is_not_opened_and_names_the_update(tmp_path
     assert provider.reset_count == 0
     assert access.is_workspace_machine_recorded_as_newer(agent_id)
     assert not access.is_workspace_machine_recorded_as_newer(str(AgentId()))
+
+
+def test_a_workspace_whose_machine_the_forward_left_on_its_gateway_reads_as_needing_recreation(tmp_path: Path) -> None:
+    """The marker is the forward's; the app reads it by the workspace's host, and a workspace on no host has none."""
+    provider = _StubProvider(outer=cast(OuterHostInterface, _RemoteOuter()))
+    access, host_id, agent_id = _access(tmp_path, provider)
+    data_dir = access.latchkey.plugin_data_dir
+    resolver = access.backend_resolver
+
+    is_required_before = is_workspace_machine_recorded_as_keeping_gateway(data_dir, resolver, AgentId(agent_id))
+    record_machine_as_keeping_gateway(data_dir, host_id)
+
+    assert not is_required_before
+    assert is_workspace_machine_recorded_as_keeping_gateway(data_dir, resolver, AgentId(agent_id))
+    assert not is_workspace_machine_recorded_as_keeping_gateway(data_dir, resolver, AgentId())
+    # The record says nothing of the machine's generation: the app still opens it.
+    assert not access.is_workspace_machine_recorded_as_newer(agent_id)
 
 
 def test_a_host_never_provisioned_from_here_whose_machine_is_newer_still_has_a_machine_of_its_own(

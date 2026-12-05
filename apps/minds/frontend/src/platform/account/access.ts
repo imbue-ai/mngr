@@ -13,6 +13,12 @@
  * - `UNVERIFIED`: the account is signed in and the address it signed up
  *   with has yet to be verified. `verifyUrl` is the page that waits for the
  *   emailed link to be followed, and brings the browser back to this page.
+ * - `DESKTOP_TOO_OLD`: the account is signed in and verified, and was used
+ *   recently from an Imbue Studio desktop older than `minimumDesktopVersion`,
+ *   which the web needs every computer of the account to run so that they
+ *   all understand the same workspaces. `blockingClients` are those
+ *   desktops, the most recently used first. Reading again is what opens it,
+ *   once they have updated.
  * - `LOCKED`: the account is signed in, has a master password, and its data
  *   key is not held here. Entering the password
  *   (`account.masterPassword.unlock`) is what opens it.
@@ -30,6 +36,11 @@ export type AccountAccess =
       readonly verifyUrl: string;
     }
   | {
+      readonly kind: "DESKTOP_TOO_OLD";
+      readonly minimumDesktopVersion: string;
+      readonly blockingClients: readonly BlockingDesktop[];
+    }
+  | {
       readonly kind: "LOCKED";
       readonly accountId: string;
       readonly email: string;
@@ -40,6 +51,14 @@ export type AccountAccess =
       readonly email: string;
     }
   | { readonly kind: "UNREACHABLE"; readonly detail: string };
+
+/** A desktop the account was used from that keeps the web closed to it. */
+export interface BlockingDesktop {
+  /** The desktop's release, e.g. "0.10.8". */
+  readonly version: string;
+  /** When the account was last used from it, as an RFC 3339 time. */
+  readonly lastSeenAt: string;
+}
 
 export interface AccountAccessGate {
   read(): Promise<AccountAccess>;

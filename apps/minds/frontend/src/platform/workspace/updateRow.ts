@@ -95,16 +95,19 @@ export function isBelowInPlaceUpdateFloor(
   );
 }
 
-/** Classify one workspace against the in-place cutoff and the template ceiling.
+/** Classify one workspace against the in-place cutoff, its machine, and the template ceiling.
  *
- * The cutoff is checked first and needs only the workspace's side. Past it,
- * both sides must parse as `minds-v*`; a branch ceiling (a dev build) makes
- * every workspace UNKNOWN. With neither side readable the missing ceiling is
- * reported, since it explains every row at once. A workspace below the
- * security floor is SECURITY_UPDATE when the ceiling is not, whatever the
- * size of the gap. Otherwise only a newer minor release is prompted for: a
- * workspace behind by patch or prerelease alone is PATCH_AVAILABLE, except on
- * a `channel` that is offered every release.
+ * The two reasons for recreation are checked first and need only the
+ * workspace's side: a template below the in-place cutoff, and a machine the
+ * platform's own source says keeps its gateway for good
+ * (`isMachineRecreationRequired`). Past them, both sides must parse as
+ * `minds-v*`; a branch ceiling (a dev build) makes every workspace UNKNOWN.
+ * With neither side readable the missing ceiling is reported, since it
+ * explains every row at once. A workspace below the security floor is
+ * SECURITY_UPDATE when the ceiling is not, whatever the size of the gap.
+ * Otherwise only a newer minor release is prompted for: a workspace behind by
+ * patch or prerelease alone is PATCH_AVAILABLE, except on a `channel` that is
+ * offered every release.
  *
  * `ceilingSource` is whose version the ceiling is, which a missing one is
  * blamed on. */
@@ -113,13 +116,14 @@ export function deriveUpdateDetection(
   ceilingRef: string | null,
   channel: ReleaseChannel,
   ceilingSource: UpdateCeilingSource = "APP",
+  isMachineRecreationRequired = false,
 ): UpdateDetection {
   const workspaceVersion = parseMindsVersion(workspaceRef);
   const ceilingVersion = parseMindsVersion(ceilingRef);
   const securityFloorVersion = parseMindsVersion(SECURITY_FLOOR_VERSION);
   if (securityFloorVersion === null)
     throw new Error("The security floor is not a minds-v* version");
-  if (isBelowInPlaceUpdateFloor(workspaceRef))
+  if (isMachineRecreationRequired || isBelowInPlaceUpdateFloor(workspaceRef))
     return { availability: "NEEDS_RECREATION", unknown_reason: null };
   if (ceilingVersion === null)
     return {

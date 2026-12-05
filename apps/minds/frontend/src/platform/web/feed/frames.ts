@@ -95,7 +95,12 @@ export function updateFactsFrame(
     facts: Object.fromEntries(
       workspaceIds.map((workspaceId) => [
         workspaceId,
-        { row_state: null, held_settings_fingerprint: fingerprint },
+        {
+          row_state: null,
+          held_settings_fingerprint: fingerprint,
+          // The marker is this computer's: the web runs no forward and records nothing of a machine.
+          is_machine_recreation_required: false,
+        },
       ]),
     ),
     update_window: updateWindowLabel(

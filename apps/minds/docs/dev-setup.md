@@ -114,8 +114,8 @@ packages.
 
 ## Trying the doorway
 
-The doorway (`libs/doorway`) can take the place of the latchkey gateway, behind two switches.
-Both are off by default on production and staging, and on by default on a dev env (`minds-admin env deploy` writes `is_doorway_on_by_default = true`), for a checkout that has built the doorway.
+The doorway (`libs/doorway`) takes the place of the latchkey gateway, behind two switches.
+Both are on by default on every env (`is_doorway_offered` and `is_doorway_on_by_default` in its `client.toml`, which `minds-admin env deploy` writes as true and a file that leaves them out reads as true), for a checkout that has built the doorway.
 Both need the doorway built once, and again after a change to it:
 
 ```bash
@@ -125,7 +125,7 @@ just doorway-package
 That writes three things to `libs/doorway/dist-package`: the doorway's installer for a machine (`install.sh`), a Debian package of this checkout's doorway for `amd64` (a development build, `imbue-doorway_<version>~dev.<time>.<hash>_amd64.deb`), and a manifest that names both.
 Beside them it records a digest of what the build read (`inputs.sha256`), by which a pool bake builds the package again only once the doorway has changed.
 
-- **This computer's gateway.** On a dev env the app runs it as the doorway once the doorway is built, and runs the latchkey gateway, saying so in its log, until then.
+- **This computer's gateway.** The app runs it as the doorway once the doorway is built, and runs the latchkey gateway, saying so in its log, until then.
   `MINDS_LOCAL_DOORWAY=1` or `0` (or `use_local_doorway` in the state directory's `config.toml`) says which, whatever the env's default.
   With the doorway, the backend runs it itself and tells `mngr latchkey forward` its port.
   Its owner side is a socket file in the state directory (`doorway/owner-<backend pid>.sock`), which only your user can open.
@@ -133,11 +133,12 @@ Beside them it records a digest of what the build read (`inputs.sha256`), by whi
   The doorway signs that listener's answers with a key it makes at its first start and keeps in the state directory (`doorway/answer_key`, named to it as `DOORWAY_ANSWER_KEY_PATH`). Both ports and the socket are in the backend's startup log (`Local doorway: on (...)`).
   To see whether a local workspace has web access at the doorway, read `hosts/<host id>/web_access.json` under the latchkey directory's `mngr_latchkey/`: publishing the workspace writes it open, with the public half of the host's own client key.
   Its log lines start with `doorway:` in the app's log, at debug level.
-- **A workspace's machine.** On a dev env (`minds-admin env deploy` writes `is_doorway_offered = true`), the create form's advanced view shows "Run this workspace's machine on the doorway (experimental)" for Vultr, AWS, GCP, Azure and Imbue Cloud, and `POST /api/v1/workspaces` takes `use_doorway`.
-  On a dev env the switch starts on, and a create through the API that leaves `use_doorway` out gets the doorway.
-  An app that has no built installer (`libs/doorway/dist-package/manifest.json`) offers neither, and creates on the gateway's package.
-  An existing machine is moved with `just doorway-set-machine-generation <host-id> <agent-id> <1|2>`, in a shell with the env activated, which runs `mngr latchkey set-machine-generation` over that env's latchkey directory with the built package.
-  A machine whose doorway has rewritten its policy in format 2 is not moved back to the gateway's package.
+- **A workspace's machine.** A new workspace on Vultr, AWS, GCP, Azure or Imbue Cloud gets the doorway on its machine.
+  The create form has no switch for it; `POST /api/v1/workspaces` takes `use_doorway`, and a create that leaves it out gets the doorway while `use_doorway = false` creates on the gateway's package.
+  An app that has no built installer (`libs/doorway/dist-package/manifest.json`) refuses `use_doorway = true`, and creates on the gateway's package.
+  An existing machine on the gateway's package is moved to the doorway by the app's forward on its next provisioning pass, once the app holds the doorway's installer; a machine whose container still reaches its gateway over the reverse tunnel is left as it is, and its workspace shows "Recreate to update".
+  To move one machine by hand, run `just doorway-set-machine-generation <host-id> <agent-id> <1|2>` in a shell with the env activated, which runs `mngr latchkey set-machine-generation` over that env's latchkey directory with the built package.
+  A machine whose doorway has rewritten its policy in format 2 is not moved back to the gateway's package, and one that was moved back is moved to the doorway again by the forward's next pass.
 - **Which doorway a machine gets.** The app's forward runs the installer on a machine that is marked for the doorway, with each provisioning pass.
   With the package `just doorway-package` built, it uploads that package and installs it every time, so a change to the doorway reaches a machine once you have built it again and the forward has made its next pass (restart the app to have one made now).
   That holds for an `amd64` machine; a pass fails on a machine of an architecture no package was built for, and says which.

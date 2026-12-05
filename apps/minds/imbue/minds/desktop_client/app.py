@@ -113,6 +113,7 @@ from imbue.minds.desktop_client.latchkey.gateway_client import StreamedPermissio
 from imbue.minds.desktop_client.latchkey.handlers.resolution import gateway_approval_failure_response
 from imbue.minds.desktop_client.latchkey.latchkey_access import LatchkeyAccess
 from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
+from imbue.minds.desktop_client.latchkey.machine_access import is_workspace_machine_recorded_as_keeping_gateway
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_operations import describe_machine_failure
@@ -2601,6 +2602,9 @@ def _build_workspace_update_service(
     mngr_binary: str,
     mngr_host_dir: Path,
     workspace_routes_client: WorkspaceRoutesClient | None,
+    # This computer's latchkey, whose host directories hold what the forward recorded of each machine; None in a
+    # build without latchkey, which records nothing of a machine.
+    latchkey_access: LatchkeyAccess | None,
 ) -> WorkspaceUpdateService | None:
     """Assemble the update machinery, or None when this build cannot run updates.
 
@@ -2675,6 +2679,12 @@ def _build_workspace_update_service(
         kernel_transport_for=kernel_access.transport_for,
         read_kernel_probe=lambda agent_id, transport: read_kernel_probe(
             mngr_caller, transport, build_agent_address(agent_id, backend_resolver)
+        ),
+        is_machine_recreation_required_for=lambda agent_id: (
+            latchkey_access is not None
+            and is_workspace_machine_recorded_as_keeping_gateway(
+                latchkey_access.latchkey.plugin_data_dir, backend_resolver, agent_id
+            )
         ),
     )
     host_lifecycle = _UpdateRunHostLifecycle(
@@ -3008,6 +3018,7 @@ def create_desktop_client(
         mngr_binary=mngr_binary,
         mngr_host_dir=resolved_mngr_host_dir,
         workspace_routes_client=resolved_workspace_routes_client,
+        latchkey_access=latchkey_access,
     )
     # The wallpapers the home page paints cards with (specs/home-screen-redesign, 4.12): cached
     # under the data dir, fetched through the forward when a workspace is loaded.

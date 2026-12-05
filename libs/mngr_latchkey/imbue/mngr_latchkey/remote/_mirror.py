@@ -18,6 +18,8 @@ The machine store is the per-host directory this plugin already owns::
         machine_encryption_key        the machine's own key          (owned)
         machine_newer                 present when the machine runs software
                                       of a newer generation          (owned)
+        machine_keeps_gateway         present when the machine cannot be moved
+                                      to the doorway                 (owned)
         config.json                   the desktop's settings, with the
                                       machine's own custom services (owned)
         plugins/                   -> the desktop's latchkey plugins
@@ -143,6 +145,13 @@ _MACHINE_GATEWAY_PASSWORD_FILENAME: Final[str] = "machine_gateway_password"
 # computer's own store. Empty: its presence is the record.
 _MACHINE_NEWER_MARKER_FILENAME: Final[str] = "machine_newer"
 
+# Marks a host whose machine keeps the ``mngr-latchkey`` package's gateway for
+# good: its container reaches the gateway over the reverse tunnel, which the
+# doorway does not have, so no provisioning pass moves it to the doorway. The
+# desktop app, which never runs a pass itself, reads it to say the host needs
+# recreating. Empty: its presence is the record.
+_MACHINE_KEEPS_GATEWAY_MARKER_FILENAME: Final[str] = "machine_keeps_gateway"
+
 # Same 32 random bytes, URL-safe base64, that ``load_or_create_encryption_key``
 # mints for the desktop.
 _MACHINE_KEY_BYTES: Final[int] = 32
@@ -241,6 +250,55 @@ def forget_machine_recorded_as_newer(data_dir: Path, host_id: HostId) -> None:
         path.unlink(missing_ok=True)
     except OSError as e:
         raise LatchkeyStoreError(f"Failed to drop the newer-machine record of host {host_id} at {path}: {e}") from e
+
+
+def machine_keeps_gateway_marker_path(data_dir: Path, host_id: HostId) -> Path:
+    """Return the path of the marker recording ``host_id``'s machine as one no pass moves to the doorway."""
+    return machine_store_dir(data_dir, host_id) / _MACHINE_KEEPS_GATEWAY_MARKER_FILENAME
+
+
+def is_machine_recorded_as_keeping_gateway(data_dir: Path, host_id: HostId) -> bool:
+    """Whether ``host_id``'s machine is recorded as keeping the ``mngr-latchkey`` package's gateway for good.
+
+    Such a machine's container reaches its gateway over the reverse tunnel,
+    which the doorway does not have, so its agents take the doorway only by
+    being recreated.
+    """
+    return machine_keeps_gateway_marker_path(data_dir, host_id).is_file()
+
+
+def record_machine_as_keeping_gateway(data_dir: Path, host_id: HostId) -> None:
+    """Record that a provisioning pass refused to move ``host_id``'s machine to the doorway.
+
+    Creates the host's directory when this computer has none for it, and puts
+    nothing else there.
+
+    Raises:
+        LatchkeyStoreError: when the marker cannot be written.
+    """
+    path = machine_keeps_gateway_marker_path(data_dir, host_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    except OSError as e:
+        raise LatchkeyStoreError(
+            f"Failed to record the machine of host {host_id} as keeping its gateway at {path}: {e}"
+        ) from e
+
+
+def forget_machine_recorded_as_keeping_gateway(data_dir: Path, host_id: HostId) -> None:
+    """Drop the record that ``host_id``'s machine keeps its gateway, a pass having found it running the doorway.
+
+    Raises:
+        LatchkeyStoreError: when the marker exists but cannot be removed.
+    """
+    path = machine_keeps_gateway_marker_path(data_dir, host_id)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:
+        raise LatchkeyStoreError(
+            f"Failed to drop the record of host {host_id}'s machine as keeping its gateway at {path}: {e}"
+        ) from e
 
 
 def generate_machine_encryption_key() -> SecretStr:

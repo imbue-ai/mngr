@@ -11,6 +11,7 @@ import type { MachineUpdateRow } from "../../../platform/workspace/machineUpdate
 import type { GettingCurrent } from "../../../platform/workspace/routes";
 import { updateStateDocument } from "../../../platform/workspace/updateState.testing";
 import { AutoUpdatePromptModel } from "../../../models/autoUpdatePrompt";
+import { MACHINE_RECREATION_TITLE } from "../../../models/updateSurfaces";
 import { createEmptyStores } from "../../../models/boot";
 import { recoveryRoute } from "../../../models/create";
 import { UpdatesStore } from "../../../models/updates";
@@ -605,6 +606,92 @@ describe("the Updates tab's no-backup question", () => {
     expect(requests).toEqual([`/ui/api/updates/${BACKED}/now`]);
     // Unanswered, not discarded: the machine it was raised for still has it.
     expect(allText(draw(UNBACKED))).toContain(NO_BACKUP_QUESTION);
+  });
+});
+
+describe("the Updates tab's recreation prompt", () => {
+  /** A workspace on a current template whose machine the forward left on its gateway. */
+  const KEPT_MACHINE: UiWorkspaceUpdate = {
+    availability: "NEEDS_RECREATION",
+    current_version: "minds-v0.4.1",
+    supported_version: "minds-v0.4.1",
+    activity: "IDLE",
+  };
+  const PROMPT = "/migrate-workspace from this workspace";
+
+  it("names the machine's reason and holds the prompt for the new workspace's agent, with no tooltip", async () => {
+    const { draw } = await harness();
+    republish({ [BACKED]: KEPT_MACHINE });
+
+    const root = draw(BACKED);
+
+    expect(allText(byId(root, "update-status-title")).trim()).toBe(MACHINE_RECREATION_TITLE);
+    expect(allText(byId(root, "ws-recreate-prompt-box"))).toContain(
+      "Paste this into the chat of the new workspace.",
+    );
+    const prompt = attrsOf(byId(root, "ws-recreate-prompt") as AnyVnode);
+    expect(prompt.value).toBe(PROMPT);
+    expect(prompt.readonly).toBe(true);
+    expect(attrsOf(byId(root, "ws-update-create-workspace") as AnyVnode)["data-tooltip"]).toBeUndefined();
+    expect(primaryLabels(root)).toContain("Copy the prompt");
+  });
+
+  it("copies the prompt and reads Copied for 1,200 ms", async () => {
+    const written: string[] = [];
+    const { draw } = await harness();
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: (text: string) => {
+          written.push(text);
+          return Promise.resolve();
+        },
+      },
+    });
+    republish({ [BACKED]: KEPT_MACHINE });
+    vi.useFakeTimers();
+    try {
+      press(draw(BACKED), "Copy the prompt");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(written).toEqual([PROMPT]);
+      expect(allText(byId(draw(BACKED), "ws-recreate-copy")).trim()).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1199);
+      expect(allText(byId(draw(BACKED), "ws-recreate-copy")).trim()).toBe("Copied");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(allText(byId(draw(BACKED), "ws-recreate-copy")).trim()).toBe("Copy the prompt");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["the clipboard refuses the write", { clipboard: { writeText: () => Promise.reject(new Error("denied")) } }],
+    ["the page has no clipboard", {}],
+  ])("keeps reading Copy the prompt when %s", async (_reason, navigatorStub) => {
+    // The prompt is on screen and selectable, so a refusal costs the confirmation and nothing else.
+    const { draw } = await harness();
+    vi.stubGlobal("navigator", navigatorStub);
+    republish({ [BACKED]: KEPT_MACHINE });
+    vi.useFakeTimers();
+    try {
+      press(draw(BACKED), "Copy the prompt");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(allText(byId(draw(BACKED), "ws-recreate-copy")).trim()).toBe("Copy the prompt");
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(allText(byId(draw(BACKED), "ws-recreate-copy")).trim()).toBe("Copy the prompt");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds the same prompt under a template too old to update in place", async () => {
+    const { draw } = await harness();
+    republish({ [BACKED]: { ...KEPT_MACHINE, current_version: "minds-v0.3.4" } });
+
+    const root = draw(BACKED);
+
+    expect(allText(byId(root, "update-status-title")).trim()).toBe("Too old to update in place");
+    expect(attrsOf(byId(root, "ws-recreate-prompt") as AnyVnode).value).toBe(PROMPT);
   });
 });
 

@@ -56,9 +56,18 @@ describe("the update facts frame", () => {
       "fingerprint",
     );
 
+    // No machine of a web workspace is recorded as keeping its gateway: the record is a desktop's.
     expect(frame.facts).toEqual({
-      "agent-1": { row_state: null, held_settings_fingerprint: "fingerprint" },
-      "agent-2": { row_state: null, held_settings_fingerprint: "fingerprint" },
+      "agent-1": {
+        row_state: null,
+        held_settings_fingerprint: "fingerprint",
+        is_machine_recreation_required: false,
+      },
+      "agent-2": {
+        row_state: null,
+        held_settings_fingerprint: "fingerprint",
+        is_machine_recreation_required: false,
+      },
     });
     expect(frame).toMatchObject({
       type: "workspace_update_facts",
