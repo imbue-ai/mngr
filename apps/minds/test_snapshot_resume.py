@@ -38,7 +38,6 @@ from typing import Final
 
 import httpx2
 import pytest
-import tomlkit
 from loguru import logger
 from playwright.sync_api import Frame
 from playwright.sync_api import Page
@@ -51,7 +50,6 @@ from imbue.minds.bootstrap import env_name_from_root_name
 from imbue.minds.bootstrap import mngr_prefix_for
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.config.data_types import MNGR_BINARY
-from imbue.minds.config.loader import repo_tier_client_config_path
 from imbue.minds.desktop_client import backup_status
 from imbue.minds.desktop_client import restic_cli
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
@@ -68,18 +66,14 @@ from imbue.minds.desktop_client.e2e_workspace_runner import CHEAPEST_CHAT_MODEL_
 from imbue.minds.desktop_client.e2e_workspace_runner import LeaveFirstRunProviderPageSignedOut
 from imbue.minds.desktop_client.e2e_workspace_runner import SignInOnFirstRunProviderPage
 from imbue.minds.desktop_client.e2e_workspace_runner import _E2E_DATA_HOME_DIR_NAME
-from imbue.minds.desktop_client.e2e_workspace_runner import _REPO_ROOT
 from imbue.minds.desktop_client.e2e_workspace_runner import await_chat_reply
 from imbue.minds.desktop_client.e2e_workspace_runner import backend_origin_from_page
 from imbue.minds.desktop_client.e2e_workspace_runner import chat_frame
-from imbue.minds.desktop_client.e2e_workspace_runner import configure_logging
 from imbue.minds.desktop_client.e2e_workspace_runner import create_workspace_via_electron
-from imbue.minds.desktop_client.e2e_workspace_runner import ensure_minds_env_defaults
 from imbue.minds.desktop_client.e2e_workspace_runner import enter_workspace_from_home_page
 from imbue.minds.desktop_client.e2e_workspace_runner import find_free_port
 from imbue.minds.desktop_client.e2e_workspace_runner import open_account_home_page
 from imbue.minds.desktop_client.e2e_workspace_runner import read_model_of_chat_reply
-from imbue.minds.desktop_client.e2e_workspace_runner import resolve_default_workspace_template_path
 from imbue.minds.desktop_client.e2e_workspace_runner import send_chat_message
 from imbue.minds.desktop_client.e2e_workspace_runner import start_workspace_from_home_page
 from imbue.minds.desktop_client.e2e_workspace_runner import stop_workspace_from_home_page
@@ -103,7 +97,11 @@ from imbue.minds.testing import SYSTEM_INTERFACE_PORT
 from imbue.minds.testing import WORKSPACE_CONTAINER_ROOT
 from imbue.minds.testing import exec_in_workspace_container
 from imbue.minds.testing import format_container_states
+from imbue.minds.testing import isolated_host_config_root
 from imbue.minds.testing import list_agents_in_workspace_container
+from imbue.minds.testing import opt_into_pytest_config_guard
+from imbue.minds.testing import prepare_electron_workspace_inputs
+from imbue.minds.testing import remove_containers_named_with_prefix
 from imbue.minds.testing import run_workspace_program_in_container
 from imbue.minds.testing import running_workspace_container_names
 from imbue.minds.testing import snapshot_workspace_container_name
@@ -501,40 +499,6 @@ def test_minds_recovery_restores_dead_system_interface(
 # is independent of the ``running_workspace`` fixture.
 
 
-def _opt_into_pytest_config_guard(settings_path: Path) -> None:
-    """Set ``is_allowed_in_pytest = true`` in a throwaway ``settings.toml``.
-
-    mngr's config guard refuses to run under ``PYTEST_CURRENT_TEST`` unless every
-    config file it loads opts in. This writes the file in place with no restore,
-    so ``settings_path`` must live under a throwaway tree (``tmp_path`` or a DEFAULT_WORKSPACE_TEMPLATE
-    clone) -- never a real checkout.
-    """
-    doc = tomlkit.parse(settings_path.read_text()) if settings_path.exists() else tomlkit.document()
-    doc["is_allowed_in_pytest"] = True
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    settings_path.write_text(tomlkit.dumps(doc))
-
-
-def _isolated_host_config_root(scratch_dir: Path) -> Path:
-    """Build a throwaway git repo holding an opted-in copy of the repo's mngr config.
-
-    The Electron app runs from the returned directory (passed as
-    ``create_workspace_via_electron``'s ``host_config_dir``), so the host-side
-    ``mngr`` it spawns resolves its project config here instead of the real repo
-    ``.mngr/``. We copy the repo's ``settings.toml`` verbatim and add the pytest
-    opt-in, deliberately omitting any ``settings.local.toml``. ``git init`` makes
-    this the worktree root mngr's project-config walk stops at.
-    """
-    root = scratch_dir / "mngr_host_config"
-    root.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", str(root)], check=True, capture_output=True, text=True, timeout=30)
-    settings_path = root / ".mngr" / "settings.toml"
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    settings_path.write_text((_REPO_ROOT / ".mngr" / "settings.toml").read_text())
-    _opt_into_pytest_config_guard(settings_path)
-    return root
-
-
 def _point_desktop_mngr_at_the_baked_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Wire this process's ``mngr`` at the snapshot's desktop-side state; return its host dir.
 
@@ -558,60 +522,14 @@ def _point_desktop_mngr_at_the_baked_workspace(tmp_path: Path, monkeypatch: pyte
     assert baked_mngr_host_dir.is_dir(), f"No baked desktop-side mngr host dir at {baked_mngr_host_dir}"
     baked_profile_dir = find_profile_dir_lightweight(baked_mngr_host_dir)
     assert baked_profile_dir is not None, f"No mngr profile under {baked_mngr_host_dir} in the snapshot"
-    _opt_into_pytest_config_guard(baked_profile_dir / "settings.toml")
+    opt_into_pytest_config_guard(baked_profile_dir / "settings.toml")
     monkeypatch.setenv("MNGR_HOST_DIR", str(baked_mngr_host_dir))
     monkeypatch.setenv("MNGR_PREFIX", mngr_prefix_for(root_name))
-    monkeypatch.setenv("MNGR_PROJECT_CONFIG_DIR", str(_isolated_host_config_root(tmp_path) / ".mngr"))
+    monkeypatch.setenv("MNGR_PROJECT_CONFIG_DIR", str(isolated_host_config_root(tmp_path) / ".mngr"))
     monkeypatch.setenv("MNGR__PROVIDERS__MODAL__IS_ENABLED", "false")
     monkeypatch.setenv("MNGR__PROVIDERS__AWS__IS_ENABLED", "false")
     monkeypatch.chdir(tmp_path)
     return baked_mngr_host_dir
-
-
-def _prepare_electron_workspace_inputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_name: str
-) -> tuple[Path, Path]:
-    """Set the minds env + provider overrides and materialize the throwaway DEFAULT_WORKSPACE_TEMPLATE + host config.
-
-    Returns ``(default_workspace_template_path, host_config_root)`` for ``create_workspace_via_electron``.
-    """
-    configure_logging()
-    # A root of its own gives the created workspace a container prefix of its
-    # own, so it is never taken for the snapshot's workspace and can be removed
-    # by that prefix. The client config stays the committed ci-snapshot tier's.
-    monkeypatch.setenv("MINDS_ROOT_NAME", root_name)
-    monkeypatch.setenv(
-        "MINDS_CLIENT_CONFIG_PATH",
-        str(repo_tier_client_config_path(env_name_from_root_name(CI_SNAPSHOT_MINDS_ROOT_NAME))),
-    )
-    ensure_minds_env_defaults(setenv=monkeypatch.setenv)
-    # No Modal creds here, so silence the Electron-spawned mngr's Modal discovery.
-    monkeypatch.setenv("MNGR__PROVIDERS__MODAL__IS_ENABLED", "false")
-    # Pin the local-docker workspace to runc; gVisor (runsc) is absent in CI /
-    # the sandbox. MINDS_DOCKER_RUNTIME_DEFAULT pins the create form / API default
-    # to runc so minds never stacks the `docker_runsc` create-template -- the only
-    # way runsc gets selected, now that the pinned DEFAULT_WORKSPACE_TEMPLATE `docker` template already
-    # defaults to runc. (A provider-config env var like
-    # MNGR__PROVIDERS__DOCKER__DOCKER_RUNTIME cannot help: an explicitly stacked
-    # template's docker_runtime outranks it.)
-    monkeypatch.setenv("MINDS_DOCKER_RUNTIME_DEFAULT", "RUNC")
-    # The Electron-spawned mngr loads two project-config trees under
-    # PYTEST_CURRENT_TEST: the host-side config (a throwaway opted-in copy built
-    # here) and the DEFAULT_WORKSPACE_TEMPLATE worktree. The DEFAULT_WORKSPACE_TEMPLATE worktree is materialized ahead of time
-    # by ``materialize_paired_default_workspace_template_worktree`` (baked into the snapshot image in
-    # CI, or created by the local test recipe) with its pytest opt-in already
-    # committed, so this only resolves it -- and errors loudly if the materialize
-    # step never ran.
-    default_workspace_template_path = resolve_default_workspace_template_path()
-    host_config_root = _isolated_host_config_root(tmp_path)
-    return default_workspace_template_path, host_config_root
-
-
-def _remove_containers_named_with_prefix(prefix: str) -> None:
-    """Remove every container, running or not, whose name carries ``prefix``."""
-    container_ids = _run_docker(["ps", "--all", "--quiet", "--filter", f"name={prefix}"]).split()
-    if container_ids:
-        _run_docker(["rm", "--force", *container_ids], timeout=120)
 
 
 # How long the agent that leaving the provider page signed in starts can take to come up.
@@ -664,7 +582,7 @@ def test_create_workspace_and_sign_in_via_modal_then_chat_via_electron(
         pytest.skip("ANTHROPIC_API_KEY is required for the first-run sign-in workspace chat round-trip")
 
     root_name = f"minds-ci-e2e{get_short_random_string()}"
-    default_workspace_template_path, host_config_root = _prepare_electron_workspace_inputs(
+    default_workspace_template_path, host_config_root = prepare_electron_workspace_inputs(
         tmp_path, monkeypatch, root_name
     )
 
@@ -689,7 +607,7 @@ def test_create_workspace_and_sign_in_via_modal_then_chat_via_electron(
             first_run_provider_choice=SignInOnFirstRunProviderPage(api_key=SecretStr(anthropic_api_key)),
         )
     finally:
-        _remove_containers_named_with_prefix(mngr_prefix_for(root_name))
+        remove_containers_named_with_prefix(mngr_prefix_for(root_name))
 
 
 # A stop ends the agents and then the container; a start boots the container and its services agent.
@@ -749,7 +667,7 @@ def test_workspace_stops_and_starts_from_the_home_page_via_electron(
     the snapshot's workspace under the tests that share it.
     """
     root_name = f"minds-ci-e2e{get_short_random_string()}"
-    default_workspace_template_path, host_config_root = _prepare_electron_workspace_inputs(
+    default_workspace_template_path, host_config_root = prepare_electron_workspace_inputs(
         tmp_path, monkeypatch, root_name
     )
     workspace_name = f"stopstart-{get_short_random_string()}"
@@ -769,7 +687,7 @@ def test_workspace_stops_and_starts_from_the_home_page_via_electron(
             first_run_provider_choice=LeaveFirstRunProviderPageSignedOut(),
         )
     finally:
-        _remove_containers_named_with_prefix(container_name_prefix)
+        remove_containers_named_with_prefix(container_name_prefix)
 
 
 # Backup-update chat gate against a deterministically RUNNING agent

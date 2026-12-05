@@ -2565,7 +2565,7 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
                 name=name,
                 vps_ip=lease_result.vps_address,
                 vps_instance_id=VpsInstanceId(str(lease_result.host_db_id)),
-                vps_ssh_key_id="",
+                vps_ssh_key_id=None,
                 vps_host_public_key=vps_host_public_key,
                 region="imbue-cloud-pool",
                 plan="imbue-cloud-pool",

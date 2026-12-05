@@ -221,6 +221,15 @@ def test_committed_deploy_tomls_pool_two_auth_sandboxes_on_every_tier() -> None:
     assert settings_by_tier == {"dev": (2, (), 5), "staging": (2, (), 5), "production": (2, (), 5)}
 
 
+def test_committed_ci_deploy_toml_enables_web_creates_and_pools_no_auth_sandbox() -> None:
+    web_workspaces = load_deploy_config("ci").web_workspaces
+    assert web_workspaces is not None
+    assert (web_workspaces.template_repo, int(web_workspaces.auth_sandbox_pool_size)) == (
+        "github.com/imbue-ai/default-workspace-template",
+        0,
+    )
+
+
 def test_web_workspaces_auth_sandbox_pool_defaults_to_no_pool_and_a_five_minute_sweep() -> None:
     web_workspaces = WebWorkspacesConfig()
     assert (web_workspaces.auth_sandbox_pool_size, web_workspaces.auth_sandbox_pool_regions) == (0, ())

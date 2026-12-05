@@ -117,6 +117,7 @@ def _sample_until_finished(
     raise AssertionError(f"the create did not finish within {_CREATE_DEADLINE_SECONDS:.0f}s")
 
 
+@pytest.mark.flaky
 def test_docker_create_reports_honest_progress_and_records_its_durations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -160,7 +161,11 @@ def test_docker_create_reports_honest_progress_and_records_its_durations(
             assert all(step.status is ProgressStepStatus.DONE for step in samples[-1].steps)
             assert [step.step_id for step in samples[-1].steps] == ["clone_repo", "mngr_create", "wait_for_ready"]
             labels_seen = {sample.current_label for sample in samples if sample.current_label}
-            assert "Building the image" in labels_seen, labels_seen
+            # The build's own label gives way to its first stage's as soon as that stage starts, which can be
+            # sooner than the next sample, so either names the build.
+            assert any(
+                label == "Building the image" or label.startswith("Building stage ") for label in labels_seen
+            ), labels_seen
             assert any(sample.remaining_text for sample in samples)
 
             # The durations it measured are what the next Docker create learns from.

@@ -138,6 +138,22 @@ max_turn_relay_gb_per_month = 0
 [waitlist]
 is_enabled = false
 
+# Enables browser-driven workspace creation (the connector's POST
+# /hosts/claim), so a release test can create a workspace from the web client.
+# No ref is committed: a web create leases only a slice stamped with exactly
+# the pinned ref, and a release run's slices are stamped with the template
+# commit that run resolved. The orchestrator states it at deploy time
+# (`test_deployments.py up`, as MINDS_WEB_TEMPLATE_REF). An env deployed with
+# none takes the app's pinned release tag, as staging does: that is every env a
+# deployment test mints for itself, which bakes no pool and creates nothing
+# from the web.
+#
+# No sign-in sandbox is kept warm and no sandbox image is baked for this tier
+# (specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, section
+# 4.11), so signing in to a service from the web is not served here.
+[web_workspaces]
+template_repo = "github.com/imbue-ai/default-workspace-template"
+
 # Whether this tier deploys the analytics app (analytics-<tier>): the
 # gold-table aggregation + lake maintenance crons. Off until the tier's
 # analytics bringup (apps/analytics/docs/bringup.md) has provisioned the

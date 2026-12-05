@@ -28,6 +28,8 @@ from uuid import uuid4
 import httpx2
 import pytest
 from loguru import logger
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import sync_playwright
 from pydantic import AnyUrl
 from pydantic import SecretStr
 
@@ -40,6 +42,12 @@ from imbue.imbue_common.profiling import enable_writer
 from imbue.minds.bootstrap import STUDIO_ROOTS_OVERRIDE_ENV_VAR
 from imbue.minds.deployment_tests.helpers import create_verified_user_via_admin_api
 from imbue.minds.deployment_tests.helpers import delete_user_via_admin_api
+from imbue.minds.desktop_client.e2e_workspace_runner import SignInOnFirstRunProviderPage
+from imbue.minds.testing import RELEASE_E2E_ENV
+from imbue.minds.testing import RELEASE_E2E_POOL_REF_ENV
+from imbue.minds.testing import RELEASE_E2E_POOL_REGION_ENV
+from imbue.minds.testing import RELEASE_E2E_POOL_REPO_URL_ENV
+from imbue.minds.testing import ReleaseE2EPool
 from imbue.minds.testing import RunningWorkspaceContainer
 from imbue.minds.testing import SYNC_E2E_CONNECTOR_URL_ENV
 from imbue.minds.testing import SYNC_E2E_LITELLM_URL_ENV
@@ -47,7 +55,14 @@ from imbue.minds.testing import SYNC_E2E_SUPERTOKENS_API_KEY_ENV
 from imbue.minds.testing import SYNC_E2E_SUPERTOKENS_URI_ENV
 from imbue.minds.testing import SyncE2EAccount
 from imbue.minds.testing import SyncE2EEnv
+from imbue.minds.testing import WebClientError
+from imbue.minds.testing import WebSession
+from imbue.minds.testing import WebWorkspace
+from imbue.minds.testing import create_workspace_from_web
+from imbue.minds.testing import destroy_workspace_from_web
+from imbue.minds.testing import list_web_workspace_ids
 from imbue.minds.testing import resume_snapshot_workspace
+from imbue.minds.testing import sign_in_web_context
 from imbue.minds.utils.snapshot_container_states_testing import DockerContainerState
 from imbue.minds.utils.snapshot_container_states_testing import read_snapshot_container_states
 from imbue.minds.utils.snapshot_container_states_testing import record_snapshot_container_states
@@ -396,3 +411,77 @@ def sync_e2e_account(sync_e2e_env: SyncE2EEnv) -> Iterator[SyncE2EAccount]:
         )
     except httpx2.HTTPError as e:
         logger.warning("Could not delete sync e2e account {}: {}", email, e)
+
+
+@pytest.fixture
+def release_e2e_pool() -> ReleaseE2EPool:
+    """What the release run's pool bake stamped on its slices, or skip.
+
+    Forwarded into the snapshot offload sandbox with the sync e2e env's coordinates, on the same runs.
+    """
+    values: dict[str, str] = {}
+    for env_var in (RELEASE_E2E_POOL_REPO_URL_ENV, RELEASE_E2E_POOL_REF_ENV, RELEASE_E2E_POOL_REGION_ENV):
+        value = os.environ.get(env_var)
+        if not value:
+            pytest.skip(f"{env_var} is not set; this test needs a release run's baked pool")
+        values[env_var] = value
+    return ReleaseE2EPool(
+        repo_url=NonEmptyStr(values[RELEASE_E2E_POOL_REPO_URL_ENV]),
+        ref=NonEmptyStr(values[RELEASE_E2E_POOL_REF_ENV]),
+        region=NonEmptyStr(values[RELEASE_E2E_POOL_REGION_ENV]),
+    )
+
+
+@pytest.fixture
+def release_e2e_run() -> None:
+    """Skip unless this is a release run.
+
+    For a release test in the snapshot stage that needs nothing of the per-run CI env, and so has no fixture
+    of that env to skip it on every other run.
+    """
+    if not os.environ.get(RELEASE_E2E_ENV):
+        pytest.skip(f"{RELEASE_E2E_ENV} is not set; this test runs on release dispatches only")
+
+
+@pytest.fixture
+def web_session(sync_e2e_env: SyncE2EEnv, sync_e2e_account: SyncE2EAccount) -> Iterator[WebSession]:
+    """A browser signed in to the env's hosted web client as the test's own account."""
+    connector_url = sync_e2e_env.connector_url.rstrip("/")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            context = browser.new_context()
+            sign_in_web_context(
+                context, connector_url, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
+            )
+            yield WebSession(
+                context=context,
+                connector_url=NonEmptyStr(connector_url),
+                web_url=NonEmptyStr(f"{connector_url}/web"),
+            )
+        finally:
+            browser.close()
+
+
+@pytest.fixture
+def web_workspace(web_session: WebSession, release_e2e_pool: ReleaseE2EPool) -> Iterator[WebWorkspace]:
+    """A workspace created from the web client on a slice of the run's pool, with its AI account connected.
+
+    Destroyed afterwards from its own settings, unless the test already destroyed it. A destroy that fails
+    here is logged and not raised: the slice is then left to the CI slice sweep.
+    """
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        pytest.skip("ANTHROPIC_API_KEY is not set; the workspace's AI account is connected with it")
+    workspace = create_workspace_from_web(
+        web_session,
+        f"web-{get_short_random_string()}",
+        str(release_e2e_pool.region),
+        SignInOnFirstRunProviderPage(api_key=SecretStr(api_key)),
+    )
+    yield workspace
+    try:
+        if list_web_workspace_ids(web_session):
+            destroy_workspace_from_web(workspace)
+    except (WebClientError, PlaywrightError) as e:
+        logger.warning("Could not destroy web workspace {}: {}", workspace.agent_id, e)

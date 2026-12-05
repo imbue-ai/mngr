@@ -116,6 +116,20 @@ def choose_paired_template_ref(candidates: tuple[str | None, ...], has_branch: C
     return _DEFAULT_WORKSPACE_TEMPLATE_FALLBACK_BRANCH
 
 
+def paired_default_workspace_template_ref(*, mngr_branch: str | None, preferred_branch: str | None) -> str:
+    """The template branch paired with ``mngr_branch`` (the current mngr branch when None).
+
+    ``preferred_branch`` when the template's remote has it, else the branch of the
+    mngr branch's own name when it has that, else the pull request's base branch
+    when it has that, else ``main``.
+    """
+    paired_mngr_branch = mngr_branch if mngr_branch is not None else _current_mngr_branch()
+    return choose_paired_template_ref(
+        (preferred_branch, paired_mngr_branch, _pull_request_base_branch()),
+        _default_workspace_template_remote_has_branch,
+    )
+
+
 def _default_workspace_template_remote_has_branch(branch: str) -> bool:
     """Return True iff the DEFAULT_WORKSPACE_TEMPLATE public remote currently has ``branch``.
 
@@ -191,12 +205,13 @@ def materialize_paired_default_workspace_template_worktree(
     destination: Path = DEFAULT_WORKSPACE_TEMPLATE_EXTERNAL_WORKTREE,
     *,
     mngr_branch: str | None = None,
+    preferred_branch: str | None = None,
 ) -> MaterializedTemplateWorktree:
     """Materialize a paired-branch DEFAULT_WORKSPACE_TEMPLATE working tree at ``destination`` if absent.
 
-    Clones the paired DEFAULT_WORKSPACE_TEMPLATE branch (``mngr_branch`` or :func:`_current_mngr_branch`
-    if it exists on the DEFAULT_WORKSPACE_TEMPLATE remote, else the pull request's base branch if it
-    exists there, else ``main``), writes the pytest config
+    Clones the paired DEFAULT_WORKSPACE_TEMPLATE branch (``preferred_branch`` if it exists on the
+    DEFAULT_WORKSPACE_TEMPLATE remote, else ``mngr_branch`` or :func:`_current_mngr_branch` if it exists
+    there, else the pull request's base branch if it exists there, else ``main``), writes the pytest config
     opt-in, and commits it so the create flow's ``git checkout -B <branch> FETCH_HEAD`` transfers
     it into the workspace container cleanly (FETCH_HEAD is aligned to the commit so that checkout
     is a content-preserving no-op). The workspace runs the mngr the template pins.
@@ -215,8 +230,8 @@ def materialize_paired_default_workspace_template_worktree(
         return _read_materialized_worktree(destination, ref=current_worktree_branch(destination))
 
     mngr_branch = mngr_branch if mngr_branch is not None else _current_mngr_branch()
-    default_workspace_template_ref = choose_paired_template_ref(
-        (mngr_branch, _pull_request_base_branch()), _default_workspace_template_remote_has_branch
+    default_workspace_template_ref = paired_default_workspace_template_ref(
+        mngr_branch=mngr_branch, preferred_branch=preferred_branch
     )
     logger.info(
         "Materializing DEFAULT_WORKSPACE_TEMPLATE worktree at {} from DEFAULT_WORKSPACE_TEMPLATE branch {!r} (paired mngr branch {!r})",

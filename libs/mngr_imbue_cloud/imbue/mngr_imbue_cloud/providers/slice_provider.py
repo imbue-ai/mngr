@@ -587,7 +587,7 @@ class SliceVpsDockerProvider(VpsProvider):
                     name=name,
                     vps_ip=box,
                     vps_instance_id=instance_id,
-                    vps_ssh_key_id="",
+                    vps_ssh_key_id=None,
                     vps_host_public_key=vps_host_public_key,
                     region=region,
                     plan=_SLICE_PLAN,

@@ -96,7 +96,7 @@ _POLLS_BETWEEN_STALLED_PROBES: Final[int] = 15
 _EARLIER_RUN_RECORD_MARGIN: Final[timedelta] = timedelta(minutes=5)
 
 # The new chat's page opens with the provider chooser up (the chat app's ``open=providers`` key).
-_SIGN_IN_CHAT_PATH: Final[str] = "/?open=providers"
+SIGN_IN_CHAT_PATH: Final[str] = "/?open=providers"
 
 # The window opens only once the user's client is connected to the workspace, which the
 # press that asked for it has just navigated into; the workspace's layout CLI refuses until then.
@@ -104,7 +104,7 @@ _SIGN_IN_OPEN_ATTEMPTS: Final[int] = 15
 _SIGN_IN_OPEN_INTERVAL_SECONDS: Final[int] = 2
 _SIGN_IN_OPENED_SENTINEL: Final[str] = "MINDS_SIGN_IN_CHAT_OPENED"
 _SIGN_IN_TIMEOUT_SECONDS: Final[float] = 90.0
-_SIGN_IN_OPEN_ARGS: Final[tuple[str, ...]] = ("open", "chat", "--path", _SIGN_IN_CHAT_PATH, "--if-present", "new")
+_SIGN_IN_OPEN_ARGS: Final[tuple[str, ...]] = ("open", "chat", "--path", SIGN_IN_CHAT_PATH, "--if-present", "new")
 # CLEANUP: drop this script (and the branch that runs it) once update-self's floor, the oldest
 # release the app updates from, reaches minds-v0.8.6, the first to ship ``workspace-layout``.
 _LEGACY_LAYOUT_SCRIPT: Final[str] = "system/scripts/layout.py"

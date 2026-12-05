@@ -61,6 +61,7 @@ from imbue.minds.bootstrap import STUDIO_ROOTS_OVERRIDE_ENV_VAR
 from imbue.minds.config.loader import repo_tier_client_config_path
 from imbue.minds.desktop_client.default_workspace_template_worktree import DEFAULT_WORKSPACE_TEMPLATE_EXTERNAL_WORKTREE
 from imbue.minds.desktop_client.default_workspace_template_worktree import current_worktree_branch
+from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_QUERY_PARAMETER
 from imbue.minds.desktop_client.workspace_defaults import LOCAL_WORKSPACE_DEFAULTS_ENV_VAR
 from imbue.minds.desktop_client.workspace_defaults import WORKSPACE_BRANCH_ENV_VAR
 from imbue.minds.desktop_client.workspace_defaults import WORKSPACE_GIT_URL_ENV_VAR
@@ -1046,6 +1047,7 @@ def drive_create_flow(
     region: str | None = None,
     *,
     first_run_provider_choice: FirstRunProviderChoice,
+    account_id: str | None = None,
 ) -> Frame:
     """Drive the create form to a ready workspace, past its first run; return the workspace frame.
 
@@ -1061,7 +1063,9 @@ def drive_create_flow(
     ``launch_mode`` selects the compute provider in the create form (DOCKER,
     LIMA, AWS, ...). ``region`` selects the machine region for region-aware
     modes (aws/vultr/imbue_cloud); it is required by the form for those modes
-    and ignored (the row is hidden) for others.
+    and ignored (the row is hidden) for others. ``account_id`` opens the form
+    as that signed-in account's, which Imbue Cloud compute needs: the form
+    offers it to an account alone. None opens it as the device's.
 
     There is no AI-provider or API-key field: workspaces boot unauthenticated
     and sign in on the provider page their first run ends on.
@@ -1069,8 +1073,9 @@ def drive_create_flow(
     backend_origin = backend_origin_from_page(page)
     logger.info("Backend origin: {}", backend_origin)
 
-    logger.info("Navigating to /create")
-    page.goto(f"{backend_origin}/create", wait_until="domcontentloaded")
+    create_path = "/create" if account_id is None else f"/create?{ACCOUNT_QUERY_PARAMETER}={account_id}"
+    logger.info("Navigating to {}", create_path)
+    page.goto(f"{backend_origin}{create_path}", wait_until="domcontentloaded")
     page.wait_for_selector("#create-form", state="attached", timeout=10_000)
 
     # The form defaults to the "Imbue Cloud" preset (cloud compute / backup)
@@ -1518,6 +1523,7 @@ FIRST_RUN_ACCOUNT_SELECTOR_TEMPLATE: Final[str] = '[data-first-run-account="{acc
 _FIRST_RUN_ANY_ACCOUNT_SELECTOR: Final[str] = "[data-first-run-account]"
 # The chooser a tile opens, drawn in the provider page's own frame, on the tile's lane.
 _PROVIDER_CHOOSER_SELECTOR: Final[str] = "[data-e2e=provider-chooser]"
+PROVIDER_CHOOSER_ANTHROPIC_LANE_SELECTOR: Final[str] = "[data-e2e=lane-anthropic]"
 _ACCOUNTS_API_PATH: Final[str] = "/api/accounts"
 # Well past the bound after which the shell lowers the cover without the workspace's report
 # (``WELCOME_CHAT_WAIT_BOUND_MS`` in ``welcomeChatArrival.ts``), with its hold on "Your workspace is ready!"
@@ -1645,25 +1651,40 @@ def _sign_in_from_first_run_tile(providers: Frame, api_key: SecretStr, *, label:
     change or a re-port of the UI.
     """
     providers.click(_FIRST_RUN_ANTHROPIC_TILE_SELECTOR, timeout=_FIRST_RUN_CONTROL_TIMEOUT_MS)
-    # The lane's primary method is the browser sign-in, which needs a human, so its API-key method is under
-    # "Other ways to sign in". When the desktop app relays the browser sign-in, the chooser waits on the
-    # browser, and the other ways in are behind "Try another way".
-    providers.wait_for_selector("[data-e2e=method-api_key], [data-e2e=sign-in-another-way]", timeout=60_000)
-    if providers.query_selector("[data-e2e=method-api_key]") is None:
-        providers.click("[data-e2e=sign-in-another-way]")
-        providers.wait_for_selector("[data-e2e=method-api_key]", timeout=30_000)
-    providers.click("[data-e2e=method-api_key]")
-    providers.wait_for_selector("[data-e2e=api-key-input]", timeout=30_000)
-    providers.fill("[data-e2e=api-key-input]", api_key.get_secret_value())
-    logger.info("[{}] submitting the API key through the chooser", label)
-    providers.click("[data-e2e=save-key]")
-    # An accepted key closes the chooser by itself, which ends the sign-in. The success screen it
-    # can show on the way out is not a step: its Done may be gone before a click lands.
-    providers.wait_for_selector(_PROVIDER_CHOOSER_SELECTOR, state="detached", timeout=300_000)
+    _submit_api_key_through_chooser(providers, api_key, label=label)
     providers.wait_for_selector(
         _FIRST_RUN_ANY_ACCOUNT_SELECTOR, state="visible", timeout=_FIRST_RUN_CONTROL_TIMEOUT_MS
     )
     logger.info("[{}] signed in from the provider page's Anthropic tile", label)
+
+
+def sign_in_from_provider_chooser_list(chooser_frame: Frame, api_key: SecretStr, *, label: str) -> None:
+    """Sign in to Anthropic with an API key through a provider chooser that is up on its list of providers.
+
+    That is how the chooser opens anywhere but the first run's tiles, which open it on one provider's sign-in.
+    Returns once the chooser has closed, which an accepted key makes it do by itself.
+    """
+    chooser_frame.click(PROVIDER_CHOOSER_ANTHROPIC_LANE_SELECTOR, timeout=_FIRST_RUN_CONTROL_TIMEOUT_MS)
+    _submit_api_key_through_chooser(chooser_frame, api_key, label=label)
+
+
+def _submit_api_key_through_chooser(chooser_frame: Frame, api_key: SecretStr, *, label: str) -> None:
+    """Take the API-key method of the chooser's Anthropic sign-in, and wait for the chooser to close."""
+    # The lane's primary method is the browser sign-in, which needs a human, so its API-key method is under
+    # "Other ways to sign in". When the desktop app relays the browser sign-in, the chooser waits on the
+    # browser, and the other ways in are behind "Try another way".
+    chooser_frame.wait_for_selector("[data-e2e=method-api_key], [data-e2e=sign-in-another-way]", timeout=60_000)
+    if chooser_frame.query_selector("[data-e2e=method-api_key]") is None:
+        chooser_frame.click("[data-e2e=sign-in-another-way]")
+        chooser_frame.wait_for_selector("[data-e2e=method-api_key]", timeout=30_000)
+    chooser_frame.click("[data-e2e=method-api_key]")
+    chooser_frame.wait_for_selector("[data-e2e=api-key-input]", timeout=30_000)
+    chooser_frame.fill("[data-e2e=api-key-input]", api_key.get_secret_value())
+    logger.info("[{}] submitting the API key through the chooser", label)
+    chooser_frame.click("[data-e2e=save-key]")
+    # An accepted key closes the chooser by itself, which ends the sign-in. The success screen it
+    # can show on the way out is not a step: its Done may be gone before a click lands.
+    chooser_frame.wait_for_selector(_PROVIDER_CHOOSER_SELECTOR, state="detached", timeout=300_000)
 
 
 def complete_first_run(page: Page, workspace: Frame, provider_choice: FirstRunProviderChoice, *, label: str) -> None:

@@ -29,20 +29,16 @@ env's seeded paid domain, so imbue-cloud backups (R2 provisioning) work.
 """
 
 import json
-import os
 import shutil
 import subprocess
 import threading
 import time
 import tomllib
 import zipfile
-from collections.abc import Callable
 from collections.abc import Generator
-from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
-from typing import TypeVar
 
 import httpx2
 import pytest
@@ -53,15 +49,10 @@ from playwright.sync_api import Page
 from pydantic import AnyUrl
 from pydantic import SecretStr
 from test_snapshot_resume import _ensure_restic_on_sandbox_host
-from test_snapshot_resume import _isolated_host_config_root
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
-from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.secret_wrapping import SecretWrappingError
-from imbue.minds.bootstrap import MindsPathRole
-from imbue.minds.bootstrap import minds_dir_for_role
 from imbue.minds.bootstrap import mngr_host_dir_for
-from imbue.minds.bootstrap import mngr_prefix_for
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backup_export import export_zip_path_for_host
@@ -75,25 +66,29 @@ from imbue.minds.desktop_client.connections.primitives import ConnectionId
 from imbue.minds.desktop_client.connections.primitives import provider_instance_name_for_connection
 from imbue.minds.desktop_client.dek_store import unwrap_bundle_json
 from imbue.minds.desktop_client.e2e_workspace_runner import LeaveFirstRunProviderPageSignedOut
-from imbue.minds.desktop_client.e2e_workspace_runner import _REPO_ROOT
-from imbue.minds.desktop_client.e2e_workspace_runner import backend_origin_from_page
 from imbue.minds.desktop_client.e2e_workspace_runner import configure_logging
 from imbue.minds.desktop_client.e2e_workspace_runner import create_workspace_via_electron
 from imbue.minds.desktop_client.e2e_workspace_runner import electron_app_session
-from imbue.minds.desktop_client.e2e_workspace_runner import ensure_minds_env_defaults
 from imbue.minds.desktop_client.e2e_workspace_runner import find_free_port
-from imbue.minds.desktop_client.e2e_workspace_runner import resolve_default_workspace_template_path
 from imbue.minds.desktop_client.e2e_workspace_runner import workspace_coordinate_from_subdomain
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.master_password import set_master_password
 from imbue.minds.desktop_client.master_password import unlock_with_master_password
 from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_QUERY_PARAMETER
-from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_SETTINGS_ROUTE
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.mngr_settings.profile_paths import read_active_profile_dir
 from imbue.minds.primitives import DeviceId
+from imbue.minds.testing import DesktopE2ERuntime
+from imbue.minds.testing import SIGN_IN_TIMEOUT_SECONDS
 from imbue.minds.testing import SyncE2EAccount
 from imbue.minds.testing import SyncE2EEnv
+from imbue.minds.testing import account_card_url
+from imbue.minds.testing import auth_signin_args
+from imbue.minds.testing import prepare_desktop_e2e_runtime
+from imbue.minds.testing import remove_containers_named_with_prefix
+from imbue.minds.testing import run_mngr_for_profile
+from imbue.minds.testing import sign_in_desktop_headless
+from imbue.minds.testing import wait_until
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr_imbue_cloud.connector.client import ImbueCloudConnectorClient
@@ -111,8 +106,6 @@ _DOCKER_STATE_MARKER: Final[str] = "docker-state"
 # sandbox -- not from fear. The measured cost of each step is noted so a
 # future regression shows up as a failure here instead of being absorbed by a
 # budget nobody re-derived.
-# Headless `auth signin` + the app's account poll showing it on Settings' Account tab.
-_SIGN_IN_TIMEOUT_SECONDS: Final[int] = 90
 # The account reaching the Owner section's "Link to <email>" button: measured ~7s.
 _ACCOUNT_VISIBLE_TIMEOUT_SECONDS: Final[int] = 90
 # Save on the Backup page's storage form, until the page says the change was
@@ -135,85 +128,15 @@ _STATUS_FETCH_SETTLE_SECONDS: Final[int] = 120
 # deliberate wait, not a timeout -- it is the cost of the assertion.
 _REVISION_QUIET_SECONDS: Final[int] = 150
 
-_T = TypeVar("_T")
-
-
-class _SyncE2ERuntime(FrozenModel):
-    """Per-test app runtime: the private minds root and how to reach everything."""
-
-    root_name: str
-    state_root: Path
-    mngr_prefix: str
-    host_config_root: Path
-    template_path: Path
-    connector: ImbueCloudConnectorClient
-
-
-def _prepare_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sync_e2e_env: SyncE2EEnv) -> _SyncE2ERuntime:
-    """Point the app (and every mngr subprocess it spawns) at a private root + the real env."""
-    configure_logging()
-    root_name = f"minds-ci-e2e{get_short_random_string()}"
-    client_toml = tmp_path / "client.toml"
-    client_toml.write_text(
-        f'connector_url = "{sync_e2e_env.connector_url}"\nlitellm_proxy_url = "{sync_e2e_env.litellm_proxy_url}"\n'
-    )
-    monkeypatch.setenv("MINDS_ROOT_NAME", root_name)
-    monkeypatch.setenv("MINDS_CLIENT_CONFIG_PATH", str(client_toml))
-    # The sandbox has no Modal/AWS creds; silence those providers for every
-    # mngr the app spawns. DEFAULT_WORKSPACE_TEMPLATE pins gVisor, absent here.
-    monkeypatch.setenv("MNGR__PROVIDERS__MODAL__IS_ENABLED", "false")
-    monkeypatch.setenv("MNGR__PROVIDERS__AWS__IS_ENABLED", "false")
-    monkeypatch.setenv("MNGR__PROVIDERS__DOCKER__DOCKER_RUNTIME", "runc")
-    # The create form POSTs an explicit `runtime`, which wins over the mngr-level
-    # env var above; this is the knob that pins the form's own default (the
-    # sandbox has no gVisor). Same override test_snapshot_resume.py uses.
-    monkeypatch.setenv("MINDS_DOCKER_RUNTIME_DEFAULT", "RUNC")
-    monkeypatch.setenv("LATCHKEY_DISABLE_COUNTING", "1")
-    ensure_minds_env_defaults(setenv=monkeypatch.setenv)
-    return _SyncE2ERuntime(
-        root_name=root_name,
-        state_root=minds_dir_for_role(MindsPathRole.STATE, root_name),
-        mngr_prefix=mngr_prefix_for(root_name),
-        host_config_root=_isolated_host_config_root(tmp_path),
-        template_path=resolve_default_workspace_template_path(),
-        connector=ImbueCloudConnectorClient(base_url=AnyUrl(sync_e2e_env.connector_url)),
-    )
-
-
-def _wait_until(description: str, timeout_seconds: float, probe: Callable[[], _T | None]) -> _T:
-    """Poll ``probe`` (None = not yet) until it yields a value, or fail loudly.
-
-    Transient errors from the probe count as "not yet": the Electron content
-    view can navigate out from under a Playwright read (the landing page's
-    discovering auto-reload, post-auth redirects), and a read-only connector
-    poll can hit a transient platform 500 (e.g. Modal's "Server has lost
-    track of input"). Deliberate assertion failures raised by probes
-    propagate.
-    """
-    deadline = time.monotonic() + timeout_seconds
-    last_transient_error: Exception | None = None
-    while time.monotonic() < deadline:
-        try:
-            result = probe()
-        except (PlaywrightError, ImbueCloudError, httpx2.HTTPError) as e:
-            last_transient_error = e
-            result = None
-        if result is not None:
-            return result
-        threading.Event().wait(timeout=3.0)
-    raise AssertionError(
-        f"Timed out after {timeout_seconds}s waiting for {description} (last transient error: {last_transient_error})"
-    )
-
 
 # Docker-level setup helpers (pre/post the UI-driven story)
 
 
-def _run_docker(args: list[str], *, timeout: int = 60) -> str:
-    return subprocess.run(["docker", *args], check=True, capture_output=True, text=True, timeout=timeout).stdout
+def _run_docker(args: list[str]) -> str:
+    return subprocess.run(["docker", *args], check=True, capture_output=True, text=True, timeout=60).stdout
 
 
-def _workspace_container_name(runtime: _SyncE2ERuntime) -> str:
+def _workspace_container_name(runtime: DesktopE2ERuntime) -> str:
     """The test-created workspace's agent container (not the docker-state sidecar)."""
     names = _run_docker(["ps", "--format", "{{.Names}}"]).splitlines()
     matches = [n for n in names if n.startswith(runtime.mngr_prefix) and _DOCKER_STATE_MARKER not in n]
@@ -265,27 +188,23 @@ def _kill_processes_referencing(unique_marker: str) -> None:
         subprocess.run(["kill", pid_text], capture_output=True, text=True, timeout=10)
 
 
-def _wipe_local_install(runtime: _SyncE2ERuntime) -> None:
+def _wipe_local_install(runtime: DesktopE2ERuntime) -> None:
     """Simulate total machine loss: no minds data, no mngr host dir, no processes, no containers."""
     logger.info("Wiping local install: {} and containers with prefix {}", runtime.state_root, runtime.mngr_prefix)
     _kill_processes_referencing(runtime.root_name)
     shutil.rmtree(runtime.state_root, ignore_errors=True)
-    container_ids = _run_docker(["ps", "-aq", "--filter", f"name={runtime.mngr_prefix}"]).split()
-    if container_ids:
-        _run_docker(["rm", "-f", *container_ids], timeout=120)
+    remove_containers_named_with_prefix(runtime.mngr_prefix)
 
 
-def _destroy_test_containers_best_effort(runtime: _SyncE2ERuntime) -> None:
+def _destroy_test_containers_best_effort(runtime: DesktopE2ERuntime) -> None:
     """Teardown: never leak this test's containers into the shared sandbox docker."""
     try:
-        container_ids = _run_docker(["ps", "-aq", "--filter", f"name={runtime.mngr_prefix}"]).split()
-        if container_ids:
-            _run_docker(["rm", "-f", *container_ids], timeout=120)
+        remove_containers_named_with_prefix(runtime.mngr_prefix)
     except (subprocess.SubprocessError, OSError) as e:
         logger.warning("Container cleanup for prefix {} failed: {}", runtime.mngr_prefix, e)
 
 
-def _destroy_account_buckets_best_effort(runtime: _SyncE2ERuntime, account: SyncE2EAccount) -> None:
+def _destroy_account_buckets_best_effort(runtime: DesktopE2ERuntime, account: SyncE2EAccount) -> None:
     """Teardown: try to remove the R2 buckets imbue-cloud backups provisioned.
 
     Cloudflare refuses to delete a non-empty bucket, and a bucket that
@@ -311,7 +230,9 @@ def _destroy_account_buckets_best_effort(runtime: _SyncE2ERuntime, account: Sync
 # Connector convergence probes (read-only waits, never mutations)
 
 
-def _record_for_agent(runtime: _SyncE2ERuntime, account: SyncE2EAccount, agent_id: str) -> SyncWorkspaceRecord | None:
+def _record_for_agent(
+    runtime: DesktopE2ERuntime, account: SyncE2EAccount, agent_id: str
+) -> SyncWorkspaceRecord | None:
     for record in runtime.connector.list_sync_records(account.access_token):
         if record.agent_id == agent_id:
             return record
@@ -319,7 +240,7 @@ def _record_for_agent(runtime: _SyncE2ERuntime, account: SyncE2EAccount, agent_i
 
 
 def _wait_for_synced_secrets(
-    runtime: _SyncE2ERuntime, account: SyncE2EAccount, agent_id: str, timeout_seconds: float
+    runtime: DesktopE2ERuntime, account: SyncE2EAccount, agent_id: str, timeout_seconds: float
 ) -> SyncWorkspaceRecord:
     def probe() -> SyncWorkspaceRecord | None:
         record = _record_for_agent(runtime, account, agent_id)
@@ -327,19 +248,19 @@ def _wait_for_synced_secrets(
             return record
         return None
 
-    return _wait_until(f"synced record with secrets for {agent_id}", timeout_seconds, probe)
+    return wait_until(f"synced record with secrets for {agent_id}", timeout_seconds, probe)
 
 
 def _wait_for_synced_record(
-    runtime: _SyncE2ERuntime, account: SyncE2EAccount, agent_id: str, timeout_seconds: float
+    runtime: DesktopE2ERuntime, account: SyncE2EAccount, agent_id: str, timeout_seconds: float
 ) -> SyncWorkspaceRecord:
-    return _wait_until(
+    return wait_until(
         f"a synced record for {agent_id}", timeout_seconds, lambda: _record_for_agent(runtime, account, agent_id)
     )
 
 
-def _wait_for_bundle(runtime: _SyncE2ERuntime, account: SyncE2EAccount, timeout_seconds: float) -> SyncKeyBundle:
-    return _wait_until(
+def _wait_for_bundle(runtime: DesktopE2ERuntime, account: SyncE2EAccount, timeout_seconds: float) -> SyncKeyBundle:
+    return wait_until(
         "the account key bundle on the connector",
         timeout_seconds,
         lambda: runtime.connector.get_key_bundle(account.access_token),
@@ -347,7 +268,7 @@ def _wait_for_bundle(runtime: _SyncE2ERuntime, account: SyncE2EAccount, timeout_
 
 
 def _wait_for_rewrapped_bundle(
-    runtime: _SyncE2ERuntime, account: SyncE2EAccount, previous_wrapped_dek: str, timeout_seconds: float
+    runtime: DesktopE2ERuntime, account: SyncE2EAccount, previous_wrapped_dek: str, timeout_seconds: float
 ) -> SyncKeyBundle:
     """Wait for the connector bundle's wrapped key to differ from the previous one."""
 
@@ -357,7 +278,7 @@ def _wait_for_rewrapped_bundle(
             return bundle
         return None
 
-    return _wait_until("the rewrapped bundle to land on the connector", timeout_seconds, probe)
+    return wait_until("the rewrapped bundle to land on the connector", timeout_seconds, probe)
 
 
 def _unwrapped_dek(bundle: SyncKeyBundle, password: str) -> bytes:
@@ -368,7 +289,7 @@ def _unwrapped_dek(bundle: SyncKeyBundle, password: str) -> bytes:
 # Electron UI flows
 
 
-def _create_unassociated_workspace(runtime: _SyncE2ERuntime) -> str:
+def _create_unassociated_workspace(runtime: DesktopE2ERuntime) -> str:
     """Drive the real create form (signed out, local preset) and return the agent id."""
     workspace_name = f"synce2e-{get_short_random_string()}"
     created_coordinates: list[str] = []
@@ -386,37 +307,7 @@ def _create_unassociated_workspace(runtime: _SyncE2ERuntime) -> str:
     return agent_id
 
 
-def _run_mngr_for_profile(
-    args: Sequence[str], *, mngr_host_dir: Path, mngr_prefix: str, cwd: Path, timeout: int
-) -> subprocess.CompletedProcess[str]:
-    """Run ``mngr <args>`` from this checkout against one mngr profile (host dir + container prefix)."""
-    return subprocess.run(
-        ["uv", "run", "--project", str(_REPO_ROOT), "mngr", *args],
-        env={**os.environ, "MNGR_HOST_DIR": str(mngr_host_dir), "MNGR_PREFIX": mngr_prefix},
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-
-
-def _auth_signin_args(email: str, password: str, connector_url: str) -> list[str]:
-    """The headless ``mngr imbue_cloud auth signin`` argv."""
-    return [
-        "imbue_cloud",
-        "auth",
-        "signin",
-        "--account",
-        email,
-        "--password",
-        password,
-        "--connector-url",
-        connector_url.rstrip("/"),
-    ]
-
-
-def _agent_id_for_coordinate(runtime: _SyncE2ERuntime, coordinate: str) -> str:
+def _agent_id_for_coordinate(runtime: DesktopE2ERuntime, coordinate: str) -> str:
     """Map a content-URL origin coordinate to its agent id.
 
     New content URLs carry the workspace's agent id directly; a legacy
@@ -432,12 +323,12 @@ def _agent_id_for_coordinate(runtime: _SyncE2ERuntime, coordinate: str) -> str:
     # default abort mode would fail the whole list on it, while continue mode
     # still emits every reachable provider's agents and signals the partial
     # failure through the exit code.
-    # Same profile and cwd as _sign_in_headless's mngr subprocess: the APP's
+    # Same profile and cwd as sign_in_desktop_headless's mngr subprocess: the APP's
     # own MNGR_HOST_DIR (where its agents' host records live -- pointing at the
     # isolated config root instead returns an empty listing), with the config
     # root as cwd so the project-config walk finds the pytest-opted-in
     # settings.toml.
-    result = _run_mngr_for_profile(
+    result = run_mngr_for_profile(
         ["list", "--format", "json", "--on-error", "continue"],
         mngr_host_dir=mngr_host_dir_for(runtime.root_name),
         mngr_prefix=runtime.mngr_prefix,
@@ -453,69 +344,6 @@ def _agent_id_for_coordinate(runtime: _SyncE2ERuntime, coordinate: str) -> str:
     raise AssertionError(f"No agent on host {coordinate!r} in `mngr list` output:\n{result.stdout[:4000]}")
 
 
-def _sign_in_headless(runtime: _SyncE2ERuntime, page: Page, account: SyncE2EAccount) -> str:
-    """Sign in via the headless ``auth signin`` CLI; returns the backend origin.
-
-    The in-app email/password form was replaced by the hosted browser flow
-    (``mngr imbue_cloud auth login``), which opens a real system browser this
-    sandbox cannot drive; the hosted pages themselves are covered by the
-    connector deployment tests (apps/minds/deployment_tests/test_accounts_web.py).
-    The headless signin writes the same on-disk session store the app's own
-    ``mngr imbue_cloud`` subprocesses read, so the wait below, for the account's
-    card on Settings' Account tab, still proves the app discovered the session.
-
-    The subprocess runs from ``runtime.host_config_root`` (whose settings.toml
-    carries the pytest config-guard opt-in; the repo root's does not) with the
-    app's own MNGR_HOST_DIR/MNGR_PREFIX, after waiting for the app to have
-    initialized that mngr profile (the plugin's session store needs its
-    config.toml).
-    """
-    account_id, email, password = account.user_id, account.email, account.password.get_secret_value()
-    origin = backend_origin_from_page(page)
-    profile_config = mngr_host_dir_for(runtime.root_name) / "config.toml"
-    _wait_until(
-        f"the app's mngr profile config at {profile_config}",
-        _SIGN_IN_TIMEOUT_SECONDS,
-        lambda: True if profile_config.is_file() else None,
-    )
-    result = _run_mngr_for_profile(
-        _auth_signin_args(email, password, str(runtime.connector.base_url)),
-        mngr_host_dir=mngr_host_dir_for(runtime.root_name),
-        mngr_prefix=runtime.mngr_prefix,
-        cwd=runtime.host_config_root,
-        timeout=_SIGN_IN_TIMEOUT_SECONDS,
-    )
-    assert result.returncode == 0, (
-        f"auth signin for {email} failed (exit {result.returncode}): {result.stderr.strip() or result.stdout.strip()}"
-    )
-
-    # Only a signed-in account's card carries its email under this id.
-    def account_shown() -> bool | None:
-        page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
-        shown_email = page.query_selector("#account-email")
-        return True if shown_email is not None and email in shown_email.inner_text() else None
-
-    _wait_until(
-        f"the signed-in account {email} to appear on Settings' Account tab", _SIGN_IN_TIMEOUT_SECONDS, account_shown
-    )
-    _mark_onboarding_complete(page)
-    logger.info("Signed in as {}", email)
-    return origin
-
-
-def _mark_onboarding_complete(page: Page) -> None:
-    """Record the install as past the start flow, the way the flow's own "Already set up? Log in" does.
-
-    A home page redirects a fresh install to the start flow until onboarding is complete
-    or a workspace exists (LandingPage.ts), and these tests reach every page by URL.
-    """
-    status = page.evaluate(
-        """() => fetch('/ui/api/onboarding/complete', {method: 'POST', credentials: 'same-origin'})
-               .then((resp) => resp.status)"""
-    )
-    assert status == 200, f"marking onboarding complete failed: HTTP {status}"
-
-
 def _owner_section_url(origin: str, agent_id: str) -> str:
     """Settings on the workspace's General page, at its Owner section (SettingsGroups.ts)."""
     return f"{origin}/settings?workspace={agent_id}&tab=workspace&group=general&focus=owner"
@@ -526,7 +354,7 @@ def _account_section_text(page: Page) -> str:
 
     The SPA renders `#account-section` only after its /ui/api options fetch
     resolves; the short in-page wait covers that load, and its timeout raises
-    a PlaywrightError the surrounding ``_wait_until`` probes treat as "not
+    a PlaywrightError the surrounding ``wait_until`` probes treat as "not
     yet" (they re-navigate, restarting a hung fetch).
     """
     page.wait_for_selector("#account-section", timeout=10_000)
@@ -548,14 +376,14 @@ def _associate_workspace_via_ui(page: Page, origin: str, agent_id: str, email: s
         _account_section_text(page)
         return True if page.query_selector(link_button_selector) is not None else None
 
-    _wait_until(f"the Owner section to offer linking to {email}", _ACCOUNT_VISIBLE_TIMEOUT_SECONDS, account_link_ready)
+    wait_until(f"the Owner section to offer linking to {email}", _ACCOUNT_VISIBLE_TIMEOUT_SECONDS, account_link_ready)
     page.click(link_button_selector)
     # The link click PATCHes the association from the page itself; navigating
     # away immediately would abort that in-flight request, so wait for the
     # request to land first: the page either flips to the linked state or, when
     # the window was on another account, leaves for its own hub because the
     # workspace now belongs to the linked account's window (SettingsGroups.ts).
-    _wait_until(
+    wait_until(
         "the link to land (the linked state, or the window leaving for its hub)",
         60,
         lambda: True
@@ -568,7 +396,7 @@ def _associate_workspace_via_ui(page: Page, origin: str, agent_id: str, email: s
         section_text = _account_section_text(page)
         return True if ("Linked to" in section_text and email in section_text) else None
 
-    _wait_until(f"the Owner section to show {email} as the linked account", 60, associated)
+    wait_until(f"the Owner section to show {email} as the linked account", 60, associated)
     logger.info("Associated {} with {}", agent_id, email)
 
 
@@ -621,7 +449,7 @@ def _wait_for_backups_kept_on_this_computer(page: Page, origin: str, agent_id: s
         return page.inner_text("#backup-restorable-here-only")
 
     try:
-        return _wait_until(
+        return wait_until(
             f"the Backup page of {agent_id} to say its backups stay on this computer",
             _FIRST_BACKUP_TIMEOUT_SECONDS,
             notice_text,
@@ -671,12 +499,12 @@ def _configure_backups_via_app(
         return True if _BACKUP_SETTINGS_SAVED_SENTENCE in page.inner_text("#backup-section") else None
 
     try:
-        _wait_until(
+        wait_until(
             f"the Backup page's storage form to take {provider} and its Save to be pressed for {agent_id}",
             _BACKUP_CONFIGURE_TIMEOUT_SECONDS,
             storage_form_submitted,
         )
-        _wait_until(
+        wait_until(
             f"the Backup page to say the change of storage to {provider} was taken for {agent_id}",
             _BACKUP_CONFIGURE_TIMEOUT_SECONDS,
             storage_change_taken,
@@ -694,11 +522,6 @@ _MASTER_PASSWORD_SECTION_SELECTOR: Final[str] = "#master-password-section"
 # One operation of the section, awaited in place: a set makes a new key and
 # seals every blob the account holds under it (argon2id plus a connector round trip).
 _MASTER_PASSWORD_OPERATION_TIMEOUT_MS: Final[int] = 120_000
-
-
-def _account_card_url(origin: str, account_id: str) -> str:
-    """Settings on the Account tab, in a window for the account."""
-    return f"{origin}{ACCOUNT_SETTINGS_ROUTE}&{ACCOUNT_QUERY_PARAMETER}={account_id}"
 
 
 def _this_computer_url(origin: str, account_id: str) -> str:
@@ -726,12 +549,12 @@ def _open_master_password_section(page: Page, origin: str, account_id: str, stat
     """
 
     def section_in_state() -> bool | None:
-        page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
+        page.goto(account_card_url(origin, account_id), wait_until="domcontentloaded")
         page.wait_for_selector(_master_password_section_selector(state), timeout=10_000)
         return True
 
     try:
-        _wait_until(
+        wait_until(
             f"the account card's Master password section to read {state}",
             _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
             section_in_state,
@@ -818,12 +641,12 @@ def _removal_blocked_text(page: Page, origin: str, account_id: str) -> str:
     """The card's account of what keeps the master password from being removed, once it lists something."""
 
     def blocked() -> str | None:
-        page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
+        page.goto(account_card_url(origin, account_id), wait_until="domcontentloaded")
         page.wait_for_selector("#master-password-removal-blocked", timeout=10_000)
         return page.inner_text("#master-password-removal-blocked")
 
     try:
-        return _wait_until(
+        return wait_until(
             "the account's card to list what the master password protects",
             _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
             blocked,
@@ -933,7 +756,7 @@ def _wait_for_first_backup_listed(page: Page, origin: str, agent_id: str, contai
         return None
 
     try:
-        _wait_until(
+        wait_until(
             f"the backups page to list a completed backup for {agent_id}",
             _FIRST_BACKUP_TIMEOUT_SECONDS,
             backed_up,
@@ -966,7 +789,7 @@ def _wait_for_unlock_banner(page: Page, origin: str, account_id: str) -> None:
         return True if page.query_selector("#sync-unlock-banner") is not None else None
 
     try:
-        _wait_until(
+        wait_until(
             "the sync unlock banner to appear on the landing page", _UNLOCK_BANNER_TIMEOUT_SECONDS, banner_present
         )
     except AssertionError as e:
@@ -1005,7 +828,7 @@ def _unlock_via_banner(page: Page, origin: str, account_id: str, password: str, 
             _goto_landing(page, origin, account_id)
             return True if page.query_selector("#sync-unlock-banner") is None else None
 
-        _wait_until("the unlock banner to stay cleared after unlocking", 60, banner_gone)
+        wait_until("the unlock banner to stay cleared after unlocking", 60, banner_gone)
         logger.info("Unlocked synced workspaces via the banner")
     else:
         page.wait_for_selector('#sync-unlock-banner p[role="alert"]', state="visible", timeout=30_000)
@@ -1024,7 +847,7 @@ def _assert_remote_row_visible(page: Page, origin: str, account_id: str, agent_i
         return True if remove_button is not None else None
 
     try:
-        _wait_until(f"a remote-device landing row for {agent_id}", 120, remote_row)
+        wait_until(f"a remote-device landing row for {agent_id}", 120, remote_row)
     except AssertionError as e:
         raise AssertionError(f"{e}; {_landing_state_snapshot(page)}") from None
 
@@ -1049,7 +872,7 @@ def _download_backup_zip(page: Page, origin: str, agent_id: str, dest_dir: Path)
         _read_settled_backups_listing(page, origin, agent_id)
         return True if page.query_selector(_DOWNLOAD_BUTTON_SELECTOR) is not None else None
 
-    _wait_until(
+    wait_until(
         f"the backup Download control for {agent_id} on the backups page",
         _DOWNLOAD_LINK_TIMEOUT_SECONDS,
         download_visible,
@@ -1079,7 +902,7 @@ def _download_backup_zip(page: Page, origin: str, agent_id: str, dest_dir: Path)
                 return path
         return None
 
-    zip_path = _wait_until(f"the export route to produce a backup zip for {agent_id}", 300, exported)
+    zip_path = wait_until(f"the export route to produce a backup zip for {agent_id}", 300, exported)
     saved_path = dest_dir / f"{agent_id}-backup.zip"
     shutil.copyfile(zip_path, saved_path)
     logger.info("Backup export produced {} ({} bytes)", zip_path, saved_path.stat().st_size)
@@ -1132,7 +955,7 @@ def test_amnesia_and_recover_full_lifecycle_via_electron(
     Backups page (per-snapshot Download) -- verifying a sentinel file
     round-tripped byte-for-byte through R2.
     """
-    runtime = _prepare_runtime(tmp_path, monkeypatch, sync_e2e_env)
+    runtime = prepare_desktop_e2e_runtime(tmp_path, monkeypatch, sync_e2e_env)
     # The landing badge's status listing and the backup export both run restic
     # from the sandbox host (not the workspace container), and the snapshot
     # image carries no restic binary.
@@ -1149,7 +972,7 @@ def test_amnesia_and_recover_full_lifecycle_via_electron(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(runtime, page, sync_e2e_account)
+            origin = sign_in_desktop_headless(runtime, page, sync_e2e_account)
             _associate_workspace_via_ui(page, origin, agent_id, sync_e2e_account.email)
             _configure_backups_via_app(page, origin, agent_id, "IMBUE_CLOUD")
             # With no master password, a workspace on this computer keeps its backup credentials here.
@@ -1177,7 +1000,7 @@ def test_amnesia_and_recover_full_lifecycle_via_electron(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(runtime, page, sync_e2e_account)
+            origin = sign_in_desktop_headless(runtime, page, sync_e2e_account)
             _unlock_via_banner(
                 page, origin, sync_e2e_account.user_id, f"wrong-{master_password}", expect_success=False
             )
@@ -1217,7 +1040,7 @@ def test_legacy_association_files_migrate_into_synced_records(
     secrets, the account's card says so, and a fresh install is asked for no
     password at all.
     """
-    runtime = _prepare_runtime(tmp_path, monkeypatch, sync_e2e_env)
+    runtime = prepare_desktop_e2e_runtime(tmp_path, monkeypatch, sync_e2e_env)
     legacy_password = f"legacy-{get_short_random_string()}"
 
     try:
@@ -1240,7 +1063,7 @@ def test_legacy_association_files_migrate_into_synced_records(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(runtime, page, sync_e2e_account)
+            origin = sign_in_desktop_headless(runtime, page, sync_e2e_account)
 
             record = _wait_for_synced_record(runtime, sync_e2e_account, agent_id, _SYNC_CONVERGENCE_TIMEOUT_SECONDS)
 
@@ -1264,7 +1087,7 @@ def test_legacy_association_files_migrate_into_synced_records(
                     return True
                 return None
 
-            _wait_until(
+            wait_until(
                 f"the Owner section to show {sync_e2e_account.email} as linked post-migration",
                 60,
                 migration_shown_as_linked,
@@ -1299,7 +1122,7 @@ def test_legacy_association_files_migrate_into_synced_records(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(runtime, page, sync_e2e_account)
+            origin = sign_in_desktop_headless(runtime, page, sync_e2e_account)
             _assert_remote_row_visible(page, origin, sync_e2e_account.user_id, agent_id)
             _assert_no_unlock_banner(
                 page,
@@ -1337,7 +1160,7 @@ def test_master_password_lifecycle_sets_changes_and_holds_while_it_protects(
     password mechanics are independent of the storage backend, and this keeps
     the test off the R2 budget.
     """
-    runtime = _prepare_runtime(tmp_path, monkeypatch, sync_e2e_env)
+    runtime = prepare_desktop_e2e_runtime(tmp_path, monkeypatch, sync_e2e_env)
     _ensure_restic_on_sandbox_host(tmp_path, monkeypatch)
     password_one = f"first-{get_short_random_string()}"
     password_two = f"second-{get_short_random_string()}"
@@ -1349,7 +1172,7 @@ def test_master_password_lifecycle_sets_changes_and_holds_while_it_protects(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(runtime, page, sync_e2e_account)
+            origin = sign_in_desktop_headless(runtime, page, sync_e2e_account)
             _associate_workspace_via_ui(page, origin, agent_id, sync_e2e_account.email)
             _configure_backups_via_app(
                 page, origin, agent_id, "API_KEY", api_key_env=f"RESTIC_REPOSITORY={tmp_path / 'pw-repo'}"
@@ -1409,7 +1232,7 @@ def test_master_password_lifecycle_sets_changes_and_holds_while_it_protects(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(runtime, page, sync_e2e_account)
+            origin = sign_in_desktop_headless(runtime, page, sync_e2e_account)
             _unlock_via_banner(page, origin, sync_e2e_account.user_id, password_two)
             _assert_remote_row_visible(page, origin, sync_e2e_account.user_id, agent_id)
     finally:
@@ -1428,14 +1251,14 @@ def _initialize_mngr_profile_and_sign_in(
     """
     for args in (
         ["config", "list"],
-        _auth_signin_args(account.email, account.password.get_secret_value(), sync_e2e_env.connector_url),
+        auth_signin_args(account.email, account.password.get_secret_value(), sync_e2e_env.connector_url),
     ):
-        result = _run_mngr_for_profile(
+        result = run_mngr_for_profile(
             args,
             mngr_host_dir=mngr_host_dir,
             mngr_prefix=mngr_prefix,
             cwd=Path.home(),
-            timeout=_SIGN_IN_TIMEOUT_SECONDS,
+            timeout=SIGN_IN_TIMEOUT_SECONDS,
         )
         assert result.returncode == 0, (
             f"mngr {args[0]} {args[1]} failed (exit {result.returncode}): "
@@ -1565,13 +1388,13 @@ def _record_store_of_device(cli: ImbueCloudCli, paths: InstallationPaths, device
 
 
 # One Playwright wait per poll of the account's providers; the timeout counts as
-# transient so _wait_until keeps polling until the sync convergence deadline.
+# transient so wait_until keeps polling until the sync convergence deadline.
 _PROVIDER_ROW_WAIT_SECONDS: Final[int] = 5
 
 
 def _wait_for_connection_in_account_settings(page: Page, origin: str, account_id: str, instance_name: str) -> str:
     """Open the account's providers in Settings and wait for the connection's row; returns the row's text."""
-    page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
+    page.goto(account_card_url(origin, account_id), wait_until="domcontentloaded")
 
     def connection_row() -> str | None:
         row = page.wait_for_selector(
@@ -1581,7 +1404,7 @@ def _wait_for_connection_in_account_settings(page: Page, origin: str, account_id
         return row.inner_text() if row is not None else None
 
     try:
-        return _wait_until(
+        return wait_until(
             f"the connection {instance_name} to appear among the account's providers",
             _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
             connection_row,
@@ -1613,7 +1436,7 @@ def _wait_for_device_provider_ok(page: Page, origin: str, account_id: str, provi
         text = row.inner_text()
         return text if "OK" in text else None
 
-    return _wait_until(
+    return wait_until(
         f"the {provider_name} device provider to report OK under This computer",
         _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
         provider_row,
@@ -1654,7 +1477,7 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
     authorized) rather than healthy; what is under test is that the
     connection reached the other device and became a provider there.
     """
-    runtime = _prepare_runtime(tmp_path, monkeypatch, sync_e2e_env)
+    runtime = prepare_desktop_e2e_runtime(tmp_path, monkeypatch, sync_e2e_env)
     user_id = sync_e2e_account.user_id
     email = sync_e2e_account.email
     master_password = f"pw-{get_short_random_string()}"
@@ -1701,7 +1524,7 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
         _browser,
         page,
     ):
-        origin = _sign_in_headless(runtime, page, sync_e2e_account)
+        origin = sign_in_desktop_headless(runtime, page, sync_e2e_account)
 
         # The connection reaches the account's providers (locked: no DEK here yet)
         # before the unlock, the order a real user sees: the unlock banner only
@@ -1714,14 +1537,14 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
         _unlock_via_account_card(page, origin, user_id, master_password)
 
         mngr_host_dir_b = mngr_host_dir_for(runtime.root_name)
-        block = _wait_until(
+        block = wait_until(
             f"the {instance_name} provider block in the app's mngr profile",
             _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
             lambda: _read_provider_block(mngr_host_dir_b, instance_name),
         )
         assert block["backend"] == "modal"
         assert block["user_id"] == instance_name.removeprefix("modal_")
-        listing = _run_mngr_for_profile(
+        listing = run_mngr_for_profile(
             ["list", "--provider", instance_name, "--format", "json"],
             mngr_host_dir=mngr_host_dir_b,
             mngr_prefix=runtime.mngr_prefix,

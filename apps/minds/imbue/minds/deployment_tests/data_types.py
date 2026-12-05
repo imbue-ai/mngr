@@ -122,6 +122,14 @@ class DeploymentEnvsConfig(FrozenModel):
         default=None,
         description="Pre-baked pool-slice info when the pool bake stage ran for this run; None otherwise.",
     )
+    template_sha: NonEmptyStr | None = Field(
+        default=None,
+        description=(
+            "The default-workspace-template commit this run was resolved to before its env was deployed: the ref "
+            "the env's web creates are pinned to, and the commit the pool bake stamps on its slices. None in a "
+            "state file the orchestrator's `up` did not write, whose env (if any) took the tier's default pin."
+        ),
+    )
 
 
 class SharedEnvHandle(FrozenModel):

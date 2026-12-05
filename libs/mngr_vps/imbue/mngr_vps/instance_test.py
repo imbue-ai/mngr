@@ -1660,6 +1660,48 @@ def test_destroy_host_removes_the_local_key_material_only_once_the_vps_is_gone(
     assert (load_host_key_record(provider._vps_known_hosts_path(), host_id) is not None) is is_key_kept
 
 
+class _NoKeyApiVpsClient(_RecordingVpsClient):
+    """A client of a VPS that has no cloud SSH-key API, as a slice's is: it refuses a key deletion outright."""
+
+    def delete_ssh_key(self, key_id: str) -> None:
+        raise NotImplementedError(f"asked to delete key {key_id!r} through a client that has no SSH-key API")
+
+
+def test_destroy_host_asks_for_no_key_deletion_when_the_record_names_no_cloud_key(temp_mngr_ctx: MngrContext) -> None:
+    """A host made on a VPS its client registered no key for is destroyed without a key deletion.
+
+    Such a client refuses the call with an error the destroy does not absorb, so one made during the
+    rollback of a failed create would replace the error that failed the create.
+    """
+    client = _NoKeyApiVpsClient()
+    provider, host_id = _provider_with_cached_container_host(temp_mngr_ctx, client, _DestroyProbeProvider)
+    record_config = provider._host_record_cache[host_id].config
+    assert record_config is not None and record_config.vps_ssh_key_id is None
+
+    provider.destroy_host(host_id)
+
+    assert client.destroyed_instance_ids == [VpsInstanceId("i-1")]
+
+
+def test_destroy_host_deletes_the_cloud_key_its_record_names(temp_mngr_ctx: MngrContext) -> None:
+    client = _RecordingVpsClient()
+    provider, host_id = _provider_with_cached_container_host(temp_mngr_ctx, client, _DestroyProbeProvider)
+    record = provider._host_record_cache[host_id]
+    record_config = record.config
+    assert record_config is not None
+    provider._host_record_cache[host_id] = record.model_copy_update(
+        to_update(
+            record.field_ref().config,
+            record_config.model_copy_update(to_update(record_config.field_ref().vps_ssh_key_id, "key-58213")),
+        )
+    )
+
+    provider.destroy_host(host_id)
+
+    assert client.destroyed_instance_ids == [VpsInstanceId("i-1")]
+    assert client.deleted_key_ids == ["key-58213"]
+
+
 def test_destroy_host_still_destroys_the_vps_when_no_local_key_opens_it(temp_mngr_ctx: MngrContext) -> None:
     """A host this machine holds no key for is still destroyed through the cloud API.
 

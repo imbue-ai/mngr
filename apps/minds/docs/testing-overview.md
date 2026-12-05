@@ -52,6 +52,8 @@ run. By area:
 | `test_aws_workspace_release.py::test_aws_workspace_runs_in_runsc_container_on_ec2` | `release`, `timeout(900)`, skip unless AWS creds + `MNGR_AWS_RELEASE_TESTS=1` | Provisions a real EC2 instance, asserts the agent runs in a runsc/gVisor container. Costs money. |
 | `test_snapshot_resume.py` (17 tests) | each `minds_snapshot_resume` + `docker` (+ `rsync` on the two Electron tests) + per-test `timeout` | Most assert against a Modal-snapshot sandbox (pre-baked, stopped DEFAULT_WORKSPACE_TEMPLATE workspace container): resume sanity checks, the backup-update chat gate against a stand-in agent held RUNNING, the backup-service check/update/force-update converge loop (real supervisord + `official`-remote tag fetch from GitHub), the backup enable / env-repair / destination-change flow (real minds-side restic provisioning + `mngr exec` injection; installs a pinned restic on the sandbox host when the image lacks the bundled one), and the in-place backup restore (the real restore worker + workspace script: pinned-restic install, safety snapshot, sync restore, services back). `test_create_workspace_and_sign_in_via_modal_then_chat_via_electron` reuses the snapshot image's warm Electron/Playwright/Xvfb toolchain to drive the real Electron app: it creates a fresh local Docker DEFAULT_WORKSPACE_TEMPLATE workspace (which boots with no AI credentials, under the app's cover and then its own first-run provider page), waits for the cover to lower itself, signs in from the provider page's Anthropic tile (the API-key path of the chooser the tile opens) with a raw API key (needs `ANTHROPIC_API_KEY`), presses Next, moves the chat the desktop opens on to Haiku (the cheapest model its picker offers) through the endpoint the picker posts to, sends the chat a message, and asserts Haiku answers it. It runs under a minds root of its own, so its containers never share the snapshot workspace's name prefix, and removes them in `finally`. `test_workspace_stops_and_starts_from_the_home_page_via_electron` creates one more fresh local Docker workspace the same way, under a root of its own, leaves its provider page with Skip, and stops and starts it from the home page: it presses the row's Stop control (agreeing to the question it asks) and then its Start control, compares what the page shows with what Docker runs at each turn, and requires the desktop and a chat's page to come back when it presses the row again. It sends no message, so it needs no AI key. Both share their driver with `desktop_client/e2e_workspace_runner.py`. Only via `just test-offload-minds-snapshot`; locally, `just minds-test-electron` runs the create and chat test and `just minds-test-electron-stop-start` the stop and start one. See 1.5. |
 | `test_workspace_programs_e2e.py` | `minds_snapshot_resume` + `docker` + `timeout(600)` | Runs workspace programs inside the snapshot's real DEFAULT_WORKSPACE_TEMPLATE workspace container, through the same zip-application command the app ships them with: the backup gate probe answers without a `gate_error`, and the update program's refreshing `read` installs its own archive as `dispatcher.pyz` and the cron line, whose `tick` then runs from that archive. Only via `just test-offload-minds-snapshot`. |
+| `test_web_workspace_e2e.py` | `minds_snapshot_resume` + `timeout(1100)` | Creates a workspace from the hosted web client (`<connector>/web`) on a slice of a release run's own pool, checks its shell answers through the page, and destroys it from its settings. Needs the per-run CI env, the run's baked pool and `ANTHROPIC_API_KEY`, all of which only a `run_minds_release_tests` dispatch forwards into the sandbox; it skips on every other run. Only via `just test-offload-minds-snapshot`. |
+| `test_workspace_update_e2e.py` (4 tests) | `minds_snapshot_resume` + `timeout` (+ `docker` and `rsync` where the test uses them) | A workspace's update, run by its own agent from start to finish: started from the Updates tab on a local Docker workspace, on an Imbue Cloud workspace through the desktop app (also scheduled and left to run with the app closed), and on a workspace created from the web client, each to a release that exists only inside the workspace (`ci-update-target`, which a release run's pool bake plants in every slice). The desktop Imbue Cloud test first presses Schedule with no AI account, requires the tab's sign-in answer, and connects the account from it. Each update is an agent run of five to ten minutes, so the file runs on `run_minds_release_tests` dispatches alone and skips on every other run. Only via `just test-offload-minds-snapshot`. |
 | `test_sse_redirect.py::test_sse_redirect_on_done` | `release` | Werkzeug server + Playwright; verifies the creating-page SSE stream delivers `done` and the JS redirects. No Docker/agent. |
 | `imbue/minds/test_claude_version_alignment.py::test_claude_code_version_matches_default_workspace_template_pin` | `release` | Checks the Claude Code CLI pin matches the DEFAULT_WORKSPACE_TEMPLATE pin. |
 
@@ -209,8 +211,9 @@ then cheap test sandboxes fan out from the baked image.
   gate, the backup-service check/update and enable/repair/destination-change
   flows, and the in-place backup restore) and `test_workspace_programs_e2e.py` (a workspace program
   run in the real workspace). Run a single one locally with
-  `just test-offload-minds-snapshot <image-id> '--filter <test_name>'`, or in
-  CI via the `minds_snapshot_test_filter` workflow_dispatch input on ci.yml;
+  `MINDS_SNAPSHOT_TEST_FILTER=<test_name> just test-offload-minds-snapshot <image-id>`
+  (the value is a pytest `-k` expression), or in CI via the
+  `minds_snapshot_test_filter` workflow_dispatch input on ci.yml;
   mint an image id manually via `uv run python
   scripts/snapshot_minds_e2e_state.py`.
 
@@ -241,6 +244,14 @@ actually run), but these tests do **not** require an imbue_cloud login.
   `just minds-test-electron` and the CI snapshot bake do first. The driver has
   no destroy helper: each caller owns its own cleanup (the Electron test
   removes its root's containers in `finally`).
+- **A release run's env, from the snapshot stage** (`apps/minds/conftest.py`): `sync_e2e_env`
+  (the per-run CI env's coordinates, or skip), `sync_e2e_account` (a verified, paid account for one
+  test), `release_e2e_pool` (what the run's bake stamped on its slices, or skip), `web_session` (a
+  browser signed in to the env's web client as that account) and `web_workspace` (a workspace
+  created from the web on a slice of the run's pool, with its AI account connected, destroyed
+  afterwards). The web client is driven through `imbue/minds/testing.py`. A test that
+  uses these runs only on a `run_minds_release_tests` dispatch, which is what forwards the env
+  into the sandboxes; add its file to `[framework].paths` in `offload-modal-minds-snapshot.toml`.
 - **Deployment/services** (`deployment_tests/conftest.py`): `shared_env(role)`,
   `verified_user`, `ephemeral_env`, `signup_email` (mail.tm).
 - **General Imbue Studio helpers** (`imbue/minds/testing.py`): `make_git_repo`,

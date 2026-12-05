@@ -28,6 +28,7 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.ids import InvalidRandomIdError
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.model_update import to_update
+from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import MngrError
@@ -884,13 +885,13 @@ class VpsProvider(BaseProviderInstance):
         # The per-host key material above is minted before the first provider write,
         # so the upload sits inside the cleanup's try as well: a failed upload must
         # drop that material too, or it would be orphaned on disk.
-        vps_ssh_key_id: str | None = None
+        vps_ssh_key_id: NonEmptyStr | None = None
         vps_instance_id: VpsInstanceId | None = None
         vps_ip: str | None = None
         try:
             with log_span("Uploading SSH key to provider"):
                 key_name = f"mngr-{self.name}-{host_id}"
-                vps_ssh_key_id = self.vps_client.upload_ssh_key(key_name, vps_public_key)
+                vps_ssh_key_id = NonEmptyStr(self.vps_client.upload_ssh_key(key_name, vps_public_key))
 
             vps_instance_id, vps_ip = self._provision_vps(
                 host_id=host_id,
@@ -956,7 +957,9 @@ class VpsProvider(BaseProviderInstance):
         name: HostName,
         vps_ip: str,
         vps_instance_id: VpsInstanceId,
-        vps_ssh_key_id: str,
+        # The id the provider's client gave the key this host was ordered with, which a destroy
+        # deletes through that client; None for a VPS that client registered no key for.
+        vps_ssh_key_id: NonEmptyStr | None,
         vps_host_public_key: str,
         region: str,
         plan: str,
@@ -1425,7 +1428,7 @@ class VpsProvider(BaseProviderInstance):
         plan: str,
         shape: VpsInstanceShape | None,
         vps_instance_id: VpsInstanceId,
-        vps_ssh_key_id: str,
+        vps_ssh_key_id: NonEmptyStr | None,
         vps_host_public_key: str,
         published_ports: tuple[PublishedPortDeclaration, ...] = (),
     ) -> Host:
