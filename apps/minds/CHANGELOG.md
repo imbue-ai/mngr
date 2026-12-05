@@ -10,12 +10,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Added: `imbue-studio://install?git_url=...&branch=...` app links open an install page that creates a new workspace with the app (installed as its own create step, so pre-baked hosts are still used) or adds it to a running workspace, then starts a chat that sets the app up.
 - Added: `POST /api/v1/workspaces` accepts optional `app_git_url` and `app_branch`, reporting the install as `app_install`; the `imbue-studio` skill documents it.
-- Added: Optional per-account master password, the same on desktop and web: accounts without one use a connector-derived default key that syncs only Imbue Cloud workspaces' keys; each account's card under Settings > Accounts sets, changes, removes or unlocks it. Backing up a non-Imbue-Cloud workspace asks once whether to set one, and `POST /api/v1/workspaces` answers 409 `master_password_required` until answered. Older desktops may show an unanswerable unlock prompt and should be updated.
+- Added: Optional per-account master password, the same on desktop and web: accounts without one use a connector-derived default key that syncs only Imbue Cloud workspaces' keys; each account's card under Settings > Account sets, changes, removes or unlocks it. A device ignores Imbue Cloud's claim that a known master password is gone, sealed records and connection payloads are bound to their row, setting a password carries over only Imbue Cloud workspace keys, and passwords are NFKC-normalized before key derivation. Backing up a non-Imbue-Cloud workspace asks once whether to set one, and `POST /api/v1/workspaces` answers 409 `master_password_required` until answered. Older desktops may show an unanswerable unlock prompt and should be updated.
 - Added: Imbue Studio on the web, served by the connector at `/web` from a second build of the same front end (`pnpm run build:web`) behind a platform layer: create, start/stop, resize, rename, destroy, settings pages, sharing, updates, backups (list, back up now, download), permissions over a signed, encrypted path to the machine's doorway, browser sign-ins in a Modal sandbox, an account menu with "Switch account...", and a "Channel for new workspaces" setting.
 - Added: A workspace's Updates page has a "Release channel" select (Stable, Beta, Alpha), held by the workspace; a workspace's update also updates its machine's doorway, whose version and last result the Updates tab shows.
 - Added: The Backup page shows backup status and failures, "Back up now", a frequency select, and "My own storage" on the web (requiring a master password for Imbue Cloud workspaces).
 - Added: Folder sync confirms before enabling with a file count and deletion summary, offers "Never delete files on this computer", and notes folders that gain 10,000 files or 5 GiB.
 - Added: The doorway (`libs/doorway`) can replace the latchkey gateway behind `use_local_doorway` and a per-create `use_doorway` switch, on by default only on dev/ci envs; machines install it from Imbue's apt repository.
+- Added: **Allow once** in a predefined service's permission request dialog lets a single refused request through without changing the workspace's permissions (only where the machine's doorway supports `requests.grant-limited`); the Permissions tab shows an "Allowed once" badge on a permission an unused grant still covers.
+- Added: Display name and profile picture are editable from Settings' Account tab on desktop and web (images cropped to a square before upload, "Remove photo"); changes made elsewhere reach a signed-in desktop within about ten minutes.
 
 ### Changed
 
@@ -34,6 +36,9 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Permission pages and request dialogs are computed in the front end from the machine's snapshot and catalog; machines running the doorway keep their own permission requests and each computer keeps its own feature grants. The `/ui/api/workspaces/<id>/permissions/` routes and the inbox's list and detail routes are replaced by `/ui/api/requests` and `/ui/api/workspaces/<id>/machine/...`.
 - Changed: The front end builds with Vite 8 (Rolldown/Oxc; browser target Chrome 111, Safari 16.4).
 - Changed: New workspaces get no seeded welcome chat; the creation page waits for the workspace's own first chat or provider page.
+- Changed: Settings' Accounts tab is now **Account**, showing only the window's account (switch accounts with the account switcher); old `/settings?tab=accounts` links still open it. The local profile is called "Local account", and the account menu ends with "Account settings".
+- Changed: Providers moved from the home page into Settings: an account's Imbue Cloud and cloud connections under its Account tab, and this computer's providers (Docker, Lima, Vultr) and local-only connections under Studio > This computer.
+- Changed: "Add connection" is always offered for a signed-in account, first helping set or enter the master password when needed; editing such an account's connections works the same way.
 
 ### Removed
 
@@ -46,6 +51,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: A permissions change pushed to a workspace's machine no longer overwrites one another computer made concurrently (once the machine's package supports conditional pushes); it is retried on a fresh read or fails with the usual "couldn't apply that change" message.
 - Fixed: Quitting no longer ends with the backend being killed: shutdown is faster (parallel forward stops, no in-flight sync or poll waits, no restarts of unresponsive workspaces) and the shell waits 10 s instead of 5.
 - Fixed: The backend no longer hangs forever on a repeated exit signal, which made the next launch refuse to start.
+- Fixed: A synced folder no longer fails with `Unison exited with code 3 ... Operation timed out` when the computer sleeps or changes network; it shows **Reconnecting** until `mngr pair` reconnects, and is restarted afresh when its workspace comes back.
 
 ## [minds-v0.10.8] - 2026-11-30
 

@@ -4,6 +4,40 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-04
+
+- The dialog of a permission request for a predefined service has a third answer beside Deny and Approve: **Allow once**. It lets one request through that the workspace's permissions would have refused, and leaves those permissions as they are, so the agent has to ask again for the next one. The agent is told that the grant holds for one request, and that a failed request or a dry run uses it up.
+
+- Allow once is offered only where the workspace's machine runs a doorway that names `requests.grant-limited`. A machine with no doorway, and a request to create a connection, get Deny and Approve alone.
+
+- The workspace's Permissions tab draws an "Allowed once" badge beside the switch of a permission that is off and that such a grant still lets a request through for. A grant that was not used is removed when the account's access is revoked or the account is signed out.
+
+- The packaged app's doorway takes `@imbue-ai/detent` from the latchkey bundle, as it takes latchkey, so the app ships one copy. The build refuses a bundle that holds another version of either than the doorway pins.
+
+A synced folder no longer fails with `Unison exited with code 3. ssh reported: Read from remote host ...: Operation timed out` when this computer sleeps or leaves its network. `mngr pair` now reconnects on its own, and the folder's row reads **Reconnecting** (with what ssh said) until it does, then goes back through Syncing to Synced. A sync still reconnecting when its workspace comes back is also started afresh, in case the machine's address changed while it was away.
+
+Hardened the optional master password against the server it is meant to keep out, on the desktop and on the web.
+
+- A device that knows an account to have a master password no longer follows Imbue Cloud's answer that it has none. It keeps the account's key, syncs no keys for the account, and shows a notice on the home page; the account's card (and the web's gate) offers "Continue without a master password", and the card also offers to set one again, which keeps what the one before protected. An answer that does not say whether a key bundle is stored is treated as a failed read.
+
+- A workspace record's encrypted part and a cloud connection's payload now name, inside what is encrypted, the record or document they were sealed for. One found on any other row is treated as unreadable and left as stored. Only what names the row is compared, so a later release can name more without this one reading its blobs as another row's.
+
+- With a master password, nothing is read under the key Imbue Cloud derives for accounts without one. With no master password, a desktop decides whether a workspace is on Imbue Cloud from its own discovery, so nothing of a workspace on your own computer is synced or read under that key, and the workspace's Backup page goes by the same answer. That discovery includes what the desktop last found, so it holds right after the app starts and while Docker is not running. Removing a master password is also blocked by a record whose encrypted part says it was sealed for a workspace on another provider.
+
+- Setting a master password carries over only the keys of Imbue Cloud workspaces from the key Imbue Cloud derives. Anything else stored under that key (a cloud connection's credentials, or the keys of a workspace that is not on Imbue Cloud) was not put there by one of your devices, so it is left as it is and is not carried over.
+
+- A master password is brought to its Unicode NFKC form before a key is derived from it, so the same password unlocks however its accented or full-width characters were typed. The 8-character minimum is counted in that form, and nothing is trimmed.
+
+- Settings' Accounts tab is now **Account**: it shows the window's account alone, with no list of the others, so a window never reads another account's plan or settings. To manage another account, move the window to it with the account switcher. In a window on the local account the tab says what that account is and offers Add account, and in a window on a signed-out account it offers Sign in. Old `/settings?tab=accounts` links still open the tab.
+
+- You can change your display name and profile picture from the Account tab, in the desktop app and on the web. A chosen image is cropped to a square in the app (with Cropper.js) before it is uploaded, and "Remove photo" takes the picture away. A name or picture changed on another device or on the hosted accounts page now reaches a desktop that is already signed in, within about ten minutes; before, it only arrived at the next sign-in.
+
+- Providers moved from the home page into Settings. An account's Imbue Cloud and the cloud connections it owns are under Providers on its Account tab, with each one's status and, when a check failed, the reason. The providers that belong to this computer (Docker, Lima, Vultr) and the connections kept on this computer alone are under Studio > This computer, the same in every window. The home page no longer lists, counts or links to providers.
+
+- "Add connection" is always offered for a signed-in account. For an account with no master password it first explains why a connection needs one and lets you set it there, then carries on to the connection form; for an account whose master password was not entered on this computer it asks for it first. Editing a connection of such an account works the same way, where a locked connection's Edit was greyed out and any other's opened a form whose save was refused. A master password set, entered or removed anywhere in the app reaches the account's providers at once.
+
+- The local profile is called "Local account" wherever it is named as an account or as a connection's owner (it was "This device" and "This device only"), and the account menu's last entry is "Account settings", shown in every window.
+
 ## 2026-12-03
 
 `shell-client-ids.js`, `preload.js` and the desktop app doc now say what a workspace does with the id Imbue Studio keeps per shell hostname: it is the browser's id, and the workspace names a client from it for each person who signs in there (default-workspace-template's per-person shell clients). Imbue Studio's behavior is unchanged.

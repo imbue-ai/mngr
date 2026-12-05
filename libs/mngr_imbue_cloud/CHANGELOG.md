@@ -24,6 +24,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `ImbueCloudConnectorClient.admin_resize_machine`, the admin-key client for the connector's operator machine-resize route.
 - Added: Master-password verbs for `mngr imbue_cloud sync`: `default-key`, `sealed-blobs` and `rekey`; `sync bundle push` gains `--if-absent` and `--if-wrapped-dek`, and record, document and rekey pushes carry `sealing_key_check`.
 - Added: Typed data-key refusals (`ImbueCloudDataKeyError` subclasses, incl. `ImbueCloudKeyNotCurrentError`) with codes and offending rows in the JSON error; `ImbueCloudConnectorClient.admin_run_default_key_rotation_sweep`.
+- Added: `mngr imbue_cloud auth refresh-identity` updates a saved session's display name and profile picture from the connector, reporting `is_changed`.
 
 ### Changed
 

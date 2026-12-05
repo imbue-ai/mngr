@@ -15,6 +15,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `imbue_common.public_email_domains.PUBLIC_EMAIL_DOMAINS`, the shared list of public mail providers that the desktop and connector use to refuse whole-domain share grants.
 - Added: `find_sentry_scrubbed_substrings` in `imbue_common.sentry.testing`, for checking that a log line survives Sentry's default scrubber.
 - Added: `secret_wrapping.compute_key_check`, a one-way check value of a data key, letting a client tell whether its key is the account's current one.
+- Added: `secret_wrapping.normalize_password`, which brings a password to Unicode NFKC form without trimming.
 
 ### Changed
 
@@ -26,6 +27,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Heavy dependencies are no longer installed by default: `boto3`, `sentry-sdk`, `traceback-with-variables` and `urllib3` move to a new `sentry` extra (needed by `imbue.imbue_common.sentry`), and `cryptography` and `argon2-cffi` to a new `crypto` extra (needed by `secret_wrapping`).
 - Changed: `check_time_sleep` takes `excluded_patterns`.
 - Changed: The trailing-comments ratchet no longer counts a `#name` that ends at a string literal's closing quote (e.g. a CSS id or tmux format token).
+- Changed: `secret_wrapping.derive_kek` derives the key from the password's NFKC form, so differently typed accented or full-width characters unwrap the same key bundle.
+- Changed: The YAML ratchet no longer counts mentions of `pnpm-lock.yaml`.
 
 ### Removed
 

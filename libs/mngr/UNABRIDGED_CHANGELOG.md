@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-04
+
+The generated `mngr pair` command reference now says that a pairing with a remote host starts unison again once the host answers after a lost connection. The behaviour itself is in `libs/mngr_pair`.
+
+The test image (`libs/mngr/imbue/mngr/resources/Dockerfile`) now carries unison 2.54.0 and `unison-fsmonitor` instead of Debian's 2.53 package, which has no fsmonitor and is below the floor `mngr pair` now enforces: on x86_64 the upstream static release that `mngr pair` also installs on remote hosts, on other architectures the same release built from source.
+
+- The generated command docs follow the Imbue Cloud plugin: `imbue_cloud auth` lists its new `refresh-identity` command.
+
+- Tests: a tmux session's cleanup no longer fails its test when listing the session's panes takes longer than five seconds; like the cleanup's other tmux steps, a slow one is skipped and the rest of the cleanup runs. `test_cleanup_dry_run_with_real_agent`, which failed in CI that way, is marked flaky.
+
 ## 2026-12-03
 
 New `imbue.mngr.api.activity_events` module. Its `record_agent_started(host, agent_id)` appends an event to the host's `mngr/activity` events, so a running `mngr observe` re-reads the host and watches the agent's new process, for agent types whose hooks report nothing at launch. `ACTIVITY_EVENT_SOURCE` moved there from `imbue.mngr.api.observe`.

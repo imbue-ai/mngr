@@ -9,14 +9,18 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: `mngr pair --no-local-deletions` never deletes anything in the local directory; local deletions still reach the agent.
+- Added: With `--format jsonl`, a `pair_reconnecting` event (with `reason`) on each lost connection, and `pair_syncing` again once unison is back.
 
 ### Changed
 
 - Changed: `write_ssh_wrapper_script` returns an `SshWrapper`, and `UnisonSyncer` takes `ssh_wrapper` instead of `ssh_wrapper_path`.
+- Changed: `mngr pair` requires unison 2.54 or newer on both ends (was 2.52).
+- Changed: The ssh wrapper passes `ServerAliveInterval=5`, `ServerAliveCountMax=3` and `ConnectTimeout=10`, so a dead connection is noticed within about 15 seconds.
 
 ### Fixed
 
 - Fixed: Pairing no longer dies with `Unison exited with code 3` (`Sys_blocked_io`) on large first passes; ssh's stderr goes to a file, quoted when unison fails.
+- Fixed: `mngr pair` no longer ends with `Unison exited with code 3 ... Operation timed out` when the connection to a remote host is lost (laptop sleep, network change); once the host has answered, it probes the host's ssh port and restarts unison when it returns.
 
 ## [v0.3.1] - 2026-10-28
 

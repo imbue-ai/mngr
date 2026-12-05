@@ -1,1 +1,0 @@
-- The YAML ratchet no longer counts the name of pnpm's lockfile (`pnpm-lock.yaml`): pnpm chooses that name, so a test or a script that reads the lockfile is not YAML used for configuration. Every other mention of `yaml` is counted as before.

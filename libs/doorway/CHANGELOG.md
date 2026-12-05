@@ -13,3 +13,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: A signed listener (port 1990 on machines) through which the web client reaches a doorway: requests are owner-signed and HPKE-sealed, answers are signed with the doorway's own Ed25519 answer key; `machine.web-access` and `machine.gateway-password` owner operations control it.
 - Added: Self-update for machines: the `imbue-doorway` package (amd64/arm64, self-contained, built offline from pinned digests) installs from Imbue's signed apt repository via `install.sh`; `POST`/`GET /machine/update` start and report an update, which a systemd unit runs with rollback on failure.
 - Added: `browser-state.export` and `browser-state.import` operations keep a machine's web sign-in browser state between sign-ins; the signed listener accepts bodies up to 8 MiB after verifying the signature.
+- Added: Owner operation `requests/grant-limited` (status `requests.grant-limited`) grants a third-party permission request for a set number of uses, kept in `limited_grants.json` without changing the policy; such grants apply only to requests the policy refuses, spend a use before sending (failures and dry runs included), appear in the snapshot as `limited_grants`, and are removed by `policy/revoke` and `credentials/clear`.
+
+### Changed
+
+- Changed: The doorway depends directly on `@imbue-ai/detent`, pinned to the version latchkey ships.

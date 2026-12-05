@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-04
+
+`mngr imbue_cloud auth refresh-identity` brings a saved session's display name and profile picture up to date with the account's identity record at the connector. It saves the session again only when either differs, and reports that as `is_changed`; the tokens, the email and the active account are left as they are.
+
 ## 2026-12-03
 
 `ImbueCloudConnectorClient.admin_resize_machine` (behind `minds-admin machines resize`) raises the connector's own sentence when it refuses a resize, as the owner's `resize_machine` does, so an operator asking for a size the connector does not offer is told which sizes it does.

@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-04
+
+- The YAML ratchet no longer counts the name of pnpm's lockfile (`pnpm-lock.yaml`): pnpm chooses that name, so a test or a script that reads the lockfile is not YAML used for configuration. Every other mention of `yaml` is counted as before.
+
+`secret_wrapping.derive_kek` now derives the key from the password's Unicode NFKC form, so the same master password unwraps a key bundle however its accented or full-width characters were typed. `normalize_password` is the function that brings a password to that form; nothing is trimmed.
+
 ## 2026-12-02
 
 `check_time_sleep` takes `excluded_patterns`, like `check_while_true`, so a project can exempt files that hold programs run elsewhere (such as inside a workspace) rather than its own code.
