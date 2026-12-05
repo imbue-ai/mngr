@@ -24,8 +24,6 @@ from imbue.mngr.primitives import ErrorBehavior
 from imbue.mngr.primitives import OutputFormat
 from imbue.mngr.primitives import ProviderInstanceName
 
-# Tests for AbortError
-
 
 def test_abort_error_stores_message() -> None:
     """AbortError should store the message."""
@@ -46,9 +44,6 @@ def test_abort_error_is_base_exception() -> None:
     error = AbortError("test")
     assert isinstance(error, BaseException)
     assert not isinstance(error, Exception)
-
-
-# Tests for emit_info
 
 
 def test_emit_info_human_format(capsys: pytest.CaptureFixture[str]) -> None:
@@ -72,9 +67,6 @@ def test_emit_info_json_format(capsys: pytest.CaptureFixture[str]) -> None:
     emit_info("test message", OutputFormat.JSON)
     captured = capsys.readouterr()
     assert captured.out == ""
-
-
-# Tests for emit_event
 
 
 def test_emit_event_human_format_with_message(capsys: pytest.CaptureFixture[str]) -> None:
@@ -106,17 +98,11 @@ def test_emit_event_json_format(capsys: pytest.CaptureFixture[str]) -> None:
     assert captured.out == ""
 
 
-# Tests for write_event_line
-
-
 def test_write_event_line_prepends_event_field(capsys: pytest.CaptureFixture[str]) -> None:
     """write_event_line should emit the payload with a leading ``event`` field."""
     write_event_line("destroyed", {"agent_id": "agent-123"})
     output = json.loads(capsys.readouterr().out.strip())
     assert output == {"event": "destroyed", "agent_id": "agent-123"}
-
-
-# Tests for emit_operator_result
 
 
 def test_emit_operator_result_json_merges_part_data(capsys: pytest.CaptureFixture[str]) -> None:
@@ -163,9 +149,6 @@ def test_emit_operator_result_human_writes_lines_skipping_none(capsys: pytest.Ca
     assert capsys.readouterr().out == "line one\nline three\n"
 
 
-# Tests for on_error
-
-
 @pytest.mark.allow_warnings(match=r"^test error")
 def test_on_error_human_format_continue() -> None:
     """on_error with HUMAN format and CONTINUE should not raise."""
@@ -206,9 +189,6 @@ def test_on_error_stores_original_exception() -> None:
     assert exc_info.value.original_exception is original
 
 
-# Tests for format_size
-
-
 def test_format_size_bytes() -> None:
     """format_size should format small sizes in bytes."""
     assert format_size(0) == "0 B"
@@ -247,9 +227,6 @@ def test_format_size_terabytes() -> None:
     assert format_size(int(2.5 * 1024**4)) == "2.50 TB"
 
 
-# Tests for MngrError.format_message
-
-
 def test_mngr_error_format_message_without_help_text() -> None:
     """MngrError.format_message should format error message without help text."""
     error = MngrError("Something went wrong")
@@ -276,9 +253,6 @@ def test_mngr_error_format_message_with_multiline_help_text() -> None:
     # No "Error:" prefix - Click adds that when displaying MngrError exceptions
     assert "Test error" in result
     assert "Line 1\nLine 2" in result
-
-
-# Tests for render_format_template
 
 
 def test_render_format_template_simple_field() -> None:
@@ -341,9 +315,6 @@ def test_render_format_template_format_spec_left_align() -> None:
     assert result == "test      "
 
 
-# Tests for emit_format_template_lines
-
-
 def test_emit_format_template_lines_outputs_one_line_per_item(capsys: pytest.CaptureFixture[str]) -> None:
     """emit_format_template_lines should output one line per item."""
     items = [
@@ -365,9 +336,6 @@ def test_emit_format_template_lines_empty_list(capsys: pytest.CaptureFixture[str
     assert captured.out == ""
 
 
-# Tests for write_human_line
-
-
 def test_write_human_line_no_args(capsys: pytest.CaptureFixture[str]) -> None:
     """write_human_line should write plain message without args."""
     write_human_line("Hello world")
@@ -380,9 +348,6 @@ def test_write_human_line_with_args(capsys: pytest.CaptureFixture[str]) -> None:
     write_human_line("Created {} agent(s) on {}", 3, "modal")
     captured = capsys.readouterr()
     assert captured.out == "Created 3 agent(s) on modal\n"
-
-
-# Tests for write_json_line
 
 
 def test_write_json_line_outputs_json(capsys: pytest.CaptureFixture[str]) -> None:
@@ -399,9 +364,6 @@ def test_write_json_line_terminates_with_newline(capsys: pytest.CaptureFixture[s
     write_json_line({"a": 1})
     captured = capsys.readouterr()
     assert captured.out.endswith("\n")
-
-
-# Tests for on_error (JSON ABORT)
 
 
 def test_on_error_json_format_abort() -> None:
@@ -427,9 +389,16 @@ def test_on_error_jsonl_includes_error_class_when_exc_given(capsys: pytest.Captu
     output = json.loads(capsys.readouterr().out.strip())
     assert output["event"] == "error"
     assert output["error_class"] == "MngrError"
+    assert "cause_error_classes" not in output
 
 
-# Tests for emit_error_event
+def test_on_error_jsonl_names_the_cause_chain_of_the_exception(capsys: pytest.CaptureFixture[str]) -> None:
+    cause = ValueError("root")
+    exc = MngrError("boom")
+    exc.__cause__ = cause
+    on_error("boom", ErrorBehavior.CONTINUE, OutputFormat.JSONL, exc=exc)
+    output = json.loads(capsys.readouterr().out.strip())
+    assert output["cause_error_classes"] == ["ValueError"]
 
 
 def test_emit_error_event_jsonl_emits_event_with_error_class(capsys: pytest.CaptureFixture[str]) -> None:
@@ -437,6 +406,44 @@ def test_emit_error_event_jsonl_emits_event_with_error_class(capsys: pytest.Capt
     emit_error_event(MngrError("no exact match"), OutputFormat.JSONL)
     output = json.loads(capsys.readouterr().out.strip())
     assert output == {"event": "error", "error_class": "MngrError", "message": "no exact match"}
+
+
+def test_emit_error_event_jsonl_names_the_cause_chain(capsys: pytest.CaptureFixture[str]) -> None:
+    """An error raised from another names the classes along its cause chain, outermost first."""
+
+    class _RootCauseError(MngrError):
+        pass
+
+    class _MiddleError(MngrError):
+        pass
+
+    root = _RootCauseError("session expired")
+    middle = _MiddleError("refresh failed")
+    middle.__cause__ = root
+    outer = MngrError("discovery failed")
+    outer.__cause__ = middle
+
+    emit_error_event(outer, OutputFormat.JSONL)
+
+    output = json.loads(capsys.readouterr().out.strip())
+    assert output == {
+        "event": "error",
+        "error_class": "MngrError",
+        "message": "discovery failed",
+        "cause_error_classes": ["_MiddleError", "_RootCauseError"],
+    }
+
+
+def test_emit_error_event_jsonl_stops_at_a_cause_cycle(capsys: pytest.CaptureFixture[str]) -> None:
+    first = MngrError("first")
+    second = MngrError("second")
+    first.__cause__ = second
+    second.__cause__ = first
+
+    emit_error_event(first, OutputFormat.JSONL)
+
+    output = json.loads(capsys.readouterr().out.strip())
+    assert output["cause_error_classes"] == ["MngrError"]
 
 
 class _RefusalWithFactsError(MngrError):

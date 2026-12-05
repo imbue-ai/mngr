@@ -178,6 +178,14 @@ describe("failureCopy", () => {
     expect(copy).toMatchObject({ isRetryOffered: true, isRunHereOffered: false });
   });
 
+  it("asks an account whose sign-in expired to sign in again, and retries after it", () => {
+    const copy = failureCopy("alpha", failure("IMBUE_CLOUD_SIGN_IN_REQUIRED"), request(), HERE);
+    expect(copy.message).toBe(
+      "Couldn't create alpha. Your Imbue sign-in has expired. *Sign in again*, and it will be created as you asked.",
+    );
+    expect(copy).toMatchObject({ isRetryOffered: true, isRunHereOffered: false, isSignInRequired: true });
+  });
+
   it("offers every Imbue Cloud refusal a run on this computer, Retry only where retrying can help", () => {
     const ways = (errorKind: string) => {
       const { message: _message, ...rest } = failureCopy("alpha", failure(errorKind), request(), HERE);
@@ -191,6 +199,7 @@ describe("failureCopy", () => {
       isImbueCloudUnusable: true,
       isUpdateOffered: false,
       isDiscardOffered: false,
+      isSignInRequired: false,
     });
     expect(ways("ACCOUNT_SUSPENDED")).toMatchObject({ isRetryOffered: false, isImbueCloudUnusable: true });
     expect(ways("EMAIL_NOT_VERIFIED")).toMatchObject({ isRetryOffered: true, isImbueCloudUnusable: true });
@@ -200,6 +209,7 @@ describe("failureCopy", () => {
       isImbueCloudUnusable: true,
       isUpdateOffered: true,
       isDiscardOffered: false,
+      isSignInRequired: false,
     });
     // A limit or a full cloud leaves the account's backups and sharing usable.
     expect(ways("QUOTA_EXCEEDED")).toMatchObject({ isRetryOffered: true, isRunHereOffered: true, isImbueCloudUnusable: false });
@@ -239,6 +249,7 @@ describe("failureCopy", () => {
       isImbueCloudUnusable: true,
       isUpdateOffered: false,
       isDiscardOffered: false,
+      isSignInRequired: false,
     });
     for (const errorKind of ["EMAIL_NOT_VERIFIED", "WAITLISTED", "QUOTA_EXCEEDED", "NO_CLOUD_CAPACITY", "ACCOUNT_SUSPENDED"]) {
       expect(failureCopy("alpha", failure(errorKind), null, NO_COMPUTER).isRunHereOffered).toBe(false);

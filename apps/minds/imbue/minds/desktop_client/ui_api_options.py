@@ -36,6 +36,7 @@ from imbue.minds.desktop_client.connections.connection_store import ConnectionSt
 from imbue.minds.desktop_client.connections.primitives import IMBUE_CLOUD_PROVIDER_NAME_PREFIX
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
 from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_AUTH_ERROR_CLASS
+from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS
 from imbue.minds.desktop_client.machine_size import is_machine_disk_resizable_provider
 from imbue.minds.desktop_client.machine_size import is_machine_resizable_provider
 from imbue.minds.desktop_client.responses import make_response
@@ -357,7 +358,8 @@ def _handle_workspace_options_data(agent_id: str) -> Response:
         color=stored_color if stored_color is not None else DEFAULT_WORKSPACE_COLOR,
         palette=dict(WORKSPACE_PALETTE),
         is_stale=provider_error is not None,
-        is_provider_signed_out=provider_error is not None and provider_error.type_name == IMBUE_CLOUD_AUTH_ERROR_CLASS,
+        is_provider_signed_out=provider_error is not None
+        and provider_error.type_name in (IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS, IMBUE_CLOUD_AUTH_ERROR_CLASS),
         is_account_owned_provider=is_account_owned_provider,
         leased_owner_email=_leased_owner_email(
             current_account, info.provider_name, accounts, get_state().connection_store

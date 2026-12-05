@@ -33,6 +33,7 @@ from imbue.mngr_imbue_cloud.errors import ImbueCloudPlanRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudQuotaExceededError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudRateLimitedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudSealedBlobsRefusedError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudShareRefusedError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudUserNotFoundError
 from imbue.mngr_imbue_cloud.errors import RATE_LIMITED_CODE
@@ -158,7 +159,9 @@ def handle_imbue_cloud_errors(func):
     plus entitlement/limit/current) so callers -- e.g. minds' quota-pressure
     eviction -- can key off the code instead of parsing message text.
     Verification rejections likewise keep ``code: email_not_verified`` (plus
-    the email) so callers can prompt the user contextually. A refusal over the
+    the email) so callers can prompt the user contextually, and a session that
+    can no longer be refreshed keeps ``code: session_expired`` (plus the
+    account) so callers can ask for a fresh sign-in. A refusal over the
     account's data key keeps the connector's ``code``, and the rows it names
     under ``records`` and ``documents``.
     """
@@ -211,6 +214,8 @@ def handle_imbue_cloud_errors(func):
             fail_with_json(str(exc), error_class=type(exc).__name__, code="user_not_found")
         except ImbueCloudRateLimitedError as exc:
             fail_with_json(str(exc), error_class=type(exc).__name__, code=RATE_LIMITED_CODE)
+        except ImbueCloudSessionExpiredError as exc:
+            fail_with_json(str(exc), error_class=type(exc).__name__, code="session_expired", account=exc.account)
         except ImbueCloudPlanRefusedError as exc:
             # The message is the connector's own reason, which no retry changes.
             fail_with_json(str(exc), error_class=type(exc).__name__, code="plan_refused")

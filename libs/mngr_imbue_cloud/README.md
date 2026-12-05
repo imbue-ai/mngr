@@ -43,6 +43,8 @@ An account is signed in on this machine only once its email is verified: none of
 
 `mngr imbue_cloud auth is-verified` reports the verification state of a saved session, and `mngr imbue_cloud auth resend-verification` sends the link again (rate-limited server-side; its JSON output's `already_verified` says nothing was sent because the address needs no link). Both need a saved session, which only an account with a verified email has, so there is normally nothing left for them to report or send.
 
+A session the connector will no longer refresh (expired, revoked, or missing) fails every authenticated command with `error_class: ImbueCloudSessionExpiredError` and `code: session_expired` in the JSON error body; the account has to sign in again. Provider discovery raises the same error, so `mngr create --format jsonl` names it in its error event's `cause_error_classes`.
+
 `mngr imbue_cloud auth signout` revokes only this machine's session; pass `--all-devices` to revoke every session for the account (other machines and the browser).
 
 `mngr imbue_cloud auth refresh-identity` brings a saved session's display name and profile picture up to date: a session takes both at sign-in, so a change made to the profile since then reaches this machine only through this command. It reads the account's identity record from the connector and saves the session again only when either differs, which `is_changed` in its JSON output reports beside `user_id`, `email`, `display_name` and `profile_picture_url`. The tokens, the email and the active account are left as they are.

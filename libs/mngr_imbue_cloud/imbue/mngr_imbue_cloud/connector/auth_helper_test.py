@@ -23,28 +23,28 @@ from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStor
 from imbue.mngr_imbue_cloud.connector.session_store import make_session_from_tokens
 from imbue.mngr_imbue_cloud.connector.testing import make_jwt_expiring_in
 from imbue.mngr_imbue_cloud.data_types import AuthSession
-from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
 from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 
 _ACCOUNT = ImbueCloudAccount("alice@imbue.com")
 
 
-def _store_with_a_session(sessions_dir: Path) -> ImbueCloudSessionStore:
+def _store_with_a_session(sessions_dir: Path, refresh_token: str | None = "rt-1") -> ImbueCloudSessionStore:
     store = ImbueCloudSessionStore(sessions_dir=sessions_dir)
     store.save(
         AuthSession(
             user_id=SuperTokensUserId("user-abc"),
             email=_ACCOUNT,
             access_token=SecretStr("stale-access-token"),
-            refresh_token=SecretStr("rt-1"),
+            refresh_token=SecretStr(refresh_token) if refresh_token is not None else None,
             access_token_expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
         )
     )
     return store
 
 
-def test_force_refresh_maps_the_connectors_refused_refresh_to_the_auth_error(tmp_path: Path) -> None:
+def test_force_refresh_maps_the_connectors_refused_refresh_to_the_session_expired_error(tmp_path: Path) -> None:
     """The connector answers a refused refresh with ``200 {"status": "ERROR"}``; that is the sign-out class."""
     refresh_paths: list[str] = []
 
@@ -56,12 +56,16 @@ def test_force_refresh_maps_the_connectors_refused_refresh_to_the_auth_error(tmp
     store = _store_with_a_session(tmp_path)
 
     with capture_loguru(level="WARNING") as log_output:
-        with pytest.raises(ImbueCloudAuthError, match="Refresh rejected by connector: refresh token revoked"):
+        with pytest.raises(
+            ImbueCloudSessionExpiredError, match="Refresh rejected by connector: refresh token revoked"
+        ) as exc_info:
             force_refresh(store, client, _ACCOUNT)
     assert (
         "imbue_cloud connector refused the session refresh with status ERROR: refresh token revoked"
         in log_output.getvalue()
     )
+
+    assert exc_info.value.account == _ACCOUNT
 
     assert refresh_paths == ["/auth/session/refresh"]
     # The refusal rotated nothing: the stored session still carries the refused tokens.
@@ -70,6 +74,36 @@ def test_force_refresh_maps_the_connectors_refused_refresh_to_the_auth_error(tmp
     assert stored.refresh_token is not None
     assert stored.refresh_token.get_secret_value() == "rt-1"
     assert stored.access_token.get_secret_value() == "stale-access-token"
+
+
+def test_get_active_token_maps_a_401_refresh_to_the_session_expired_error(tmp_path: Path) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(401, json={"message": "Session missing in db or has expired"})
+
+    client = ImbueCloudConnectorClient(base_url=AnyUrl("https://example.com"), transport=httpx2.MockTransport(handler))
+    store = _store_with_a_session(tmp_path)
+
+    with pytest.raises(ImbueCloudSessionExpiredError, match="Session missing in db or has expired"):
+        get_active_token(store, client, _ACCOUNT)
+
+
+def test_get_active_token_without_a_refresh_token_raises_the_session_expired_error(tmp_path: Path) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"no request expected, got {request.url.path}")
+
+    client = ImbueCloudConnectorClient(base_url=AnyUrl("https://example.com"), transport=httpx2.MockTransport(handler))
+    store = _store_with_a_session(tmp_path, refresh_token=None)
+
+    with pytest.raises(ImbueCloudSessionExpiredError, match="No refresh token stored"):
+        get_active_token(store, client, _ACCOUNT)
+
+
+def test_get_active_token_without_a_session_raises_the_session_expired_error(tmp_path: Path) -> None:
+    client = ImbueCloudConnectorClient(base_url=AnyUrl("https://example.com"))
+    store = ImbueCloudSessionStore(sessions_dir=tmp_path)
+
+    with pytest.raises(ImbueCloudSessionExpiredError, match="No imbue_cloud session"):
+        get_active_token(store, client, _ACCOUNT)
 
 
 def test_force_refresh_runs_inside_a_token_refresh_span_enclosing_the_connector_request(

@@ -87,10 +87,12 @@ from imbue.minds.desktop_client.data_types import CreateAttemptQuotaRefusal
 from imbue.minds.desktop_client.data_types import MachineSizeSelection
 from imbue.minds.desktop_client.data_types import WorkspaceProbeOutcome
 from imbue.minds.desktop_client.imbue_cloud_cli import EMAIL_NOT_VERIFIED_ERROR_CLASS
+from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudClientTooOldCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSessionExpiredCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import QUOTA_EXCEEDED_ERROR_CLASS
 from imbue.minds.desktop_client.labeled_hosts import ListedHost
 from imbue.minds.desktop_client.labeled_hosts import WORKSPACE_ID_LABELED_PROVIDER_NAMES
@@ -400,6 +402,15 @@ class CreateAttemptErrorKind(UpperCaseStrEnum):
     # Branch field instead of at credentials.
     GIT_REF_NOT_FOUND = auto()
 
+    # The account's Imbue Cloud session can no longer be refreshed (expired,
+    # revoked, or missing), so the create could not authenticate. The creating
+    # page asks for a fresh sign-in and then retries the same create.
+    IMBUE_CLOUD_SIGN_IN_REQUIRED = auto()
+
+
+# What a create attempt that failed for an expired Imbue Cloud session reports.
+IMBUE_CLOUD_SIGN_IN_REQUIRED_MESSAGE: Final[str] = "Your Imbue sign-in has expired. Sign in again to continue."
+
 
 class AgentCreateAttemptInfo(FrozenModel):
     """Snapshot of agent create attempt state, returned to callers for status polling.
@@ -643,7 +654,13 @@ def classify_create_attempt_error(repo_source: str, error: Exception) -> CreateA
     - a failed ``mngr create`` by the ``error_class`` of its JSONL error event;
       a quota refusal with a zero limit is the waitlist (the guest plan grants
       nothing).
+    - a failure caused by an Imbue Cloud session that can no longer be
+      refreshed -> ``IMBUE_CLOUD_SIGN_IN_REQUIRED``, whatever the source: the
+      plugin's session-expired error, raised by a ``mngr imbue_cloud`` call or
+      named on ``mngr create``'s structured error event.
     """
+    if is_imbue_cloud_session_expired(error):
+        return CreateAttemptErrorKind.IMBUE_CLOUD_SIGN_IN_REQUIRED
     if isinstance(error, GitRefNotFoundError):
         return CreateAttemptErrorKind.GIT_REF_NOT_FOUND
     if isinstance(error, GitCloneError):
@@ -678,6 +695,21 @@ def classify_create_attempt_error(repo_source: str, error: Exception) -> CreateA
             return CreateAttemptErrorKind.WAITLISTED if refusal.limit == 0 else CreateAttemptErrorKind.QUOTA_EXCEEDED
         return _ERROR_KIND_BY_MNGR_ERROR_CLASS.get(error.error_class)
     return None
+
+
+def is_imbue_cloud_session_expired(error: Exception) -> bool:
+    """Whether ``error`` is, or was caused by, the plugin's error for a session that must sign in again."""
+    if isinstance(error, ImbueCloudSessionExpiredCliError):
+        return True
+    return isinstance(error, MngrCommandError) and _names_imbue_cloud_session_expired(
+        error.error_class, error.cause_error_classes
+    )
+
+
+@pure
+def _names_imbue_cloud_session_expired(error_class: str | None, cause_error_classes: tuple[str, ...]) -> bool:
+    """Whether an mngr error event's class or its cause chain is the plugin's session-expired error."""
+    return IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS in (error_class, *cause_error_classes)
 
 
 def quota_refusal_of(error: Exception) -> CreateAttemptQuotaRefusal | None:
@@ -1913,6 +1945,13 @@ class _CreateEventCapture(MutableModel):
             "of the failure. The two are always taken from one event, so they describe the same error."
         ),
     )
+    cause_error_classes: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "The ``cause_error_classes`` of the same JSONL ``error`` event: the class names along the "
+            "error's cause chain, outermost first (e.g. what a ``ProviderDiscoveryError`` was raised from)."
+        ),
+    )
     error_details: dict[str, JsonValue] = Field(
         default_factory=dict,
         description="The same event's structured ``details`` (e.g. a quota refusal's limit); empty when it has none",
@@ -1946,6 +1985,12 @@ class _CreateEventCapture(MutableModel):
             error_message_raw = event.get("message")
             self.error_message = (
                 error_message_raw.strip() if isinstance(error_message_raw, str) and error_message_raw.strip() else None
+            )
+            cause_error_classes_raw = event.get("cause_error_classes")
+            self.cause_error_classes = (
+                tuple(name for name in cause_error_classes_raw if isinstance(name, str))
+                if isinstance(cause_error_classes_raw, list)
+                else ()
             )
             error_details_raw = event.get("details")
             self.error_details = error_details_raw if isinstance(error_details_raw, dict) else {}
@@ -2111,14 +2156,24 @@ def _mngr_create_failure(
     A quota or email-verification refusal comes with the connector's own
     sentence for the person (the waitlist message, "N of M used", where the
     verification link went), so that sentence is the whole message and the
-    transcript moves to ``output_tail``; every other failure keeps the transcript
-    in the message, since nothing shorter names its cause.
+    transcript moves to ``output_tail``; an expired Imbue Cloud session gets the
+    sign-in-again sentence the same way. Every other failure keeps the
+    transcript in the message, since nothing shorter names its cause.
     """
     error_message = capture.error_message
     if capture.error_class in _ACCOUNT_REFUSAL_ERROR_CLASSES and error_message is not None:
         return MngrCommandError(
             error_message,
             error_class=capture.error_class,
+            cause_error_classes=capture.cause_error_classes,
+            error_details=capture.error_details,
+            output_tail=format_output_tail(stdout, stderr),
+        )
+    if _names_imbue_cloud_session_expired(capture.error_class, capture.cause_error_classes):
+        return MngrCommandError(
+            IMBUE_CLOUD_SIGN_IN_REQUIRED_MESSAGE,
+            error_class=capture.error_class,
+            cause_error_classes=capture.cause_error_classes,
             error_details=capture.error_details,
             output_tail=format_output_tail(stdout, stderr),
         )
@@ -2126,6 +2181,7 @@ def _mngr_create_failure(
     return MngrCommandError(
         f"mngr create failed (exit code {returncode}):\n{transcript}",
         error_class=capture.error_class,
+        cause_error_classes=capture.cause_error_classes,
         error_details=capture.error_details,
     )
 
@@ -3675,6 +3731,11 @@ class AgentCreator(MutableModel):
                 # A refusal of the account (the waitlist, an unverified email) is a
                 # correct outcome the creating page explains, not a fault to report.
                 logger.info("Create attempt {} was refused for the account: {}", create_attempt_id, e)
+            elif is_imbue_cloud_session_expired(e):
+                # The account's session can no longer be refreshed: the creating
+                # page asks for a fresh sign-in and retries, so this is not a
+                # fault for error reporting either.
+                logger.info("Create attempt {} needs the account to sign in again: {}", create_attempt_id, e)
             elif isinstance(e, CreatedWorkspaceTooNewError):
                 # The template is ahead of this build, which the creating page explains: not a fault to report.
                 logger.info("Create attempt {} made a workspace too new for this build: {}", create_attempt_id, e)
@@ -3695,6 +3756,11 @@ class AgentCreator(MutableModel):
             # The steps that did finish measured something real; only they are kept.
             self._record_progress_durations(launch_mode, tracker)
             error_kind = classify_create_attempt_error(repo_source, e)
+            error_text = (
+                IMBUE_CLOUD_SIGN_IN_REQUIRED_MESSAGE
+                if error_kind is CreateAttemptErrorKind.IMBUE_CLOUD_SIGN_IN_REQUIRED
+                else str(e)
+            )
             quota_refusal = quota_refusal_of(e)
             provider_remediation = provider_remediation_of(e)
             # Snapshot the failure (and the create attempt log's tail) into the
@@ -3703,7 +3769,7 @@ class AgentCreator(MutableModel):
             # FAILED can rely on the durable record already being terminal.
             self._mark_pending_create_attempt_failed(
                 cid_str,
-                error=str(e),
+                error=error_text,
                 error_kind=error_kind.value if error_kind is not None else None,
                 log_tail=log_sink.tail_lines(FAILED_CREATE_ATTEMPT_LOG_TAIL_MAX_LINES),
                 quota_refusal=quota_refusal,
@@ -3711,7 +3777,7 @@ class AgentCreator(MutableModel):
             )
             with self._lock:
                 self._statuses[cid_str] = AgentCreateAttemptStatus.FAILED
-                self._errors[cid_str] = str(e)
+                self._errors[cid_str] = error_text
                 if error_kind is not None:
                     self._error_kinds[cid_str] = error_kind
                 if quota_refusal is not None:
@@ -4174,12 +4240,14 @@ class AgentCreator(MutableModel):
         configure backups later -- and it never blocks the create call.
         """
         try:
-            # Structured quota and client-too-old refusals are deterministic
+            # Structured quota, client-too-old and expired-session refusals are deterministic
             # (retrying cannot succeed), so they are excluded from the retry
             # predicate and fall straight through to the notification below.
             for attempt in Retrying(
                 retry=retry_if_exception_type((BackupProvisioningError, ImbueCloudCliError))
-                & retry_if_not_exception_type((ImbueCloudQuotaExceededCliError, ImbueCloudClientTooOldCliError)),
+                & retry_if_not_exception_type(
+                    (ImbueCloudQuotaExceededCliError, ImbueCloudClientTooOldCliError, ImbueCloudSessionExpiredCliError)
+                ),
                 stop=stop_after_delay(self.backup_setup_retry_budget_seconds),
                 wait=wait_fixed(self.backup_setup_retry_wait_seconds),
                 reraise=True,

@@ -4,6 +4,7 @@ from typing import Final
 
 from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import MngrError
+from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
 
 
 class ImbueCloudError(MngrError):
@@ -36,6 +37,21 @@ class ImbueCloudAuthError(ImbueCloudError, HostAuthenticationError):
 
     def __init__(self, message: str) -> None:
         ImbueCloudError.__init__(self, message)
+
+
+class ImbueCloudSessionExpiredError(ImbueCloudAuthError):
+    """Raised when an account's stored session can no longer be used, so the account must sign in again.
+
+    The session is missing, holds no refresh token, or the connector refused
+    its refresh token (expired, revoked, or unknown to the auth backend).
+    Distinct from its parent so callers can prompt a fresh sign-in without
+    reading the message: an access token the connector rejected says nothing
+    about the refresh token, so that stays a plain ``ImbueCloudAuthError``.
+    """
+
+    def __init__(self, message: str, account: ImbueCloudAccount) -> None:
+        super().__init__(message)
+        self.account = account
 
 
 class ImbueCloudDeviceCodeRefusedError(ImbueCloudAuthError):

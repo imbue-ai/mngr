@@ -32,6 +32,7 @@ import { SETTING_UP_LINE, SETTING_UP_LONG_LINE, creationHeading, firstNameOf } f
 import { firstRunCover } from "../../models/firstRunCover";
 import { ProgressDisplay } from "../../models/progress";
 import { postWelcomeChatLanding } from "../../models/welcomeChat";
+import { webLogin } from "../../models/webLogin";
 import { welcomeChatArrival } from "../../models/welcomeChatArrival";
 import { askComputer } from "../../platform/adapter";
 import { getPlatform } from "../../platform/current";
@@ -39,6 +40,7 @@ import type { CreateStep } from "../../platform/lifecycle/creation";
 import { updateAppActions } from "../components/ErrorDisplay";
 import { Spinner } from "../components/Spinner";
 import { createFormModal } from "./CreatePage";
+import { signInOutcome } from "./create/sign-in-gate";
 import { CreateFailure } from "./create/CreateFailure";
 import { firstRunWelcome, settingUpStatus } from "./create/FirstRunWelcome";
 
@@ -46,6 +48,9 @@ import { firstRunWelcome, settingUpStatus } from "./create/FirstRunWelcome";
 const FAILURE_LOG_MAX_LINES = 1000;
 /** How far from the log's end the reader may be and still count as reading its end. */
 const LOG_PIN_SLACK_PX = 4;
+/** What the browser sign-in says when a failed create waits on it. */
+export const SIGN_IN_TO_RETRY_MESSAGE =
+  "Your Imbue sign-in has expired. Sign in again, and your workspace will be created as you asked.";
 /** The column a failure or a notice is read in, under the heading. */
 const NOTICE_COLUMN_CLASS = "mt-[60px] w-full max-w-[720px] text-primary";
 
@@ -71,6 +76,10 @@ interface CreatingState {
   pinnedLogLineCount: number;
   isActionPending: boolean;
   isRetryFormOpen: boolean;
+  /** Whether the retry form creates as soon as it has loaded the attempt: the sign-in it waited on has landed. */
+  isRetryCreatedOnOpen: boolean;
+  /** Whether a sign-in this page asked for, so the failed create can be retried, is still under way. */
+  isAwaitingSignInForRetry: boolean;
   /** The retry form runs the attempt on this computer ("Run on this computer"). */
   isRetryRunHere: boolean;
   /** The run-here form also turns Imbue Cloud backups and sharing off: the account can't use Imbue Cloud at all. */
@@ -135,6 +144,8 @@ function freshState(createAttemptId: string): CreatingState {
     pinnedLogLineCount: 0,
     isActionPending: false,
     isRetryFormOpen: false,
+    isRetryCreatedOnOpen: false,
+    isAwaitingSignInForRetry: false,
     isRetryRunHere: false,
     isRetryImbueCloudRefused: false,
     discard: null,
@@ -288,8 +299,10 @@ export const CreatingPage: m.ClosureComponent = () => {
       id: "creating-retry-form",
       onClose: () => {
         state.isRetryFormOpen = false;
+        state.isRetryCreatedOnOpen = false;
       },
       retryId: state.createAttemptId,
+      isCreatedOnOpen: state.isRetryCreatedOnOpen,
       initialPreset: state.isRetryRunHere ? "local" : undefined,
       isImbueCloudRefused: state.isRetryImbueCloudRefused,
       backdrop: "wash",
@@ -298,6 +311,37 @@ export const CreatingPage: m.ClosureComponent = () => {
         m.route.set(`/creating/${operationId}`);
       },
     });
+  }
+
+  /** Sign in again for a create that failed on an expired session; the retry goes out once the sign-in lands. */
+  function signInToRetry(): void {
+    state.isAwaitingSignInForRetry = true;
+    void webLogin.start(SIGN_IN_TO_RETRY_MESSAGE);
+  }
+
+  /**
+   * Settle the sign-in the retry waits on; the page calls this on every
+   * update. Once it lands, the retry form opens prefilled and creates on its
+   * own; a sign-in closed without signing in leaves the failure as it was.
+   */
+  function syncSignInToRetry(): void {
+    if (!state.isAwaitingSignInForRetry) return;
+    // Only the flow's own verdict settles it: the page has no accounts-frame signal of its own.
+    switch (signInOutcome(webLogin.state, false)) {
+      case "signed-in":
+        state.isAwaitingSignInForRetry = false;
+        webLogin.noteSignedIn();
+        webLogin.dismiss();
+        state.isRetryCreatedOnOpen = true;
+        openRetryForm(false);
+        m.redraw();
+        return;
+      case "abandoned":
+        state.isAwaitingSignInForRetry = false;
+        return;
+      case "pending":
+        return;
+    }
   }
 
   function openRetryForm(isRunHere: boolean, isImbueCloudRefused = false): void {
@@ -309,7 +353,8 @@ export const CreatingPage: m.ClosureComponent = () => {
   /**
    * A failed attempt's ways forward, the sure fix first: Update Imbue Studio,
    * Run on this computer, Retry (which works only once the cause is dealt
-   * with), then Dismiss, and Discard where the attempt made its workspace. A
+   * with; "Sign in and retry" for a create whose account must sign in again),
+   * then Dismiss, and Discard where the attempt made its workspace. A
    * non-empty `retryUnavailableReason` holds Retry, disabled with the reason
    * on hover; nothing in the row is emphasized then, since a disabled answer
    * never leads.
@@ -322,11 +367,13 @@ export const CreatingPage: m.ClosureComponent = () => {
     const retry: ErrorAction[] = copy.isRetryOffered && capabilities.hasComputer
       ? [
           {
-            label: retryLabel(capabilities),
+            label: copy.isSignInRequired ? "Sign in and retry" : retryLabel(capabilities),
             isDisabled: isRetryHeld,
             tooltip: isRetryHeld ? retryUnavailableReason : undefined,
             onclick: () => {
-              if (!isRetryHeld) openRetryForm(false);
+              if (isRetryHeld) return;
+              if (copy.isSignInRequired) signInToRetry();
+              else openRetryForm(false);
             },
           },
         ]
@@ -626,6 +673,9 @@ export const CreatingPage: m.ClosureComponent = () => {
     onbeforeupdate(vnode) {
       const createAttemptId = attemptIdOf(vnode);
       if (createAttemptId !== state.createAttemptId) loadAttempt(createAttemptId, false);
+    },
+    onupdate() {
+      syncSignInToRetry();
     },
     onremove() {
       stopWatching();

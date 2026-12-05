@@ -260,7 +260,7 @@ def on_error(
         case OutputFormat.JSONL:
             error_data: dict[str, Any] = {"message": error_msg}
             if exc is not None:
-                error_data["error_class"] = type(exc).__name__
+                error_data.update(_error_class_fields(exc))
             write_event_line("error", error_data)
         case OutputFormat.JSON:
             # JSON mode: errors collected and shown in final output
@@ -280,17 +280,43 @@ def emit_error_event(error: BaseException, output_format: OutputFormat | None) -
     exception handler so every command surfaces a structured
     ``{"event": "error", "error_class": ..., "message": ...}`` line in
     ``--format jsonl`` mode -- letting callers (e.g. minds) branch on the
-    exception *type* without parsing human-formatted error text. An error with
-    structured facts of its own (``MngrError.event_details``) carries them
-    under ``details``.
+    exception *type* without parsing human-formatted error text. An error
+    raised ``from`` another also carries ``cause_error_classes``, the class
+    names along its ``__cause__`` chain, outermost first: a wrapper such as
+    ``ProviderDiscoveryError`` names where a failure happened, and the cause
+    names what it was. An error with structured facts of its own
+    (``MngrError.event_details``) carries them under ``details``.
     """
     if output_format is not OutputFormat.JSONL:
         return
-    event: dict[str, Any] = {"error_class": type(error).__name__, "message": str(error)}
+    event: dict[str, Any] = {"message": str(error), **_error_class_fields(error)}
     details = error.event_details() if isinstance(error, MngrError) else {}
     if details:
         event["details"] = dict(details)
     write_event_line("error", event)
+
+
+@pure
+def _error_class_fields(error: BaseException) -> dict[str, Any]:
+    """The ``error_class`` of a JSONL ``error`` event, plus ``cause_error_classes`` when ``error`` has a cause."""
+    fields: dict[str, Any] = {"error_class": type(error).__name__}
+    cause_error_classes = _cause_error_class_names(error)
+    if cause_error_classes:
+        fields["cause_error_classes"] = cause_error_classes
+    return fields
+
+
+@pure
+def _cause_error_class_names(error: BaseException) -> list[str]:
+    """The class names along ``error``'s explicit ``__cause__`` chain, outermost first (``error`` itself excluded)."""
+    names: list[str] = []
+    seen_ids = {id(error)}
+    cause = error.__cause__
+    while cause is not None and id(cause) not in seen_ids:
+        seen_ids.add(id(cause))
+        names.append(type(cause).__name__)
+        cause = cause.__cause__
+    return names
 
 
 @pure

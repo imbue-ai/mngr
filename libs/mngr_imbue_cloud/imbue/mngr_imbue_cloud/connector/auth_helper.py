@@ -25,6 +25,7 @@ from imbue.mngr_imbue_cloud.connector.session_store import require_session
 from imbue.mngr_imbue_cloud.data_types import AuthSession
 from imbue.mngr_imbue_cloud.data_types import SessionIdentityRefresh
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
 from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 
@@ -87,11 +88,15 @@ def _refresh_locked(
     ``connector.token_refresh`` tracer span.
     """
     if session.refresh_token is None:
-        raise ImbueCloudAuthError(
+        raise ImbueCloudSessionExpiredError(
             f"No refresh token stored for {session.email!s}. "
-            f"Run `mngr imbue_cloud auth signin --account {session.email}` again."
+            f"Run `mngr imbue_cloud auth signin --account {session.email}` again.",
+            session.email,
         )
-    refreshed = client.auth_refresh_session(session.refresh_token)
+    try:
+        refreshed = client.auth_refresh_session(session.refresh_token)
+    except ImbueCloudAuthError as exc:
+        raise ImbueCloudSessionExpiredError(f"Refresh rejected by connector: {exc}", session.email) from exc
     if refreshed.get("status") not in (None, "OK"):
         # Every session error answers status "ERROR"; the message is what names
         # a revoked or theft-detected session.
@@ -100,8 +105,9 @@ def _refresh_locked(
             refreshed.get("status"),
             refreshed.get("message"),
         )
-        raise ImbueCloudAuthError(
-            f"Refresh rejected by connector: {refreshed.get('message') or refreshed.get('status')}"
+        raise ImbueCloudSessionExpiredError(
+            f"Refresh rejected by connector: {refreshed.get('message') or refreshed.get('status')}",
+            session.email,
         )
     # The connector wraps the tokens in a ``SessionTokens`` body
     # (``{status, tokens: {access_token, refresh_token}}``). Older test
@@ -147,9 +153,10 @@ def force_refresh(
     """
     session = store.load_by_account(account)
     if session is None:
-        raise ImbueCloudAuthError(
+        raise ImbueCloudSessionExpiredError(
             f"No imbue_cloud session for account {account!s}. "
-            f"Run `mngr imbue_cloud auth signin --account {account}` first."
+            f"Run `mngr imbue_cloud auth signin --account {account}` first.",
+            account,
         )
     with _refresh_lock(store.sessions_dir, session.user_id):
         # Re-load after acquiring the lock: another process may have just
@@ -159,9 +166,10 @@ def force_refresh(
         # avoids the race.
         latest = store.load_by_account(account)
         if latest is None:
-            raise ImbueCloudAuthError(
+            raise ImbueCloudSessionExpiredError(
                 f"No imbue_cloud session for account {account!s} after lock acquisition. "
-                f"Was the session removed concurrently?"
+                f"Was the session removed concurrently?",
+                account,
             )
         return _refresh_locked(store, client, latest)
 
@@ -173,16 +181,17 @@ def get_active_token(
 ) -> SecretStr:
     """Return a fresh access token for ``account``, refreshing if needed.
 
-    Raises ``ImbueCloudAuthError`` if no session exists or the connector
-    refuses the refresh; a connector that cannot be reached raises
+    Raises ``ImbueCloudSessionExpiredError`` if no session exists or the
+    connector refuses the refresh; a connector that cannot be reached raises
     ``ImbueCloudUnreachableError`` and any other refresh failure
     ``ImbueCloudConnectorError`` (see ``auth_refresh_session``).
     """
     session = store.load_by_account(account)
     if session is None:
-        raise ImbueCloudAuthError(
+        raise ImbueCloudSessionExpiredError(
             f"No imbue_cloud session for account {account!s}. "
-            f"Run `mngr imbue_cloud auth signin --account {account}` first."
+            f"Run `mngr imbue_cloud auth signin --account {account}` first.",
+            account,
         )
     if not store.is_access_token_near_expiry(session):
         return session.access_token
@@ -193,9 +202,10 @@ def get_active_token(
     with _refresh_lock(store.sessions_dir, session.user_id):
         latest = store.load_by_account(account)
         if latest is None:
-            raise ImbueCloudAuthError(
+            raise ImbueCloudSessionExpiredError(
                 f"No imbue_cloud session for account {account!s} after lock acquisition. "
-                f"Was the session removed concurrently?"
+                f"Was the session removed concurrently?",
+                account,
             )
         if not store.is_access_token_near_expiry(latest):
             return latest.access_token

@@ -24,8 +24,9 @@ import {
   withCapabilities,
   withMindsNative,
 } from "../../testing";
+import { webLogin } from "../../models/webLogin";
 import { ShellState } from "../shell/shell-state";
-import { CreatingPage } from "./CreatingPage";
+import { CreatingPage, SIGN_IN_TO_RETRY_MESSAGE } from "./CreatingPage";
 import { CreateFailure } from "./create/CreateFailure";
 
 /** What the page puts on screen, with its components rendered through. */
@@ -417,6 +418,46 @@ describe("CreatingPage", () => {
     logHooks().onupdate({ dom: element });
     expect(element.scrollTop).toBe(800);
     (page.onremove as () => void).call(page);
+  });
+
+  it("offers a sign-in for a create whose session expired, then retries it as asked once the sign-in lands", async () => {
+    const startSignIn = vi.spyOn(webLogin, "start").mockImplementation(async () => {
+      webLogin.state = "waiting";
+    });
+    vi.spyOn(webLogin, "dismiss").mockImplementation(() => {
+      webLogin.state = "idle";
+    });
+    const { page, render } = await mountRecord(
+      "create-attempt-x",
+      recordWith("create-attempt-x", {
+        error_kind: "IMBUE_CLOUD_SIGN_IN_REQUIRED",
+        error: "Your Imbue sign-in has expired. Sign in again to continue.",
+      }),
+    );
+    const update = (): void => (page.onupdate as () => void).call(page);
+    expect(allText(shownById(render(), "error-message"))).toContain("Your Imbue sign-in has expired.");
+    expect([...failureActions(render()).keys()]).toEqual(["Sign in and retry", "Dismiss"]);
+
+    failureActions(render()).get("Sign in and retry")?.onclick();
+    await vi.waitFor(() => expect(startSignIn).toHaveBeenCalledWith(SIGN_IN_TO_RETRY_MESSAGE));
+
+    // Still signing in: the retry form waits.
+    update();
+    expect(retryFormAttrs(render())).toBeUndefined();
+
+    webLogin.state = "done";
+    update();
+
+    expect(retryFormAttrs(render())).toMatchObject({ retryId: "create-attempt-x", isCreatedOnOpen: true });
+    expect(webLogin.state).toBe("idle");
+  });
+
+  it("keeps a plain Retry, which waits for the user to submit, for a failure that does not need a sign-in", async () => {
+    const { render } = await mountRecord("create-attempt-y", failedRecord("create-attempt-y"));
+
+    failureActions(render()).get("Retry")?.onclick();
+
+    expect(retryFormAttrs(render())).toMatchObject({ retryId: "create-attempt-y", isCreatedOnOpen: false });
   });
 
   it("picks up the attempt the route now names instead of keeping the first one", async () => {

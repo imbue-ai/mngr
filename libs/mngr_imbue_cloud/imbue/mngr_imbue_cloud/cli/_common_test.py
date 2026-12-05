@@ -1,11 +1,48 @@
 import json
 
+import click
 import pytest
+from click.testing import CliRunner
 
 from imbue.mngr_imbue_cloud.cli._common import handle_imbue_cloud_errors
 from imbue.mngr_imbue_cloud.errors import GRANTS_REFUSED_CODE
+from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudPlanRefusedError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudShareRefusedError
+from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
+
+
+def _error_body_of_a_command_raising(error: ImbueCloudError) -> dict[str, object]:
+    @click.command()
+    @handle_imbue_cloud_errors
+    def failing() -> None:
+        raise error
+
+    result = CliRunner().invoke(failing, [])
+    assert result.exit_code == 1
+    return json.loads(result.stderr)
+
+
+def test_a_session_expired_error_reports_its_code_and_account() -> None:
+    """minds asks for a fresh sign-in on this body, keyed off ``error_class`` and naming ``account``."""
+    body = _error_body_of_a_command_raising(
+        ImbueCloudSessionExpiredError("Refresh rejected by connector: UNAUTHORISED", ImbueCloudAccount("a@b.com"))
+    )
+
+    assert body == {
+        "error": "Refresh rejected by connector: UNAUTHORISED",
+        "error_class": "ImbueCloudSessionExpiredError",
+        "code": "session_expired",
+        "account": "a@b.com",
+    }
+
+
+def test_a_plain_auth_error_carries_no_session_expired_code() -> None:
+    body = _error_body_of_a_command_raising(ImbueCloudAuthError("Unauthenticated (401): no"))
+
+    assert body == {"error": "Unauthenticated (401): no", "error_class": "ImbueCloudAuthError"}
 
 
 @handle_imbue_cloud_errors

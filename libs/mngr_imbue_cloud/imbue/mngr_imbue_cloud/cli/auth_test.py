@@ -981,6 +981,21 @@ def test_sigterm_while_holding_the_listener_lease_still_releases_it() -> None:
     assert signal.getsignal(signal.SIGTERM) == handler_before
 
 
+@pytest.mark.parametrize("command", ["is-verified", "resend-verification"])
+def test_verification_commands_report_a_missing_session_as_session_expired(command: str, temp_host_dir: Path) -> None:
+    """minds asks for a fresh sign-in on this body rather than reporting the verification check as failed."""
+    get_or_create_profile_dir(temp_host_dir)
+    result = CliRunner().invoke(
+        auth, [command, "--account", "nobody@example.com", "--connector-url", "http://127.0.0.1:9"]
+    )
+
+    assert result.exit_code == 1
+    error_body = json.loads(result.stderr[result.stderr.index("{") :])
+    assert error_body["error_class"] == "ImbueCloudSessionExpiredError"
+    assert error_body["code"] == "session_expired"
+    assert error_body["account"] == "nobody@example.com"
+
+
 @pytest.mark.parametrize(
     "send_answer",
     [

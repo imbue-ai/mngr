@@ -60,6 +60,7 @@ from imbue.minds.desktop_client.dek_store import convert_legacy_password_files
 from imbue.minds.desktop_client.forward_identity import ForwardIdentityPublisher
 from imbue.minds.desktop_client.imbue_cloud_cli import AuthRefreshOutcome
 from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_AUTH_ERROR_CLASS
+from imbue.minds.desktop_client.imbue_cloud_cli import IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import SharedWithMeMatchCliInfo
@@ -98,11 +99,10 @@ _DISCOVERY_POLL_SECONDS = 2.0
 # so a wedged pass cannot stall shutdown indefinitely; it matches the root
 # concurrency group's own shutdown budget.
 _STOP_WAIT_TIMEOUT_SECONDS = 10.0
-# Discovery error type names that mean an account instance's session no longer
-# authenticates: the plugin's own auth error (what its discovery raises on an
-# expired or revoked session) and mngr's not-authorized provider errors.
+# Discovery error type names that mean an account instance's session may no
+# longer authenticate; a forced refresh settles whether it is dead.
 SESSION_EXPIRED_ERROR_TYPE_NAMES: Final[frozenset[str]] = frozenset(
-    {IMBUE_CLOUD_AUTH_ERROR_CLASS, *PROVIDER_AUTHORIZATION_ERROR_TYPE_NAMES}
+    {IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS, IMBUE_CLOUD_AUTH_ERROR_CLASS, *PROVIDER_AUTHORIZATION_ERROR_TYPE_NAMES}
 )
 # A refresh that succeeded leaves the errored snapshot in place until the
 # bounced observe child reports again, so the same account is not re-refreshed
@@ -557,7 +557,7 @@ class WorkspaceSyncScheduler(MutableModel):
         and whose forced refresh the connector refuses; returns the retired user ids.
 
         A transient refresh failure leaves the account active: only the plugin's
-        own auth error proves the session dead. A successful refresh bounces
+        session-expired error proves the session dead. A successful refresh bounces
         discovery so the errored snapshot is replaced. An account with a
         workspace create in flight on one of its providers is skipped (not
         even refreshed); the refresh cooldown retries it on a later pass.

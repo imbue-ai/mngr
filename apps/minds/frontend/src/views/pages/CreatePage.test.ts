@@ -752,6 +752,18 @@ describe("CreatePage's hold on storage of the user's own", () => {
   });
 });
 
+describe("CreatePage opened to retry after a sign-in", () => {
+  it("creates on its own once a retry's prefill is in place, when asked to", async () => {
+    const defaults = createFormDefaults({
+      selected_launch_mode: "LIMA",
+      prefill: retryPrefill({ launch_mode: "LIMA", docker_runtime: "", backup_provider: "CONFIGURE_LATER" }),
+    });
+    const { requests } = await loadedPage({ mode: "embedded", retryId: "create-attempt-1", isCreatedOnOpen: true }, defaults);
+
+    expect(requests.slice(1)).toEqual(["/api/v1/workspaces"]);
+  });
+});
+
 describe("createFormModal", () => {
   it("carries a close control wired to the host, so the backdrop is not the only way out", () => {
     let closes = 0;

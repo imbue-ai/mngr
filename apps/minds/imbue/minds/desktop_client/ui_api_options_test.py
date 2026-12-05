@@ -39,6 +39,7 @@ from imbue.mngr.primitives import DiscoveredHostSize
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr_forward.ssh_tunnel import RemoteSSHInfo
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 
 _AGENT_ID = "agent-" + "a" * 32
 _HOST_ID = "host-" + "f" * 32
@@ -303,13 +304,14 @@ def test_options_data_flags_stale_and_leased_workspaces(tmp_path: Path) -> None:
     assert data["color"] == DEFAULT_WORKSPACE_COLOR
 
 
-def test_options_data_tells_an_expired_imbue_cloud_sign_in_apart(tmp_path: Path) -> None:
+@pytest.mark.parametrize("error_type_name", [ImbueCloudSessionExpiredError.__name__, ImbueCloudAuthError.__name__])
+def test_options_data_tells_an_expired_imbue_cloud_sign_in_apart(tmp_path: Path, error_type_name: str) -> None:
     resolver = _OptionsSeededResolver(
         url_by_agent_and_service={_AGENT_ID: {}},
         display_info_by_agent_id={
             _AGENT_ID: AgentDisplayInfo(agent_name="leased", host_id=_HOST_ID, provider_name="imbue_cloud_alice")
         },
-        error_type_by_provider={"imbue_cloud_alice": ImbueCloudAuthError.__name__},
+        error_type_by_provider={"imbue_cloud_alice": error_type_name},
     )
     client, _app, _auth_store = build_desktop_client_for_test(
         tmp_path, is_authenticated=True, backend_resolver=resolver

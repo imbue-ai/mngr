@@ -676,8 +676,9 @@ class ImbueCloudConnectorClient(MutableModel):
         retried.
 
         ``ImbueCloudAuthError`` is reserved for the connector refusing the
-        refresh (401/403): callers such as minds' expired-session detection
-        sign the account out on that class, so an unreachable connector raises
+        refresh (401/403): the refresh helper turns it into
+        ``ImbueCloudSessionExpiredError``, which callers such as minds sign the
+        account out on, so an unreachable connector raises
         ``ImbueCloudUnreachableError`` and any other status
         ``ImbueCloudConnectorError`` instead.
         """

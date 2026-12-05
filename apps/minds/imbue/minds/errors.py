@@ -76,6 +76,7 @@ class MngrCommandError(MindError):
         message: str,
         *,
         error_class: str | None = None,
+        cause_error_classes: tuple[str, ...] = (),
         error_details: Mapping[str, JsonValue] | None = None,
         output_tail: str | None = None,
     ) -> None:
@@ -84,6 +85,10 @@ class MngrCommandError(MindError):
         # event when available (e.g. ``FastPathUnavailableError``). Lets callers
         # branch on the failure *type* without matching human-formatted text.
         self.error_class = error_class
+        # The class names along that exception's cause chain, outermost first,
+        # from the same event: what a wrapper such as ``ProviderDiscoveryError``
+        # was raised from.
+        self.cause_error_classes = cause_error_classes
         # The same event's ``details``: the structured facts some errors carry
         # (a quota refusal's entitlement and limit), empty when there are none.
         self.error_details: Mapping[str, JsonValue] = error_details if error_details is not None else {}

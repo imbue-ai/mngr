@@ -21,6 +21,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCl
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudRecordFormatTooNewCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSealedBlobsChangedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSealedBlobsRefusedCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSessionExpiredCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudShareRefusedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudWebLoginIncompleteCliError
@@ -31,6 +32,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import _ACCOUNTS_URL_SUBPROCESS_
 from imbue.minds.desktop_client.imbue_cloud_cli import _CONNECTOR_URL_SUBPROCESS_ENV
 from imbue.minds.desktop_client.imbue_cloud_cli import _parse_stderr_error_message
 from imbue.minds.desktop_client.imbue_cloud_cli import classify_incomplete_web_login
+from imbue.minds.desktop_client.imbue_cloud_cli import is_plugin_auth_failure
 from imbue.minds.desktop_client.supertokens_routes import _WEB_LOGIN_FLOW_TTL_SECONDS
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.testing import RecordingMngrCaller
@@ -822,13 +824,24 @@ def test_auth_refresh_outcome_reports_a_refreshed_session() -> None:
     assert cli.auth_refresh_outcome("alice@example.com") is AuthRefreshOutcome.REFRESHED
 
 
-def test_auth_refresh_outcome_reports_a_dead_session_only_on_the_plugins_auth_error_class() -> None:
-    """Only the plugin's own auth error proves the session dead; every other failure is transient."""
+def test_auth_refresh_outcome_reports_a_dead_session_only_on_the_plugins_session_expired_error_class() -> None:
+    """Only the plugin's session-expired error proves the session dead; every other failure is transient."""
     dead_body = json.dumps(
-        {"error": "Refresh rejected by connector: UNAUTHORISED", "error_class": "ImbueCloudAuthError"}
+        {
+            "error": "Refresh rejected by connector: UNAUTHORISED",
+            "error_class": "ImbueCloudSessionExpiredError",
+            "code": "session_expired",
+            "account": "alice@example.com",
+        }
     )
     dead_cli, _ = _cli_with_result(MngrCallResult(returncode=1, stdout="", stderr=f"some log line\n{dead_body}\n"))
     assert dead_cli.auth_refresh_outcome("alice@example.com") is AuthRefreshOutcome.SESSION_DEAD
+
+    malformed_body = json.dumps(
+        {"error": "Refresh response missing access_token", "error_class": "ImbueCloudAuthError"}
+    )
+    malformed_cli, _ = _cli_with_result(MngrCallResult(returncode=1, stdout="", stderr=malformed_body))
+    assert malformed_cli.auth_refresh_outcome("alice@example.com") is AuthRefreshOutcome.TRANSIENT_FAILURE
 
     unreachable_body = json.dumps(
         {
@@ -1004,6 +1017,50 @@ def test_resize_machine_raises_the_typed_quota_error_on_the_connectors_structure
         cli.resize_machine("owner@example.com", "host-" + "a" * 32, target_memory_units=32, target_disk_gb=None)
 
     assert "active machine units limit is 16" in str(exc_info.value)
+
+
+def test_a_session_expired_failure_raises_the_typed_error_naming_the_account() -> None:
+    body = json.dumps(
+        {
+            "error": "Refresh rejected by connector: Session missing in db or has expired",
+            "error_class": "ImbueCloudSessionExpiredError",
+            "code": "session_expired",
+            "account": "alice@example.com",
+        },
+        indent=2,
+    )
+    cli, _ = _cli_with_result(MngrCallResult(returncode=1, stdout="", stderr=f"a log line\n{body}\n"))
+
+    with pytest.raises(ImbueCloudSessionExpiredCliError) as exc_info:
+        cli.list_hosts("alice@example.com")
+
+    assert exc_info.value.account == "alice@example.com"
+    assert "Session missing in db or has expired" in str(exc_info.value)
+
+
+def test_a_plain_auth_failure_is_not_the_session_expired_error() -> None:
+    body = json.dumps({"error": "Unauthenticated (401): no", "error_class": "ImbueCloudAuthError"})
+    cli, _ = _cli_with_result(MngrCallResult(returncode=1, stdout="", stderr=body))
+
+    with pytest.raises(ImbueCloudCliError) as exc_info:
+        cli.list_hosts("alice@example.com")
+
+    assert not isinstance(exc_info.value, ImbueCloudSessionExpiredCliError)
+
+
+def test_is_plugin_auth_failure_recognizes_only_the_plain_auth_error_class() -> None:
+    plain = ImbueCloudCliError("auth is-verified failed: Unauthenticated (401)")
+    plain.stderr = "a log line\n" + json.dumps(
+        {"error": "Unauthenticated (401)", "error_class": "ImbueCloudAuthError"}
+    )
+    other = ImbueCloudCliError("auth is-verified failed: Connector error 502")
+    other.stderr = json.dumps({"error": "Connector error 502", "error_class": "ImbueCloudConnectorError"})
+    crashed = ImbueCloudCliError("auth is-verified failed (exit 1)")
+    crashed.stderr = "Traceback (most recent call last)"
+
+    assert is_plugin_auth_failure(plain)
+    assert not is_plugin_auth_failure(other)
+    assert not is_plugin_auth_failure(crashed)
 
 
 def test_list_shared_with_me_parses_the_listing_and_runs_under_the_account() -> None:

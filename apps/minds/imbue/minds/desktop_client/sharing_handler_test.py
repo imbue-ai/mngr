@@ -27,6 +27,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudEmailNotVerifiedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudQuotaExceededCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSessionExpiredCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import InvitationOutcomeCliEntry
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import UserIdentityCliInfo
@@ -74,6 +75,7 @@ from imbue.minds.desktop_client.testing import workspace_route_requests
 from imbue.minds.desktop_client.workspace_routes import NEWER_WORKSPACE_SENTENCE
 from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
 from imbue.minds.desktop_client.workspace_routes import bind_workspace_routes
+from imbue.minds.errors import WorkspaceSyncError
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
@@ -227,10 +229,40 @@ def test_parse_grants_toml_reads_a_document_written_before_users_existed() -> No
 def test_describe_connector_failure_reports_an_expired_session() -> None:
     # Not "signed out": the account is still in this device's credential list,
     # so the app goes on showing it as signed in.
-    exc = ImbueCloudCliError("shares create failed: Refresh rejected by connector: Session missing in db")
+    exc = ImbueCloudSessionExpiredCliError(
+        "shares create failed: Refresh rejected by connector: Session missing in db"
+    )
     message = describe_connector_failure(exc)
     assert message == "Your Imbue Cloud session has expired. You may need to log out and log in again."
     assert "signed out" not in message
+
+
+def test_describe_connector_failure_reports_an_expired_session_wrapped_by_the_caller() -> None:
+    cli_error = ImbueCloudSessionExpiredCliError("sync records push: Refresh rejected by connector: UNAUTHORISED")
+    wrapped = WorkspaceSyncError(f"could not push the association to the connector: {cli_error}")
+    wrapped.__cause__ = cli_error
+    assert describe_connector_failure(wrapped) == (
+        "Your Imbue Cloud session has expired. You may need to log out and log in again."
+    )
+
+
+def test_describe_connector_failure_reports_a_rejected_access_token_as_an_expired_session() -> None:
+    exc = ImbueCloudCliError("shares create failed: Unauthenticated (401): try refresh token")
+    exc.stderr = json.dumps(
+        {"error": "Unauthenticated (401): try refresh token", "error_class": "ImbueCloudAuthError"}
+    )
+    assert describe_connector_failure(exc) == (
+        "Your Imbue Cloud session has expired. You may need to log out and log in again."
+    )
+
+
+def test_describe_connector_failure_reports_an_unverified_email_relayed_in_a_plain_auth_failure() -> None:
+    message = 'Unauthenticated (401): {"detail":"Email not verified"}'
+    exc = ImbueCloudCliError(f"sync records push failed: {message}")
+    exc.stderr = json.dumps({"error": message, "error_class": "ImbueCloudAuthError"})
+    assert describe_connector_failure(exc) == (
+        "Imbue Cloud has not verified this account's email address. Verify it, then retry."
+    )
 
 
 def test_describe_connector_failure_reports_an_unverified_email() -> None:
@@ -572,7 +604,7 @@ def test_connector_failure_error_reads_a_plan_refusal_as_the_waitlist_or_the_sha
 def test_connector_failure_error_reads_an_expired_session_as_a_sign_in_to_renew() -> None:
     failure = connector_failure_error(
         "Could not publish this workspace",
-        ImbueCloudCliError("Refresh rejected by connector: Session missing in db or has expired"),
+        ImbueCloudSessionExpiredCliError("Refresh rejected by connector: Session missing in db or has expired"),
     )
 
     assert failure.reason == SharingFailureReason.SIGN_IN_EXPIRED

@@ -68,6 +68,8 @@ export interface CreatePageAttrs {
   initialPreset?: PresetName;
   /** Prefill from an interrupted / failed attempt's record (the page reads `?retry=` instead). */
   retryId?: string;
+  /** Create as soon as the retry prefill is in place: the user has already asked for this create. */
+  isCreatedOnOpen?: boolean;
   /** The window's account can't use Imbue Cloud (e.g. the waitlist, a suspended account): Imbue backups and sharing open off. */
   isImbueCloudRefused?: boolean;
   /** Embedded mode's outcome: called with the new attempt's operation id instead of routing. */
@@ -864,6 +866,9 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
           // cannot open on the selection it does not show.
           if (isDeviceWindow() && model.selectedPreset === "remote") {
             selectPreset("local");
+          }
+          if (attrs.isCreatedOnOpen === true && defaults.prefill !== null && model.retryUnavailableReason === "") {
+            createNow(true);
           }
           m.redraw();
         })

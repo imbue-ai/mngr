@@ -29,6 +29,8 @@ export interface FailureCopy {
   /** This version is too old for Imbue Cloud, or for the template of the workspace the create made, and the app
    * has an updater: updating Imbue Studio is a way forward. */
   isUpdateOffered: boolean;
+  /** The account's Imbue Cloud sign-in has expired, so Retry signs in again first. */
+  isSignInRequired: boolean;
   /** The create made its workspace before it failed, so removing the workspace is a way forward. */
   isDiscardOffered: boolean;
 }
@@ -128,6 +130,7 @@ function causeCopy(
     isRunHereOffered: false,
     isImbueCloudUnusable: false,
     isUpdateOffered: false,
+    isSignInRequired: false,
     isDiscardOffered: false,
     ...ways,
   });
@@ -190,6 +193,11 @@ function causeCopy(
         `${couldNot} Verify your email before creating a workspace on Imbue Cloud: *click the link in the ` +
           `verification email Imbue Cloud sent you (check your spam folder too), then select ${retry}*${orRunHere}`,
         { isRunHereOffered: isRunHere, isImbueCloudUnusable: true },
+      );
+    case "IMBUE_CLOUD_SIGN_IN_REQUIRED":
+      return copyOf(
+        `${couldNot} Your Imbue sign-in has expired. *Sign in again*, and it will be created as you asked.`,
+        { isSignInRequired: true },
       );
     case "ACCOUNT_SUSPENDED":
       return copyOf(

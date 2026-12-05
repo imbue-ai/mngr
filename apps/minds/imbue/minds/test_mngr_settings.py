@@ -815,12 +815,12 @@ def _streaming_discovery(
 def test_a_refused_session_refresh_reaches_the_sync_pass_through_a_real_observe_stream(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The plugin's auth error survives the observe boundary with the type name the sync pass matches.
+    """The plugin's session-expired error survives the observe boundary with the type name the sync pass matches.
 
     A materialized account block whose ``connector_url`` is a loopback server that
     refuses the refresh (the connector's ``200 {"status": "ERROR"}``) makes the real
     ``mngr observe`` child's imbue_cloud poll raise the plugin's own
-    ``ImbueCloudAuthError``; its error snapshot is consumed by the real envelope
+    ``ImbueCloudSessionExpiredError``; its error snapshot is consumed by the real envelope
     consumer into the resolver, and the pass that reads the resolver retires the
     account once the plugin (the fake here) reports the refresh refused.
     """
@@ -868,7 +868,7 @@ def test_a_refused_session_refresh_reaches_the_sync_pass_through_a_real_observe_
             assert error is not None, f"no error snapshot for {instance}; observe stderr:\n{stderr_path.read_text()}"
 
         assert error.type_name in SESSION_EXPIRED_ERROR_TYPE_NAMES, error
-        assert error.type_name == "ImbueCloudAuthError"
+        assert error.type_name == "ImbueCloudSessionExpiredError"
         assert _RefusingRefreshConnectorHandler.refresh_count >= 1
 
         assert session_store.record_store is not None

@@ -40,6 +40,7 @@ from imbue.mngr_imbue_cloud.connector.client import CONNECTOR_TOO_OLD_REMEDY
 from imbue.mngr_imbue_cloud.connector.client import ImbueCloudConnectorClient
 from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStore
 from imbue.mngr_imbue_cloud.connector.session_store import make_session_from_tokens
+from imbue.mngr_imbue_cloud.connector.session_store import require_session
 from imbue.mngr_imbue_cloud.data_types import AuthSession
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudConnectorError
@@ -1128,13 +1129,7 @@ def resend_verification(account: str | None, connector_url: str | None) -> None:
     """
     store = make_session_store()
     parsed_account = resolve_account_or_active(store, account)
-    session = store.load_by_account(parsed_account)
-    if session is None:
-        fail_with_json(
-            f"No session for {parsed_account}; sign in first.",
-            error_class="NotSignedIn",
-        )
-    # `session` is now narrowed to AuthSession (fail_with_json is NoReturn).
+    session = require_session(store, parsed_account)
     client = make_connector_client(connector_url)
     access_token = get_active_token(store, client, parsed_account)
     send_result = client.auth_send_verification_email(access_token, str(session.email))
@@ -1159,12 +1154,7 @@ def is_verified(account: str | None, connector_url: str | None) -> None:
     """
     store = make_session_store()
     parsed_account = resolve_account_or_active(store, account)
-    session = store.load_by_account(parsed_account)
-    if session is None:
-        fail_with_json(
-            f"No session for {parsed_account}; sign in first.",
-            error_class="NotSignedIn",
-        )
+    session = require_session(store, parsed_account)
     client = make_connector_client(connector_url)
     access_token = get_active_token(store, client, parsed_account)
     is_email_verified = client.auth_is_email_verified(access_token, str(session.email))

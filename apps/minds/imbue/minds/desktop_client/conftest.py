@@ -236,12 +236,21 @@ class FakeImbueCloudCli(ImbueCloudCli):
     refreshed_accounts: list[str] = Field(
         default_factory=list, description="Every account auth_refresh_outcome was called with, in order"
     )
+    is_verified_error_cleared_by_refresh: bool = Field(
+        default=False,
+        description="When True, an auth_refresh_outcome answering REFRESHED clears is_verified_error_to_raise",
+    )
     signed_out_accounts: list[str] = Field(
         default_factory=list, description="Every account auth_signout was called with, in order"
     )
 
     def auth_refresh_outcome(self, account: str) -> AuthRefreshOutcome:
         self.refreshed_accounts.append(account)
+        if (
+            self.is_verified_error_cleared_by_refresh
+            and self.auth_refresh_outcome_to_return == AuthRefreshOutcome.REFRESHED
+        ):
+            self.is_verified_error_to_raise = None
         return self.auth_refresh_outcome_to_return
 
     identity_at_connector_by_email: dict[str, tuple[str | None, str | None]] = Field(

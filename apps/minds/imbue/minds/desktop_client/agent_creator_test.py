@@ -41,6 +41,7 @@ from imbue.minds.desktop_client.agent_creator import AgentCreator
 from imbue.minds.desktop_client.agent_creator import CREATE_ATTEMPT_LOG_REPLAY_MAX_LINES
 from imbue.minds.desktop_client.agent_creator import CreateAttemptErrorKind
 from imbue.minds.desktop_client.agent_creator import CreateAttemptLogSink
+from imbue.minds.desktop_client.agent_creator import IMBUE_CLOUD_SIGN_IN_REQUIRED_MESSAGE
 from imbue.minds.desktop_client.agent_creator import INITIAL_DATA_DIR_PREFIX
 from imbue.minds.desktop_client.agent_creator import LOG_SENTINEL
 from imbue.minds.desktop_client.agent_creator import ORPHANED_SCRATCH_CLONE_AGE_SECONDS
@@ -95,6 +96,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import BackupRepositoryCredentia
 from imbue.minds.desktop_client.imbue_cloud_cli import EMAIL_NOT_VERIFIED_ERROR_CLASS
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSessionExpiredCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import QUOTA_EXCEEDED_ERROR_CLASS
 from imbue.minds.desktop_client.machine_size import narrow_machine_size_to_launch_mode
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptRecord
@@ -390,6 +392,57 @@ def test_mngr_create_failure_keeps_the_transcript_for_other_errors() -> None:
     assert str(error) == "mngr create failed (exit code 1):\nError: no match"
     assert error.error_class == "FastPathUnavailableError"
     assert error.output_tail is None
+
+
+_SESSION_EXPIRED_DISCOVERY_EVENT = (
+    '{"event": "error", "error_class": "ProviderDiscoveryError", '
+    '"message": "Discovery failed for provider \'imbue_cloud_user-1\': Refresh rejected by connector: '
+    'Session missing in db or has expired", "cause_error_classes": ["ImbueCloudSessionExpiredError"]}'
+)
+
+
+def test_create_event_capture_records_the_cause_chain_of_the_error_event() -> None:
+    capture = _CreateEventCapture()
+    capture(_SESSION_EXPIRED_DISCOVERY_EVENT, is_stdout=True)
+    assert capture.error_class == "ProviderDiscoveryError"
+    assert capture.cause_error_classes == ("ImbueCloudSessionExpiredError",)
+
+
+def test_mngr_create_failure_asks_for_a_sign_in_when_discovery_found_the_session_expired() -> None:
+    """The discovery wrapper names where it failed and its cause what: the sentence is the sign-in prompt."""
+    capture = _CreateEventCapture()
+    capture(_SESSION_EXPIRED_DISCOVERY_EVENT, is_stdout=True)
+    error = _mngr_create_failure(
+        1, "", "Error: Discovery failed for provider 'imbue_cloud_user-1': Refresh rejected", capture
+    )
+
+    assert str(error) == IMBUE_CLOUD_SIGN_IN_REQUIRED_MESSAGE
+    assert error.output_tail is not None
+    assert "Refresh rejected" in error.output_tail
+    assert (
+        classify_create_attempt_error(DEFAULT_WORKSPACE_TEMPLATE_GIT_URL, error)
+        is CreateAttemptErrorKind.IMBUE_CLOUD_SIGN_IN_REQUIRED
+    )
+
+
+def test_classify_create_attempt_error_flags_the_session_expired_cli_error() -> None:
+    error = ImbueCloudSessionExpiredCliError("auth is-verified: Refresh rejected by connector: UNAUTHORISED")
+    assert (
+        classify_create_attempt_error(DEFAULT_WORKSPACE_TEMPLATE_GIT_URL, error)
+        is CreateAttemptErrorKind.IMBUE_CLOUD_SIGN_IN_REQUIRED
+    )
+
+
+def test_classify_create_attempt_error_leaves_a_plain_discovery_failure_unclassified() -> None:
+    capture = _CreateEventCapture()
+    capture(
+        '{"event": "error", "error_class": "ProviderDiscoveryError", "message": "boom", '
+        '"cause_error_classes": ["ImbueCloudAuthError"]}',
+        is_stdout=True,
+    )
+    error = _mngr_create_failure(1, "", "Error: boom", capture)
+    assert str(error).startswith("mngr create failed")
+    assert classify_create_attempt_error(DEFAULT_WORKSPACE_TEMPLATE_GIT_URL, error) is None
 
 
 def test_mngr_create_failure_keeps_the_transcript_for_a_quota_event_without_a_message() -> None:
@@ -3238,6 +3291,35 @@ def test_an_account_refused_create_fails_the_attempt_without_an_error_log(
     info = creator.get_create_attempt_info(create_attempt_id)
     assert info is not None and info.status is AgentCreateAttemptStatus.FAILED
     assert info.error == message
+    assert error_records == []
+
+
+def test_a_create_failing_on_an_expired_session_asks_for_a_sign_in_without_an_error_log(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The creating page asks for a fresh sign-in and retries, so an expired session is not a fault to report."""
+    refusal = json.dumps(
+        {
+            "event": "error",
+            "error_class": "ProviderDiscoveryError",
+            "message": "Discovery failed: Refresh rejected by connector: Session missing in db or has expired",
+            "cause_error_classes": ["ImbueCloudSessionExpiredError"],
+        }
+    )
+    install_stub_mngr_on_path(
+        tmp_path / "fake-bin", monkeypatch, f'if [ "$1" = "create" ]; then echo \'{refusal}\'; exit 1; fi\nexit 0'
+    )
+    creator = _make_test_creator(tmp_path)
+
+    with capture_error_logs() as error_records:
+        create_attempt_id = creator.start_create_attempt(str(_make_fake_repo(tmp_path)), host_name="expired-71005")
+        _wait_until_finished(creator, create_attempt_id)
+        creator.wait_for_all()
+
+    info = creator.get_create_attempt_info(create_attempt_id)
+    assert info is not None and info.status is AgentCreateAttemptStatus.FAILED
+    assert info.error == IMBUE_CLOUD_SIGN_IN_REQUIRED_MESSAGE
+    assert info.error_kind is CreateAttemptErrorKind.IMBUE_CLOUD_SIGN_IN_REQUIRED
     assert error_records == []
 
 

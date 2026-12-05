@@ -83,6 +83,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import InvitationOutcomeCliEntry
 from imbue.minds.desktop_client.imbue_cloud_cli import MobileAccessLinkCliResult
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import ShareGrantsPushCliResult
+from imbue.minds.desktop_client.imbue_cloud_cli import is_session_rejected_cli_error
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.provider_display import is_imbue_cloud_provider_name
@@ -133,13 +134,8 @@ RELAY_LATENCY_PROBE_TIMEOUT_SECONDS: Final[float] = 1.5
 # connector, so there is nothing left to delete or list.
 LISTED_SHARE_STATES: Final[frozenset[str]] = frozenset({"active", "suspended"})
 
-# Signals in the plugin's JSON error body for the two failures a user can
-# actually do something about. Matched on the message text because the plugin
-# reports both under the same ``ImbueCloudAuthError`` class.
-_EXPIRED_SESSION_SIGNALS: Final[tuple[str, ...]] = (
-    "Session missing in db or has expired",
-    "Refresh rejected by connector",
-)
+# The connector's unverified-email refusal as it reads when relayed inside a
+# plain auth failure (an ``Unauthenticated (401)`` body) rather than typed.
 _UNVERIFIED_EMAIL_SIGNAL: Final[str] = "Email not verified"
 
 # Workspaces created from a pre-share-gateway template (minds-v0.3.11 and
@@ -219,6 +215,24 @@ class SharingFailureReason(UpperCaseStrEnum):
     SHARE_NOT_SET_UP = auto()
     # The workspace's compatibility number is higher than this build knows; its name is ``NEWER_WORKSPACE_CODE``.
     NEWER_WORKSPACE = auto()
+
+
+def _is_or_was_caused_by_rejected_session(exc: BaseException) -> bool:
+    """Whether ``exc`` or an error along its ``__cause__`` chain is a CLI error for a sign-in the connector refused.
+
+    That is the session-expired error or the plugin's plain auth failure (an
+    access token the connector rejected). Callers such as the workspace record
+    store wrap the CLI error in their own (``WorkspaceSyncError``) before it
+    reaches here.
+    """
+    seen_ids: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen_ids:
+        if isinstance(current, ImbueCloudCliError) and is_session_rejected_cli_error(current):
+            return True
+        seen_ids.add(id(current))
+        current = current.__cause__
+    return False
 
 
 class SharingError(RuntimeError):
@@ -308,11 +322,10 @@ def _account_failure_reason(exc: Exception) -> SharingFailureReason | None:
     """The account problem a connector failure names that the user can resolve, or None."""
     if isinstance(exc, ImbueCloudEmailNotVerifiedCliError):
         return SharingFailureReason.EMAIL_NOT_VERIFIED
-    detail = str(exc)
-    if any(signal in detail for signal in _EXPIRED_SESSION_SIGNALS):
-        return SharingFailureReason.SIGN_IN_EXPIRED
-    if _UNVERIFIED_EMAIL_SIGNAL in detail:
+    if _UNVERIFIED_EMAIL_SIGNAL in str(exc):
         return SharingFailureReason.EMAIL_NOT_VERIFIED
+    if _is_or_was_caused_by_rejected_session(exc):
+        return SharingFailureReason.SIGN_IN_EXPIRED
     return None
 
 

@@ -51,6 +51,7 @@ from imbue.minds.utils.mngr_caller import get_default_mngr_caller
 from imbue.mngr_imbue_cloud.errors import CLIENT_TOO_OLD_FALLBACK_MESSAGE
 from imbue.mngr_imbue_cloud.errors import GRANTS_REFUSED_CODE
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.errors import SHARED_WITH_ME_UNAVAILABLE_CODE
 from imbue.mngr_imbue_cloud.wire import WireModel
 from imbue.mngr_imbue_cloud.wire import describe_problems_without_values
@@ -111,15 +112,16 @@ _LEASE_ACTIVE_CODE_SIGNAL = "lease_active"
 # answer with when no account matches; a miss is an expected answer (the
 # address may simply have no account yet), never a failure.
 _USER_NOT_FOUND_CODE_SIGNAL = "user_not_found"
-# The plugin's error_class marker for a session the connector will no longer
-# refresh (a dead or revoked refresh token, or no session at all), written by
-# handle_imbue_cloud_errors for ``auth refresh``; the plugin's discovery raises
-# the same class for an account instance whose session expired, which is what
-# the sync scheduler matches. The plugin's refresh reports an unreachable
-# connector as ImbueCloudUnreachableError and any other status as
-# ImbueCloudConnectorError, so those (and a crash) are transient and say
-# nothing about the session.
+# The plugin's error_class marker for any authentication failure, including a
+# connector that rejected an access token the session could still refresh, so
+# only a forced refresh can tell whether the session is dead.
 IMBUE_CLOUD_AUTH_ERROR_CLASS: Final[str] = ImbueCloudAuthError.__name__
+
+# The plugin's error_class marker for a session the connector will no longer
+# refresh (a dead or revoked refresh token, or no session at all): the account
+# must sign in again. An unreachable connector or a server error reaches minds
+# under other classes, which say nothing about the session.
+IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS: Final[str] = ImbueCloudSessionExpiredError.__name__
 
 # The plugin's error_class marker for a structured auth rejection, written by
 # ``_session_from_auth_response`` in the plugin's auth CLI whenever the connector
@@ -176,6 +178,18 @@ class ImbueCloudEmailNotVerifiedCliError(ImbueCloudCliError):
     """
 
     email: str | None = None
+
+
+class ImbueCloudSessionExpiredCliError(ImbueCloudCliError):
+    """The account's Imbue Cloud session can no longer be refreshed, so the account must sign in again.
+
+    Raised for the plugin's ``ImbueCloudSessionExpiredError``. Deterministic
+    -- retrying cannot succeed until the account signs in again -- so callers
+    ask for a fresh sign-in instead of reporting a generic failure.
+    ``account`` is the email the plugin named, when it named one.
+    """
+
+    account: str | None = None
 
 
 class ImbueCloudClientTooOldCliError(ImbueCloudCliError):
@@ -899,6 +913,15 @@ class ImbueCloudCli(MutableModel):
             verification_exc.stdout = result.stdout
             verification_exc.stderr = result.stderr
             raise verification_exc
+        error_body = _parse_stderr_error_body(result.stderr)
+        if error_body is not None and error_body.get("error_class") == IMBUE_CLOUD_SESSION_EXPIRED_ERROR_CLASS:
+            raw_account = error_body.get("account")
+            expired_exc = ImbueCloudSessionExpiredCliError(f"{command_repr}: {error_body['error']}")
+            expired_exc.account = raw_account if isinstance(raw_account, str) and raw_account else None
+            expired_exc.exit_code = exit_code
+            expired_exc.stdout = result.stdout
+            expired_exc.stderr = result.stderr
+            raise expired_exc
         auth_failure_body = _parse_auth_failure_body(result.stderr)
         if auth_failure_body is not None:
             auth_message = str(auth_failure_body["error"])
@@ -1038,16 +1061,15 @@ class ImbueCloudCli(MutableModel):
     def auth_refresh_outcome(self, account: str) -> AuthRefreshOutcome:
         """Force a refresh and classify the result: alive, provably dead, or unknown (transient failure).
 
-        Only the plugin's own auth error class counts as proof that the session
-        is dead; every other failure leaves the account active.
+        Only the plugin's session-expired error counts as proof that the
+        session is dead; every other failure leaves the account active.
         """
         try:
             self.auth_refresh(account)
+        except ImbueCloudSessionExpiredCliError as exc:
+            logger.info("The session of {} is dead: {}", account, exc)
+            return AuthRefreshOutcome.SESSION_DEAD
         except ImbueCloudCliError as exc:
-            body = _parse_stderr_error_body(exc.stderr)
-            if body is not None and body.get("error_class") == IMBUE_CLOUD_AUTH_ERROR_CLASS:
-                logger.info("The session of {} is dead: {}", account, body.get("error"))
-                return AuthRefreshOutcome.SESSION_DEAD
             logger.warning("Could not refresh the session of {} (treating it as transient): {}", account, exc)
             return AuthRefreshOutcome.TRANSIENT_FAILURE
         return AuthRefreshOutcome.REFRESHED
@@ -1890,6 +1912,17 @@ def _parse_stderr_error_body(stderr: str) -> dict[str, Any] | None:
     return None
 
 
+def is_plugin_auth_failure(exc: ImbueCloudCliError) -> bool:
+    """Whether the plugin failed with its plain auth error, such as an access token the connector rejected.
+
+    Unlike the session-expired error, this proves nothing about the session: a
+    forced refresh (``auth_refresh_outcome``) tells a revoked session from a
+    token that only needed rotating.
+    """
+    body = _parse_stderr_error_body(exc.stderr)
+    return body is not None and body.get("error_class") == IMBUE_CLOUD_AUTH_ERROR_CLASS
+
+
 def _number_or_none(value: object) -> float | None:
     """A JSON number from an error body as a float; None for anything else (a bool is not a number here)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1915,8 +1948,7 @@ def classify_incomplete_web_login(result: MngrCallResult) -> WebLoginIncompleteR
 
 def is_session_rejected_cli_error(exc: ImbueCloudCliError) -> bool:
     """Whether the call failed because the account's Imbue Cloud sign-in is no longer accepted."""
-    body = _parse_stderr_error_body(exc.stderr)
-    return body is not None and body.get("error_class") == IMBUE_CLOUD_AUTH_ERROR_CLASS
+    return isinstance(exc, ImbueCloudSessionExpiredCliError) or is_plugin_auth_failure(exc)
 
 
 def _parse_auth_failure_body(stderr: str) -> dict[str, Any] | None:

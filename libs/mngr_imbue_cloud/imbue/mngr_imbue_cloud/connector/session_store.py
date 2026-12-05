@@ -30,6 +30,7 @@ from imbue.imbue_common.mutable_model import MutableModel
 from imbue.mngr.utils.file_utils import atomic_write
 from imbue.mngr_imbue_cloud.data_types import AuthSession
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
 from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
 
@@ -328,15 +329,16 @@ def make_session_from_tokens(
 
 
 def require_session(store: ImbueCloudSessionStore, account: ImbueCloudAccount) -> AuthSession:
-    """Load a session and raise ImbueCloudAuthError if missing.
+    """Load a session and raise ImbueCloudSessionExpiredError if missing.
 
-    Callers that also need an unexpired access token should follow up with a
-    transparent refresh through ``ImbueCloudConnectorClient.refresh_if_needed``.
+    Callers that also need an unexpired access token should follow up with
+    ``connector.auth_helper.get_active_token``, which refreshes it when needed.
     """
     session = store.load_by_account(account)
     if session is None:
-        raise ImbueCloudAuthError(
+        raise ImbueCloudSessionExpiredError(
             f"No imbue_cloud session for account {account!s}. "
-            f"Run `mngr imbue_cloud auth signin --account {account}` first."
+            f"Run `mngr imbue_cloud auth signin --account {account}` first.",
+            account,
         )
     return session

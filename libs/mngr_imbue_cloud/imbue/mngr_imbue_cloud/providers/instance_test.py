@@ -81,6 +81,7 @@ from imbue.mngr_imbue_cloud.errors import FastPathUnavailableError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudConnectorError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudError
+from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudUnreachableError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudWorkspaceHeldError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudWorkspaceRetiredError
@@ -765,10 +766,10 @@ class _RefreshingDiscoveryProvider(_NoWorkspacesMixin, ImbueCloudProvider):
         return ImbueCloudAccount("user@example.com")
 
 
-def test_discover_hosts_raises_the_auth_error_unwrapped_on_a_refused_refresh(
+def test_discover_hosts_raises_the_session_expired_error_unwrapped_on_a_refused_refresh(
     tmp_path: Path, temp_mngr_ctx: MngrContext
 ) -> None:
-    """The connector's refused refresh (``200 {"status": "ERROR"}``) reaches discovery's caller as ImbueCloudAuthError.
+    """The connector's refused refresh (``200 {"status": "ERROR"}``) reaches discovery's caller as the session-expired error.
 
     minds signs the account out on that class (by its type name across the
     observe boundary), so neither the refresh helper nor the listing may wrap
@@ -798,10 +799,10 @@ def test_discover_hosts_raises_the_auth_error_unwrapped_on_a_refused_refresh(
         _leased_hosts_cache=None,
     )
 
-    with pytest.raises(ImbueCloudAuthError) as exc_info:
+    with pytest.raises(ImbueCloudSessionExpiredError) as exc_info:
         provider.discover_hosts(cg=temp_mngr_ctx.concurrency_group)
 
-    assert type(exc_info.value) is ImbueCloudAuthError
+    assert type(exc_info.value) is ImbueCloudSessionExpiredError
     assert "Refresh rejected by connector" in str(exc_info.value)
     # The refusal came from the refresh itself; the listing was never attempted with a stale token.
     assert request_paths == ["/auth/session/refresh"]
