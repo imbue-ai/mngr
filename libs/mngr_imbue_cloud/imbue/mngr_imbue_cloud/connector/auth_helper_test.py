@@ -23,6 +23,7 @@ from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStor
 from imbue.mngr_imbue_cloud.connector.session_store import make_session_from_tokens
 from imbue.mngr_imbue_cloud.connector.testing import make_jwt_expiring_in
 from imbue.mngr_imbue_cloud.data_types import AuthSession
+from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
 from imbue.mngr_imbue_cloud.errors import ImbueCloudSessionExpiredError
 from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
 from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
