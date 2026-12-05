@@ -29,7 +29,6 @@ from imbue.mngr_grok.grok_screen import parse_queued_rows
 from imbue.mngr_grok.grok_screen import read_composer_text
 from imbue.mngr_grok.testing import PANE_FIXTURES_DIR
 from imbue.mngr_grok.testing import read_pane_fixture
-from imbue.mngr_grok.testing import select_always_approve_option
 
 # Each shell and locale the shell snippets must agree with Python under; None keeps the inherited locale.
 _SHELL_AND_LOCALE_CASES: Final[tuple[tuple[str, str | None], ...]] = (
@@ -272,11 +271,17 @@ def _replace_blank_transcript_rows(pane: str, transcript_rows: tuple[str, ...]) 
     return "\n".join(replaced.get(idx, line) for idx, line in enumerate(lines))
 
 
-def _insert_row_above_composer(pane: str, row: str) -> str:
-    """The pane with the row put on the blank line above the composer box's top border."""
+def _insert_rows_above_composer(pane: str, rows: Sequence[str]) -> str:
+    """The pane with the rows put above the blank line over the composer box's top border."""
     lines = pane.split("\n")
     top_border_idx = max(idx for idx, line in enumerate(lines) if line.lstrip().startswith("╭"))
-    return "\n".join(row if idx == top_border_idx - 1 else line for idx, line in enumerate(lines))
+    return "\n".join([*lines[: top_border_idx - 1], *rows, *lines[top_border_idx - 1 :]])
+
+
+def _insert_queued_rows_above_composer(pane: str, row_texts: Sequence[str]) -> str:
+    """The pane with a queue header and one queued row per text above the composer."""
+    rows = [f"   ▾ Queued {len(row_texts)}", *(f"     #{number} {text}" for number, text in enumerate(row_texts, 1))]
+    return _insert_rows_above_composer(pane, rows)
 
 
 def test_gate_screen_text_in_the_transcript_is_not_a_gate_screen() -> None:
@@ -284,7 +289,7 @@ def test_gate_screen_text_in_the_transcript_is_not_a_gate_screen() -> None:
         read_pane_fixture("w170_c_idle_after_turn.txt"),
         (
             "     Do you trust the contents of this directory?",
-            "     Login with Grok  l",
+            "     Sign in with Cursor  l",
             "     Quit  q",
             "     Tier: Free  [Refresh]",
             "     Logout  ctrl+l",
@@ -324,26 +329,34 @@ def test_spinner_text_in_the_transcript_does_not_make_the_pane_busy() -> None:
 
 
 def test_queued_row_alone_keeps_the_pane_from_reading_idle() -> None:
-    pane = _insert_row_above_composer(
-        read_pane_fixture("w170_c_idle_after_turn.txt"), f"    #1 {_ONE_QUEUED_ROW_TEXT}"
-    )
+    pane = _insert_queued_rows_above_composer(read_pane_fixture("w170_c_idle_after_turn.txt"), [_ONE_QUEUED_ROW_TEXT])
 
     assert parse_queued_rows(pane) == (_ONE_QUEUED_ROW_TEXT,)
     assert is_ready_for_paste(pane)
     assert not is_idle_and_empty(pane)
 
 
-def test_always_approve_option_reads_selected_only_where_the_card_marks_it() -> None:
-    permission_card = read_pane_fixture("perm_card.txt")
+def test_numbered_rows_are_queued_rows_only_directly_under_the_queue_header() -> None:
+    idle_pane = read_pane_fixture("w170_c_idle_after_turn.txt")
+    rows_under_another_header = ["   ▾ Tasks 1", "     #1 not a queued message"]
+    rows_after_a_gap = ["   ▾ Queued 1", "     #1 queued message", "", "     #2 below the queue"]
 
-    assert not any(
-        is_always_approve_option_selected(read_pane_fixture(capture.file)) for capture in _MANIFEST.captures
-    )
-    assert is_always_approve_option_selected(select_always_approve_option(permission_card))
+    assert parse_queued_rows(_insert_rows_above_composer(idle_pane, rows_under_another_header)) == ()
+    assert parse_queued_rows(_insert_rows_above_composer(idle_pane, rows_after_a_gap)) == ("queued message",)
+
+
+def test_always_approve_option_reads_selected_only_where_the_card_marks_it() -> None:
+    selected_files = [
+        capture.file
+        for capture in _MANIFEST.captures
+        if is_always_approve_option_selected(read_pane_fixture(capture.file))
+    ]
+
+    assert selected_files == ["perm_card_always_approve_selected.txt"]
 
 
 def test_spinner_row_alone_keeps_the_pane_from_reading_idle() -> None:
-    pane = _insert_row_above_composer(read_pane_fixture("w170_c_idle_after_turn.txt"), "    ⠴ Responding… 2.9s")
+    pane = _insert_rows_above_composer(read_pane_fixture("w170_c_idle_after_turn.txt"), ["   ⠴ Responding… 2.9s"])
 
     assert is_ready_for_paste(pane)
     assert not has_cancel_hint(pane)
@@ -369,7 +382,7 @@ def test_pane_without_a_composer_box_is_not_ready_and_shows_no_gate_screen(pane:
 
 
 def test_queued_row_that_normalizes_to_nothing_matches_no_message_with_letters_or_digits() -> None:
-    pane = read_pane_fixture("int_5d_busy_queued.txt").replace("    #1 queued during 5d", "    #1 …")
+    pane = read_pane_fixture("int_5d_busy_queued.txt").replace("     #1 queued during 5d", "     #1 …")
 
     assert parse_queued_rows(pane) == ("",)
     assert count_queued_rows_matching_message(pane, "queued during 5d") == 0
@@ -406,6 +419,7 @@ def test_read_composer_text_reads_every_composer_row(pane_file_name: str, expect
         ("w170_c_idle_after_turn.txt", False),
         ("w170_f_busy_typed.txt", False),
         ("w170_g_busy_queued1_typed.txt", False),
+        ("wait_task_output_typed.txt", False),
         ("int_5c_idle_ctrlc_01.txt", False),
         ("perm_after_ctrlc.txt", False),
         ("perm_card_after_typing.txt", False),
@@ -432,7 +446,7 @@ def test_queued_message_count_command_agrees_with_python_on_non_ascii_rows(
 ) -> None:
     messages = ("İstanbul trip plan", "Größe ÄÖÜ 名前 café №1", "cool it to 20 K first")
     idle_pane = read_pane_fixture("w170_c_idle_after_turn.txt")
-    panes = [_insert_row_above_composer(idle_pane, f"    #1 {message}") for message in messages]
+    panes = [_insert_queued_rows_above_composer(idle_pane, [message]) for message in messages]
 
     counts_by_pane = _count_queued_rows_in_shell_as_python_does(shell, locale, panes, messages, tmp_path)
 

@@ -6,8 +6,8 @@ and an account with one under a random key that only the password unwraps.
 Each operation here names one account and either completes or raises the
 ``MasterPasswordError`` that says why not:
 
-- **Set** makes a new random key, seals what the account holds under it, and
-  has the connector store the bundle and the blobs together.
+- **Set** makes a new random key, seals every blob the account holds under it,
+  and has the connector store the bundle and the blobs together.
 - **Change** wraps the key this device holds under the new password, and
   replaces the stored bundle only while it is still the one that key came
   from. The old password is not asked for, and no blob changes.
@@ -17,21 +17,10 @@ Each operation here names one account and either completes or raises the
 - **Unlock** unwraps the bundle the connector stores, which is not this
   device's mirror of it, so a password changed since the mirror was written
   unlocks at the first attempt.
-- **Confirm a removal** follows the connector's answer that an account this
-  device knows to have a master password has none. A device never follows
-  that answer by itself (``WorkspaceRecordStore.reconcile_key_bundle``): the
-  account's owner confirms it here, or sets a master password again instead.
 
 A set and a removal fetch the default key from the connector for each request
 they build, and never take it from what this run of the app remembers: a
 rotation of the connector's secret replaces it.
-
-The connector can derive an account's default key, so it could store a blob
-of its own making under one. A set would seal such a blob under the new key,
-and every device would then take it for what the master password protects.
-So a set tries the default key only where a client seals under it, which is
-the part of an Imbue Cloud record (``DefaultKeyForImbueCloudParts``), and
-leaves any other blob that is under it as stored.
 
 A change of key is one request to the connector (a rekey) that replaces the
 bundle and every sealed blob together or changes nothing, built from the
@@ -42,7 +31,6 @@ finish, and none writes this device's key files before the connector has
 accepted what they hold.
 """
 
-import json
 from base64 import b64decode
 from base64 import b64encode
 from collections.abc import Callable
@@ -64,7 +52,6 @@ from imbue.imbue_common.secret_wrapping import compute_key_check
 from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.imbue_common.secret_wrapping import encrypt_secrets
 from imbue.imbue_common.secret_wrapping import generate_dek
-from imbue.imbue_common.secret_wrapping import normalize_password
 from imbue.minds.desktop_client import dek_store
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backup_env_store import holds_own_storage_credentials
@@ -81,8 +68,6 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyNotCurrentCl
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudMasterPasswordRequiredCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSealedBlobsChangedCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import SealedBlobsCliInfo
-from imbue.minds.desktop_client.imbue_cloud_cli import SealedRecordBlobCliInfo
-from imbue.minds.desktop_client.sealed_blob_binding import provider_kind_sealed_in
 from imbue.minds.desktop_client.workspace_record_changes import is_imbue_cloud_provider_kind
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_DESTROYED
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
@@ -98,12 +83,12 @@ from imbue.minds.errors import MasterPasswordRemovalBlockedError
 from imbue.minds.errors import MasterPasswordRequestFailedError
 from imbue.minds.errors import MasterPasswordTooShortError
 from imbue.minds.errors import SealedBlobsKeptChangingError
+from imbue.minds.errors import SyncCryptoError
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.minds.errors import WrongMasterPasswordError
 
-# The least a new master password may have, counted in Unicode code points of
-# its normalized form. A shorter one set before this rule keeps unlocking until
-# it is changed.
+# The least a new master password may have, counted in Unicode code points. A
+# shorter one set before this rule keeps unlocking until it is changed.
 MIN_MASTER_PASSWORD_CODE_POINTS: Final[int] = 8
 
 # How many times a rekey the connector refuses as built for a state the
@@ -124,22 +109,10 @@ class MasterPasswordStatus(FrozenModel):
     )
 
 
-class DefaultKeyForImbueCloudParts(FrozenModel):
-    """An account's default key as a set may try it: on the part of an Imbue Cloud record, and on no other blob."""
-
-    key: bytes = Field(description="The account's default key")
-    workspace_ids_discovered_elsewhere: frozenset[str] = Field(
-        description=(
-            "The workspaces this device's own discovery places on a provider that is not Imbue Cloud, whose "
-            "records are not taken as Imbue Cloud records whatever the connector's listing names them as"
-        )
-    )
-
-
 @pure
 def is_new_master_password_long_enough(password: str) -> bool:
-    """Whether a password may be set as a new master password: it is counted in Unicode code points, in the form a key is derived from."""
-    return len(normalize_password(password)) >= MIN_MASTER_PASSWORD_CODE_POINTS
+    """Whether a password may be set as a new master password: it is counted as typed, in Unicode code points."""
+    return len(password) >= MIN_MASTER_PASSWORD_CODE_POINTS
 
 
 def _opened_blob(encoded_blob: str, opening_keys: Sequence[bytes]) -> bytes | None:
@@ -157,42 +130,17 @@ def _opened_blob(encoded_blob: str, opening_keys: Sequence[bytes]) -> bytes | No
     return None
 
 
-def _is_record_part_protected_material(
-    # The provider the record's own field names.
-    provider_kind: str,
-    encoded_part: str,
-    opening_keys: Sequence[bytes],
-) -> bool:
-    """Whether a record's encrypted part is one only a master password may protect.
+def _is_part_holding_own_storage_credentials(encoded_part: str, opening_keys: Sequence[bytes]) -> bool:
+    """Whether a record's encrypted part holds backup credentials for storage of the user's own.
 
-    That is the part of a record that is not an Imbue Cloud record, by the
-    record's own field or by the provider the part itself names, and the part
-    of an Imbue Cloud record that holds backup credentials for storage of the
-    user's own. The record's field is the connector's to answer, so a part
-    that was sealed for a workspace on another provider stays protected
-    material whatever that field says now. A part that none of
-    ``opening_keys`` opens, or that does not read, is judged by the field
-    alone.
+    A part that none of ``opening_keys`` opens, or that does not read, is taken
+    to hold none.
     """
-    if not is_imbue_cloud_provider_kind(provider_kind):
-        return True
     plaintext = _opened_blob(encoded_part, opening_keys)
     if plaintext is None:
         return False
     try:
-        raw = json.loads(plaintext)
-    except ValueError:
-        logger.warning(
-            "Taking a record's encrypted part that is not JSON as holding nothing a master password protects"
-        )
-        return False
-    if not isinstance(raw, dict):
-        return False
-    sealed_provider_kind = provider_kind_sealed_in(raw)
-    if sealed_provider_kind is not None and not is_imbue_cloud_provider_kind(sealed_provider_kind):
-        return True
-    try:
-        secrets = WorkspaceSecretsPayload.model_validate(raw)
+        secrets = WorkspaceSecretsPayload.model_validate_json(plaintext)
     except ValidationError:
         logger.warning("Taking a record's encrypted part that does not read as holding no backup credentials")
         return False
@@ -201,91 +149,39 @@ def _is_record_part_protected_material(
 
 def find_removal_blockers(
     blobs: SealedBlobsCliInfo,
-    # The keys to try on a record's encrypted part, in order.
+    # The keys to try on the encrypted part of an Imbue Cloud record, in order.
     opening_keys: Sequence[bytes],
     # The records that stand in the way, by workspace id, and the documents, by kind and id.
 ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     """What, among an account's sealed blobs, only a master password may protect.
 
-    That is every document's payload and every record's part that is
-    protected material (:func:`_is_record_part_protected_material`),
-    destroyed records included. The connector cannot read a part, so what a
-    part itself says is a rule only a client keeps.
+    That is every document's payload, the encrypted part of every record that
+    is not an Imbue Cloud record, and the part of an Imbue Cloud record that
+    holds backup credentials for storage of the user's own, destroyed records
+    included. The connector cannot read a part, so the last of these is a rule
+    only a client keeps.
     """
     workspace_ids = tuple(
         record.workspace_id
         for record in blobs.records
-        if _is_record_part_protected_material(record.provider_kind, record.encrypted_secrets, opening_keys)
+        if not is_imbue_cloud_provider_kind(record.provider_kind)
+        or _is_part_holding_own_storage_credentials(record.encrypted_secrets, opening_keys)
     )
     document_keys = tuple((document.kind, document.doc_id) for document in blobs.documents)
     return workspace_ids, document_keys
 
 
-def _is_sealed_for_no_provider_but_imbue_cloud(plaintext: bytes) -> bool:
-    """Whether what a record's part holds names no provider other than Imbue Cloud as the one it was sealed for.
-
-    A part from before parts named their records names none. What does not
-    read as a part names nothing that can be judged, and is not one.
-    """
-    try:
-        raw = json.loads(plaintext.decode("utf-8"))
-    except ValueError:
-        return False
-    if not isinstance(raw, dict):
-        return False
-    sealed_provider_kind = provider_kind_sealed_in(raw)
-    return sealed_provider_kind is None or is_imbue_cloud_provider_kind(sealed_provider_kind)
-
-
-def _record_part_opened_with_default_key(
-    record: SealedRecordBlobCliInfo, default_key: DefaultKeyForImbueCloudParts
-) -> bytes | None:
-    """What an Imbue Cloud record's part holds under the default key, or None for any part a client never seals under it.
-
-    The listing's provider is the connector's to answer, so the record is
-    also one this device's discovery does not place elsewhere, and the part
-    itself names no other provider.
-    """
-    if (
-        not is_imbue_cloud_provider_kind(record.provider_kind)
-        or record.workspace_id in default_key.workspace_ids_discovered_elsewhere
-    ):
-        return None
-    plaintext = _opened_blob(record.encrypted_secrets, (default_key.key,))
-    if plaintext is None:
-        return None
-    if not _is_sealed_for_no_provider_but_imbue_cloud(plaintext):
-        logger.warning(
-            "Leaving the part of record {} as stored: it is under the default key and is not an Imbue Cloud workspace's",
-            record.workspace_id,
-        )
-        return None
-    return plaintext
-
-
-def _sealed_under(new_key: bytes, plaintext: bytes | None) -> str | None:
-    """What a sealed blob holds sealed under ``new_key``, or None for a blob that did not open."""
+def _resealed_blob(encoded_blob: str, opening_keys: Sequence[bytes], new_key: bytes) -> str | None:
+    """A sealed blob sealed again under ``new_key``, or None when none of ``opening_keys`` opens it."""
+    plaintext = _opened_blob(encoded_blob, opening_keys)
     return b64encode(encrypt_secrets(new_key, plaintext)).decode("ascii") if plaintext is not None else None
-
-
-def _opened_record_part(
-    record: SealedRecordBlobCliInfo,
-    opening_keys: Sequence[bytes],
-    default_key_for_imbue_cloud_parts: DefaultKeyForImbueCloudParts | None,
-) -> bytes | None:
-    plaintext = _opened_blob(record.encrypted_secrets, opening_keys)
-    if plaintext is not None or default_key_for_imbue_cloud_parts is None:
-        return plaintext
-    return _record_part_opened_with_default_key(record, default_key_for_imbue_cloud_parts)
 
 
 def build_rekey_request(
     blobs: SealedBlobsCliInfo,
-    # The keys to try on each blob, in order.
-    opening_keys: Sequence[bytes],
-    # The default key to try on the part of an Imbue Cloud record that none of ``opening_keys`` opens, as a set does;
-    # None to try none.
-    default_key_for_imbue_cloud_parts: DefaultKeyForImbueCloudParts | None,
+    held_key: bytes,
+    # Also tried on the part of an Imbue Cloud record that the held key does not open; None to try the held key alone.
+    default_key: bytes | None,
     new_key: bytes,
     # The wrapped key of the bundle the connector is expected to store; None when it is expected to store none.
     expected_wrapped_dek: str | None,
@@ -296,12 +192,12 @@ def build_rekey_request(
 
     A blob that does not open is listed with no new blob, and the connector
     leaves it as stored: it was unreadable before and is unreadable after.
-    So is a blob that only the default key opens, where a set does not try
-    that key on it. What a blob holds is sealed again as it is, the row it
-    names included.
     The request names ``new_key`` by its check value, as the key its blobs
     are sealed under.
     """
+    # CLEANUP: remove the default-key read of a part the account's own key does not
+    # open once no desktop from before the default key is supported.
+    keys_for_an_imbue_cloud_part = (held_key,) if default_key is None else (held_key, default_key)
     return {
         "expected_wrapped_dek": expected_wrapped_dek,
         "bundle": dict(bundle) if bundle is not None else None,
@@ -309,8 +205,12 @@ def build_rekey_request(
             {
                 "workspace_id": record.workspace_id,
                 "revision": record.revision,
-                "encrypted_secrets": _sealed_under(
-                    new_key, _opened_record_part(record, opening_keys, default_key_for_imbue_cloud_parts)
+                "encrypted_secrets": _resealed_blob(
+                    record.encrypted_secrets,
+                    keys_for_an_imbue_cloud_part
+                    if is_imbue_cloud_provider_kind(record.provider_kind)
+                    else (held_key,),
+                    new_key,
                 ),
             }
             for record in blobs.records
@@ -320,7 +220,7 @@ def build_rekey_request(
                 "kind": document.kind,
                 "doc_id": document.doc_id,
                 "revision": document.revision,
-                "encrypted_payload": _sealed_under(new_key, _opened_blob(document.encrypted_payload, opening_keys)),
+                "encrypted_payload": _resealed_blob(document.encrypted_payload, (held_key,), new_key),
             }
             for document in blobs.documents
         ],
@@ -382,13 +282,10 @@ def read_master_password_status(record_store: WorkspaceRecordStore, user_id: str
     """The account's master password as this device knows it, with no request to the connector.
 
     What stands in the way of a removal is read from this device's copies of
-    the account's records and connections, which a sync pass keeps current,
-    and judged as the removal judges the connector's listing
-    (:func:`find_removal_blockers`). The removal itself asks the connector.
+    the account's records and connections, which a sync pass keeps current.
+    The removal itself asks the connector.
     """
     paths = record_store.paths
-    if record_store.is_master_password_removal_unconfirmed(user_id):
-        return MasterPasswordStatus(state=MasterPasswordState.REMOVED_ELSEWHERE)
     if not dek_store.is_master_password_set_for_account(paths, user_id):
         return MasterPasswordStatus(state=MasterPasswordState.NOT_SET)
     if dek_store.is_account_locked(paths, user_id):
@@ -403,13 +300,14 @@ def read_master_password_status(record_store: WorkspaceRecordStore, user_id: str
         if connection_store is not None
         else ()
     )
-    held_key = record_store.readable_held_key(user_id)
-    opening_keys = () if held_key is None else (held_key,)
     protected_workspace_ids = tuple(
         record.agent_id
         for record in record_store.list_records(user_id)
         if record.encrypted_secrets is not None
-        and _is_record_part_protected_material(record.provider_kind, record.encrypted_secrets, opening_keys)
+        and (
+            not is_imbue_cloud_provider_kind(record.provider_kind)
+            or _is_record_holding_own_storage_credentials(record_store, user_id, record)
+        )
     )
     return MasterPasswordStatus(
         state=MasterPasswordState.SET,
@@ -420,6 +318,14 @@ def read_master_password_status(record_store: WorkspaceRecordStore, user_id: str
             tuple((CONNECTION_DOCUMENT_KIND, doc_id) for doc_id in sealed_connection_ids),
         ),
     )
+
+
+def _is_record_holding_own_storage_credentials(
+    record_store: WorkspaceRecordStore, user_id: str, record: ReplicaRecord
+) -> bool:
+    """Whether this device's copy of a record holds backup credentials for storage of the user's own."""
+    secrets = record_store.decrypt_record_secrets(user_id, record)
+    return secrets is not None and holds_own_storage_credentials(secrets.restic_env, secrets.restic_env_archived)
 
 
 def _check_new_password(new_password: SecretStr) -> None:
@@ -468,7 +374,11 @@ def _held_key_of_stored_bundle(
     whose key is not the bundle's, the device's check of its key is run, which
     drops the key, and ``AccountKeyNotCurrentError`` is raised.
     """
-    held_key = record_store.readable_held_key(user_id)
+    try:
+        held_key = dek_store.load_dek(record_store.paths, user_id)
+    except SyncCryptoError as e:
+        logger.warning("The key file of account {} holds no key: {}", user_id[:8], e)
+        held_key = None
     if held_key is None:
         raise AccountKeyLockedError("Enter the account's master password on this device first")
     mirror = dek_store.read_bundle_mirror(record_store.paths, user_id)
@@ -535,35 +445,6 @@ def _rekey_until_accepted(
     ) from refusals[-1]
 
 
-def _key_of_master_password_known_here(record_store: WorkspaceRecordStore, user_id: str) -> bytes | None:
-    """The key of the master password this device knows the account to have, where it holds it; else None.
-
-    Read from the device's key files and not from what its last check of the
-    key found: a run of the app that has made no check yet knows of no
-    removal, and holds the key all the same.
-    """
-    if not dek_store.is_master_password_set_for_account(record_store.paths, user_id):
-        return None
-    return record_store.readable_held_key(user_id)
-
-
-def _default_key_for_imbue_cloud_parts(
-    record_store: WorkspaceRecordStore, blobs: SealedBlobsCliInfo, default_key: bytes
-) -> DefaultKeyForImbueCloudParts:
-    """The default key as a set may try it on a listing, with the listed workspaces this device's discovery places elsewhere."""
-    discovered_provider_kind_by_workspace_id = {
-        record.workspace_id: record_store.discovered_provider_kind(record.workspace_id) for record in blobs.records
-    }
-    return DefaultKeyForImbueCloudParts(
-        key=default_key,
-        workspace_ids_discovered_elsewhere=frozenset(
-            workspace_id
-            for workspace_id, provider_kind in discovered_provider_kind_by_workspace_id.items()
-            if provider_kind is not None and not is_imbue_cloud_provider_kind(provider_kind)
-        ),
-    )
-
-
 def set_master_password(
     record_store: WorkspaceRecordStore,
     resolver: BackendResolverInterface,
@@ -573,17 +454,13 @@ def set_master_password(
 ) -> None:
     """Give an account that has no master password one: a new random key, wrapped under it.
 
-    The parts of the account's Imbue Cloud records, which are what it had
-    sealed under its default key, are sealed again under the new key in the
-    same request. The default key they are opened with is fetched from the
-    connector for each request the set builds: one a rotation of its secret
-    replaced would open none of them, and each would be left under the
-    default key. Afterwards this device holds the new key, and writes the
-    encrypted part of the records the default state excluded.
-
-    A device that still holds the key of a master password the connector no
-    longer stores tries that key on every blob, so that setting one again
-    keeps what the account had sealed under the one before.
+    Everything the account had sealed under its default key is sealed again
+    under the new key in the same request. The default key those blobs are
+    opened with is fetched from the connector for each request the set
+    builds: one a rotation of its secret replaced would open none of them,
+    and each would be left under the default key. Afterwards this device
+    holds the new key, and writes the encrypted part of the records the
+    default state excluded.
     """
     _check_new_password(new_password)
     cli = _cli_of(record_store)
@@ -592,8 +469,6 @@ def set_master_password(
         raise MasterPasswordAlreadySetError("This account already has a master password")
     new_key = generate_dek()
     bundle = dek_store.wrap_dek_to_bundle_json(new_key, new_password, key_epoch=_FIRST_KEY_EPOCH)
-    # The connector stores no bundle, so a key held for a master password is one it no longer stores.
-    kept_key = _key_of_master_password_known_here(record_store, user_id)
     try:
         _rekey_until_accepted(
             cli,
@@ -601,10 +476,8 @@ def set_master_password(
             lambda: _default_key_fetched_now(record_store, user_id, account_email),
             lambda blobs, default_key_now: build_rekey_request(
                 blobs,
-                opening_keys=() if kept_key is None else (kept_key,),
-                default_key_for_imbue_cloud_parts=_default_key_for_imbue_cloud_parts(
-                    record_store, blobs, default_key_now
-                ),
+                held_key=default_key_now,
+                default_key=None,
                 new_key=new_key,
                 expected_wrapped_dek=None,
                 bundle=bundle,
@@ -660,13 +533,13 @@ def _build_removal_rekey(
     Raises ``MasterPasswordRemovalBlockedError`` when the listing holds
     anything only a master password may protect, so that nothing is sent.
     """
-    workspace_ids, document_keys = find_removal_blockers(blobs, (held_key,))
+    workspace_ids, document_keys = find_removal_blockers(blobs, (held_key, default_key))
     if workspace_ids or document_keys:
         raise MasterPasswordRemovalBlockedError(workspace_ids, document_keys)
     return build_rekey_request(
         blobs,
-        opening_keys=(held_key,),
-        default_key_for_imbue_cloud_parts=None,
+        held_key=held_key,
+        default_key=default_key,
         new_key=default_key,
         expected_wrapped_dek=expected_wrapped_dek,
         bundle=None,
@@ -709,24 +582,6 @@ def remove_master_password(record_store: WorkspaceRecordStore, user_id: str, acc
         raise AccountKeyNotCurrentError("The account's master password was changed on another device meanwhile") from e
     except ImbueCloudCliError as e:
         raise MasterPasswordRequestFailedError(f"Could not remove the master password: {e}") from e
-    record_store.hold_account_key(user_id, default_key, None)
-    record_store.pull(user_id, account_email)
-
-
-def confirm_master_password_removal(record_store: WorkspaceRecordStore, user_id: str, account_email: str) -> None:
-    """Follow the connector's answer that the account has no master password, on the word of the account's owner.
-
-    This device then drops the key and the mirror it kept and holds the
-    account's default key, under which it seals the keys of the account's
-    Imbue Cloud workspaces. Where the connector stores a bundle after all,
-    the device follows that bundle instead, and nothing is dropped that the
-    bundle's key is.
-    """
-    cli = _cli_of(record_store)
-    if _stored_bundle(cli, account_email) is not None:
-        record_store.reconcile_key_bundle(user_id, account_email)
-        return
-    default_key = _default_key_fetched_now(record_store, user_id, account_email)
     record_store.hold_account_key(user_id, default_key, None)
     record_store.pull(user_id, account_email)
 

@@ -491,39 +491,6 @@ describe("opening the account", () => {
   );
 
   it(
-    "does not open a browser that has seen the account's master password when the connector stores none, until its owner confirms the removal",
-    { timeout: 20_000 },
-    async () => {
-      const world = new WebWorld();
-      const browser = await signedIn(world);
-      await browser.setMasterPassword();
-      world.connector.keyBundle = null;
-
-      expect(await browser.platform.account.access.read()).toEqual({
-        kind: "MASTER_PASSWORD_REMOVED",
-        accountId: OWNER_USER_ID,
-        email: OWNER_EMAIL,
-      });
-      expect(await masterPasswordOf(browser).read(OWNER_USER_ID)).toEqual({
-        ok: true,
-        value: { state: "REMOVED_ELSEWHERE" },
-      });
-
-      expect(
-        await masterPasswordOf(browser).confirmRemoval(OWNER_USER_ID),
-      ).toEqual({ ok: true, value: null });
-
-      expect(await browser.platform.account.access.read()).toMatchObject({
-        kind: "OPEN",
-      });
-      expect(await masterPasswordOf(browser).read(OWNER_USER_ID)).toEqual({
-        ok: true,
-        value: { state: "NOT_SET" },
-      });
-    },
-  );
-
-  it(
     "names what stands in the way of removing the master password, on the read and on the removal it refuses",
     { timeout: 20_000 },
     async () => {

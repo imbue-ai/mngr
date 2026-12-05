@@ -58,7 +58,6 @@ from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import ParsedAgentsResult
-from imbue.minds.desktop_client.backend_resolver import SYSTEM_SERVICES_AGENT_NAME
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_BACKUP_LEASE_PROGRAM_SOURCE
 from imbue.minds.desktop_client.backup_lease_stub_testing import FAKE_EXEC_LOG_NAME
@@ -860,31 +859,6 @@ def build_resolver_with_provider_backend(
     return build_resolver_with_provider_backends(
         (SeededAgent(agent_id=agent_id, provider_name=provider_name, backend=backend),)
     )
-
-
-def build_resolver_restarted_after_discovering(
-    last_good_agents_path: Path, agent_id: AgentId, provider_name: str
-) -> MngrCliBackendResolver:
-    """The resolver of a run of the app that has discovered nothing yet, after a run that found ``agent_id``.
-
-    The earlier run found it as the system-services agent of a host of its own
-    on ``provider_name``, which is a complete enumeration of that host, so the
-    topology file at ``last_good_agents_path`` places it there.
-    """
-    MngrCliBackendResolver(last_good_agents_path=last_good_agents_path).update_agents(
-        ParsedAgentsResult(
-            agent_ids=(agent_id,),
-            discovered_agents=(
-                DiscoveredAgent(
-                    host_id=HostId.generate(),
-                    agent_id=agent_id,
-                    agent_name=AgentName(SYSTEM_SERVICES_AGENT_NAME),
-                    provider_name=ProviderInstanceName(provider_name),
-                ),
-            ),
-        )
-    )
-    return MngrCliBackendResolver(last_good_agents_path=last_good_agents_path)
 
 
 def record_provider_discovery_error(

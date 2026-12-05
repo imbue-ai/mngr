@@ -1,0 +1,30 @@
+
+  main /p/t/c/-/b/s/g/a/w100/work                                         40k / 131k │ [Dashboard]
+
+
+     ❯ hello typed text                                                                  0:00 PM
+
+
+     STUB_REPLY k=38: OK                                                                 0:00 PM
+
+     Worked for 0.4s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯ typed again here                                                                           │
+  ╰─────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
+
+  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts               [unified]
+

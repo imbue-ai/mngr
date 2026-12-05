@@ -41,9 +41,7 @@ from imbue.imbue_common.secret_wrapping import DEFAULT_KDF_PARALLELISM
 from imbue.imbue_common.secret_wrapping import DEFAULT_KDF_TIME_COST
 from imbue.imbue_common.secret_wrapping import KDF_SALT_LENGTH_BYTES
 from imbue.imbue_common.secret_wrapping import KdfParameters
-from imbue.imbue_common.secret_wrapping import SecretWrappingError
 from imbue.imbue_common.secret_wrapping import compute_key_check
-from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.imbue_common.secret_wrapping import derive_kek
 from imbue.imbue_common.secret_wrapping import wrap_dek
 from imbue.minds.desktop_client.backup_env_store import holds_own_storage_credentials
@@ -51,9 +49,6 @@ from imbue.minds.desktop_client.dek_store import unwrap_bundle_json
 from imbue.minds.desktop_client.dek_store import wrap_dek_to_bundle_json
 from imbue.minds.desktop_client.master_password import MIN_MASTER_PASSWORD_CODE_POINTS
 from imbue.minds.desktop_client.master_password import REKEY_REBUILD_LIMIT
-from imbue.minds.desktop_client.sealed_blob_binding import SEALED_FOR_KEY
-from imbue.minds.desktop_client.sealed_blob_binding import provider_kind_sealed_in
-from imbue.minds.desktop_client.sealed_blob_binding import record_part_sealed_for
 from imbue.minds.desktop_client.workspace_record_changes import RecordSecretsAction
 from imbue.minds.desktop_client.workspace_record_changes import RecordSecretsActionKind
 from imbue.minds.desktop_client.workspace_record_changes import apply_secrets_actions
@@ -84,10 +79,8 @@ _ABOUT: Final[tuple[str, ...]] = (
     "password tried on it, and what unlocking answers: the data key ('dek_b64'), or 'failure', which is",
     "WRONG_PASSWORD where another password could still unwrap the bundle and DAMAGED_KEY_BUNDLE where none can.",
     "'new_password' holds passwords with whether each may be set as a new master password ('is_accepted'): one",
-    "of 'minimum_code_points' Unicode code points or more, counted in the form a key is derived from. A character",
-    "outside the Basic Multilingual Plane is one code point and two UTF-16 code units.",
-    "A key is derived from a password's Unicode NFKC form, so one password unwraps a bundle however its",
-    "accented and full-width characters were typed. Nothing is trimmed from it.",
+    "of 'minimum_code_points' Unicode code points or more, counted as typed. A character outside the Basic",
+    "Multilingual Plane is one code point and two UTF-16 code units.",
     "'key_check' is the key check value of the data key of 'bundle': HMAC-SHA256 under that key of the ASCII",
     "bytes of 'label'. A bundle a build writes carries it as 'key_check'.",
     "'kept_key' holds the judgement by which a client keeps or drops a key it holds, given the bundle the",
@@ -128,11 +121,9 @@ _LIGHT_COSTS: Final[KdfParameters] = KdfParameters(
     salt=bytes(range(96, 112)), time_cost=1, memory_kib=1024, parallelism=1
 )
 _UNLOCK_PASSWORD: Final[str] = "hunter22"
-# One password in the two forms Unicode has for its accented letters, which are different bytes, and once more
-# with letters a full-width keyboard types.
+# One password in the two forms Unicode has for its accented letters, which are different bytes.
 _PASSWORD_COMPOSED: Final[str] = "p\u00e4ssw\u00f6rd-\u53e3\u4ee4-\U0001f511"
 _PASSWORD_DECOMPOSED: Final[str] = "pa\u0308sswo\u0308rd-\u53e3\u4ee4-\U0001f511"
-_PASSWORD_FULL_WIDTH: Final[str] = "\uff50\u00e4ssw\u00f6rd\uff0d\u53e3\u4ee4-\U0001f511"
 _WRONG_PASSWORD: Final[dict[str, str]] = {"failure": "WRONG_PASSWORD"}
 _DAMAGED_KEY_BUNDLE: Final[dict[str, str]] = {"failure": "DAMAGED_KEY_BUNDLE"}
 _KEY_CHECK_LABEL: Final[str] = "imbue-studio/data-key-check/v1"
@@ -192,8 +183,8 @@ def _unlock_cases() -> list[dict[str, Any]]:
     rows: tuple[tuple[str, str, dict[str, Any], str, dict[str, str]], ...] = (
         (
             "costs_and_salt_are_read_from_the_bundle",
-            "The bundle names costs no build writes today. The key is derived with them, from the UTF-8 bytes of "
-            "the password's NFKC form.",
+            "The bundle names costs no build writes today. The key is derived with them, from the password's "
+            "UTF-8 bytes.",
             composed,
             _PASSWORD_COMPOSED,
             unlocked,
@@ -210,25 +201,18 @@ def _unlock_cases() -> list[dict[str, Any]]:
         ("empty_password", "No bundle is wrapped under the empty password.", light, "", _WRONG_PASSWORD),
         (
             "password_with_a_blank_added",
-            "Nothing is trimmed from a password.",
+            "The password is taken as typed, and nothing is trimmed from it.",
             light,
             _UNLOCK_PASSWORD + " ",
             _WRONG_PASSWORD,
         ),
         (
             "password_in_the_other_unicode_form",
-            "The same letters with their accents as characters of their own are other bytes, and the same password: "
-            "each implementation brings a password to its NFKC form before it derives the key.",
+            "The same letters with their accents as characters of their own are other bytes. Neither "
+            "implementation brings a password to one form before it derives the key.",
             composed,
             _PASSWORD_DECOMPOSED,
-            unlocked,
-        ),
-        (
-            "password_typed_with_full_width_characters",
-            "A full-width letter and hyphen are the plain ones in NFKC form.",
-            composed,
-            _PASSWORD_FULL_WIDTH,
-            unlocked,
+            _WRONG_PASSWORD,
         ),
         (
             "wrapped_key_with_a_changed_byte",
@@ -360,15 +344,8 @@ def _new_password_cases() -> dict[str, Any]:
         ),
         (
             "seven_letters_with_a_combining_accent",
-            "An accent typed as a character of its own joins its letter in the form that is counted: seven code "
-            "points, and too short.",
+            "An accent typed as a character of its own is a code point: no password is brought to one form.",
             "pa\u0308sswor",
-            False,
-        ),
-        (
-            "eight_letters_with_a_combining_accent",
-            "",
-            "pa\u0308ssword",
             True,
         ),
         ("empty", "A password is never empty.", "", False),
@@ -466,9 +443,7 @@ def _kept_key_cases() -> dict[str, Any]:
         ),
         (
             "bundles_key_against_no_bundle",
-            "The connector stores no master password, so the key is not the one it answers as the account's. A "
-            "client that knew the master password keeps the key all the same, and seals nothing under it, until "
-            "the account's owner confirms the removal.",
+            "The master password was removed or reset: the key is now the default key.",
             _DEK,
             _WRAPPED_DEK_BEFORE,
             None,
@@ -524,16 +499,10 @@ _REKEY_ABOUT: Final[tuple[str, ...]] = (
     "The desktop's builder is imbue/minds/desktop_client/master_password.py; the cases are kept as JSON so that",
     "the web client's is tested against the same ones.",
     "A case is a 'listing' of the account's sealed blobs, as the connector's sealed-blobs route answers it, the",
-    "keys the client holds, and the request it must build. 'opening_keys_b64' are the keys the client tries on",
-    "every blob, in order: the key it holds, for a removal and for a change of key, and for a set the key of a",
-    "master password the connector no longer stores, on a device that kept it, and otherwise none.",
-    "'default_key_for_imbue_cloud_parts_b64' is the account's default key in a set, and null in every other",
-    "request. The connector derives that key, so it could have made any blob that is under it, and a set tries",
-    "it only where a client seals under it: on the part of a record the listing names as an Imbue Cloud record,",
-    "which is then taken as opened only when it is a JSON object whose 'sealed_for' names no provider that is",
-    "not Imbue Cloud. Every other blob under the default key, a document's payload among them, is left as",
-    "stored. 'new_key_b64' is the key every blob that opens is sealed under again. 'expected_wrapped_dek' and",
-    "'bundle' are sent as they are given.",
+    "keys the client holds, and the request it must build. 'held_key_b64' is the key the client opens blobs",
+    "with. 'default_key_b64', when not null, is also tried, on the encrypted part of an Imbue Cloud record that",
+    "the held key does not open, and on no other part and on no document's payload. 'new_key_b64' is the key",
+    "every blob is sealed under again. 'expected_wrapped_dek' and 'bundle' are sent as they are given.",
     "The request names the key its blobs are sealed under, in 'sealing_key_check': the check value of",
     "'new_key_b64', which is the value a set's bundle carries as 'key_check' and, for a removal, the check",
     "value of the account's default key.",
@@ -541,13 +510,11 @@ _REKEY_ABOUT: Final[tuple[str, ...]] = (
     "which keeps its encrypted part until its retention ends, is listed and rekeyed like any other.",
     "'removal_blockers' is what, in the listing, only a master password may protect: each record that is not an",
     "Imbue Cloud record (its provider is not imbue_cloud, nor begins with imbue_cloud and an underscore), each",
-    "Imbue Cloud record whose part the client opens and finds sealed for a workspace on another provider (the",
-    "'provider_kind' of its 'sealed_for', which the listing's own, the connector's to answer, cannot overrule),",
-    "each Imbue Cloud record whose part the client opens and finds holding backup credentials for storage of",
-    "the user's own ('restic_env', or an entry of 'restic_env_archived', that names a repository Imbue Cloud did",
-    "not make), and each document. A part that none of 'opening_keys_b64' opens stands in the way of nothing.",
-    "A client that is removing a master password (the case's 'bundle' is null) sends nothing while there is",
-    "any, and 'expect.request' is then null.",
+    "Imbue Cloud record whose part the client opens and finds holding backup credentials for storage of the",
+    "user's own ('restic_env', or an entry of 'restic_env_archived', that names a repository Imbue Cloud did",
+    "not make), and each document. A part the client cannot open stands in the way of nothing. A client that",
+    "is removing a master password (the case's 'bundle' is null) sends nothing while there is any, and",
+    "'expect.request' is then null.",
     "'expect.request' is otherwise the request: every row of the listing at the revision it was listed at.",
     "Sealing is randomized, so a row's new blob is given as 'plaintext', the text its blob must decrypt to",
     "under 'new_key_b64'. A null 'plaintext' is a blob the client could not open: the request carries null for",
@@ -589,35 +556,19 @@ def _sealed_document(kind: str, doc_id: str, revision: int, key: bytes, plaintex
     }
 
 
-def _is_protected_material(provider_kind: str, plaintext: str | None) -> bool:
-    """Whether a listed record's part, as the client opened it, is one only a master password may protect."""
-    if not is_imbue_cloud_provider_kind(provider_kind):
-        return True
+def _is_holding_own_storage_credentials(plaintext: str | None) -> bool:
+    """Whether a record's part, as the client opened it, holds backup credentials for storage of the user's own."""
     if plaintext is None:
         return False
     secrets = json.loads(plaintext)
-    sealed_provider_kind = provider_kind_sealed_in(secrets)
-    if sealed_provider_kind is not None and not is_imbue_cloud_provider_kind(sealed_provider_kind):
-        return True
     return holds_own_storage_credentials(secrets.get("restic_env"), secrets.get("restic_env_archived"))
-
-
-def _opened_with(encoded_blob: str, opening_keys: tuple[bytes, ...]) -> str | None:
-    """The text a sealed blob holds, or None when none of ``opening_keys`` opens it."""
-    for key in opening_keys:
-        try:
-            return decrypt_secrets(key, base64.b64decode(encoded_blob)).decode("utf-8")
-        except SecretWrappingError:
-            continue
-    return None
 
 
 def _rekey_case(
     name: str,
     about: str,
-    opening_keys: tuple[bytes, ...],
-    # The default key a set tries on the part of an Imbue Cloud record alone; None for a request that tries none.
-    default_key_for_imbue_cloud_parts: bytes | None,
+    held_key: bytes,
+    default_key: bytes | None,
     new_key: bytes,
     expected_wrapped_dek: str | None,
     bundle: dict[str, Any] | None,
@@ -627,8 +578,8 @@ def _rekey_case(
 ) -> dict[str, Any]:
     blocking_records = [
         {"workspace_id": record["workspace_id"]}
-        for record, _plaintext in records
-        if _is_protected_material(record["provider_kind"], _opened_with(record["encrypted_secrets"], opening_keys))
+        for record, plaintext in records
+        if not is_imbue_cloud_provider_kind(record["provider_kind"]) or _is_holding_own_storage_credentials(plaintext)
     ]
     blocking_documents = [
         {"kind": document["kind"], "doc_id": document["doc_id"]} for document, _plaintext in documents
@@ -655,10 +606,8 @@ def _rekey_case(
     return {
         "name": name,
         "about": about,
-        "opening_keys_b64": [_b64(key) for key in opening_keys],
-        "default_key_for_imbue_cloud_parts_b64": (
-            _b64(default_key_for_imbue_cloud_parts) if default_key_for_imbue_cloud_parts is not None else None
-        ),
+        "held_key_b64": _b64(held_key),
+        "default_key_b64": _b64(default_key) if default_key is not None else None,
         "new_key_b64": _b64(new_key),
         "expected_wrapped_dek": expected_wrapped_dek,
         "bundle": bundle,
@@ -675,7 +624,7 @@ def _rekey_cases() -> dict[str, Any]:
     """The request each client builds to change an account's data key, for a listing of its sealed blobs."""
     notes = '{"payload_format":1,"ssh_private_key":"the key of notes"}'
     drafts = '{"payload_format":1,"ssh_private_key":"the key of drafts"}'
-    garden = '{"payload_format":1,"restic_env":"export RESTIC_PASSWORD=café\\n"}'
+    garden = '{"payload_format":1,"restic_env":"export RESTIC_PASSWORD=caf\u00e9\\n"}'
     attic = '{"payload_format":1,"restic_env":"export RESTIC_PASSWORD=attic\\n"}'
     connection = '{"payload_format":1,"token_id":"ak","token_secret":"as"}'
     cloud = "imbue_cloud_alice-example-com"
@@ -696,29 +645,13 @@ def _rekey_cases() -> dict[str, Any]:
             "restic_env_archived": {"s3:https://s3.example/alice-backups": own_storage_env},
         }
     )
-    sealed_on_imbue_cloud = serialize_record_secrets(
-        record_part_sealed_for(
-            {"payload_format": 1, "ssh_private_key": "the key of notes"},
-            _SEALED_FOR_USER_ID,
-            "agent-" + "1" * 32,
-            cloud,
-        )
-    )
-    sealed_on_the_users_computer = serialize_record_secrets(
-        record_part_sealed_for(
-            {"payload_format": 1, "ssh_private_key": "the key of the shed"},
-            _SEALED_FOR_USER_ID,
-            "agent-" + "3" * 32,
-            "docker",
-        )
-    )
     cases = [
         _rekey_case(
             "set_seals_every_part_under_the_new_key",
             "An account with no master password holds only the parts of Imbue Cloud records, under its default "
-            "key. A destroyed record is rekeyed like an active one.",
-            opening_keys=(),
-            default_key_for_imbue_cloud_parts=_DEFAULT_KEY,
+            "key, which is the key the client holds. A destroyed record is rekeyed like an active one.",
+            held_key=_DEFAULT_KEY,
+            default_key=None,
             new_key=_DEK,
             expected_wrapped_dek=None,
             bundle=_REKEY_BUNDLE,
@@ -731,8 +664,8 @@ def _rekey_cases() -> dict[str, Any]:
         _rekey_case(
             "set_for_an_account_that_holds_nothing_sealed",
             "The request still names the bundle, and lists nothing.",
-            opening_keys=(),
-            default_key_for_imbue_cloud_parts=_DEFAULT_KEY,
+            held_key=_DEFAULT_KEY,
+            default_key=None,
             new_key=_DEK,
             expected_wrapped_dek=None,
             bundle=_REKEY_BUNDLE,
@@ -743,8 +676,8 @@ def _rekey_cases() -> dict[str, Any]:
             "a_blob_that_does_not_open_is_listed_with_no_new_blob",
             "The second record's part is under a key the client does not hold. It is listed at its revision, "
             "since the connector refuses a request that leaves a sealed row out, and left as stored.",
-            opening_keys=(),
-            default_key_for_imbue_cloud_parts=_DEFAULT_KEY,
+            held_key=_DEFAULT_KEY,
+            default_key=None,
             new_key=_DEK,
             expected_wrapped_dek=None,
             bundle=_REKEY_BUNDLE,
@@ -755,69 +688,32 @@ def _rekey_cases() -> dict[str, Any]:
             documents=(),
         ),
         _rekey_case(
-            "set_again_opens_what_the_key_kept_from_before_opens",
-            "The connector stores no master password for an account this device knows to have had one, and the "
-            "device kept that password's key. Setting one again tries the kept key on every blob, so what the "
-            "account had sealed under the password before is sealed under the new key, a document's payload "
-            "included. Only the user's devices ever held that key. The default key is tried on the part of the "
-            "Imbue Cloud record, as in any set.",
-            opening_keys=(_DEK,),
-            default_key_for_imbue_cloud_parts=_DEFAULT_KEY,
-            new_key=_ANOTHER_DEK,
-            expected_wrapped_dek=None,
-            bundle={**_REKEY_BUNDLE, "key_check": _b64(compute_key_check(_ANOTHER_DEK))},
-            records=(
-                (_sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEFAULT_KEY, notes), notes),
-                (_sealed_record("agent-" + "3" * 32, 6, "docker", "active", _DEK, garden), garden),
-            ),
-            documents=((_sealed_document("connection", "conn-" + "5" * 32, 3, _DEK, connection), connection),),
-        ),
-        _rekey_case(
-            "set_opens_with_the_default_key_only_the_part_of_an_imbue_cloud_record",
-            "Every blob is under the account's default key, which the connector derives. A client seals only "
-            "the part of an Imbue Cloud record under it, so the first two parts are sealed under the new key. "
-            "The others are the connector's making and are left as stored, where no key the account uses opens "
-            "them: the part of a workspace on the user's own computer, a part the listing names as an Imbue "
-            "Cloud record's that says it was sealed for a workspace on the user's own computer, one that is "
-            "not a JSON object, and a cloud connection's payload.",
-            opening_keys=(),
-            default_key_for_imbue_cloud_parts=_DEFAULT_KEY,
-            new_key=_DEK,
-            expected_wrapped_dek=None,
-            bundle=_REKEY_BUNDLE,
-            records=(
-                (
-                    _sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEFAULT_KEY, sealed_on_imbue_cloud),
-                    sealed_on_imbue_cloud,
-                ),
-                (_sealed_record("agent-" + "2" * 32, 9, "imbue_cloud", "active", _DEFAULT_KEY, drafts), drafts),
-                (_sealed_record("agent-" + "3" * 32, 6, "docker", "active", _DEFAULT_KEY, garden), None),
-                (
-                    _sealed_record(
-                        "agent-" + "4" * 32, 2, cloud, "active", _DEFAULT_KEY, sealed_on_the_users_computer
-                    ),
-                    None,
-                ),
-                (_sealed_record("agent-" + "6" * 32, 1, cloud, "active", _DEFAULT_KEY, '"not a part"'), None),
-            ),
-            documents=((_sealed_document("connection", "conn-" + "5" * 32, 3, _DEFAULT_KEY, connection), None),),
-        ),
-        _rekey_case(
             "remove_seals_every_part_under_the_default_key",
             "The account holds only the parts of Imbue Cloud records, so nothing stands in the way. The bundle "
-            "the client's key came from is named, and no bundle is left. A part that names the row it was "
-            "sealed for is sealed again as it is.",
-            opening_keys=(_DEK,),
-            default_key_for_imbue_cloud_parts=None,
+            "the client's key came from is named, and no bundle is left.",
+            held_key=_DEK,
+            default_key=_DEFAULT_KEY,
             new_key=_DEFAULT_KEY,
             expected_wrapped_dek=_WRAPPED_DEK_BEFORE,
             bundle=None,
             records=(
-                (
-                    _sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEK, sealed_on_imbue_cloud),
-                    sealed_on_imbue_cloud,
-                ),
+                (_sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEK, notes), notes),
                 (_sealed_record("agent-" + "2" * 32, 9, cloud, "destroyed", _DEK, drafts), drafts),
+            ),
+            documents=(),
+        ),
+        _rekey_case(
+            "remove_reads_an_imbue_cloud_part_left_under_the_default_key",
+            "A desktop from before the default key set this account's password without sealing its parts "
+            "again, so the first part is still under the default key. It is read with that key.",
+            held_key=_DEK,
+            default_key=_DEFAULT_KEY,
+            new_key=_DEFAULT_KEY,
+            expected_wrapped_dek=_WRAPPED_DEK_BEFORE,
+            bundle=None,
+            records=(
+                (_sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEFAULT_KEY, notes), notes),
+                (_sealed_record("agent-" + "2" * 32, 9, cloud, "active", _DEK, drafts), drafts),
             ),
             documents=(),
         ),
@@ -825,8 +721,8 @@ def _rekey_cases() -> dict[str, Any]:
             "remove_is_blocked_by_what_only_a_master_password_may_protect",
             "A workspace on the user's own computer, one that was destroyed and whose record still holds its "
             "backup credentials, and a cloud connection each stand in the way. The Imbue Cloud record does not.",
-            opening_keys=(_DEK,),
-            default_key_for_imbue_cloud_parts=None,
+            held_key=_DEK,
+            default_key=_DEFAULT_KEY,
             new_key=_DEFAULT_KEY,
             expected_wrapped_dek=_WRAPPED_DEK_BEFORE,
             bundle=None,
@@ -838,41 +734,20 @@ def _rekey_cases() -> dict[str, Any]:
             documents=((_sealed_document("connection", "conn-" + "5" * 32, 3, _DEK, connection), connection),),
         ),
         _rekey_case(
-            "remove_is_blocked_by_a_part_sealed_for_a_workspace_on_another_provider",
-            "The listing names both records as Imbue Cloud records. The second one's part says, inside what is "
-            "encrypted, that it was sealed for a workspace on the user's own computer. The listing's field is "
-            "the connector's to answer, so the part stands in the way.",
-            opening_keys=(_DEK,),
-            default_key_for_imbue_cloud_parts=None,
-            new_key=_DEFAULT_KEY,
-            expected_wrapped_dek=_WRAPPED_DEK_BEFORE,
-            bundle=None,
-            records=(
-                (
-                    _sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEK, sealed_on_imbue_cloud),
-                    sealed_on_imbue_cloud,
-                ),
-                (
-                    _sealed_record("agent-" + "3" * 32, 6, cloud, "active", _DEK, sealed_on_the_users_computer),
-                    sealed_on_the_users_computer,
-                ),
-            ),
-            documents=(),
-        ),
-        _rekey_case(
             "remove_is_blocked_by_an_imbue_cloud_record_that_holds_the_keys_of_the_users_own_storage",
             "Each record is an Imbue Cloud record. The first backs up to Imbue Cloud's own storage and does "
             "not stand in the way. The second backs up to storage of the user's own, and the third did before "
-            "it moved to Imbue Cloud's and still holds those credentials, so each of them does.",
-            opening_keys=(_DEK,),
-            default_key_for_imbue_cloud_parts=None,
+            "it moved to Imbue Cloud's and still holds those credentials, under the default key, so each of "
+            "them does.",
+            held_key=_DEK,
+            default_key=_DEFAULT_KEY,
             new_key=_DEFAULT_KEY,
             expected_wrapped_dek=_WRAPPED_DEK_BEFORE,
             bundle=None,
             records=(
                 (_sealed_record("agent-" + "7" * 32, 4, cloud, "active", _DEK, basement), basement),
                 (_sealed_record("agent-" + "8" * 32, 2, cloud, "active", _DEK, cellar), cellar),
-                (_sealed_record("agent-" + "9" * 32, 5, cloud, "destroyed", _DEK, loft), loft),
+                (_sealed_record("agent-" + "9" * 32, 5, cloud, "destroyed", _DEFAULT_KEY, loft), loft),
             ),
             documents=(),
         ),
@@ -881,8 +756,8 @@ def _rekey_cases() -> dict[str, Any]:
             "The second record's part holds the keys of the user's own storage under a key the client does not "
             "hold. The client cannot tell what it holds, so it does not stand in the way: it is listed with no "
             "new blob and left as stored, under a key that is not the default key.",
-            opening_keys=(_DEK,),
-            default_key_for_imbue_cloud_parts=None,
+            held_key=_DEK,
+            default_key=_DEFAULT_KEY,
             new_key=_DEFAULT_KEY,
             expected_wrapped_dek=_WRAPPED_DEK_BEFORE,
             bundle=None,
@@ -894,17 +769,18 @@ def _rekey_cases() -> dict[str, Any]:
         ),
         _rekey_case(
             "a_new_key_for_an_account_that_keeps_its_master_password",
-            "Every blob the held key opens is sealed under the new key. No other key is tried: the part of an "
-            "Imbue Cloud record and a document's payload that are under the account's default key are left as "
-            "stored.",
-            opening_keys=(_DEK,),
-            default_key_for_imbue_cloud_parts=None,
+            "Every blob the held key opens is sealed under the new key. The default key is tried on the part "
+            "of an Imbue Cloud record alone: the part of another record and a document's payload that are "
+            "under the default key are not opened with it, and are left as stored.",
+            held_key=_DEK,
+            default_key=_DEFAULT_KEY,
             new_key=_ANOTHER_DEK,
             expected_wrapped_dek=_WRAPPED_DEK_BEFORE,
             bundle={**_REKEY_BUNDLE, "key_check": _b64(compute_key_check(_ANOTHER_DEK))},
             records=(
-                (_sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEFAULT_KEY, notes), None),
+                (_sealed_record("agent-" + "1" * 32, 4, cloud, "active", _DEFAULT_KEY, notes), notes),
                 (_sealed_record("agent-" + "3" * 32, 6, "docker", "active", _DEK, garden), garden),
+                (_sealed_record("agent-" + "4" * 32, 8, "docker", "active", _DEFAULT_KEY, attic), None),
             ),
             documents=(
                 (_sealed_document("connection", "conn-" + "5" * 32, 3, _DEK, connection), connection),
@@ -913,133 +789,6 @@ def _rekey_cases() -> dict[str, Any]:
         ),
     ]
     return {"about": list(_REKEY_ABOUT), "rebuild_limit": REKEY_REBUILD_LIMIT, "cases": cases}
-
-
-_SEALED_FOR_ABOUT: Final[tuple[str, ...]] = (
-    "A record's encrypted part names, inside what is encrypted, the record it was sealed for, in the member",
-    "'sealed_for': the account ('user_id'), the workspace ('workspace_id') and the provider the workspace was on",
-    "when the part was first sealed ('provider_kind'). The connector stores a part and cannot read one that is",
-    "under a master password's key, but it could answer one on another record than its own, so a client that",
-    "opens a part on any other record takes it as unreadable.",
-    "'written' holds, for each case, the contents a client is about to seal ('secrets'), the record it seals",
-    "them for, and the contents it encrypts ('expect'). The provider a part already names is kept: the record's",
-    "own field is the connector's to answer. 'workspace_id' is null for a part the web seals for a workspace it",
-    "is creating, which has no id yet.",
-    "'read' holds, for each case, the contents of a part a client opened and the record it found the part on,",
-    "and whether the part is that record's ('is_sealed_for_the_record'). A part that names an account and no",
-    "workspace is any record's of that account. A part that names nothing was sealed before parts named their",
-    "records, and is still read.",
-)
-_SEALED_FOR_USER_ID: Final[str] = "8f2f1c0e-5a3b-4d7c-9e61-2b7d4c0a9f13"
-_SEALED_FOR_ANOTHER_USER_ID: Final[str] = "0d9b6a41-7c2e-4f58-b3a0-6e1f5d8c2a77"
-
-
-def _sealed_for_cases() -> dict[str, Any]:
-    """What a record's part says of the record it is sealed for, as written and as read."""
-    workspace_id = "agent-" + "1" * 32
-    another_workspace_id = "agent-" + "2" * 32
-    cloud = "imbue_cloud_alice-example-com"
-    contents = {"payload_format": 1, "ssh_private_key": "the key of notes"}
-    sealed = record_part_sealed_for(contents, _SEALED_FOR_USER_ID, workspace_id, cloud)
-    # Each row is a case's name, what it is about, the contents, the workspace and the provider sealed for.
-    written_rows: tuple[tuple[str, str, dict[str, Any], str | None, str], ...] = (
-        ("a_part_that_names_nothing_yet", "", contents, workspace_id, cloud),
-        (
-            "a_part_sealed_before_its_workspace_has_an_id",
-            "The web seals the part a create's claim carries before the connector has answered the workspace's id.",
-            contents,
-            None,
-            "imbue_cloud",
-        ),
-        (
-            "a_part_written_again_keeps_the_provider_it_names",
-            "The record now names another provider, which the connector answered. The part goes on naming the "
-            "one it was first sealed for.",
-            record_part_sealed_for(contents, _SEALED_FOR_USER_ID, workspace_id, "docker"),
-            workspace_id,
-            cloud,
-        ),
-        (
-            "a_part_sealed_before_its_workspace_had_an_id_is_given_it",
-            "",
-            record_part_sealed_for(contents, _SEALED_FOR_USER_ID, None, "imbue_cloud"),
-            workspace_id,
-            cloud,
-        ),
-        (
-            "a_part_written_again_keeps_an_empty_provider_it_names",
-            "The part was first sealed for a record that named no provider, which is written as the empty "
-            "one. It is a provider like any other the part names, and is not Imbue Cloud.",
-            record_part_sealed_for(contents, _SEALED_FOR_USER_ID, workspace_id, ""),
-            workspace_id,
-            cloud,
-        ),
-    )
-    # Each row is a case's name, what it is about, the contents opened, the account and the workspace of the
-    # record they were found on, and whether they are that record's.
-    read_rows: tuple[tuple[str, str, dict[str, Any], str, str, bool], ...] = (
-        ("the_record_it_names", "", sealed, _SEALED_FOR_USER_ID, workspace_id, True),
-        (
-            "another_workspaces_record",
-            "The connector answered one workspace's part on another's record.",
-            sealed,
-            _SEALED_FOR_USER_ID,
-            another_workspace_id,
-            False,
-        ),
-        ("another_accounts_record", "", sealed, _SEALED_FOR_ANOTHER_USER_ID, workspace_id, False),
-        (
-            "a_part_that_names_no_workspace",
-            "Sealed by the web for a workspace it was creating: any record's of the account it names.",
-            record_part_sealed_for(contents, _SEALED_FOR_USER_ID, None, "imbue_cloud"),
-            _SEALED_FOR_USER_ID,
-            another_workspace_id,
-            True,
-        ),
-        (
-            "a_part_that_names_no_workspace_and_another_account",
-            "",
-            record_part_sealed_for(contents, _SEALED_FOR_ANOTHER_USER_ID, None, "imbue_cloud"),
-            _SEALED_FOR_USER_ID,
-            workspace_id,
-            False,
-        ),
-        ("a_part_from_before_parts_named_their_records", "", contents, _SEALED_FOR_USER_ID, workspace_id, True),
-        (
-            "a_part_whose_sealed_for_is_no_object",
-            "",
-            {**contents, SEALED_FOR_KEY: workspace_id},
-            _SEALED_FOR_USER_ID,
-            workspace_id,
-            False,
-        ),
-    )
-    return {
-        "about": list(_SEALED_FOR_ABOUT),
-        "written": [
-            {
-                "name": name,
-                **({"about": about} if about else {}),
-                "secrets": secrets,
-                "user_id": _SEALED_FOR_USER_ID,
-                "workspace_id": sealed_workspace_id,
-                "provider_kind": provider_kind,
-                "expect": record_part_sealed_for(secrets, _SEALED_FOR_USER_ID, sealed_workspace_id, provider_kind),
-            }
-            for name, about, secrets, sealed_workspace_id, provider_kind in written_rows
-        ],
-        "read": [
-            {
-                "name": name,
-                **({"about": about} if about else {}),
-                "secrets": secrets,
-                "user_id": user_id,
-                "workspace_id": found_workspace_id,
-                "is_sealed_for_the_record": is_sealed_for_the_record,
-            }
-            for name, about, secrets, user_id, found_workspace_id, is_sealed_for_the_record in read_rows
-        ],
-    }
 
 
 def _ssh_key_written_by_python() -> dict[str, Any]:
@@ -1118,7 +867,6 @@ def main() -> None:
             "key_check_b64": _b64(compute_key_check(_DEK)),
         },
         "kept_key": _kept_key_cases(),
-        "sealed_for": _sealed_for_cases(),
     }
     _CASES_PATH.write_text(json.dumps(cases, indent=2) + "\n")
     logger.info("Wrote {}", _CASES_PATH)

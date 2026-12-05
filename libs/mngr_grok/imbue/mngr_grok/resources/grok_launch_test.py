@@ -19,18 +19,21 @@ from imbue.mngr.primitives import CommandString
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import create_background_tasks_state_dir
 from imbue.mngr.utils.testing import write_executable_script
-from imbue.mngr_grok.grok_config import FORK_FROM_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import LAUNCH_ENV_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import LAUNCH_SCRIPT_NAME
 from imbue.mngr_grok.grok_config import PROCESS_STARTED_MARKER_FILENAME
+from imbue.mngr_grok.grok_config import REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES
 from imbue.mngr_grok.grok_config import ROLE_PROMPT_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import build_launch_command
 from imbue.mngr_grok.grok_config import build_launch_env
 from imbue.mngr_grok.grok_config import build_pinned_grok_environment
-from imbue.mngr_grok.grok_config import compute_session_bucket_name
 from imbue.mngr_grok.grok_config import get_grok_home
+from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
+from imbue.mngr_grok.grok_sessions import ROOTS_RELATIVE_PATH
+from imbue.mngr_grok.resources.grok_hook import RUN_MARKER_PATH_FORMAT
+from imbue.mngr_grok.resources.grok_hook import STALE_RUNS_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
 from imbue.mngr_grok.resources.grok_transcript_streamer import convert_lock_path
 from imbue.mngr_grok.resources.testing import CONFIG_FIXTURES_DIR
@@ -86,11 +89,23 @@ printf '%s\\n%s\\n' "$1" "${GROK_AGENT-unset}" > "$MNGR_AGENT_STATE_DIR/supervis
 mv "$MNGR_AGENT_STATE_DIR/supervisor_record.tmp" "$MNGR_AGENT_STATE_DIR/supervisor_record"
 """
 
+# Records the stale run list as it is when the launch removes the recorded turns (empty before the launch writes it),
+# then removes as asked.
+_STANDIN_RM_SCRIPT: Final[str] = """#!/usr/bin/env bash
+set -euo pipefail
+plugin_dir="$MNGR_AGENT_STATE_DIR/plugin/grok"
+for argument in "$@"; do
+    if [ "$argument" = "$plugin_dir/turns" ]; then
+        cat "$plugin_dir/stale_runs" > "$MNGR_AGENT_STATE_DIR/stale_runs_at_turn_removal" 2>/dev/null || true
+    fi
+done
+exec /bin/rm "$@"
+"""
+
 _STALE_STATE_DIR_MARKERS: Final[tuple[str, ...]] = ("active", "permissions_waiting", "grok_session_started")
 _STALE_PLUGIN_STATE_PATHS: Final[tuple[str, ...]] = (
     "turns/0199aaaa-0000-7000-8000-000000000001",
     "subagents/0199aaaa-0000-7000-8000-000000000002",
-    "pending_wake/0199aaaa-0000-7000-8000-000000000001",
 )
 
 
@@ -159,12 +174,9 @@ def _prepare_default_launch(tmp_path: Path) -> _LaunchFixture:
     return _prepare_launch(tmp_path, is_auth_shared=True, model=None, reasoning_effort=None)
 
 
-def _create_session_dir(launch: _LaunchFixture, session_id: str, is_summary_written: bool) -> Path:
+def _create_session_dir(launch: _LaunchFixture, session_id: str, is_meta_written: bool) -> Path:
     return make_grok_session_dir(
-        launch.grok_home / "sessions",
-        compute_session_bucket_name(str(launch.work_dir.resolve())),
-        session_id,
-        is_resumable=is_summary_written,
+        launch.state_dir / GROK_SESSIONS_RELATIVE_PATH, session_id, is_resumable=is_meta_written
     )
 
 
@@ -205,7 +217,7 @@ def _run_default_launch(launch: _LaunchFixture) -> _LaunchResult:
     return _run_launch(launch, command="grok", agent_args=(), extra_environment={})
 
 
-def test_first_launch_without_a_sessions_dir_starts_the_provisioned_session_id(tmp_path: Path) -> None:
+def test_first_launch_without_a_session_store_starts_the_provisioned_session_id(tmp_path: Path) -> None:
     launch = _prepare_default_launch(tmp_path)
 
     result = _run_default_launch(launch)
@@ -217,9 +229,9 @@ def test_first_launch_without_a_sessions_dir_starts_the_provisioned_session_id(t
     assert result.invocations[0]["cwd"] == str(launch.work_dir.resolve())
 
 
-def test_launch_with_an_empty_sessions_dir_starts_the_provisioned_session_id(tmp_path: Path) -> None:
+def test_launch_with_only_other_sessions_in_the_store_starts_the_provisioned_session_id(tmp_path: Path) -> None:
     launch = _prepare_default_launch(tmp_path)
-    (launch.grok_home / "sessions").mkdir(parents=True)
+    _create_session_dir(launch, str(uuid.uuid4()), is_meta_written=True)
 
     result = _run_default_launch(launch)
 
@@ -227,9 +239,9 @@ def test_launch_with_an_empty_sessions_dir_starts_the_provisioned_session_id(tmp
     assert [invocation["argv"] for invocation in result.invocations] == [["--session-id", launch.session_id]]
 
 
-def test_launch_resumes_a_session_that_has_its_summary(tmp_path: Path) -> None:
+def test_launch_resumes_a_session_whose_store_directory_holds_its_meta_file(tmp_path: Path) -> None:
     launch = _prepare_default_launch(tmp_path)
-    _create_session_dir(launch, launch.session_id, is_summary_written=True)
+    _create_session_dir(launch, launch.session_id, is_meta_written=True)
 
     result = _run_default_launch(launch)
 
@@ -239,66 +251,33 @@ def test_launch_resumes_a_session_that_has_its_summary(tmp_path: Path) -> None:
     assert f"Launching grok (resume) with session {launch.session_id}" in launch_events
 
 
-def test_launch_does_not_resume_a_session_dir_without_a_summary(tmp_path: Path) -> None:
+def test_launch_does_not_resume_a_session_directory_without_a_meta_file(tmp_path: Path) -> None:
     launch = _prepare_default_launch(tmp_path)
-    _create_session_dir(launch, launch.session_id, is_summary_written=False)
+    _create_session_dir(launch, launch.session_id, is_meta_written=False)
 
     result = _run_default_launch(launch)
 
     assert [invocation["argv"] for invocation in result.invocations] == [["--session-id", launch.session_id]]
 
 
-def test_launch_resumes_a_session_whose_summary_is_in_another_bucket_than_copies_without_one(
-    tmp_path: Path,
-) -> None:
+def test_launch_resumes_a_session_in_roots_that_the_session_store_does_not_hold(tmp_path: Path) -> None:
     launch = _prepare_default_launch(tmp_path)
-    for bucket in ("%2Fa", "%2Fb", "%2Fc", "%2Fd"):
-        make_grok_session_dir(launch.grok_home / "sessions", bucket, launch.session_id, is_resumable=False)
-    _create_session_dir(launch, launch.session_id, is_summary_written=True)
-
-    result = _run_default_launch(launch)
-
-    assert [invocation["argv"] for invocation in result.invocations] == [["--resume", launch.session_id]]
-
-
-def test_launch_forks_a_pending_clone_source_into_the_provisioned_session_id(tmp_path: Path) -> None:
-    launch = _prepare_default_launch(tmp_path)
-    fork_source_id = str(uuid.uuid4())
-    _create_session_dir(launch, fork_source_id, is_summary_written=True)
-    (launch.state_dir / FORK_FROM_RELATIVE_PATH).write_text(fork_source_id + "\n")
+    earlier_root_id = str(uuid.uuid4())
+    (launch.state_dir / ROOTS_RELATIVE_PATH).write_text(f"{earlier_root_id}\n{launch.session_id}\n")
 
     result = _run_default_launch(launch)
 
     assert result.returncode == 0, result.stderr
-    assert [invocation["argv"] for invocation in result.invocations] == [
-        ["--resume", fork_source_id, "--fork-session", "--session-id", launch.session_id]
-    ]
-    assert (launch.state_dir / FORK_FROM_RELATIVE_PATH).exists()
-
-
-def test_launch_resumes_a_fork_that_already_materialised_and_drops_the_pending_fork(tmp_path: Path) -> None:
-    launch = _prepare_default_launch(tmp_path)
-    fork_source_id = str(uuid.uuid4())
-    _create_session_dir(launch, fork_source_id, is_summary_written=True)
-    _create_session_dir(launch, launch.session_id, is_summary_written=True)
-    (launch.state_dir / FORK_FROM_RELATIVE_PATH).write_text(fork_source_id + "\n")
-
-    result = _run_default_launch(launch)
-
     assert [invocation["argv"] for invocation in result.invocations] == [["--resume", launch.session_id]]
-    assert not (launch.state_dir / FORK_FROM_RELATIVE_PATH).exists()
 
 
-def test_launch_fails_when_the_pending_fork_source_is_missing(tmp_path: Path) -> None:
+def test_launch_does_not_resume_a_session_that_roots_names_only_as_part_of_another_id(tmp_path: Path) -> None:
     launch = _prepare_default_launch(tmp_path)
-    missing_source_id = str(uuid.uuid4())
-    (launch.state_dir / FORK_FROM_RELATIVE_PATH).write_text(missing_source_id + "\n")
+    (launch.state_dir / ROOTS_RELATIVE_PATH).write_text(f"{launch.session_id}-other\nother-{launch.session_id}\n")
 
     result = _run_default_launch(launch)
 
-    assert result.returncode == 1
-    assert result.invocations == ()
-    assert f"the session to fork, {missing_source_id}, is not in" in result.stderr
+    assert [invocation["argv"] for invocation in result.invocations] == [["--session-id", launch.session_id]]
 
 
 def test_launch_without_a_provisioned_session_id_starts_a_fresh_one(tmp_path: Path) -> None:
@@ -318,21 +297,14 @@ def _lay_out_new_launch(launch: _LaunchFixture) -> list[str]:
 
 
 def _lay_out_resume_launch(launch: _LaunchFixture) -> list[str]:
-    _create_session_dir(launch, launch.session_id, is_summary_written=True)
+    _create_session_dir(launch, launch.session_id, is_meta_written=True)
     return ["--resume", launch.session_id]
-
-
-def _lay_out_fork_launch(launch: _LaunchFixture) -> list[str]:
-    fork_source_id = str(uuid.uuid4())
-    _create_session_dir(launch, fork_source_id, is_summary_written=True)
-    (launch.state_dir / FORK_FROM_RELATIVE_PATH).write_text(fork_source_id + "\n")
-    return ["--resume", fork_source_id, "--fork-session", "--session-id", launch.session_id]
 
 
 @pytest.mark.parametrize(
     "lay_out_first_attempt",
-    [_lay_out_new_launch, _lay_out_resume_launch, _lay_out_fork_launch],
-    ids=["new", "resume", "fork"],
+    [_lay_out_new_launch, _lay_out_resume_launch],
+    ids=["new", "resume"],
 )
 def test_launch_falls_back_to_a_fresh_session_when_grok_fails_before_session_start(
     tmp_path: Path, lay_out_first_attempt: Callable[[_LaunchFixture], list[str]]
@@ -448,6 +420,9 @@ def test_launch_removes_inherited_overrides_and_sets_the_pinned_environment(tmp_
     launch = _prepare_default_launch(tmp_path)
     inherited_overrides = {
         "GROK_AGENT": "1",
+        "CURSOR_AGENT": "1",
+        "CURSOR_CONVERSATION_ID": "0199aaaa-0000-7000-8000-00000000000a",
+        "CURSOR_REQUEST_ID": "0199aaaa-0000-7000-8000-00000000000b",
         "CLAUDECODE": "1",
         "GROK_CONFIG": "/inherited/config.toml",
         "GROK_CONFIG_PATH": "/inherited",
@@ -458,8 +433,8 @@ def test_launch_removes_inherited_overrides_and_sets_the_pinned_environment(tmp_
     result = _run_launch(launch, command="grok", agent_args=(), extra_environment=inherited_overrides)
 
     environment = result.invocations[0]["environment"]
-    for removed_name in ("GROK_AGENT", "CLAUDECODE", "GROK_CONFIG", "GROK_CONFIG_PATH", "GROK_FOLDER_TRUST"):
-        assert removed_name not in environment
+    assert set(inherited_overrides) - {"GROK_HOME"} == set(REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES)
+    assert not set(REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES) & set(environment)
     pinned_environment = build_pinned_grok_environment(grok_home=launch.grok_home, is_isolated_from_claude_config=True)
     assert {name: environment.get(name) for name in pinned_environment} == pinned_environment
     assert environment["GROK_AUTH_PATH"] == str(tmp_path / "user grok" / "auth.json")
@@ -500,8 +475,56 @@ def test_launch_resets_stale_state_before_grok_starts(tmp_path: Path) -> None:
     state_entries_at_launch = set(result.invocations[0]["state_entries_at_launch"])
     plugin_entries_at_launch = set(result.invocations[0]["plugin_entries_at_launch"])
     assert not state_entries_at_launch & {*_STALE_STATE_DIR_MARKERS, convert_lock_path(launch.state_dir).name}
-    assert not plugin_entries_at_launch & {"turns", "subagents", "pending_wake"}
+    assert not plugin_entries_at_launch & {"turns", "subagents"}
     assert PROCESS_STARTED_MARKER_FILENAME in state_entries_at_launch
+
+
+def test_launch_lists_the_run_markers_grok_left_as_stale_before_grok_starts(tmp_path: Path) -> None:
+    launch = _prepare_default_launch(tmp_path)
+    stale_runs_path = launch.plugin_dir / STALE_RUNS_FILENAME
+    stale_runs_path.write_text("a-session-of-an-earlier-launch p0\n")
+    sessions_dir = launch.grok_home / "agent-host" / "sessions"
+    killed_session_id = "0199aaaa-0000-7000-8000-000000000001"
+    left_marker_path = launch.plugin_dir / RUN_MARKER_PATH_FORMAT.format(session_id=killed_session_id)
+    left_marker_path.parent.mkdir(parents=True)
+    left_marker_path.write_text("0199bbbb-0000-7000-8000-000000000009")
+    (sessions_dir / "0199aaaa-0000-7000-8000-000000000002").mkdir()
+
+    result = _run_default_launch(launch)
+
+    assert STALE_RUNS_FILENAME in result.invocations[0]["plugin_entries_at_launch"]
+    assert stale_runs_path.read_text() == f"{killed_session_id} 0199bbbb-0000-7000-8000-000000000009\n"
+    assert left_marker_path.read_text() == "0199bbbb-0000-7000-8000-000000000009"
+
+
+def test_launch_lists_a_left_run_marker_as_stale_before_it_removes_the_marker_s_recorded_turn(tmp_path: Path) -> None:
+    launch = _prepare_default_launch(tmp_path)
+    write_executable_script(launch.bin_dir / "rm", _STANDIN_RM_SCRIPT)
+    killed_session_id = "0199aaaa-0000-7000-8000-000000000001"
+    left_prompt_id = "0199bbbb-0000-7000-8000-000000000009"
+    left_marker_path = launch.plugin_dir / RUN_MARKER_PATH_FORMAT.format(session_id=killed_session_id)
+    left_marker_path.parent.mkdir(parents=True)
+    left_marker_path.write_text(left_prompt_id)
+    recorded_turn_path = launch.plugin_dir / "turns" / killed_session_id
+    recorded_turn_path.parent.mkdir()
+    recorded_turn_path.write_text(f"{left_prompt_id}\n")
+
+    result = _run_default_launch(launch)
+
+    assert result.returncode == 0, result.stderr
+    assert not recorded_turn_path.exists()
+    stale_runs_at_turn_removal = (launch.state_dir / "stale_runs_at_turn_removal").read_text()
+    assert stale_runs_at_turn_removal == f"{killed_session_id} {left_prompt_id}\n"
+
+
+def test_launch_with_no_run_marker_left_empties_the_stale_run_list(tmp_path: Path) -> None:
+    launch = _prepare_default_launch(tmp_path)
+    stale_runs_path = launch.plugin_dir / STALE_RUNS_FILENAME
+    stale_runs_path.write_text("a-session-of-an-earlier-launch p0\n")
+
+    _run_default_launch(launch)
+
+    assert stale_runs_path.read_text() == ""
 
 
 def test_launch_keeps_the_submissions_log(tmp_path: Path) -> None:

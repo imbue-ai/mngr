@@ -14,15 +14,15 @@ from imbue.mngr.utils.testing import create_background_tasks_state_dir
 from imbue.mngr.utils.testing import is_background_tasks_supervisor_polling
 from imbue.mngr.utils.testing import renamed_tmux_session
 from imbue.mngr.utils.testing import running_background_tasks_supervisor
-from imbue.mngr_grok.resources.testing import SESSION_FIXTURES_DIR
 from imbue.mngr_grok.resources.testing import TRANSCRIPT_SCRIPT_NAMES
+from imbue.mngr_grok.resources.testing import apply_session_fixture_step
 from imbue.mngr_grok.resources.testing import install_transcript_scripts
 from imbue.mngr_grok.resources.testing import read_common_transcript_records
-from imbue.mngr_grok.resources.testing import stage_fixture_sessions
+from imbue.mngr_grok.resources.testing import read_raw_transcript_entries
+from imbue.mngr_grok.resources.testing import read_session_fixture
 
 _RESOURCES_DIR: Final[Path] = Path(__file__).parent
 _SCRIPT_PATH: Final[Path] = _RESOURCES_DIR / "grok_background_tasks.sh"
-_PLAIN_SESSION_DIR: Final[Path] = SESSION_FIXTURES_DIR / "plain" / "01a156d6-f927-7091-91a4-f6692a5800da"
 _CHILD_SCRIPT_NAMES: Final[tuple[str, ...]] = ("stream_transcript.sh", "common_transcript.sh", "grok_usage.sh")
 _FAST_POLL_SECONDS: Final[str] = "1"
 
@@ -217,13 +217,18 @@ def test_supervisor_without_a_session_name_exits_with_usage(tmp_path: Path) -> N
 def test_supervised_streamer_and_converter_turn_a_session_into_both_transcripts(tmp_path: Path) -> None:
     state_dir = create_background_tasks_state_dir(tmp_path / "state")
     install_transcript_scripts(state_dir, TRANSCRIPT_SCRIPT_NAMES)
-    stage_fixture_sessions(state_dir, "plain")
-    raw_path = state_dir / "logs" / "grok_transcript" / "events.jsonl"
+    _, steps = read_session_fixture("plain")
+    for step in steps:
+        apply_session_fixture_step(state_dir, "plain", step)
     with renamed_tmux_session() as (_old_name, new_name, pane_id):
         with running_background_tasks_supervisor(_SCRIPT_PATH, [new_name], _supervisor_env(state_dir, pane_id)):
-            assert poll_until(lambda: len(read_common_transcript_records(state_dir)) == 3, timeout=10.0)
+            assert poll_until(lambda: len(read_common_transcript_records(state_dir)) == 5, timeout=10.0)
 
-    assert len(raw_path.read_text().splitlines()) == len(
-        (_PLAIN_SESSION_DIR / "updates.jsonl").read_text().splitlines()
-    )
-    assert [record["type"] for record in read_common_transcript_records(state_dir)] == ["header", "step", "step"]
+    assert len(read_raw_transcript_entries(state_dir)) == 10
+    assert [record.get("source") for record in read_common_transcript_records(state_dir)] == [
+        None,
+        "user",
+        "agent",
+        "user",
+        "agent",
+    ]

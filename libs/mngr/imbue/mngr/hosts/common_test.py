@@ -33,7 +33,7 @@ from imbue.mngr.hosts.common import get_descendant_pids
 from imbue.mngr.hosts.common import get_descendant_process_names
 from imbue.mngr.hosts.common import get_ssh_known_hosts_file
 from imbue.mngr.hosts.common import parse_tmux_pane_listings
-from imbue.mngr.hosts.common import resolve_alternate_process_names
+from imbue.mngr.hosts.common import resolve_alternate_process_name_prefixes
 from imbue.mngr.hosts.common import resolve_expected_process_name
 from imbue.mngr.hosts.common import symlink_on_host
 from imbue.mngr.hosts.common import timestamp_to_datetime
@@ -750,30 +750,35 @@ def test_lifecycle_waiting_under_the_pid_of_an_agent_as_macos_ps_lists_each_harn
     assert probe.pid == expected_pid
 
 
-# Linux ps for an npm-installed grok that re-executed itself: its comm is the name of the file it runs from.
-_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_NPM_FILE: Final[str] = (
-    "    371       1 tmux: server\n    372     371 bash\n    375     372 grok-native\n"
+# Linux ps for a grok 2.0.9 that re-executed itself; `comm` holds the first 15 characters of agent-host-2.0.9-linux-aarch64.
+_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_VERSIONED_FILE: Final[str] = (
+    "    371       1 tmux: server\n    372     371 bash\n  11962     372 agent-host-2.0.\n  12292   11962 sh\n"
 )
 
 
 @pytest.mark.parametrize(
-    ("ps_output", "alternate_process_names", "expected_state", "expected_pid"),
+    ("ps_output", "alternate_process_name_prefixes", "expected_state", "expected_pid"),
     [
-        (_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_NPM_FILE, ("grok-native",), AgentLifecycleState.WAITING, 375),
-        (_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_NPM_FILE, (), AgentLifecycleState.DONE, None),
         (
-            "372 371 bash\n375 372 /usr/local/lib/node_modules/@xai-official/grok/bin/grok-native\n",
-            ("grok-native",),
+            _LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_VERSIONED_FILE,
+            ("agent-host-",),
+            AgentLifecycleState.WAITING,
+            11962,
+        ),
+        (_LINUX_PS_OUTPUT_WITH_GROK_RE_EXECUTED_FROM_ITS_VERSIONED_FILE, (), AgentLifecycleState.DONE, None),
+        (
+            "372 371 bash\n375 372 /home/user/.grok/downloads/agent-host-2.0.9-linux-aarch64\n",
+            ("agent-host-",),
             AgentLifecycleState.WAITING,
             375,
         ),
-        ("372 371 bash\n375 372 grok-native-helper\n", ("grok-native",), AgentLifecycleState.DONE, None),
+        ("372 371 bash\n375 372 my-agent-host-2.0.\n", ("agent-host-",), AgentLifecycleState.DONE, None),
     ],
-    ids=["declared-name", "undeclared-name", "path-to-a-declared-name", "name-starting-with-a-declared-name"],
+    ids=["declared-prefix", "undeclared-prefix", "path-to-a-file-with-a-declared-prefix", "prefix-inside-the-name"],
 )
-def test_lifecycle_takes_a_process_under_another_name_for_the_agent_only_when_that_name_is_an_alternate(
+def test_lifecycle_takes_a_process_under_another_name_for_the_agent_only_when_a_declared_prefix_starts_it(
     ps_output: str,
-    alternate_process_names: tuple[str, ...],
+    alternate_process_name_prefixes: tuple[str, ...],
     expected_state: AgentLifecycleState,
     expected_pid: int | None,
 ) -> None:
@@ -783,7 +788,7 @@ def test_lifecycle_takes_a_process_under_another_name_for_the_agent_only_when_th
         is_blocked_on_dialog=False,
         expected_process_name="grok",
         ps_output=ps_output,
-        alternate_process_names=alternate_process_names,
+        alternate_process_name_prefixes=alternate_process_name_prefixes,
     )
     assert probe.state == expected_state
     assert probe.pid == expected_pid
@@ -791,19 +796,19 @@ def test_lifecycle_takes_a_process_under_another_name_for_the_agent_only_when_th
 
 @pytest.mark.parametrize(
     ("ps_output", "expected_pid"),
-    [(None, None), ("4242 1 grok-native\n", 4242)],
+    [(None, None), ("4242 1 agent-host-2.0.\n", 4242)],
     ids=["without-a-process-table", "with-a-process-table"],
 )
-def test_lifecycle_waiting_when_tmux_reports_an_alternate_name_in_the_foreground(
+def test_lifecycle_waiting_when_tmux_reports_a_name_with_an_alternate_prefix_in_the_foreground(
     ps_output: str | None, expected_pid: int | None
 ) -> None:
     probe = determine_lifecycle_probe_result(
-        "0|grok-native|4242",
+        "0|agent-host-2.0.|4242",
         False,
         is_blocked_on_dialog=False,
         expected_process_name="grok",
         ps_output=ps_output,
-        alternate_process_names=("grok-native",),
+        alternate_process_name_prefixes=("agent-host-",),
     )
     assert probe == LifecycleProbeResult(state=AgentLifecycleState.WAITING, pid=expected_pid)
 
@@ -882,7 +887,7 @@ class _FixedProcessNameAgent(AgentInterface):
     """An agent class that always runs as one process, whatever its launch command."""
 
     fixed_process_name: ClassVar[str | None] = "codex"
-    alternate_process_names: ClassVar[tuple[str, ...]] = ("codex-file",)
+    alternate_process_name_prefixes: ClassVar[tuple[str, ...]] = ("codex-file-",)
 
 
 @pytest.mark.parametrize(
@@ -910,20 +915,20 @@ def test_resolve_expected_process_name_reads_the_registered_class_fixed_name(
     assert result == "codex"
 
 
-def test_resolve_alternate_process_names_reads_the_registered_class_of_a_custom_types_parent() -> None:
+def test_resolve_alternate_process_name_prefixes_reads_the_registered_class_of_a_custom_types_parent() -> None:
     custom_config = AgentTypeConfig.model_construct(parent_type=AgentTypeName("codex"))
     config = MngrConfig.model_construct(agent_types={AgentTypeName("my-codex"): custom_config})
     try:
         register_agent_class("codex", _FixedProcessNameAgent)
-        result = resolve_alternate_process_names("my-codex", config)
+        result = resolve_alternate_process_name_prefixes("my-codex", config)
     finally:
         reset_agent_class_registry()
 
-    assert result == ("codex-file",)
+    assert result == ("codex-file-",)
 
 
-def test_resolve_alternate_process_names_is_empty_for_a_type_with_no_registered_class() -> None:
-    assert resolve_alternate_process_names("custom", MngrConfig.model_construct(agent_types={})) == ()
+def test_resolve_alternate_process_name_prefixes_is_empty_for_a_type_with_no_registered_class() -> None:
+    assert resolve_alternate_process_name_prefixes("custom", MngrConfig.model_construct(agent_types={})) == ()
 
 
 def test_check_agent_type_known_for_registered_type() -> None:

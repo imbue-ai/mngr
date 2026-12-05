@@ -80,6 +80,7 @@ from imbue.minds.desktop_client.data_types import BackupAccessState
 from imbue.minds.desktop_client.data_types import CloudRowKeyState
 from imbue.minds.desktop_client.data_types import RemoteWorkspaceKind
 from imbue.minds.desktop_client.data_types import RemoteWorkspaceTile
+from imbue.minds.desktop_client.dek_store import is_account_locked
 from imbue.minds.desktop_client.destroying import DestroyingStatus
 from imbue.minds.desktop_client.destroying import delete_destroying
 from imbue.minds.desktop_client.destroying import destroy_row_state
@@ -758,7 +759,7 @@ def _compute_cloud_tile_state(
                 assert_never(unreachable)
     key_path = record_store.host_access_key_path(user_id, record)
     if key_path is None or not key_path.is_file():
-        if record_store.locked_account_user_ids([user_id]):
+        if is_account_locked(record_store.paths, user_id):
             return "locked", None
         return "", None
     provider_name = ProviderInstanceName(provider_instance_name_for_synced_row(user_id, record.provider_kind))
@@ -834,7 +835,7 @@ def _compute_backup_access(
         return BackupAccessState.AVAILABLE
     if record.encrypted_secrets is None:
         return BackupAccessState.UNAVAILABLE
-    if record_store.locked_account_user_ids([user_id]):
+    if is_account_locked(record_store.paths, user_id):
         return BackupAccessState.LOCKED
     payload = record_store.decrypt_record_secrets(user_id, record)
     if payload is None or payload.restic_env is None:
@@ -1597,12 +1598,9 @@ def _cloud_row_key_state(
         return None
     # The same test the unlock banner runs, so the chip's "enter your master
     # password" never shows without the banner to enter it in, or vice versa.
-    # The key of an account with no master password arrives with a sync: its
-    # default key is fetched by the device's next check, with nothing asked.
-    # An account whose master password the connector no longer stores is
-    # asked for no password either: its key waits on the owner's choice,
-    # which the home page's notice asks for.
-    if record_store.locked_account_user_ids([str(account.user_id)]):
+    # Any other account's key arrives with a sync: its default key is fetched
+    # by the device's next check, with nothing asked.
+    if is_account_locked(record_store.paths, str(account.user_id)):
         return CloudRowKeyState.LOCKED
     return CloudRowKeyState.SYNCING
 

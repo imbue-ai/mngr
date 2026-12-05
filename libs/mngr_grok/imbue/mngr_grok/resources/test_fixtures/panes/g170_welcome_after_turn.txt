@@ -1,13 +1,13 @@
 
-  /p/t/c/-/9/s/p/i/work/g170_welcome                                                                                                             22 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/g170_welcome/work                                                                                                       40k / 131k │ [Dashboard]
 
 
-     ❯ hello from welcome                                                                                                                                      0:00 PM
+     ❯ hello from the welcome screen                                                                                                                           0:00 PM
 
 
-     STUB_REPLY: hello from the stub model nuser=3 last=[user_query hello from welcome /user_query]                                                            0:00 PM
+     STUB_REPLY k=54: OK                                                                                                                                       0:00 PM
 
-     Worked for 1.0s
+     Worked for 0.4s
 
 
 
@@ -44,5 +44,5 @@
   │ ❯                                                                                                                                                                  │
   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                                                                          [unified]
 

@@ -21,7 +21,6 @@ from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.dek_store import dek_file_path
 from imbue.minds.desktop_client.dek_store import wrap_dek_to_bundle_json
 from imbue.minds.desktop_client.dek_store import write_bundle_mirror
-from imbue.minds.desktop_client.sealed_blob_binding import without_sealed_for
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.workspace_record_changes import RECORD_REWRITE_LIMIT
 from imbue.minds.desktop_client.workspace_record_changes import SUPPORTED_PAYLOAD_FORMAT
@@ -127,11 +126,7 @@ def _ask_the_store(
 
 
 def _sent(wire: Mapping[str, object]) -> dict[str, Any]:
-    """One write as the connector was sent it, in the shape of a case's ``writes``.
-
-    The record a sent part names is left out: the cases are of what a write
-    carries, and ``secrets-encryption-cases.json`` holds what a part names.
-    """
+    """One write as the connector was sent it, in the shape of a case's ``writes``."""
     sent: dict[str, Any] = {
         "record": {
             name: value for name, value in wire.items() if name not in ("encrypted_secrets", "sealing_key_check")
@@ -139,7 +134,7 @@ def _sent(wire: Mapping[str, object]) -> dict[str, Any]:
     }
     encrypted = wire.get("encrypted_secrets")
     if encrypted is not None:
-        sent["secrets"] = without_sealed_for(json.loads(decrypt_secrets(_DATA_KEY, b64decode(str(encrypted)))))
+        sent["secrets"] = json.loads(decrypt_secrets(_DATA_KEY, b64decode(str(encrypted))))
     return sent
 
 

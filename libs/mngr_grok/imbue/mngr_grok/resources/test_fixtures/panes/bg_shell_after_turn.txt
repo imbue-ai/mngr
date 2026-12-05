@@ -1,0 +1,48 @@
+
+  main /p/t/c/-/b/s/g/a/toolbusy/work                                                                                                           40k / 131k │ [Dashboard]
+
+
+     ❯ BGTEST background shell                                                                                                                                 0:00 PM
+
+
+     ◆ Task started: background sleep
+
+     STUB_REPLY k=69: tool finished                                                                                                                            0:00 PM
+
+     Worked for 0.5s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ▾ Tasks 1
+   ⸬ Run background sleep                                                                                                                                             1s
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                                                                                  │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                                                                          [unified]
+

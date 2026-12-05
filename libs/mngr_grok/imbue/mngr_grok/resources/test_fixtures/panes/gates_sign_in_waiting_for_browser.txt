@@ -1,0 +1,48 @@
+
+  /t/s/gates/work
+
+
+                                                                              ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀
+                                                                              ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀
+                                                                              ⠀⣿⣶⣤⣀⠀⠀⠀⠀⠀⠀⢠⣿⠀
+                                                                              ⠀⣿⣿⣿⣿⣷⣦⠀⠀⠀⣰⣿⣿⠀
+                                                                              ⠀⣿⣿⣿⣿⣿⣿⠀⠀⣰⣿⣿⣿⠀
+                                                                              ⠀⠉⠛⠿⣿⣿⣿⠀⣼⣿⠿⠛⠉⠀
+                                                                              ⠀⠀⠀⠀⠈⠙⠻⠞⠋⠁⠀⠀⠀⠀
+
+
+                                                              A browser window will open for authentication.
+
+                                                                         Click to copy sign-in URL
+
+
+
+                                                                               Show full URL
+
+                                                                      Waiting for login to complete…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                 esc  continue signed out    ctrl+q  quit
+

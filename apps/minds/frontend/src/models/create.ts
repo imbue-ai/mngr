@@ -206,9 +206,6 @@ export interface LandingExtras {
   destroying_status_by_agent_id: Record<string, string>;
   orphaned_failed_destroys: OrphanedFailedDestroy[];
   locked_account_emails: string[];
-  /** The window's account when its master password was removed elsewhere and
-   * that has yet to be confirmed on this device; else empty. */
-  master_password_removed_account_emails: string[];
   is_discovery_complete: boolean;
   has_restorable_workspaces: boolean;
 }

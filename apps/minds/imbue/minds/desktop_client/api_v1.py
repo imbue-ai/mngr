@@ -1092,21 +1092,18 @@ def _backup_account_email_for(parsed_id: AgentId) -> str | None:
 
 
 def _key_state_and_provider_kind_of_record(parsed_id: AgentId) -> tuple[AccountKeyState, str] | None:
-    """The key state of the account whose synced record names the workspace, and the provider the record is judged by.
+    """The key state of the account whose synced record names the workspace, and the record's provider.
 
-    That provider is the one the record store seals by: the one this
-    device's own discovery places the workspace on, where it knows the
-    workspace. None when no record of the workspace synced here.
+    None when no record of the workspace synced here.
     """
     session_store = get_state().session_store
     if session_store is None or session_store.record_store is None:
         return None
-    record_store = session_store.record_store
-    found = record_store.find_record_any_state(str(parsed_id))
+    found = session_store.record_store.find_record_any_state(str(parsed_id))
     if found is None:
         return None
     user_id, record = found
-    return record_store.key_state_of_account(user_id), record_store.provider_kind_a_part_is_judged_by(record)
+    return session_store.record_store.key_state_of_account(user_id), record.provider_kind
 
 
 def _is_record_without_backup_credentials(parsed_id: AgentId) -> bool:
@@ -1147,8 +1144,7 @@ def _is_master_password_question_raised_by_enabling_backups(parsed_id: AgentId) 
     session_store = state.session_store
     if session_store is None or session_store.record_store is None:
         return False
-    record_store = session_store.record_store
-    found = record_store.find_record_any_state(str(parsed_id))
+    found = session_store.record_store.find_record_any_state(str(parsed_id))
     if found is None:
         return False
     user_id, record = found
@@ -1156,7 +1152,7 @@ def _is_master_password_question_raised_by_enabling_backups(parsed_id: AgentId) 
         session_store,
         state.minds_config,
         user_id,
-        is_on_imbue_cloud=is_imbue_cloud_provider_kind(record_store.provider_kind_a_part_is_judged_by(record)),
+        is_on_imbue_cloud=is_imbue_cloud_provider_kind(record.provider_kind),
     )
 
 

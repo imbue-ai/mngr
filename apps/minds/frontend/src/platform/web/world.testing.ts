@@ -22,7 +22,6 @@ import type {
 import { operationEnd } from "../lifecycle/operation";
 import {
   decryptRecordSecrets,
-  withoutSealedFor,
   encryptRecordSecrets,
 } from "./account/recordSecrets";
 import type { RecordSecrets } from "./account/recordSecrets";
@@ -217,7 +216,6 @@ export class WebWorld {
       },
     };
     const remembered = memoryKeyValueStore();
-    const seen = memoryStorage();
     const platform = createWebAdapter({
       fetch: this.connector.fetcher,
       fetchWorkspace: this.gateway.fetchWorkspace,
@@ -230,7 +228,6 @@ export class WebWorld {
       currentAddress: () => "/web/",
       dataKey: {
         session: browser.tabKeys,
-        seen,
         openRemembered: () => Promise.resolve(remembered),
       },
       tabStorage: memoryTabStorage(),
@@ -285,8 +282,7 @@ export class WebWorld {
   }
 
   /** The decrypted contents of the encrypted part of a workspace's record,
-   * opened with the account's data key as `browser` holds it, without the
-   * record the part names. */
+   * opened with the account's data key as `browser` holds it. */
   async recordSecrets(
     browser: Browser,
     workspaceId: string,
@@ -295,9 +291,7 @@ export class WebWorld {
     const encrypted = stored?.["encrypted_secrets"];
     if (typeof encrypted !== "string")
       throw new Error(`the record of ${workspaceId} has no encrypted part`);
-    return withoutSealedFor(
-      await decryptRecordSecrets(dataKeyOf(browser), encrypted),
-    );
+    return decryptRecordSecrets(dataKeyOf(browser), encrypted);
   }
 
   /** Write the encrypted part of a workspace's record at the connector, as

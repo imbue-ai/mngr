@@ -7,9 +7,12 @@ import pytest
 from imbue.imbue_common.model_update import to_update
 from imbue.mngr.api.testing import make_current_outcome
 from imbue.mngr.api.testing import make_unsupported_until_recreated_outcome
+from imbue.mngr.api.testing import make_upgrade_outcome_host
 from imbue.mngr.api.testing import make_upgraded_while_stopped_outcome
 from imbue.mngr.api.testing import run_upgrade_as_cli
+from imbue.mngr.api.upgrade import AgentUpgradeFailed
 from imbue.mngr.api.upgrade import UPGRADE_STAGING_DIR_NAME
+from imbue.mngr.api.upgrade import UpgradeFailedStep
 from imbue.mngr.hosts.host import write_shared_shell_libs
 from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.primitives import AgentLifecycleState
@@ -24,6 +27,10 @@ from imbue.mngr_grok.plugin import GrokAgent
 from imbue.mngr_grok.plugin import GrokAgentConfig
 from imbue.mngr_grok.plugin_test import make_grok_agent
 from imbue.mngr_grok.resources.grok_hook import SESSION_STARTED_FILENAME
+from imbue.mngr_grok.resources.testing import read_files_under
+from imbue.mngr_grok.testing import GROK_1_0_100_REFUSAL
+from imbue.mngr_grok.testing import GROK_1_0_100_VERSION_LINE
+from imbue.mngr_grok.testing import put_version_printing_grok_first_on_path
 
 _COMMON_TRANSCRIPT_SCRIPT_NAMES: Final[tuple[str, ...]] = ("common_transcript.sh", "common_transcript_convert.py")
 _HOOKS_PATH: Final[Path] = GROK_HOME_RELATIVE_PATH / "hooks"
@@ -179,6 +186,53 @@ def test_upgrade_rewrites_the_common_transcript_scripts_only_where_the_agent_has
     assert [name for name in _COMMON_TRANSCRIPT_SCRIPT_NAMES if (commands_dir / name).exists()] == (
         list(_COMMON_TRANSCRIPT_SCRIPT_NAMES) if is_created_with_common_transcript else []
     )
+
+
+@pytest.mark.parametrize("is_launch_script_aged", [True, False], ids=["out_of_date", "current"])
+def test_upgrade_fails_a_grok_agent_at_the_start_check_on_grok_build_1_x_and_rewrites_nothing(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    is_launch_script_aged: bool,
+) -> None:
+    agent = _create_grok_agent(local_provider, tmp_path, _CREATED_CONFIG)
+    state_dir = agent._get_agent_dir()
+    if is_launch_script_aged:
+        (state_dir / "commands" / "grok_launch.sh").write_text("echo old-launch-script-64417\n")
+    files_before = read_files_under(state_dir)
+    invocation_log_path = put_version_printing_grok_first_on_path(monkeypatch, tmp_path, GROK_1_0_100_VERSION_LINE)
+    agent_under_default_config = _as_loaded_under_config(agent, GrokAgentConfig())
+
+    outcome = run_upgrade_as_cli(agent_under_default_config)
+
+    assert outcome == AgentUpgradeFailed(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(agent.get_host()),
+        step=UpgradeFailedStep.START_CHECK,
+        error_message=GROK_1_0_100_REFUSAL,
+    )
+    assert read_files_under(state_dir) == files_before
+    assert invocation_log_path.read_text() == "--version\n"
+
+
+@pytest.mark.tmux
+@pytest.mark.rsync
+def test_upgrade_without_the_installation_check_runs_no_grok(
+    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = _create_grok_agent(local_provider, tmp_path, _CREATED_CONFIG)
+    launch_script_path = agent._get_agent_dir() / "commands" / "grok_launch.sh"
+    created_launch_script = launch_script_path.read_text()
+    launch_script_path.write_text("echo old-launch-script-64417\n")
+    invocation_log_path = put_version_printing_grok_first_on_path(monkeypatch, tmp_path, GROK_1_0_100_VERSION_LINE)
+    agent_without_check = _as_loaded_under_config(agent, GrokAgentConfig(check_installation=False))
+
+    outcome = run_upgrade_as_cli(agent_without_check)
+
+    assert outcome == make_upgraded_while_stopped_outcome(agent, (Path("commands/grok_launch.sh"),))
+    assert launch_script_path.read_text() == created_launch_script
+    assert not invocation_log_path.exists()
 
 
 def test_upgrade_leaves_a_grok_agent_whose_launch_command_skips_the_launch_script_unsupported_until_recreated(

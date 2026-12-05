@@ -740,14 +740,8 @@ def run(
         device_id=device_id,
         device_label=read_device_label(),
         connection_store=connection_store,
-        discovered_provider_kind_of=lambda agent_id: _discovered_provider_kind_of_workspace(
-            backend_resolver, agent_id
-        ),
     )
     connection_store.check_account_key = workspace_record_store.reconcile_key_bundle
-    connection_store.is_master_password_removal_unconfirmed = (
-        workspace_record_store.is_master_password_removal_unconfirmed
-    )
     session_store = MultiAccountSessionStore(
         data_dir=data_directory,
         cli=imbue_cloud_cli,
@@ -1493,11 +1487,6 @@ def _resolve_backup_quota_evictor(
         user_id=str(account.user_id),
         account_email=account_email,
     )
-
-
-def _discovered_provider_kind_of_workspace(backend_resolver: BackendResolverInterface, agent_id: str) -> str | None:
-    """The provider instance this device's discovery places a workspace on, or None for one it does not know."""
-    return backend_resolver.get_discovered_provider_name(AgentId(agent_id))
 
 
 def _local_doorway_answer_key_for_workspace(

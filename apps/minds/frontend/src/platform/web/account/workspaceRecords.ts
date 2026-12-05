@@ -21,11 +21,7 @@ import { connectorFailureOf } from "../../connector/failure";
 import { outcomeOf } from "../../result";
 import type { Fetcher, JsonObject, RequestOutcome } from "../../result";
 import { isDefaultKeyReplaced, isSameKey } from "./dataKey";
-import type {
-  CheckedSealingKey,
-  HeldAccountKey,
-  SealingKey,
-} from "./dataKey";
+import type { CheckedSealingKey, SealingKey } from "./dataKey";
 import {
   applyRecordChange,
   isImbueCloudProviderKind,
@@ -44,10 +40,7 @@ import type {
 import {
   decryptRecordSecrets,
   encryptRecordSecrets,
-  isRecordPartSealedFor,
-  recordPartSealedFor,
   UnreadableRecordSecretsError,
-  withoutSealedFor,
 } from "./recordSecrets";
 import type { RecordSecrets } from "./recordSecrets";
 
@@ -144,6 +137,9 @@ export interface AppliedRecordChange {
 /** What the record code asks of whatever holds the account's keys, beside
  * the key itself. */
 export interface RecordKeyHooks {
+  /** The account's default key, where a part the account's own key does not
+   * open may be read with it; null where it may not, or could not be read. */
+  readonly defaultKeyForReading?: () => Promise<Uint8Array | null>;
   /** The account's default key as the connector answers it now, for a part
    * the default key the tab holds does not open; null where the tab holds no
    * default key, or it could not be read. */
@@ -158,9 +154,8 @@ export interface RecordKeyHooks {
 export interface WebWorkspaceRecords {
   /** Every record of the account, the destroyed ones included. */
   list(): Promise<RecordResult<readonly WorkspaceRecord[]>>;
-  /** The contents of a record's encrypted part, with every field it holds
-   * but the record it names; null for a record with none, and for one whose
-   * part is not read with no master password. */
+  /** The contents of a record's encrypted part, with every field it holds;
+   * null for a record with none. */
   secretsOf(
     record: WorkspaceRecord,
   ): Promise<RecordResult<RecordSecrets | null>>;
@@ -227,18 +222,12 @@ function isJsonObject(value: unknown): value is JsonObject {
 }
 
 /** The account's records over `fetcher`, which reaches the connector as the
- * signed-in account. `heldKey` answers the account's data key with the
- * account it is for and which of its keys it is, or null while the tab holds
- * none, and is what an encrypted part is opened with and judged by.
- * `sealingKey` answers the key an encrypted part is sealed under.
- *
- * A part is read only where the sealing rule lets one be sealed: with no
- * master password the tab's key is one the connector derives, so the part of
- * a record that is not an Imbue Cloud record is one no client sealed. A part
- * that names another record than the one it was found on is unreadable. */
+ * signed-in account. `dataKey` answers the account's data key, or null while
+ * the tab is locked, and is what an encrypted part is opened with.
+ * `sealingKey` answers the key an encrypted part is sealed under. */
 export function createWebWorkspaceRecords(
   fetcher: Fetcher,
-  heldKey: () => HeldAccountKey | null,
+  dataKey: () => Uint8Array | null,
   sealingKey: SealingKey,
   hooks: RecordKeyHooks = {},
 ): WebWorkspaceRecords {
@@ -248,10 +237,10 @@ export function createWebWorkspaceRecords(
   // part that still does not open is under a key the tab cannot have.
   const revisionReadAgainForByWorkspaceId = new Map<string, number>();
 
-  function requiredHeldKey(): HeldAccountKey {
-    const held = heldKey();
-    if (held === null) throw new LockedError(LOCKED_MESSAGE);
-    return held;
+  function requiredDataKey(): Uint8Array {
+    const dek = dataKey();
+    if (dek === null) throw new LockedError(LOCKED_MESSAGE);
+    return dek;
   }
 
   async function checkedSealingKey(): Promise<CheckedSealingKey | null> {
@@ -260,14 +249,20 @@ export function createWebWorkspaceRecords(
     return checked.body;
   }
 
-  /** Another key to try on a part that `triedKey`, the tab's default key,
-   * did not open; null when there is none. A tab that only reads is told
-   * nothing of a rotation of the connector's secret, so the part may be under
-   * a default key it has yet to read. */
+  /** Another key to try on a part that `triedKey`, the tab's, did not open;
+   * null when there is none. */
   async function anotherKeyFor(
     record: WorkspaceRecord,
     triedKey: Uint8Array,
   ): Promise<Uint8Array | null> {
+    // CLEANUP: remove the default-key read of a part the account's own key does not
+    // open once no desktop from before the default key is supported.
+    const defaultKey = isImbueCloudRecord(record)
+      ? ((await hooks.defaultKeyForReading?.()) ?? null)
+      : null;
+    if (defaultKey !== null) return defaultKey;
+    // A tab that only reads is told nothing of a rotation of the connector's
+    // secret, so the part may be under a default key it has yet to read.
     if (
       revisionReadAgainForByWorkspaceId.get(record.agent_id) === record.revision
     )
@@ -278,29 +273,20 @@ export function createWebWorkspaceRecords(
     return isSameKey(readAgain, triedKey) ? null : readAgain;
   }
 
-  /** The contents of a record's part, the record it names included; null
-   * for a record with none and for one whose part is not read at all. */
   async function decryptedSecretsOf(
     record: WorkspaceRecord,
   ): Promise<RecordSecrets | null> {
     const encrypted = record.encrypted_secrets ?? null;
     if (encrypted === null) return null;
-    const held = requiredHeldKey();
-    if (!isRecordPartSealable(held.keyState, record.provider_kind)) return null;
-    let secrets: RecordSecrets;
+    const key = requiredDataKey();
     try {
-      secrets = await decryptRecordSecrets(held.key, encrypted);
+      return await decryptRecordSecrets(key, encrypted);
     } catch (error) {
       if (!(error instanceof UnreadableRecordSecretsError)) throw error;
-      const anotherKey = await anotherKeyFor(record, held.key);
+      const anotherKey = await anotherKeyFor(record, key);
       if (anotherKey === null) throw error;
-      secrets = await decryptRecordSecrets(anotherKey, encrypted);
+      return decryptRecordSecrets(anotherKey, encrypted);
     }
-    if (!isRecordPartSealedFor(secrets, held.userId, record.agent_id))
-      throw new UnreadableRecordSecretsError(
-        "the record's secrets were sealed for another record",
-      );
-    return secrets;
   }
 
   /** Send one write. `sealing` is the account's key as it was checked for
@@ -315,14 +301,7 @@ export function createWebWorkspaceRecords(
       if (sealing === null) throw new LockedError(LOCKED_MESSAGE);
       body["encrypted_secrets"] = await encryptRecordSecrets(
         sealing.key,
-        recordPartSealedFor(
-          write.secrets,
-          sealing.userId,
-          workspaceId,
-          typeof write.record["provider_kind"] === "string"
-            ? write.record["provider_kind"]
-            : "",
-        ),
+        write.secrets,
       );
       body["sealing_key_check"] = sealing.keyCheck;
     }
@@ -375,11 +354,7 @@ export function createWebWorkspaceRecords(
     record: WorkspaceRecord,
   ): Promise<RecordResult<RecordSecrets | null>> {
     try {
-      const secrets = await decryptedSecretsOf(record);
-      return {
-        ok: true,
-        value: secrets === null ? null : withoutSealedFor(secrets),
-      };
+      return { ok: true, value: await decryptedSecretsOf(record) };
     } catch (error) {
       const failure = failureOf(error);
       if (failure === null) throw error;
@@ -467,7 +442,7 @@ export function createWebWorkspaceRecords(
           // holding none is locked. Where it found the default key
           // replaced, the change is made once more, under the key the tab
           // now holds.
-          if (heldKey() === null) throw error;
+          if (dataKey() === null) throw error;
           const sealingNow = await checkedSealingKey();
           if (sealingNow === null || !isDefaultKeyReplaced(sealing, sealingNow))
             throw error;

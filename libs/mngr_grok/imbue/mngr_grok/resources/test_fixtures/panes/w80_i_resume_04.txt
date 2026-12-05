@@ -1,24 +1,24 @@
 
-  /p/t/c/-/9/s/p/i/work/w80                            36 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w80/work                      40k / 131k │ [Dashboard]
+
 
      ❯ typed while busy one                                          0:00 PM
 
+
+     STUB_REPLY k=50: OK                                             0:00 PM
 
 
      ❯ second queued message two                                     0:00 PM
 
 
-     STUB_REPLY: hello from the stub model nuser=6                   0:00 PM
-     last=[user_query second queued message two /user_query]                   █
-                                                                               █
-     Worked for 1.0s                                                           █
-                                                                               █
+     STUB_REPLY k=51: OK                                             0:00 PM
 
-   Tight on space? Try /compact-mode
+
+                                            Tight on space? Try /compact-mode
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                        │
   ╰─────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                [unified]
 

@@ -222,7 +222,7 @@ def determine_agent_probe_result(
     ps_output: str | None,
     reading: LifecycleProbeReading,
     is_agent_type_known: bool = True,
-    alternate_process_names: Sequence[str] = (),
+    alternate_process_name_prefixes: Sequence[str] = (),
 ) -> LifecycleProbeResult:
     """One probe's state and turn end: RUNNING_BACKGROUND where a WAITING agent that no dialog holds has a record."""
     probe = determine_lifecycle_probe_result(
@@ -232,7 +232,7 @@ def determine_agent_probe_result(
         expected_process_name=expected_process_name,
         ps_output=ps_output,
         is_agent_type_known=is_agent_type_known,
-        alternate_process_names=alternate_process_names,
+        alternate_process_name_prefixes=alternate_process_name_prefixes,
     )
     if not reading.is_active:
         probe = probe.model_copy_update(to_update(probe.field_ref().turn_end, parse_turn_end(reading.raw_turn_end)))

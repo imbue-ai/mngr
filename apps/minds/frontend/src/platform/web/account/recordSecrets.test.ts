@@ -9,14 +9,9 @@ import { applySecretsActions } from "./recordChanges";
 import {
   decryptRecordSecrets,
   encryptRecordSecrets,
-  isRecordPartSealedFor,
-  providerKindSealedIn,
-  recordPartSealedFor,
   serializeRecordSecrets,
   UnreadableRecordSecretsError,
-  withoutSealedFor,
 } from "./recordSecrets";
-import type { RecordSecrets } from "./recordSecrets";
 import { aeadEncrypt, base64ToBytes, bytesToBase64 } from "./secretbox";
 import {
   keypairFromSeed,
@@ -143,66 +138,5 @@ describe("the OpenSSH private key a record carries", () => {
     expect(secrets).toStrictEqual(FROM_TYPESCRIPT.secrets);
     expect(plaintext).toBe(FROM_TYPESCRIPT.plaintext);
     expect(bytesToBase64(blob)).toBe(FROM_TYPESCRIPT.blob_b64);
-  });
-});
-
-describe("the record a part names itself as sealed for", () => {
-  interface WrittenCase {
-    name: string;
-    secrets: RecordSecrets;
-    user_id: string;
-    workspace_id: string | null;
-    provider_kind: string;
-    expect: RecordSecrets;
-  }
-  interface ReadCase {
-    name: string;
-    secrets: RecordSecrets;
-    user_id: string;
-    workspace_id: string;
-    is_sealed_for_the_record: boolean;
-  }
-  const WRITTEN = cases.sealed_for.written as unknown as WrittenCase[];
-  const READ = cases.sealed_for.read as unknown as ReadCase[];
-
-  it.each(WRITTEN)("is written as its shared case expects: $name", (written) => {
-    expect(
-      recordPartSealedFor(
-        written.secrets,
-        written.user_id,
-        written.workspace_id,
-        written.provider_kind,
-      ),
-    ).toStrictEqual(written.expect);
-  });
-
-  it.each(READ)("is judged as its shared case expects: $name", (read) => {
-    expect(
-      isRecordPartSealedFor(read.secrets, read.user_id, read.workspace_id),
-    ).toBe(read.is_sealed_for_the_record);
-  });
-
-  it("is text the desktop reads the same: the part is serialized with its keys sorted, the record it names included", () => {
-    const [written] = WRITTEN;
-
-    expect(JSON.parse(serializeRecordSecrets(written.expect))).toStrictEqual(
-      written.expect,
-    );
-  });
-
-  it("is left out of a part's own contents, and names the provider the part was first sealed for", () => {
-    const sealed = recordPartSealedFor(
-      { payload_format: 1, restic_env: "x" },
-      "user-1",
-      "agent-1",
-      "docker",
-    );
-
-    expect(withoutSealedFor(sealed)).toStrictEqual({
-      payload_format: 1,
-      restic_env: "x",
-    });
-    expect(providerKindSealedIn(sealed)).toBe("docker");
-    expect(providerKindSealedIn({ payload_format: 1 })).toBeNull();
   });
 });

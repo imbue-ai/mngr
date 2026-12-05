@@ -23,7 +23,10 @@ class GrokGateScreen(UpperCaseStrEnum):
 
 # Footer hints are joined by two spaces, a bar and two spaces: `Shift+Tab:mode  │  Ctrl+x:shortcuts`.
 _FOOTER_HINT_SEPARATOR: Final[str] = "  │"
-# One footer hint: a key without spaces, a colon, a label (`Shift+Tab:mode`, `Enter:send now`, `1/4:select`).
+# The update channel that ends a footer line and the version badge, right-aligned: ` [unified]`; both sed and re read it.
+_CHANNEL_TAG_SED_PATTERN: Final[str] = r" *\[[^] ]*\] *$"
+_CHANNEL_TAG_RE: Final[re.Pattern[str]] = re.compile(_CHANNEL_TAG_SED_PATTERN)
+# One footer hint: a key without spaces, a colon, a label (`Shift+Tab:mode`, `Enter:send now`, `2/4:select`).
 _KEY_HINT_RE: Final[re.Pattern[str]] = re.compile(r"^\S+:\S")
 # Part of the hint of a pending double-press confirmation: `Ctrl+c:press again to quit`.
 _PRESS_AGAIN_HINT_MARKER: Final[str] = " again to "
@@ -42,16 +45,19 @@ _BOX_SIDE: Final[str] = "│"
 # A box's bottom border: `  ╰────── grok-4.6 ─╯`.
 _BOX_BOTTOM_BORDER_RE: Final[re.Pattern[str]] = re.compile(r"^\s*╰─.*╯\s*$")
 
-# The indent of the rows between the transcript and the composer; transcript rows are indented one column more.
-_LIVE_ROW_INDENT: Final[str] = "    "
-# A spinner row: `    ⠴ Responding… 2.9s`.
+# The indent of the rows between the transcript and the composer; transcript rows are indented two columns more.
+_LIVE_ROW_INDENT: Final[str] = "   "
+# A spinner row: `   ⠴ Responding… 2.9s`, or `   ⠼ background sleep… 3.7s` while a turn waits on a task's output.
 _SPINNER_ROW_RE: Final[re.Pattern[str]] = re.compile(rf"^{_LIVE_ROW_INDENT}[⠁-⣿] [^…]+…")
-# The spinner row of a `-s` launch before its session exists: `    ⠋ Starting session… 0.0s`.
-_STARTING_SESSION_ROW_RE: Final[re.Pattern[str]] = re.compile(rf"^{_LIVE_ROW_INDENT}[⠁-⣿] Starting session…")
-# The row a `--resume` launch shows before it replays the transcript.
-_LOADING_SESSION_ROW_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Loading session [0-9a-f-]{36}\.\.\.\s*$")
-# A queued follow-up: `    #2 MULTIQ first line (+2 lines)`.
-_QUEUED_ROW_RE: Final[re.Pattern[str]] = re.compile(rf"^{_LIVE_ROW_INDENT}#[0-9]+ (?P<text>[^ \t].*)$")
+# The spinner row of a launch before its session is ready: `   ⠋ Starting session… 0.0s`, `   ⠋ Resuming session…`.
+_STARTING_SESSION_ROW_RE: Final[re.Pattern[str]] = re.compile(
+    rf"^{_LIVE_ROW_INDENT}[⠁-⣿] (?:Starting|Resuming) session[ …]"
+)
+# The header above the queued follow-ups: `   ▾ Queued 2`.
+_QUEUE_HEADER_PREFIX: Final[str] = f"{_LIVE_ROW_INDENT}▾ Queued "
+_QUEUED_ROW_INDENT: Final[str] = "     "
+# A queued follow-up under the queue header: `     #2 MULTIQ first line (+2 lines)`.
+_QUEUED_ROW_RE: Final[re.Pattern[str]] = re.compile(rf"^{_QUEUED_ROW_INDENT}#[0-9]+ (?P<text>[^ \t].*)$")
 # The suffix of a queued row whose message has more lines: ` (+2 lines)`.
 _QUEUED_ROW_MORE_LINES_RE: Final[re.Pattern[str]] = re.compile(r" \(\+[0-9]+ lines?\)$")
 _QUEUED_ROW_TRUNCATION_MARK: Final[str] = "…"
@@ -61,21 +67,25 @@ _QUEUED_ROW_MATCH_MAX_LENGTH: Final[int] = 400
 # Dropped before lowercasing, as `LC_ALL=C awk` does to a queued row.
 _NON_ALPHANUMERIC_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9]")
 
-# The version badge that ends every gate screen's last line: `Grok Build  1.0.62`.
+# The version badge on the last line of the trust dialog, the failed sign-in, the consent notice and the paywall,
+# before its channel tag: `Grok Build  2.0.9`.
 _VERSION_BADGE_RE: Final[re.Pattern[str]] = re.compile(r"^Grok Build\s+[0-9]+\.[0-9]+\.[0-9]+\S*$")
 _TRUST_DIALOG_QUESTION: Final[str] = "Do you trust the contents of this directory?"
-_LOGIN_ROW_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Login with Grok\s{2,}l\s*$")
+# The footer while grok waits for a sign-in in the browser: `esc  continue signed out    ctrl+q  quit`.
+_SIGN_IN_WAIT_FOOTER_RE: Final[re.Pattern[str]] = re.compile(r"^esc\s{2,}continue signed out\s{2,}\S+\s{2,}quit$")
+# A sign-in option of the screen grok shows once a sign-in failed: `Sign in with Cursor          l`.
+_SIGN_IN_ROW_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Sign in with \S+\s{2,}\S+\s*$")
 _CONSENT_QUIT_ROW_RE: Final[re.Pattern[str]] = re.compile(r"^\s*Quit\s{2,}q\s*$")
 _PAYWALL_TIER_LABEL: Final[str] = "Tier: "
 _PAYWALL_REFRESH_LABEL: Final[str] = "[Refresh]"
 _PAYWALL_LOGOUT_ROW_RE: Final[re.Pattern[str]] = re.compile(r"Logout\s{2,}ctrl\+l")
-# The first footer hint of a permission card that has the focus: `1/4:select`.
+# The first footer hint of a permission card that has the focus: `2/4:select`.
 _PERMISSION_SELECT_HINT_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9]+/[0-9]+:select$")
 # The footer hint of a permission card while the scrollback has the focus.
-_PERMISSION_FOCUS_HINT: Final[str] = "Tab/Space:permission"
-# A permission card's always-approve option while it is the selected one: `  ┃  1 (●) Yes, and don't ask again …`.
+_PERMISSION_FOCUS_HINT: Final[str] = "Tab:permission"
+# A permission card's always-approve option while it is the selected one: `  ┃    (●) Yes, and don't ask again …`.
 _SELECTED_ALWAYS_APPROVE_OPTION_RE: Final[re.Pattern[str]] = re.compile(
-    r"^\s*┃\s+[0-9]+ \(●\) .*\(always-approve mode\)\s*$"
+    r"^\s*┃\s.*\(●\) .*\(always-approve mode\)\s*$"
 )
 
 _COMPOSER_TEXT_FIRST_HINT_CASE_PATTERNS: Final[str] = " | ".join(
@@ -85,7 +95,8 @@ _COMPOSER_TEXT_FIRST_HINT_CASE_PATTERNS: Final[str] = " | ".join(
 # Shell condition for an EnterRetryGate: exits 0 only when the footer's first hint is one of the composer-text hints.
 GROK_ENTER_RETRY_CONDITION: Final[str] = (
     "footer=\"$(printf '%s\\n' \"$raw_pane\" | awk 'NF { last = $0 } END { print last }')\"\n"
-    f"first=\"$(printf '%s\\n' \"$footer\" | sed -e 's/^ *//' -e 's/{_FOOTER_HINT_SEPARATOR}.*$//' -e 's/ *$//')\"\n"
+    f"first=\"$(printf '%s\\n' \"$footer\" | sed -e 's/^ *//' -e 's/{_CHANNEL_TAG_SED_PATTERN}//' "
+    f"-e 's/{_FOOTER_HINT_SEPARATOR}.*$//' -e 's/ *$//')\"\n"
     'case "$first" in\n'
     f"  {_COMPOSER_TEXT_FIRST_HINT_CASE_PATTERNS}) exit 0 ;;\n"
     "esac\n"
@@ -94,12 +105,14 @@ GROK_ENTER_RETRY_CONDITION: Final[str] = (
 
 # Awk program printing count_queued_rows_matching_message for the pane on stdin and the message's `target`.
 _QUEUED_ROW_COUNT_AWK_PROGRAM: Final[str] = (
-    rf"/^{_LIVE_ROW_INDENT}#[0-9]+ [^ \t]/ {{ "
-    rf'row = $0; sub(/^{_LIVE_ROW_INDENT}#[0-9]+ /, "", row); sub(/[ \t]+$/, "", row); '
+    rf'index($0, "{_QUEUE_HEADER_PREFIX}") == 1 {{ is_in_queue = 1; next }} '
+    rf"is_in_queue && /^{_QUEUED_ROW_INDENT}#[0-9]+ [^ \t]/ {{ "
+    rf'row = $0; sub(/^{_QUEUED_ROW_INDENT}#[0-9]+ /, "", row); sub(/[ \t]+$/, "", row); '
     rf'sub(/{_QUEUED_ROW_MORE_LINES_RE.pattern}/, "", row); '
     rf'gsub(/{_NON_ALPHANUMERIC_RE.pattern}/, "", row); row = tolower(row); '
     rf"row = substr(row, 1, {_QUEUED_ROW_MATCH_MAX_LENGTH}); "
-    r'if ((target == "" && row == "") || (row != "" && index(target, row) == 1)) count++ } '
+    r'if ((target == "" && row == "") || (row != "" && index(target, row) == 1)) count++; next } '
+    r"{ is_in_queue = 0 } "
     r"END { print count + 0 }"
 )
 
@@ -132,11 +145,11 @@ def _find_last_non_blank_idx(lines: Sequence[str], before_idx: int) -> int | Non
 
 @pure
 def _split_footer_hints(footer_line: str) -> tuple[str, ...]:
-    """The hints of a footer line, the first cut exactly as GROK_ENTER_RETRY_CONDITION cuts it.
+    """The hints of a footer line without its channel tag, the first cut exactly as GROK_ENTER_RETRY_CONDITION cuts it.
 
-    `  Enter:send  │  Opt+Enter:newline  │` -> ("Enter:send", "Opt+Enter:newline")
+    `  Enter:send  │  Opt+Enter:newline      [unified]` -> ("Enter:send", "Opt+Enter:newline")
     """
-    segments = footer_line.lstrip(" ").split(_FOOTER_HINT_SEPARATOR)
+    segments = _CHANNEL_TAG_RE.sub("", footer_line.lstrip(" ")).split(_FOOTER_HINT_SEPARATOR)
     return tuple(segment.strip(" ") for segment in segments if segment.strip(" ") != "")
 
 
@@ -184,10 +197,7 @@ def _is_key_hint_footer(footer_line: str) -> bool:
 
 @pure
 def _has_startup_row(lines: Sequence[str]) -> bool:
-    return any(
-        _STARTING_SESSION_ROW_RE.match(line) is not None or _LOADING_SESSION_ROW_RE.match(line) is not None
-        for line in lines
-    )
+    return any(_STARTING_SESSION_ROW_RE.match(line) is not None for line in lines)
 
 
 @pure
@@ -197,11 +207,13 @@ def _detect_gate_screen_in_lines(lines: Sequence[str]) -> GrokGateScreen | None:
         return None
     if _PERMISSION_SELECT_HINT_RE.match(last_line_hints[0]) is not None or _PERMISSION_FOCUS_HINT in last_line_hints:
         return GrokGateScreen.PERMISSION_CARD
+    if _SIGN_IN_WAIT_FOOTER_RE.match(last_line_hints[0]) is not None:
+        return GrokGateScreen.LOGIN
     if _VERSION_BADGE_RE.match(last_line_hints[-1]) is None:
         return None
     if any(line.strip() == _TRUST_DIALOG_QUESTION for line in lines):
         return GrokGateScreen.TRUST_DIALOG
-    elif any(_LOGIN_ROW_RE.match(line) is not None for line in lines):
+    elif any(_SIGN_IN_ROW_RE.match(line) is not None for line in lines):
         return GrokGateScreen.LOGIN
     elif any(_PAYWALL_TIER_LABEL in line and _PAYWALL_REFRESH_LABEL in line for line in lines) and any(
         _PAYWALL_LOGOUT_ROW_RE.search(line) is not None for line in lines
@@ -219,8 +231,8 @@ def _detect_gate_screen_in_lines(lines: Sequence[str]) -> GrokGateScreen | None:
 def detect_gate_screen(pane: str) -> GrokGateScreen | None:
     """The gate screen the pane shows, or None.
 
-    The trust dialog, login, consent and paywall screens all end with the version badge; the
-    permission card is told by its footer.
+    The trust dialog, the failed sign-in, the consent notice and the paywall end with the version badge;
+    the permission card and the wait for a sign-in are told by their footers.
     """
     return _detect_gate_screen_in_lines(_split_pane_lines(pane))
 
@@ -240,17 +252,24 @@ def _get_queued_row_text(row_text_after_number: str) -> str:
 
 @pure
 def _parse_queued_rows_in_lines(lines: Sequence[str]) -> tuple[str, ...]:
-    matches = (_QUEUED_ROW_RE.match(line) for line in lines)
-    return tuple(_get_queued_row_text(match.group("text")) for match in matches if match is not None)
+    row_texts: list[str] = []
+    is_in_queue = False
+    for line in lines:
+        match = _QUEUED_ROW_RE.match(line) if is_in_queue else None
+        if match is not None:
+            row_texts.append(_get_queued_row_text(match.group("text")))
+        else:
+            is_in_queue = line.startswith(_QUEUE_HEADER_PREFIX)
+    return tuple(row_texts)
 
 
 @pure
 def parse_queued_rows(pane: str) -> tuple[str, ...]:
-    """The visible start of each queued follow-up, top to bottom.
+    """The visible start of each queued follow-up under the queue header, top to bottom.
 
     A row shows the first line of its message cut to the pane width:
-    `    #2 MULTIQ first line (+2 lines)` -> "MULTIQ first line",
-    `    #1 LONGQUEUED start word1 … word21 word2…` -> "LONGQUEUED start word1 … word21 word2".
+    `     #2 MULTIQ first line (+2 lines)` -> "MULTIQ first line",
+    `     #1 LONGQUEUED start word1 … word21 word2…` -> "LONGQUEUED start word1 … word21 word2".
     """
     return _parse_queued_rows_in_lines(_split_pane_lines(pane))
 
@@ -274,7 +293,7 @@ def is_ready_for_paste(pane: str) -> bool:
 
     The composer box is the pane's last block (a fresh session without a footer) or sits directly
     above a footer of key hints that is not a pending `press again to quit`, and no session is
-    still starting or loading.
+    still starting or resuming.
     """
     return _find_ready_composer_bottom(_split_pane_lines(pane)) is not None
 

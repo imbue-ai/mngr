@@ -1,5 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/g170_welcome
+   main /p/t/c/-/b/s/g/a/g170_welcome/work
 
 
 
@@ -8,21 +8,21 @@
 
 
 
+
+                                                          GROK_HOME is in /tmp, where macOS deletes unused files.
+                                                                    Run /doctor for details and fixes.
 
                          ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
                          │                                                                                                                      │
-                         │  ⠀⠀⠀⠀⠀⠀⣀⣀⡀⠀⠀⠀⢀⠄   Grok Build  1.0.62                                                                                 │
-                         │  ⠀⠀⠀⣠⣾⠿⠛⠛⠛⠛⢀⡴⠁⠀   Thanks for trying Grok Build, give feedback with /feedback!                                        │
-                         │  ⠀⠀⣼⡟⠁⠀⠀⠀⢀⡴⠻⣿⡀⠀                                                                                                      │
-                         │  ⠀⠀⣿⡇⠀⠀⠀⠔⠁⠀⠀⣿⡇⠀   New worktree                                                                               ctrl+w  │
-                         │  ⠀⠀⢹⣷⠀⠀⠀⠀⠀⢀⣴⡿⠀⠀   Resume session                                                                             ctrl+r  │
-                         │  ⠀⢀⠞⠁⠠⢶⣶⣶⣶⠿⠋⠀⠀⠀   Changelog                                                                                          │
-                         │  ⠐⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀   Quit                                                                                       ctrl+q  │
+                         │  ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀   Grok Build  2.0.9                                                                                  │
+                         │  ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀   Thanks for trying Grok Build, give feedback with /feedback!                                        │
+                         │  ⠀⣿⣶⣤⣀⠀⠀⠀⠀⠀⠀⢠⣿⠀                                                                                                      │
+                         │  ⠀⣿⣿⣿⣿⣷⣦⠀⠀⠀⣰⣿⣿⠀   Resume session                                                                             ctrl+r  │
+                         │  ⠀⣿⣿⣿⣿⣿⣿⠀⠀⣰⣿⣿⣿⠀   New worktree                                                                               ctrl+w  │
+                         │  ⠀⠉⠛⠿⣿⣿⣿⠀⣼⣿⠿⠛⠉⠀   Changelog                                                                                          │
+                         │  ⠀⠀⠀⠀⠈⠙⠻⠞⠋⠁⠀⠀⠀⠀   Quit                                                                                       ctrl+q  │
                          │                                                                                                                      │
                          ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-
-
-
 
 
 
@@ -44,5 +44,5 @@
   │ ❯                                                                                                                                                                  │
   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-                                                                                                                                                  Logged in with API key
+                                                                                                                                    Signed in with API key  │  [unified]
 

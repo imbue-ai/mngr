@@ -416,16 +416,6 @@ class BackendResolverInterface(MutableModel, ABC):
             return AgentDisplayInfo(agent_name=str(agent_id), host_id="localhost")
         return None
 
-    def get_discovered_provider_name(self, agent_id: AgentId) -> str | None:
-        """The provider instance this device's own discovery places an agent on, or None for one it does not know.
-
-        Default implementation answers from :meth:`get_agent_display_info`.
-        Subclasses that keep what discovery last found across restarts should
-        also answer from it, for an agent discovery does not report right now.
-        """
-        display_info = self.get_agent_display_info(agent_id)
-        return display_info.provider_name if display_info is not None else None
-
     def find_sole_agent_instance(self, agent_id: AgentId) -> DiscoveredAgent | None:
         """The one discovered agent whose id is ``agent_id``, or None when discovery places it on no host or several.
 
@@ -2088,30 +2078,6 @@ class MngrCliBackendResolver(BackendResolverInterface):
                     if agent.agent_id == agent_id:
                         return _display_info_from_agent(agent)
             return None
-
-    def get_discovered_provider_name(self, agent_id: AgentId) -> str | None:
-        """The provider the live snapshot places the agent on, else the one its host's last complete enumeration did.
-
-        The live snapshot holds nothing before the first discovery of a run of
-        the app, and nothing of a provider that cannot be reached (a Docker
-        daemon that is not running), for as long as that lasts. The last-good
-        topology is read from disk at startup and loses a host only on positive
-        evidence that it is gone, so it still places such an agent.
-        """
-        display_info = self.get_agent_display_info(agent_id)
-        if display_info is not None:
-            return display_info.provider_name
-        with self._lock:
-            remembered = sorted(
-                (
-                    record
-                    for records in self._last_good_agents_by_host.values()
-                    for record in records
-                    if record.agent_id == agent_id
-                ),
-                key=lambda record: str(record.host_id),
-            )
-        return str(remembered[0].provider_name) if remembered else None
 
     def find_sole_agent_instance(self, agent_id: AgentId) -> DiscoveredAgent | None:
         """The one discovered agent with this exact id, from the live snapshot or else a lifecycle-transition retention.

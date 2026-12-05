@@ -2,6 +2,11 @@ from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
 
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PANE_INFO
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PID
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PS_OUTPUT
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_TYPE
+from imbue.mngr.api.testing import versioned_file_agent_type_registered
 from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.interfaces.data_types import HostDetails
 from imbue.mngr.primitives import ActivitySource
@@ -224,6 +229,34 @@ def test_build_single_agent_details_publishes_the_turn_end_of_a_listed_agent(
     result = _build_listed_idle_agent_details(testing_provider, {"raw_turn_end": FAILED_TURN_END_LINE})
     assert result is not None
     assert (result.state, result.turn_end) == (AgentLifecycleState.WAITING, FAILED_TURN_END)
+
+
+def test_build_single_agent_details_reads_an_agent_listed_by_its_versioned_file_as_waiting_under_its_pid(
+    testing_provider: ModalProviderInstance,
+) -> None:
+    agent_raw: dict = {
+        "data": {
+            "id": str(AgentId.generate()),
+            "name": "test-agent",
+            "type": VERSIONED_FILE_AGENT_TYPE,
+            "command": "bash launch.sh",
+            "create_time": datetime.now(timezone.utc).isoformat(),
+        },
+        "tmux_info": VERSIONED_FILE_AGENT_PANE_INFO,
+        "is_active": False,
+    }
+    with versioned_file_agent_type_registered():
+        result = testing_provider._build_single_agent_details(
+            agent_raw=agent_raw,
+            host_details=_make_host_details(),
+            ssh_activity=None,
+            ps_output=VERSIONED_FILE_AGENT_PS_OUTPUT,
+            idle_timeout_seconds=300,
+            activity_sources=(ActivitySource.USER,),
+            idle_mode=IdleMode.USER,
+        )
+    assert result is not None
+    assert (result.state, result.pid) == (AgentLifecycleState.WAITING, VERSIONED_FILE_AGENT_PID)
 
 
 def test_build_single_agent_details_returns_none_for_missing_id(

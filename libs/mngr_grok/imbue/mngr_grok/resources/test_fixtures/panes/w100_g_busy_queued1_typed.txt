@@ -1,30 +1,30 @@
 
-  /p/t/c/-/9/s/p/i/work/w100                                               31 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w100/work                                         40k / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST e                                                                        0:00 PM
 
 
-     STUB_REPLY: slow one two three                                                      0:00 PM
-                                                                                                   █
-                                                                                                   █
-                                                                                                   █
-                                                                                                   █
-                                                                                                   █
-                                                                                                   █
-                                                                                                   █
-                                                                                                   █
-                                                                                                   █
+     STUB_SLOW_REPLY                                                                     0:00 PM
 
-    #1 typed while busy one
 
-    ⠸ Responding… 4.8s                                                             4.9s ⇣31 [stop]
 
-   Queued · Enter to send now
+
+
+
+
+
+
+
+
+   ⠋ Responding… 0.4s                                                           0.4s ⇣40.1k [stop]
+
+   ▾ Queued 1
+     #1 typed while busy one
 
   ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯ second queued message two                                                                  │
   ╰─────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Enter:queue  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+Enter:send now
+  Enter:queue  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel                 [unified]
 

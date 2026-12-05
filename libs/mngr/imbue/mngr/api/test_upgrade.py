@@ -76,6 +76,7 @@ from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import LockLostError
 from imbue.mngr.errors import MessageLockTimeoutError
+from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.common import get_agents_root_dir
 from imbue.mngr.hosts.host import Host
@@ -87,6 +88,7 @@ from imbue.mngr.interfaces.data_types import CleanupFailureCategory
 from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.interfaces.data_types import HostLifecycleSnapshot
+from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
@@ -112,6 +114,7 @@ _UPGRADED_SCRIPT_PATH: Final[Path] = Path("commands") / UPGRADED_SCRIPT_NAME
 _MERGED_SETTINGS_PATH: Final[Path] = Path("harness-settings-948229.json")
 
 _MISSING_RECORD_DETAIL: Final[str] = "its record is missing"
+_UNSUPPORTED_CLI_MESSAGE: Final[str] = "this mngr needs harness-93127 2.x, but the host has 1.4"
 _LOCK_LOST_AT_STATE_READ_MESSAGE: Final[str] = (
     "Host lock was lost while the connection was dropped: acquisition counter is 9, expected 7 "
     "(another actor acquired the lock)"
@@ -172,6 +175,18 @@ class _RecordRequiringCommandAgent(ScriptedStateCommandAgent):
         return _MISSING_RECORD_DETAIL if input_content_by_path[AGENT_DATA_RELATIVE_PATH] is None else None
 
 
+class _CliCheckedCommandAgent(ScriptedStateCommandAgent):
+    """A command agent whose installed CLI this mngr cannot run it on while ``unsupported_cli_message`` is set."""
+
+    unsupported_cli_message: str | None = Field(
+        default=None, description="When set, verify_installed_cli_is_supported raises with it"
+    )
+
+    def verify_installed_cli_is_supported(self, host: OnlineHostInterface) -> None:
+        if self.unsupported_cli_message is not None:
+            raise PluginMngrError(self.unsupported_cli_message)
+
+
 class _LockLosingStateCommandAgent(ScriptedStateCommandAgent):
     """A command agent whose state reads return its scripted states once each and then raise, as a read that reconnects after another mngr took the host lock does."""
 
@@ -204,6 +219,17 @@ class _SettingsWritingHost(LockRecordingHost):
     def copy_local_directory(self, source_path: Path, target_path: Path, extra_args: str | None) -> None:
         if self.is_written_at_staging_upload and target_path.name == UPGRADE_STAGING_DIR_NAME:
             self._write_settings_once(target_path.parent)
+        super().copy_local_directory(source_path, target_path, extra_args)
+
+
+class _StagingCountingHost(LockRecordingHost):
+    """A LockRecordingHost that counts the uploads of an upgrade's staged files."""
+
+    staging_upload_count: int = Field(default=0, description="How many times an upgrade uploaded its staged files")
+
+    def copy_local_directory(self, source_path: Path, target_path: Path, extra_args: str | None) -> None:
+        if target_path.name == UPGRADE_STAGING_DIR_NAME:
+            self.staging_upload_count += 1
         super().copy_local_directory(source_path, target_path, extra_args)
 
 
@@ -1098,6 +1124,84 @@ def test_upgrade_that_cannot_write_the_new_files_never_stops_a_running_agent(
         assert not (state_dir / "commands" / UPGRADED_SCRIPT_NAME).exists()
         assert not (state_dir / UPGRADE_STAGING_DIR_NAME).exists()
         assert read_tmux_pane_pid(session_name) == pane_pid_before
+
+
+@pytest.mark.parametrize(
+    ("state", "is_forced", "is_dry_run"),
+    [
+        pytest.param(AgentLifecycleState.STOPPED, False, False, id="stopped"),
+        pytest.param(AgentLifecycleState.WAITING, False, False, id="idle"),
+        pytest.param(AgentLifecycleState.RUNNING, True, False, id="mid_turn_forced"),
+        pytest.param(AgentLifecycleState.STOPPED, False, True, id="stopped_dry_run"),
+    ],
+)
+def test_upgrade_of_an_agent_whose_installed_cli_is_unsupported_fails_at_the_start_check_before_staging(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    state: AgentLifecycleState,
+    is_forced: bool,
+    is_dry_run: bool,
+) -> None:
+    host = make_local_host_of_class(local_provider, _StagingCountingHost)
+    recorded_agent = make_recorded_upgradable_agent(
+        host, tmp_path, temp_mngr_ctx, {}, _NEW_SCRIPT, _CliCheckedCommandAgent
+    )
+    agent = recorded_agent.model_copy_update(
+        to_update(recorded_agent.field_ref().lifecycle_states, [state]),
+        to_update(recorded_agent.field_ref().unsupported_cli_message, _UNSUPPORTED_CLI_MESSAGE),
+    )
+    state_dir = get_agent_state_dir_path(host.host_dir, agent.id)
+    files_before = _read_state_dir_files(state_dir)
+
+    outcome = upgrade_agent(
+        agent, host, is_forced=is_forced, is_dry_run=is_dry_run, is_caller=False, mngr_ctx=temp_mngr_ctx
+    )
+
+    assert outcome == AgentUpgradeFailed(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(agent.get_host()),
+        step=UpgradeFailedStep.START_CHECK,
+        error_message=_UNSUPPORTED_CLI_MESSAGE,
+    )
+    assert host.staging_upload_count == 0
+    assert host.is_lock_held_at_stop == []
+    assert host.is_lock_held_at_start == []
+    assert _read_state_dir_files(state_dir) == files_before
+
+
+@pytest.mark.rsync
+def test_upgrade_of_an_agent_with_current_files_fails_at_the_start_check_when_its_installed_cli_is_unsupported(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    host = make_local_host_of_class(local_provider, _StagingCountingHost)
+    recorded_agent = make_recorded_upgradable_agent(
+        host, tmp_path, temp_mngr_ctx, {}, _NEW_SCRIPT, _CliCheckedCommandAgent
+    )
+    agent = recorded_agent.model_copy_update(
+        to_update(recorded_agent.field_ref().lifecycle_states, [AgentLifecycleState.STOPPED])
+    )
+    agent_on_unsupported_cli = agent.model_copy_update(
+        to_update(agent.field_ref().unsupported_cli_message, _UNSUPPORTED_CLI_MESSAGE)
+    )
+
+    upgrade_agent(agent, host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx)
+    outcome_on_supported_cli = upgrade_agent(
+        agent, host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx
+    )
+    outcome_on_unsupported_cli = upgrade_agent(
+        agent_on_unsupported_cli, host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx
+    )
+
+    assert outcome_on_supported_cli == make_current_outcome(agent)
+    assert outcome_on_unsupported_cli == AgentUpgradeFailed(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(agent.get_host()),
+        step=UpgradeFailedStep.START_CHECK,
+        error_message=_UNSUPPORTED_CLI_MESSAGE,
+    )
 
 
 @pytest.mark.tmux

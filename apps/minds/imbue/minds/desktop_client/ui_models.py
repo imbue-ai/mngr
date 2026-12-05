@@ -1559,12 +1559,7 @@ class MasterPasswordRefusal(UpperCaseStrEnum):
 class UiMasterPasswordStatus(FrozenModel):
     """Where an account's master password stands on this device (accounts/<user_id>/master-password answer)."""
 
-    state: MasterPasswordState = Field(
-        description=(
-            "NOT_SET, SET, LOCKED (set, and yet to be entered here), or REMOVED_ELSEWHERE (this device knows the "
-            "account to have one, and Imbue Cloud answers that it has none)"
-        )
-    )
+    state: MasterPasswordState = Field(description="NOT_SET, SET, or LOCKED (set, and yet to be entered here)")
     removal_blockers: tuple[MasterPasswordRemovalBlocker, ...] = Field(
         description="When SET: what stands in the way of removing it, by name; empty when nothing does"
     )
@@ -1581,11 +1576,9 @@ class UiMasterPasswordRefusal(FrozenModel):
 
 
 class UiMasterPasswordWrite(FrozenModel):
-    """The body of a set, a change or an unlock: the password, with nothing trimmed from it."""
+    """The body of a set, a change or an unlock: the password, exactly as typed."""
 
-    password: SecretStr = Field(
-        description="The master password; never trimmed, and a key is derived from its Unicode NFKC form"
-    )
+    password: SecretStr = Field(description="The master password; never trimmed, never normalized")
 
 
 class UiWireSchema(FrozenModel):

@@ -88,8 +88,6 @@ function statusOf(body: unknown): MasterPasswordStatus | null {
       return { state: "NOT_SET" };
     case "LOCKED":
       return { state: "LOCKED" };
-    case "REMOVED_ELSEWHERE":
-      return { state: "REMOVED_ELSEWHERE" };
     case "SET":
       return {
         state: "SET",
@@ -178,7 +176,5 @@ export function createDesktopMasterPassword(
     // choice to remember it.
     unlock: async (accountId, password) =>
       doneOrRefused(await post(pathOf(accountId, "/unlock"), password)),
-    confirmRemoval: async (accountId) =>
-      doneOrRefused(await post(pathOf(accountId, "/confirm-removal"))),
   };
 }

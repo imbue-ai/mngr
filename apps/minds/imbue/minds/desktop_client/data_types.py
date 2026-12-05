@@ -71,9 +71,6 @@ class MasterPasswordState(UpperCaseStrEnum):
     SET = auto()
     # The account has one, and it has yet to be entered on this device.
     LOCKED = auto()
-    # This device knows the account to have one, and the connector answers that it has none: removed on another
-    # device, or reset. The account's owner has yet to say here which it is to be.
-    REMOVED_ELSEWHERE = auto()
 
 
 class MasterPasswordRemovalBlockerKind(UpperCaseStrEnum):

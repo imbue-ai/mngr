@@ -26,7 +26,6 @@ import {
   workspacesMessage,
 } from "../../testing";
 import {
-  isMasterPasswordRemovedBannerDue,
   isUnlockBannerDue,
   otherAccountsWithWorkspaces,
   shouldRedirectToStartFlow,
@@ -73,23 +72,6 @@ describe("otherAccountsWithWorkspaces", () => {
       "user-alice",
       "user-gone",
     ]);
-  });
-});
-
-describe("isMasterPasswordRemovedBannerDue", () => {
-  const aliceRemoved = {
-    ...SETTLED_LANDING_EXTRAS,
-    master_password_removed_account_emails: ["alice@example.com"],
-  };
-
-  it("is due exactly when the loaded extras are the window's account's answer and name its master password as removed elsewhere", () => {
-    expect(isMasterPasswordRemovedBannerDue(aliceRemoved, "user-alice", "user-alice")).toBe(true);
-  });
-
-  it("stays down for another window's answer, an answer that names none, or no answer yet", () => {
-    expect(isMasterPasswordRemovedBannerDue(aliceRemoved, "user-alice", "local")).toBe(false);
-    expect(isMasterPasswordRemovedBannerDue(SETTLED_LANDING_EXTRAS, "local", "local")).toBe(false);
-    expect(isMasterPasswordRemovedBannerDue(null, null, "user-alice")).toBe(false);
   });
 });
 
@@ -179,27 +161,6 @@ describe("the unlock banner", () => {
     expect(allText(alert)).toBe("That is not the account's master password");
     expect(attrsOf(required(byId(rendered, "sync-unlock-password"))).value).toBe("not it");
     expect(requests.filter((request) => request.url.includes("landing-extras"))).toHaveLength(1);
-  });
-});
-
-describe("the notice of a master password removed elsewhere", () => {
-  const aliceRemoved = {
-    ...SETTLED_LANDING_EXTRAS,
-    master_password_removed_account_emails: ["alice@example.com"],
-  };
-
-  it("names the window's account, asks for no password, and opens that account's card in the settings", async () => {
-    const { view, shell } = initPageOnAlicesHub({ fetchImpl: () => Promise.resolve(jsonResponse(aliceRemoved)) });
-    const openSettings = vi.spyOn(shell, "openSettings").mockImplementation(() => undefined);
-    await settle();
-
-    const rendered = renderDeep(view());
-    expect(allText(required(byId(rendered, "master-password-removed-banner")))).toContain("alice@example.com");
-    expect(byId(rendered, "sync-unlock-banner")).toBeUndefined();
-
-    (attrsOf(required(byId(rendered, "master-password-removed-review-btn"))).onclick as () => void)();
-
-    expect(openSettings).toHaveBeenCalledWith({ tab: "accounts", settings_account: "user-alice" });
   });
 });
 

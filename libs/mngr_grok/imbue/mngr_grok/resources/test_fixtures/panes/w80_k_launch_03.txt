@@ -1,13 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/w80
-
-
-
-
-               New worktree                                 ctrl+w
-               Resume session                               ctrl+r
-               Changelog
-               Quit                                         ctrl+q
+  main /p/t/c/-/b/s/g/a/w80/work                                   [Dashboard]
 
 
 
@@ -15,10 +7,18 @@
 
 
 
+
+
+
+
+
+   ⠋ Starting session… 0.0s
+
+                                            Tight on space? Try /compact-mode
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                        │
   ╰─────────────────────────────────────────────────────────────────── Stub ─╯
 
-                                 Logged in with API key  │  Grok Build  1.0.62
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                [unified]
 

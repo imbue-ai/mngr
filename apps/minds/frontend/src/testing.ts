@@ -1274,9 +1274,11 @@ export function pressCollapsible(node: unknown, id: string): void {
   (attrsOf(collapsibleTrigger(node, id)).onclick as () => void)();
 }
 
-function stubStorage(name: "sessionStorage" | "localStorage"): Map<string, string> {
+/** A sessionStorage for the suite (the vitest environment has none): a map behind the Storage methods the
+ * models use, installed with `vi.stubGlobal`, so `vi.unstubAllGlobals` removes it. */
+export function stubSessionStorage(): Map<string, string> {
   const store = new Map<string, string>();
-  vi.stubGlobal(name, {
+  vi.stubGlobal("sessionStorage", {
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => {
       store.set(key, String(value));
@@ -1287,17 +1289,6 @@ function stubStorage(name: "sessionStorage" | "localStorage"): Map<string, strin
     clear: () => store.clear(),
   });
   return store;
-}
-
-/** A sessionStorage for the suite (the vitest environment has none): a map behind the Storage methods the
- * models use, installed with `vi.stubGlobal`, so `vi.unstubAllGlobals` removes it. */
-export function stubSessionStorage(): Map<string, string> {
-  return stubStorage("sessionStorage");
-}
-
-/** A localStorage for the suite, as `stubSessionStorage` is a sessionStorage. */
-export function stubLocalStorage(): Map<string, string> {
-  return stubStorage("localStorage");
 }
 
 /** Every error mark (`errorMark`) in a rendered tree, found by the alert glyph

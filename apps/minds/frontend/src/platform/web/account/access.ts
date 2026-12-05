@@ -3,9 +3,7 @@
 // for an account that has a master password, the account's data key, which
 // the tab holds only once the password has unwrapped it. An account with no
 // master password opens with no question: its key is one the connector hands
-// to its signed-in owner. An account this browser has seen a master password
-// for, and for which the connector now stores none, opens once its owner has
-// confirmed that it is to have none.
+// to its signed-in owner.
 //
 // A sign-up signs the browser in before its address is verified, and the
 // desktop app is handed no session until it is. The page holds itself to the
@@ -48,14 +46,7 @@ export function createWebAccess(
       if (!loaded.ok)
         return { kind: "UNREACHABLE", detail: sessionFailureSentence(loaded) };
       if (loaded.body.key !== null) return { kind: "OPEN", accountId };
-      return {
-        kind:
-          loaded.body.keyState === "REMOVED_ELSEWHERE"
-            ? "MASTER_PASSWORD_REMOVED"
-            : "LOCKED",
-        accountId,
-        email: read.account.email,
-      };
+      return { kind: "LOCKED", accountId, email: read.account.email };
     },
   };
 }

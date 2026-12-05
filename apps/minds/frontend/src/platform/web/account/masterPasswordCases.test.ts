@@ -7,7 +7,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import casesDocument from "../../../../secrets-encryption-cases.json";
-import { stubLocalStorage, stubSessionStorage } from "../../../testing";
+import { stubSessionStorage } from "../../../testing";
 import { FakeClock, FakeConnector } from "../fakeConnector.testing";
 import {
   createDataKeyStore,
@@ -157,7 +157,6 @@ function storedBundleOf(connector: FakeConnector): {
 
 beforeEach(() => {
   stubSessionStorage();
-  stubLocalStorage();
 });
 
 afterEach(async () => {

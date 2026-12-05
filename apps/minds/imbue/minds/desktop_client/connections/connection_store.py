@@ -62,9 +62,6 @@ from imbue.minds.desktop_client.connections.primitives import provider_instance_
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyNotCurrentCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudMasterPasswordRequiredCliError
-from imbue.minds.desktop_client.sealed_blob_binding import document_payload_sealed_for
-from imbue.minds.desktop_client.sealed_blob_binding import is_document_payload_sealed_for
-from imbue.minds.desktop_client.sealed_blob_binding import without_sealed_for
 from imbue.minds.errors import ConnectionNotFoundError
 from imbue.minds.errors import ConnectionRemovedElsewhereError
 from imbue.minds.errors import ConnectionRequiresMasterPasswordError
@@ -102,10 +99,8 @@ def parse_connection_metadata(record: ConnectionReplicaRecord) -> ConnectionMeta
         return None
 
 
-def _encode_encrypted_payload(dek: bytes, plaintext: Mapping[str, object], user_id: str, doc_id: str) -> str:
-    """Seal a connection's payload, naming inside it the document it is sealed for (``sealed_blob_binding.py``)."""
-    sealed = document_payload_sealed_for(plaintext, user_id, CONNECTION_DOCUMENT_KIND, doc_id)
-    canonical = json.dumps(sealed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+def _encode_encrypted_payload(dek: bytes, plaintext: Mapping[str, object]) -> str:
+    canonical = json.dumps(dict(plaintext), sort_keys=True, separators=(",", ":")).encode("utf-8")
     return b64encode(encrypt_secrets(dek, canonical)).decode("ascii")
 
 
@@ -113,8 +108,8 @@ def _key_check_text(dek: bytes) -> str:
     return b64encode(compute_key_check(dek)).decode("ascii")
 
 
-def _decode_encrypted_payload(dek: bytes, encrypted: str, user_id: str, doc_id: str) -> dict[str, Any] | None:
-    """Decrypt a blob to its raw JSON dict (unknown keys intact), or None when undecryptable or sealed for another document."""
+def _decode_encrypted_payload(dek: bytes, encrypted: str, doc_id: str) -> dict[str, Any] | None:
+    """Decrypt a blob to its raw JSON dict (unknown keys intact), or None when undecryptable."""
     try:
         plaintext = decrypt_secrets(dek, b64decode(encrypted))
     except (SecretWrappingError, ValueError) as e:
@@ -128,10 +123,7 @@ def _decode_encrypted_payload(dek: bytes, encrypted: str, user_id: str, doc_id: 
     if not isinstance(raw, dict):
         logger.warning("Credentials payload for connection {} is not a JSON object", doc_id)
         return None
-    if not is_document_payload_sealed_for(raw, user_id, CONNECTION_DOCUMENT_KIND, doc_id):
-        logger.warning("The credentials stored for connection {} were sealed for another document", doc_id)
-        return None
-    return without_sealed_for(raw)
+    return raw
 
 
 def is_credentials_payload_too_new(raw: Mapping[str, Any]) -> bool:
@@ -193,14 +185,6 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
             "Given a user id and its account email, checks that the key this device holds is the account's; "
             "called when the connector refuses a push for the key it names. Wired post-construction, once the "
             "record store that makes the check exists; None leaves the check to the next sync pass"
-        ),
-    )
-    is_master_password_removal_unconfirmed: Callable[[str], bool] | None = Field(
-        default=None,
-        description=(
-            "Given a user id, whether that check found that the connector stores no master password for an "
-            "account this device knows to have one, which its owner has yet to confirm. Wired "
-            "post-construction, with the check; None reads no account so"
         ),
     )
 
@@ -274,21 +258,13 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
         if record.sealed_under_key_check is not None or record.revision != 0 or record.encrypted_payload is None:
             return record.sealed_under_key_check
         dek = dek_store.load_dek(self.paths, user_id)
-        if dek is None or _decode_encrypted_payload(dek, record.encrypted_payload, user_id, record.doc_id) is None:
+        if dek is None or _decode_encrypted_payload(dek, record.encrypted_payload, record.doc_id) is None:
             return None
         return _key_check_text(dek)
 
     def _on_key_not_current(self, user_id: str, account_email: str) -> None:
         if self.check_account_key is not None:
             self.check_account_key(user_id, account_email)
-
-    def _is_master_password_stored_as_far_as_known_here(self, user_id: str) -> bool:
-        """Whether this device knows the account to have a master password, and no check of its key found the connector storing none."""
-        if not dek_store.is_master_password_set_for_account(self.paths, user_id):
-            return False
-        return self.is_master_password_removal_unconfirmed is None or not self.is_master_password_removal_unconfirmed(
-            user_id
-        )
 
     def _row_once_acknowledged(self, acked: ConnectionReplicaRecord) -> ConnectionReplicaRecord:
         return acked.model_copy_update(to_update(acked.field_ref().sealed_under_key_check, None))
@@ -528,7 +504,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
         dek = dek_store.load_dek(self.paths, user_id)
         if dek is None:
             return None
-        return _decode_encrypted_payload(dek, record.encrypted_payload, user_id, record.doc_id)
+        return _decode_encrypted_payload(dek, record.encrypted_payload, record.doc_id)
 
     def decrypt_credentials(self, user_id: str, record: ConnectionReplicaRecord) -> ConnectionCredentials | None:
         """The connection's credentials, or None when locked, stripped, unparseable, or written by a newer app."""
@@ -604,11 +580,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
             record = ConnectionReplicaRecord(
                 doc_id=str(connection_id),
                 metadata=metadata.model_dump(mode="json"),
-                encrypted_payload=(
-                    _encode_encrypted_payload(dek, plaintext, owner_user_id, str(connection_id))
-                    if plaintext is not None
-                    else None
-                ),
+                encrypted_payload=_encode_encrypted_payload(dek, plaintext) if plaintext is not None else None,
                 sealed_under_key_check=_key_check_text(dek) if plaintext is not None else None,
                 is_dirty=True,
             )
@@ -682,9 +654,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
                 to_update(existing.field_ref().metadata, metadata),
                 to_update(
                     existing.field_ref().encrypted_payload,
-                    _encode_encrypted_payload(dek, plaintext, owner_user_id, existing.doc_id)
-                    if plaintext is not None
-                    else None,
+                    _encode_encrypted_payload(dek, plaintext) if plaintext is not None else None,
                 ),
                 to_update(
                     existing.field_ref().sealed_under_key_check,
@@ -779,9 +749,9 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
         except ImbueCloudMasterPasswordRequiredCliError as e:
             raise ConnectionRequiresMasterPasswordError(_NO_MASTER_PASSWORD_AT_THE_CONNECTOR_MESSAGE) from e
         except ImbueCloudKeyNotCurrentCliError as e:
-            # The check the refusal set off has run, and is what tells this device that the
-            # connector stores no master password for the account.
-            if not self._is_master_password_stored_as_far_as_known_here(user_id):
+            # The check the refusal set off has run: a device that then holds no mirror
+            # learned from it that the account's master password was removed.
+            if not dek_store.is_master_password_set_for_account(self.paths, user_id):
                 raise ConnectionRequiresMasterPasswordError(_NO_MASTER_PASSWORD_AT_THE_CONNECTOR_MESSAGE) from e
             raise WorkspaceSyncError(f"could not push the connection to the connector: {e}") from e
         except ImbueCloudCliError as e:

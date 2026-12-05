@@ -1,14 +1,11 @@
 
-  /p/t/c/-/9/s/p/i/work/p170                                                                                                                     37 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/p170/work                                                                                                                 0 / 131k │ [Dashboard]
 
 
-     ❯ SLOW40 queue formats                                                                                                                                    0:00 PM
+     ❯ SLOWTEST paste                                                                                                                                          0:00 PM
 
 
-     STUB_REPLY: long w1 w2 w3 w4 w5 w6                                                                                                                        0:00 PM
-
-
-
+     STUB_SLOW_REPLY k=91:                                                                                                                                     0:00 PM
 
 
 
@@ -19,30 +16,33 @@
 
 
 
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
 
-    #1 LONGQUEUED start word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word2…
-    #2 MULTIQ first line (+2 lines)
-    #3 PASTE6 line 1 marker111 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick brown fox jumps over the lazy … (+5 lines)
 
-    ⠴ Responding… 7.3s                                                                                                                                   7.4s ⇣37 [stop]
 
-   Queued · Enter to send now
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ⠼ Responding… 1.6s                                                                                                                                        1.7s [stop]
+
+   ▾ Queued 3
+     #1 LONGQUEUED start word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word…
+     #2 MULTIQ first line (+2 lines)
+     #3 PASTE6 line 1 marker111 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick brown fox jumps over the lazy… (+5 lines)
 
   ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                                                                                                                  │
   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Enter:send now  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+;:queue  │  Ctrl+x:shortcuts
+  Enter:send now  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+;:queue  │  Ctrl+x:shortcuts                                                                    [unified]
 

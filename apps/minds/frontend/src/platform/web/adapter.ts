@@ -224,9 +224,11 @@ export function createWebAdapter(
   const recordByWorkspaceId = new Map<string, WorkspaceRecord>();
   const plainRecords = createWebWorkspaceRecords(
     connectorFetcher,
-    () => dataKey.heldKeyFor(session.accountId()),
+    heldKey,
     sealingKey,
     {
+      defaultKeyForReading: () =>
+        dataKey.defaultKeyForReading(session.accountId()),
       defaultKeyReadAgain,
       onKeyNotCurrent: checkKeyAtOnce,
     },

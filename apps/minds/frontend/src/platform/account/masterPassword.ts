@@ -16,14 +16,8 @@ import type { RequestOutcome } from "../result";
  *
  * - `NOT_SET`: the account has none.
  * - `SET`: it has one, and the account's key is held here.
- * - `LOCKED`: it has one, which has yet to be entered here.
- * - `REMOVED_ELSEWHERE`: this device knows the account to have one, and
- *   Imbue Studio's servers answer that it has none. It was removed on another
- *   device or reset, or the servers are wrong. Nothing here follows that
- *   answer until the account's owner confirms it (`confirmRemoval`) or sets
- *   a master password again (`set`). */
-export type MasterPasswordState =
-  "NOT_SET" | "SET" | "LOCKED" | "REMOVED_ELSEWHERE";
+ * - `LOCKED`: it has one, which has yet to be entered here. */
+export type MasterPasswordState = "NOT_SET" | "SET" | "LOCKED";
 
 export type MasterPasswordRemovalBlockerKind =
   "CONNECTION" | "WORKSPACE" | "DOCUMENT";
@@ -50,8 +44,7 @@ export type MasterPasswordStatus =
       /** What stands in the way of removing it; empty when nothing does. */
       readonly removalBlockers: readonly MasterPasswordRemovalBlocker[];
     }
-  | { readonly state: "LOCKED" }
-  | { readonly state: "REMOVED_ELSEWHERE" };
+  | { readonly state: "LOCKED" };
 
 /** Why an operation on a master password was not carried out.
  *
@@ -138,8 +131,4 @@ export interface AccountMasterPassword {
     password: string,
     isRemembered: boolean,
   ): Promise<MasterPasswordResult<null>>;
-  /** Have this device follow the answer that the account's master password
-   * was removed: it drops the key it kept, and the account opens here with
-   * none. Where the account has one after all, nothing is dropped. */
-  confirmRemoval(accountId: string): Promise<MasterPasswordResult<null>>;
 }

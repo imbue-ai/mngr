@@ -1,30 +1,30 @@
 
-  /p/t/c/-/9/s/p/i/work/w100                                               36 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w100/work                                         40k / 131k │ [Dashboard]
 
 
+
+
+     ❯ SLOWTEST e                                                                        0:00 PM
+
+
+     STUB_SLOW_REPLY k=40: w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17    0:00 PM
 
 
      ❯ typed while busy one                                                              0:00 PM
 
 
-     STUB_REPLY: hello from the stub model nuser=5 last=[user_query typed while busy     0:00 PM
-     one /user_query]
+     STUB_REPLY k=42: OK                                                                 0:00 PM
 
-     Worked for 1.0s                                                                               █
-                                                                                                   █
-                                                                                                   █
-     ❯ second queued message two                                                         0:00 PM   █
-                                                                                                   █
-                                                                                                   █
-     STUB_REPLY: hello from the stub model nuser=6 last=[user_query second queued        0:00 PM   █
-     message two /user_query]                                                                      █
-                                                                                                   █
-     Worked for 1.0s                                                                               █
-                                                                                                   █
+
+     ❯ second queued message two                                                         0:00 PM
+
+
+     STUB_REPLY k=43: OK                                                                 0:00 PM
+
 
   ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                                            │
   ╰─────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                    [unified]
 

@@ -7,10 +7,9 @@
 # Usage: grok_launch.sh <grok command words...>
 #
 # The words are the agent's configured command, cli_args and agent_args. The script resumes the
-# agent's session, forks a pending clone source, or starts the agent's own session id, appending
-# mngr's flags and the session arguments after the words. If that first attempt exits non-zero
-# before grok's SessionStart hook ran, it starts once more in a fresh session. A pending fork whose
-# source session is missing fails the launch.
+# agent's session or starts it under the agent's session id, appending mngr's flags and the session
+# arguments after the words. If that first attempt exits non-zero before grok's SessionStart hook
+# ran, it starts once more in a fresh session.
 #
 # Settings come from $MNGR_AGENT_STATE_DIR/plugin/grok/launch.env, rendered at provision.
 
@@ -35,10 +34,18 @@ fi
 
 cd "$launch_work_dir"
 
+# One `<session id> <prompt id>` line per run marker a killed grok left. Listed while its turn is still recorded:
+# a streamer left running starts a turn for an unlisted marker that has none.
+: > "$plugin_dir/stale_runs.tmp"
+for run_marker in "$launch_grok_home"/agent-host/sessions/*/grok-started-run; do
+    if [ -f "$run_marker" ]; then
+        printf '%s %s\n' "$(basename "$(dirname "$run_marker")")" "$(cat "$run_marker")" >> "$plugin_dir/stale_runs.tmp"
+    fi
+done
+mv "$plugin_dir/stale_runs.tmp" "$plugin_dir/stale_runs"
 # Nothing is in flight before grok starts, so every marker and lock a previous process left is stale.
 rm -f "$state_dir/active" "$state_dir/permissions_waiting" "$state_dir/grok_session_started"
-rm -rf "$plugin_dir/turns" "$plugin_dir/subagents" "$plugin_dir/pending_wake" \
-    "$state_dir/.common_transcript_convert.lock"
+rm -rf "$plugin_dir/turns" "$plugin_dir/subagents" "$state_dir/.common_transcript_convert.lock"
 touch "$state_dir/grok_process_started"
 
 ( env -u GROK_AGENT bash "$MNGR_AGENT_STATE_DIR/commands/grok_background_tasks.sh" "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" ) &
@@ -53,16 +60,12 @@ read_optional_file() {
     fi
 }
 
-# A session is resumable once its directory holds summary.json; resuming any other id would
-# trigger grok's slow remote restore.
+# A session grok resumes: one mngr's hook saw start, or one the grok home's session store holds.
 is_session_resumable() {
-    local session_dir
-    for session_dir in "$launch_grok_home"/sessions/*/"$1"; do
-        if [ -f "$session_dir/summary.json" ]; then
-            return 0
-        fi
-    done
-    return 1
+    if [ -f "$plugin_dir/roots" ] && grep -qxF -- "$1" "$plugin_dir/roots"; then
+        return 0
+    fi
+    [ -f "$launch_grok_home/agent-host/sessions/$1/meta.json" ]
 }
 
 run_grok() {
@@ -81,18 +84,9 @@ session_id="$(read_optional_file "$plugin_dir/session_id")"
 if [ -z "$session_id" ]; then
     session_id="$(new_session_id)"
 fi
-fork_source_id="$(read_optional_file "$plugin_dir/fork_from")"
 
 if is_session_resumable "$session_id"; then
     launch_mode="resume"
-    rm -f "$plugin_dir/fork_from"
-elif [ -n "$fork_source_id" ] && is_session_resumable "$fork_source_id"; then
-    launch_mode="fork"
-elif [ -n "$fork_source_id" ]; then
-    log_error "Fork source session $fork_source_id is not in $launch_grok_home/sessions"
-    echo "grok_launch.sh: the session to fork, $fork_source_id, is not in $launch_grok_home/sessions." >&2
-    echo "Remove $plugin_dir/fork_from to start a fresh session instead." >&2
-    exit 1
 else
     launch_mode="new"
 fi
@@ -108,14 +102,11 @@ if [ -n "$role_prompt" ]; then
     set -- "$@" "--rules=$role_prompt"
 fi
 
-log_info "Launching grok ($launch_mode) with session $session_id${fork_source_id:+, fork source $fork_source_id}"
+log_info "Launching grok ($launch_mode) with session $session_id"
 first_attempt_status=0
 case "$launch_mode" in
     resume)
         run_grok "$@" --resume "$session_id" || first_attempt_status=$?
-        ;;
-    fork)
-        run_grok "$@" --resume "$fork_source_id" --fork-session --session-id "$session_id" || first_attempt_status=$?
         ;;
     new)
         run_grok "$@" --session-id "$session_id" || first_attempt_status=$?

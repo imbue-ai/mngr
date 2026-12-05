@@ -25,8 +25,8 @@ interface ExpectedRequest {
 
 interface RekeyCase {
   name: string;
-  opening_keys_b64: string[];
-  default_key_for_imbue_cloud_parts_b64: string | null;
+  held_key_b64: string;
+  default_key_b64: string | null;
   new_key_b64: string;
   expected_wrapped_dek: string | null;
   bundle: KeyBundle | null;
@@ -52,20 +52,25 @@ const BLOCKED_CASES = CASES.cases.filter(
 );
 const textDecoder = new TextDecoder();
 
-/** The keys a client tries on each blob, in order. */
+/** The keys a client tries on the part of an Imbue Cloud record, in order. */
 function openingKeysOf(rekeyCase: RekeyCase): Uint8Array[] {
-  return rekeyCase.opening_keys_b64.map(base64ToBytes);
+  return [
+    base64ToBytes(rekeyCase.held_key_b64),
+    ...(rekeyCase.default_key_b64 === null
+      ? []
+      : [base64ToBytes(rekeyCase.default_key_b64)]),
+  ];
 }
 
 function builtRequest(rekeyCase: RekeyCase): Promise<RekeyRequest> {
   return buildRekeyRequest(
     rekeyCase.listing,
     {
-      openingKeys: openingKeysOf(rekeyCase),
-      defaultKeyForImbueCloudParts:
-        rekeyCase.default_key_for_imbue_cloud_parts_b64 === null
+      heldKey: base64ToBytes(rekeyCase.held_key_b64),
+      defaultKey:
+        rekeyCase.default_key_b64 === null
           ? null
-          : base64ToBytes(rekeyCase.default_key_for_imbue_cloud_parts_b64),
+          : base64ToBytes(rekeyCase.default_key_b64),
       newKey: base64ToBytes(rekeyCase.new_key_b64),
     },
     rekeyCase.expected_wrapped_dek,
@@ -190,7 +195,7 @@ describe("a rekey request", () => {
     }
   });
 
-  it("names the key the account is left with: the one its bundle wraps, by the value the bundle carries, or the key a removal seals under", async () => {
+  it("names the key the account is left with: the one its bundle wraps, by the value the bundle carries, or the default key of a removal", async () => {
     for (const rekeyCase of SENT_CASES) {
       const request = await builtRequest(rekeyCase);
 
@@ -199,6 +204,7 @@ describe("a rekey request", () => {
       );
       if (rekeyCase.bundle !== null)
         expect(request.sealing_key_check).toBe(rekeyCase.bundle.key_check);
+      else expect(rekeyCase.new_key_b64).toBe(rekeyCase.default_key_b64);
     }
   });
 

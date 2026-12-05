@@ -36,11 +36,12 @@ from imbue.imbue_common.primitives import PositiveInt
 from imbue.imbue_common.pure import pure
 from imbue.mngr.agents.agent_release_testing import MESSAGE_JOURNEY_BUSY_PROMPT
 from imbue.mngr.agents.agent_release_testing import RECALL_PROMPT
-from imbue.mngr.agents.agent_release_testing import SEED_TOOL_COMMAND
 from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.utils.env_utils import build_source_env_shell_commands
 from imbue.mngr.utils.testing import write_executable_script
-from imbue.mngr_grok.grok_sessions import SESSION_SUMMARY_FILENAME
+from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
+from imbue.mngr_grok.grok_sessions import SESSION_META_FILENAME
+from imbue.mngr_grok.grok_sessions import SESSION_WORKSPACE_PATHS_KEY
 from imbue.mngr_grok.plugin import GrokAgentConfig
 from imbue.mngr_grok.resources.testing import TEST_FIXTURES_DIR
 
@@ -51,24 +52,30 @@ REQUIRE_PINNED_GROK_ENV_VAR: Final[str] = "MNGR_GROK_REQUIRE_PINNED_BINARY"
 _GROK_VERSION_PIN_RE: Final[re.Pattern[str]] = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _GROK_VERSION_COMMAND_TIMEOUT_SECONDS: Final[float] = 30.0
 
+# `grok --version` of the pinned grok and of an unsupported one, and mngr's refusal of the latter.
+GROK_2_0_9_VERSION_LINE: Final[str] = "grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]"
+GROK_1_0_100_VERSION_LINE: Final[str] = "grok 1.0.100 (a43f92cc35ed)"
+GROK_1_0_100_REFUSAL: Final[str] = (
+    "mngr needs Grok Build 2.x, but `grok --version` reports 1.0.100; "
+    "install 2.x with `curl -fsSL https://x.ai/cli/unified/install.sh | bash`."
+)
+
 PANE_FIXTURES_DIR: Final[Path] = TEST_FIXTURES_DIR / "panes"
+
+# What `make_grok_session_dir` puts in a session directory.
+SESSION_STORE_FILENAME: Final[str] = "session.sqlite"
+SESSION_STORE_BYTES: Final[bytes] = b"SQLite format 3\x00 stand-in session store"
+SESSION_SOURCE_WORK_DIR: Final[str] = "/source/work"
+# The session store of the user's own grok home, relative to $HOME.
+USER_SESSIONS_RELATIVE_PATH: Final[Path] = Path(".grok", "agent-host", "sessions")
 
 _GROK_STUB_MODEL_ID: Final[str] = "stub-model"
 # The alias of the stub's `[model.<alias>]` table, which `[models] default` selects.
 _GROK_STUB_MODEL_ALIAS: Final[str] = "stub"
 _GROK_STUB_API_KEY: Final[str] = "stub-key"
 _GROK_STUB_CONTEXT_WINDOW: Final[int] = 131072
-_GROK_STUB_ACCOUNT_EMAIL: Final[str] = "stub-user@test.invalid"
-_GROK_STUB_SUBSCRIBER_TIER: Final[str] = "SuperGrokPro"
-_GROK_STUB_SUBSCRIBER_TIER_DISPLAY: Final[str] = "SuperGrok Pro"
-_GROK_STUB_USER_ID: Final[str] = "stub-user"
-# The model ids `/v1/models` lists; a session signed in through the auth provider runs on `grok-4.6`.
+# The model ids `/v1/models` lists.
 _GROK_STUB_LISTED_MODEL_IDS: Final[tuple[str, ...]] = ("grok-4.6", "grok-build", _GROK_STUB_MODEL_ID)
-# Grok renders at most 12 rows of 76 columns and rejects a bare URL in a consent body.
-_GROK_STUB_CONSENT_BODY: Final[str] = "ZZBODY stub consent notice. Read the [Terms](https://x.ai/legal/tos)."
-_XAI_AUTH_ISSUER: Final[str] = "https://auth.x.ai"
-_GROK_STUB_ACCESS_TOKEN: Final[str] = "stub-token"
-_GROK_STUB_ACCESS_TOKEN_LIFETIME_SECONDS: Final[int] = 3600
 
 # Trigger words: a user prompt containing one makes the stub script its turn.
 TOOL_CALL_TRIGGER: Final[str] = "TOOLTEST"
@@ -82,6 +89,8 @@ BACKGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTBG"
 SLOW_REPLY_TRIGGER: Final[str] = "SLOWTEST"
 HELD_REPLY_TRIGGER: Final[str] = "HOLDTEST"
 EMPTY_REPLY_TRIGGER: Final[str] = "EMPTYREPLY"
+# Answers the prompt's model request with HTTP 400, which fails the turn.
+FAILED_REQUEST_TRIGGER: Final[str] = "FAILTEST"
 SUBAGENT_PROMPT: Final[str] = "say hi from the subagent"
 # What the TOOL_CALL_TRIGGER command writes in the work dir.
 TOOL_CALL_MARKER_FILENAME: Final[str] = "tool_ran.txt"
@@ -89,23 +98,30 @@ TOOL_CALL_MARKER_TEXT: Final[str] = "stub-tool-ran"
 TOOL_CALL_COMMAND: Final[str] = f"echo {TOOL_CALL_MARKER_TEXT} > {TOOL_CALL_MARKER_FILENAME} && echo done"
 # What the BACKGROUND_SHELL_TRIGGER command writes in the work dir when it finishes.
 BACKGROUND_SHELL_DONE_FILENAME: Final[str] = "bg_done.txt"
+# Runs a headless grok on NESTED_GROK_PROMPT from a foreground tool command.
+NESTED_GROK_TRIGGER: Final[str] = "NESTEDGROK"
+NESTED_GROK_PROMPT: Final[str] = "say hi from the nested grok"
+# What the NESTED_GROK_TRIGGER command writes in the work dir: its own environment, and what the nested grok printed.
+TOOL_ENVIRONMENT_FILENAME: Final[str] = "tool_environment.txt"
+NESTED_GROK_OUTPUT_FILENAME: Final[str] = "nested_grok_output.txt"
 
 _SECRET_RE: Final[re.Pattern[str]] = re.compile(r"SECRET-[0-9A-Za-z]+")
+# Grok's auto-wake for a finished background shell: `Background task "756493" completed (exit code: 0).`
 _BACKGROUND_TASK_WAKE_RE: Final[re.Pattern[str]] = re.compile(r'Background task "[^"]+" completed')
+# Grok's auto-wake for a finished background subagent: `<system_notification>\n…\n<task>\nkind: subagent\n…`.
 _BACKGROUND_SUBAGENT_WAKE_RE: Final[re.Pattern[str]] = re.compile(
-    r"While you were idle, [0-9]+ background subagents? completed"
+    r"\A\s*<system_notification>.*?<task>\s*kind: subagent\b", re.DOTALL
 )
 _SYSTEM_REMINDER_TAG: Final[str] = "<system-reminder>"
 _USER_QUERY_TAG: Final[str] = "<user_query>"
-# Grok's compaction prompt asks for the summary in this block.
-_COMPACTION_PROMPT_MARKER: Final[str] = "<summary>...</summary>"
-# Grok rejects a summary shorter than 500 characters as degenerate and retries.
-_COMPACTION_SUMMARY_MIN_CHARS: Final[int] = 600
-_SHELL_TOOL_NAME: Final[str] = "run_terminal_command"
-_SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "spawn_subagent"
-TASK_OUTPUT_TOOL_NAME: Final[str] = "get_command_or_subagent_output"
-# The id in grok's result for a command it moved to the background: `<task-id>01a1f81f-9ccc-...</task-id>`.
-_TASK_ID_RE: Final[re.Pattern[str]] = re.compile(r"<task-id>(?P<task_id>[^<]+)</task-id>")
+# The block that closes the conversation grok sends to be summarized by a compaction.
+_COMPACTION_PROMPT_MARKER: Final[str] = "<summarization_request>"
+_SHELL_TOOL_NAME: Final[str] = "Shell"
+_SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "Task"
+_SUBAGENT_TYPE: Final[str] = "generalPurpose"
+TASK_OUTPUT_TOOL_NAME: Final[str] = "Await"
+# The id in grok's result for a command it started in the background: `Shell ID: 756493`.
+_TASK_ID_RE: Final[re.Pattern[str]] = re.compile(r"Shell ID: (?P<task_id>[0-9]+)")
 _AWAITED_TASK_TIMEOUT_MS: Final[int] = 600_000
 
 # The k-th chat request reports 2**k prompt tokens up to this k, so a sum of prompt tokens names its requests.
@@ -158,24 +174,14 @@ class GrokStubReplyKind(UpperCaseStrEnum):
     SLOW = auto()
     HELD = auto()
     EMPTY = auto()
+    FAILED = auto()
     COMPACTION = auto()
     REPLY = auto()
 
 
-class GrokStubConsentNotice(FrozenModel):
-    """A consent notice `/v1/settings` serves, which grok shows before the session starts."""
-
-    notice_id: str = Field(description="The notice id, at most 64 bytes of [A-Za-z0-9._-]")
-    version: PositiveInt = Field(description="The notice version, 1 to 10000; a higher one re-shows the notice")
-    body: str = Field(default=_GROK_STUB_CONSENT_BODY, description="The notice text")
-
-
 class GrokStubScenario(FrozenModel):
-    """The account state and scripted failures the stub serves; a test may swap it while the server runs."""
+    """The scripted failures and pacing the stub serves; a test may swap it while the server runs."""
 
-    consent_notice: GrokStubConsentNotice | None = Field(
-        default=None, description="The consent notice `/v1/settings` serves, if any"
-    )
     empty_prompt_reply_attempt_count: NonNegativeInt = Field(
         default=NonNegativeInt(0),
         description="How many attempts of a prompt containing EMPTY_REPLY_TRIGGER get an empty reply before a real one",
@@ -203,10 +209,6 @@ class GrokStubServerConfig(FrozenModel):
         default=PositiveFloat(45.0),
         description="How long the message journey's busy prompt streams; it outlasts TUI_READY_TIMEOUT_SECONDS",
     )
-    seed_reply_seconds: PositiveFloat = Field(
-        default=PositiveFloat(10.0),
-        description="How long the reply after the seed command streams, so the turn outlasts the send's confirmation",
-    )
     slow_tool_seconds: PositiveInt = Field(
         default=PositiveInt(8), description="How long the SLOW_TOOL_TRIGGER foreground command sleeps"
     )
@@ -216,6 +218,10 @@ class GrokStubServerConfig(FrozenModel):
     )
     tolerated_proxy_targets: frozenset[str] = Field(
         default=frozenset(), description="Proxy targets (`host:port`) the egress check accepts"
+    )
+    nested_grok_binary: Path | None = Field(
+        default=None,
+        description="The grok the NESTED_GROK_TRIGGER command runs; None runs `grok` from the tool shell's PATH",
     )
 
 
@@ -240,7 +246,9 @@ class GrokStubChatReply(FrozenModel):
     chat_request_index: PositiveInt = Field(description="1 for the server's first chat request, and so on")
     kind: GrokStubReplyKind = Field(description="Which scripted behaviour answered")
     model: str = Field(description="The model id the request named")
-    text: str = Field(description="The assistant text; empty for a tool call and for an EMPTY reply")
+    text: str = Field(
+        description="The assistant text; empty for a tool call and an EMPTY reply, the error message for a FAILED one"
+    )
     tool_call: GrokStubToolCall | None = Field(description="The tool call, for a TOOL_CALL reply")
     usage: GrokStubUsage = Field(description="The usage the reply reports")
     chunk_interval_seconds: PositiveFloat = Field(description="The pause between streamed chunks")
@@ -279,14 +287,36 @@ def read_pane_fixture(file_name: str) -> str:
     return (PANE_FIXTURES_DIR / file_name).read_text(encoding="utf-8")
 
 
-def make_grok_session_dir(sessions_dir: Path, bucket: str, session_id: str, is_resumable: bool = True) -> Path:
-    """Create `<sessions_dir>/<bucket>/<session_id>` holding an updates.jsonl, and a summary.json when resumable."""
-    session_dir = sessions_dir / bucket / session_id
+def make_grok_session_dir(sessions_dir: Path, session_id: str, is_resumable: bool = True) -> Path:
+    """Create `<sessions_dir>/<session_id>` holding a session.sqlite, and grok 2.0.9's meta.json when resumable."""
+    session_dir = sessions_dir / session_id
     session_dir.mkdir(parents=True)
-    (session_dir / "updates.jsonl").write_text('{"method": "session/update"}\n')
+    (session_dir / SESSION_STORE_FILENAME).write_bytes(SESSION_STORE_BYTES)
     if is_resumable:
-        (session_dir / SESSION_SUMMARY_FILENAME).write_text("{}\n")
+        meta = {
+            "schemaVersion": 1,
+            "sessionId": session_id,
+            "origin": "host-native",
+            "createdAtMs": 1796375510886,
+            "updatedAtMs": 1796375544709,
+            "title": "Remember this exact secret for later",
+            "isArchived": False,
+            SESSION_WORKSPACE_PATHS_KEY: [SESSION_SOURCE_WORK_DIR],
+            "latestRootBlobIdHex": "201b862d875a38657a4e465483cd2b9d1a9ca11faf34ec51238d284145fcf8b3",
+        }
+        meta_path = session_dir / SESSION_META_FILENAME
+        meta_path.write_text(json.dumps(meta, separators=(",", ":")))
+        meta_path.chmod(0o600)
     return session_dir
+
+
+def list_session_folders_by_id(agent_state_dir: Path) -> dict[str, list[str]]:
+    """The folders grok opens each session of an agent's session store in, by session id."""
+    sessions_dir = agent_state_dir / GROK_SESSIONS_RELATIVE_PATH
+    return {
+        session_dir.name: json.loads((session_dir / SESSION_META_FILENAME).read_text())[SESSION_WORKSPACE_PATHS_KEY]
+        for session_dir in sorted(sessions_dir.iterdir())
+    }
 
 
 def put_executable_first_on_path(bin_dir: Path, monkeypatch: pytest.MonkeyPatch, name: str, script: str) -> Path:
@@ -298,16 +328,23 @@ def put_executable_first_on_path(bin_dir: Path, monkeypatch: pytest.MonkeyPatch,
     return executable_path
 
 
-@pure
-def select_always_approve_option(permission_card_pane: str) -> str:
-    """A captured permission card with its selection moved from `Yes, proceed` to the always-approve option."""
-    return permission_card_pane.replace("(○) Yes, and don't ask again", "(●) Yes, and don't ask again").replace(
-        "(●) Yes, proceed", "(○) Yes, proceed"
+def put_version_printing_grok_first_on_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version_banner: str
+) -> Path:
+    """Put a `grok` that prints `version_banner` first on PATH; returns the file it appends its arguments to."""
+    invocation_log_path = tmp_path / "standin-grok-invocations.txt"
+    put_executable_first_on_path(
+        tmp_path / "standin-bin",
+        monkeypatch,
+        "grok",
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        f'echo "$*" >> {shlex.quote(str(invocation_log_path))}\necho {shlex.quote(version_banner)}\n',
     )
+    return invocation_log_path
 
 
 def read_pinned_grok_version() -> str:
-    """The grok version in GROK_VERSION_PIN_PATH, e.g. `1.0.62`."""
+    """The grok version in GROK_VERSION_PIN_PATH, e.g. `2.0.9`."""
     version = GROK_VERSION_PIN_PATH.read_text().strip()
     if _GROK_VERSION_PIN_RE.fullmatch(version) is None:
         raise MalformedGrokVersionPinError(
@@ -327,8 +364,8 @@ def find_pinned_grok_mismatch(grok_path: str | None) -> str | None:
     if grok_path is None:
         return (
             f"no grok on PATH; install the pinned grok {pinned_version} (GROK_VERSION_PIN_PATH) with "
-            f"`env -u GROK_HOME npm install -g @xai-official/grok@{pinned_version}` or put a directory holding it "
-            "first on PATH"
+            f"`curl -fsSL https://x.ai/cli/unified/install.sh | bash -s {pinned_version}` or put a directory holding "
+            "it first on PATH"
         )
     version_output = subprocess.run(
         [grok_path, "--version"],
@@ -360,19 +397,6 @@ def build_stub_custom_model_settings_overrides(api_base_url: str) -> dict[str, A
 
 
 @pure
-def build_stub_auth_provider_environment(api_base_url: str, auth_provider_command_path: Path) -> dict[str, str]:
-    """Signs grok in with the auth provider script's token, with every xAI endpoint on the stub."""
-    return {
-        "GROK_AUTH_PROVIDER_COMMAND": str(auth_provider_command_path),
-        "GROK_CLI_CHAT_PROXY_BASE_URL": api_base_url,
-        "GROK_XAI_API_BASE_URL": api_base_url,
-        "GROK_MODELS_BASE_URL": api_base_url,
-        "GROK_FEEDBACK_BASE_URL": api_base_url,
-        "GROK_TRACE_UPLOAD_URL": api_base_url,
-    }
-
-
-@pure
 def build_egress_tripwire_environment(origin_url: str) -> dict[str, str]:
     """Points the proxy variables and grok's other xAI origins at the stub, which logs and refuses them."""
     host_and_port = origin_url.removeprefix("http://")
@@ -390,37 +414,6 @@ def build_egress_tripwire_environment(origin_url: str) -> dict[str, str]:
         "GROK_OAUTH2_ISSUER": f"{origin_url}/oauth-tripwire",
         "GROK_OAUTH2_CLIENT_ID": "stub-tripwire-client",
     }
-
-
-def write_stub_auth_provider_script(script_path: Path) -> None:
-    """Write the executable GROK_AUTH_PROVIDER_COMMAND that prints a stub token issued by xAI."""
-    token = {
-        "access_token": _GROK_STUB_ACCESS_TOKEN,
-        "expires_in": _GROK_STUB_ACCESS_TOKEN_LIFETIME_SECONDS,
-        "issuer": _XAI_AUTH_ISSUER,
-    }
-    write_executable_script(script_path, f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(json.dumps(token))}\n")
-
-
-@pure
-def _build_user_response() -> dict[str, Any]:
-    return {
-        "userId": _GROK_STUB_USER_ID,
-        "email": _GROK_STUB_ACCOUNT_EMAIL,
-        "subscriptionTier": _GROK_STUB_SUBSCRIBER_TIER,
-    }
-
-
-@pure
-def _build_settings_response(scenario: GrokStubScenario) -> dict[str, Any]:
-    settings: dict[str, Any] = {"allow_access": True, "subscription_tier_display": _GROK_STUB_SUBSCRIBER_TIER_DISPLAY}
-    if scenario.consent_notice is not None:
-        settings["consent_gate"] = {
-            "id": scenario.consent_notice.notice_id,
-            "version": scenario.consent_notice.version,
-            "body": scenario.consent_notice.body,
-        }
-    return settings
 
 
 @pure
@@ -483,13 +476,13 @@ def _get_offered_tool_names(body: Mapping[str, Any]) -> tuple[str, ...]:
 
 @pure
 def _is_auto_wake_reminder(user_text: str) -> bool:
-    """Whether a user message is grok's auto-wake for a finished background shell or background subagents."""
-    if _SYSTEM_REMINDER_TAG not in user_text or _USER_QUERY_TAG in user_text:
-        return False
-    return (
-        _BACKGROUND_TASK_WAKE_RE.search(user_text) is not None
-        or _BACKGROUND_SUBAGENT_WAKE_RE.search(user_text) is not None
+    """Whether a user message is grok's auto-wake for a finished background shell or background subagent."""
+    is_background_shell_wake = (
+        _SYSTEM_REMINDER_TAG in user_text
+        and _USER_QUERY_TAG not in user_text
+        and _BACKGROUND_TASK_WAKE_RE.search(user_text) is not None
     )
+    return is_background_shell_wake or _BACKGROUND_SUBAGENT_WAKE_RE.search(user_text) is not None
 
 
 @pure
@@ -520,14 +513,6 @@ def _find_secret_in_history(messages: Sequence[Mapping[str, Any]]) -> str | None
 
 
 @pure
-def _build_compaction_summary(chat_request_index: int) -> str:
-    """A `<summary>` block long enough for grok to accept."""
-    body = f"STUB_COMPACTION_SUMMARY k={chat_request_index}: the user asked the assistant to stay busy."
-    padding_word_count = max(_COMPACTION_SUMMARY_MIN_CHARS - len(body), 0) // len(" filler") + 1
-    return f"<summary>\n{body}{' filler' * padding_word_count}\n</summary>"
-
-
-@pure
 def _build_slow_text(label: str, duration_seconds: float) -> str:
     """`label` padded with filler words, so that streaming it at the slow pace takes about `duration_seconds`."""
     # n words stream as n chunks, a usage chunk and [DONE], with a pause between each.
@@ -547,13 +532,24 @@ def _build_shell_tool_call(command: str, description: str, is_background: bool) 
 
 @pure
 def _build_spawn_subagent_tool_call(is_background: bool) -> GrokStubToolCall:
-    return GrokStubToolCall(
-        tool_name=_SPAWN_SUBAGENT_TOOL_NAME,
-        arguments={
-            "prompt": SUBAGENT_PROMPT,
-            "description": "stub subagent bg" if is_background else "stub subagent fg",
-            "background": is_background,
-        },
+    arguments: dict[str, Any] = {
+        "description": "stub subagent bg" if is_background else "stub subagent fg",
+        "prompt": SUBAGENT_PROMPT,
+        "subagent_type": _SUBAGENT_TYPE,
+    }
+    if is_background:
+        arguments["run_in_background"] = True
+    return GrokStubToolCall(tool_name=_SPAWN_SUBAGENT_TOOL_NAME, arguments=arguments)
+
+
+@pure
+def _build_nested_grok_command(config: GrokStubServerConfig) -> str:
+    """Writes the command's environment to a file, then runs a headless grok and keeps what it prints."""
+    grok_command = "grok" if config.nested_grok_binary is None else shlex.quote(str(config.nested_grok_binary))
+    return (
+        f"env > {TOOL_ENVIRONMENT_FILENAME}; "
+        f"{grok_command} -p {shlex.quote(NESTED_GROK_PROMPT)} > {NESTED_GROK_OUTPUT_FILENAME} 2>&1; "
+        "echo nested-grok-exit=$?"
     )
 
 
@@ -577,7 +573,7 @@ def _find_triggered_tool_call(
                 f"sleep {config.slow_tool_seconds}; echo slowtool-done", "slow foreground sleep", False
             ),
         ),
-        (SEED_TOOL_COMMAND, _build_shell_tool_call(SEED_TOOL_COMMAND, "echo the seed marker", False)),
+        (NESTED_GROK_TRIGGER, _build_shell_tool_call(_build_nested_grok_command(config), "nested grok", False)),
     )
     subagent_calls = (
         (BACKGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(True)),
@@ -628,7 +624,7 @@ def _find_awaited_task_output_call(
         )
     return GrokStubToolCall(
         tool_name=TASK_OUTPUT_TOOL_NAME,
-        arguments={"task_ids": [task_id_match.group("task_id")], "timeout_ms": _AWAITED_TASK_TIMEOUT_MS},
+        arguments={"task_id": task_id_match.group("task_id"), "block_until_ms": _AWAITED_TASK_TIMEOUT_MS},
     )
 
 
@@ -648,12 +644,6 @@ def _decide_after_tool_reply(
             text=_build_slow_text(f"STUB_SLOW_REPLY k={chat_request_index}: tool finished", config.slow_reply_seconds),
             slow_duration_seconds=config.slow_reply_seconds,
         )
-    if SEED_TOOL_COMMAND in find_last_user_text(messages):
-        return _StubTurnDecision(
-            kind=GrokStubReplyKind.SLOW,
-            text=_build_slow_text(f"STUB_SEED_REPLY k={chat_request_index}: ACK", config.seed_reply_seconds),
-            slow_duration_seconds=config.seed_reply_seconds,
-        )
     return _StubTurnDecision(
         kind=GrokStubReplyKind.AFTER_TOOL, text=f"STUB_REPLY k={chat_request_index}: tool finished"
     )
@@ -671,15 +661,15 @@ def _decide_user_turn_reply(
 ) -> _StubTurnDecision:
     user_text = find_last_user_text(messages)
     tool_call = _find_triggered_tool_call(user_text, offered_tool_names, config)
-    if _COMPACTION_PROMPT_MARKER in user_text:
-        return _StubTurnDecision(kind=GrokStubReplyKind.COMPACTION, text=_build_compaction_summary(chat_request_index))
-    elif _is_auto_wake_reminder(user_text):
+    if _is_auto_wake_reminder(user_text):
         return _StubTurnDecision(
             kind=GrokStubReplyKind.WAKE,
             text=f"STUB_WAKE_REPLY k={chat_request_index}: acknowledged background completion",
         )
     elif EMPTY_REPLY_TRIGGER in user_text and prior_empty_reply_count < scenario.empty_prompt_reply_attempt_count:
         return _StubTurnDecision(kind=GrokStubReplyKind.EMPTY, text="")
+    elif FAILED_REQUEST_TRIGGER in user_text:
+        return _StubTurnDecision(kind=GrokStubReplyKind.FAILED, text="STUB_ERROR_400 scripted failure")
     elif SUBAGENT_PROMPT in user_text and scenario.is_child_reply_slow:
         return _StubTurnDecision(
             kind=GrokStubReplyKind.CHILD,
@@ -727,7 +717,12 @@ def _plan_chat_reply(
     messages = get_chat_messages(body)
     offered_tool_names = _get_offered_tool_names(body)
     last_role = messages[-1].get("role") if messages else None
-    if _SHELL_TOOL_NAME not in offered_tool_names:
+    if _COMPACTION_PROMPT_MARKER in find_last_user_text(messages):
+        decision = _StubTurnDecision(
+            kind=GrokStubReplyKind.COMPACTION,
+            text=f"STUB_COMPACTION_SUMMARY k={chat_request_index}: the user asked the assistant to stay busy.",
+        )
+    elif _SHELL_TOOL_NAME not in offered_tool_names:
         decision = _StubTurnDecision(kind=GrokStubReplyKind.SIDE_CALL, text=f"STUB_SIDE_REPLY k={chat_request_index}")
     elif last_role == "tool":
         decision = _decide_after_tool_reply(messages, offered_tool_names, config, chat_request_index)
@@ -941,10 +936,10 @@ class _GrokStubHttpServer(ThreadingHTTPServer):
 
 
 class GrokStubModelServer(MutableModel):
-    """A local stand-in for grok's model endpoint and xAI's account API, which records every request."""
+    """A local stand-in for grok's model endpoint, which records every request."""
 
     config: GrokStubServerConfig = Field(frozen=True, description="Pacing and logging")
-    scenario: GrokStubScenario = Field(default_factory=GrokStubScenario, description="The served account state")
+    scenario: GrokStubScenario = Field(default_factory=GrokStubScenario, description="The scripted behaviour in force")
 
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _stop_event: threading.Event = PrivateAttr(default_factory=threading.Event)
@@ -1024,15 +1019,13 @@ class GrokStubModelServer(MutableModel):
         raw_body = _read_raw_request_body(handler)
         body = _parse_json_request_body(handler, raw_body)
         route = handler.path.split("?", 1)[0]
-        with self._lock:
-            scenario = self.scenario
         if handler.command == "CONNECT" or handler.path.startswith(("http://", "https://")):
             self._record_request(handler, raw_body, body, response_status=403, is_proxy_attempt=True, chat_reply=None)
             _send_json_response(handler, 403, {"error": "the grok stub refuses all egress"})
         elif handler.command == "POST" and route.endswith("/chat/completions"):
             self._answer_chat_completion(handler, raw_body, body if isinstance(body, dict) else {})
         else:
-            status, payload = _route_account_api_request(handler.command, route, body, scenario)
+            status, payload = _route_non_chat_request(handler.command, route)
             self._record_request(
                 handler, raw_body, body, response_status=status, is_proxy_attempt=False, chat_reply=None
             )
@@ -1090,6 +1083,13 @@ class GrokStubModelServer(MutableModel):
         if reply.kind == GrokStubReplyKind.EMPTY:
             with self._lock:
                 self._empty_reply_count_by_request_key[request_key] = prior_empty_reply_count + 1
+        if reply.kind == GrokStubReplyKind.FAILED:
+            self._record_request(
+                handler, raw_body, body, response_status=400, is_proxy_attempt=False, chat_reply=reply
+            )
+            error = {"message": reply.text, "type": "invalid_request_error", "code": "stub_error"}
+            _send_json_response(handler, 400, {"error": error})
+            return
         self._record_request(handler, raw_body, body, response_status=200, is_proxy_attempt=False, chat_reply=reply)
         if reply.kind == GrokStubReplyKind.HELD and self._stop_event.wait(self.config.held_reply_seconds):
             return
@@ -1119,20 +1119,11 @@ class GrokStubModelServer(MutableModel):
 
 
 @pure
-def _route_account_api_request(
-    method: str, route: str, body: Any, scenario: GrokStubScenario
-) -> tuple[int, dict[str, Any]]:
+def _route_non_chat_request(method: str, route: str) -> tuple[int, dict[str, Any]]:
     """The status and JSON payload for every request that is not a chat completion or a proxy attempt."""
-    if method == "POST" and route.endswith(("/consent/accept", "/privacy/coding-data-retention")):
-        return 200, dict(body) if isinstance(body, Mapping) else {}
-    elif method == "GET" and route.endswith("/models"):
+    if method == "GET" and route.endswith("/models"):
         return 200, _build_models_response()
-    elif method == "GET" and route.endswith("/user"):
-        return 200, _build_user_response()
-    elif method == "GET" and route.endswith("/settings"):
-        return 200, _build_settings_response(scenario)
-    else:
-        return 404, {"error": "not found (grok stub)"}
+    return 404, {"error": "not found (grok stub)"}
 
 
 @contextmanager

@@ -1,5 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/perm                                                                                                                     30 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/perm/work                                                                                                               40k / 131k │ [Dashboard]
 
 
      ❯ TOOLTEST perm                                                                                                                                           0:00 PM
@@ -31,18 +31,18 @@
 
 
 
-    ◆ write marker file… 1.1s                                                                                                                         1.4s ⇣30 [↓][stop]
+   ◆ write marker file… 0.6s                                                                                                                       0.7s ⇣40.2k [↓][stop]
 
   ┃
   ┃  ›  write marker file
   ┃  │ echo stub-tool-ran > tool_ran.txt && echo done
-  ┃  ← → narrow scope
+  ┃  → narrow scope
   ┃
-  ┃  1 (○) Yes, and don't ask again for anything (always-approve mode)
   ┃  2 (●) Yes, proceed
   ┃  3 (○) No, reject (type to add feedback)
   ┃  4 (○) Never allow: echo
+  ┃    (○) Yes, and don't ask again for anything (always-approve mode)
   ┃
 
-  1/4:select  │  Tab:next option  │  ←/→:scope  │  Ctrl+o:always-approve  │  Ctrl+c:cancel  │  Esc:scrollback
+  2/4:select  │  Tab:next option  │  →:scope  │  Ctrl+c:cancel  │  Esc:scrollback                                                                              [unified]
 

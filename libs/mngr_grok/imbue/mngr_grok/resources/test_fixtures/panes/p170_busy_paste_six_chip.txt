@@ -1,14 +1,11 @@
 
-  /p/t/c/-/9/s/p/i/work/p170                                                                                                                     37 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/p170/work                                                                                                                 0 / 131k │ [Dashboard]
 
 
-     ❯ SLOW40 queue formats                                                                                                                                    0:00 PM
+     ❯ SLOWTEST paste                                                                                                                                          0:00 PM
 
 
-     STUB_REPLY: long w1 w2 w3 w4 w5                                                                                                                           0:00 PM
-
-
-
+     STUB_SLOW_REPLY k=91:                                                                                                                                     0:00 PM
 
 
 
@@ -20,29 +17,32 @@
 
 
 
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                                                                                                                                                                         █
-                       ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮                      █
-                       │PASTE6 line 1 marker111 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│                      █
-                       │PASTE6 line 2 marker222 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│                      █
-                       │PASTE6 line 3 marker333 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│                      █
-                       │PASTE6 line 4 marker444 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│                      █
-                       │PASTE6 line 5 marker555 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│                      █
-                       │PASTE6 line 6 marker666 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│                      █
-                       ╰─ paste again or double-click to expand ──────────────────────────────────────────────────────────────────────────────────╯                      █
 
-    #1 LONGQUEUED start word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word2…
-    #2 MULTIQ first line (+2 lines)
 
-    ⠧ Responding… 6.5s                                                                                                                                   6.5s ⇣37 [stop]
 
-   Queued · Enter to send now
+
+
+
+
+
+                       ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+                       │PASTE6 line 1 marker111 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│
+                       │PASTE6 line 2 marker222 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│
+                       │PASTE6 line 3 marker333 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│
+                       │PASTE6 line 4 marker444 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│
+                       │PASTE6 line 5 marker555 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│
+                       │PASTE6 line 6 marker666 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│
+                       ╰─ paste again or double-click to expand ──────────────────────────────────────────────────────────────────────────────────╯
+
+   ⠙ Responding… 1.2s                                                                                                                                        1.3s [stop]
+
+   ▾ Queued 2
+     #1 LONGQUEUED start word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word…
+     #2 MULTIQ first line (+2 lines)
 
   ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯ [Pasted: 6 lines]                                                                                                                                                │
   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Enter:queue  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+Enter:send now  │  Ctrl+x:shortcuts
+  Enter:queue  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+;:queue  │  Ctrl+x:shortcuts                                                 [unified]
 

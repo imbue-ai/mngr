@@ -44,6 +44,7 @@ from paramiko.sftp import CMD_STATUS
 from paramiko.sftp import CMD_VERSION
 from paramiko.sftp import SFTP_EOF
 from paramiko.sftp import SFTP_OK
+from pydantic import Field
 from pyinfra.api.command import StringCommand
 from pyinfra.api.host import Host as PyinfraHost
 from pyinfra.connectors.util import CommandOutput
@@ -2027,6 +2028,85 @@ def test_start_agents_reaps_then_launches_on_a_definitive_no_session_answer(
     reap_idx = next(idx for idx, command in enumerate(commands) if _is_reap_step(command))
     launch_idx = next(idx for idx, command in enumerate(commands) if "tmux new-session" in command)
     assert reap_idx < launch_idx
+
+
+class _CliCheckingAgent(BaseAgent):
+    """A BaseAgent whose installed-CLI check counts its runs and raises ``cli_check_error_message`` when set."""
+
+    cli_check_error_message: str | None = Field(default=None, description="When set, the check raises with it")
+    cli_check_count: int = Field(default=0, description="How many times the check ran")
+
+    def verify_installed_cli_is_supported(self, host: OnlineHostInterface) -> None:
+        self.cli_check_count += 1
+        if self.cli_check_error_message is not None:
+            raise AgentError(self.cli_check_error_message)
+
+
+def _as_cli_checking_agent(agent: BaseAgent, cli_check_error_message: str | None) -> _CliCheckingAgent:
+    return _CliCheckingAgent(
+        id=agent.id,
+        name=agent.name,
+        agent_type=agent.agent_type,
+        work_dir=agent.work_dir,
+        create_time=agent.create_time,
+        host_id=agent.host_id,
+        host=agent.host,
+        mngr_ctx=agent.mngr_ctx,
+        agent_config=agent.agent_config,
+        cli_check_error_message=cli_check_error_message,
+    )
+
+
+def test_start_agents_reaps_and_launches_nothing_when_the_agent_s_installed_cli_check_raises(
+    local_provider: LocalProviderInstance,
+    temp_host_dir: Path,
+    temp_work_dir: Path,
+) -> None:
+    agent = _as_cli_checking_agent(
+        _create_test_agent(local_provider, temp_host_dir, temp_work_dir), "unsupported cli 71934"
+    )
+    data_path = get_agent_state_dir_path(local_provider.host_dir, agent.id) / "data.json"
+    data_before = data_path.read_text()
+
+    def handle(command: str) -> CommandResult:
+        if _is_session_probe(command):
+            return _NO_SESSION_PROBE_RESULT
+        return CommandResult(stdout="", stderr="", success=True)
+
+    host, recorded = _make_local_command_intercepting_host(local_provider, agent, handle)
+
+    with pytest.raises(AgentError, match="unsupported cli 71934"):
+        host.start_agents([agent.id])
+
+    commands = [command for command, _ in recorded]
+    assert [command for command in commands if _is_reap_step(command)] == []
+    assert not any("tmux new-session" in command for command in commands)
+    assert data_path.read_text() == data_before
+
+
+@pytest.mark.parametrize(
+    ("is_session_up", "expected_cli_check_count"), [(False, 1), (True, 0)], ids=["no-session", "session-up"]
+)
+def test_start_agents_checks_the_installed_cli_only_of_an_agent_with_no_session_up(
+    is_session_up: bool,
+    expected_cli_check_count: int,
+    local_provider: LocalProviderInstance,
+    temp_host_dir: Path,
+    temp_work_dir: Path,
+) -> None:
+    agent = _as_cli_checking_agent(_create_test_agent(local_provider, temp_host_dir, temp_work_dir), None)
+
+    def handle(command: str) -> CommandResult:
+        if _is_session_probe(command) and not is_session_up:
+            return _NO_SESSION_PROBE_RESULT
+        return CommandResult(stdout="", stderr="", success=True)
+
+    host, recorded = _make_local_command_intercepting_host(local_provider, agent, handle)
+
+    host.start_agents([agent.id])
+
+    assert agent.cli_check_count == expected_cli_check_count
+    assert any("tmux new-session" in command for command, _ in recorded)
 
 
 def test_start_agents_bounds_the_launch_batch_and_fails_loudly_when_it_times_out(

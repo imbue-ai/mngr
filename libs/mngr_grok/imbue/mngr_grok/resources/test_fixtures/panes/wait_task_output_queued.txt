@@ -1,8 +1,5 @@
 
-  ~/project                                                                                                                                                              ◆ 1 │ 11 / 131K │ [Dashboard]
-
-     ▾ Tasks 1
-     ⁙ Task background sleep                                                                                                                                                             5.3s [↗][✗]
+  main /p/t/c/-/b/s/g/a/wait/work                                                                                                                                             40k / 131k │ [Dashboard]
 
 
      ❯ AWAITTASK wait on the task 5709ef3e                                                                                                                                                   0:00 PM
@@ -38,13 +35,16 @@
 
 
 
-    #1 follow up while awaiting 5709ef3e
+   ⠹ background sleep… 1.0s                                                                                                                                                         1.2s ⇣40.2k [stop]
 
-    ◎ 1 command still running · 1 queued, Enter to send now
+   ▾ Tasks 1
+   ⸬ Run background sleep                                                                                                                                                                           1s
+   ▾ Queued 1
+     #1 follow up while awaiting 5709ef3e
 
   ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                                                                                                                                                │
   ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub · always-approve ─╯
 
-  Shift+Tab:mode  │  Ctrl+;:queue  │  Ctrl+x:shortcuts
+  Shift+Tab:mode  │  Ctrl+;:queue  │  Ctrl+x:shortcuts                                                                                                                                       [unified]
 

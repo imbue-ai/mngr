@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +194,41 @@ def test_verify_pinned_cli_version_raises_when_pin_absent_from_nonempty_output(t
         verify_pinned_cli_version(
             host, binary_name=_BINARY, pinned_version="1.2.3", mismatch_policy=VersionMismatchPolicy.ERROR
         )
+
+
+_OWN_VERSION_PATTERN = re.compile(r"^fakecli ([0-9.]+) \(")
+
+
+@pytest.mark.parametrize(
+    ("version_output", "pinned"),
+    [
+        ("fakecli 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]", "1.0.100"),
+        ("public 2.0.9", "2.0.9"),
+    ],
+)
+def test_verify_pinned_cli_version_with_an_own_version_pattern_rejects_a_pin_outside_its_group(
+    tmp_path: Path, version_output: str, pinned: str
+) -> None:
+    host = _version_probe_host(tmp_path, stdout=version_output)
+    with pytest.raises(AgentInstallationError, match="version mismatch"):
+        verify_pinned_cli_version(
+            host,
+            binary_name=_BINARY,
+            pinned_version=pinned,
+            mismatch_policy=VersionMismatchPolicy.ERROR,
+            own_version_pattern=_OWN_VERSION_PATTERN,
+        )
+
+
+def test_verify_pinned_cli_version_with_an_own_version_pattern_accepts_the_pin_in_its_group(tmp_path: Path) -> None:
+    host = _version_probe_host(tmp_path, stdout="fakecli 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]")
+    verify_pinned_cli_version(
+        host,
+        binary_name=_BINARY,
+        pinned_version="2.0.9",
+        mismatch_policy=VersionMismatchPolicy.ERROR,
+        own_version_pattern=_OWN_VERSION_PATTERN,
+    )
 
 
 def test_verify_pinned_cli_version_skips_when_probe_fails(tmp_path: Path) -> None:

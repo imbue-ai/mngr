@@ -3498,9 +3498,10 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         pty, in which case they take the same script route -- see
         _build_additional_window_steps.
 
-        For an agent with no session up, the stored command first goes through the
-        agent's upgrade_stored_command, and a rewritten command is saved back to the
-        agent's data before it is launched.
+        For an agent with no session up, the agent's verify_installed_cli_is_supported
+        runs first, then the stored command goes through the agent's
+        upgrade_stored_command, and a rewritten command is saved back to the agent's
+        data before it is launched.
 
         If additional_commands are configured, creates new tmux windows in the
         same session for each additional command.
@@ -3545,6 +3546,7 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
                 # so the relaunch can't collide with the survivors (e.g. EADDRINUSE on a
                 # fixed service port).
                 if not self._does_agent_session_exist(agent):
+                    agent.verify_installed_cli_is_supported(self)
                     for reap_failure in self.reap_agent_process_tree(agent):
                         logger.warning(
                             "Reaping a stale process for agent {} before start surfaced a cleanup issue: {}",

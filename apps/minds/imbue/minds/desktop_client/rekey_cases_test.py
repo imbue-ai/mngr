@@ -11,7 +11,6 @@ import pytest
 from imbue.imbue_common.secret_wrapping import compute_key_check
 from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.minds.desktop_client.imbue_cloud_cli import SealedBlobsCliInfo
-from imbue.minds.desktop_client.master_password import DefaultKeyForImbueCloudParts
 from imbue.minds.desktop_client.master_password import REKEY_REBUILD_LIMIT
 from imbue.minds.desktop_client.master_password import build_rekey_request
 from imbue.minds.desktop_client.master_password import find_removal_blockers
@@ -52,23 +51,12 @@ def _request_with_plaintexts(rekey_request: Mapping[str, Any], new_key: bytes) -
     }
 
 
-def _opening_keys_of(case: Mapping[str, Any]) -> tuple[bytes, ...]:
-    return tuple(b64decode(encoded) for encoded in case["opening_keys_b64"])
-
-
-def _default_key_for_imbue_cloud_parts_of(case: Mapping[str, Any]) -> DefaultKeyForImbueCloudParts | None:
-    """The default key a case's request tries, on a device whose discovery knows none of the listed workspaces."""
-    encoded = case["default_key_for_imbue_cloud_parts_b64"]
-    if encoded is None:
-        return None
-    return DefaultKeyForImbueCloudParts(key=b64decode(encoded), workspace_ids_discovered_elsewhere=frozenset())
-
-
 def _built_request(case: Mapping[str, Any]) -> dict[str, Any]:
+    default_key = case["default_key_b64"]
     return build_rekey_request(
         SealedBlobsCliInfo.model_validate(case["listing"]),
-        opening_keys=_opening_keys_of(case),
-        default_key_for_imbue_cloud_parts=_default_key_for_imbue_cloud_parts_of(case),
+        held_key=b64decode(case["held_key_b64"]),
+        default_key=b64decode(default_key) if default_key is not None else None,
         new_key=b64decode(case["new_key_b64"]),
         expected_wrapped_dek=case["expected_wrapped_dek"],
         bundle=case["bundle"],
@@ -81,8 +69,11 @@ def test_the_shared_cases_were_written_for_the_rebuild_limit_this_app_has() -> N
 
 @pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
 def test_what_stands_in_the_way_of_a_removal_is_what_its_shared_case_lists(case: Mapping[str, Any]) -> None:
+    default_key = case["default_key_b64"]
+    opening_keys = [b64decode(case["held_key_b64"]), *([b64decode(default_key)] if default_key is not None else [])]
+
     workspace_ids, document_keys = find_removal_blockers(
-        SealedBlobsCliInfo.model_validate(case["listing"]), _opening_keys_of(case)
+        SealedBlobsCliInfo.model_validate(case["listing"]), opening_keys
     )
 
     assert {
@@ -129,7 +120,9 @@ def test_a_built_rekey_is_a_request_the_plugins_command_takes(case: Mapping[str,
 
 
 def test_a_blob_is_sealed_again_and_never_sent_as_it_was_listed() -> None:
-    case = next(case for case in _CASES if case["name"] == "remove_seals_every_part_under_the_default_key")
+    case = next(
+        case for case in _CASES if case["name"] == "remove_reads_an_imbue_cloud_part_left_under_the_default_key"
+    )
     listed_blobs = {record["encrypted_secrets"] for record in case["listing"]["records"]}
 
     rekey_request = _built_request(case)
@@ -155,10 +148,12 @@ def test_a_listed_blob_that_is_not_base64_is_left_as_stored() -> None:
     ids=[case["name"] for case in _CASES if case["expect"]["request"] is not None],
 )
 def test_a_built_rekey_names_the_key_the_account_is_left_with(case: Mapping[str, Any]) -> None:
-    """A set names the key its bundle wraps, by the value the bundle carries, and a removal the key it seals under."""
+    """A set names the key its bundle wraps, by the value the bundle carries, and a removal the default key."""
     rekey_request = _built_request(case)
 
     new_key_check = b64encode(compute_key_check(b64decode(case["new_key_b64"]))).decode("ascii")
     assert rekey_request["sealing_key_check"] == new_key_check
     if case["bundle"] is not None:
         assert rekey_request["sealing_key_check"] == case["bundle"]["key_check"]
+    else:
+        assert case["new_key_b64"] == case["default_key_b64"]

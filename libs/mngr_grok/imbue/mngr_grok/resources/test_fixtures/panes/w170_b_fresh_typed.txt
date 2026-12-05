@@ -1,5 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/w170                                                                                                                   1.4K / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w170/work                                                                                                                 0 / 131k │ [Dashboard]
 
 
 
@@ -44,5 +44,5 @@
   │ ❯ hello typed text                                                                                                                                                 │
   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                                     [unified]
 

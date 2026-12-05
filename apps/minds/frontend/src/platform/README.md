@@ -739,12 +739,11 @@ Every method names the account.
 
 | Method | Answers |
 |---|---|
-| `read(accountId)` | `NOT_SET`, `SET` with what stands in the way of removing it, `LOCKED`, or `REMOVED_ELSEWHERE` (the platform knows the account to have a master password, and Imbue Studio's servers answer that it has none) |
+| `read(accountId)` | `NOT_SET`, `SET` with what stands in the way of removing it, or `LOCKED` |
 | `set(accountId, password)` | Done, or why not |
 | `change(accountId, newPassword)` | Done, or why not |
 | `remove(accountId)` | Done, or what stands in the way |
 | `unlock(accountId, password, isRemembered)` | Done, or why not |
-| `confirmRemoval(accountId)` | Done, or why not: the platform follows the answer that the master password was removed, which it never does by itself |
 
 Every method answers a `MasterPasswordResult`: what was asked for, or a refusal, and it never rejects.
 A write answers nothing beyond having been done, and a page reads the status again after one.
@@ -752,7 +751,7 @@ A refusal is a kind and a sentence fit to show (`MasterPasswordRefusal`), in one
 
 | | The desktop | The web |
 |---|---|---|
-| Who carries an operation out | The local backend, at `/ui/api/accounts/<user_id>/master-password` and its `/set`, `/change`, `/remove`, `/unlock` and `/confirm-removal` (`desktop/account/masterPassword.ts`) | The tab, at the connector, for the one signed-in account (`web/account/masterPassword.ts` over `web/account/dataKey.ts`) |
+| Who carries an operation out | The local backend, at `/ui/api/accounts/<user_id>/master-password` and its `/set`, `/change`, `/remove` and `/unlock` (`desktop/account/masterPassword.ts`) | The tab, at the connector, for the one signed-in account (`web/account/masterPassword.ts` over `web/account/dataKey.ts`) |
 | The sentence of a refusal | The backend's | The tab's own (`web/account/masterPassword.ts`) |
 | What stands in the way of a removal is named | By the connection's alias and the workspace's name | A workspace by its record's name, and a document by its kind and id: the web holds no name for a connection |
 | An Imbue Cloud record that holds the keys of the user's own backup storage stands in the way | Read from this device's copy of the record, and from the connector's listing when the removal is asked for | Read from the connector's listing, each part opened with the key the tab holds |
@@ -806,7 +805,7 @@ A kept key is handed out only while it is the account's, which `isHeldKeyCurrent
 | The connector stores | The tab or the device holds | The key is |
 |---|---|---|
 | No bundle | The default key | Current |
-| No bundle | The key of a bundle, or nothing in a browser that has seen a bundle for the account | Kept, and handed out for nothing: the account's master password was removed elsewhere, which its owner has yet to confirm (below) |
+| No bundle | The key of a bundle | Dropped, from both, and the default key is read in its place |
 | A bundle that carries a key check value | A key with that check value, whatever bundle it names | Current, so a password changed elsewhere asks nobody who holds the key |
 | A bundle that carries a key check value | Any other key, the default key included | Dropped: the account is locked here |
 | A bundle that carries none (a desktop from before the check value stored it) | A key that names this bundle's wrapped key | Current |
@@ -814,16 +813,6 @@ A kept key is handed out only while it is the account's, which `isHeldKeyCurrent
 
 A key check value is `HMAC-SHA256` under the key of the text `imbue-studio/data-key-check/v1` (`keyCheckOf` in `secretbox.ts`).
 The judgement is made when the page loads (`loadForAccount`, which also reads the default key again), before a master password is changed or removed, and before anything is sealed (`SealingKey`: a create, and a change to a record that acts on its encrypted part), where a default key the tab already holds is not read again.
-
-**A master password the connector no longer stores.**
-The connector is the one party a master password keeps out, so its answer that an account has none is not followed by itself.
-The browser notes, in `localStorage`, each account it has seen a stored bundle for (`minds-web-master-password-seen:<user id>`, which holds no secret).
-A key the device remembers for an account says the same as its note.
-When the connector stores none for such an account, `loadForAccount` answers `REMOVED_ELSEWHERE`: the tab keeps the key it holds and the one the device remembers, reads and holds no default key, and hands out no key to read or to seal with (`heldKeyFor`, `sealingKeyFor`).
-A bundle that is stored again ends that with nothing lost.
-`confirmRemoval` ends it otherwise: it reads the default key, then drops the kept keys and the note and holds that key, and drops nothing where the default key could not be read.
-So does a set from the account's card in a tab that was open when the bundle went: `setPassword` tries the key the tab kept after the default key, so what the master password before protected is sealed under the new key.
-A browser that removes the master password itself drops the note with it.
 
 An operator can replace the secret the connector derives every default key from, which replaces the default key under an open tab.
 The connector then seals each part under the previous default key again itself, and raises that record's revision, so the tab's only part is to read the key again, with `loadForAccount`:
@@ -834,19 +823,16 @@ The connector then seals each part under the previous default key again itself, 
 | Operation | What the tab sends |
 |---|---|
 | Unlock | Nothing, unless the stored bundle carries no check value: it is then stored again with the value added, on the condition that it is still the stored one (`PUT /sync/bundle?if_wrapped_dek=`) |
-| Set | One rekey that stores the bundle of a new random key and, under it, every sealed blob the set may open, expecting no bundle |
+| Set | One rekey that stores the bundle of a new random key and every sealed blob under it, expecting no bundle |
 | Change | The held key wrapped under the new password, with the same check value, on the condition that the stored bundle is the one the key was judged by |
 | Remove | One rekey that stores every sealed blob under the default key and leaves no bundle, sent only when the listing holds nothing a master password alone may protect |
 
 A rekey names the key its blobs are sealed under (`sealing_key_check`): the key of the bundle a set stores, and the default key of a removal, which is read from the connector for each request and never taken from what the tab holds.
-A set opens the parts of the account's Imbue Cloud records with the default key, which it reads from the connector for each request as well and never takes from what the tab holds either.
-It tries the default key on nothing else (`defaultKeyForImbueCloudParts` of `RekeyKeys`): the connector derives that key, so a document's payload or the part of another record that is under it is the connector's making, and is left as stored, as is the part of an Imbue Cloud record that names another provider as the one it was sealed for.
-A key the tab kept from a master password the connector no longer stores is tried on every blob.
+A set opens the blobs with the default key, which it reads from the connector for each request as well and never takes from what the tab holds either.
 A rekey is built from `GET /sync/sealed-blobs` and built again when the connector answers `blobs_changed` or `key_not_current`, `REKEY_REBUILD_LIMIT` times.
 A removal still refused for its key after those answers `KEY_NOT_CURRENT`, in a sentence of its own: the tab's key is still the account's, and nothing asks for a password.
 A blob no key of the tab's opens is listed with no new blob, and stays as stored.
-A key is derived from a password's Unicode NFKC form (`normalizePassword` in `secretbox.ts`), so the same password unlocks however its accented and full-width characters were typed, and nothing is trimmed from it.
-A new master password has at least `MASTER_PASSWORD_MIN_CODE_POINTS` Unicode code points in that form.
+A new master password has at least `MASTER_PASSWORD_MIN_CODE_POINTS` Unicode code points, counted as typed.
 
 **What is sealed, and under which key.**
 The sealing rule is one function, `isRecordPartSealable(keyState, providerKind)`: with a master password a tab seals any record's encrypted part, and with none only an Imbue Cloud record's, whose provider is `imbue_cloud` or begins with `imbue_cloud_`.
@@ -862,16 +848,8 @@ Every write that carries a sealed blob names the key the blob was sealed under (
 
 In the web adapter, a check that leaves the open account locked loads the page again, which draws the gate.
 
-**What is read, and the record a part names.**
-A part is read only where the sealing rule lets one be sealed: with no master password the tab's key is one the connector derives, so the part of a record that is not an Imbue Cloud record is one no client sealed, and `secretsOf` answers null for it.
-With a master password the tab tries no key but the account's own on a part.
-
-A part names, inside what is encrypted, the record it was sealed for, in its member `sealed_for` (`recordSecrets.ts`): the account, the workspace, and the provider the workspace was on when the part was first sealed.
-The connector could answer one record's part on another, so a part that names another record than the one it was found on is unreadable (`UNREADABLE_SECRETS`), and is left as stored.
-A write names its record, and keeps the provider a part already names.
-The part a create's claim carries is sealed before the connector has answered the workspace's id, so it names the account alone, and the write of the doorway's answer key that follows names the workspace.
-`secretsOf` answers a part's own contents, without the member.
-What stands in the way of a removal is judged by the provider a part names as well as by the record's own field, which the connector answers (`findRemovalBlockers`).
+A part of an Imbue Cloud record that the key of an account with a master password does not open is tried with the default key, read if that works, and sealed under the account's key the next time the part is written.
+A desktop from before the default key could leave one so, and the read carries a `CLEANUP:` comment saying when it goes.
 
 A record is written only through `applyChange`, which reads the record, applies the change, and builds the write again on the record the connector answers when it refuses one.
 The rules are a port of `imbue/minds/desktop_client/workspace_record_changes.py`, and `record-write-cases.json` at the front end's root holds the cases both implementations run.
@@ -890,7 +868,7 @@ Each is read by a test here and by a test there.
 | `secrets-encryption-cases.json` | The key a password derives, the wrapped data key, a record's encrypted part, an SSH key that each implementation wrote for the other to read, the master password (below), a key's check value, and whether a kept key is the account's | `secretbox.test.ts`, `recordSecrets.test.ts`, `masterPasswordCases.test.ts` | `test_secrets_encryption_cases.py` |
 | `record-write-cases.json` | The rules of one write: a stored record, a change, and the one request that must be accepted. Under `sealing_rule`, whether each action on a record's encrypted part is written, by the account's key state and the record's provider | `recordChanges.test.ts` | `workspace_record_changes_test.py` |
 | `record-rewrite-cases.json` | The read-and-rewrite loop: the record read, the change, the connector's answers in order, every request sent, and how the exchange ends | `recordRewriteCases.test.ts`, through `applyChange` and `retire` over the fake connector | `record_rewrite_cases_test.py`, through the record store over its fake connector |
-| `rekey-cases.json` | The request that changes an account's data key: a listing of sealed blobs, the keys held, the request that must be built (with the key it names, a blob that does not open, a destroyed record, and what a set leaves as stored under the default key), and what in the listing stands in the way of a removal | `rekeyCases.test.ts` | `rekey_cases_test.py` |
+| `rekey-cases.json` | The request that changes an account's data key: a listing of sealed blobs, the keys held, the request that must be built (with the key it names, a blob that does not open, and a destroyed record), and what in the listing stands in the way of a removal | `rekeyCases.test.ts` | `rekey_cases_test.py` |
 | `own-storage-env-cases.json` | Whether a `restic.env` names storage of the user's own or a repository Imbue Cloud made | `platform/workspace/resticEnv.test.ts` | `own_storage_env_cases_test.py` |
 
 The master password's cases (`master_password` in the encryption file) are a first password and a changed one that each implementation wrote for the other to read, stored bundles with the password tried on each, and passwords with whether each may be set as a new one.
@@ -1025,11 +1003,10 @@ The page is served under a base (`routePrefix` on the adapter, `/web`), which th
 `account.access` (`account/access.ts`) says what stands between the page and its account, and `index.ts` draws the gate (`views/shell/AccountGate.ts`) until nothing does.
 A read that is not answered at once is waited for with the gate drawn as a spinner, so that a slow read does not leave the page blank.
 The desktop answers that nothing ever does.
-The web answers that the browser has no session (with where to sign in), that the account's email address is not verified (with where its emailed link is waited for), that the account is locked (it has a master password, and its key is not in the tab), that its master password was removed elsewhere (`MASTER_PASSWORD_REMOVED`: this browser has seen one for it, and the connector stores none), or that the connector could not be asked.
+The web answers that the browser has no session (with where to sign in), that the account's email address is not verified (with where its emailed link is waited for), that the account is locked (it has a master password, and its key is not in the tab), or that the connector could not be asked.
 An account whose address is not verified is read no further: the read takes the browser to the connector's check-inbox page (`/check-inbox?next=<the page it left>`), which waits for the emailed link and comes back, and the gate links to the same page.
 An account with no master password opens with no question: the tab reads its default key and holds it.
 The gate's one form enters the master password of a locked account, through `account.masterPassword.unlock`, and offers to remember the key on this device.
-For an account whose master password was removed elsewhere the gate says so and offers one button, which continues without one through `account.masterPassword.confirmRemoval`.
 A key the tab holds is handed out only for the account it was unlocked for (`currentFor`), and a page whose session turns out to be another account's than the one it was opened for is loaded again, so nothing is ever sealed for one account under the key of another.
 A page whose account loses its session while it is open is loaded again, and lands on the gate.
 So is a page whose account turns out to be locked when its key is checked: a master password was set on another device, or set anew.

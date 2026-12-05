@@ -16,7 +16,6 @@ from imbue.imbue_common.profiling import disable
 from imbue.imbue_common.profiling import get_profiler
 from imbue.minds.bootstrap import STUDIO_ROOTS_OVERRIDE_ENV_VAR
 from imbue.minds.cli.run import _announce_bare_origin_sign_in
-from imbue.minds.cli.run import _discovered_provider_kind_of_workspace
 from imbue.minds.cli.run import _enable_profile_writer
 from imbue.minds.cli.run import _install_app_for_create_attempt
 from imbue.minds.cli.run import _local_doorway_answer_key_for_workspace
@@ -44,7 +43,6 @@ from imbue.minds.desktop_client.latchkey.testing import write_stand_in_doorway
 from imbue.minds.desktop_client.mock_machine_operator_test import RecordingMachineOperator
 from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
 from imbue.minds.desktop_client.testing import app_install_exec_result
-from imbue.minds.desktop_client.testing import build_resolver_restarted_after_discovering
 from imbue.minds.primitives import OneTimeCode
 from imbue.minds.primitives import OutputFormat
 from imbue.minds.utils.testing import ScriptedMngrCaller
@@ -276,34 +274,6 @@ def _operator_over_one_workspace(
             provider_name=provider_name,
         ),
     )
-
-
-def test_a_workspace_is_placed_on_the_provider_discovery_names_and_an_unknown_one_on_none() -> None:
-    agent_id = AgentId.generate()
-    resolver = FixedHostBackendResolver(
-        url_by_agent_and_service={},
-        fixed_host_id=HostId.generate(),
-        known_agent_ids=(agent_id,),
-        provider_name="docker",
-    )
-
-    assert _discovered_provider_kind_of_workspace(resolver, str(agent_id)) == "docker"
-    assert _discovered_provider_kind_of_workspace(resolver, str(AgentId.generate())) is None
-
-
-def test_a_workspace_discovery_does_not_report_now_is_placed_on_the_provider_it_was_last_found_on(
-    tmp_path: Path,
-) -> None:
-    """Before the first discovery of a run, and while Docker is not running, the live snapshot holds no workspace."""
-    agent_id = AgentId.generate()
-
-    resolver_of_the_next_run = build_resolver_restarted_after_discovering(
-        tmp_path / "last_good_agent_topology.json", agent_id, "docker"
-    )
-
-    assert resolver_of_the_next_run.get_agent_display_info(agent_id) is None
-    assert _discovered_provider_kind_of_workspace(resolver_of_the_next_run, str(agent_id)) == "docker"
-    assert _discovered_provider_kind_of_workspace(resolver_of_the_next_run, str(AgentId.generate())) is None
 
 
 def _forward_identity_for_test(tmp_path: Path) -> ForwardIdentityPublisher:

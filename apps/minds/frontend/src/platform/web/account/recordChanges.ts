@@ -71,7 +71,7 @@ const VALUE_OF_ABSENT_REQUIRED_FIELD: Readonly<Record<string, string>> = {
 
 // The provider a leased machine's record names: this spelling alone, or
 // followed by an underscore and the account.
-export const IMBUE_CLOUD_PROVIDER_KIND = "imbue_cloud";
+const IMBUE_CLOUD_PROVIDER_KIND = "imbue_cloud";
 
 /** Which key an account's blobs are sealed under.
  *

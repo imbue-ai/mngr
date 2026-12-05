@@ -3,16 +3,7 @@
 // other client stored, so that a field this build does not know is still
 // there after it writes (imbue/minds/desktop_client/workspace_record_changes.py
 // has the rules by which its fields change).
-//
-// A part names, inside what is encrypted, the record it was sealed for, in
-// the member `sealed_for`: the connector stores a part and cannot read one
-// that is under a master password's key, but it could answer one on another
-// record than its own, so a part opened on any other record is taken as
-// unreadable (imbue/minds/desktop_client/sealed_blob_binding.py is the
-// desktop's half, and `secrets-encryption-cases.json` holds both to the same
-// cases).
 
-import { isJsonObject } from "../../result";
 import type { JsonObject } from "../../result";
 import {
   aeadDecrypt,
@@ -30,69 +21,8 @@ export type RecordSecrets = JsonObject;
  * writing it again would replace what another client stored. */
 export class UnreadableRecordSecretsError extends Error {}
 
-/** The member of a part that names the record it was sealed for. */
-export const SEALED_FOR_KEY = "sealed_for";
-
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-
-/** The provider a part names the workspace as on when it was first sealed,
- * or null when it names none. */
-export function providerKindSealedIn(secrets: RecordSecrets): string | null {
-  const sealedFor = secrets[SEALED_FOR_KEY];
-  const providerKind = isJsonObject(sealedFor)
-    ? sealedFor["provider_kind"]
-    : null;
-  return typeof providerKind === "string" ? providerKind : null;
-}
-
-/** A part naming the record it is about to be sealed for. `workspaceId` is
- * null for a part sealed before its workspace has an id, which a create
- * does. `providerKind` is the provider the record names now, which a part
- * that names none yet takes: the provider a part already names is kept,
- * since the record's own field is the connector's to answer. */
-export function recordPartSealedFor(
-  secrets: RecordSecrets,
-  userId: string,
-  workspaceId: string | null,
-  providerKind: string,
-): RecordSecrets {
-  return {
-    ...secrets,
-    [SEALED_FOR_KEY]: {
-      user_id: userId,
-      workspace_id: workspaceId,
-      provider_kind: providerKindSealedIn(secrets) ?? providerKind,
-    },
-  };
-}
-
-/** Whether a part, once opened, is one for this account's record of this
- * workspace. A part that names an account and no workspace was sealed for a
- * workspace that was being created, and is any record's of that account
- * until a client writes it again. */
-export function isRecordPartSealedFor(
-  secrets: RecordSecrets,
-  userId: string,
-  workspaceId: string,
-): boolean {
-  // CLEANUP: take a part that names no row as one sealed for another, once no
-  // desktop from before `sealed_for` is supported (minds-v0.10.8 is the last
-  // such release) and the parts of the accounts that had a master password
-  // before then have been written again.
-  if (!Object.hasOwn(secrets, SEALED_FOR_KEY)) return true;
-  const sealedFor = secrets[SEALED_FOR_KEY];
-  if (!isJsonObject(sealedFor) || sealedFor["user_id"] !== userId) return false;
-  const sealedWorkspaceId = sealedFor["workspace_id"] ?? null;
-  return sealedWorkspaceId === workspaceId || sealedWorkspaceId === null;
-}
-
-/** A part's own contents, without the record it names. */
-export function withoutSealedFor(secrets: RecordSecrets): RecordSecrets {
-  return Object.fromEntries(
-    Object.entries(secrets).filter(([name]) => name !== SEALED_FOR_KEY),
-  );
-}
 
 function compareByCodePoint(left: string, right: string): number {
   const leftPoints = Array.from(left, (char) => char.codePointAt(0) ?? 0);

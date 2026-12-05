@@ -14,7 +14,6 @@ network access. Key generation uses ``secrets`` (CSPRNG).
 import hashlib
 import hmac
 import secrets
-import unicodedata
 from typing import Final
 
 from argon2.low_level import Type as Argon2Type
@@ -95,24 +94,14 @@ def compute_key_check(data_key: bytes) -> bytes:
 
 
 @pure
-def normalize_password(password: str) -> str:
-    """A password in the one form a key is derived from: Unicode NFKC, with nothing trimmed.
-
-    The same password typed on another keyboard or operating system can
-    arrive as other code points, which this brings to the same ones.
-    """
-    return unicodedata.normalize("NFKC", password)
-
-
-@pure
 def derive_kek(password: SecretStr, parameters: KdfParameters) -> bytes:
     """Derive the 32-byte key-encryption key from the master password via argon2id.
 
-    Deterministic for a given (password, parameters) pair, with the password
-    taken in its normalized form (:func:`normalize_password`).
+    Deterministic for a given (password, parameters) pair. An empty password
+    is a valid input (the application's default "no master password" state).
     """
     return hash_secret_raw(
-        secret=normalize_password(password.get_secret_value()).encode("utf-8"),
+        secret=password.get_secret_value().encode("utf-8"),
         salt=parameters.salt,
         time_cost=parameters.time_cost,
         memory_cost=parameters.memory_kib,

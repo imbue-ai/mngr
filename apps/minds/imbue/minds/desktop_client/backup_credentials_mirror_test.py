@@ -23,7 +23,6 @@ from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.conftest import protect_account_for_test
 from imbue.minds.desktop_client.dek_store import delete_dek
 from imbue.minds.desktop_client.dek_store import load_dek
-from imbue.minds.desktop_client.sealed_blob_binding import without_sealed_for
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_USER_ID
 from imbue.minds.desktop_client.testing import ForwardAnswer
@@ -463,4 +462,4 @@ def test_with_no_master_password_the_credentials_of_an_imbue_cloud_workspace_rea
     blob = harness.cli.sync_records_by_email[_EMAIL][str(harness.agent_id)]["encrypted_secrets"]
     assert isinstance(blob, str)
     sealed = json.loads(decrypt_secrets(harness.cli.default_key_of(_EMAIL), b64decode(blob)))
-    assert without_sealed_for(sealed) == {"payload_format": 1, "restic_env": _ENV}
+    assert sealed == {"payload_format": 1, "restic_env": _ENV}

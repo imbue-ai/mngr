@@ -1,0 +1,48 @@
+
+  main /p/t/c/-/b/s/g/a/perm/work                                                                                                               40k / 131k │ [Dashboard]
+
+
+     ❯ SUBAGENTBG perm                                                                                                                                         0:00 PM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ◆ Waiting for subagent… 0.5s                                                                                                                       0.5s ⇣40.2k [stop]
+
+  ┃
+  ┃  ›  Start subagent "stub subagent bg"?
+  ┃  Permission mode: Ask
+  ┃
+  ┃  2 (●) Yes, start this subagent
+  ┃  3 (○) No, reject (type to add feedback)
+  ┃    (○) Yes, and don't ask again for anything (always-approve mode)
+  ┃
+
+  2/3:select  │  Tab:next option  │  Ctrl+f:show prompt  │  Ctrl+c:cancel  │  Esc:scrollback                                                                   [unified]
+

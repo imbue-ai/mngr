@@ -209,6 +209,9 @@ class BaseAgent(AgentInterface[AgentConfigT]):
     def upgrade_stored_command(self, command: CommandString) -> CommandString:
         return command
 
+    def verify_installed_cli_is_supported(self, host: OnlineHostInterface) -> None:
+        return None
+
     def _get_agent_dir(self) -> Path:
         """Get the agent's state directory path."""
         return get_agent_state_dir_path(self.host.host_dir, self.id)
@@ -347,7 +350,7 @@ class BaseAgent(AgentInterface[AgentConfigT]):
                 ps_output=readable_snapshot.ps_output,
                 reading=reading,
                 is_agent_type_known=is_type_known,
-                alternate_process_names=self.alternate_process_names,
+                alternate_process_name_prefixes=self.alternate_process_name_prefixes,
             )
             logger.trace("Determined agent {} lifecycle state: {} (pid={})", self.name, probe.state, probe.pid)
             return probe

@@ -18,6 +18,11 @@ from pydantic import PrivateAttr
 
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PANE_INFO
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PID
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PS_OUTPUT
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_TYPE
+from imbue.mngr.api.testing import versioned_file_agent_type_registered
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import MngrError
@@ -1204,6 +1209,38 @@ def test_build_single_agent_details_publishes_the_turn_end_of_a_listed_agent(tem
 
     assert details is not None
     assert (details.state, details.turn_end) == (AgentLifecycleState.WAITING, FAILED_TURN_END)
+
+
+def test_build_single_agent_details_reads_an_agent_listed_by_its_versioned_file_as_waiting_under_its_pid(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    agent_raw: dict[str, Any] = {
+        "data": {
+            "id": str(AgentId.generate()),
+            "name": "test-agent",
+            "type": VERSIONED_FILE_AGENT_TYPE,
+            "command": "bash launch.sh",
+            "create_time": datetime.now(timezone.utc).isoformat(),
+        },
+        "tmux_info": VERSIONED_FILE_AGENT_PANE_INFO,
+        "is_active": False,
+    }
+
+    with versioned_file_agent_type_registered():
+        details = _minimal_provider(temp_mngr_ctx)._build_single_agent_details(
+            agent_raw=agent_raw,
+            host_details=HostDetails(
+                id=HostId.generate(), name="test-host", provider_name=ProviderInstanceName("test-vps-docker")
+            ),
+            ssh_activity=None,
+            ps_output=VERSIONED_FILE_AGENT_PS_OUTPUT,
+            idle_timeout_seconds=300,
+            activity_sources=(ActivitySource.USER,),
+            idle_mode=IdleMode.USER,
+        )
+
+    assert details is not None
+    assert (details.state, details.pid) == (AgentLifecycleState.WAITING, VERSIONED_FILE_AGENT_PID)
 
 
 # Per-host VPS-root client key: listing entries, create-time minting, reads

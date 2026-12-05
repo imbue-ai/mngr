@@ -34,6 +34,11 @@ from pydantic import SecretStr
 
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PANE_INFO
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PID
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_PS_OUTPUT
+from imbue.mngr.api.testing import VERSIONED_FILE_AGENT_TYPE
+from imbue.mngr.api.testing import versioned_file_agent_type_registered
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import HostConnectionError
@@ -1836,6 +1841,33 @@ def test_build_agent_details_from_raw_publishes_the_turn_end_of_a_listed_agent(t
 
     assert details is not None
     assert (details.state, details.turn_end) == (AgentLifecycleState.WAITING, FAILED_TURN_END)
+
+
+def test_build_agent_details_from_raw_reads_an_agent_listed_by_its_versioned_file_as_waiting_under_its_pid(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    provider = _make_sequenced_provider(_make_lease(HostId.generate()), [], temp_mngr_ctx)
+    agent_raw: dict[str, Any] = {
+        "data": {
+            "id": str(AgentId.generate()),
+            "name": "worker",
+            "type": VERSIONED_FILE_AGENT_TYPE,
+            "command": "bash launch.sh",
+        },
+        "tmux_info": VERSIONED_FILE_AGENT_PANE_INFO,
+        "is_active": False,
+    }
+
+    with versioned_file_agent_type_registered():
+        details = provider._build_agent_details_from_raw(
+            agent_raw=agent_raw,
+            host_details=HostDetails(id=HostId.generate(), name="test-host", provider_name=_STICKY_PROVIDER_NAME),
+            ssh_activity=None,
+            ps_output=VERSIONED_FILE_AGENT_PS_OUTPUT,
+        )
+
+    assert details is not None
+    assert (details.state, details.pid) == (AgentLifecycleState.WAITING, VERSIONED_FILE_AGENT_PID)
 
 
 def test_first_discovery_with_no_cache_falls_back_to_bare_lease_stub(temp_mngr_ctx: MngrContext) -> None:

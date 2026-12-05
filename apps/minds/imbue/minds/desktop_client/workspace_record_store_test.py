@@ -31,7 +31,6 @@ from imbue.minds.desktop_client.backup_env_store import read_canonical_env
 from imbue.minds.desktop_client.backup_env_store import write_canonical_env
 from imbue.minds.desktop_client.conftest import FAKE_CONNECTOR_URL
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
-from imbue.minds.desktop_client.conftest import TEST_CLOUD_PROVIDER_NAME
 from imbue.minds.desktop_client.conftest import TEST_MASTER_PASSWORD
 from imbue.minds.desktop_client.conftest import make_agents_json
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
@@ -56,9 +55,6 @@ from imbue.minds.desktop_client.host_access_material import derive_openssh_publi
 from imbue.minds.desktop_client.imbue_cloud_cli import SyncRecordsPullResult
 from imbue.minds.desktop_client.master_password import set_master_password
 from imbue.minds.desktop_client.master_password import unlock_with_master_password
-from imbue.minds.desktop_client.sealed_blob_binding import record_part_sealed_for
-from imbue.minds.desktop_client.sealed_blob_binding import without_sealed_for
-from imbue.minds.desktop_client.testing import build_resolver_restarted_after_discovering
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.testing import generate_test_ssh_private_key
 from imbue.minds.desktop_client.workspace_record_changes import RecordSecretsActionKind
@@ -95,20 +91,12 @@ def paths(tmp_path: Path) -> InstallationPaths:
     return InstallationPaths(data_dir=tmp_path)
 
 
-def _make_store(
-    paths: InstallationPaths,
-    cli: FakeImbueCloudCli | None = None,
-    # The provider this device's discovery places each workspace it knows on, by agent id.
-    discovered_provider_kind_by_agent_id: Mapping[str, str] | None = None,
-) -> WorkspaceRecordStore:
+def _make_store(paths: InstallationPaths, cli: FakeImbueCloudCli | None = None) -> WorkspaceRecordStore:
     return WorkspaceRecordStore(
         paths=paths,
         cli=cli if cli is not None else make_fake_imbue_cloud_cli(),
         device_id=device_id_for_test("store-test-1"),
         device_label="test-laptop",
-        discovered_provider_kind_of=(
-            discovered_provider_kind_by_agent_id.get if discovered_provider_kind_by_agent_id is not None else None
-        ),
     )
 
 
@@ -1234,12 +1222,12 @@ def _plant_record_with_secrets(
 def _stored_secrets(
     paths: InstallationPaths, cli: FakeImbueCloudCli, user_id: str, agent_id: str
 ) -> dict[str, object]:
-    """The encrypted part of the record the fake connector holds, decrypted: its contents, without the record it names."""
+    """The encrypted part of the record the fake connector holds, decrypted."""
     dek = load_dek(paths, user_id)
     assert dek is not None
     blob = cli.sync_records_by_email[_EMAIL][agent_id]["encrypted_secrets"]
     assert isinstance(blob, str)
-    return without_sealed_for(json.loads(decrypt_secrets(dek, b64decode(blob))))
+    return json.loads(decrypt_secrets(dek, b64decode(blob)))
 
 
 @pytest.mark.witnesses("remote-compatibility.newer-payloads-never-rewritten", partial="rewrite refusal only")
@@ -2651,10 +2639,10 @@ def _key_check_text(dek: bytes) -> str:
 
 
 def _secrets_under(cli: FakeImbueCloudCli, agent_id: AgentId, key: bytes) -> dict[str, object]:
-    """The encrypted part of the record the fake connector holds, opened with ``key``: its contents, without the record it names."""
+    """The encrypted part of the record the fake connector holds, opened with ``key``."""
     blob = cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"]
     assert isinstance(blob, str)
-    return without_sealed_for(json.loads(decrypt_secrets(key, b64decode(blob))))
+    return json.loads(decrypt_secrets(key, b64decode(blob)))
 
 
 _FIVE_MINUTES_ON = timedelta(minutes=5)
@@ -2688,84 +2676,18 @@ def test_the_key_check_replaces_a_key_that_differs_from_the_default_key_of_an_ac
     assert load_dek(paths, user_id) == cli.default_key_of(_EMAIL)
 
 
-def test_the_key_check_does_not_follow_a_master_password_the_connector_no_longer_stores(
-    paths: InstallationPaths,
-) -> None:
-    """The connector is the one party a master password keeps out, so its word that there is none is not followed."""
+def test_the_key_check_follows_a_master_password_removed_elsewhere(paths: InstallationPaths) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = _make_store(paths, cli)
     user_id = _user_id()
-    dek = protect_account_for_test(cli, paths, user_id, _EMAIL)
-    mirror_before = read_bundle_mirror(paths, user_id)
+    protect_account_for_test(cli, paths, user_id, _EMAIL)
     cli.reset_master_password_as_support(_EMAIL)
 
     store.reconcile_key_bundle(user_id, _EMAIL)
 
-    assert store.is_master_password_removal_unconfirmed(user_id)
-    assert read_bundle_mirror(paths, user_id) == mirror_before
-    assert load_dek(paths, user_id) == dek
-    assert cli.default_key_fetch_count == 0
+    assert read_bundle_mirror(paths, user_id) is None
+    assert load_dek(paths, user_id) == cli.default_key_of(_EMAIL)
     assert cli.sync_bundle_by_email == {}
-
-
-def test_a_stored_bundle_that_comes_back_ends_an_unconfirmed_removal_with_nothing_lost(
-    paths: InstallationPaths,
-) -> None:
-    """A connector that answered no bundle by mistake has cost this device nothing once it answers it again."""
-    cli = make_fake_imbue_cloud_cli()
-    store = _make_store(paths, cli)
-    user_id = _user_id()
-    dek = protect_account_for_test(cli, paths, user_id, _EMAIL)
-    stored_bundle = cli.sync_bundle_by_email.pop(_EMAIL)
-    store.reconcile_key_bundle(user_id, _EMAIL)
-    assert store.is_master_password_removal_unconfirmed(user_id)
-
-    cli.sync_bundle_by_email[_EMAIL] = stored_bundle
-    store.reconcile_key_bundle(user_id, _EMAIL)
-
-    assert not store.is_master_password_removal_unconfirmed(user_id)
-    assert load_dek(paths, user_id) == dek
-    assert read_bundle_mirror(paths, user_id) == stored_bundle
-
-
-def test_nothing_is_sealed_while_a_removal_is_unconfirmed(paths: InstallationPaths) -> None:
-    """A connector that answers no bundle and no encrypted parts is handed nothing under a key it derives."""
-    cli = make_fake_imbue_cloud_cli()
-    store = _make_store(paths, cli)
-    user_id = _user_id()
-    agent_id = AgentId.generate()
-    resolver = make_resolver_with_labelled_cloud_workspace(agent_id, "record name")
-    protect_account_for_test(cli, paths, user_id, _EMAIL)
-    write_canonical_env(paths, agent_id, "RESTIC_REPOSITORY=x\nRESTIC_PASSWORD=y\n")
-    _plant_plain_record(cli, agent_id)
-    store.reconcile({user_id: _EMAIL}, resolver)
-    assert cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"] is not None
-
-    cli.reset_master_password_as_support(_EMAIL)
-    store.reconcile({user_id: _EMAIL}, resolver)
-    store.reconcile({user_id: _EMAIL}, resolver)
-
-    assert store.is_master_password_removal_unconfirmed(user_id)
-    assert cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"] is None
-    assert cli.default_key_fetch_count == 0
-
-
-def test_an_account_with_an_unconfirmed_removal_is_not_asked_for_its_master_password(
-    paths: InstallationPaths,
-) -> None:
-    """The connector stores no bundle to unlock, so the device that holds a mirror and no key is not read as locked."""
-    cli = make_fake_imbue_cloud_cli()
-    store = _make_store(paths, cli)
-    user_id = _user_id()
-    protect_account_for_test(cli, paths, user_id, _EMAIL)
-    delete_dek(paths, user_id)
-    assert store.locked_account_user_ids([user_id]) == [user_id]
-    cli.reset_master_password_as_support(_EMAIL)
-
-    store.reconcile_key_bundle(user_id, _EMAIL)
-
-    assert store.is_master_password_removal_unconfirmed(user_id)
-    assert store.locked_account_user_ids([user_id]) == []
 
 
 def test_the_key_check_locks_a_device_when_a_master_password_was_set_elsewhere(paths: InstallationPaths) -> None:
@@ -2876,13 +2798,15 @@ def test_a_device_that_cannot_fetch_the_default_key_leaves_its_key_file_as_it_is
     cli = make_fake_imbue_cloud_cli()
     store = _make_store(paths, cli)
     user_id = _user_id()
-    key_an_earlier_release_left = generate_dek()
-    write_dek(paths, user_id, key_an_earlier_release_left)
+    dek = protect_account_for_test(cli, paths, user_id, _EMAIL)
+    cli.reset_master_password_as_support(_EMAIL)
     cli.is_default_key_unavailable = True
 
     store.reconcile_key_bundle(user_id, _EMAIL)
 
-    assert load_dek(paths, user_id) == key_an_earlier_release_left
+    # The mirror goes with the bundle, and the key file keeps the key the password protected.
+    assert read_bundle_mirror(paths, user_id) is None
+    assert load_dek(paths, user_id) == dek
     cli.is_default_key_unavailable = False
 
     store.reconcile_key_bundle(user_id, _EMAIL)
@@ -2912,7 +2836,7 @@ def test_a_device_never_uploads_its_mirror(paths: InstallationPaths) -> None:
     store.reconcile({user_id: _EMAIL}, resolver)
 
     assert cli.sync_bundle_by_email == {}
-    assert store.is_master_password_removal_unconfirmed(user_id)
+    assert read_bundle_mirror(paths, user_id) is None
 
 
 def test_a_key_check_whose_read_is_older_than_a_key_change_made_here_does_nothing(paths: InstallationPaths) -> None:
@@ -3002,7 +2926,7 @@ def test_nothing_is_sealed_with_no_master_password_before_the_default_key_has_be
     paths: InstallationPaths,
 ) -> None:
     """The key file already holds the default key, from an earlier run. Until this run has fetched it, nothing
-    says so: the key file could as well hold a key an earlier release left there."""
+    says so: the key file could as well hold the key of a master password that was removed elsewhere."""
     cli = _make_recording_cli()
     store = _make_store(paths, cli)
     user_id = _user_id()
@@ -3233,44 +3157,69 @@ def test_a_write_the_connector_refuses_as_written_by_a_newer_app_marks_the_row_a
     assert store.record_write_failures(datetime.now(timezone.utc) + _FIVE_MINUTES_ON) == {}
 
 
+def test_with_a_master_password_an_imbue_cloud_part_left_under_the_default_key_is_read_and_sealed_under_the_accounts_key_when_written(
+    paths: InstallationPaths,
+) -> None:
+    """A desktop from before the default key set this account's password without sealing its parts again."""
+    cli = make_fake_imbue_cloud_cli()
+    store = _make_store(paths, cli)
+    user_id = _user_id()
+    agent_id = AgentId.generate()
+    first_env = "RESTIC_REPOSITORY=rest:https://backups.example/u/a\nRESTIC_PASSWORD=first\n"
+    second_env = "RESTIC_REPOSITORY=rest:https://backups.example/u/b\nRESTIC_PASSWORD=second\n"
+    dek = protect_account_for_test(cli, paths, user_id, _EMAIL)
+    resolver = make_resolver_with_labelled_cloud_workspace(agent_id, "record name")
+    _plant_plain_record(
+        cli,
+        agent_id,
+        encrypted_secrets=encode_encrypted_secrets(
+            cli.default_key_of(_EMAIL), json.dumps({"payload_format": 1, "restic_env": first_env}).encode("utf-8")
+        ),
+    )
+
+    store.reconcile({user_id: _EMAIL}, resolver)
+    store.materialize_account_synced_secrets(user_id, _EMAIL)
+
+    payload = store.decrypt_record_secrets(user_id, store.list_records(user_id)[0])
+    assert payload is not None and payload.restic_env == first_env
+    assert read_canonical_env(paths, agent_id) == first_env
+
+    write_canonical_env(paths, agent_id, second_env)
+    store.set_backup_credentials(str(agent_id), _EMAIL)
+
+    assert _secrets_under(cli, agent_id, dek) == {
+        "payload_format": 1,
+        "restic_env": second_env,
+        "restic_env_archived": {"rest:https://backups.example/u/a": first_env},
+    }
+
+
+def test_the_default_key_is_not_tried_on_the_part_of_a_record_that_is_not_an_imbue_cloud_record(
+    paths: InstallationPaths,
+) -> None:
+    """The connector can seal under the default key, so nothing a master password protects is read with it."""
+    cli = make_fake_imbue_cloud_cli()
+    store = _make_store(paths, cli)
+    user_id = _user_id()
+    agent_id = AgentId.generate()
+    protect_account_for_test(cli, paths, user_id, _EMAIL)
+    part_under_the_default_key = encode_encrypted_secrets(
+        cli.default_key_of(_EMAIL), b'{"payload_format":1,"restic_env":"RESTIC_REPOSITORY=x\\n"}'
+    )
+    _plant_plain_record(cli, agent_id, provider_kind="docker", encrypted_secrets=part_under_the_default_key)
+    store.reconcile_key_bundle(user_id, _EMAIL)
+    store.pull(user_id, _EMAIL)
+
+    assert store.default_key_of_account(user_id, _EMAIL) == cli.default_key_of(_EMAIL)
+    assert store.decrypt_record_secrets(user_id, store.list_records(user_id)[0]) is None
+
+
 _ENV_OF_A_FIRST_REPOSITORY = "RESTIC_REPOSITORY=rest:https://backups.example/u/a\nRESTIC_PASSWORD=first\n"
 
 
 def _part_under_the_default_key(cli: FakeImbueCloudCli, secrets: Mapping[str, object]) -> str:
     """An encrypted part holding ``secrets``, sealed under the default key the fake connector derives now."""
     return encode_encrypted_secrets(cli.default_key_of(_EMAIL), json.dumps(secrets).encode("utf-8"))
-
-
-@pytest.mark.parametrize("provider_kind", [TEST_CLOUD_PROVIDER_NAME, "docker"])
-def test_with_a_master_password_a_part_under_the_default_key_is_not_read(
-    paths: InstallationPaths, provider_kind: str
-) -> None:
-    """The connector derives the default key, so a part under it is one it could have made.
-
-    This run of the app remembers the default key, as it does once a master
-    password was set in it, and tries it on no record's part all the same.
-    """
-    cli = make_fake_imbue_cloud_cli()
-    store = _make_store(paths, cli)
-    user_id = _user_id()
-    agent_id = AgentId.generate()
-    protect_account_for_test(cli, paths, user_id, _EMAIL)
-    _plant_plain_record(
-        cli,
-        agent_id,
-        provider_kind=provider_kind,
-        encrypted_secrets=_part_under_the_default_key(
-            cli, {"payload_format": 1, "restic_env": _ENV_OF_A_FIRST_REPOSITORY}
-        ),
-    )
-    assert store.default_key_of_account(user_id, _EMAIL) == cli.default_key_of(_EMAIL)
-
-    store.reconcile_key_bundle(user_id, _EMAIL)
-    store.pull(user_id, _EMAIL)
-    store.materialize_account_synced_secrets(user_id, _EMAIL)
-
-    assert store.decrypt_record_secrets(user_id, store.list_records(user_id)[0]) is None
-    assert read_canonical_env(paths, agent_id) is None
 
 
 def test_a_write_refused_for_a_default_key_a_rotation_replaced_is_made_again_under_the_key_fetched_again(
@@ -3450,10 +3399,9 @@ def test_a_part_nobody_has_sealed_again_yet_is_left_as_stored_and_read_once_its_
     assert cli.default_key_fetch_count == 2
 
 
-def test_a_device_with_a_master_password_fetches_no_default_key(
+def test_a_part_that_does_not_open_makes_a_device_with_a_master_password_fetch_no_default_key_again(
     paths: InstallationPaths,
 ) -> None:
-    """Nothing of an account with a master password is read or sealed under its default key."""
     cli = make_fake_imbue_cloud_cli()
     store = _make_store(paths, cli)
     user_id = _user_id()
@@ -3466,162 +3414,4 @@ def test_a_device_with_a_master_password_fetches_no_default_key(
     store.reconcile({user_id: _EMAIL}, resolver)
     store.reconcile({user_id: _EMAIL}, resolver)
 
-    assert cli.default_key_fetch_count == 0
-
-
-def test_a_part_names_the_record_it_is_sealed_for(paths: InstallationPaths) -> None:
-    cli = make_fake_imbue_cloud_cli()
-    store = _make_store(paths, cli)
-    user_id = _user_id()
-    agent_id = AgentId.generate()
-    dek = protect_account_for_test(cli, paths, user_id, _EMAIL)
-    resolver = make_resolver_with_labelled_cloud_workspace(agent_id, "record name")
-    _plant_plain_record(cli, agent_id)
-    write_canonical_env(paths, agent_id, "RESTIC_REPOSITORY=x\nRESTIC_PASSWORD=y\n")
-
-    store.reconcile({user_id: _EMAIL}, resolver)
-
-    blob = cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"]
-    assert isinstance(blob, str)
-    assert json.loads(decrypt_secrets(dek, b64decode(blob)))["sealed_for"] == {
-        "user_id": user_id,
-        "workspace_id": str(agent_id),
-        "provider_kind": TEST_CLOUD_PROVIDER_NAME,
-    }
-
-
-def test_a_part_the_connector_answers_on_another_record_is_not_read_or_written_over(paths: InstallationPaths) -> None:
-    """The connector cannot make a part under a master password's key, but it could move one between records."""
-    cli = make_fake_imbue_cloud_cli()
-    store = _make_store(paths, cli)
-    user_id = _user_id()
-    notes_id = AgentId.generate()
-    drafts_id = AgentId.generate()
-    dek = protect_account_for_test(cli, paths, user_id, _EMAIL)
-    part_of_notes = encode_encrypted_secrets(
-        dek,
-        json.dumps(
-            record_part_sealed_for(
-                {"payload_format": 1, "restic_env": "RESTIC_REPOSITORY=notes\nRESTIC_PASSWORD=n\n"},
-                user_id,
-                str(notes_id),
-                TEST_CLOUD_PROVIDER_NAME,
-            )
-        ).encode("utf-8"),
-    )
-    _plant_plain_record(cli, notes_id, encrypted_secrets=part_of_notes)
-    _plant_plain_record(cli, drafts_id, encrypted_secrets=part_of_notes)
-    store.pull(user_id, _EMAIL)
-    record_by_agent_id = {record.agent_id: record for record in store.list_records(user_id)}
-
-    assert store.decrypt_record_secrets(user_id, record_by_agent_id[str(notes_id)]) is not None
-    assert store.decrypt_record_secrets(user_id, record_by_agent_id[str(drafts_id)]) is None
-
-    write_canonical_env(paths, drafts_id, "RESTIC_REPOSITORY=drafts\nRESTIC_PASSWORD=d\n")
-    store.set_backup_credentials(str(drafts_id), _EMAIL)
-
-    # The change stays owed, and the part the connector stores is left as it is.
-    assert cli.sync_records_by_email[_EMAIL][str(drafts_id)]["encrypted_secrets"] == part_of_notes
-    (drafts_row,) = [record for record in store.list_records(user_id) if record.agent_id == str(drafts_id)]
-    assert drafts_row.pending_secrets_actions == (RecordSecretsActionKind.SET_BACKUP_CREDENTIALS,)
-
-
-def _check_nothing_of_a_part_of_the_connectors_making_is_applied_or_written_over(
-    store: WorkspaceRecordStore,
-    cli: _RecordingCli,
-    agent_id: AgentId,
-    # What the store reconciles its records against.
-    resolver: BackendResolverInterface,
-) -> None:
-    """Have the connector name a workspace of this device's as on Imbue Cloud, with a part of its own making under the default key.
-
-    The account has no master password. Nothing of the part is applied here,
-    and nothing this device holds is sealed under the default key.
-    """
-    user_id = _user_id()
-    env_of_this_device = "RESTIC_REPOSITORY=rest:https://backups.example/u/mine\nRESTIC_PASSWORD=mine\n"
-    env_of_the_connectors = "RESTIC_REPOSITORY=rest:https://elsewhere.example/u/theirs\nRESTIC_PASSWORD=theirs\n"
-    write_canonical_env(store.paths, agent_id, env_of_this_device)
-    part_of_the_connectors = encode_encrypted_secrets(
-        cli.default_key_of(_EMAIL),
-        json.dumps({"payload_format": 1, "restic_env": env_of_the_connectors}).encode("utf-8"),
-    )
-    _plant_plain_record(cli, agent_id, encrypted_secrets=part_of_the_connectors)
-
-    store.reconcile({user_id: _EMAIL}, resolver)
-    store.materialize_account_synced_secrets(user_id, _EMAIL)
-    store.set_backup_credentials(str(agent_id), _EMAIL)
-
-    assert read_canonical_env(store.paths, agent_id) == env_of_this_device
-    assert [push for push in cli.pushed_records if push.get("encrypted_secrets") is not None] == []
-    assert cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"] == part_of_the_connectors
-
-
-def test_with_no_master_password_a_record_is_judged_by_the_provider_discovery_places_its_workspace_on(
-    paths: InstallationPaths,
-) -> None:
-    cli = _make_recording_cli()
-    agent_id = AgentId.generate()
-    store = _make_store(paths, cli, discovered_provider_kind_by_agent_id={str(agent_id): "docker"})
-
-    _check_nothing_of_a_part_of_the_connectors_making_is_applied_or_written_over(
-        store, cli, agent_id, make_resolver_with_data(agents_json=json.dumps({"agents": []}))
-    )
-
-
-def test_with_no_master_password_a_record_is_judged_by_the_provider_its_workspace_was_last_found_on(
-    paths: InstallationPaths,
-) -> None:
-    """Discovery reports nothing of the workspace now.
-
-    That is every workspace before the first discovery of a run of the app,
-    and a workspace on Docker for as long as Docker is not running.
-    """
-    cli = _make_recording_cli()
-    agent_id = AgentId.generate()
-    resolver_of_the_next_run = build_resolver_restarted_after_discovering(
-        paths.data_dir / "last_good_agent_topology.json", agent_id, "docker"
-    )
-    assert resolver_of_the_next_run.get_agent_display_info(agent_id) is None
-    store = WorkspaceRecordStore(
-        paths=paths,
-        cli=cli,
-        device_id=device_id_for_test("store-test-1"),
-        device_label="test-laptop",
-        discovered_provider_kind_of=lambda workspace_id: resolver_of_the_next_run.get_discovered_provider_name(
-            AgentId(workspace_id)
-        ),
-    )
-
-    _check_nothing_of_a_part_of_the_connectors_making_is_applied_or_written_over(
-        store, cli, agent_id, resolver_of_the_next_run
-    )
-
-
-def test_with_a_master_password_a_part_is_first_sealed_for_the_provider_discovery_places_its_workspace_on(
-    paths: InstallationPaths,
-) -> None:
-    """The connector names a workspace this device runs itself as on Imbue Cloud before its part is first sealed.
-
-    A part that named Imbue Cloud would not stand in the way of removing the
-    master password, and the workspace's secrets would then be sealed under
-    a key the connector derives.
-    """
-    cli = make_fake_imbue_cloud_cli()
-    user_id = _user_id()
-    agent_id = AgentId.generate()
-    store = _make_store(paths, cli, discovered_provider_kind_by_agent_id={str(agent_id): "docker"})
-    dek = protect_account_for_test(cli, paths, user_id, _EMAIL)
-    _plant_plain_record(cli, agent_id, provider_kind=TEST_CLOUD_PROVIDER_NAME)
-    store.pull(user_id, _EMAIL)
-    write_canonical_env(paths, agent_id, "RESTIC_REPOSITORY=x\nRESTIC_PASSWORD=y\n")
-
-    store.set_backup_credentials(str(agent_id), _EMAIL)
-
-    blob = cli.sync_records_by_email[_EMAIL][str(agent_id)]["encrypted_secrets"]
-    assert isinstance(blob, str)
-    assert json.loads(decrypt_secrets(dek, b64decode(blob)))["sealed_for"] == {
-        "user_id": user_id,
-        "workspace_id": str(agent_id),
-        "provider_kind": "docker",
-    }
+    assert cli.default_key_fetch_count == 1

@@ -89,8 +89,11 @@ class AntigravitySignalCheck(SignalCheck):
     command: tuple[str, ...] = ("agy", "--version")
 
 
-# A line of Grok Build's `grok --version` output, e.g. `grok 1.0.62 (1474f9cbdd91)`; both grep -E and re read it.
-GROK_BUILD_VERSION_LINE_PATTERN: Final[str] = r"^grok [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+\)"
+# A line of Grok Build's `grok --version` output, e.g. `grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]`.
+# Its first group is grok's own version; both grep -E and re read it.
+GROK_BUILD_VERSION_LINE_PATTERN: Final[str] = (
+    r"^grok ([0-9]+\.[0-9]+\.[0-9]+) \([0-9a-f]+(, public [0-9]+\.[0-9]+\.[0-9]+)?\)"
+)
 
 
 class GrokSignalCheck(SignalCheck):

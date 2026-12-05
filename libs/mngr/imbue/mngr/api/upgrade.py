@@ -557,6 +557,12 @@ def _upgrade_agent_holding_lock(
     upgrade_to_apply = _build_upgrade_to_apply(target, upgradable_agent, host, state_dir, is_dry_run)
     if not isinstance(upgrade_to_apply, _UpgradeToApply):
         return upgrade_to_apply
+    try:
+        agent.verify_installed_cli_is_supported(host)
+    except HostConnectionError:
+        raise
+    except MngrError as e:
+        return _failed(target, UpgradeFailedStep.START_CHECK, e)
     if upgrade_to_apply.upgraded_files:
         # Ends the run with rsync's install hint, or with ssh's for a remote host, which rsync reaches over ssh.
         RSYNC.require()
