@@ -498,7 +498,7 @@ describe("ShellState.closeAppOverlay", () => {
     const shell = makeShell();
     vi.stubGlobal("window", { history: { length: 1, back: vi.fn() } });
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
-    land(shell, "/settings?tab=accounts&account=user-1");
+    land(shell, "/settings?tab=account&account=user-1");
 
     expect(shell.closeAppOverlay()).toBe(true);
 
@@ -1177,7 +1177,7 @@ describe("ShellState.switchToAccountSwitcher", () => {
 
   it("puts Settings away on its way to the account menu, replacing its entry", () => {
     const shell = makeShell();
-    land(shell, `/settings?tab=accounts&workspace=${WORKSPACE_ID}`);
+    land(shell, `/settings?tab=account&workspace=${WORKSPACE_ID}`);
     const routeSet = vi
       .spyOn(m.route, "set")
       .mockImplementation(() => undefined);
@@ -1460,10 +1460,10 @@ describe("ShellState.openSettings", () => {
     land(shell, `/settings?tab=studio&workspace=${WORKSPACE_ID}`);
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
-    shell.openSettings({ tab: "accounts" });
+    shell.openSettings({ tab: "account" });
 
     expect(routeSet.mock.calls).toEqual([
-      ["/settings", { tab: "accounts", workspace: WORKSPACE_ID, account: "local" }, { replace: true }],
+      ["/settings", { tab: "account", workspace: WORKSPACE_ID, account: "local" }, { replace: true }],
     ]);
   });
 
@@ -1472,9 +1472,9 @@ describe("ShellState.openSettings", () => {
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     land(shell, "/account/local/create");
-    shell.openSettings({ tab: "accounts" });
+    shell.openSettings({ tab: "account" });
     land(shell, `/workspace/${WORKSPACE_ID}`);
-    shell.openSettings({ tab: "accounts" });
+    shell.openSettings({ tab: "account" });
 
     expect(routeSet.mock.calls.map((call) => call[2])).toEqual([undefined, undefined]);
   });
@@ -1489,7 +1489,7 @@ describe("ShellState.openSettings", () => {
     expect(shell.isWorkspaceSwitcherOpen).toBe(false);
 
     shell.openAccountSwitcher();
-    shell.openSettings({ tab: "accounts" });
+    shell.openSettings({ tab: "account" });
     expect(shell.isAccountSwitcherOpen).toBe(false);
   });
 
@@ -1514,8 +1514,8 @@ describe("ShellState.openSettings", () => {
     shell.openSettings({ tab: "studio" });
     land(shell, "/settings?tab=studio&account=local");
 
-    shell.openSettings({ tab: "accounts" });
-    land(shell, "/settings?tab=accounts&account=local");
+    shell.openSettings({ tab: "account" });
+    land(shell, "/settings?tab=account&account=local");
 
     expect(shell.pageRouteBehindOverlay).toBe(RECOVERY_PAGE);
   });
@@ -3250,7 +3250,7 @@ describe("ShellState.handleEscape", () => {
 
   it("gives the key to the sign-in modal over the z-[110] surface beneath it", () => {
     // The Shell paints the sign-in modal over every other z-[110] surface
-    // (Settings' Accounts tab, the feed), so Escape must close it and leave
+    // (Settings' Account tab, the feed), so Escape must close it and leave
     // the surface that opened it standing.
     const webLoginModel = new WebLoginModel(
       undefined,
@@ -4007,7 +4007,7 @@ describe("ShellState's account", () => {
     // An overlay's ?workspace= and a bare overlay say nothing the backend should be asked about.
     land(shell, `/help?workspace=${BOBS_WORKSPACE}`);
     land(shell, `/settings?tab=workspace&workspace=${BOBS_WORKSPACE}&settings_workspace=${BOBS_WORKSPACE}`);
-    land(shell, "/settings?tab=accounts");
+    land(shell, "/settings?tab=account");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

@@ -8,7 +8,7 @@ Feature: The account switcher
 
     Examples:
       | account                                                                  | label                   |
-      | the device                                                               | "This device"           |
+      | the local account                                                        | "Local account"         |
       | the signed-in account "alice@example.com" with no display name           | "alice@example.com"     |
       | the signed-in account "alice@example.com" with the display name "Alice"  | "alice@example.com"     |
 
@@ -18,12 +18,12 @@ Feature: The account switcher
     And the account "carol@example.com" is signed out but has workspaces on this installation
     And the account "dave@example.com" is signed out and has no workspace on this installation
     When the user opens the switcher in a window for Alice
-    Then it lists Alice and Bob by their emails, Carol by hers marked "Signed out" with a "Sign in" control, and the device as "This device"
+    Then it lists Alice and Bob by their emails, Carol by hers marked "Signed out" with a "Sign in" control, and the local account as "Local account"
     And Alice's row carries a check at its right and a tint fainter than the highlight's, and no other row is marked
-    And each account's row starts with a person icon, dimmed on Carol's, and the device's with a monitor icon, all in one column
+    And each account's row starts with a person icon, dimmed on Carol's, and the local account's with a monitor icon, all in one column
     And it does not list Dave
     And straight after those rows, with no rule between, it offers "New account", which starts the browser sign-in and leaves the window on Alice
-    And it ends, under a rule, with "Manage accounts", which opens Settings on its Accounts tab, at Alice's entry
+    And it ends, under a rule, with "Account settings", which opens Settings on its Account tab
 
   @choosing-own-account
   Scenario: Choosing the window's own account only closes the switcher

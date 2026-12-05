@@ -128,7 +128,7 @@ describe("BackupGroup's notice of backups that stay on this computer", () => {
     snapshots_total: 1,
   };
 
-  it("says they can be restored from this computer only, with a link that opens Settings on the account's card", async () => {
+  it("says they can be restored from this computer only, with a link that opens Settings on the Account tab", async () => {
     stubBackupRoutes({
       check: { check_state: "OK" },
       listing: { ...LISTING, is_restorable_from_this_device_only: true },
@@ -171,8 +171,9 @@ describe("BackupGroup's notice of backups that stay on this computer", () => {
     expect(options).toEqual({ replace: true });
     const place = new URLSearchParams(String(route).split("?")[1]);
     expect(String(route).split("?")[0]).toBe("/settings");
-    expect(place.get("tab")).toBe("accounts");
-    expect(place.get("settings_account")).toBe("user-alice");
+    expect(place.get("tab")).toBe("account");
+    // The window is the workspace's account's, and the Account tab shows no other.
+    expect(place.has("settings_account")).toBe(false);
   });
 
   it("says nothing for a workspace whose backups its record can carry", async () => {

@@ -1,9 +1,12 @@
 import json
+import queue
 from pathlib import Path
+from typing import Any
 
 from flask.testing import FlaskClient
 from pydantic import SecretStr
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.api_transport import LOCAL_TRUSTED_ENVIRON_KEY
 from imbue.minds.desktop_client.backup_env_store import read_canonical_env
@@ -11,6 +14,7 @@ from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import TEST_MASTER_PASSWORD
 from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
 from imbue.minds.desktop_client.conftest import build_desktop_client_with_accounts
+from imbue.minds.desktop_client.conftest import make_connection_store_for_test
 from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.conftest import plant_cloud_workspace_record
@@ -21,6 +25,11 @@ from imbue.minds.desktop_client.dek_store import load_dek
 from imbue.minds.desktop_client.dek_store import unwrap_bundle_json
 from imbue.minds.desktop_client.dek_store import wrap_dek_to_bundle_json
 from imbue.minds.desktop_client.minds_config import MindsConfig
+from imbue.minds.desktop_client.testing import await_ui_channel_frame
+from imbue.minds.desktop_client.testing import drain_ui_channel_frames
+from imbue.minds.desktop_client.testing import register_ui_window
+from imbue.minds.desktop_client.testing import running_ui_publisher
+from imbue.minds.desktop_client.ui_publisher import UiStatePublisher
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.desktop_client.workspace_record_store import encode_encrypted_secrets
 from imbue.mngr.primitives import AgentId
@@ -48,6 +57,39 @@ def _signed_in_client(tmp_path: Path, cli: FakeImbueCloudCli) -> tuple[FlaskClie
     return client, record_store.paths
 
 
+def _signed_in_device_with_a_window(
+    tmp_path: Path, cli: FakeImbueCloudCli
+) -> tuple[FlaskClient, WorkspaceRecordStore, UiStatePublisher, "queue.Queue[str | None]"]:
+    """A signed-in device whose connections live beside its keys, with a window on the account that holds its frames."""
+    cli.add_account(user_id=_USER_ID, email=_EMAIL)
+    data_dir = tmp_path / "session-store"
+    connection_store = make_connection_store_for_test(data_dir, cli)
+    session_store = make_session_store_for_test(data_dir, cli, connection_store=connection_store)
+    assert session_store.record_store is not None
+    client, app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        imbue_cloud_cli=cli,
+        session_store=session_store,
+        connection_store=connection_store,
+    )
+    publisher, client_queue = register_ui_window(app, _USER_ID)
+    return client, session_store.record_store, publisher, client_queue
+
+
+def _own_providers_entry(frame: dict[str, Any]) -> dict[str, Any]:
+    return next(entry for entry in frame["accounts"] if entry["user_id"] == _USER_ID)
+
+
+def _own_providers_entry_held_by_window(
+    publisher: UiStatePublisher, client_queue: "queue.Queue[str | None]"
+) -> dict[str, Any]:
+    """The account's providers entry as its window holds it, with the queue left empty."""
+    publisher.publish_now()
+    frames = [frame for frame in drain_ui_channel_frames(client_queue) if frame["type"] == "providers"]
+    return _own_providers_entry(frames[-1])
+
+
 def test_the_status_of_an_account_with_no_master_password_is_not_set(tmp_path: Path) -> None:
     client, _paths = _signed_in_client(tmp_path, make_fake_imbue_cloud_cli())
 
@@ -67,6 +109,59 @@ def test_setting_a_master_password_answers_the_status_after_it(tmp_path: Path) -
     assert response.get_json() == {"state": "SET", "removal_blockers": []}
     assert unwrap_bundle_json(cli.sync_bundle_by_email[_EMAIL], SecretStr(_NEW_PASSWORD)) == load_dek(paths, _USER_ID)
     assert client.get(_BASE).get_json() == {"state": "SET", "removal_blockers": []}
+
+
+def test_setting_a_master_password_tells_the_accounts_windows_it_can_now_own_a_connection(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    client, _record_store, publisher, client_queue = _signed_in_device_with_a_window(
+        tmp_path, make_fake_imbue_cloud_cli()
+    )
+    entry_before = _own_providers_entry_held_by_window(publisher, client_queue)
+
+    with running_ui_publisher(publisher, root_concurrency_group):
+        response = client.post(f"{_BASE}/set", json={"password": _NEW_PASSWORD})
+        entry_after = _own_providers_entry(await_ui_channel_frame(client_queue, "providers"))
+
+    assert response.status_code == 200
+    assert (entry_before["state"], entry_before["is_connection_owner_eligible"]) == ("SIGNED_IN", False)
+    assert (entry_after["state"], entry_after["is_connection_owner_eligible"]) == ("SIGNED_IN", True)
+
+
+def test_entering_a_master_password_tells_the_accounts_windows_it_is_no_longer_locked(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    client, record_store, publisher, client_queue = _signed_in_device_with_a_window(tmp_path, cli)
+    protect_account_for_test(cli, InstallationPaths(data_dir=tmp_path / "another-device"), _USER_ID, _EMAIL)
+    # A sync pass found the master password set on the other device.
+    record_store.reconcile_key_bundle(_USER_ID, _EMAIL)
+    entry_before = _own_providers_entry_held_by_window(publisher, client_queue)
+
+    with running_ui_publisher(publisher, root_concurrency_group):
+        response = client.post(f"{_BASE}/unlock", json={"password": TEST_MASTER_PASSWORD})
+        entry_after = _own_providers_entry(await_ui_channel_frame(client_queue, "providers"))
+
+    assert response.status_code == 200
+    assert (entry_before["state"], entry_before["is_connection_owner_eligible"]) == ("LOCKED", False)
+    assert (entry_after["state"], entry_after["is_connection_owner_eligible"]) == ("SIGNED_IN", True)
+
+
+def test_a_set_refused_as_already_set_tells_the_accounts_windows_it_is_locked(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    cli = make_fake_imbue_cloud_cli()
+    client, _record_store, publisher, client_queue = _signed_in_device_with_a_window(tmp_path, cli)
+    entry_before = _own_providers_entry_held_by_window(publisher, client_queue)
+    protect_account_for_test(cli, InstallationPaths(data_dir=tmp_path / "another-device"), _USER_ID, _EMAIL)
+
+    with running_ui_publisher(publisher, root_concurrency_group):
+        response = client.post(f"{_BASE}/set", json={"password": _NEW_PASSWORD})
+        entry_after = _own_providers_entry(await_ui_channel_frame(client_queue, "providers"))
+
+    assert (response.status_code, response.get_json()["refusal"]) == (409, "ALREADY_SET")
+    assert entry_before["state"] == "SIGNED_IN"
+    assert entry_after["state"] == "LOCKED"
 
 
 def test_nothing_is_trimmed_from_a_password(tmp_path: Path) -> None:

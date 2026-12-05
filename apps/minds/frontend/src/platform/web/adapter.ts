@@ -329,6 +329,7 @@ export function createWebAdapter(
     onSignedOut: reloadPage,
     leaveFor,
     onRecordsChanged: () => later.refresh(),
+    onIdentityChanged: () => later.refresh(),
   });
 
   // One connector client for the signed-in account, made when first asked

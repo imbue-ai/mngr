@@ -80,8 +80,8 @@ const BACKED = "agent-" + "b".repeat(8);
 /** Where the pages are drawn: Settings' Workspace & apps tab, on a workspace picked there rather than the one
  * behind Settings. */
 const SETTINGS_ROUTE = `/settings?account=local&tab=workspace&settings_workspace=${BACKED}&group=general`;
-/** That route after a move to the Accounts tab, which changes nothing else. */
-const ACCOUNTS_TAB_ROUTE = `/settings?account=local&tab=accounts&settings_workspace=${BACKED}&group=general`;
+/** That route after a move to the Account tab, which changes nothing else. */
+const ACCOUNT_TAB_ROUTE = `/settings?account=local&tab=account&settings_workspace=${BACKED}&group=general`;
 
 const OUT_OF_DATE: UiWorkspaceUpdate = {
   availability: "OUT_OF_DATE",
@@ -430,13 +430,13 @@ describe("General's Owner section", () => {
     expect(text).not.toContain("Account");
   });
 
-  it("sends a workspace with no account to link to Settings' Accounts tab, keeping the workspace's place", () => {
+  it("sends a workspace with no account to link to Settings' Account tab, keeping the workspace's place", () => {
     const root = harness().draw(UNBACKED, "general");
     const section = required(collectVnodes(root).find((vnode) => attrsOf(vnode).id === "account-section"));
 
     press(section, "Sign in or create an account");
 
-    expect(vi.mocked(m.route.set).mock.calls).toEqual([[ACCOUNTS_TAB_ROUTE, undefined, { replace: true }]]);
+    expect(vi.mocked(m.route.set).mock.calls).toEqual([[ACCOUNT_TAB_ROUTE, undefined, { replace: true }]]);
   });
 
   describe("when the arrival asked for it", () => {
@@ -748,8 +748,8 @@ describe("the General settings group while its provider is erroring", () => {
     const signIn = signInButton(signedOut);
     if (signIn === undefined) throw new Error("no Sign in button");
     (attrsOf(signIn).onclick as () => void)();
-    // Settings' Accounts tab, where the sign-in lives.
-    expect(vi.mocked(m.route.set).mock.calls).toEqual([[ACCOUNTS_TAB_ROUTE, undefined, { replace: true }]]);
+    // Settings' Account tab, where the sign-in lives.
+    expect(vi.mocked(m.route.set).mock.calls).toEqual([[ACCOUNT_TAB_ROUTE, undefined, { replace: true }]]);
 
     const otherwise = harness().draw(BACKED, "general", { is_stale: true });
     expect(allText(otherwise)).toContain(

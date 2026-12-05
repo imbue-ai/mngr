@@ -48,7 +48,7 @@ export function workspaceSwatch(
   );
 }
 
-/** What the account button says: the account's email (or "This device"), and whether it has no session here. */
+/** What the account button says: the account's email (or "Local account"), and whether it has no session here. */
 export interface AccountButtonLabel {
   name: string;
   isSignedOut: boolean;

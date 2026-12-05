@@ -24,6 +24,7 @@ import threading
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from collections.abc import Mapping
 from pathlib import Path
 
 import httpx2
@@ -1166,3 +1167,78 @@ def test_signup_of_an_unverified_account_succeeds_without_signing_in(
         "POST /auth/email/is-verified",
         "POST /auth/session/revoke-current",
     ]
+
+
+def _run_refresh_identity(connector_url: str, account: ImbueCloudAccount) -> Result:
+    return CliRunner().invoke(auth, ["refresh-identity", "--account", str(account), "--connector-url", connector_url])
+
+
+def test_refresh_identity_saves_the_connectors_name_and_picture_and_says_whether_they_changed(
+    scripted_connector_stub: Callable[
+        [Mapping[str, tuple[int, Mapping[str, object]]]], tuple[str, list[tuple[str, str, object]]]
+    ],
+    signed_in_account: ImbueCloudAccount,
+    temp_host_dir: Path,
+) -> None:
+    picture_url = "https://connector.example.test/users/user-1/profile-picture/abc"
+    connector_url, requests = scripted_connector_stub(
+        {
+            "GET /users/user-1": (
+                200,
+                {
+                    "user_id": "user-1",
+                    "email": str(signed_in_account),
+                    "display_name": "Alice Liddell",
+                    "profile_picture_url": picture_url,
+                },
+            )
+        }
+    )
+    identity = {
+        "user_id": "user-1",
+        "email": str(signed_in_account),
+        "display_name": "Alice Liddell",
+        "profile_picture_url": picture_url,
+    }
+
+    first = _run_refresh_identity(connector_url, signed_in_account)
+    stored = ImbueCloudSessionStore(
+        sessions_dir=get_sessions_dir(get_or_create_profile_dir(temp_host_dir))
+    ).load_by_account(signed_in_account)
+    second = _run_refresh_identity(connector_url, signed_in_account)
+
+    assert first.exit_code == 0, first.output
+    assert json.loads(first.stdout) == {**identity, "is_changed": True}
+    assert stored is not None
+    assert (stored.display_name, stored.profile_picture_url) == ("Alice Liddell", picture_url)
+    # The stored access token needed a refresh, and the save of the identity kept the tokens that refresh rotated in.
+    assert stored.access_token.get_secret_value() == "at-2"
+    assert stored.refresh_token is not None
+    assert stored.refresh_token.get_secret_value() == "rt-2"
+    assert second.exit_code == 0, second.output
+    assert json.loads(second.stdout) == {**identity, "is_changed": False}
+    assert requests == [("GET", "/users/user-1", None), ("GET", "/users/user-1", None)]
+
+
+def test_refresh_identity_fails_with_the_connectors_answer_and_leaves_the_session_as_it_was(
+    scripted_connector_stub: Callable[
+        [Mapping[str, tuple[int, Mapping[str, object]]]], tuple[str, list[tuple[str, str, object]]]
+    ],
+    signed_in_account: ImbueCloudAccount,
+    temp_host_dir: Path,
+) -> None:
+    connector_url, _requests = scripted_connector_stub({"GET /users/user-1": (404, {"detail": "User not found"})})
+
+    result = _run_refresh_identity(connector_url, signed_in_account)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stderr) == {
+        "error": "No user with id user-1",
+        "error_class": "ImbueCloudUserNotFoundError",
+        "code": "user_not_found",
+    }
+    stored = ImbueCloudSessionStore(
+        sessions_dir=get_sessions_dir(get_or_create_profile_dir(temp_host_dir))
+    ).load_by_account(signed_in_account)
+    assert stored is not None
+    assert (stored.display_name, stored.profile_picture_url) == (None, None)

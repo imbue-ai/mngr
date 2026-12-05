@@ -262,7 +262,7 @@ export class NotificationGestures {
   }
 
   /** The system-event gesture: the route the event names, else the workspace's
-   * backups page, or Settings' Accounts tab (where the backup quota lives)
+   * backups page, or Settings' Account tab (where the backup quota lives)
    * for an account-level event, opened as this window's overlay: an entry that
    * names an account only reaches that account's windows. */
   openSystemEvent(workspaceAgentId: string, linkPath = ""): void {
@@ -271,7 +271,7 @@ export class NotificationGestures {
       return;
     }
     if (workspaceAgentId === "") {
-      const place = { tab: "accounts" };
+      const place = { tab: "account" };
       m.route.set("/settings", this.context?.overlayQuery(place) ?? place);
       return;
     }

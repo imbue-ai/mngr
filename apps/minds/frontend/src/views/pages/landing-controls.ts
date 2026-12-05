@@ -531,7 +531,7 @@ export function backupsControlFor(
               : "Backups aren't reachable from this device: this workspace has none set up, or their " +
                 "credentials are only on the device that created this workspace. A workspace that isn't on " +
                 "Imbue Cloud syncs them only when your account has a master password, entered on that " +
-                "device: you set one under Settings > Accounts.",
+                "device: you set one under Settings > Account.",
         };
       default:
         return BACKUPS_HIDDEN;

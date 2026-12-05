@@ -21,6 +21,7 @@
     "@hpke/dhkem-x25519": "1.8.1",
     "@noble/ed25519": "^2.3.0",
     "@tanstack/query-core": "^5.103.2",
+    "cropperjs": "^2.3.1",
     "dompurify": "^3.4.17",
     "hash-wasm": "^4.13.0",
     "mithril": "^2.2.7",

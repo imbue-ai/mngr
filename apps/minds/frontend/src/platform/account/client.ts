@@ -8,6 +8,7 @@ import type { AccountDestroyedWorkspaces } from "./destroyedWorkspaces";
 import type { AccountHeldSettings } from "./heldSettings";
 import type { AccountMasterPassword } from "./masterPassword";
 import type { AccountPlan } from "./plan";
+import type { AccountProfile } from "./profile";
 import type { AccountSessions } from "./sessions";
 import type { AccountSettingsDocument } from "./settingsDocument";
 import type { AccountWebLogin } from "./webLogin";
@@ -21,6 +22,8 @@ export interface AccountClient {
   readonly heldSettings: AccountHeldSettings;
   readonly masterPassword: AccountMasterPassword;
   readonly plan: AccountPlan;
+  /** The account's own display name and profile picture. */
+  readonly profile: AccountProfile;
   readonly sessions: AccountSessions;
   readonly settingsDocument: AccountSettingsDocument;
   readonly webLogin: AccountWebLogin;

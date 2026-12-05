@@ -119,6 +119,7 @@ from imbue.minds.desktop_client.skill_chat import NEEDS_ACCOUNT_BINDING_SENTINEL
 from imbue.minds.desktop_client.skill_chat import NO_ACCOUNT_STORE_SENTINEL
 from imbue.minds.desktop_client.skill_chat import skill_sentinel
 from imbue.minds.desktop_client.state import DesktopClientState
+from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.state import set_state
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.ui_api_passthrough import PASSTHROUGH_UPSTREAM_HEADER
@@ -604,6 +605,55 @@ def drain_ui_channel_frames(client_queue: "queue.Queue[str | None]") -> list[dic
             continue
         frames.append(json.loads(raw))
     return frames
+
+
+def await_ui_channel_frame(client_queue: "queue.Queue[str | None]", frame_type: str) -> dict[str, Any]:
+    """Block for the next frame of ``frame_type`` on one ``/ui/ws`` connection's queue, skipping the others.
+
+    The publish strand wakes on an event, so the frame arrives at once; the
+    three seconds are there so a wake that never comes fails the test with a
+    sentence, well inside the suite's own per-test timeout.
+    """
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        try:
+            raw = client_queue.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        if raw is None:
+            continue
+        frame = json.loads(raw)
+        if frame.get("type") == frame_type:
+            return frame
+    raise AssertionError(f"no {frame_type} frame was published within the timeout")
+
+
+def register_ui_window(app: Flask, account_id: str) -> tuple[UiStatePublisher, "queue.Queue[str | None]"]:
+    """Stand in for a window on ``account_id``: the app's publisher, and the queue of a connection that reported it."""
+    publisher = get_state(app).ui_publisher
+    assert publisher is not None
+    client_queue = publisher.broadcaster.register()
+    publisher.broadcaster.set_client_state(
+        client_queue, UiClientStateMessage(client_id="win", route="/", account_id=account_id)
+    )
+    return publisher, client_queue
+
+
+@contextmanager
+def running_ui_publisher(
+    publisher: UiStatePublisher, concurrency_group: ConcurrencyGroup
+) -> Generator[None, None, None]:
+    """Run the publisher's strand for the block, and stop it on the way out.
+
+    The strand parks on its wake event, so a group left to exit with it running
+    would time out waiting for it, and that failure would mask one raised in
+    the block.
+    """
+    publisher.start(concurrency_group)
+    try:
+        yield
+    finally:
+        publisher.stop()
 
 
 def _empty_workspaces_message() -> UiWorkspacesMessage:

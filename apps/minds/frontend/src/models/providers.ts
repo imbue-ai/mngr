@@ -1,6 +1,7 @@
-// Providers-panel state: one section per account (plus the local profile)
-// with its connections, and the device providers. The pure row decisions the
-// panel and the add-connection modal make live here so they are testable.
+// Providers state: one entry per owner (an account, or the local account)
+// with its connections, and the device providers. The pure row decisions
+// Settings' providers sections and the add-connection dialog make live here so
+// they are testable.
 
 import type { UiProvidersMessage } from "../platform/feed/messages";
 import type {
@@ -16,8 +17,11 @@ import { titledError } from "./errorDialog";
 import type { ErrorAction, RequestOutcome, UserFacingError } from "./errors";
 import { asSentence, errorCodeFromBody, errorFromResponse, errorFromSentenceResponse } from "./errors";
 
-/** The owner the local profile's section reports (never synced). */
+/** The owner the local account's entry reports (never synced). */
 export const LOCAL_PROFILE_USER_ID = DEVICE_ACCOUNT_ID;
+
+/** What the local account is called wherever it is named as an account or as a connection's owner. */
+export const LOCAL_ACCOUNT_LABEL = "Local account";
 
 export interface ConnectionOwnerOption {
   userId: string;
@@ -186,14 +190,6 @@ export function connectionRowProblemFor(
   };
 }
 
-/** The providers panel's collapsed header: how many rows, and how many of
- * them need the user's attention. */
-export function providersSummaryFor(rowCount: number, attentionCount: number): string {
-  const rows = `${rowCount} ${rowCount === 1 ? "provider" : "providers"}`;
-  if (attentionCount === 0) return rows;
-  return `${rows}, ${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`;
-}
-
 interface RemoveControl {
   isEnabled: boolean;
   tooltip: string;
@@ -227,7 +223,8 @@ interface EditControl {
 /**
  * Whether a connection's Edit button is usable, and why not when it is not.
  * An update replaces the stored credentials whole, so it needs them usable
- * here: a locked, scrubbed, or newer-format row has nothing to replace.
+ * here: a scrubbed or newer-format row has nothing to replace. A locked row's
+ * button stays live, and asks for the master password that opens it.
  */
 export function editControlFor(
   entry: Pick<UiConnectionEntry, "status">,
@@ -235,7 +232,7 @@ export function editControlFor(
   switch (entry.status) {
     case "LOCKED":
       return {
-        isEnabled: false,
+        isEnabled: true,
         tooltip: "Enter your master password to edit this connection",
       };
     case "NO_CREDENTIALS":
@@ -258,20 +255,19 @@ export function editControlFor(
   }
 }
 
-/** The section heading for an account, or the local profile. */
-export function accountSectionTitleFor(
-  entry: Pick<UiAccountProvidersEntry, "user_id" | "email" | "state">,
-): string {
-  if (entry.user_id === LOCAL_PROFILE_USER_ID) return "This device only";
-  const name = entry.email || `${entry.user_id.slice(0, 8)}…`;
-  switch (entry.state) {
-    case "SIGNED_IN":
-      return name;
-    case "LOCKED":
-      return `${name} (locked)`;
-    case "SIGNED_OUT":
-      return `${name} (signed out)`;
-  }
+/** What stands between an owner and a connection of its own on this computer. */
+export type ConnectionOwnerNeed = "NONE" | "SET_MASTER_PASSWORD" | "ENTER_MASTER_PASSWORD";
+
+/**
+ * What an owner has to do before it can take a connection here: nothing, set
+ * a master password (a connection's keys sync sealed under it), or enter the
+ * one it has, which was not entered on this computer yet.
+ */
+export function connectionOwnerNeedFor(
+  entry: Pick<UiAccountProvidersEntry, "state" | "is_connection_owner_eligible">,
+): ConnectionOwnerNeed {
+  if (entry.is_connection_owner_eligible) return "NONE";
+  return entry.state === "LOCKED" ? "ENTER_MASTER_PASSWORD" : "SET_MASTER_PASSWORD";
 }
 
 export class ProvidersStore {
@@ -287,7 +283,7 @@ export class ProvidersStore {
     this.lastFullSnapshotAt = message.last_full_snapshot_at;
   }
 
-  /** The owners a new synced connection can be added under here, the local profile last. */
+  /** The owners a new connection can be added under here, the local account last. */
   connectionOwnerOptions(): ConnectionOwnerOption[] {
     const options: ConnectionOwnerOption[] = [];
     for (const account of this.accounts) {
@@ -301,29 +297,7 @@ export class ProvidersStore {
         label: account.email || account.user_id,
       });
     }
-    options.push({ userId: LOCAL_PROFILE_USER_ID, label: "This device only" });
+    options.push({ userId: LOCAL_PROFILE_USER_ID, label: LOCAL_ACCOUNT_LABEL });
     return options;
-  }
-
-  /** Every row whose chip asks something of the user (an error or warning
-   * tone), for the panel's collapsed summary. */
-  attentionCount(): number {
-    const needsAttention = (chip: StatusChip): boolean => chip.tone === "error" || chip.tone === "warn";
-    let count = this.deviceProviders.filter((entry) => needsAttention(providerStatusChipFor(entry.status))).length;
-    for (const account of this.accounts) {
-      if (account.imbue_cloud !== null && needsAttention(providerStatusChipFor(account.imbue_cloud.status))) count += 1;
-      count += account.connections.filter((entry) => needsAttention(connectionStatusChipFor(entry.status))).length;
-    }
-    return count;
-  }
-
-  /** Every row the panel renders (account instances, connections, device providers). */
-  rowCount(): number {
-    let count = this.deviceProviders.length;
-    for (const account of this.accounts) {
-      count +=
-        (account.imbue_cloud === null ? 0 : 1) + account.connections.length;
-    }
-    return count;
   }
 }

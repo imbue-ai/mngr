@@ -66,6 +66,16 @@ interface OnTheWeb {
   open(group: string): HTMLElement;
 }
 
+const ACCOUNT_TAB = "&tab=account";
+
+/** Settings mounted in the signed-in account's window, on the address `query` adds to. */
+function mountSettings(query: string): HTMLElement {
+  vi.spyOn(m.route, "get").mockReturnValue(`/settings?account=${OWNER_USER_ID}${query}`);
+  const root = mountInBody(() => m(SettingsPage));
+  cleanups.push(() => m.mount(root, null));
+  return root;
+}
+
 /** A browser signed in to an account with one workspace it created, whose
  * row the feed has delivered. */
 async function workspaceOnTheWeb(): Promise<OnTheWeb> {
@@ -107,12 +117,7 @@ async function workspaceOnTheWeb(): Promise<OnTheWeb> {
     workspaceId,
     hostId: machine.host_id,
     open(group) {
-      vi.spyOn(m.route, "get").mockReturnValue(
-        `/settings?account=${OWNER_USER_ID}&workspace=${workspaceId}&tab=workspace&group=${group}`,
-      );
-      const root = mountInBody(() => m(SettingsPage));
-      cleanups.push(() => m.mount(root, null));
-      return root;
+      return mountSettings(`&workspace=${workspaceId}&tab=workspace&group=${group}`);
     },
   };
 }
@@ -448,12 +453,12 @@ describe("a workspace's settings on the web", () => {
       '#backup-provider-select option[value="API_KEY"]',
     );
     expect(option?.disabled).toBe(true);
-    // The link opens the account's card, where a master password is set.
+    // The link opens the Account tab, whose card is where a master password is set.
     (await shown(root, "#backup-own-storage-master-password-link")).click();
     const [route] = vi.mocked(m.route.set).mock.calls[0];
     const place = new URLSearchParams(String(route).split("?")[1]);
-    expect(place.get("tab")).toBe("accounts");
-    expect(place.get("settings_account")).toBe(OWNER_USER_ID);
+    expect(place.get("tab")).toBe("account");
+    expect(place.has("settings_account")).toBe(false);
   });
 
   it("sends an account with a master password's backups to storage of its own, and keeps that storage's keys in the workspace's record", async () => {
@@ -926,11 +931,7 @@ describe("the web's own settings", () => {
     // finds it without gives it some, with the channel the browser is on
     // then.
     await until(() => world.shell.updateSettings !== null);
-    vi.spyOn(m.route, "get").mockReturnValue(
-      `/settings?account=${OWNER_USER_ID}&tab=accounts`,
-    );
-    const root = mountInBody(() => m(SettingsPage));
-    cleanups.push(() => m.mount(root, null));
+    const root = mountSettings(ACCOUNT_TAB);
     const select = await shown<HTMLSelectElement>(root, "#new-workspace-channel");
     expect(select.value).toBe("stable");
 
@@ -960,5 +961,155 @@ describe("the web's own settings", () => {
       "stable",
       "alpha",
     ]);
+  });
+});
+
+describe("the Account tab on the web", () => {
+  it("is the tab Settings opens on, beside Workspace & apps alone, and shows the signed-in account's card with no rail", async () => {
+    await workspaceOnTheWeb();
+    // An address that names no tab: the web keeps no settings of the app's own to open on.
+    const root = mountSettings("");
+    await shown(root, "#account-profile");
+
+    const tabs = [...root.querySelectorAll<HTMLElement>('[role="tab"]')];
+    expect(tabs.map((tab) => [tab.textContent?.trim(), tab.getAttribute("aria-selected")])).toEqual([
+      ["Account", "true"],
+      ["Workspace & apps", "false"],
+    ]);
+    expect(root.querySelector("#settings-account")).not.toBeNull();
+    expect(root.querySelector("nav")).toBeNull();
+    expect(root.querySelector("#account-email")?.textContent).toBe(OWNER_EMAIL);
+    expect(root.querySelector("#master-password-section")).not.toBeNull();
+    expect(buttonLabels(root)).toContain("Log out");
+    // The web has no other state of the tab: a browser with no session never gets as far as Settings.
+    expect(root.querySelector("#settings-local-account")).toBeNull();
+    expect(root.querySelector("#settings-signed-out-account")).toBeNull();
+    expect(root.querySelector("#settings-add-account")).toBeNull();
+  });
+
+  it("draws no Providers section, and nothing that points at this computer", async () => {
+    const { browser } = await workspaceOnTheWeb();
+    // The web's own providers frame names the account's Imbue Cloud, which is still no section of the tab.
+    expect(browser.stores.providers.accounts.map((entry) => entry.user_id)).toEqual([OWNER_USER_ID]);
+    const root = mountSettings(ACCOUNT_TAB);
+    await shown(root, "#account-profile");
+
+    expect(root.querySelector("#account-providers")).toBeNull();
+    expect(root.querySelector("#computer-providers")).toBeNull();
+    expect(root.querySelector("#account-add-connection")).toBeNull();
+    expect(root.querySelector("[data-provider-name]")).toBeNull();
+    expect(root.textContent).not.toContain("Providers");
+    expect(root.textContent).not.toContain("This computer");
+    // The channel for new workspaces keeps its place under the card.
+    expect(root.querySelector("#settings-new-workspaces")).not.toBeNull();
+  });
+
+  it("opens from an address that still names the tab Accounts", async () => {
+    await workspaceOnTheWeb();
+    const root = mountSettings(`&tab=accounts&settings_account=${OWNER_USER_ID}`);
+
+    await shown(root, "#account-profile");
+
+    expect(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe("Account");
+  });
+
+  it("saves a new name at the connector with the browser's session, shows it at once, and the accounts store follows", async () => {
+    const { world, browser } = await workspaceOnTheWeb();
+    const root = mountSettings(ACCOUNT_TAB);
+    const field = await shown<HTMLInputElement>(root, "#profile-name");
+    const save = await shown<HTMLButtonElement>(root, "#profile-name-save");
+    expect(field.value).toBe("");
+    expect(save.disabled).toBe(true);
+
+    type(field, "Olive Owner");
+    expect(root.querySelector<HTMLButtonElement>("#profile-name-save")?.disabled).toBe(false);
+    root.querySelector<HTMLFormElement>("#profile-name-form")?.requestSubmit();
+
+    await until(() => world.connector.displayName === "Olive Owner");
+    const write = world.connector.sent.find(
+      (request) => request.method === "PUT" && request.path === "/accounts/api/profile",
+    );
+    expect(write?.body).toEqual({ display_name: "Olive Owner" });
+    await until(() => {
+      m.redraw.sync();
+      return root.querySelector<HTMLButtonElement>("#profile-name-save")?.textContent === "Save";
+    });
+    expect(root.querySelector<HTMLInputElement>("#profile-name")?.value).toBe("Olive Owner");
+    expect(root.querySelector<HTMLButtonElement>("#profile-name-save")?.disabled).toBe(true);
+    expect(root.querySelector("#profile-refusal")).toBeNull();
+    expect(root.querySelector("#profile-error")).toBeNull();
+    // The browser's session is read again, which is what gives the accounts frame the new name.
+    await until(() => browser.stores.accounts.accounts[0]?.display_name === "Olive Owner");
+  });
+
+  it("shows the connector's own sentence under the field for a name it refuses, and keeps what was typed", async () => {
+    const { world } = await workspaceOnTheWeb();
+    const root = mountSettings(ACCOUNT_TAB);
+    const field = await shown<HTMLInputElement>(root, "#profile-name");
+    // The field stops at the connector's limit, so a longer name can only come from a page that disagrees with it.
+    expect(field.maxLength).toBe(80);
+    const tooLong = "x".repeat(81);
+
+    type(field, tooLong);
+    root.querySelector<HTMLFormElement>("#profile-name-form")?.requestSubmit();
+
+    const refusal = await shown(root, "#profile-refusal");
+    expect(refusal.textContent).toContain("Display name must be at most 80 characters");
+    expect(buttonLabels(refusal)).toEqual([]);
+    expect(root.querySelector<HTMLInputElement>("#profile-name")?.value).toBe(tooLong);
+    expect(world.connector.displayName).toBeNull();
+  });
+
+  it("draws the account's picture once it has one, and takes it away again from Remove photo", async () => {
+    const { world, browser } = await workspaceOnTheWeb();
+    const root = mountSettings(ACCOUNT_TAB);
+    const monogram = await shown(root, "#profile-picture");
+    expect(monogram.tagName).toBe("SPAN");
+    expect(monogram.textContent).toBe(OWNER_EMAIL.slice(0, 1).toUpperCase());
+    expect(root.querySelector("#profile-picture-remove")).toBeNull();
+    expect(buttonLabels(root)).toContain("Change photo");
+
+    // The crop dialog is Cropper.js's to draw; what it hands back is sent as the platform sends any picture.
+    const picture = new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: "image/jpeg" });
+    const set = await browser.platform.account.profile.setPicture(OWNER_USER_ID, picture);
+    expect(set.ok).toBe(true);
+    expect(world.connector.uploadedPictures).toEqual([picture]);
+
+    await until(() => {
+      m.redraw.sync();
+      return root.querySelector("#profile-picture")?.tagName === "IMG";
+    });
+    expect(root.querySelector<HTMLImageElement>("#profile-picture")?.getAttribute("src")).toBe(
+      world.connector.profilePictureUrl,
+    );
+    expect(root.querySelector<HTMLImageElement>("#profile-picture")?.style.width).toBe("64px");
+
+    buttonLabelled(root, "Remove photo").click();
+
+    await until(() => world.connector.profilePictureUrl === null);
+    expect(world.connector.lines()).toContain("DELETE /accounts/api/profile/picture");
+    await until(() => {
+      m.redraw.sync();
+      return root.querySelector("#profile-picture")?.tagName === "SPAN";
+    });
+    expect(root.querySelector("#profile-picture-remove")).toBeNull();
+  });
+
+  it("falls back to the monogram when the account's picture cannot be loaded", async () => {
+    const { world, browser } = await workspaceOnTheWeb();
+    world.connector.profilePictureUrl = "https://pictures.example/gone.jpg";
+    await browser.platform.account.profile.setDisplayName(OWNER_USER_ID, "Olive Owner");
+    await until(() => browser.stores.accounts.accounts[0]?.profile_picture_url === "https://pictures.example/gone.jpg");
+    const root = mountSettings(ACCOUNT_TAB);
+    const picture = await shown<HTMLImageElement>(root, "img#profile-picture");
+
+    picture.dispatchEvent(new Event("error"));
+    m.redraw.sync();
+
+    const fallback = root.querySelector<HTMLElement>("#profile-picture");
+    expect(fallback?.tagName).toBe("SPAN");
+    expect(fallback?.textContent).toBe("O");
+    // The account still has a picture, which may load another time: Remove photo stays.
+    expect(root.querySelector("#profile-picture-remove")).not.toBeNull();
   });
 });

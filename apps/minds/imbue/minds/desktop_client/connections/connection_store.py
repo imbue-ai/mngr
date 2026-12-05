@@ -76,8 +76,7 @@ from imbue.mngr_imbue_cloud.wire_types import SUPPORTED_DOCUMENT_FORMAT
 _CONNECTIONS_DIRNAME: Final[str] = "connections"
 
 _NO_MASTER_PASSWORD_AT_THE_CONNECTOR_MESSAGE: Final[str] = (
-    "Syncing a connection needs this account to have a master password; "
-    "add it to this device only (the local profile) instead."
+    "Syncing a connection needs this account to have a master password; add it to your local account instead."
 )
 
 CONNECTION_TOO_NEW_MESSAGE: Final[str] = (
@@ -599,7 +598,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
             if dek is None or not dek_store.is_master_password_set_for_account(self.paths, owner_user_id):
                 raise ConnectionRequiresMasterPasswordError(
                     "Syncing a connection needs this account to be unlocked here with a master password set; "
-                    "add it to this device only (the local profile) instead."
+                    "add it to your local account instead."
                 )
             record = ConnectionReplicaRecord(
                 doc_id=str(connection_id),

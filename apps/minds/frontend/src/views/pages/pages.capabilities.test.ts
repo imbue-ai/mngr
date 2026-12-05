@@ -58,6 +58,9 @@ import { PresetCards } from "./create/PresetCards";
 import { DestroyingPage } from "./DestroyingPage";
 import { RecoveryPage } from "./RecoveryPage";
 import { SettingsPage } from "./SettingsPage";
+import { AccountCard } from "./settings/AccountCard";
+import { AccountProviders } from "./settings/Providers";
+import { providersMessage } from "./settings/Providers.testing";
 import { BackupGroup } from "./workspace/BackupGroup";
 import { permissionsNav } from "./workspace/PermissionsTab";
 
@@ -264,7 +267,7 @@ describe("the create form with no computer", () => {
 
     expect(await forNoAccount({})).toBe("");
     expect(await forNoAccount({ hasDeviceAccount: true })).toBe(
-      "No account (this device only)",
+      "Local account (this device only)",
     );
   });
 });
@@ -608,13 +611,14 @@ describe("Settings with no computer, and with a capability missing", () => {
     over: Backend;
   }
 
-  /** Settings opened on `route` in a window on Alice's account, over `platform`. The workspace's sharing is off
-   * and its settings are `options` over the usual ones. */
+  /** Settings opened on `route` in a window on Alice's account (or on `accountId`), over `platform`. The
+   * workspace's sharing is off and its settings are `options` over the usual ones. */
   function openSettings(
     route: string,
     platformOver: (over: Backend) => PlatformAdapter,
     entries = [ALPHA],
     options: Partial<WorkspaceSettingsOptions> = {},
+    accountId: string = ALICE.user_id,
   ): Opened {
     const over = backend((url) => {
       if (url.startsWith("/ui/api/settings")) return settingsOverview();
@@ -629,13 +633,14 @@ describe("Settings with no computer, and with a capability missing", () => {
     });
     running.platform = platformOver(over);
     const shell = new ShellState(createEmptyStores());
-    shell.accountId = ALICE.user_id;
+    shell.accountId = accountId;
     shell.stores.workspaces.applyWorkspacesMessage(
       workspacesMessage({ workspaces: entries }),
     );
     shell.stores.accounts.applyAccountsMessage(
-      accountsMessage([ALICE], ALICE.user_id),
+      accountsMessage([ALICE], accountId),
     );
+    shell.stores.providers.applyProvidersMessage(providersMessage());
     registerAppContext({ stores: shell.stores, shell });
     vi.stubGlobal("window", {});
     vi.spyOn(m.route, "get").mockReturnValue(route);
@@ -685,7 +690,7 @@ describe("Settings with no computer, and with a capability missing", () => {
 
   const OVER_ALPHA = `/settings?account=${ALICE.user_id}&workspace=${ALPHA.id}&tab=workspace`;
 
-  it("opens on Accounts, with no settings of the app's own, and does not ask the computer for them", async () => {
+  it("opens on Account, with no settings of the app's own, and does not ask the computer for them", async () => {
     const { view, over } = openSettings(
       `/settings?account=${ALICE.user_id}`,
       bare,
@@ -694,14 +699,14 @@ describe("Settings with no computer, and with a capability missing", () => {
     await settle();
 
     expect(tabIds(view())).toEqual([
-      "settings-tab-accounts",
+      "settings-tab-account",
       "settings-tab-workspace",
     ]);
     expect(
       withAttr(view(), "aria-selected")
         .filter((tab) => attrsOf(tab)["aria-selected"] === "true")
         .map((tab) => attrsOf(tab).id),
-    ).toEqual(["settings-tab-accounts"]);
+    ).toEqual(["settings-tab-account"]);
     expect(
       over.requests.some((request) => request.includes("/ui/api/settings")),
     ).toBe(false);
@@ -764,28 +769,50 @@ describe("Settings with no computer, and with a capability missing", () => {
     expect(byId(withComputer, "disassociate-btn")).toBeDefined();
   });
 
-  it("offers a second account only where a window can hold more than one", () => {
-    expect(
-      byId(
-        openSettings(`/settings?account=${ALICE.user_id}`, bare).view(),
-        "settings-add-account",
-      ),
-    ).toBeUndefined();
+  /** The Account tab of a window on the local account. */
+  function localAccountTab(platformOver: (over: Backend) => PlatformAdapter): AnyVnode[] {
+    return openSettings("/settings?account=local&tab=account", platformOver, [ALPHA], {}, "local").view();
+  }
 
-    const desktop = openSettings(
-      `/settings?account=${ALICE.user_id}&tab=accounts`,
-      desktopWithout({}),
-    );
-    expect(byId(desktop.view(), "settings-add-account")).toBeDefined();
+  it("offers a second account, from the local account's tab, only where a window can hold more than one", () => {
+    const single = localAccountTab(desktopWithout({ hasMultipleAccounts: false }));
+    expect(byId(single, "settings-local-account")).toBeDefined();
+    expect(byId(single, "settings-add-account")).toBeUndefined();
+
+    expect(byId(localAccountTab(desktopWithout({})), "settings-add-account")).toBeDefined();
+  });
+
+  it("draws an account's providers only where the user has providers of their own", () => {
+    const ACCOUNT_TAB = `/settings?account=${ALICE.user_id}&tab=account`;
+
+    for (const platformOver of [bare, desktopWithout({ hasLocalProviders: false })]) {
+      const hidden = openSettings(ACCOUNT_TAB, platformOver).view();
+      expect(has(hidden, AccountCard)).toBe(true);
+      expect(has(hidden, AccountProviders)).toBe(false);
+      expect(allText(renderDeep(hidden))).not.toContain("Where this account's workspaces can run.");
+    }
+
+    const shownOnDesktop = openSettings(ACCOUNT_TAB, desktopWithout({})).view();
+    expect(has(shownOnDesktop, AccountCard)).toBe(true);
+    expect(has(shownOnDesktop, AccountProviders)).toBe(true);
+  });
+
+  it("points the local account at This computer for its connections only where the user has providers of their own", () => {
+    const hidden = localAccountTab(desktopWithout({ hasLocalProviders: false }));
+    expect(byId(hidden, "settings-local-account")).toBeDefined();
+    expect(byId(hidden, "local-account-show-computer")).toBeUndefined();
+
+    const pointed = localAccountTab(desktopWithout({}));
+    expect(byId(pointed, "local-account-show-computer")).toBeDefined();
   });
 
   it("offers no channel for new workspaces where the build decides which one a create is made on", () => {
     const desktop = openSettings(
-      `/settings?account=${ALICE.user_id}&tab=accounts`,
+      `/settings?account=${ALICE.user_id}&tab=account`,
       desktopWithout({}),
     );
 
-    expect(byId(desktop.view(), "settings-add-account")).toBeDefined();
+    expect(has(desktop.view(), AccountCard)).toBe(true);
     expect(byId(desktop.view(), "settings-new-workspaces")).toBeUndefined();
   });
 
@@ -797,7 +824,7 @@ describe("Settings with no computer, and with a capability missing", () => {
     );
 
     expect(tabIds(view())).toEqual([
-      "settings-tab-accounts",
+      "settings-tab-account",
       "settings-tab-workspace",
     ]);
     expect(allText(view())).toContain("About");

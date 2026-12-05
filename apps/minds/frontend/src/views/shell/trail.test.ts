@@ -105,14 +105,14 @@ describe("workspaceSwatch", () => {
 });
 
 describe("accountButtonLabel", () => {
-  it("names the window's account by its email even when it has a display name, the device as 'This device', and an unknown account by its id", () => {
+  it("names the window's account by its email even when it has a display name, the local account as 'Local account', and an unknown account by its id", () => {
     const shell = shellWith();
     shell.accountId = ALICE.user_id;
     expect(accountButtonLabel(shell)).toEqual({ name: ALICE.email, isSignedOut: false });
     shell.accountId = BOB.user_id;
     expect(accountButtonLabel(shell)).toEqual({ name: BOB.email, isSignedOut: false });
     shell.accountId = "local";
-    expect(accountButtonLabel(shell)).toEqual({ name: "This device", isSignedOut: false });
+    expect(accountButtonLabel(shell)).toEqual({ name: "Local account", isSignedOut: false });
     shell.accountId = "user-unknown";
     expect(accountButtonLabel(shell)).toEqual({ name: "user-unknown", isSignedOut: true });
   });

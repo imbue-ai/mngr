@@ -15,7 +15,10 @@ account's cloud connections, re-materializes the provider blocks, and retires ac
 reports as expired (one forced refresh; a definitive refusal signs the
 account out locally, a transient failure never does). Each pass also asserts,
 once for each host while the app runs, that the doorway serving each workspace
-the connector lists as shared holds its signed listener open.
+the connector lists as shared holds its signed listener open. A pass also
+reads each account's display name and profile picture from the connector
+again, once per account every ten minutes, since the account's session holds
+what they were at sign-in.
 
 One daemon thread; every pass is wrapped so an expected failure (a connector
 outage, or any sync / crypto / file error) can never kill the loop.
@@ -106,6 +109,10 @@ SESSION_EXPIRED_ERROR_TYPE_NAMES: Final[frozenset[str]] = frozenset(
 # on every pass in between; the stamp is taken before the outcome is known, so
 # it also spaces out retries after a transient refresh failure.
 _SESSION_REFRESH_COOLDOWN_SECONDS: Final[float] = 600.0
+# How long an account's name and picture are trusted before a pass reads them
+# from the connector again: the longest a change made on another device, or
+# on the hosted accounts page, takes to show here.
+_IDENTITY_REFRESH_INTERVAL_SECONDS: Final[float] = 600.0
 
 
 class InitialSyncState(UpperCaseStrEnum):
@@ -249,7 +256,12 @@ class WorkspaceSyncScheduler(MutableModel):
         description="Re-run on every pass, after the connection pulls; None disables",
     )
     imbue_cloud_cli: ImbueCloudCli | None = Field(
-        default=None, frozen=True, description="Used to force a session refresh when discovery reports auth errors"
+        default=None,
+        frozen=True,
+        description=(
+            "Used to force a session refresh when discovery reports auth errors, and to read each account's "
+            "name and picture again; None disables both"
+        ),
     )
     agent_creator: AgentCreator | None = Field(
         default=None,
@@ -273,6 +285,13 @@ class WorkspaceSyncScheduler(MutableModel):
             "signout, so the user hears of it; wired post-construction, once the notification feed exists"
         ),
     )
+    on_account_identity_changed: Callable[[], None] | None = Field(
+        default=None,
+        description=(
+            "Invoked after a pass found an account's display name or profile picture changed at the connector, "
+            "so every window's accounts frame follows; wired post-construction, once the channel publisher exists"
+        ),
+    )
     shared_with_me_store: SharedWithMeStore | None = Field(
         default=None,
         frozen=True,
@@ -292,6 +311,7 @@ class WorkspaceSyncScheduler(MutableModel):
         ),
     )
     _last_session_refresh_at_by_user_id: dict[str, float] = PrivateAttr(default_factory=dict)
+    _last_identity_refresh_at_by_user_id: dict[str, float] = PrivateAttr(default_factory=dict)
     _kick_event: threading.Event = PrivateAttr(default_factory=threading.Event)
     # Set by every kick and cleared by the pass that serves it: a kicked pass
     # refetches the shared-with-me listing whether or not its match set moved.
@@ -366,6 +386,7 @@ class WorkspaceSyncScheduler(MutableModel):
         # its auth anyway, and the retirement re-materializes the providers.
         for user_id in self._retire_accounts_with_dead_sessions(accounts):
             accounts.pop(user_id, None)
+        self._refresh_account_identities(accounts)
         convert_legacy_password_files(self.record_store.paths)
         is_shared_refresh_forced = self._shared_refresh_forced_event.is_set()
         # Cleared only once seen: a kick landing after a False read keeps its
@@ -588,6 +609,33 @@ class WorkspaceSyncScheduler(MutableModel):
         if is_any_refreshed and self.on_discovery_bounce_needed is not None:
             self.on_discovery_bounce_needed()
         return retired
+
+    def _refresh_account_identities(self, accounts: Mapping[str, str]) -> None:
+        """Read again the name and picture of each account whose last read is older than the interval.
+
+        The time is stamped as the attempt is made, so an offline computer
+        starts one subprocess per account per interval, not one per pass. A
+        read that fails changes nothing.
+        """
+        if self.imbue_cloud_cli is None:
+            return
+        now = time.monotonic()
+        is_any_changed = False
+        for user_id, account_email in accounts.items():
+            last_refresh_at = self._last_identity_refresh_at_by_user_id.get(user_id)
+            if last_refresh_at is not None and now - last_refresh_at < _IDENTITY_REFRESH_INTERVAL_SECONDS:
+                continue
+            self._last_identity_refresh_at_by_user_id[user_id] = now
+            try:
+                refreshed = self.imbue_cloud_cli.auth_refresh_identity(account_email)
+            except ImbueCloudCliError as e:
+                logger.debug("Left the name and picture of {} as its session holds them: {}", account_email, e)
+                continue
+            is_any_changed = is_any_changed or refreshed.is_changed
+        if is_any_changed:
+            self.session_store.invalidate_identity_cache()
+            if self.on_account_identity_changed is not None:
+                self.on_account_identity_changed()
 
     def _has_live_create_on_account(self, user_id: str) -> bool:
         if self.agent_creator is None:

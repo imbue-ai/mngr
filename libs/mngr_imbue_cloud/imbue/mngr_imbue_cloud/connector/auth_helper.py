@@ -16,11 +16,14 @@ from pathlib import Path
 from loguru import logger
 from pydantic import SecretStr
 
+from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.profiling import profiled
 from imbue.mngr_imbue_cloud.connector.client import ImbueCloudConnectorClient
 from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStore
 from imbue.mngr_imbue_cloud.connector.session_store import decode_jwt_exp
+from imbue.mngr_imbue_cloud.connector.session_store import require_session
 from imbue.mngr_imbue_cloud.data_types import AuthSession
+from imbue.mngr_imbue_cloud.data_types import SessionIdentityRefresh
 from imbue.mngr_imbue_cloud.errors import ImbueCloudAuthError
 from imbue.mngr_imbue_cloud.primitives import ImbueCloudAccount
 from imbue.mngr_imbue_cloud.primitives import SuperTokensUserId
@@ -198,3 +201,40 @@ def get_active_token(
             return latest.access_token
         refreshed_session = _refresh_locked(store, client, latest)
         return refreshed_session.access_token
+
+
+def refresh_session_identity(
+    store: ImbueCloudSessionStore,
+    client: ImbueCloudConnectorClient,
+    account: ImbueCloudAccount,
+) -> SessionIdentityRefresh:
+    """Bring the saved session's display name and profile picture in line with the connector's record.
+
+    The record is read before the refresh lock is taken, and the session is
+    loaded again under it, so what is saved carries the tokens the file holds
+    at that moment: a refresh token rotated during the read is never written
+    back as the old one. A session whose name and picture already match is not
+    saved, which leaves its file untouched.
+    """
+    session = require_session(store, account)
+    access_token = get_active_token(store, client, account)
+    identity = client.get_user(access_token, str(session.user_id))
+    with _refresh_lock(store.sessions_dir, session.user_id):
+        latest = store.load_by_account(account)
+        if latest is None or latest.user_id != session.user_id:
+            raise ImbueCloudAuthError(
+                f"The imbue_cloud session for account {account!s} was removed or replaced while its identity "
+                f"was being read. Run `mngr imbue_cloud auth refresh-identity --account {account}` again."
+            )
+        is_changed = (latest.display_name, latest.profile_picture_url) != (
+            identity.display_name,
+            identity.profile_picture_url,
+        )
+        if not is_changed:
+            return SessionIdentityRefresh(session=latest, is_changed=False)
+        renamed_session = latest.model_copy_update(
+            to_update(latest.field_ref().display_name, identity.display_name),
+            to_update(latest.field_ref().profile_picture_url, identity.profile_picture_url),
+        )
+        store.save(renamed_session)
+        return SessionIdentityRefresh(session=renamed_session, is_changed=True)

@@ -126,10 +126,10 @@ class UiStatePublisher(MutableModel):
     broadcaster: UiChannelBroadcaster = Field(frozen=True, description="Fan-out target for every frame")
     derive_workspaces: Callable[[], UiWorkspacesMessage] = Field(frozen=True, description="Current workspace list")
     derive_accounts: Callable[[], UiAccountsMessage] = Field(
-        frozen=True, description="Current signed-in accounts (the launcher label and Settings' Accounts list)"
+        frozen=True, description="Current signed-in accounts (the launcher label and Settings' Account tab)"
     )
     derive_providers: Callable[[], UiProvidersMessage] = Field(
-        frozen=True, description="Current providers panel state"
+        frozen=True, description="Current providers frame (Settings' providers sections)"
     )
     derive_requests_and_notifications: Callable[[], tuple[UiRequestsMessage, UiNotificationsMessage]] = Field(
         frozen=True,

@@ -922,9 +922,9 @@ describe("Shell help overlay", () => {
 });
 
 describe("Shell sign-in modal layering", () => {
-  it("paints the sign-in modal over the Settings flyout whose Accounts tab opened it", () => {
+  it("paints the sign-in modal over the Settings flyout whose Account tab opened it", () => {
     // Both sit at z-[110], so DOM order decides which is on top.
-    const { state } = makeShell({ currentRouteSearch: () => "tab=accounts" } as Partial<ShellState>);
+    const { state } = makeShell({ currentRouteSearch: () => "tab=account" } as Partial<ShellState>);
     const root = renderShell(state, SETTINGS_PATH, m("div#settings-page"), {
       workspaceParam: null,
     });

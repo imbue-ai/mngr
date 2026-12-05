@@ -140,7 +140,7 @@ describe("app overlay routing", () => {
     expect(isAppOverlayPath("/notifications")).toBe(false);
     expect(isAppOverlayPath("/settings/ai-keys")).toBe(true);
     expect(isAppOverlayPath("/workspace/agent-ab12")).toBe(false);
-    // The legacy accounts URL is a redirect into Settings' Accounts tab, not an overlay.
+    // The legacy accounts URL is a redirect into Settings' Account tab, not an overlay.
     expect(isAppOverlayPath("/accounts")).toBe(false);
   });
 

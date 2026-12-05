@@ -29,6 +29,7 @@ export function accountsFrame(
               user_id: account.user_id,
               email: account.email,
               display_name: account.display_name ?? "",
+              profile_picture_url: account.profile_picture_url ?? "",
               workspace_count: workspaceCount,
             },
           ],

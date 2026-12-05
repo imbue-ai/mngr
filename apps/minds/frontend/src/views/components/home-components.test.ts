@@ -1,3 +1,4 @@
+import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { monogramColor } from "../../models/monogram";
 import { allText, attrsOf, classesOf, collectVnodes, renderRoot, required, withAttr } from "../../testing";
@@ -63,6 +64,53 @@ describe("Avatar", () => {
     const monogram = renderRoot(Avatar, { src: null, label: "Owen" });
     expect(monogram.tag).toBe("span");
     expect(allText(monogram)).toBe("O");
+  });
+
+  it("draws a picture and a monogram at the account card's 64px, the letter half as tall", () => {
+    const picture = renderRoot(Avatar, { src: "https://example.com/p.png", label: "Owen", size: 64 });
+    expect(attrsOf(picture).style).toBe("width: 64px; height: 64px;");
+
+    const monogram = renderRoot(Avatar, { src: "", label: "Owen", size: 64 });
+    expect(monogram.tag).toBe("span");
+    expect(String(attrsOf(monogram).style)).toContain("width: 64px; height: 64px;");
+    expect(String(attrsOf(monogram).style)).toContain("font-size: 32px;");
+  });
+
+  /** One avatar drawn again and again, as a mounted one is: which picture failed is the instance's to remember. */
+  function mountedAvatar(): (src: string | null) => m.Vnode {
+    const instance = Avatar() as unknown as m.Component;
+    return (src) =>
+      (instance.view as unknown as (vnode: m.Vnode) => m.Vnode).call(
+        instance,
+        m(instance, { src, label: "Owen", size: 64 } as m.Attributes) as m.Vnode,
+      );
+  }
+
+  it("falls back to the monogram when the picture fails to load, until another picture is named", () => {
+    const draw = mountedAvatar();
+    const gone = "https://example.com/gone.png";
+
+    const picture = draw(gone);
+    expect(picture.tag).toBe("img");
+    (attrsOf(picture).onerror as () => void)();
+
+    const fallback = draw(gone);
+    expect(fallback.tag).toBe("span");
+    expect(allText(fallback)).toBe("O");
+    expect(attrsOf(fallback)["data-avatar-for"]).toBe("Owen");
+
+    // A new picture gets its own chance to load, and the one that failed stays a monogram.
+    expect(draw("https://example.com/new.png").tag).toBe("img");
+    expect(draw(gone).tag).toBe("span");
+  });
+
+  it("keeps the monogram of one avatar's failed picture to that avatar", () => {
+    const failed = mountedAvatar();
+    const src = "https://example.com/p.png";
+    (attrsOf(failed(src)).onerror as () => void)();
+
+    expect(failed(src).tag).toBe("span");
+    expect(mountedAvatar()(src).tag).toBe("img");
   });
 });
 

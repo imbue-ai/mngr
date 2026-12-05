@@ -461,7 +461,7 @@ def _reconcile_document(
             if str(name).startswith(LEGACY_BYOK_PROVIDER_NAME_PREFIX):
                 logger.warning(
                     "Removing the legacy bring-your-own-key provider block {}: cloud accounts are now connections "
-                    "owned by an imbue cloud account (or the local profile); re-add it from the providers panel",
+                    "owned by an imbue cloud account (or the local account); add it again under Providers in Settings",
                     name,
                 )
             del providers[name]

@@ -211,12 +211,12 @@ Key concepts in the Imbue Studio system:
 
 - **connection**: one set of cloud credentials (aws, gcp, azure, or modal) plus placement defaults, materialized as a `<backend>_<connection id hex>` mngr provider instance.
   Owned by an imbue cloud account it is a synced document (plaintext metadata, credentials encrypted under the account's key), so it follows the user to every device that unlocks the account, and it is offered only under that account; owned by the *local profile* it stays on the device and is a device provider, offered under every account and under none.
-  The create form offers the selected account's connections and the local profile's; the providers panel lists them per owner with their status, and refuses to remove one while machines use it (recorded under any account) or are still being created on it.
+  The create form offers the selected account's connections and the local profile's; Settings lists an account's on its Account tab and the local profile's under Studio > This computer, each with its status, and refuses to remove one while machines use it (recorded under any account) or are still being created on it.
   A connection's credentials can be replaced in place, keeping its id and instance name, so rotating a key never orphans the machines tagged with the old name.
   A connection's *credential source* is either pasted keys (the encrypted payload) or a *local profile*: a login installed on each device that uses it (an AWS profile, an `az login`'s tenant and subscription, a Modal profile), named in the plaintext placement, so the connection carries no secret; GCP has no local-profile form.
   aws, gcp, and azure connections pin their region when added; modal picks it per create.
 
-- **local profile**: the pseudo-account (user id `local`) that owns a device's unsynced connections.
+- **local profile**: the pseudo-account (user id `local`) that owns a device's unsynced connections, shown in the app as "Local account".
   Same document schema as an account's connections, stored plaintext under the minds data dir, never pushed.
   Its connections are device providers like docker and lima: available under every account and under none, so a workspace on one may be associated with an account and is recorded, like a docker workspace, as hosted by this device.
   An account that has no master password cannot own a connection, so the local profile is where its connections go; an account's master password cannot be removed while the account still owns one.

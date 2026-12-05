@@ -1,14 +1,11 @@
 // The accounts: the signed-in ones, the signed-out ones whose workspaces are
 // still on this install, and the device entry, as the titlebar's account
-// switcher and Settings' Accounts tab render them from the channel's accounts frame.
+// switcher and Settings' Account tab render them from the channel's accounts frame.
 // Which account THIS window shows is the shell's (ShellState.accountId); the
 // frame's own account_id is the server's echo of it.
 
 import type { UiAccountEntry, UiAccountsMessage } from "../platform/feed/messages";
-import { LOCAL_PROFILE_USER_ID } from "./providers";
-
-/** What the switcher shows for the device's pseudo-account. */
-export const DEVICE_ACCOUNT_LABEL = "This device";
+import { LOCAL_ACCOUNT_LABEL, LOCAL_PROFILE_USER_ID } from "./providers";
 
 /** How an account is named wherever one is shown: its display name, else its email, else its id. */
 export function accountLabelFor(
@@ -49,7 +46,7 @@ export class AccountsStore {
 
   /** What the bar shows for `accountId`: the device's label, an account's email, or the id when nothing names it. */
   emailLabelFor(accountId: string): string {
-    if (accountId === LOCAL_PROFILE_USER_ID) return DEVICE_ACCOUNT_LABEL;
+    if (accountId === LOCAL_PROFILE_USER_ID) return LOCAL_ACCOUNT_LABEL;
     const known =
       this.signedInAccount(accountId) ??
       this.signedOutAccounts.find((account) => account.user_id === accountId) ??
@@ -59,7 +56,7 @@ export class AccountsStore {
 
   /** What a page shows for `accountId`: the device's label, an account's name, or the id when nothing names it. */
   labelFor(accountId: string): string {
-    if (accountId === LOCAL_PROFILE_USER_ID) return DEVICE_ACCOUNT_LABEL;
+    if (accountId === LOCAL_PROFILE_USER_ID) return LOCAL_ACCOUNT_LABEL;
     const known =
       this.signedInAccount(accountId) ??
       this.signedOutAccounts.find((account) => account.user_id === accountId) ??

@@ -42,11 +42,13 @@ from imbue.minds.desktop_client.mock_agent_creator_test import InFlightCreateAtt
 from imbue.minds.desktop_client.mock_agent_creator_test import make_in_flight_agent_creator
 from imbue.minds.desktop_client.mock_machine_operator_test import RecordingMachineOperator
 from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
+from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.shared_with_me_store import SharedAccessVerdict
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeStore
 from imbue.minds.desktop_client.sync_scheduler import InitialSyncState
 from imbue.minds.desktop_client.sync_scheduler import SyncLoopTiming
 from imbue.minds.desktop_client.sync_scheduler import WorkspaceSyncScheduler
+from imbue.minds.desktop_client.sync_scheduler import _IDENTITY_REFRESH_INTERVAL_SECONDS
 from imbue.minds.desktop_client.testing import decode_written_profile_snapshot
 from imbue.minds.desktop_client.testing import generate_test_ssh_public_key_line
 from imbue.minds.desktop_client.workspace_profile_writer import WorkspaceProfileWriter
@@ -384,6 +386,111 @@ def test_pass_pulls_and_pushes_the_settings_document_and_reports_a_pulled_change
     assert isinstance(pushed, dict)
     assert pushed["notifications_enabled"] is False
     assert change_signals == [True]
+
+
+class _IdentitySyncDevice(FrozenModel):
+    """A device whose sync pass refreshes its accounts' identities, with the signals the pass's hook received."""
+
+    scheduler: WorkspaceSyncScheduler
+    session_store: MultiAccountSessionStore
+    cli: FakeImbueCloudCli
+    change_signals: list[bool] = Field(description="One entry for each call of the scheduler's identity hook")
+
+
+def _make_identity_sync_device(tmp_path: Path, is_cli_given_to_the_scheduler: bool = True) -> _IdentitySyncDevice:
+    cli = make_fake_imbue_cloud_cli()
+    record_store, session_store = make_sync_test_device(tmp_path, f"identity-{uuid4().hex}", cli)
+    scheduler = WorkspaceSyncScheduler(
+        record_store=record_store,
+        session_store=session_store,
+        resolver=make_resolver_with_data(agents_json=json.dumps({"agents": []})),
+        imbue_cloud_cli=cli if is_cli_given_to_the_scheduler else None,
+    )
+    device = _IdentitySyncDevice(scheduler=scheduler, session_store=session_store, cli=cli, change_signals=[])
+    scheduler.on_account_identity_changed = lambda: device.change_signals.append(True)
+    return device
+
+
+def _let_the_identity_refresh_interval_pass(scheduler: WorkspaceSyncScheduler, user_id: str) -> None:
+    scheduler._last_identity_refresh_at_by_user_id[user_id] -= _IDENTITY_REFRESH_INTERVAL_SECONDS
+
+
+def test_pass_refreshes_each_accounts_identity_once_per_interval(tmp_path: Path) -> None:
+    device = _make_identity_sync_device(tmp_path)
+    first_user_id, second_user_id = uuid4().hex, uuid4().hex
+    first_email, second_email = f"first-{uuid4().hex}@example.com", f"second-{uuid4().hex}@example.com"
+    device.cli.add_account(user_id=first_user_id, email=first_email, display_name="First")
+    device.cli.add_account(user_id=second_user_id, email=second_email)
+
+    # Neither account was refreshed since launch, so the first pass refreshes both.
+    device.scheduler.run_one_pass()
+    refreshed_by_the_first_pass = list(device.cli.identity_refreshed_accounts)
+    device.scheduler.run_one_pass()
+    refreshed_by_the_second_pass = device.cli.identity_refreshed_accounts[len(refreshed_by_the_first_pass) :]
+    _let_the_identity_refresh_interval_pass(device.scheduler, second_user_id)
+    device.scheduler.run_one_pass()
+
+    assert sorted(refreshed_by_the_first_pass) == sorted([first_email, second_email])
+    assert refreshed_by_the_second_pass == []
+    # Only the account whose interval passed is refreshed again.
+    assert device.cli.identity_refreshed_accounts[len(refreshed_by_the_first_pass) :] == [second_email]
+    # Nothing differed at the connector, so the windows were told nothing.
+    assert device.change_signals == []
+
+
+def test_pass_takes_a_changed_identity_into_the_account_listing_and_calls_its_hook(tmp_path: Path) -> None:
+    device = _make_identity_sync_device(tmp_path)
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    picture_url = f"https://connector.example/users/{user_id}/profile-picture/abc"
+    device.cli.add_account(user_id=user_id, email=email, display_name="Alice")
+    # The listing is cached before the name changes at the connector.
+    assert [account.display_name for account in device.session_store.list_accounts()] == ["Alice"]
+    device.cli.identity_at_connector_by_email[email] = ("Alice Liddell", picture_url)
+
+    device.scheduler.run_one_pass()
+
+    assert device.change_signals == [True]
+    assert [
+        (account.display_name, account.profile_picture_url) for account in device.session_store.list_accounts()
+    ] == [("Alice Liddell", picture_url)]
+
+
+def test_a_failed_identity_refresh_is_not_tried_again_until_the_interval_has_passed(tmp_path: Path) -> None:
+    device = _make_identity_sync_device(tmp_path)
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    device.cli.add_account(user_id=user_id, email=email, display_name="Alice")
+    device.cli.identity_at_connector_by_email[email] = ("Alice Liddell", None)
+    device.cli.is_identity_refresh_failing = True
+
+    device.scheduler.run_one_pass()
+    # The connector answers again, but the failed attempt was stamped.
+    device.cli.is_identity_refresh_failing = False
+    device.scheduler.run_one_pass()
+
+    assert device.cli.identity_refreshed_accounts == [email]
+    assert device.change_signals == []
+    assert [account.display_name for account in device.session_store.list_accounts()] == ["Alice"]
+
+    _let_the_identity_refresh_interval_pass(device.scheduler, user_id)
+    device.scheduler.run_one_pass()
+
+    assert device.cli.identity_refreshed_accounts == [email, email]
+    assert device.change_signals == [True]
+    assert [account.display_name for account in device.session_store.list_accounts()] == ["Alice Liddell"]
+
+
+def test_pass_refreshes_no_identity_without_a_cli(tmp_path: Path) -> None:
+    device = _make_identity_sync_device(tmp_path, is_cli_given_to_the_scheduler=False)
+    email = f"user-{uuid4().hex}@example.com"
+    device.cli.add_account(user_id=uuid4().hex, email=email, display_name="Alice")
+    device.cli.identity_at_connector_by_email[email] = ("Alice Liddell", None)
+
+    device.scheduler.run_one_pass()
+
+    assert device.cli.identity_refreshed_accounts == []
+    assert device.change_signals == []
 
 
 def test_a_pulled_keybinding_is_materialized_into_the_workspace_snapshot_in_the_same_pass(tmp_path: Path) -> None:

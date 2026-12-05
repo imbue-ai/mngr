@@ -577,7 +577,7 @@ describe("NotificationsUiController feed actions", () => {
     expect(sendWorkspaceMessage).not.toHaveBeenCalled();
   });
 
-  it("reads a system event and lands on the backups page, or Settings' Accounts tab for an account-level one", () => {
+  it("reads a system event and lands on the backups page, or Settings' Account tab for an account-level one", () => {
     const routeSet = vi
       .spyOn(m.route, "set")
       .mockImplementation(() => undefined);
@@ -592,7 +592,7 @@ describe("NotificationsUiController feed actions", () => {
       1,
       "/workspace/agent-aa11/backups",
     );
-    expect(routeSet).toHaveBeenNthCalledWith(2, "/settings", { tab: "accounts", account: "user-1" });
+    expect(routeSet).toHaveBeenNthCalledWith(2, "/settings", { tab: "account", account: "user-1" });
   });
 
   it("clears one entry (retiring its flash) and clears everything", () => {
@@ -891,7 +891,7 @@ describe("NotificationGestures.openChat and .openSystemEvent", () => {
     expect(routeSet).not.toHaveBeenCalled();
   });
 
-  it("lands a workspace event on its backups page and an account event on Settings' Accounts tab", () => {
+  it("lands a workspace event on its backups page and an account event on Settings' Account tab", () => {
     const gestures = new NotificationGestures(
       gestureContext({ toAgentScopedId: () => "agent-aa11" }),
     );
@@ -906,7 +906,7 @@ describe("NotificationGestures.openChat and .openSystemEvent", () => {
     );
     // Settings floats over this window, so it carries the window's account.
     expect(routeSet).toHaveBeenNthCalledWith(2, "/settings", {
-      tab: "accounts",
+      tab: "account",
       account: "user-1",
     });
   });
@@ -923,7 +923,7 @@ describe("NotificationGestures.openChat and .openSystemEvent", () => {
     gestures.openClientPermissions("agent-aa11");
 
     expect(routeSet.mock.calls).toEqual([
-      ["/settings", { tab: "accounts" }],
+      ["/settings", { tab: "account" }],
       [
         "/settings",
         { workspace: "agent-aa11", tab: "workspace", group: "permissions", perm_section: "client-permissions" },

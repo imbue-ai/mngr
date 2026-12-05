@@ -1024,7 +1024,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                           "type-helper text-tertiary truncate max-w-[260px]",
                       },
                       model.selectedAccountEmail() ||
-                        (capabilities.hasDeviceAccount ? "No account (this device only)" : ""),
+                        (capabilities.hasDeviceAccount ? "Local account (this device only)" : ""),
                     ),
                     !model.isAdvancedOpen
                       ? m(

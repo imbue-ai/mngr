@@ -5,7 +5,6 @@ import { errorDialogs } from "../../models/errorDialog";
 import { onboardingProgress } from "../../models/onboarding";
 import { webLogin } from "../../models/webLogin";
 import type { UiAccountEntry } from "../../platform/feed/messages";
-import type { UiConnectionEntry } from "../../generated/ui";
 import type { AnyVnode, SentRequest } from "../../testing";
 import {
   accountEntry,
@@ -13,7 +12,6 @@ import {
   allText,
   attrsOf,
   byId,
-  classesOf,
   collectVnodes,
   jsonResponse,
   recordingFetch,
@@ -31,8 +29,17 @@ import {
   otherAccountsWithWorkspaces,
   shouldRedirectToStartFlow,
 } from "./LandingPage";
-import { initLandingPage, initPageOnAlicesHub, SETTLED_LANDING_EXTRAS } from "./LandingPage.testing";
-import { BTN_VARIANTS } from "../components/constants";
+import { ALICE, initLandingPage, initPageOnAlicesHub, SETTLED_LANDING_EXTRAS } from "./LandingPage.testing";
+import { CloudAccountsModal } from "./create/CloudAccountsModal";
+import { AccountProviders, ComputerProviders } from "./settings/Providers";
+import {
+  accountProvidersEntry,
+  deviceProviderEntriesWithLimaFailed,
+  erroredConnectionEntry,
+  localProvidersEntry,
+  profileMissingConnectionEntry,
+  providersMessage,
+} from "./settings/Providers.testing";
 
 
 afterEach(() => {
@@ -61,13 +68,13 @@ describe("otherAccountsWithWorkspaces", () => {
   const BOB = accountEntry({ user_id: "user-bob", email: "bob@example.com", display_name: "Bob" });
   const GONE = accountEntry({ user_id: "user-gone", email: "gone@example.com" });
 
-  it("lists every other account with workspaces, signed in, signed out, then the device, and skips the window's own", () => {
+  it("lists every other account with workspaces, signed in, signed out, then the local account, and skips the window's own", () => {
     const counts = { "user-alice": 4, "user-bob": 0, "user-gone": 1, local: 2 };
 
     expect(otherAccountsWithWorkspaces("user-bob", counts, [ALICE, BOB], [GONE])).toEqual([
       { accountId: "user-alice", label: "alice@example.com", workspaceCount: 4 },
       { accountId: "user-gone", label: "gone@example.com", workspaceCount: 1 },
-      { accountId: "local", label: "This device", workspaceCount: 2 },
+      { accountId: "local", label: "Local account", workspaceCount: 2 },
     ]);
     expect(otherAccountsWithWorkspaces("local", counts, [ALICE, BOB], [GONE]).map((other) => other.accountId)).toEqual([
       "user-alice",
@@ -188,7 +195,7 @@ describe("the notice of a master password removed elsewhere", () => {
     master_password_removed_account_emails: ["alice@example.com"],
   };
 
-  it("names the window's account, asks for no password, and opens that account's card in the settings", async () => {
+  it("names the window's account, asks for no password, and opens Settings' Account tab", async () => {
     const { view, shell } = initPageOnAlicesHub({ fetchImpl: () => Promise.resolve(jsonResponse(aliceRemoved)) });
     const openSettings = vi.spyOn(shell, "openSettings").mockImplementation(() => undefined);
     await settle();
@@ -199,7 +206,7 @@ describe("the notice of a master password removed elsewhere", () => {
 
     (attrsOf(required(byId(rendered, "master-password-removed-review-btn"))).onclick as () => void)();
 
-    expect(openSettings).toHaveBeenCalledWith({ tab: "accounts", settings_account: "user-alice" });
+    expect(openSettings).toHaveBeenCalledWith({ tab: "account" });
   });
 });
 
@@ -499,355 +506,40 @@ describe("a Start that fails", () => {
   });
 });
 
-describe("the providers panel", () => {
-  const ERRORED_CONNECTION = {
-    id: "conn-1",
-    instance: "aws_" + "1".repeat(32),
-    backend: "aws",
-    backend_label: "AWS",
-    alias: "team aws",
-    identifier: "work",
-    placement: {},
-    status: "ERROR" as const,
-    error_type: "ProviderNotAuthorizedError",
-    error_message: "The SSO session for profile 'work' has expired",
-    remediation: "run `aws sso login --profile work`",
-    workspace_count: 0,
-  };
-
-  const SPARE_CONNECTION = {
-    ...ERRORED_CONNECTION,
-    id: "conn-2",
-    instance: "aws_" + "2".repeat(32),
-    status: "OK" as const,
-    error_type: null,
-    error_message: null,
-    remediation: null,
-    alias: "spare",
-  };
-
-  function drawOpenPanel(
-    fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,
-    connections: UiConnectionEntry[] = [ERRORED_CONNECTION, SPARE_CONNECTION],
-  ) {
-    const shell = updatesShell({}, false);
-    shell.stores.providers.applyProvidersMessage({
-      type: "providers",
-      accounts: [
-        {
-          user_id: "local",
-          email: "",
-          state: "SIGNED_IN",
-          is_connection_owner_eligible: true,
-          imbue_cloud: null,
-          connections,
-        },
-      ],
-      device_providers: [
-        { name: "lima", backend: null, status: "ERROR", error_type: "DiscoveryError", error_message: "limactl list timed out" },
-      ],
-      last_event_at: null,
-      last_full_snapshot_at: null,
-    });
-    shell.accountId = "local";
-    const { view } = initLandingPage(fetchImpl as (url: string) => Promise<Response>);
-    const header = collectVnodes(byId(view(), "landing-providers")).find((vnode) => vnode.tag === "button");
-    (attrsOf(header!).onclick as () => void)();
-    return { view, header: () => collectVnodes(byId(view(), "landing-providers")).find((vnode) => vnode.tag === "button") };
-  }
-
-  /** The connection row for `instance`, drawn the way the reader sees it. */
-  function connectionRowFor(root: m.Children, instance: string): unknown {
-    return renderDeep(
-      withAttr(root, "data-connection-instance").find(
-        (row) => attrsOf(row)["data-connection-instance"] === instance,
-      ),
-    );
-  }
-
-  function deviceRowFor(root: m.Children, name: string): unknown {
-    return renderDeep(
-      withAttr(root, "data-provider-name").find(
-        (row) => attrsOf(row)["data-provider-name"] === name,
-      ),
-    );
-  }
-
-  const PROFILE_MISSING_CONNECTION = {
-    ...ERRORED_CONNECTION,
-    id: "conn-3",
-    instance: "aws_" + "3".repeat(32),
-    status: "PROFILE_MISSING" as const,
-    error_type: "ProviderCredentialSourceMissingError",
-    error_message: "AWS profile 'home' is not configured on this machine",
-    remediation: "run `aws configure --profile home`",
-  };
-
-  it("offers a report on a failed check's row, but not on a login to set up, whose own Check again is the next step", () => {
-    const profileMissing = PROFILE_MISSING_CONNECTION;
-    const { view } = drawOpenPanel(
-      recordingFetch(() => Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS))).fetchImpl,
-      [ERRORED_CONNECTION, profileMissing],
-    );
-    const root = view();
-
-    expect(
-      allText(connectionRowFor(root, ERRORED_CONNECTION.instance)),
-    ).toContain("Report a bug");
-    expect(allText(deviceRowFor(root, "lima"))).toContain("Report a bug");
-    const setupRow = connectionRowFor(root, profileMissing.instance);
-    const setupNotice = allText(
-      byId(setupRow, `connection-problem-${profileMissing.instance}`),
-    );
-    expect(setupNotice).toContain("not set up on this computer");
-    expect(setupNotice).toContain("Check again");
-    expect(allText(setupRow)).not.toContain("Report a bug");
-  });
-
-  it.each([
-    ["a login to set up", PROFILE_MISSING_CONNECTION, ["Check again"]],
-    ["a failed check", ERRORED_CONNECTION, ["Check again", "Report a bug"]],
-  ])("offers %s a Check again that waits on the login, and checks the connection again", (_, connection, labels) => {
-    const { instance } = connection;
+describe("the home page and the providers", () => {
+  it("draws no providers panel, count, notice or link, even while a provider and a connection need attention", () => {
     const { fetchImpl, requests } = recordingFetch(() => Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS)));
-    const { view } = drawOpenPanel(fetchImpl, [connection]);
-    const noticeButtons = () =>
-      collectVnodes(byId(connectionRowFor(view(), instance), `connection-problem-${instance}`)).filter(
-        (vnode) => vnode.tag === "button",
-      );
-
-    expect(
-      noticeButtons()
-        .map(allText)
-        .filter((label) => !label.includes("See details")),
-    ).toEqual(labels);
-    // Both rows ask the user to run a login first; Check again only confirms
-    // it, so nothing here is the dark button.
-    expect(
-      noticeButtons()
-        .filter((button) => classesOf(button).includes(BTN_VARIANTS.primary))
-        .map(allText),
-    ).toEqual([]);
-
-    const checkAgain = byId(noticeButtons(), `connection-recheck-${instance}`);
-    (attrsOf(checkAgain!).onclick as () => void)();
-
-    expect(requests).toContain(`/api/v1/desktop/cloud-accounts/${instance}/recheck`);
-    expect(attrsOf(byId(noticeButtons(), `connection-recheck-${instance}`)!).disabled).toBe(true);
-  });
-
-  it("counts the rows needing attention in the header, leads each row with the provider's reason, and keeps the raw error behind See details", () => {
-    const { view, header } = drawOpenPanel(recordingFetch(() => Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS))).fetchImpl);
-    const root = view();
-
-    expect(allText(header())).toContain("3 providers, 2 need attention");
-    const connectionRow = allText(
-      connectionRowFor(root, ERRORED_CONNECTION.instance),
+    const { shell, view } = initPageOnAlicesHub({ fetchImpl });
+    shell.stores.providers.applyProvidersMessage(
+      providersMessage({
+        accounts: [
+          accountProvidersEntry({ user_id: ALICE.user_id, email: ALICE.email, connections: [erroredConnectionEntry()] }),
+          localProvidersEntry([profileMissingConnectionEntry()]),
+        ],
+        device_providers: deviceProviderEntriesWithLimaFailed(),
+      }),
     );
-    expect(connectionRow).toContain(
-      "The SSO session for profile 'work' has expired.",
-    );
-    // The fix is set apart and the command it names is set as code, so
-    // neither the asterisks nor the backticks are text on screen.
-    expect(connectionRow).toContain("To fix it,");
-    expect(connectionRow).toContain("aws sso login --profile work");
-    expect(connectionRow).not.toContain("`aws sso login");
-    expect(connectionRow).not.toContain("*run");
-    expect(connectionRow).not.toContain("ProviderNotAuthorizedError");
-    const deviceRow = allText(deviceRowFor(root, "lima"));
-    expect(deviceRow).toContain("limactl list timed out.");
-    expect(deviceRow).not.toContain("DiscoveryError");
-    const notices = withAttr(byId(root, "landing-providers"), "error").map(
-      (vnode) => attrsOf(vnode).error as { details: string },
-    );
-    expect(notices.map((error) => error.details)).toEqual([
-      "ProviderNotAuthorizedError: The SSO session for profile 'work' has expired",
-      "DiscoveryError: limactl list timed out",
-    ]);
-  });
 
-  it("shows a refused removal's own sentence in the styled dialog and lets the row be removed again", async () => {
-    vi.stubGlobal("window", { confirm: () => true });
-    const refusal = "This connection still has 1 active workspace. Remove it first, then remove the connection.";
-    const fetchImpl = (url: string, init?: RequestInit): Promise<Response> =>
-      Promise.resolve(
-        init?.method === "DELETE" ? jsonResponse({ error: refusal, code: "connection_in_use" }, 409) : jsonResponse(SETTLED_LANDING_EXTRAS),
-      );
-    const dialogs = withDialogHost();
-    try {
-      const { view } = drawOpenPanel(fetchImpl);
-      const removeButton = () =>
-        collectVnodes(connectionRowFor(view(), ERRORED_CONNECTION.instance)).find(
-          (vnode) => vnode.tag === "button" && allText(vnode) === "Remove",
-        );
+    const page = view();
+    const drawn = renderDeep(page);
 
-      (attrsOf(removeButton()!).onclick as () => void)();
-      expect(attrsOf(removeButton()!).disabled).toBe(true);
-      await vi.waitFor(() => expect(dialogs.current()).not.toBeNull());
-
-      expect(dialogs.current()?.error.message).toBe(refusal);
-      expect(dialogs.current()?.error.details).toContain("HTTP 409");
-      expect(attrsOf(removeButton()!).disabled).toBe(false);
-    } finally {
-      dialogs.release();
+    expect(byId(drawn, "landing-providers")).toBeUndefined();
+    expect(byId(drawn, "account-providers")).toBeUndefined();
+    expect(byId(drawn, "computer-providers")).toBeUndefined();
+    for (const hook of ["data-provider-name", "data-connection-instance", "data-account-section"]) {
+      expect(withAttr(drawn, hook), hook).toEqual([]);
     }
-  });
-
-  it("says in the styled dialog that the connection form couldn't open, with the failed request behind See details", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const fetchImpl = (url: string): Promise<Response> =>
-      Promise.resolve(url.includes("form-defaults") ? jsonResponse({ error: "boom" }, 500) : jsonResponse(SETTLED_LANDING_EXTRAS));
-    const dialogs = withDialogHost();
-    try {
-      const { view } = drawOpenPanel(fetchImpl);
-      const addButton = collectVnodes(byId(view(), "landing-providers")).find(
-        (vnode) => allText(vnode) === "Add connection" && typeof attrsOf(vnode).onclick === "function",
-      );
-
-      (attrsOf(addButton!).onclick as () => void)();
-      await vi.waitFor(() => expect(dialogs.current()).not.toBeNull());
-
-      expect(dialogs.current()?.title).toBe("Couldn't open the connection form");
-      expect(dialogs.current()?.error.message).toBe(
-        "Try again. If this persists, report a bug.",
-      );
-      expect(dialogs.current()?.error.details).toContain("failed (500)");
-    } finally {
-      dialogs.release();
+    for (const component of [AccountProviders, ComputerProviders, CloudAccountsModal]) {
+      expect(collectVnodes(page).some((vnode) => vnode.tag === component)).toBe(false);
     }
+    const text = allText(drawn);
+    expect(text).not.toMatch(/providers?\b/i);
+    expect(text).not.toContain("need attention");
+    expect(text).not.toContain("needs attention");
+    expect(text).not.toContain("Add connection");
+    expect(text).not.toContain("limactl list timed out");
+    expect(text).not.toContain("The SSO session for profile 'work' has expired");
+    // Nothing of the connection form is read for a page that offers none.
+    expect(requests.filter((url) => url.includes("form-defaults") || url.includes("cloud-accounts"))).toEqual([]);
   });
-});
-
-describe("the providers panel's connection actions", () => {
-  const ALICE = accountEntry({ user_id: "user-alice", email: "alice@example.com" });
-  const CONNECTION: UiConnectionEntry = {
-    id: "conn-1",
-    instance: "modal_" + "0".repeat(32),
-    backend: "modal",
-    backend_label: "Modal",
-    alias: "team modal",
-    identifier: "ak…1234",
-    placement: {},
-    status: "PROFILE_MISSING",
-    workspace_count: 0,
-  };
-
-  afterEach(() => {
-    while (errorDialogs.current !== null) errorDialogs.dismiss();
-    errorDialogs.detachHost();
-  });
-
-  /** Alice's hub with her one connection listed and the providers panel open; `answer` serves the connection routes. */
-  function openPanel(answer: () => Response): () => m.Vnode {
-    errorDialogs.attachHost();
-    const shell = updatesShell({}, false);
-    shell.stores.accounts.applyAccountsMessage(accountsMessage([ALICE], ALICE.user_id));
-    shell.accountId = ALICE.user_id;
-    shell.stores.providers.applyProvidersMessage({
-      type: "providers",
-      accounts: [
-        {
-          user_id: ALICE.user_id,
-          email: ALICE.email,
-          state: "SIGNED_IN",
-          is_connection_owner_eligible: true,
-          imbue_cloud: null,
-          connections: [CONNECTION],
-        },
-      ],
-      device_providers: [],
-      last_event_at: null,
-      last_full_snapshot_at: null,
-    });
-    const { view } = initLandingPage(() => Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS)));
-    vi.stubGlobal("fetch", (url: string) =>
-      Promise.resolve(url.includes("/cloud-accounts/") ? answer() : jsonResponse(SETTLED_LANDING_EXTRAS)),
-    );
-    const toggle = collectVnodes(byId(view(), "landing-providers")).find((node) => node.tag === "button");
-    (attrsOf(toggle!).onclick as () => void)();
-    return view;
-  }
-
-  /** Press the row's button labelled `label`; the row's notice draws its actions only once rendered. */
-  function press(view: () => m.Vnode, label: string): void {
-    const button = collectVnodes(renderDeep(view())).find(
-      (node) => node.tag === "button" && allText(node) === label && attrsOf(node).onclick,
-    );
-    (attrsOf(button!).onclick as () => void)();
-  }
-
-  it("tells a re-check the app refused in the styled dialog, with the answer behind See details", async () => {
-    const alert = vi.fn();
-    vi.stubGlobal("window", { alert });
-    const view = openPanel(() => jsonResponse({ error: `Unknown cloud account '${CONNECTION.instance}'.` }, 404));
-
-    press(view, "Check again");
-
-    await vi.waitFor(() => expect(errorDialogs.current).not.toBeNull());
-    expect(errorDialogs.current?.title).toBe("Couldn't check team modal again");
-    expect(errorDialogs.current?.error).toEqual({
-      message: "Try again. If this persists, report a bug.",
-      details: `HTTP 404\nUnknown cloud account '${CONNECTION.instance}'.`,
-    });
-    expect(alert).not.toHaveBeenCalled();
-  });
-
-  it("says why a connection still in use can't be removed, in the route's words", async () => {
-    vi.stubGlobal("window", { confirm: () => true });
-    const inUse = "A workspace is still on this connection. Remove it first, then try again.";
-    const view = openPanel(() => jsonResponse({ error: inUse, code: "connection_in_use" }, 409));
-
-    press(view, "Remove");
-
-    await vi.waitFor(() => expect(errorDialogs.current).not.toBeNull());
-    expect(errorDialogs.current?.error.message).toBe(inUse);
-    expect(errorDialogs.current?.error.details).toContain("HTTP 409");
-  });
-
-  it("says to update Imbue Studio when a newer version wrote the connection", async () => {
-    vi.stubGlobal("window", { confirm: () => true });
-    const tooNew = "This connection was added by a newer version of the app; update the app to manage it.";
-    const view = openPanel(() => jsonResponse({ error: tooNew, code: "connection_too_new" }, 409));
-
-    press(view, "Remove");
-
-    await vi.waitFor(() => expect(errorDialogs.current).not.toBeNull());
-    expect(errorDialogs.current?.title).toBe("Couldn't remove team modal");
-    expect(errorDialogs.current?.error.message).toBe(
-      "A newer version of Imbue Studio added team modal, so this version can't remove it. " +
-        "*Update Imbue Studio, then try again.*",
-    );
-    expect(errorDialogs.current?.error.details).toContain(tooNew);
-  });
-
-  it("names the connection for any other refused removal, keeping the server's text behind See details", async () => {
-    vi.stubGlobal("window", { confirm: () => true });
-    const view = openPanel(() => jsonResponse({ error: "Could not write the provider settings." }, 500));
-
-    press(view, "Remove");
-
-    await vi.waitFor(() => expect(errorDialogs.current).not.toBeNull());
-    expect(errorDialogs.current?.title).toBe("Couldn't remove team modal");
-    expect(errorDialogs.current?.error).toEqual({
-      message: "Try again. If this persists, report a bug.",
-      details: "HTTP 500\nCould not write the provider settings.",
-    });
-  });
-
-  it.each(["Check again", "Remove"])(
-    "keeps the app-wide 500's plain text behind See details when %s fails",
-    async (label) => {
-      vi.stubGlobal("window", { confirm: () => true });
-      const view = openPanel(() => new Response("Internal Server Error: OSError('disk full')", { status: 500 }));
-
-      press(view, label);
-
-      await vi.waitFor(() => expect(errorDialogs.current).not.toBeNull());
-      expect(errorDialogs.current?.title).toMatch(/^Couldn't (check|remove) team modal/);
-      expect(errorDialogs.current?.error.message).toBe(
-        "Try again. If this persists, report a bug.",
-      );
-      expect(errorDialogs.current?.error.details).toBe("HTTP 500\nInternal Server Error: OSError('disk full')");
-    },
-  );
 });

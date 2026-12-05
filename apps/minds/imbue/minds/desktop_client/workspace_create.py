@@ -606,7 +606,7 @@ CREATE_ERROR_CODE_MASTER_PASSWORD_REQUIRED: Final[str] = "master_password_requir
 MASTER_PASSWORD_REQUIRED_FOR_CREATE_MESSAGE: Final[str] = (
     "The backups of a workspace that is not on Imbue Cloud, such as one on this computer, can be restored "
     "from another computer only if its account has a master password, and this account has none. "
-    "The user sets one in Imbue Studio under Settings > Accounts, in this account's card, or declines by "
+    "The user sets one in Imbue Studio under Settings > Account, in a window of this account, or declines by "
     "creating such a workspace themselves once, in the app. "
     "A create with backups off (backup_provider CONFIGURE_LATER) or on Imbue Cloud (launch_mode IMBUE_CLOUD) "
     "needs no answer."
@@ -635,7 +635,7 @@ OWN_STORAGE_NEEDS_MASTER_PASSWORD_FOR_CREATE_MESSAGE: Final[str] = (
     "The backups of a workspace on Imbue Cloud can go to storage of the user's own only if its account has a "
     "master password, and this account has none: the copy of that storage's keys kept with the account would "
     "be readable by Imbue. "
-    "The user sets one in Imbue Studio under Settings > Accounts, in this account's card. "
+    "The user sets one in Imbue Studio under Settings > Account, in a window of this account. "
     "A create that backs up to Imbue Studio's storage (backup_provider IMBUE_CLOUD), or with backups off "
     "(backup_provider CONFIGURE_LATER), needs none."
 )

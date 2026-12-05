@@ -4,14 +4,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from flask import Flask
 from flask.testing import FlaskClient
 from pydantic import AnyUrl
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.config.data_types import ClientEnvConfig
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
 from imbue.minds.desktop_client.backup_trim import BackupTrimState
 from imbue.minds.desktop_client.backup_trim import BackupTrimStatus
+from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
+from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
+from imbue.minds.desktop_client.conftest import make_session_store_for_test
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudAuthAccount
 from imbue.minds.desktop_client.latchkey.testing import build_latchkey_access
 from imbue.minds.desktop_client.minds_config import AutoUpdatePromptDecision
 from imbue.minds.desktop_client.minds_config import DEFAULT_UPDATE_WINDOW
@@ -22,6 +28,10 @@ from imbue.minds.desktop_client.sign_in_browser import InstalledBrowser
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.testing import RecordingNotificationDispatcher
 from imbue.minds.desktop_client.testing import WriteCountingMindsConfig
+from imbue.minds.desktop_client.testing import await_ui_channel_frame
+from imbue.minds.desktop_client.testing import drain_ui_channel_frames
+from imbue.minds.desktop_client.testing import register_ui_window
+from imbue.minds.desktop_client.testing import running_ui_publisher
 from imbue.minds.desktop_client.ui_api_settings import compute_error_reporting_version
 from imbue.minds.desktop_client.ui_api_settings import compute_notification_style_version
 from imbue.minds.desktop_client.ui_api_settings import compute_remote_execution_version
@@ -677,6 +687,140 @@ def test_account_plan_context_resolves_the_privacy_policy_url_from_the_client_en
     )
     payload = json.loads(client.get("/ui/api/accounts/user-123/plan-context").data)
     assert payload["privacy_policy_url"] == "https://accounts.example.com/privacy-policy"
+
+
+_IDENTITY_USER_ID = "user-identity-5521"
+_IDENTITY_EMAIL = "identity-5521@example.com"
+_IDENTITY_REFRESH_URL = f"/ui/api/accounts/{_IDENTITY_USER_ID}/identity/refresh"
+_IDENTITY_PICTURE_URL = f"https://connector.example/users/{_IDENTITY_USER_ID}/profile-picture/abc"
+
+
+def _build_identity_client(
+    tmp_path: Path, is_authenticated: bool = True
+) -> tuple[FlaskClient, Flask, FakeImbueCloudCli]:
+    """A client over an app with one signed-in account, named Alice and with no picture."""
+    cli = make_fake_imbue_cloud_cli()
+    cli.add_account(user_id=_IDENTITY_USER_ID, email=_IDENTITY_EMAIL, display_name="Alice")
+    client, app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=is_authenticated,
+        imbue_cloud_cli=cli,
+        session_store=make_session_store_for_test(tmp_path / "session-store", cli),
+    )
+    return client, app, cli
+
+
+def _listed_display_names(app: Flask) -> list[str | None]:
+    session_store = get_state(app).session_store
+    assert session_store is not None
+    return [account.display_name for account in session_store.list_accounts()]
+
+
+def test_identity_refresh_requires_authentication(tmp_path: Path) -> None:
+    client, _app, cli = _build_identity_client(tmp_path, is_authenticated=False)
+
+    response = client.post(_IDENTITY_REFRESH_URL)
+
+    assert response.status_code == 401
+    assert cli.identity_refreshed_accounts == []
+
+
+def test_identity_refresh_answers_a_changed_identity_and_sends_the_accounts_frame_to_the_windows(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    client, app, cli = _build_identity_client(tmp_path)
+    publisher, client_queue = register_ui_window(app, _IDENTITY_USER_ID)
+    # The frames a window holds before the edit, which also fills the identity cache.
+    publisher.publish_now()
+    frames_before = [frame for frame in drain_ui_channel_frames(client_queue) if frame["type"] == "accounts"]
+    cli.identity_at_connector_by_email[_IDENTITY_EMAIL] = ("Alice Liddell", _IDENTITY_PICTURE_URL)
+
+    with running_ui_publisher(publisher, root_concurrency_group):
+        response = client.post(_IDENTITY_REFRESH_URL)
+        frame_after = await_ui_channel_frame(client_queue, "accounts")
+
+    assert response.status_code == 200
+    assert json.loads(response.data) == {
+        "display_name": "Alice Liddell",
+        "profile_picture_url": _IDENTITY_PICTURE_URL,
+    }
+    assert cli.identity_refreshed_accounts == [_IDENTITY_EMAIL]
+    assert [(entry["display_name"], entry["profile_picture_url"]) for entry in frames_before[-1]["accounts"]] == [
+        ("Alice", "")
+    ]
+    assert [(entry["display_name"], entry["profile_picture_url"]) for entry in frame_after["accounts"]] == [
+        ("Alice Liddell", _IDENTITY_PICTURE_URL)
+    ]
+
+
+def test_identity_refresh_answers_an_unchanged_identity_and_keeps_the_identity_cache(tmp_path: Path) -> None:
+    client, app, cli = _build_identity_client(tmp_path)
+
+    response = client.post(_IDENTITY_REFRESH_URL)
+
+    assert response.status_code == 200
+    assert json.loads(response.data) == {"display_name": "Alice", "profile_picture_url": ""}
+    assert cli.identity_refreshed_accounts == [_IDENTITY_EMAIL]
+    # A rename the store was told nothing of stays unseen: the cached listing was not dropped.
+    cli.set_accounts([ImbueCloudAuthAccount(user_id=_IDENTITY_USER_ID, email=_IDENTITY_EMAIL, display_name="Renamed")])
+    assert _listed_display_names(app) == ["Alice"]
+
+
+def test_identity_refresh_refuses_an_account_that_is_not_signed_in(tmp_path: Path) -> None:
+    client, _app, cli = _build_identity_client(tmp_path)
+
+    response = client.post("/ui/api/accounts/user-nobody-5521/identity/refresh")
+
+    assert response.status_code == 404
+    assert json.loads(response.data) == {"error": "No signed-in account has that id"}
+    assert cli.identity_refreshed_accounts == []
+
+
+def test_identity_refresh_does_not_call_an_account_signed_out_when_the_accounts_could_not_be_listed(
+    tmp_path: Path,
+) -> None:
+    client, _app, cli = _build_identity_client(tmp_path)
+    cli.is_auth_list_failing = True
+
+    response = client.post(_IDENTITY_REFRESH_URL)
+
+    assert response.status_code == 503
+    assert json.loads(response.data) == {
+        "error": "Couldn't check which accounts are signed in. Try again in a moment."
+    }
+    assert cli.identity_refreshed_accounts == []
+
+
+def test_identity_refresh_is_unavailable_on_an_app_with_no_imbue_cloud(tmp_path: Path) -> None:
+    client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=True)
+
+    response = client.post(_IDENTITY_REFRESH_URL)
+
+    assert response.status_code == 503
+    assert json.loads(response.data) == {"error": "Imbue Cloud is not configured on this app"}
+
+
+def test_identity_refresh_answers_a_plugin_failure_with_its_sentence_and_changes_nothing(tmp_path: Path) -> None:
+    client, app, cli = _build_identity_client(tmp_path)
+    cli.identity_at_connector_by_email[_IDENTITY_EMAIL] = ("Alice Liddell", _IDENTITY_PICTURE_URL)
+    cli.is_identity_refresh_failing = True
+
+    response = client.post(_IDENTITY_REFRESH_URL)
+
+    assert response.status_code == 502
+    assert json.loads(response.data) == {"error": "auth refresh-identity failed: fake identity refresh failure"}
+    # The cached listing was not dropped, so a rename the store was told nothing of stays unseen.
+    cli.set_accounts([ImbueCloudAuthAccount(user_id=_IDENTITY_USER_ID, email=_IDENTITY_EMAIL, display_name="Renamed")])
+    assert _listed_display_names(app) == ["Alice"]
+
+
+def test_identity_refresh_is_not_served_to_a_get(tmp_path: Path) -> None:
+    client, _app, cli = _build_identity_client(tmp_path)
+
+    response = client.get(_IDENTITY_REFRESH_URL)
+
+    assert response.status_code == 405
+    assert cli.identity_refreshed_accounts == []
 
 
 def test_ai_keys_context_requires_authentication(tmp_path: Path) -> None:

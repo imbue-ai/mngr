@@ -46,6 +46,7 @@ from imbue.minds.desktop_client.account_settings_store import SETTINGS_UNREADABL
 from imbue.minds.desktop_client.ai_keys import resolve_workspace_account
 from imbue.minds.desktop_client.backup_trim import BackupTrimStatus
 from imbue.minds.desktop_client.connections.primitives import LOCAL_PROFILE_USER_ID
+from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.latchkey.latchkey_access import LatchkeyAccess
 from imbue.minds.desktop_client.minds_config import AutoUpdatePromptDecision
 from imbue.minds.desktop_client.minds_config import MindsConfig
@@ -231,6 +232,13 @@ class UiAccountPlanContext(FrozenModel):
     privacy_policy_url: str = Field(
         description="The tier's privacy-policy page (for the plan selector's Learn-more link); '' when unknown"
     )
+
+
+class UiAccountIdentity(FrozenModel):
+    """An account's name and picture as its session holds them once an identity refresh is done."""
+
+    display_name: str = Field(description="The account's display name; empty when it has none")
+    profile_picture_url: str = Field(description="Public URL of the account's profile picture; empty when it has none")
 
 
 class UiAiKeysContext(FrozenModel):
@@ -765,6 +773,42 @@ def _handle_account_plan_context(user_id: str) -> Response:
     )
 
 
+def _handle_account_identity_refresh(user_id: str) -> Response:
+    """POST /ui/api/accounts/<user_id>/identity/refresh: read a signed-in account's name and picture again.
+
+    The page asks for this after it changes either at the connector, since
+    the account's session holds what they were at sign-in. A changed identity
+    reaches every window through the accounts frame.
+    """
+    if not is_ui_request_authenticated():
+        return _unauthenticated_response()
+    state = get_state()
+    session_store = state.session_store
+    imbue_cloud_cli = state.imbue_cloud_cli
+    if session_store is None or imbue_cloud_cli is None:
+        return _error_response("Imbue Cloud is not configured on this app", 503)
+    email = session_store.get_account_email(user_id)
+    if email is None and session_store.is_last_identity_read_failed:
+        return _error_response("Couldn't check which accounts are signed in. Try again in a moment.", 503)
+    if email is None:
+        return _error_response("No signed-in account has that id", 404)
+    try:
+        refreshed = imbue_cloud_cli.auth_refresh_identity(email)
+    except ImbueCloudCliError as e:
+        logger.debug("Could not refresh the identity of account {}: {}", user_id[:8], e)
+        return _error_response(str(e), 502)
+    if refreshed.is_changed:
+        session_store.invalidate_identity_cache()
+        if state.ui_publisher is not None:
+            state.ui_publisher.notify_change()
+    return _json_response(
+        UiAccountIdentity(
+            display_name=refreshed.display_name or "",
+            profile_picture_url=refreshed.profile_picture_url or "",
+        )
+    )
+
+
 def _handle_ai_keys_context() -> Response:
     """GET /ui/api/ai-keys?workspace=<workspace_id>: context for the mint page.
 
@@ -839,4 +883,7 @@ def register_settings_routes(blueprint: Blueprint) -> None:
         "/api/settings/browser-import/offered", view_func=_handle_browser_import_offered, methods=["POST"]
     )
     blueprint.add_url_rule("/api/accounts/<user_id>/plan-context", view_func=_handle_account_plan_context)
+    blueprint.add_url_rule(
+        "/api/accounts/<user_id>/identity/refresh", view_func=_handle_account_identity_refresh, methods=["POST"]
+    )
     blueprint.add_url_rule("/api/ai-keys", view_func=_handle_ai_keys_context)

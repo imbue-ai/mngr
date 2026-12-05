@@ -95,6 +95,7 @@ from imbue.minds.desktop_client.system_interface_health import AgentHealth
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.testing import SIGNED_IN_ACCOUNT_DIR
 from imbue.minds.desktop_client.testing import StaticPendingRequests
+from imbue.minds.desktop_client.testing import await_ui_channel_frame
 from imbue.minds.desktop_client.testing import blocking_release_wait_body
 from imbue.minds.desktop_client.testing import build_resolver_with_system_services
 from imbue.minds.desktop_client.testing import create_predefined_permission_request
@@ -106,6 +107,8 @@ from imbue.minds.desktop_client.testing import install_stub_mngr_on_path
 from imbue.minds.desktop_client.testing import make_backdated_session_cookie
 from imbue.minds.desktop_client.testing import ready_machine_launch_stdout
 from imbue.minds.desktop_client.testing import record_provider_discovery_error
+from imbue.minds.desktop_client.testing import register_ui_window
+from imbue.minds.desktop_client.testing import running_ui_publisher
 from imbue.minds.desktop_client.testing import session_cookie_morsel_from_response
 from imbue.minds.desktop_client.testing import skill_chat_launch_stdout
 from imbue.minds.desktop_client.testing import tamper_session_cookie_signed_content
@@ -116,7 +119,6 @@ from imbue.minds.desktop_client.testing import write_stub_mngr
 from imbue.minds.desktop_client.ui_api_inbox import displayable_pending_requests
 from imbue.minds.desktop_client.ui_api_inbox import workspaces_of_requests
 from imbue.minds.desktop_client.ui_models import ErrorRemedy
-from imbue.minds.desktop_client.ui_models import UiClientStateMessage
 from imbue.minds.desktop_client.workspace_install_settings_store import WorkspaceInstallSettingsStore
 from imbue.minds.desktop_client.workspace_record_store import RECORD_STATE_ACTIVE
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
@@ -383,7 +385,7 @@ def test_post_login_redirects_to_create_when_no_workspaces(tmp_path: Path) -> No
 
 @pytest.mark.witnesses("home-page.default-destination")
 def test_post_login_redirects_to_accounts_when_workspaces_exist(tmp_path: Path) -> None:
-    """With consent answered and at least one workspace, post-login lands on Settings' Accounts tab."""
+    """With consent answered and at least one workspace, post-login lands on Settings' Account tab."""
     consented_config = MindsConfig(data_dir=tmp_path)
     consented_config.set_error_reporting_consent_given(True)
     agent_id = AgentId()
@@ -397,7 +399,7 @@ def test_post_login_redirects_to_accounts_when_workspaces_exist(tmp_path: Path) 
 
     response = client.get("/post-login", follow_redirects=False)
     assert response.status_code == 302
-    assert response.headers["location"] == "/settings?tab=accounts"
+    assert response.headers["location"] == "/settings?tab=account"
 
 
 def test_post_login_redirects_to_login_when_unauthenticated(tmp_path: Path) -> None:
@@ -2629,31 +2631,6 @@ def test_api_v1_bug_report_rejects_empty_description(tmp_path: Path) -> None:
 # system-interface health + recovery tests
 
 
-def _await_ui_frame(
-    client_queue: "queue.Queue[str | None]", frame_type: str, timeout_seconds: float = 3.0
-) -> dict[str, Any]:
-    """Block for the next frame of ``frame_type`` on one connection's queue.
-
-    The publish strand wakes on an event, so this returns in well under a
-    millisecond in practice; the budget is only there so a wake that never comes
-    fails the test with a sentence instead of hanging it, which is why it sits
-    well inside the suite's own per-test timeout. Frames of other types are
-    skipped.
-    """
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        try:
-            raw = client_queue.get(timeout=deadline - time.monotonic())
-        except queue.Empty:
-            break
-        if raw is None:
-            continue
-        frame = json.loads(raw)
-        if frame.get("type") == frame_type:
-            return frame
-    raise AssertionError(f"no {frame_type} frame was published within the timeout")
-
-
 def _await_health_frame(
     client_queue: "queue.Queue[str | None]", status: AgentHealth, timeout_seconds: float = 3.0
 ) -> dict[str, Any]:
@@ -2715,12 +2692,7 @@ def test_a_health_edge_republishes_the_workspace_lists_backend_verdict(
         # RECOVERING does, so it exercises the same thing.
         mngr_binary=write_stub_mngr(tmp_path, "mngr", "exit 1"),
     )
-    publisher = get_state(app).ui_publisher
-    assert publisher is not None
-    client_queue = publisher.broadcaster.register()
-    publisher.broadcaster.set_client_state(
-        client_queue, UiClientStateMessage(client_id="win", route="/", account_id=LOCAL_PROFILE_USER_ID)
-    )
+    publisher, client_queue = register_ui_window(app, LOCAL_PROFILE_USER_ID)
 
     # With no outage of the machine's own yet, the errored poll is the freshest
     # thing said about that backend, so the band may name it. Publishing here
@@ -2729,14 +2701,13 @@ def test_a_health_edge_republishes_the_workspace_lists_backend_verdict(
     published = [frame for frame in drain_ui_channel_frames(client_queue) if frame["type"] == "workspaces"]
     assert published[-1]["workspaces"][0]["is_backend_unreachable"] is True
 
-    publisher.start(root_concurrency_group)
-    try:
+    with running_ui_publisher(publisher, root_concurrency_group):
         # The machine now stops answering for reasons of its own, which records an
         # onset the errored poll predates. This edge is the only producer that fires.
         tracker.record_failure(workspace_agent)
         tracker.record_probe_failure(workspace_agent)
 
-        frame = _await_ui_frame(client_queue, "workspaces")
+        frame = await_ui_channel_frame(client_queue, "workspaces")
         assert frame["workspaces"][0]["is_backend_unreachable"] is False
 
         # The unattended start has by now run and cleared the failure run. The
@@ -2747,10 +2718,6 @@ def test_a_health_edge_republishes_the_workspace_lists_backend_verdict(
         after_restart = [frame for frame in drain_ui_channel_frames(client_queue) if frame["type"] == "workspaces"]
         latest = after_restart[-1] if after_restart else frame
         assert latest["workspaces"][0]["is_backend_unreachable"] is False
-    finally:
-        # The strand parks on its wake event, so the group's exit would time out
-        # waiting for it -- and that failure would mask a failing assertion above.
-        publisher.stop()
 
 
 def test_create_desktop_client_stashes_system_interface_health_tracker(tmp_path: Path) -> None:

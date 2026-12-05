@@ -732,6 +732,30 @@ A connector that did not answer the account leaves `plan_view` null beside a `fa
 Two failures are answered as failed results instead, since they say nothing about the account: a request nothing answered, and the refusal of the client's own login by what carries its requests.
 An account with no session with the connector (the device's own) is not asked about, and reads as not signed in.
 
+## An account's profile
+
+`account/profile.ts` is `platform.account.profile` on every platform: the three changes to an account's own display name and profile picture (`specs/account-settings-and-providers/spec.md`).
+Each is one write of the connector client's `profile` group (`connector/profile.ts`), and answers the account's identity record as the connector then holds it.
+
+| Method | The connector route |
+|---|---|
+| `setDisplayName(accountId, displayName)` | `PUT /accounts/api/profile`; null clears the name |
+| `setPicture(accountId, picture)` | `PUT /accounts/api/profile/picture`, the image's bytes as the body |
+| `removePicture(accountId)` | `DELETE /accounts/api/profile/picture` |
+
+The picture's bytes go through the fetcher itself and not through the typed API, which sends every body as text.
+The connector takes a small image and resizes none, so the page prepares what it sends (`models/profilePicture.ts`), and the group holds the two limits the connector enforces.
+
+A platform hands the group how the connector is reached as an account, and `identityChanged`, which it starts after a change that succeeded and does not wait for: the change is saved, and the page shows the record it answered.
+
+| | The desktop | The web |
+|---|---|---|
+| The connector | The account's pass-through | The tab's own call, for the one signed-in account |
+| `identityChanged` | `POST /ui/api/accounts/<user_id>/identity/refresh`: the backend holds an account's name and picture as the plugin's session file has them, and reads them again | A refresh of the feed, whose poll reads the session |
+| An account with no session with the connector | A failure every reader of a connector failure reads as not signed in, with nothing sent | The same, for any account but the session's |
+
+Either way the account's new name and picture reach the page in its accounts frame, whose entries carry `display_name` and `profile_picture_url`.
+
 ## An account's master password
 
 `account/masterPassword.ts` is `platform.account.masterPassword` on every platform: the one interface for an account's master password, which is optional (`specs/master-password/spec.md`).
@@ -1043,6 +1067,7 @@ Every group is a connector call from the tab.
 | `sessions`, `webLogin` | The connector's own sign-out, and its sign-in page |
 | `settingsDocument`, `heldSettings` | The account's document of kind `settings`, written as a change merged onto the document as stored; what a workspace should hold is built from it, with the browser's channel and the release feed the connector's `/version` names |
 | `plan` | The shared read (see "An account's plan"), with the account's answer read from the connector (`GET /account`); an answer that names another account than the session's has the session read again |
+| `profile` | The shared changes (see "An account's profile"), followed by a refresh of the feed |
 | `aiKeys` | The account's records and the signed-in account, in the shape the mint page reads |
 | `workspaceRecords` | Removing a record from the list: the connector's retire route, which refuses a workspace whose machine is still leased |
 | `destroyedWorkspaces` | The list, composed from the connector's records, its repositories and its retention, and deleting a backup, whose delete is sent until the connector answers that nothing of it remains (`deleteWholeRepository`). A row offers no download: that needs restic on the user's computer |

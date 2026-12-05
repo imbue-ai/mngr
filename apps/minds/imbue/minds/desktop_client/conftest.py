@@ -59,6 +59,7 @@ from imbue.minds.desktop_client.imbue_cloud_cli import BackupRepositoryCredentia
 from imbue.minds.desktop_client.imbue_cloud_cli import BackupRepositoryInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import BackupStorageUsage
 from imbue.minds.desktop_client.imbue_cloud_cli import BrowserSessionCodeCliInfo
+from imbue.minds.desktop_client.imbue_cloud_cli import IdentityRefreshCliInfo
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudAuthAccount
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudAuthSession
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
@@ -242,6 +243,47 @@ class FakeImbueCloudCli(ImbueCloudCli):
     def auth_refresh_outcome(self, account: str) -> AuthRefreshOutcome:
         self.refreshed_accounts.append(account)
         return self.auth_refresh_outcome_to_return
+
+    identity_at_connector_by_email: dict[str, tuple[str | None, str | None]] = Field(
+        default_factory=dict,
+        description=(
+            "account email -> the (display name, profile picture URL) the connector holds for it; for an "
+            "account absent here the connector holds what the account's session already says"
+        ),
+    )
+    identity_refreshed_accounts: list[str] = Field(
+        default_factory=list, description="Every account auth_refresh_identity was called with, in order"
+    )
+    is_identity_refresh_failing: bool = Field(
+        default=False, description="When True, auth_refresh_identity raises ImbueCloudCliError (connector down)"
+    )
+
+    def auth_refresh_identity(self, account: str) -> IdentityRefreshCliInfo:
+        """Answer as the plugin does: the account's session takes the connector's name and picture where either differs."""
+        self.identity_refreshed_accounts.append(account)
+        if self.is_identity_refresh_failing:
+            raise ImbueCloudCliError("auth refresh-identity failed: fake identity refresh failure")
+        session = next((entry for entry in self.accounts_to_return if entry.email == account), None)
+        if session is None:
+            raise ImbueCloudCliError(f"auth refresh-identity failed: No imbue_cloud session for account {account}.")
+        held = (session.display_name, session.profile_picture_url)
+        display_name, profile_picture_url = self.identity_at_connector_by_email.get(account, held)
+        is_changed = (display_name, profile_picture_url) != held
+        if is_changed:
+            renamed_session = session.model_copy_update(
+                to_update(session.field_ref().display_name, display_name),
+                to_update(session.field_ref().profile_picture_url, profile_picture_url),
+            )
+            self.accounts_to_return = [
+                renamed_session if entry.email == account else entry for entry in self.accounts_to_return
+            ]
+        return IdentityRefreshCliInfo(
+            user_id=session.user_id,
+            email=session.email,
+            display_name=display_name,
+            profile_picture_url=profile_picture_url,
+            is_changed=is_changed,
+        )
 
     def auth_signout(self, account: str) -> None:
         self.signed_out_accounts.append(account)

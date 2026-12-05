@@ -851,6 +851,64 @@ def test_auth_refresh_outcome_reports_a_dead_session_only_on_the_plugins_auth_er
     assert crashed_cli.auth_refresh_outcome("alice@example.com") is AuthRefreshOutcome.TRANSIENT_FAILURE
 
 
+def test_auth_refresh_identity_reads_the_identity_and_whether_it_changed() -> None:
+    answer = {
+        "user_id": "user-1",
+        "email": "alice@example.com",
+        "display_name": "Alice Liddell",
+        "profile_picture_url": "https://connector.example/users/user-1/profile-picture/abc",
+        "is_changed": True,
+    }
+    cli, caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps(answer)))
+
+    refreshed = cli.auth_refresh_identity("alice@example.com")
+
+    assert refreshed.model_dump() == answer
+    assert caller.calls == [["imbue_cloud", "auth", "refresh-identity", "--account", "alice@example.com"]]
+
+
+def test_auth_refresh_identity_reads_an_account_with_neither_a_name_nor_a_picture() -> None:
+    answer = {
+        "user_id": "user-1",
+        "email": "alice@example.com",
+        "display_name": None,
+        "profile_picture_url": None,
+        "is_changed": False,
+    }
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps(answer)))
+
+    refreshed = cli.auth_refresh_identity("alice@example.com")
+
+    assert (refreshed.display_name, refreshed.profile_picture_url, refreshed.is_changed) == (None, None, False)
+
+
+def test_auth_refresh_identity_fails_with_the_plugins_sentence() -> None:
+    body = json.dumps(
+        {
+            "error": "could not reach the imbue_cloud connector at https://c/users/user-1 after 1 attempt(s)",
+            "error_class": "ImbueCloudUnreachableError",
+        }
+    )
+    cli, _caller = _cli_with_result(MngrCallResult(returncode=1, stdout="", stderr=f"some log line\n{body}\n"))
+
+    with pytest.raises(ImbueCloudCliError) as raised:
+        cli.auth_refresh_identity("alice@example.com")
+
+    assert str(raised.value) == (
+        "auth refresh-identity failed: could not reach the imbue_cloud connector at "
+        "https://c/users/user-1 after 1 attempt(s)"
+    )
+
+
+def test_auth_refresh_identity_refuses_an_answer_that_does_not_say_whether_anything_changed() -> None:
+    cli, _caller = _cli_with_result(
+        MngrCallResult(returncode=0, stdout=json.dumps({"user_id": "user-1", "email": "alice@example.com"}))
+    )
+
+    with pytest.raises(ImbueCloudCliError, match="Malformed auth refresh-identity output: is_changed"):
+        cli.auth_refresh_identity("alice@example.com")
+
+
 def test_sync_documents_pull_passes_the_kind_and_returns_the_documents() -> None:
     documents = [{"kind": "connection", "doc_id": "conn-1", "metadata": {}, "state": "active", "revision": 1}]
     cli, caller = _cli_with_result(MngrCallResult(returncode=0, stdout=json.dumps({"documents": documents})))

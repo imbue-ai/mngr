@@ -227,7 +227,7 @@ describe("the bar's account button", () => {
     return shell;
   }
 
-  it("names the window's account by its email rather than its display name, and the device as 'This device'", () => {
+  it("names the window's account by its email rather than its display name, and the local account as 'Local account'", () => {
     const account = barButton(renderBar(shellOn(ALICE.user_id), WORKSPACE_PATH), "account-switcher-btn");
     expect(allText(required(byId(account.children, "account-switcher-name")))).toBe(ALICE.email);
     expect(allText(account)).not.toContain("Alice Nguyen");
@@ -236,7 +236,7 @@ describe("the bar's account button", () => {
     expect(withAttr(account.children, "data-account-signed-out")).toEqual([]);
 
     const device = barButton(renderBar(shellOn("local"), HOME_PATH), "account-switcher-btn");
-    expect(allText(device)).toBe("This device");
+    expect(allText(device)).toBe("Local account");
   });
 
   it("carries the signed-out mark while the account has no session here", () => {

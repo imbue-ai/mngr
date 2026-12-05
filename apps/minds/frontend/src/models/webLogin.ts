@@ -42,7 +42,7 @@ export const POLL_INTERVAL_MS = 1000;
 
 export interface WebLoginStartOptions {
   // Close the modal when the sign-in lands instead of showing "You're signed
-  // in": for a page that shows the new account itself (Settings' Accounts tab).
+  // in": for a page that shows the new account itself (Settings' Account tab).
   isClosedOnSignIn?: boolean;
 }
 

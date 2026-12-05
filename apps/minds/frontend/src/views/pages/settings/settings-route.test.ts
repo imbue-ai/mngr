@@ -24,7 +24,6 @@ const AGENT = "agent-ab12";
 const NOWHERE: SettingsPlace = {
   tab: null,
   section: null,
-  settingsAccount: null,
   settingsWorkspace: null,
   app: null,
   group: null,
@@ -63,14 +62,13 @@ describe("parseSettingsPlace", () => {
   it("reads every param the URL contract names", () => {
     expect(
       parseSettingsPlace(
-        "tab=workspace&section=display&settings_account=user-1&settings_workspace=agent-cd34&app=web" +
+        "tab=workspace&section=display&settings_workspace=agent-cd34&app=web" +
           `&group=sharing&perm_section=waiting&share_target=terminal&coach=mobile-access&workspace=${AGENT}` +
           "&focus=owner",
       ),
     ).toEqual({
       tab: "workspace",
       section: "display",
-      settingsAccount: "user-1",
       settingsWorkspace: "agent-cd34",
       app: "web",
       group: "sharing",
@@ -83,7 +81,7 @@ describe("parseSettingsPlace", () => {
   });
 
   it("accepts each of the three tabs and each of the six groups, and no others", () => {
-    expect(SETTINGS_TABS).toEqual(["studio", "accounts", "workspace"]);
+    expect(SETTINGS_TABS).toEqual(["studio", "account", "workspace"]);
     for (const tab of SETTINGS_TABS) expect(parseSettingsPlace(`tab=${tab}`).tab).toBe(tab);
     expect(WORKSPACE_SETTINGS_GROUPS).toEqual([
       "general",
@@ -94,6 +92,24 @@ describe("parseSettingsPlace", () => {
       "suggestions",
     ]);
     for (const group of WORKSPACE_SETTINGS_GROUPS) expect(parseSettingsPlace(`group=${group}`).group).toBe(group);
+  });
+
+  it("reads the Account tab's old name, from a link made while it listed every signed-in account, as Account", () => {
+    expect(parseSettingsPlace("tab=accounts").tab).toBe("account");
+    expect(parseSettingsPlace(`tab=accounts&account=user-1&workspace=${AGENT}`)).toEqual({
+      ...NOWHERE,
+      tab: "account",
+      behindWorkspace: AGENT,
+    });
+    // The alias is that one value alone.
+    expect(parseSettingsPlace("tab=Accounts").tab).toBeNull();
+  });
+
+  it("ignores the account an old link named for the Accounts tab's rail: the tab shows the window's alone", () => {
+    expect(parseSettingsPlace("tab=accounts&settings_account=user-2")).toEqual({ ...NOWHERE, tab: "account" });
+    expect(parseSettingsPlace("tab=account&settings_account=user-2")).toEqual({ ...NOWHERE, tab: "account" });
+    expect(parseSettingsPlace("settings_account=user-2")).toEqual(NOWHERE);
+    expect(Object.keys(parseSettingsPlace("settings_account=user-2"))).not.toContain("settingsAccount");
   });
 
   it("finds a page of a workspace's own settings by its name, and none in anything else", () => {
@@ -121,7 +137,7 @@ describe("parseSettingsPlace", () => {
   it("reads an empty value as an absent one", () => {
     expect(
       parseSettingsPlace(
-        "tab=&section=&settings_account=&settings_workspace=&app=&group=&perm_section=&share_target=&coach=" +
+        "tab=&section=&settings_workspace=&app=&group=&perm_section=&share_target=&coach=" +
           "&workspace=&focus=",
       ),
     ).toEqual(NOWHERE);
@@ -133,9 +149,9 @@ describe("parseSettingsPlace", () => {
     expect(parseSettingsPlace("group=general").isOwnerSectionAsked).toBe(false);
   });
 
-  it("keeps the overlay's own params out of Settings' place: the account is the window's, not the Accounts entry", () => {
+  it("keeps the overlay's own params out of Settings' place: the account is the window's, and names no tab", () => {
     const place = parseSettingsPlace(`account=user-1&workspace=${AGENT}`);
-    expect(place.settingsAccount).toBeNull();
+    expect(place.tab).toBeNull();
     expect(place.settingsWorkspace).toBeNull();
     expect(place.behindWorkspace).toBe(AGENT);
   });
@@ -367,9 +383,9 @@ describe("Settings' place while it is the live route", () => {
   it("writes the first param onto a Settings route that has no query yet", () => {
     const { routeSet } = windowOn("/settings");
 
-    rememberSettingsPlace({ tab: "accounts" });
+    rememberSettingsPlace({ tab: "account" });
 
-    expect(writtenRoute(routeSet.mock.calls[0][0])).toEqual({ path: "/settings", query: { tab: "accounts" } });
+    expect(writtenRoute(routeSet.mock.calls[0][0])).toEqual({ path: "/settings", query: { tab: "account" } });
   });
 });
 

@@ -5,7 +5,7 @@ import { requireComputer } from "../../../platform/adapter";
 import type { AnyVnode } from "../../../testing";
 import { allText, attrsOf, collectVnodes, jsonResponse, platformOverFetch } from "../../../testing";
 import { ALPHA_FEATURE_TITLE, COMMUNITY_DISCORD_URL } from "./ComputeNotices";
-import { LOCAL_PROFILE_USER_ID } from "../../../models/providers";
+import { LOCAL_ACCOUNT_LABEL, LOCAL_PROFILE_USER_ID } from "../../../models/providers";
 import { CONNECTION_BACKEND_OPTIONS } from "../../../testing";
 import type { CloudAccountsModalAttrs } from "./CloudAccountsModal";
 import type { LocalProfileOption, LocalProfilesLoader } from "./CloudAccountsModal";
@@ -17,8 +17,8 @@ import {
 } from "./CloudAccountsModal";
 
 const ALICE = { userId: "user-1", label: "alice@example.com" };
-const THIS_DEVICE = { userId: LOCAL_PROFILE_USER_ID, label: "This device only" };
-const OWNER_OPTIONS = [ALICE, THIS_DEVICE];
+const LOCAL_ACCOUNT = { userId: LOCAL_PROFILE_USER_ID, label: LOCAL_ACCOUNT_LABEL };
+const OWNER_OPTIONS = [ALICE, LOCAL_ACCOUNT];
 const DEFAULT_REGION_BY_BACKEND = { AWS: "us-west-2", GCP: "us-central1-a" };
 
 function backendOption(name: string): ConnectionBackendOption {
@@ -62,7 +62,7 @@ describe("CloudAccountsModalState", () => {
     expect(state.region).toBe("us-central1-a");
   });
 
-  it("explains why an ineligible preselected owner was replaced by this device only", () => {
+  it("explains why an ineligible preselected owner was replaced by the local account", () => {
     const state = new CloudAccountsModalState();
     state.openForBackend(
       backendOption("aws"),
@@ -73,13 +73,13 @@ describe("CloudAccountsModalState", () => {
     expect(state.ownerUserId).toBe(LOCAL_PROFILE_USER_ID);
     expect(state.ineligibleOwnerNote).toBe(
       "locked@example.com cannot own a synced connection on this device (locked, or no master password), " +
-        "so this connection stays on this device only.",
+        "so this connection stays in your local account.",
     );
 
-    // An eligible owner (and this device itself) needs no explaining.
+    // An eligible owner (and the local account itself) needs no explaining.
     state.openForBackend(backendOption("aws"), ALICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     expect(state.ineligibleOwnerNote).toBe("");
-    state.openForBackend(backendOption("aws"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("aws"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     expect(state.ineligibleOwnerNote).toBe("");
   });
 
@@ -131,7 +131,7 @@ describe("CloudAccountsModalState", () => {
     const state = new CloudAccountsModalState();
     state.openForBackend(
       backendOption("aws"),
-      THIS_DEVICE,
+      LOCAL_ACCOUNT,
       DEFAULT_REGION_BY_BACKEND,
       OWNER_OPTIONS,
     );
@@ -158,7 +158,7 @@ describe("CloudAccountsModalState", () => {
     const state = new CloudAccountsModalState();
     state.openForBackend(
       backendOption("aws"),
-      THIS_DEVICE,
+      LOCAL_ACCOUNT,
       DEFAULT_REGION_BY_BACKEND,
       OWNER_OPTIONS,
     );
@@ -199,7 +199,7 @@ describe("CloudAccountsModalState local profiles", () => {
 
   it("sends the profile name in place of keys, and names the login the body lacks", async () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("aws"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("aws"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     state.alias = "work aws";
     state.selectCredentialSource("local_profile", () => Promise.resolve([]));
     await Promise.resolve();
@@ -251,7 +251,7 @@ describe("CloudAccountsModalState local profiles", () => {
 
   it("refuses the local-profile source for a backend without one, and drops it when switching to such a backend", () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("gcp"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("gcp"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     expect(state.isLocalProfileSupported).toBe(false);
     state.selectCredentialSource("local_profile", NEVER_CALLED);
     expect(state.credentialSource).toBe("pasted");
@@ -264,7 +264,7 @@ describe("CloudAccountsModalState local profiles", () => {
 
   it("lists this device's logins and takes the first usable one, with its region, when nothing is chosen", async () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("aws"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("aws"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     state.credentialSource = "local_profile";
     const listed = [
       localProfile({ name: "guarded", unusable_reason: "needs an MFA code on every use, which the app cannot enter" }),
@@ -284,7 +284,7 @@ describe("CloudAccountsModalState local profiles", () => {
 
   it("keeps the free-text field when the listing fails", async () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("modal"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("modal"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     state.credentialSource = "local_profile";
     const consoleError = console.error;
     console.error = () => undefined;
@@ -300,7 +300,7 @@ describe("CloudAccountsModalState local profiles", () => {
 
   it("drops a listing that lands after the form went back to pasted keys", async () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("aws"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("aws"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     let deliver: (profiles: LocalProfileOption[]) => void = () => undefined;
     const pending = new Promise<LocalProfileOption[]>((resolve) => {
       deliver = resolve;
@@ -319,7 +319,7 @@ describe("CloudAccountsModalState local profiles", () => {
 
   it("takes an az subscription's tenant and id together", () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("azure"), THIS_DEVICE, { AZURE: "eastus" }, OWNER_OPTIONS);
+    state.openForBackend(backendOption("azure"), LOCAL_ACCOUNT, { AZURE: "eastus" }, OWNER_OPTIONS);
     state.credentialSource = "local_profile";
     state.selectLocalProfile(
       localProfile({ name: "sub-1", label: "First (sub-1)", tenant_id: "tenant-1", subscription_id: "sub-1" }),
@@ -344,7 +344,7 @@ describe("CloudAccountsModalState local profiles", () => {
         credential_source: "local_profile",
       },
       backendOption("modal"),
-      THIS_DEVICE,
+      LOCAL_ACCOUNT,
       loader,
     );
     await Promise.resolve();
@@ -373,7 +373,7 @@ describe("CloudAccountsModalState local profiles", () => {
       listedFor.push(backend);
       return Promise.resolve([localProfile({ name: `${backend}-login` })]);
     };
-    state.openForBackend(backendOption("aws"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("aws"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     state.selectCredentialSource("local_profile", loader);
     await Promise.resolve();
     expect(state.awsProfile).toBe("aws-login");
@@ -449,7 +449,7 @@ describe("CloudAccountsModalState edit mode", () => {
   it("goes back to the add route once an add is opened again", () => {
     const state = new CloudAccountsModalState();
     state.openForEdit(AWS_CONNECTION, backendOption("aws"), ALICE, NO_PROFILES);
-    state.openForBackend(backendOption("modal"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("modal"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     expect(state.mode).toBe("add");
     expect(requestTargetOf(state)).toEqual({ method: "POST", url: "/api/v1/desktop/cloud-accounts" });
     state.alias = "fresh";
@@ -463,11 +463,11 @@ describe("CloudAccountsModalState edit mode", () => {
     state.openForEdit(
       { instance: "gcp_" + "b".repeat(32), backend_label: "GCP", alias: "gcp", placement: { default_zone: "us-central1-a" } },
       backendOption("gcp"),
-      THIS_DEVICE,
+      LOCAL_ACCOUNT,
       NO_PROFILES,
     );
     expect(state.region).toBe("us-central1-a");
-    expect(state.editOwnerLabel).toBe("This device only");
+    expect(state.editOwnerLabel).toBe("Local account");
 
     state.openForEdit(
       { instance: "modal_" + "c".repeat(32), backend_label: "Modal", alias: "modal", placement: {} },
@@ -483,7 +483,7 @@ describe("CloudAccountsModalState edit mode", () => {
 describe("connectionFailureMessage", () => {
   const FALLBACK = "Could not set up the connection.";
 
-  it("points a master_password_required refusal at Settings or this device only", () => {
+  it("points a master_password_required refusal at Settings or the local account", () => {
     expect(
       connectionFailureMessage(
         { error: "Account alice@example.com is locked here.", code: "master_password_required" },
@@ -491,7 +491,7 @@ describe("connectionFailureMessage", () => {
       ),
     ).toBe(
       "Syncing this connection needs a master password: set one in Settings and unlock the account here, " +
-        "or add it to this device only.",
+        "or add it to your local account.",
     );
   });
 
@@ -507,7 +507,7 @@ describe("connectionFailureMessage", () => {
   it("blames the network, not the keys, for sync_failed", () => {
     expect(connectionFailureMessage({ error: "push failed", code: "sync_failed" }, FALLBACK)).toBe(
       "The credentials work, but the connection could not be saved to your account. Check your network and " +
-        "try again, or add it to this device only.",
+        "try again, or add it to your local account.",
     );
   });
 
@@ -532,21 +532,61 @@ describe("connectionFailureMessage", () => {
 });
 
 describe("CloudAccountsModal view", () => {
-  function rendered(state: CloudAccountsModalState): AnyVnode[] {
+  function rendered(
+    state: CloudAccountsModalState,
+    attrs: Partial<CloudAccountsModalAttrs> = {},
+  ): AnyVnode[] {
     const vnode = m(CloudAccountsModal, {
       state,
       regionOptionsByBackend: {},
       backends: CONNECTION_BACKEND_OPTIONS,
       ownerOptions: OWNER_OPTIONS,
       onAccountAdded: () => undefined,
+      ...attrs,
     }) as m.Vnode<CloudAccountsModalAttrs>;
     const component = CloudAccountsModal();
     return collectVnodes(component.view.call(component, vnode));
   }
 
+  it("offers a choice of owner, and says what the choice means, when the caller named none", () => {
+    const state = new CloudAccountsModalState();
+    state.openForBackend(backendOption("aws"), ALICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+
+    const form = rendered(state);
+
+    const select = form.find((node) => attrsOf(node).id === "ca-owner");
+    expect(collectVnodes(select).filter((node) => node.tag === "option").map(allText)).toEqual([
+      "alice@example.com",
+      "Local account",
+    ]);
+    expect(form.find((node) => attrsOf(node).id === "ca-owner-fixed")).toBeUndefined();
+    expect(allText(form)).toContain(
+      "A connection owned by an account follows you to every device that unlocks it; " +
+        "one in your local account stays on this computer.",
+    );
+  });
+
+  it.each([
+    ["an account", ALICE],
+    ["the local account", LOCAL_ACCOUNT],
+  ])("names %s as the owner, with no choice of one and nothing to explain, when the caller fixed it", (_, owner) => {
+    const state = new CloudAccountsModalState();
+    state.openForBackend(backendOption("aws"), owner, DEFAULT_REGION_BY_BACKEND, [owner]);
+
+    const form = rendered(state, { ownerOptions: [owner], isOwnerFixed: true });
+
+    expect(allText(form.find((node) => attrsOf(node).id === "ca-owner-fixed"))).toBe(owner.label);
+    expect(form.find((node) => attrsOf(node).id === "ca-owner")).toBeUndefined();
+    // Neither the note for an opening pick that was replaced, nor the sentence about what an owner means.
+    expect(form.find((node) => attrsOf(node).id === "ca-owner-note")).toBeUndefined();
+    expect(allText(form)).not.toContain("follows you to every device");
+    expect(allText(form)).not.toContain("needs a master password");
+    expect(state.ownerUserId).toBe(owner.userId);
+  });
+
   it("offers the credential-source switch for backends with a local login, and the login field once chosen", () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("aws"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("aws"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     const pasted = rendered(state);
     expect(pasted.find((node) => attrsOf(node).id === "ca-credential-source")).toBeDefined();
     expect(pasted.find((node) => attrsOf(node).id === "ca-fields-aws")).toBeDefined();
@@ -562,7 +602,7 @@ describe("CloudAccountsModal view", () => {
       "aws configure --profile",
     );
 
-    state.openForBackend(backendOption("gcp"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("gcp"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     expect(rendered(state).find((node) => attrsOf(node).id === "ca-credential-source")).toBeUndefined();
   });
 
@@ -594,7 +634,7 @@ describe("CloudAccountsModalState operation outcome", () => {
 
   it("hands a finished registration to the form and says where the connection lives", () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("modal"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("modal"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     state.modalTokenSecret = "as-secret";
     state.isPrepareInFlight = true;
     state.view = "progress";
@@ -613,7 +653,7 @@ describe("CloudAccountsModalState operation outcome", () => {
 
   it("shows a failed operation's reason with a way back to the form, keeping the paste", () => {
     const state = new CloudAccountsModalState();
-    state.openForBackend(backendOption("modal"), THIS_DEVICE, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
+    state.openForBackend(backendOption("modal"), LOCAL_ACCOUNT, DEFAULT_REGION_BY_BACKEND, OWNER_OPTIONS);
     state.modalTokenSecret = "as-secret";
     state.isPrepareInFlight = true;
     state.view = "progress";

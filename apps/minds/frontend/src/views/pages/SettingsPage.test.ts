@@ -6,8 +6,9 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
-import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messages";
+import type { UiAccountEntry, UiProvidersMessage, UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { UiSharedWorkspace } from "../../generated/ui";
+import type { AccountsDetailModel } from "../../models/accountsDetail";
 import { clearAccountPlanCacheForTests } from "../../models/accountsDetail";
 import { createEmptyStores } from "../../models/boot";
 import { getAppQueryClient } from "../../models/queryClient";
@@ -45,6 +46,7 @@ import {
   settle,
   sharedAppTarget,
   sharedWorkspaceEntry,
+  thirdAccountEntry,
   withAttr,
   workspaceOptionsData,
   workspacesMessage,
@@ -54,6 +56,13 @@ import type { PickableRow } from "./SettingsPage";
 import { SettingsPage, pickableRows, pickedRow } from "./SettingsPage";
 import { AccountCard } from "./settings/AccountCard";
 import { KeyboardShortcutsSection } from "./settings/KeyboardShortcutsSection";
+import { AccountProviders } from "./settings/Providers";
+import {
+  accountProvidersEntry,
+  connectionEntry,
+  localProvidersEntry,
+  providersMessage,
+} from "./settings/Providers.testing";
 import { SharedWorkspaceAbout } from "./settings/SharedWorkspaceAbout";
 import { PermissionsTab } from "./workspace/PermissionsTab";
 import { WorkspaceSettingsGroup } from "./workspace/SettingsGroups";
@@ -61,6 +70,7 @@ import { ShareTab } from "./workspace/ShareTab";
 
 const ALICE = accountEntry();
 const BOB = secondAccountEntry();
+const CAROL = thirdAccountEntry();
 
 const ALPHA = "agent-aa11";
 const ALPHA_HOST = "host-bb22";
@@ -142,8 +152,12 @@ interface Harness {
 interface HarnessOptions {
   entries?: UiWorkspaceEntry[];
   accounts?: UiAccountEntry[];
+  /** The accounts with workspaces on this install and no session. */
+  signedOutAccounts?: UiAccountEntry[];
   /** The window's account. */
   accountId?: string;
+  /** The providers frame the window was sent. */
+  providers?: UiProvidersMessage;
   /** The desktop bridge; null for a plain browser. */
   native?: Record<string, unknown> | null;
   /** Answer a request the defaults should not; undefined falls through to them. */
@@ -164,14 +178,17 @@ function openSettings(route: string, options: HarnessOptions = {}): Harness {
   const {
     entries = [ALPHA_ENTRY, BRAVO_ENTRY],
     accounts = [ALICE, BOB],
+    signedOutAccounts = [],
     accountId = ALICE.user_id,
+    providers = providersMessage(),
     native = {},
     respond,
   } = options;
   const shell = new ShellState(createEmptyStores());
   shell.accountId = accountId;
   shell.stores.workspaces.applyWorkspacesMessage(workspacesMessage({ workspaces: entries }));
-  shell.stores.accounts.applyAccountsMessage(accountsMessage(accounts, accountId));
+  shell.stores.accounts.applyAccountsMessage(accountsMessage(accounts, accountId, signedOutAccounts));
+  shell.stores.providers.applyProvidersMessage(providers);
   registerAppContext({ stores: shell.stores, shell });
 
   vi.stubGlobal("window", native === null ? {} : { mindsNative: native });
@@ -219,6 +236,13 @@ async function drawLoaded(harness: Harness): Promise<AnyVnode[]> {
   return harness.draw();
 }
 
+/** A redraw as mithril makes it, the hook and then the view, once the reads it started have landed. */
+async function redrawLoaded(harness: Harness): Promise<void> {
+  harness.page.onbeforeupdate();
+  harness.draw();
+  await settle();
+}
+
 afterEach(() => {
   // Before the fetch stub goes: the page's models hold timers and reads of their own.
   for (const page of openPages.splice(0)) page.onremove();
@@ -248,6 +272,15 @@ function selectedTab(view: AnyVnode[]): string {
   return String(attrsOf(selected[0]).id);
 }
 
+function hasRail(view: AnyVnode[]): boolean {
+  return collectVnodes(view).some((vnode) => vnode.tag === "nav");
+}
+
+/** The text of the first `h2` under `root`. */
+function headingText(root: unknown): string {
+  return allText(required(collectVnodes(root).find((vnode) => vnode.tag === "h2")));
+}
+
 /** The pane under the tabs: its rail and its content column. */
 function pane(view: AnyVnode[]): { row: AnyVnode; rail: AnyVnode; content: AnyVnode } {
   const rail = required(collectVnodes(view).find((vnode) => vnode.tag === "nav"));
@@ -269,9 +302,19 @@ function railEntry(view: AnyVnode[], attr: string, value: string): AnyVnode | un
   return withAttr(pane(view).rail, attr).find((entry) => attrsOf(entry)[attr] === value);
 }
 
+/** The Account tab's one column, which stands where the other tabs' pane does; undefined on another tab. */
+function accountColumn(view: AnyVnode[]): AnyVnode | undefined {
+  return byId(view, "settings-account");
+}
+
+/** What the tab shows under the tabs, beside any rail. */
+function content(view: AnyVnode[]): AnyVnode {
+  return accountColumn(view) ?? pane(view).content;
+}
+
 /** The one vnode of `component` in the content column; undefined when it is not mounted. */
 function mounted(view: AnyVnode[], component: unknown): AnyVnode | undefined {
-  const found = collectVnodes(pane(view).content).filter((vnode) => vnode.tag === component);
+  const found = collectVnodes(content(view)).filter((vnode) => vnode.tag === component);
   expect(found.length).toBeLessThanOrEqual(1);
   return found[0];
 }
@@ -443,7 +486,7 @@ describe("pickedRow", () => {
 });
 
 describe("Settings' tabs", () => {
-  it("draws a tab list of Studio, Accounts, and Workspace & apps under the title", () => {
+  it("draws a tab list of Studio, Account, and Workspace & apps under the title", () => {
     const view = openSettings(`/settings?account=${ALICE.user_id}`).draw();
 
     expect(allText(view[0])).toBe("Settings");
@@ -451,7 +494,7 @@ describe("Settings' tabs", () => {
     expect(attrsOf(list).role).toBe("tablist");
     expect(tabs(list).map((tab) => [attrsOf(tab).id, allText(tab), attrsOf(tab)["aria-selected"]])).toEqual([
       ["settings-tab-studio", "Studio", "true"],
-      ["settings-tab-accounts", "Accounts", "false"],
+      ["settings-tab-account", "Account", "false"],
       ["settings-tab-workspace", "Workspace & apps", "false"],
     ]);
   });
@@ -462,7 +505,7 @@ describe("Settings' tabs", () => {
   });
 
   it("opens on the tab the URL names, wherever Settings was opened from", () => {
-    expect(selectedTab(openSettings(`${OVER_ALPHA}&tab=accounts`).draw())).toBe("settings-tab-accounts");
+    expect(selectedTab(openSettings(`${OVER_ALPHA}&tab=account`).draw())).toBe("settings-tab-account");
     expect(selectedTab(openSettings(`${OVER_ALPHA}&tab=studio`).draw())).toBe("settings-tab-studio");
     expect(selectedTab(openSettings(`/settings?account=${ALICE.user_id}&tab=workspace`).draw())).toBe(
       "settings-tab-workspace",
@@ -471,12 +514,22 @@ describe("Settings' tabs", () => {
     expect(selectedTab(openSettings(`${OVER_ALPHA}&tab=billing`).draw())).toBe("settings-tab-workspace");
   });
 
+  it("opens on Account from a link made while the tab was Accounts, and shows the window's account whatever account it named", () => {
+    const harness = openSettings(`${OVER_ALPHA}&tab=accounts&settings_account=${BOB.user_id}`);
+    const view = harness.draw();
+
+    expect(selectedTab(view)).toBe("settings-tab-account");
+    expect((attrsOf(required(mounted(view, AccountCard))).account as UiAccountEntry).user_id).toBe(ALICE.user_id);
+    // Reading the old address moves nothing.
+    expect(harness.routeWrites).toEqual([]);
+  });
+
   it("hides Workspace & apps, and falls back to Studio, when the account has nothing to pick", () => {
     const attempt = ownedEntry({ id: "attempt-1", host_id: "", create_attempt_state: "RUNNING" });
     for (const route of [`${OVER_ALPHA}`, `/settings?account=${ALICE.user_id}&tab=workspace`]) {
       const view = openSettings(route, { entries: [attempt] }).draw();
 
-      expect(tabs(view).map((tab) => attrsOf(tab).id)).toEqual(["settings-tab-studio", "settings-tab-accounts"]);
+      expect(tabs(view).map((tab) => attrsOf(tab).id)).toEqual(["settings-tab-studio", "settings-tab-account"]);
       expect(selectedTab(view)).toBe("settings-tab-studio");
       expect(railEntries(view, "data-settings-section").length).toBeGreaterThan(0);
     }
@@ -485,14 +538,14 @@ describe("Settings' tabs", () => {
   it("writes a clicked tab to the URL in place, keeping where the other tabs were left", () => {
     const harness = openSettings(`/settings?account=${ALICE.user_id}&section=updates`);
 
-    click(byId(harness.draw(), "settings-tab-accounts"));
+    click(byId(harness.draw(), "settings-tab-account"));
 
     expect(harness.routeWrites).toHaveLength(1);
     expect(harness.routeWrites[0].options).toEqual({ replace: true });
     expect(harness.routeWrites[0].params).toBeUndefined();
     expect(harness.route.current.split("?")[0]).toBe("/settings");
-    expect(queryOf(harness.route.current)).toEqual({ account: ALICE.user_id, section: "updates", tab: "accounts" });
-    expect(selectedTab(harness.draw())).toBe("settings-tab-accounts");
+    expect(queryOf(harness.route.current)).toEqual({ account: ALICE.user_id, section: "updates", tab: "account" });
+    expect(selectedTab(harness.draw())).toBe("settings-tab-account");
 
     // Back on Studio, the section it was left on is still the one shown.
     click(byId(harness.draw(), "settings-tab-studio"));
@@ -502,9 +555,9 @@ describe("Settings' tabs", () => {
   });
 
   it("writes nothing for a click on what the URL already says", () => {
-    const harness = openSettings(`/settings?account=${ALICE.user_id}&tab=accounts`);
+    const harness = openSettings(`/settings?account=${ALICE.user_id}&tab=account`);
 
-    click(byId(harness.draw(), "settings-tab-accounts"));
+    click(byId(harness.draw(), "settings-tab-account"));
 
     expect(harness.routeWrites).toEqual([]);
   });
@@ -543,6 +596,23 @@ describe("Settings' tabs", () => {
     expect(classTokensOf(row)).toEqual(expect.arrayContaining(["flex-1", "min-h-0"]));
     expect(classTokensOf(row)).not.toContain("items-start");
   });
+
+  it("draws the Account tab as one scrolling column with no rail, and the other two tabs with theirs", () => {
+    const account = openSettings(`${OVER_ALPHA}&tab=account`).draw();
+
+    expect(hasRail(account)).toBe(false);
+    const column = required(accountColumn(account));
+    expect(classTokensOf(column)).toEqual(expect.arrayContaining(["flex-1", "min-h-0", "overflow-y-auto"]));
+    // The title and the tabs stay pinned above it, as above the other tabs' pane.
+    expect(account.indexOf(column)).toBe(account.length - 1);
+    expect(classTokensOf(required(byId(account, "settings-tabs")))).toContain("shrink-0");
+
+    for (const tab of ["studio", "workspace"]) {
+      const view = openSettings(`${OVER_ALPHA}&tab=${tab}`).draw();
+      expect(hasRail(view), tab).toBe(true);
+      expect(accountColumn(view), tab).toBeUndefined();
+    }
+  });
 });
 
 describe("Settings › Studio", () => {
@@ -554,7 +624,7 @@ describe("Settings › Studio", () => {
 
   /** The heading of the section's panel on screen. */
   function panelHeading(view: AnyVnode[]): string {
-    return allText(required(collectVnodes(pane(view).content).find((vnode) => vnode.tag === "h2")));
+    return headingText(pane(view).content);
   }
 
   it("lists the sections this build offers in the rail, on the first of them", async () => {
@@ -712,179 +782,408 @@ describe("Settings › Studio", () => {
   });
 });
 
-describe("Settings › Accounts", () => {
-  const ACCOUNTS = `/settings?account=${ALICE.user_id}&tab=accounts`;
+describe("Settings › Account", () => {
+  const ACCOUNT = `/settings?account=${ALICE.user_id}&tab=account`;
+  const LOCAL_ACCOUNT = "/settings?account=local&tab=account";
+  const CAROLS = `/settings?account=${CAROL.user_id}&tab=account`;
+
+  /** Settings in the window of Carol, who is signed out with workspaces still on this install. */
+  function onCarol(): Harness {
+    return openSettings(CAROLS, { accounts: [ALICE], signedOutAccounts: [CAROL], accountId: CAROL.user_id });
+  }
 
   function shownAccount(view: AnyVnode[]): string | null {
     const card = mounted(view, AccountCard);
     return card === undefined ? null : (attrsOf(card).account as UiAccountEntry).user_id;
   }
 
-  it("lists every signed-in account by email, marks the window's as Current, and ends with Add account", () => {
-    const named = accountEntry({ display_name: "Alice Liddell" });
-    const view = openSettings(ACCOUNTS, { accounts: [named, BOB] }).draw();
-    const { rail } = pane(view);
+  /** The account whose providers the tab draws; null when it draws none. */
+  function providersAccount(view: AnyVnode[]): string | null {
+    const providers = mounted(view, AccountProviders);
+    return providers === undefined ? null : String(attrsOf(providers).accountId);
+  }
 
-    expect(withAttr(rail, "data-settings-account").map((entry) => allText(entry))).toEqual([
-      `${ALICE.email} Current`,
-      BOB.email,
-    ]);
-    expect(allText(rail)).not.toContain("Alice Liddell");
-    const buttons = collectVnodes(rail).filter((vnode) => vnode.tag === "button");
-    expect(attrsOf(buttons[buttons.length - 1]).id).toBe("settings-add-account");
-    expect(allText(buttons[buttons.length - 1])).toBe("Add account");
-  });
+  /** Every request that reads or changes something of an account: its routes on this computer, and the connector
+   * as that account. */
+  function accountRequests(requests: string[]): string[] {
+    return requests.filter(
+      (url) => url.startsWith("/ui/api/accounts/") || url.startsWith("/ui/api/passthrough/connector/"),
+    );
+  }
 
-  it("shows the window's account's card first, with the page's model", () => {
-    const view = openSettings(ACCOUNTS, { accounts: [BOB, ALICE] }).draw();
+  function buttonLabelsOf(view: AnyVnode[]): string[] {
+    return collectVnodes(renderDeep(content(view)))
+      .filter((vnode) => vnode.tag === "button")
+      .map((button) => allText(button));
+  }
 
-    expect(railEntries(view, "data-settings-account")).toEqual([
-      [BOB.user_id, false],
-      [ALICE.user_id, true],
-    ]);
-    const card = required(mounted(view, AccountCard));
-    expect(attrsOf(card).account).toEqual(ALICE);
-    expect(attrsOf(card).model).toBeDefined();
-  });
-
-  it("shows the first signed-in account in a window that is the device's", () => {
-    const view = openSettings("/settings?account=local&tab=accounts", { accountId: "local" }).draw();
-
-    expect(shownAccount(view)).toBe(ALICE.user_id);
-    expect(allText(pane(view).rail)).not.toContain("Current");
-  });
-
-  it("shows the account the URL names, and writes a clicked one to it", () => {
-    const harness = openSettings(`${ACCOUNTS}&settings_account=${BOB.user_id}`);
-    const view = harness.draw();
-    expect(shownAccount(view)).toBe(BOB.user_id);
-
-    click(railEntry(view, "data-settings-account", ALICE.user_id));
-
-    expect(harness.routeWrites.map((write) => write.options)).toEqual([{ replace: true }]);
-    expect(queryOf(harness.route.current)).toEqual({
-      account: ALICE.user_id,
-      tab: "accounts",
-      settings_account: ALICE.user_id,
-    });
-    expect(shownAccount(harness.draw())).toBe(ALICE.user_id);
-  });
-
-  it("falls back to the window's account when the selected one is logged out, then to the empty state", () => {
-    const harness = openSettings(`${ACCOUNTS}&settings_account=${BOB.user_id}`);
-    expect(shownAccount(harness.draw())).toBe(BOB.user_id);
-
-    harness.shell.stores.accounts.applyAccountsMessage(accountsMessage([ALICE], ALICE.user_id));
-    const afterBob = harness.draw();
-    expect(shownAccount(afterBob)).toBe(ALICE.user_id);
-    expect(railEntries(afterBob, "data-settings-account")).toEqual([[ALICE.user_id, true]]);
-
-    harness.shell.stores.accounts.applyAccountsMessage(accountsMessage([], ALICE.user_id));
-    const afterAll = harness.draw();
-    expect(shownAccount(afterAll)).toBeNull();
-    expect(allText(required(byId(afterAll, "settings-no-accounts")))).toBe("No accounts logged in.");
-  });
-
-  it("falls back to another account when the window's own is the one logged out", () => {
-    const harness = openSettings(ACCOUNTS);
-    expect(shownAccount(harness.draw())).toBe(ALICE.user_id);
-
-    harness.shell.stores.accounts.applyAccountsMessage(accountsMessage([BOB], ALICE.user_id));
-
-    expect(shownAccount(harness.draw())).toBe(BOB.user_id);
-  });
-
-  it("says no account is logged in, with only Add account in the rail", () => {
-    const view = openSettings("/settings?account=local&tab=accounts", { accounts: [], accountId: "local" }).draw();
-
-    expect(allText(pane(view).content)).toBe("No accounts logged in.");
-    expect(mounted(view, AccountCard)).toBeUndefined();
-    expect(collectVnodes(pane(view).rail).filter((vnode) => vnode.tag === "button").map((button) => allText(button))).toEqual([
-      "Add account",
-    ]);
-  });
-
-  it("starts an added account's sign-in to close on landing, and holds the button while the browser opens", () => {
+  /** Press the sign-in button drawn as `id` and check that it starts the browser sign-in with `note`, to close on
+   * landing, leaves Settings where it is, and is held reading "Opening browser…" while the browser opens. */
+  function expectSignInButton(harness: Harness, id: string, note: string): void {
     const start = vi.spyOn(webLogin, "start").mockImplementation(() => Promise.resolve());
-    const harness = openSettings(ACCOUNTS);
 
-    const idle = required(byId(harness.draw(), "settings-add-account"));
+    const idle = required(byId(harness.draw(), id));
     expect(attrsOf(idle).disabled).toBe(false);
     click(idle);
 
-    expect(start.mock.calls).toEqual([["", { isClosedOnSignIn: true }]]);
-    // The sign-in leaves Settings where it is.
+    expect(start.mock.calls).toEqual([[note, { isClosedOnSignIn: true }]]);
     expect(harness.routeWrites).toEqual([]);
 
     vi.spyOn(webLogin, "isOpen", "get").mockReturnValue(true);
-    const opening = required(byId(harness.draw(), "settings-add-account"));
+    const opening = required(byId(harness.draw(), id));
     expect(attrsOf(opening).disabled).toBe(true);
-    expect(allText(opening)).toBe("Opening browser…");
+    expect(allText(renderDeep(opening))).toBe("Opening browser…");
+  }
+
+  describe("in a signed-in account's window", () => {
+    it("shows the account's card, with the page's model, and then its providers", () => {
+      const view = openSettings(ACCOUNT).draw();
+
+      const card = required(mounted(view, AccountCard));
+      expect(attrsOf(card).account).toEqual(ALICE);
+      expect(attrsOf(card).model).toBeDefined();
+      expect(providersAccount(view)).toBe(ALICE.user_id);
+      const order = collectVnodes(content(view))
+        .filter((vnode) => vnode.tag === AccountCard || vnode.tag === AccountProviders)
+        .map((vnode) => (vnode.tag === AccountCard ? "card" : "providers"));
+      expect(order).toEqual(["card", "providers"]);
+      // The window is not the local account's, and has its account's session: neither of the other two states.
+      expect(byId(view, "settings-local-account")).toBeUndefined();
+      expect(byId(view, "settings-signed-out-account")).toBeUndefined();
+    });
+
+    it("draws the providers the window was sent for the account: its Imbue Cloud and the connections it owns", () => {
+      const view = openSettings(ACCOUNT, {
+        providers: providersMessage({
+          accounts: [
+            accountProvidersEntry({ connections: [connectionEntry()] }),
+            localProvidersEntry(),
+          ],
+        }),
+      }).draw();
+
+      const drawn = renderDeep(content(view));
+      const section = required(byId(drawn, "account-providers"));
+      expect(allText(section)).toContain("Where this account's workspaces can run.");
+      expect(allText(section)).toContain(`imbue_cloud_${ALICE.user_id}`);
+      expect(allText(section)).toContain("team aws");
+      // This computer's own providers are under Studio, not here.
+      expect(allText(drawn)).not.toContain("docker");
+    });
+
+    it("lists no accounts beside it: no rail, no Current mark, and no Add account", () => {
+      const named = accountEntry({ display_name: "Alice Liddell" });
+      const view = openSettings(ACCOUNT, { accounts: [named, BOB] }).draw();
+
+      expect(hasRail(view)).toBe(false);
+      expect(withAttr(view, "data-settings-account")).toEqual([]);
+      expect(byId(view, "settings-add-account")).toBeUndefined();
+      const text = allText(renderDeep(view));
+      expect(text).not.toContain("Current");
+      expect(text).not.toContain("Add account");
+      expect(text).not.toContain(BOB.email);
+    });
+
+    it("shows the window's account wherever it stands among the signed-in ones, and never the first of them", () => {
+      expect(shownAccount(openSettings(ACCOUNT, { accounts: [BOB, ALICE] }).draw())).toBe(ALICE.user_id);
+
+      const onBob = openSettings(`/settings?account=${BOB.user_id}&tab=account`, { accountId: BOB.user_id }).draw();
+      expect(shownAccount(onBob)).toBe(BOB.user_id);
+      expect(providersAccount(onBob)).toBe(BOB.user_id);
+    });
+
+    it("ignores the account an old link names for the removed rail, and writes nothing for it", () => {
+      const harness = openSettings(`${ACCOUNT}&settings_account=${BOB.user_id}`);
+
+      expect(shownAccount(harness.draw())).toBe(ALICE.user_id);
+      expect(providersAccount(harness.draw())).toBe(ALICE.user_id);
+      expect(harness.routeWrites).toEqual([]);
+    });
+
+    it("draws the card and the providers of the account the window moves to", () => {
+      const harness = openSettings(ACCOUNT);
+      expect(shownAccount(harness.draw())).toBe(ALICE.user_id);
+
+      harness.shell.accountId = BOB.user_id;
+
+      const moved = harness.draw();
+      expect(shownAccount(moved)).toBe(BOB.user_id);
+      expect(providersAccount(moved)).toBe(BOB.user_id);
+    });
+
+    it("opens Studio › This computer from the providers' closing link", () => {
+      const harness = openSettings(ACCOUNT);
+      const providers = required(mounted(harness.draw(), AccountProviders));
+
+      (attrsOf(providers).onShowComputer as () => void)();
+
+      expect(harness.routeWrites.map((write) => write.options)).toEqual([{ replace: true }]);
+      expect(queryOf(harness.route.current)).toEqual({
+        account: ALICE.user_id,
+        tab: "studio",
+        section: "this-computer",
+      });
+      expect(selectedTab(harness.draw())).toBe("settings-tab-studio");
+    });
+
+    it("reads the card's master password again once the providers' dialog has set or entered it", async () => {
+      const statusUrl = `/ui/api/accounts/${ALICE.user_id}/master-password`;
+      let state = "NOT_SET";
+      const harness = openSettings(ACCOUNT, {
+        respond: (url) => (url === statusUrl ? jsonResponse({ state, removal_blockers: [] }) : undefined),
+      });
+      const view = harness.draw();
+      const model = attrsOf(required(mounted(view, AccountCard))).model as AccountsDetailModel;
+      const section = model.masterPasswordFor(ALICE.user_id);
+      // What the card reads as it is mounted.
+      await section.open();
+      expect(section.status?.state).toBe("NOT_SET");
+
+      state = "SET";
+      (attrsOf(required(mounted(view, AccountProviders))).onMasterPasswordChanged as () => void)();
+      await settle();
+
+      expect(section.status?.state).toBe("SET");
+    });
   });
 
-  it("lists an account signed in while it is open, and reads its plan", async () => {
-    const harness = openSettings(ACCOUNTS, { accounts: [ALICE] });
-    await settle();
-    expect(railEntries(harness.draw(), "data-settings-account").map(([userId]) => userId)).toEqual([ALICE.user_id]);
+  describe("in the local account's window", () => {
+    it("says what the local account is, under its name, and shows no card and no providers of an account", () => {
+      const view = openSettings(LOCAL_ACCOUNT, { accountId: "local" }).draw();
+      const panel = required(byId(view, "settings-local-account"));
 
-    harness.shell.stores.accounts.applyAccountsMessage(accountsMessage([ALICE, BOB], ALICE.user_id));
-    harness.page.onbeforeupdate();
-    await settle();
-
-    expect(railEntries(harness.draw(), "data-settings-account").map(([userId]) => userId)).toEqual([
-      ALICE.user_id,
-      BOB.user_id,
-    ]);
-    const planReads = [...planReadUrls(ALICE.user_id), ...planReadUrls(BOB.user_id)];
-    expect(harness.requests.filter((url) => planReads.includes(url))).toEqual(planReads);
-  });
-
-  it("reads no account's details while another tab is shown, and reads them once Accounts is", async () => {
-    const accountReads = (requests: string[]): string[] =>
-      requests.filter(
-        (url) => url.startsWith("/ui/api/accounts/") || url.startsWith("/ui/api/passthrough/connector/"),
+      expect(headingText(panel)).toBe("Local account");
+      expect(allText(required(collectVnodes(panel).find((vnode) => vnode.tag === "p")))).toBe(
+        "Workspaces in your local account stay on this computer. To share one or back it up to Imbue Cloud, " +
+          "link it to a signed-in account from its settings.",
       );
-    const harness = openSettings(`/settings?workspace=${ALPHA}&tab=workspace&group=sharing`);
-    await drawLoaded(harness);
-    harness.page.onbeforeupdate();
-    await settle();
+      // Alice and Bob are signed in on this computer, and this is not their window.
+      expect(shownAccount(view)).toBeNull();
+      expect(providersAccount(view)).toBeNull();
+      expect(byId(view, "settings-signed-out-account")).toBeUndefined();
+      expect(hasRail(view)).toBe(false);
+      expect(allText(renderDeep(content(view)))).not.toContain(ALICE.email);
+    });
 
-    expect(accountReads(harness.requests)).toEqual([]);
+    it("offers Add account, and nothing else to press but the way to This computer", () => {
+      const view = openSettings(LOCAL_ACCOUNT, { accountId: "local" }).draw();
 
-    harness.route.current = ACCOUNTS;
-    harness.page.onbeforeupdate();
-    harness.draw();
-    await settle();
+      expect(buttonLabelsOf(view)).toEqual(["Add account", "Studio › This computer"]);
+      expect(attrsOf(required(byId(view, "settings-add-account"))).disabled).toBe(false);
+    });
 
-    const planReads = [...planReadUrls(ALICE.user_id), ...planReadUrls(BOB.user_id)];
-    expect(accountReads(harness.requests).filter((url) => planReads.includes(url))).toEqual(planReads);
+    it("starts an added account's sign-in to close on landing, and holds the button while the browser opens", () => {
+      expectSignInButton(openSettings(LOCAL_ACCOUNT, { accountId: "local" }), "settings-add-account", "");
+    });
+
+    it("says its cloud connections are in Studio › This computer, with a link that opens that section", () => {
+      const harness = openSettings(LOCAL_ACCOUNT, { accountId: "local" });
+      const panel = required(byId(harness.draw(), "settings-local-account"));
+
+      expect(allText(panel)).toContain("Its cloud connections are in  Studio › This computer .");
+      const link = required(byId(panel, "local-account-show-computer"));
+      expect(link.tag).toBe("button");
+      click(link);
+
+      expect(queryOf(harness.route.current)).toEqual({ account: "local", tab: "studio", section: "this-computer" });
+      expect(selectedTab(harness.draw())).toBe("settings-tab-studio");
+    });
+
+    it("is the same with nobody signed in at all", () => {
+      const view = openSettings(LOCAL_ACCOUNT, { accounts: [], accountId: "local" }).draw();
+
+      expect(byId(view, "settings-local-account")).toBeDefined();
+      expect(buttonLabelsOf(view)).toEqual(["Add account", "Studio › This computer"]);
+      expect(allText(renderDeep(content(view)))).not.toContain("No accounts logged in.");
+    });
   });
 
-  it("shows the plan an earlier visit read as soon as Accounts is turned to, while it is read again", async () => {
-    const explorer = accountInfo({ plan_name: "explorer", available_plans: ["free", "explorer"] });
-    const earlier = openSettings(ACCOUNTS, {
-      respond: (url) => planReadResponse(url, { account: explorer }) ?? undefined,
-    });
-    await drawLoaded(earlier);
-    // The next visit's reads of the accounts never land, so only what the window kept can be on screen.
-    const harness = openSettings(`/settings?workspace=${ALPHA}&tab=workspace&group=sharing`, {
-      respond: (url) => (url.startsWith("/ui/api/accounts/") ? new Promise<Response>(() => undefined) : undefined),
-    });
-    await drawLoaded(harness);
+  describe("in a signed-out account's window", () => {
+    it("heads the tab with the account's email, says it is signed out, and offers Sign in alone", () => {
+      const view = onCarol().draw();
+      const panel = required(byId(view, "settings-signed-out-account"));
 
-    // A redraw as mithril makes it: the hook, then the view.
-    harness.route.current = ACCOUNTS;
-    harness.page.onbeforeupdate();
-    const shown = allText(renderDeep(pane(harness.draw()).content));
+      expect(headingText(panel)).toBe(CAROL.email);
+      expect(allText(required(collectVnodes(panel).find((vnode) => vnode.tag === "p")))).toBe(
+        "This account is signed out on this computer. Sign in to see its plan and settings.",
+      );
+      expect(buttonLabelsOf(view)).toEqual(["Sign in"]);
+      expect(shownAccount(view)).toBeNull();
+      expect(providersAccount(view)).toBeNull();
+      expect(byId(view, "settings-local-account")).toBeUndefined();
+      expect(byId(view, "settings-add-account")).toBeUndefined();
+      expect(hasRail(view)).toBe(false);
+    });
 
-    expect(shown).toContain("Explorer");
-    expect(shown).not.toContain("Loading plan and usage");
+    it("starts a sign-in that names the account, as the account menu's does, and holds the button while the browser opens", () => {
+      expectSignInButton(onCarol(), "settings-sign-in", `Sign in as ${CAROL.email} again.`);
+    });
+
+    it("names an account that no list names by its id", () => {
+      const view = openSettings("/settings?account=user-9&tab=account", { accountId: "user-9" }).draw();
+
+      const panel = required(byId(view, "settings-signed-out-account"));
+      expect(headingText(panel)).toBe("user-9");
+    });
+
+    it("is what the tab turns to when the window's account is logged out while it is open", () => {
+      const harness = openSettings(ACCOUNT);
+      expect(shownAccount(harness.draw())).toBe(ALICE.user_id);
+
+      // The accounts frame that follows the log out: Alice has workspaces here still, and no session.
+      harness.shell.stores.accounts.applyAccountsMessage(accountsMessage([BOB], ALICE.user_id, [ALICE]));
+
+      const after = harness.draw();
+      expect(shownAccount(after)).toBeNull();
+      expect(providersAccount(after)).toBeNull();
+      const panel = required(byId(after, "settings-signed-out-account"));
+      expect(headingText(panel)).toBe(ALICE.email);
+      // Bob is signed in, and the tab does not turn to him.
+      expect(allText(renderDeep(content(after)))).not.toContain(BOB.email);
+    });
+
+    it("draws the card once the account signs in again", () => {
+      const harness = onCarol();
+      expect(shownAccount(harness.draw())).toBeNull();
+
+      harness.shell.stores.accounts.applyAccountsMessage(accountsMessage([ALICE, CAROL], CAROL.user_id));
+
+      expect(shownAccount(harness.draw())).toBe(CAROL.user_id);
+      expect(providersAccount(harness.draw())).toBe(CAROL.user_id);
+    });
+  });
+
+  describe("what it reads", () => {
+    it("reads the window's account's plan and notification settings, and nothing of another signed-in account", async () => {
+      const harness = openSettings(ACCOUNT);
+      await drawLoaded(harness);
+      await redrawLoaded(harness);
+
+      const read = accountRequests(harness.requests);
+      expect(read.filter((url) => planReadUrls(ALICE.user_id).includes(url))).toEqual(planReadUrls(ALICE.user_id));
+      expect(read).toContain(`/ui/api/passthrough/connector/${ALICE.user_id}/accounts/me/notification-preferences`);
+      // Bob is signed in on this computer, and this window asks nothing about him.
+      expect(read.filter((url) => url.includes(BOB.user_id))).toEqual([]);
+      expect(read.every((url) => url.includes(ALICE.user_id))).toBe(true);
+    });
+
+    it("reads nothing of any account from the local account's window, or from a signed-out account's", async () => {
+      const local = openSettings(LOCAL_ACCOUNT, { accountId: "local" });
+      await drawLoaded(local);
+      await redrawLoaded(local);
+      expect(accountRequests(local.requests)).toEqual([]);
+
+      const signedOut = onCarol();
+      await drawLoaded(signedOut);
+      await redrawLoaded(signedOut);
+      expect(accountRequests(signedOut.requests)).toEqual([]);
+    });
+
+    it("reads no account's details while another tab is shown, and the window's alone once Account is", async () => {
+      const harness = openSettings(`/settings?workspace=${ALPHA}&tab=workspace&group=sharing`);
+      await drawLoaded(harness);
+      await redrawLoaded(harness);
+
+      expect(accountRequests(harness.requests)).toEqual([]);
+
+      harness.route.current = ACCOUNT;
+      await redrawLoaded(harness);
+
+      const planReads = [...planReadUrls(ALICE.user_id), ...planReadUrls(BOB.user_id)];
+      expect(accountRequests(harness.requests).filter((url) => planReads.includes(url))).toEqual(
+        planReadUrls(ALICE.user_id),
+      );
+    });
+
+    it("reads the plan once, however often the tab is drawn", async () => {
+      const harness = openSettings(ACCOUNT);
+      await drawLoaded(harness);
+
+      for (let draw = 0; draw < 3; draw++) {
+        harness.page.onbeforeupdate();
+        harness.draw();
+      }
+      await settle();
+
+      expect(harness.requests.filter((url) => url === planReadUrls(ALICE.user_id)[1])).toHaveLength(1);
+    });
+
+    it("reads the account the window moves to, and not the one it left again", async () => {
+      const harness = openSettings(ACCOUNT);
+      await drawLoaded(harness);
+      const readsOfAlice = harness.requests.filter((url) => url.includes(ALICE.user_id)).length;
+
+      harness.shell.accountId = BOB.user_id;
+      await redrawLoaded(harness);
+
+      expect(accountRequests(harness.requests).filter((url) => planReadUrls(BOB.user_id).includes(url))).toEqual(
+        planReadUrls(BOB.user_id),
+      );
+      expect(harness.requests.filter((url) => url.includes(ALICE.user_id))).toHaveLength(readsOfAlice);
+    });
+
+    it("reads the account's plan when it signs in while its signed-out tab is open", async () => {
+      const harness = onCarol();
+      await drawLoaded(harness);
+      expect(accountRequests(harness.requests)).toEqual([]);
+
+      harness.shell.stores.accounts.applyAccountsMessage(accountsMessage([ALICE, CAROL], CAROL.user_id));
+      await redrawLoaded(harness);
+
+      const planReads = [...planReadUrls(ALICE.user_id), ...planReadUrls(CAROL.user_id)];
+      expect(harness.requests.filter((url) => planReads.includes(url))).toEqual(planReadUrls(CAROL.user_id));
+    });
+
+    it("shows the plan an earlier visit read as soon as Account is turned to, while it is read again", async () => {
+      const explorer = accountInfo({ plan_name: "explorer", available_plans: ["free", "explorer"] });
+      const earlier = openSettings(ACCOUNT, {
+        respond: (url) => planReadResponse(url, { account: explorer }) ?? undefined,
+      });
+      await drawLoaded(earlier);
+      // The next visit's reads of the account never land, so only what the window kept can be on screen.
+      const harness = openSettings(`/settings?workspace=${ALPHA}&tab=workspace&group=sharing`, {
+        respond: (url) => (url.startsWith("/ui/api/accounts/") ? new Promise<Response>(() => undefined) : undefined),
+      });
+      await drawLoaded(harness);
+
+      // A redraw as mithril makes it: the hook, then the view.
+      harness.route.current = ACCOUNT;
+      harness.page.onbeforeupdate();
+      const shown = allText(renderDeep(content(harness.draw())));
+
+      expect(shown).toContain("Explorer");
+      expect(shown).not.toContain("Loading plan and usage");
+    });
+
+    it("keeps the plan of the account a window left, so moving back between two signed-in accounts shows it at once", async () => {
+      const explorer = accountInfo({ plan_name: "explorer", available_plans: ["free", "explorer"] });
+      let isAnswering = true;
+      const harness = openSettings(ACCOUNT, {
+        respond: (url) => {
+          if (!isAnswering && url.startsWith("/ui/api/accounts/")) return new Promise<Response>(() => undefined);
+          return planReadResponse(url, { account: explorer }) ?? undefined;
+        },
+      });
+      await drawLoaded(harness);
+
+      // To Bob's and back to Alice's, whose plan is not answered a second time.
+      harness.shell.accountId = BOB.user_id;
+      await redrawLoaded(harness);
+      isAnswering = false;
+      harness.shell.accountId = ALICE.user_id;
+      harness.page.onbeforeupdate();
+      const shown = allText(renderDeep(content(harness.draw())));
+
+      expect(shownAccount(harness.draw())).toBe(ALICE.user_id);
+      expect(shown).toContain("Explorer");
+      expect(shown).not.toContain("Loading plan and usage");
+    });
   });
 
   describe("the action-error notice above the card", () => {
     /** The notice's text once Alice's Log out is pressed and `logout` answers it. */
     async function pressLogOut(logout: () => Response): Promise<string> {
-      const harness = openSettings(ACCOUNTS, {
+      const harness = openSettings(ACCOUNT, {
         accounts: [ALICE],
         respond: (url) => (url.endsWith("/logout") ? logout() : undefined),
       });
@@ -895,13 +1194,13 @@ describe("Settings › Accounts", () => {
       );
       click(logOut);
       await settle();
-      const content = pane(harness.draw()).content;
+      const column = content(harness.draw());
       // Above the card, not in place of it.
-      const order = collectVnodes(content)
+      const order = collectVnodes(column)
         .filter((vnode) => attrsOf(vnode).id === "accounts-action-error" || vnode.tag === AccountCard)
         .map((vnode) => (vnode.tag === AccountCard ? "card" : "notice"));
       expect(order).toEqual(["notice", "card"]);
-      return allText(byId(renderDeep(content), "accounts-action-error"));
+      return allText(byId(renderDeep(column), "accounts-action-error"));
     }
 
     it("shows the route's reason for a refused log out", async () => {
@@ -1766,7 +2065,7 @@ describe("Settings › Workspace & apps: one of the account's own workspaces", (
       const harness = openSettings(ON_ALPHA);
       const model = attrsOf(required(mounted(await drawLoaded(harness), WorkspaceSettingsGroup))).model;
 
-      click(byId(harness.draw(), "settings-tab-accounts"));
+      click(byId(harness.draw(), "settings-tab-account"));
       harness.draw();
       click(byId(harness.draw(), "settings-tab-workspace"));
 

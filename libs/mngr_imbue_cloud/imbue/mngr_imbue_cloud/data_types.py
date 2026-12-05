@@ -420,6 +420,13 @@ class AuthSession(FrozenModel):
     )
 
 
+class SessionIdentityRefresh(FrozenModel):
+    """What bringing a saved session's name and picture in line with the connector's record came to."""
+
+    session: AuthSession = Field(description="The session as the store holds it once the refresh is done")
+    is_changed: bool = Field(description="Whether the name or the picture differed, so the session was saved again")
+
+
 class SyncRekeyRecordEntry(FrozenModel):
     """One workspace record a rekey lists: the row as the caller read it, and its encrypted part under the new key."""
 

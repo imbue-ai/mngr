@@ -10,13 +10,15 @@ import { createDesktopDestroyedWorkspaces } from "./destroyedWorkspaces";
 import { createDesktopHeldSettings } from "./heldSettings";
 import { createDesktopMasterPassword } from "./masterPassword";
 import { createDesktopPlan } from "./plan";
+import { createDesktopProfile } from "./profile";
 import { createDesktopSessions } from "./sessions";
 import { createDesktopSettingsDocument } from "./settingsDocument";
 import { createDesktopWebLogin } from "./webLogin";
 import { createDesktopWorkspaceRecords } from "./workspaceRecords";
 
 /** `connector` answers an account's connector client, which its plan is read
- * through; null for an account with no session with the connector. */
+ * and its profile changed through; null for an account with no session with
+ * the connector. */
 export function createDesktopAccountClient(
   transport: DesktopTransport,
   connector: (accountId: string) => ConnectorClient | null,
@@ -28,6 +30,7 @@ export function createDesktopAccountClient(
     heldSettings: createDesktopHeldSettings(transport),
     masterPassword: createDesktopMasterPassword(transport),
     plan: createDesktopPlan(transport, connector),
+    profile: createDesktopProfile(transport, connector),
     sessions: createDesktopSessions(transport),
     settingsDocument: createDesktopSettingsDocument(transport),
     webLogin: createDesktopWebLogin(transport),

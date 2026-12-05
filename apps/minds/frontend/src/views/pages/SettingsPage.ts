@@ -1,8 +1,11 @@
 // Settings: the one place every setting lives, hung from the bar's gear
-// (specs/studio-top-bar-and-settings). Three tabs, each with its own rail:
+// (specs/studio-top-bar-and-settings). Three tabs; Studio and Workspace & apps
+// each have a rail, and Account, which is one account, has none:
 //
 // - Studio: the app's own sections (Notifications, Display, Updates...).
-// - Accounts: one entry per signed-in account (its plan, usage and log-out).
+// - Account: the window's account alone (its profile, plan, usage and log-out,
+//   and on a computer its providers), so a window never reads another account's.
+//   To manage another account, the window is moved to it.
 // - Workspace & apps: a workspace's General, Permissions, Sharing, Backup,
 //   Updates and Suggestions, or the About page of a workspace or app shared
 //   with the account.
@@ -20,13 +23,13 @@ import { getAppContext } from "../../app-context";
 import type { Capabilities } from "../../platform/capabilities";
 import { getPlatform } from "../../platform/current";
 import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messages";
-import { accountEmailLabelFor } from "../../models/accounts";
 import { AccountsDetailModel } from "../../models/accountsDetail";
 import type { ErrorAction } from "../../models/errors";
 import { errorFromException } from "../../models/errors";
 import { runningWorkspaceIdsOf } from "../../models/heldSettings";
 import type { SettingsSection } from "../../models/settings";
 import { findShareCoachMark } from "../../models/sharePanel";
+import { LOCAL_ACCOUNT_LABEL, LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { SettingsModel } from "../../models/settings";
 import type { SharedApp, SharedEntry } from "../../models/sharedWithMe";
 import { isSharedEntry, listedSharedRows, ownedWorkspaceEntries, ownerLabel } from "../../models/sharedWithMe";
@@ -34,12 +37,14 @@ import { webLogin } from "../../models/webLogin";
 import { WorkspaceOptionsModel } from "../../models/workspaceOptions";
 import { PermissionsModel } from "../../models/workspacePermissions";
 import { Badge } from "../components/Badge";
+import { Button } from "../components/Button";
 import { ErrorNotice, restartAppActions } from "../components/ErrorDisplay";
 import { Icon16 } from "../components/Icon";
 import type { IconName } from "../components/icons";
 import { Spinner } from "../components/Spinner";
 import { navEntryClass, splitPane } from "../components/SplitPane";
 import { AccountCard } from "./settings/AccountCard";
+import { AccountProviders } from "./settings/Providers";
 import { newWorkspaceChannelSection } from "./settings/NewWorkspaceChannel";
 import { studioSettingsPanel } from "./settings/SettingsSections";
 import { SharedWorkspaceAbout } from "./settings/SharedWorkspaceAbout";
@@ -53,7 +58,7 @@ import { ShareTab, sharingNav } from "./workspace/ShareTab";
 const TABS: readonly { id: SettingsTab; icon: IconName; label: string; needs?: keyof Capabilities }[] = [
   // The app's own settings are kept on the user's computer.
   { id: "studio", icon: "globe", label: "Studio", needs: "hasComputer" },
-  { id: "accounts", icon: "user", label: "Accounts" },
+  { id: "account", icon: "user", label: "Account" },
   { id: "workspace", icon: "panels-top-left", label: "Workspace & apps" },
 ];
 
@@ -70,6 +75,10 @@ const WORKSPACE_ENTRIES: readonly {
   { id: "updates", icon: "restart", label: "Updates" },
   { id: "suggestions", icon: "message-square", label: "Suggestions" },
 ];
+
+/** The Account tab's one scrolling column, whose scrollbar sits out at the card's px-6 edge as the split pane's
+ * content column's does. */
+const ACCOUNT_COLUMN_CLASS = "flex-1 min-h-0 overflow-y-auto py-1.5 px-6 -my-1.5 -mx-6";
 
 /** Between a row's id and an app's name, in the picker's value for an app shared with the account. */
 const APP_VALUE_SEPARATOR = "#";
@@ -142,9 +151,9 @@ function isOffered(needs: keyof Capabilities | undefined): boolean {
 
 /** The tab Settings shows: the one the URL asks for, else the workspace's when Settings was opened over one and
  * Studio's from Home. The Workspace & apps tab has nothing to show without a workspace to pick, and a platform
- * that keeps no settings of the app's own opens on Accounts in Studio's place. */
+ * that keeps no settings of the app's own opens on Account in Studio's place. */
 function shownTabFor(place: SettingsPlace, picked: PickableRow | null): SettingsTab {
-  const fallback: SettingsTab = getPlatform().capabilities.hasComputer ? "studio" : "accounts";
+  const fallback: SettingsTab = getPlatform().capabilities.hasComputer ? "studio" : "account";
   const asked = place.tab ?? (place.behindWorkspace !== null ? "workspace" : fallback);
   return (asked === "workspace" && picked === null) || (asked === "studio" && fallback !== "studio") ? fallback : asked;
 }
@@ -287,38 +296,81 @@ export function SettingsPage(): m.Component {
     ]);
   }
 
-  function accountsRail(accounts: readonly UiAccountEntry[], selected: UiAccountEntry | null): m.Children {
-    const { shell } = getAppContext();
-    return [
-      accounts.map((account) =>
-        navEntry(
-          account.user_id === selected?.user_id,
-          () => rememberSettingsPlace({ settings_account: account.user_id }),
-          [
-            m("span", { class: "truncate flex-1" }, accountEmailLabelFor(account)),
-            account.user_id === shell.accountId
-              ? m("span", { class: "type-helper text-tertiary shrink-0", title: "This window's account" }, "Current")
-              : null,
-          ],
-          { "data-settings-account": account.user_id },
-        ),
-      ),
-      getPlatform().capabilities.hasMultipleAccounts
-        ? m(
-            "button#settings-add-account",
-            {
-              type: "button",
-              class: navEntryClass(false) + " text-secondary",
-              disabled: webLogin.isOpen,
-              onclick: () => void webLogin.start("", { isClosedOnSignIn: true }),
-            },
-            [m(Icon16, { name: "plus", extra: "shrink-0" }), webLogin.isOpen ? "Opening browser…" : "Add account"],
-          )
-        : null,
-    ];
+  /** The window's account when it is signed in: the one account whose plan, notification settings and master
+   * password Settings reads. Null for the local account and for an account with no session here. */
+  function signedInWindowAccount(): UiAccountEntry | null {
+    const { shell, stores } = getAppContext();
+    return stores.accounts.signedInAccount(shell.accountId);
   }
 
-  function accountsPanel(selected: UiAccountEntry | null): m.Children {
+  function signInButton(id: string, restingLabel: string, signInNote: string): m.Children {
+    return m(
+      Button,
+      {
+        id,
+        variant: "secondary",
+        disabled: webLogin.isOpen,
+        onclick: () => void webLogin.start(signInNote, { isClosedOnSignIn: true }),
+      },
+      webLogin.isOpen ? "Opening browser…" : restingLabel,
+    );
+  }
+
+  /** The Account tab of a window on the local account: what that account is, and how to add a real one. */
+  function localAccountPanel(): m.Children {
+    const { capabilities } = getPlatform();
+    return m("section", { id: "settings-local-account", class: "flex flex-col items-start gap-4" }, [
+      m("h2", { class: "type-heading text-primary" }, LOCAL_ACCOUNT_LABEL),
+      m(
+        "p",
+        { class: "type-body text-secondary max-w-lg" },
+        "Workspaces in your local account stay on this computer. To share one or back it up to Imbue Cloud, " +
+          "link it to a signed-in account from its settings.",
+      ),
+      capabilities.hasMultipleAccounts ? signInButton("settings-add-account", "Add account", "") : null,
+      capabilities.hasLocalProviders
+        ? m("p", { class: "type-helper text-tertiary" }, [
+            "Its cloud connections are in ",
+            m(
+              "button",
+              {
+                type: "button",
+                id: "local-account-show-computer",
+                class: "underline hover:text-primary cursor-pointer bg-transparent border-0 p-0 text-inherit",
+                onclick: showThisComputer,
+              },
+              "Studio › This computer",
+            ),
+            ".",
+          ])
+        : null,
+    ]);
+  }
+
+  /** The Account tab of a window whose account has no session on this computer. */
+  function signedOutAccountPanel(accountId: string): m.Children {
+    const email = getAppContext().stores.accounts.emailLabelFor(accountId);
+    return m("section", { id: "settings-signed-out-account", class: "flex flex-col items-start gap-4" }, [
+      m("h2", { class: "type-heading text-primary" }, email),
+      m(
+        "p",
+        { class: "type-body text-secondary max-w-lg" },
+        "This account is signed out on this computer. Sign in to see its plan and settings.",
+      ),
+      signInButton("settings-sign-in", "Sign in", `Sign in as ${email} again.`),
+    ]);
+  }
+
+  function showThisComputer(): void {
+    rememberSettingsPlace({ tab: "studio", section: "this-computer" });
+  }
+
+  function accountPanel(): m.Children {
+    const { shell } = getAppContext();
+    const account = signedInWindowAccount();
+    if (account === null) {
+      return shell.accountId === LOCAL_PROFILE_USER_ID ? localAccountPanel() : signedOutAccountPanel(shell.accountId);
+    }
     const retry = accountsDetail.actionErrorRetry;
     const actions: ErrorAction[] = retry === null ? [] : [{ label: "Try again", onclick: retry }];
     return [
@@ -329,13 +381,23 @@ export function SettingsPage(): m.Component {
             m(ErrorNotice, { id: "accounts-action-error", error: accountsDetail.actionError, actions }),
           )
         : null,
-      // The card is keyed by its account, so picking another draws a fresh one. A keyed vnode needs every sibling
-      // keyed, so it is its wrapper's one child.
-      m("div", [
-        selected === null
-          ? m("p#settings-no-accounts", { class: "text-secondary" }, "No accounts logged in.")
-          : m("div", { key: selected.user_id }, m(AccountCard, { model: accountsDetail, account: selected })),
-      ]),
+      // The card is keyed by its account, so a window that moves to another draws a fresh one. A keyed vnode needs
+      // every sibling keyed, so it is its wrapper's one child.
+      m("div", [m("div", { key: account.user_id }, m(AccountCard, { model: accountsDetail, account }))]),
+      getPlatform().capabilities.hasLocalProviders
+        ? m("div", [
+            m(
+              "div",
+              { key: account.user_id },
+              m(AccountProviders, {
+                accountId: account.user_id,
+                onShowComputer: showThisComputer,
+                // The card above read where the master password stands when it was mounted.
+                onMasterPasswordChanged: () => void accountsDetail.masterPasswordFor(account.user_id).read(),
+              }),
+            ),
+          ])
+        : null,
       newWorkspaceChannelSection(),
     ];
   }
@@ -472,22 +534,27 @@ export function SettingsPage(): m.Component {
     );
   }
 
-  /** Read each listed account's plan and notification preferences, but only while the Accounts tab is the one
-   * shown: each read is a round trip to Imbue Cloud, and the other tabs draw nothing from them. */
-  function syncAccountsWhileShown(): void {
+  /** Read the window's account's plan and notification preferences, but only while the Account tab is the one
+   * shown: each read is a round trip to Imbue Cloud, and the other tabs draw nothing from them. No other account
+   * is ever read. */
+  function syncAccountWhileShown(): void {
     const { stores } = getAppContext();
     const place = currentSettingsPlace();
     const picked = pickedRow(pickableRows(stores.workspaces.workspaces), place, (anyId) =>
       stores.workspaces.entryByAnyId(anyId),
     );
-    if (shownTabFor(place, picked) !== "accounts") return;
-    accountsDetail.syncAccounts(stores.accounts.accounts);
+    if (shownTabFor(place, picked) !== "account") return;
+    const account = signedInWindowAccount();
+    accountsDetail.syncAccounts(
+      account === null ? [] : [account],
+      stores.accounts.accounts.map((signedIn) => signedIn.user_id),
+    );
   }
 
   return {
     oninit(): void {
       const { shell } = getAppContext();
-      syncAccountsWhileShown();
+      syncAccountWhileShown();
       if (!getPlatform().capabilities.hasComputer) return;
       void studio.load(shell.accountId);
       // Desktop-only, and independent of the /ui/api settings payload: the update state and the zoom live in the
@@ -498,16 +565,15 @@ export function SettingsPage(): m.Component {
     // Before the view rather than after it: the account card reads what the sync puts in place, which includes the
     // plan an earlier visit read.
     onbeforeupdate(): void {
-      syncAccountsWhileShown();
+      syncAccountWhileShown();
     },
     onremove(): void {
       dropWorkspaceModels();
       accountsDetail.dispose();
     },
     view(): m.Children {
-      const { shell, stores } = getAppContext();
+      const { stores } = getAppContext();
       const place = currentSettingsPlace();
-      const accounts = stores.accounts.accounts;
       const rows = pickableRows(stores.workspaces.workspaces);
       const picked = pickedRow(rows, place, (anyId) => stores.workspaces.entryByAnyId(anyId));
       const tab = shownTabFor(place, picked);
@@ -524,15 +590,8 @@ export function SettingsPage(): m.Component {
         if (studio.activeSection !== section) studio.selectSection(section);
         rail = studioRail(section);
         content = studioPanel();
-      } else if (tab === "accounts") {
-        // The window's own account first; an account logged out while its entry was selected falls back to it.
-        const selected =
-          accounts.find((account) => account.user_id === place.settingsAccount) ??
-          accounts.find((account) => account.user_id === shell.accountId) ??
-          accounts[0] ??
-          null;
-        rail = accountsRail(accounts, selected);
-        content = accountsPanel(selected);
+      } else if (tab === "account") {
+        content = accountPanel();
       } else if (picked !== null) {
         if (isSharedEntry(picked.entry)) {
           dropWorkspaceModels();
@@ -596,15 +655,18 @@ export function SettingsPage(): m.Component {
             ),
           ),
         ),
-        splitPane({
-          navLabel: "Settings",
-          nav: m("div", { class: "flex flex-col gap-0.5" }, rail),
-          // A keyed child needs every sibling keyed, so the page is the column's one child.
-          content: [content],
-          // The Permissions and Sharing pages are flex columns, with room under the last control when scrolled to
-          // the end.
-          contentExtra: isContentColumn ? "flex flex-col pb-8" : "",
-        }),
+        // One account, so nothing to list beside it: the Account tab has no rail.
+        tab === "account"
+          ? m("div#settings-account", { class: ACCOUNT_COLUMN_CLASS }, content)
+          : splitPane({
+              navLabel: "Settings",
+              nav: m("div", { class: "flex flex-col gap-0.5" }, rail),
+              // A keyed child needs every sibling keyed, so the page is the column's one child.
+              content: [content],
+              // The Permissions and Sharing pages are flex columns, with room under the last control when scrolled
+              // to the end.
+              contentExtra: isContentColumn ? "flex flex-col pb-8" : "",
+            }),
       ];
     },
   };

@@ -39,8 +39,8 @@ from imbue.minds.desktop_client.update_status import format_update_window
 ACCOUNT_HUB_PATH_PREFIX: Final[str] = "/account/"
 # The query parameter an overlay route carries so a reload keeps its window's account.
 ACCOUNT_QUERY_PARAMETER: Final[str] = "account"
-# Settings' Accounts tab: where an account is signed in to, managed, and logged out of.
-ACCOUNTS_SETTINGS_ROUTE: Final[str] = "/settings?tab=accounts"
+# Settings' Account tab, which shows the account of the window that opens it.
+ACCOUNT_SETTINGS_ROUTE: Final[str] = "/settings?tab=account"
 # The query parameter an overlay route carries to name the workspace it floats over.
 OVERLAY_WORKSPACE_QUERY_PARAMETER: Final[str] = "workspace"
 # A SuperTokens user id (a UUID) or the device's pseudo-account id.

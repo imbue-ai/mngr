@@ -13,8 +13,8 @@ import { Icon16 } from "../components/Icon";
 import type { UiAccountEntry } from "../../platform/feed/messages";
 import { electronBridge } from "../../electron-bridge";
 import { getPlatform } from "../../platform/current";
-import { DEVICE_ACCOUNT_LABEL, accountEmailLabelFor } from "../../models/accounts";
-import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
+import { accountEmailLabelFor } from "../../models/accounts";
+import { LOCAL_ACCOUNT_LABEL, LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { webLogin } from "../../models/webLogin";
 import { RaisedTitlebarIcons, openTitlebarPopup, titlebarAnchors } from "./RaisedTitlebarIcons";
 import {
@@ -33,7 +33,7 @@ import { ACCOUNT_BUTTON_ID } from "./trail";
 /** One row of the menu: an account (signed in or out) or the device. */
 export interface AccountSwitcherRow {
   accountId: string;
-  /** The account's email, or "This device". */
+  /** The account's email, or "Local account". */
   label: string;
   /** Whether the account has no session here, so the row says so and offers to sign it back in. */
   isSignedOut: boolean;
@@ -62,7 +62,7 @@ export function accountMenuRows(
       isSignedOut: true,
     })),
     ...(isCurrentNamed ? [] : [{ accountId: currentAccountId, label: currentAccountId, isSignedOut: true }]),
-    { accountId: LOCAL_PROFILE_USER_ID, label: DEVICE_ACCOUNT_LABEL, isSignedOut: false },
+    { accountId: LOCAL_PROFILE_USER_ID, label: LOCAL_ACCOUNT_LABEL, isSignedOut: false },
   ];
 }
 
@@ -126,10 +126,6 @@ export function AccountSwitcherMenu(): m.Component<AccountSwitcherMenuAttrs> {
         (row) => row.accountId !== LOCAL_PROFILE_USER_ID || capabilities.hasDeviceAccount,
       );
       const close = () => shell.closeAccountSwitcher();
-      // "Manage accounts" opens Settings on the window's account, else on the first signed-in one.
-      const managedAccountId = accounts.isSignedIn(shell.accountId)
-        ? shell.accountId
-        : (accounts.accounts[0]?.user_id ?? null);
       return m(
         "div#account-switcher-backdrop",
         {
@@ -217,21 +213,17 @@ export function AccountSwitcherMenu(): m.Component<AccountSwitcherMenuAttrs> {
                     onclick: close,
                   })
                 : null,
-              managedAccountId === null
-                ? null
-                : [
-                    menuDivider(),
-                    menuActionRow(highlight, {
-                      id: "account-switcher-settings",
-                      navKey: "account-manage",
-                      icon: "settings",
-                      label: "Manage accounts",
-                      onclick: () => {
-                        close();
-                        shell.openSettings({ tab: "accounts", settings_account: managedAccountId });
-                      },
-                    }),
-                  ],
+              menuDivider(),
+              menuActionRow(highlight, {
+                id: "account-switcher-settings",
+                navKey: "account-settings",
+                icon: "settings",
+                label: "Account settings",
+                onclick: () => {
+                  close();
+                  shell.openSettings({ tab: "account" });
+                },
+              }),
             ],
           ),
           m(RaisedTitlebarIcons, {

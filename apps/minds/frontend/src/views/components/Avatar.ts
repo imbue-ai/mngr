@@ -2,7 +2,7 @@ import m from "mithril";
 import { monogramColor, monogramLetters } from "../../models/monogram";
 import { splitAttrs } from "./attrs";
 
-export type AvatarSize = 14 | 16 | 20;
+export type AvatarSize = 14 | 16 | 20 | 64;
 
 interface AvatarAttrs extends m.Attributes {
   /** The picture, or null for a monogram of the label. */
@@ -15,20 +15,25 @@ interface AvatarAttrs extends m.Attributes {
 
 const OWN_KEYS = ["src", "label", "size", "extra"] as const;
 
-/** A small round face: the picture when there is one, else a monogram (specs/home-screen-redesign, 4.8). */
+/** A round face: the picture when there is one that loads, else a monogram (specs/home-screen-redesign, 4.8). */
 export function Avatar(): m.Component<AvatarAttrs> {
+  // The picture that failed to load, which the monogram stands in for until another is named.
+  let unloadableSrc: string | null = null;
   return {
     view(vnode) {
       const { src, label, size = 16, extra = "" } = vnode.attrs;
       const dimension = `width: ${size}px; height: ${size}px;`;
       const passthrough = splitAttrs(vnode.attrs, OWN_KEYS);
-      if (src !== null && src !== "") {
+      if (src !== null && src !== "" && src !== unloadableSrc) {
         return m("img", {
           src,
           alt: "",
           "data-avatar-for": label,
           class: "shrink-0 rounded-full object-cover " + extra,
           style: dimension,
+          onerror: () => {
+            unloadableSrc = src;
+          },
           ...passthrough,
         });
       }

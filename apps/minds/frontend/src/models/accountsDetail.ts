@@ -1,4 +1,4 @@
-// Settings' Accounts tab's model: each account's asynchronously-loaded plan/usage
+// Settings' Account tab's model: an account's asynchronously-loaded plan/usage
 // section and notification preferences (the connector round trips that must
 // never block first paint) and the account actions. The account list itself
 // is the accounts store's, kept current by the channel. While a backup trim
@@ -18,7 +18,8 @@
 // the account, and what its answers mean to the page is read here.
 //
 // Each account's "Master password" section has a model of its own
-// (`masterPassword.ts`), which this one hands the card.
+// (`masterPassword.ts`), and so does its profile block (`accountProfile.ts`);
+// this one hands the card both.
 
 import m from "mithril";
 import type { UiAccountEntry } from "../platform/feed/messages";
@@ -47,6 +48,7 @@ import {
   fallbackErrorSentence,
   responseDetails,
 } from "./errors";
+import { AccountProfileModel } from "./accountProfile";
 import { MasterPasswordSectionModel } from "./masterPassword";
 import { isReconnectNeeded } from "./reconnect";
 
@@ -161,6 +163,7 @@ export class AccountsDetailModel {
   loggingOutUserIds = new Set<string>();
   switchingPlanUserIds = new Set<string>();
   private masterPasswordByUserId = new Map<string, MasterPasswordSectionModel>();
+  private profileByUserId = new Map<string, AccountProfileModel>();
 
   private readonly platform: PlatformAdapter;
   private readonly redraw: () => void;
@@ -186,14 +189,19 @@ export class AccountsDetailModel {
   }
 
   /** Load the plan section and the notification preferences of each account
-   * that is newly listed (a sign-in while the page is open adds it), dropping
-   * its old answers. The cached plan, when there is one, is shown until the
-   * read lands. */
-  syncAccounts(accounts: readonly UiAccountEntry[]): void {
+   * that is newly listed (the window's account, once the page shows it),
+   * dropping its old answers. The cached plan, when there is one, is shown
+   * until the read lands. A cached plan is kept for as long as its account is
+   * signed in, so a window that moves between two accounts shows each one's
+   * at once. */
+  syncAccounts(
+    accounts: readonly UiAccountEntry[],
+    signedInUserIds: readonly string[] = accounts.map((account) => account.user_id),
+  ): void {
     const previous = this.listedUserIds;
     this.listedUserIds = new Set(accounts.map((account) => account.user_id));
     for (const userId of cachedPlanByUserId.keys()) {
-      if (!this.listedUserIds.has(userId)) cachedPlanByUserId.delete(userId);
+      if (!signedInUserIds.includes(userId)) cachedPlanByUserId.delete(userId);
     }
     for (const account of accounts) {
       if (!previous.has(account.user_id)) {
@@ -305,6 +313,15 @@ export class AccountsDetailModel {
     if (existing !== undefined) return existing;
     const fresh = new MasterPasswordSectionModel(userId, this.platform, this.redraw);
     this.masterPasswordByUserId.set(userId, fresh);
+    return fresh;
+  }
+
+  /** The account's profile block: its display name and picture, and their changes. */
+  profileFor(userId: string): AccountProfileModel {
+    const existing = this.profileByUserId.get(userId);
+    if (existing !== undefined) return existing;
+    const fresh = new AccountProfileModel(userId, this.platform, this.redraw);
+    this.profileByUserId.set(userId, fresh);
     return fresh;
   }
 

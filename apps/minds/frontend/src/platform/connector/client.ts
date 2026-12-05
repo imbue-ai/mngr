@@ -4,6 +4,7 @@ import type { ConnectorBackupRepositories } from "./backupRepositories";
 import type { ConnectorMachines } from "./machines";
 import type { ConnectorNotificationPreferences } from "./notificationPreferences";
 import type { ConnectorPlan } from "./plan";
+import type { ConnectorProfile } from "./profile";
 import type { ConnectorShareGrants } from "./shareGrants";
 import type { ConnectorShareInvitations } from "./shareInvitations";
 import type { ConnectorShareStatus } from "./shareStatus";
@@ -17,6 +18,7 @@ export interface ConnectorClient {
   readonly machines: ConnectorMachines;
   readonly notificationPreferences: ConnectorNotificationPreferences;
   readonly plan: ConnectorPlan;
+  readonly profile: ConnectorProfile;
   readonly shareGrants: ConnectorShareGrants;
   readonly shareInvitations: ConnectorShareInvitations;
   readonly shareStatus: ConnectorShareStatus;

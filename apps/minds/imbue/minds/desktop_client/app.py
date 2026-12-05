@@ -177,7 +177,7 @@ from imbue.minds.desktop_client.system_interface_health import HostRecoveryKind
 from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCause
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.turn_credentials import TurnCredentialBroker
-from imbue.minds.desktop_client.ui_account_scope import ACCOUNTS_SETTINGS_ROUTE
+from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_SETTINGS_ROUTE
 from imbue.minds.desktop_client.ui_api import SPA_INDEX_ENDPOINT_PREFIX
 from imbue.minds.desktop_client.ui_api import create_ui_blueprint
 from imbue.minds.desktop_client.ui_api import serve_spa_index
@@ -656,7 +656,7 @@ def _handle_help_assist() -> Response:
 def _build_ui_accounts_message(session_store: MultiAccountSessionStore | None) -> UiAccountsMessage:
     """The `/ui/ws` ``accounts`` frame: the switcher's lists, before the publisher stamps each window's account.
 
-    The titlebar's account switcher and Settings' Accounts tab both render from this
+    The titlebar's account switcher and Settings' Account tab both render from this
     one frame, so a sign-in or sign-out updates them together, without a
     reload. Beside the signed-in accounts it lists the accounts signed out on
     this install whose workspaces are still here, so a window can switch to
@@ -669,6 +669,7 @@ def _build_ui_accounts_message(session_store: MultiAccountSessionStore | None) -
             user_id=str(account.user_id),
             email=str(account.email),
             display_name=account.display_name or "",
+            profile_picture_url=account.profile_picture_url or "",
             workspace_count=len(account.workspace_ids),
         )
         for account in accounts
@@ -938,7 +939,7 @@ def _handle_post_login_redirect() -> Response:
     here. A ``?return_to=`` query param (a safe same-origin path, e.g.
     ``/create`` when the user came from the create page to enable the remote
     preset) wins when present. Otherwise a user who already has workspaces
-    goes to Settings' Accounts tab; a user with none goes to ``/`` -- which
+    goes to Settings' Account tab; a user with none goes to ``/`` -- which
     renders the create form -- so first-time users land on the new-workspace
     screen instead of on their accounts.
     """
@@ -955,7 +956,7 @@ def _handle_post_login_redirect() -> Response:
         return make_response(status_code=302, headers={"Location": return_to})
     backend_resolver = get_state().backend_resolver
     has_any_workspace = bool(backend_resolver.list_active_workspace_ids())
-    destination = ACCOUNTS_SETTINGS_ROUTE if has_any_workspace else "/"
+    destination = ACCOUNT_SETTINGS_ROUTE if has_any_workspace else "/"
     return make_response(status_code=302, headers={"Location": destination})
 
 
@@ -1057,7 +1058,7 @@ def _finalize_destroyed_workspace(
     delete_destroying(agent_id, paths)
 
 
-# Provider names that are always hidden from Imbue Studio's providers panel:
+# Provider names that are always left out of Imbue Studio's providers frame:
 # - ``local``: always present, always healthy; nothing actionable.
 # - the default instance mngr auto-creates for each remote backend: minds
 #   suppresses them in favor of the account and connection instances, so
@@ -1321,7 +1322,7 @@ def _build_providers_state_payload(
     connection_store: ConnectionStore | None,
     agent_creator: AgentCreator | None,
 ) -> UiProvidersMessage:
-    """Build the providers panel frame: one section per account (plus the local profile) and the device providers.
+    """Build the providers frame: one entry per account (plus the local profile) and the device providers.
 
     Discovery contributes each instance's verdict (``list_providers()`` for
     the healthy ones, ``get_provider_errors()`` for the ones whose poll
@@ -1678,7 +1679,7 @@ def _handle_account_trim_backups(user_id: str) -> Response:
         paths=paths,
         notification_feed=get_state().notification_feed,
     )
-    return make_response(status_code=303, headers={"Location": ACCOUNTS_SETTINGS_ROUTE})
+    return make_response(status_code=303, headers={"Location": ACCOUNT_SETTINGS_ROUTE})
 
 
 def _account_action_account_missing_response() -> Response:
@@ -1729,7 +1730,7 @@ def _handle_account_logout(
         return make_json_error_response(CREATE_IN_FLIGHT_ON_ACCOUNT_MESSAGE, 409)
     if state.session_store is not None:
         signout_user_via_plugin(user_id)
-    return make_response(status_code=303, headers={"Location": ACCOUNTS_SETTINGS_ROUTE})
+    return make_response(status_code=303, headers={"Location": ACCOUNT_SETTINGS_ROUTE})
 
 
 def _handle_sharing_redirect(
@@ -3049,6 +3050,9 @@ def create_desktop_client(
     # publisher is edge-driven, so the store wakes it itself.
     if shared_with_me_store is not None:
         shared_with_me_store.on_change = ui_publisher.notify_change
+    # So does a sync pass that found an account's name or picture changed at the connector.
+    if sync_scheduler is not None:
+        sync_scheduler.on_account_identity_changed = ui_publisher.notify_change
     if wallpaper_cache is not None:
         wallpaper_cache.on_change = ui_publisher.notify_change
     if device_resource_monitor is not None:

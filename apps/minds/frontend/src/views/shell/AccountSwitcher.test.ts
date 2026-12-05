@@ -41,7 +41,7 @@ const BOB = secondAccountEntry();
 const CAROL = thirdAccountEntry();
 
 describe("accountMenuRows", () => {
-  it("lists the signed-in accounts by email, then the signed-out ones with workspaces here, then the device", () => {
+  it("lists the signed-in accounts by email, then the signed-out ones with workspaces here, then the local account", () => {
     const rows = accountMenuRows(BOB.user_id, [ALICE, BOB], [CAROL]);
 
     // Alice has a display name, and is still listed by her email. Bob's is the window's own, listed with the rest.
@@ -49,18 +49,18 @@ describe("accountMenuRows", () => {
       [ALICE.user_id, ALICE.email, false],
       [BOB.user_id, BOB.email, false],
       [CAROL.user_id, CAROL.email, true],
-      ["local", "This device", false],
+      ["local", "Local account", false],
     ]);
   });
 
-  it("lists a window's account that neither list names by its id, as signed out, ahead of the device", () => {
+  it("lists a window's account that neither list names by its id, as signed out, ahead of the local account", () => {
     const rows = accountMenuRows("user-9", [ALICE], [CAROL]);
 
     expect(rows.map((row) => [row.accountId, row.label, row.isSignedOut])).toEqual([
       [ALICE.user_id, ALICE.email, false],
       [CAROL.user_id, CAROL.email, true],
       ["user-9", "user-9", true],
-      ["local", "This device", false],
+      ["local", "Local account", false],
     ]);
   });
 });
@@ -72,7 +72,7 @@ describe("accountSwitcherRows", () => {
     expect(rows.map((row) => [row.accountId, row.label, row.isSignedOut])).toEqual([
       [ALICE.user_id, ALICE.email, false],
       [CAROL.user_id, CAROL.email, true],
-      ["local", "This device", false],
+      ["local", "Local account", false],
     ]);
   });
 
@@ -140,7 +140,7 @@ describe("AccountSwitcherMenu", () => {
       [ALICE.user_id, ALICE.email, false],
       [BOB.user_id, BOB.email, false],
       [CAROL.user_id, `${CAROL.email} Signed out`, false],
-      ["local", "This device", false],
+      ["local", "Local account", false],
     ]);
     // No display name is drawn.
     expect(allText(menu)).not.toContain("Alice Nguyen");
@@ -175,7 +175,7 @@ describe("AccountSwitcherMenu", () => {
     expect(shell.accountId).toBe(BOB.user_id);
   });
 
-  it("lists the device, marked, on the device's own window", () => {
+  it("lists the local account, marked, on its own window", () => {
     const nodes = menuRenderer(shellWithMenuOpen("local"))();
 
     expect(accountRows(nodes).map((row) => attrsOf(row)["data-account-id"])).toEqual([
@@ -286,7 +286,7 @@ function menuItems(nodes: AnyVnode[]): AnyVnode[] {
 }
 
 describe("the account menu's order", () => {
-  it("puts New account straight after the account rows, with the menu's one rule above Manage accounts", () => {
+  it("puts New account straight after the account rows, with the menu's one rule above Account settings", () => {
     const items = menuItems(menuRenderer(shellWithMenuOpen(BOB.user_id))());
 
     expect(
@@ -308,46 +308,68 @@ describe("the account menu's order", () => {
   });
 });
 
-describe("the Manage accounts item", () => {
-  it("sits last under a rule and opens Settings on the Accounts tab at the window's account, closing the menu", () => {
+describe("the Account settings item", () => {
+  it("sits last under a rule and opens Settings on the Account tab, in this window, closing the menu", () => {
     const shell = shellWithMenuOpen(BOB.user_id);
     vi.spyOn(m.route, "get").mockReturnValue(`/account/${BOB.user_id}/`);
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
 
     const items = menuItems(menuRenderer(shell)());
     expect(items.slice(-2).map((node) => attrsOf(node).role)).toEqual(["separator", "menuitem"]);
-    const manage = items[items.length - 1];
-    expect(attrsOf(manage).id).toBe("account-switcher-settings");
-    expect(allText(manage)).toBe("Manage accounts");
-    expect(withAttr(manage.children, "name").map((icon) => attrsOf(icon).name)).toEqual(["settings"]);
-    (attrsOf(manage).onclick as () => void)();
+    const settings = items[items.length - 1];
+    expect(attrsOf(settings).id).toBe("account-switcher-settings");
+    expect(allText(settings)).toBe("Account settings");
+    expect(allText(items)).not.toContain("Manage accounts");
+    expect(withAttr(settings.children, "name").map((icon) => attrsOf(icon).name)).toEqual(["settings"]);
+    (attrsOf(settings).onclick as () => void)();
 
     expect(shell.isAccountSwitcherOpen).toBe(false);
-    expect(routeSet).toHaveBeenCalledWith(
-      "/settings",
-      { tab: "accounts", settings_account: BOB.user_id, account: BOB.user_id },
-      undefined,
-    );
+    // The tab is the window's account's, so the link names no account of its own beside the window's.
+    expect(routeSet).toHaveBeenCalledWith("/settings", { tab: "account", account: BOB.user_id }, undefined);
   });
 
-  it("opens on the first signed-in account from a window that has none of its own: the device's, or a signed-out one's", () => {
+  it("opens the Account tab of the window as it is: the local account's, or a signed-out account's", () => {
     for (const accountId of ["local", CAROL.user_id]) {
       const shell = shellWithMenuOpen(accountId);
       const openSettings = vi.spyOn(shell, "openSettings").mockImplementation(() => undefined);
 
       (attrsOf(required(byId(menuRenderer(shell)(), "account-switcher-settings"))).onclick as () => void)();
 
-      expect(openSettings, accountId).toHaveBeenCalledWith({ tab: "accounts", settings_account: ALICE.user_id });
+      expect(openSettings, accountId).toHaveBeenCalledWith({ tab: "account" });
     }
   });
 
-  it("is absent, with its rule, while no account is signed in", () => {
-    const items = menuItems(menuRenderer(shellWithMenuOpen("local", [], [CAROL]))());
+  it("is shown, under its rule, while no account is signed in", () => {
+    const shell = shellWithMenuOpen("local", [], [CAROL]);
+    const openSettings = vi.spyOn(shell, "openSettings").mockImplementation(() => undefined);
+    const items = menuItems(menuRenderer(shell)());
 
-    // Carol's row and its Sign in, the device's row, and New account last.
-    expect(items.map((node) => attrsOf(node).role)).toEqual(["menuitem", "menuitem", "menuitem", "menuitem"]);
-    expect(attrsOf(items[items.length - 1]).id).toBe("account-switcher-add");
-    expect(byId(items, "account-switcher-settings")).toBeUndefined();
+    // Carol's row and its Sign in, the local account's row, New account, then the rule and Account settings.
+    expect(items.map((node) => attrsOf(node).role)).toEqual([
+      "menuitem",
+      "menuitem",
+      "menuitem",
+      "menuitem",
+      "separator",
+      "menuitem",
+    ]);
+    const settings = items[items.length - 1];
+    expect(attrsOf(settings).id).toBe("account-switcher-settings");
+    expect(allText(settings)).toBe("Account settings");
+    (attrsOf(settings).onclick as () => void)();
+
+    expect(openSettings).toHaveBeenCalledWith({ tab: "account" });
+  });
+
+  it("is shown on an install with no account of any kind but the local one", () => {
+    const items = menuItems(menuRenderer(shellWithMenuOpen("local", [], []))());
+
+    expect(items.map((node) => attrsOf(node).id ?? attrsOf(node)["data-account-id"] ?? attrsOf(node).role)).toEqual([
+      "local",
+      "account-switcher-add",
+      "separator",
+      "account-switcher-settings",
+    ]);
   });
 });
 
@@ -389,8 +411,8 @@ describe("the account menu's keyboard", () => {
       [`account:${CAROL.user_id}`],
       ["account:local"],
       ["account-new"],
-      ["account-manage"],
-      ["account-manage"],
+      ["account-settings"],
+      ["account-settings"],
     ]);
 
     for (let step = 0; step < 6; step++) pressKey(menu, "ArrowUp");

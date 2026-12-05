@@ -1,5 +1,5 @@
 Feature: Settings and its three tabs
-  Settings opens on the place that fits what the window shows, and its three tabs hold the app's settings, the accounts, and the pick's pages.
+  Settings opens on the place that fits what the window shows, and its three tabs hold the app's settings, the window's account, and the pick's pages.
 
   @settings-opens-on
   Scenario Outline: The bar's Settings button opens on what the window shows
@@ -18,22 +18,22 @@ Feature: Settings and its three tabs
   Scenario: Settings has three tabs
     Given a window for an account that owns a workspace
     When the user opens Settings
-    Then under the title "Settings" a row of tabs offers "Studio", "Accounts", and "Workspace & apps"
+    Then under the title "Settings" a row of tabs offers "Studio", "Account", and "Workspace & apps"
     And the Studio tab holds the app's own sections
-    And the Accounts tab holds one entry per signed-in account
+    And the Account tab holds the window's account
     And the Workspace & apps tab holds the pick's pages under the picker
 
   @workspace-tab-needs-a-pick
   Scenario: The Workspace & apps tab is offered only while there is something to pick
     Given a window for an account with nothing the picker could offer
     When the user opens Settings
-    Then the row of tabs offers "Studio" and "Accounts" only
+    Then the row of tabs offers "Studio" and "Account" only
     And an address that names the Workspace & apps tab shows the Studio tab
 
   @tabs-keep-their-place
   Scenario: A tab comes back to the entry it was left on
     Given Settings is open on the Studio tab's "Updates" section
-    When the user chooses the Accounts tab and then the Studio tab again
+    When the user chooses the Account tab and then the Studio tab again
     Then the Studio tab shows "Updates"
 
   @address-carries-the-place
@@ -48,33 +48,35 @@ Feature: Settings and its three tabs
     When the user steps back once in the window's history
     Then the window shows the workspace, with Settings closed
 
-  @accounts-tab
-  Scenario: The Accounts tab lists every signed-in account
+  @account-tab
+  Scenario: The Account tab shows the window's account and no other
     Given the accounts "alice@example.com" and "bob@example.com" are signed in
-    When the user opens Settings on the Accounts tab in a window for Alice
-    Then the rail lists "alice@example.com", marked "Current", and "bob@example.com"
-    And the rail ends with "Add account", which starts the browser sign-in
-    And Alice's entry is selected, showing her account
+    When the user opens Settings on the Account tab in a window for Alice
+    Then the tab shows Alice's account: her picture, name and email, her plan and usage, her notification email, her master password, and "Log out"
+    And the tab has no rail, and nothing on it names Bob
+    And nothing about Bob's plan or settings is read
 
-  @accounts-tab-in-the-device-window
-  Scenario: In the device's window the Accounts tab opens on the first signed-in account
-    Given the accounts "alice@example.com" and "bob@example.com" are signed in
-    When the user opens Settings on the Accounts tab in a window for the device
-    Then no entry is marked "Current"
-    And the first account's entry is selected
+  @account-tab-follows-the-window
+  Scenario: Moving the window to another account shows that account
+    Given Settings is open on the Account tab in a window for Alice, and Bob is signed in too
+    When the user moves the window to Bob with the account switcher and opens Settings on the Account tab
+    Then the tab shows Bob's account
 
-  @accounts-tab-empty
-  Scenario: With no account signed in, the Accounts tab says so
-    Given no account is signed in
-    When the user opens Settings on the Accounts tab
-    Then the page reads "No accounts logged in."
-    And the rail holds only "Add account"
+  @account-tab-on-the-local-account
+  Scenario: In a window on the local account the Account tab says what that account is
+    Given a window for the local account
+    When the user opens Settings on the Account tab
+    Then the tab is headed "Local account" and says its workspaces stay on this computer
+    And it offers "Add account", which starts the browser sign-in
+    And it says the local account's cloud connections are under Studio's "This computer", with a link that opens that section
 
-  @logged-out-entry-falls-back
-  Scenario: Logging out the selected account selects another
-    Given Settings is open on the Accounts tab in a window for Alice, with Bob's entry selected
-    When the user logs Bob out
-    Then Bob's entry leaves the rail and Alice's entry is selected
+  @account-tab-signed-out
+  Scenario: In a window on a signed-out account the Account tab offers to sign in
+    Given a window for the account "carol@example.com", which is signed out but has workspaces on this installation
+    When the user opens Settings on the Account tab
+    Then the tab is headed "carol@example.com" and says the account is signed out on this computer
+    And it offers "Sign in", which starts the browser sign-in naming Carol
+    And it shows no plan, no settings and no providers
 
   @home-card-opens-workspace-settings
   Scenario: A home page card opens its workspace's settings without opening the workspace

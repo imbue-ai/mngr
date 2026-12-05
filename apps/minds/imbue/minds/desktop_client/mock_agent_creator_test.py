@@ -32,7 +32,7 @@ class InFlightAgentCreator(AgentCreator):
     """An agent creator that reports fixed live create attempts and never runs a create.
 
     Drives the gates that must wait for a create to finish (connection
-    removal, signout, dead-session retirement, the held periodic sync pass) and the providers panel's
+    removal, signout, dead-session retirement, the held periodic sync pass) and the providers frame's
     in-use count, which only read what is in flight.
     """
 

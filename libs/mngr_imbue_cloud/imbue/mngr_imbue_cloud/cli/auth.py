@@ -35,6 +35,7 @@ from imbue.mngr_imbue_cloud.cli._common import resolve_account_or_active
 from imbue.mngr_imbue_cloud.cli._common import resolve_accounts_url
 from imbue.mngr_imbue_cloud.connector.auth_helper import force_refresh
 from imbue.mngr_imbue_cloud.connector.auth_helper import get_active_token
+from imbue.mngr_imbue_cloud.connector.auth_helper import refresh_session_identity
 from imbue.mngr_imbue_cloud.connector.client import CONNECTOR_TOO_OLD_REMEDY
 from imbue.mngr_imbue_cloud.connector.client import ImbueCloudConnectorClient
 from imbue.mngr_imbue_cloud.connector.session_store import ImbueCloudSessionStore
@@ -519,6 +520,33 @@ def refresh(account: str | None, connector_url: str | None) -> None:
             "access_token_expires_at": refreshed_session.access_token_expires_at,
             "previous_access_token_expires_at": (previous.access_token_expires_at if previous is not None else None),
             "refreshed": True,
+        }
+    )
+
+
+@auth.command(name="refresh-identity")
+@click.option("--account", default=None, help="Account email (defaults to the active account)")
+@click.option("--connector-url", default=None, help="Override connector URL")
+@handle_imbue_cloud_errors
+def refresh_identity(account: str | None, connector_url: str | None) -> None:
+    """Bring the saved session's display name and profile picture up to date.
+
+    Reads the account's identity record from the connector and saves the
+    session again only when the name or the picture differs, which
+    ``is_changed`` reports. The tokens, the email and the active account are
+    left as they are.
+    """
+    store = make_session_store()
+    parsed_account = resolve_account_or_active(store, account)
+    client = make_connector_client(connector_url)
+    refreshed = refresh_session_identity(store, client, parsed_account)
+    emit_json(
+        {
+            "user_id": str(refreshed.session.user_id),
+            "email": str(refreshed.session.email),
+            "display_name": refreshed.session.display_name,
+            "profile_picture_url": refreshed.session.profile_picture_url,
+            "is_changed": refreshed.is_changed,
         }
     )
 

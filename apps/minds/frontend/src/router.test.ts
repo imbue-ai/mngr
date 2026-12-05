@@ -61,17 +61,17 @@ async function settingsRedirectFrom(url: string): Promise<Record<string, string>
   return query as Record<string, string>;
 }
 
-describe("the Manage Accounts URL", () => {
-  it("lands on Settings' Accounts tab", async () => {
-    expect(await settingsRedirectFrom("/accounts")).toEqual({ tab: "accounts" });
+describe("the old accounts page's URL", () => {
+  it("lands on Settings' Account tab", async () => {
+    expect(await settingsRedirectFrom("/accounts")).toEqual({ tab: "account" });
   });
 
   it("keeps the query it arrived with, so the window stays on its account", async () => {
-    expect(await settingsRedirectFrom("/accounts?account=user-1")).toEqual({ account: "user-1", tab: "accounts" });
+    expect(await settingsRedirectFrom("/accounts?account=user-1")).toEqual({ account: "user-1", tab: "account" });
   });
 
-  it("lands on Accounts whatever tab the arrival's own query names", async () => {
-    expect(await settingsRedirectFrom("/accounts?tab=studio")).toEqual({ tab: "accounts" });
+  it("lands on Account whatever tab the arrival's own query names", async () => {
+    expect(await settingsRedirectFrom("/accounts?tab=studio")).toEqual({ tab: "account" });
   });
 });
 

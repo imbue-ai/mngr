@@ -1,6 +1,7 @@
 // Studio settings' This computer section: the one switch that lets the agents
-// of an approved workspace run commands on this device as the user, and the
-// warning that stands between flipping it on and writing it. Each workspace's
+// of an approved workspace run commands on this device as the user, the
+// warning that stands between flipping it on and writing it, and this
+// computer's providers. Each workspace's
 // own grant is asked for from inside the workspace and revoked on its
 // Permissions tab.
 
@@ -16,7 +17,9 @@ import {
 } from "../../components/RemoteExecutionWarning";
 import { renderSwitch } from "../../components/Switch";
 import { getAppContext } from "../../../app-context";
+import { getPlatform } from "../../../platform/current";
 import { DeviceResourceSettingsBlock } from "./DeviceResourceSettings";
+import { ComputerProviders } from "./Providers";
 
 /** The warning that stands between the switch and its write: the user has to
  * read what they are allowing and tick that they understand it before the
@@ -160,5 +163,6 @@ export function thisComputerPanel(model: SettingsModel): m.Children {
       : null,
     remoteExecutionWarningModal(model),
     m(DeviceResourceSettingsBlock, { store: getAppContext().shell.stores.deviceResources }),
+    getPlatform().capabilities.hasLocalProviders ? m(ComputerProviders) : null,
   ]);
 }

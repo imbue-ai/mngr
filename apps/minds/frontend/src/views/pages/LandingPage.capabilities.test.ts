@@ -37,6 +37,7 @@ import {
   menuItems,
   selectTab,
 } from "./LandingPage.testing";
+import { accountProvidersEntry, erroredConnectionEntry, providersMessage } from "./settings/Providers.testing";
 
 // The adapter the page finds as the running app's. The singletons a module
 // makes as it is imported take the real one, as they do in the app.
@@ -250,24 +251,30 @@ describe("the home page with no computer", () => {
     expect(byId(view(), "landing-no-own-apps")).toBeDefined();
   });
 
-  it("draws the providers panel and its connection form only where the user has providers of their own", () => {
-    const hidden = initPageOnAlicesHub();
-    expect(byId(hidden.view(), "landing-providers")).toBeUndefined();
-    expect(
-      collectVnodes(hidden.view()).some(
-        (vnode) => vnode.tag === CloudAccountsModal,
-      ),
-    ).toBe(false);
-    clearAppContextForTests();
+  it("draws no providers panel and no connection form, whether or not the user has providers of their own", () => {
+    // Providers are configured in Settings on every platform; the home page stands nothing in for them.
+    for (const capabilities of [{}, { hasLocalProviders: true }]) {
+      runWithoutComputer(capabilities);
+      const { shell, view } = initPageOnAlicesHub();
+      shell.stores.providers.applyProvidersMessage(
+        providersMessage({
+          accounts: [
+            accountProvidersEntry({ user_id: ALICE.user_id, email: ALICE.email, connections: [erroredConnectionEntry()] }),
+          ],
+        }),
+      );
 
-    runWithoutComputer({ hasLocalProviders: true });
-    const shown = initPageOnAlicesHub();
-    expect(byId(shown.view(), "landing-providers")).toBeDefined();
-    expect(
-      collectVnodes(shown.view()).some(
-        (vnode) => vnode.tag === CloudAccountsModal,
-      ),
-    ).toBe(true);
+      const page = view();
+      const drawn = renderDeep(page);
+
+      expect(byId(drawn, "landing-providers")).toBeUndefined();
+      expect(withAttr(drawn, "data-provider-name")).toEqual([]);
+      expect(withAttr(drawn, "data-connection-instance")).toEqual([]);
+      expect(collectVnodes(page).some((vnode) => vnode.tag === CloudAccountsModal)).toBe(false);
+      expect(allText(drawn)).not.toMatch(/providers?\b/i);
+      expect(requests).toEqual([]);
+      clearAppContextForTests();
+    }
   });
 
   it("offers a move to another account's workspaces only where a window can change accounts", () => {

@@ -127,6 +127,22 @@ mngr imbue_cloud auth refresh [OPTIONS]
 | `--account` | text | Account email (defaults to the active account) | None |
 | `--connector-url` | text | Override connector URL | None |
 
+## mngr imbue_cloud auth refresh-identity
+
+**Usage:**
+
+```text
+mngr imbue_cloud auth refresh-identity [OPTIONS]
+```
+**Options:**
+
+## Other Options
+
+| Name | Type | Description | Default |
+| ---- | ---- | ----------- | ------- |
+| `--account` | text | Account email (defaults to the active account) | None |
+| `--connector-url` | text | Override connector URL | None |
+
 ## mngr imbue_cloud auth login
 
 **Usage:**

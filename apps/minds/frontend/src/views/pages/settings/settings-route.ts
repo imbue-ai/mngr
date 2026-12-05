@@ -8,8 +8,12 @@ import m from "mithril";
 import { getAppContext } from "../../../app-context";
 import { SETTINGS_PATH } from "../../shell/classify";
 
-export type SettingsTab = "studio" | "accounts" | "workspace";
-export const SETTINGS_TABS: readonly SettingsTab[] = ["studio", "accounts", "workspace"];
+export type SettingsTab = "studio" | "account" | "workspace";
+export const SETTINGS_TABS: readonly SettingsTab[] = ["studio", "account", "workspace"];
+
+// CLEANUP: remove this alias once no supported Studio build, saved window session, or already-delivered
+// notification can still carry `tab=accounts`.
+const LEGACY_ACCOUNT_TAB = "accounts";
 
 /** An entry of the Workspace & apps rail for one of the account's own workspaces. */
 export type WorkspaceSettingsGroup = "general" | "permissions" | "sharing" | "backup" | "updates" | "suggestions";
@@ -46,8 +50,6 @@ export interface SettingsPlace {
   tab: SettingsTab | null;
   /** Studio's section. */
   section: string | null;
-  /** The account whose entry Accounts shows. */
-  settingsAccount: string | null;
   /** The row the Workspace & apps tab speaks for, by its id in the workspace list. */
   settingsWorkspace: string | null;
   /** For a picked app share, the app the About page is about. */
@@ -73,9 +75,8 @@ export function parseSettingsPlace(search: string): SettingsPlace {
   const tab = params.get("tab");
   const group = params.get("group");
   return {
-    tab: SETTINGS_TABS.find((candidate) => candidate === tab) ?? null,
+    tab: tab === LEGACY_ACCOUNT_TAB ? "account" : (SETTINGS_TABS.find((candidate) => candidate === tab) ?? null),
     section: nonEmpty(params.get("section")),
-    settingsAccount: nonEmpty(params.get("settings_account")),
     settingsWorkspace: nonEmpty(params.get("settings_workspace")),
     app: nonEmpty(params.get("app")),
     group: WORKSPACE_SETTINGS_GROUPS.find((candidate) => candidate === group) ?? null,

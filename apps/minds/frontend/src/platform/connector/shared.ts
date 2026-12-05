@@ -12,6 +12,8 @@ import { createNotificationPreferences } from "./notificationPreferences";
 import type { ConnectorNotificationPreferences } from "./notificationPreferences";
 import { createPlan } from "./plan";
 import type { ConnectorPlan } from "./plan";
+import { createProfile } from "./profile";
+import type { ConnectorProfile } from "./profile";
 import { createShareGrants } from "./shareGrants";
 import type { ConnectorShareGrants } from "./shareGrants";
 import { createShareInvitations } from "./shareInvitations";
@@ -28,6 +30,7 @@ export interface ConnectorSharedMethods {
   readonly machines: ConnectorMachines;
   readonly notificationPreferences: ConnectorNotificationPreferences;
   readonly plan: ConnectorPlan;
+  readonly profile: ConnectorProfile;
   readonly shareGrants: ConnectorShareGrants;
   readonly shareInvitations: ConnectorShareInvitations;
   readonly shareStatus: ConnectorShareStatus;
@@ -44,6 +47,7 @@ export function createConnectorSharedMethods(
     machines: createMachines(api),
     notificationPreferences: createNotificationPreferences(api),
     plan: createPlan(api),
+    profile: createProfile(api, fetcher),
     shareGrants: createShareGrants(api),
     shareInvitations: createShareInvitations(api),
     shareStatus: createShareStatus(api),

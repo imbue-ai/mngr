@@ -163,7 +163,7 @@ def test_the_refusal_tells_an_agent_what_to_pass_on_to_the_user() -> None:
     message = MASTER_PASSWORD_REQUIRED_FOR_CREATE_MESSAGE
 
     assert "can be restored from another computer only if its account has a master password" in message
-    assert "Settings > Accounts, in this account's card" in message
+    assert "Settings > Account, in a window of this account" in message
     assert "declines by creating such a workspace themselves once" in message
     assert "backup_provider CONFIGURE_LATER" in message
     assert "launch_mode IMBUE_CLOUD" in message

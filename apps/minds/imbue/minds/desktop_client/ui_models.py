@@ -360,6 +360,9 @@ class UiAccountEntry(FrozenModel):
     user_id: str = Field(description="The account's user id")
     email: str = Field(description="The account's email")
     display_name: str = Field(default="", description="The account's display name; empty when it has none")
+    profile_picture_url: str = Field(
+        default="", description="Public URL of the account's profile picture; empty when it has none"
+    )
     workspace_count: int = Field(description="Number of machines owned by this account")
 
 
@@ -382,7 +385,7 @@ class UiAccountsMessage(FrozenModel):
 
 
 class ProviderPanelStatus(UpperCaseStrEnum):
-    """Status bucket for a provider instance row in the providers panel."""
+    """Status bucket for a provider instance row in the providers frame, as Settings' providers sections draw it."""
 
     OK = auto()
     ERROR = auto()
@@ -459,7 +462,7 @@ class UiConnectionEntry(FrozenModel):
 
 
 class UiAccountProvidersEntry(FrozenModel):
-    """One account's section of the providers panel (the local profile is the section with user_id 'local')."""
+    """One owner's entry of the providers frame (the local profile is the entry with user_id 'local')."""
 
     user_id: str = Field(description="The account's user id, or 'local' for the local profile")
     email: str = Field(description="The account's email; empty for the local profile or when unknown")
@@ -1129,7 +1132,7 @@ class UiSnapshot(FrozenModel):
 
     workspaces: UiWorkspacesMessage = Field(description="Current workspace list")
     accounts: UiAccountsMessage = Field(description="Current account-launcher identity")
-    providers: UiProvidersMessage = Field(description="Current providers panel state")
+    providers: UiProvidersMessage = Field(description="Current providers frame")
     requests: UiRequestsMessage = Field(description="Current inbox summary")
     notifications: UiNotificationsMessage = Field(description="Current notification feed")
     health: tuple[UiHealthMessage, ...] = Field(description="Per-workspace health states (only tracked workspaces)")

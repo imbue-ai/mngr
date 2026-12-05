@@ -726,15 +726,10 @@ def cleanup_tmux_session(session_name: str) -> None:
     if has_result.returncode == 0:
         # Session exists -- safe to list panes (no risk of prefix-matching a different session).
         # Use -s to list panes across ALL windows in the session, not just the current window.
-        result = subprocess.run(
-            ["tmux", "list-panes", "-s", "-t", session_name, "-F", "#{pane_pid}"],
-            capture_output=True,
-            text=True,
-            timeout=_TMUX_CLEANUP_SUBPROCESS_TIMEOUT_SECONDS,
-            check=False,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            for pane_pid in result.stdout.strip().split("\n"):
+        result = _run_with_timeout("tmux", "list-panes", "-s", "-t", session_name, "-F", "#{pane_pid}")
+        pane_pid_lines = result.stdout.decode().strip() if result.returncode == 0 else ""
+        if pane_pid_lines:
+            for pane_pid in pane_pid_lines.split("\n"):
                 if pane_pid:
                     all_pids.append(pane_pid)
                     all_pids.extend(_get_descendant_pids(pane_pid))

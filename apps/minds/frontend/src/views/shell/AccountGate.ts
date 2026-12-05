@@ -101,7 +101,7 @@ function removedNotice(model: AccountGateModel, email: string): m.Children {
     m(
       "p",
       { class: "type-body text-secondary" },
-      "If that was not you, sign out of all devices from your account page before you continue. You can set a new master password afterwards, under Settings > Accounts.",
+      "If that was not you, sign out of all devices from your account page before you continue. You can set a new master password afterwards, under Settings > Account.",
     ),
     model.error
       ? m(

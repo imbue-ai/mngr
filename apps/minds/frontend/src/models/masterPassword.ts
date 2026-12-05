@@ -81,7 +81,7 @@ export const OWN_STORAGE_NEEDS_MASTER_PASSWORD_SENTENCE =
 export const OWN_STORAGE_MASTER_PASSWORD_LINK_LABEL = "Set a master password.";
 /** What the create form says of the same choice, under its select and when it refuses a create: it names where a
  * master password is set and links nowhere, since leaving the form would lose it. */
-export const OWN_STORAGE_HELD_ON_CREATE_SENTENCE = `${OWN_STORAGE_NEEDS_MASTER_PASSWORD_SENTENCE} Set one under Settings > Accounts, in this account's card.`;
+export const OWN_STORAGE_HELD_ON_CREATE_SENTENCE = `${OWN_STORAGE_NEEDS_MASTER_PASSWORD_SENTENCE} Set one under Settings > Account.`;
 
 /** A new master password, typed twice. */
 export interface NewPasswordDraft {
@@ -410,5 +410,122 @@ export class BackupsQuestionModel {
     this.error = "";
     this.answered = null;
     this.foundSet = null;
+  }
+}
+
+export const CONNECTION_PASSWORD_SET_HEADING = "Set a master password to add a connection";
+export const CONNECTION_PASSWORD_SET_SENTENCE =
+  "A connection's cloud keys sync to your other devices. Your master password encrypts them, so that nobody " +
+  "else, Imbue included, can read them. To keep a connection on this computer alone instead, add it under " +
+  "Studio › This computer.";
+export const CONNECTION_PASSWORD_ENTER_HEADING = "Enter your master password";
+export const CONNECTION_PASSWORD_ENTER_SENTENCE =
+  "This account's connections are encrypted with your master password. Enter it to add or change one on this " +
+  "computer.";
+
+/** What an account has to do with its master password before it can own a connection on this computer. */
+export type ConnectionPasswordNeed = "SET_MASTER_PASSWORD" | "ENTER_MASTER_PASSWORD";
+
+/** The master password an account needs before it can own a cloud connection
+ * here: set, for an account that has none, or entered, for one whose password
+ * this computer was not given yet. An account that turns out to stand the
+ * other way (asked to set one and has one, or asked to enter one and has none)
+ * is asked for the other instead. Whatever asked goes on once it is done, and
+ * putting the question away does nothing. */
+export class ConnectionPasswordModel {
+  /** The account that is asked; "" while nothing is being asked. */
+  accountId = "";
+  need: ConnectionPasswordNeed = "SET_MASTER_PASSWORD";
+  draft: NewPasswordDraft = emptyNewPasswordDraft();
+  /** The password typed to enter an existing one. */
+  password = "";
+  isBusy = false;
+  error = "";
+
+  private readonly platform: PlatformAdapter;
+  private readonly redraw: () => void;
+  private proceed: (() => void) | null = null;
+  private foundOtherwise: (() => void) | null = null;
+
+  constructor(platform: PlatformAdapter = getPlatform(), redraw: () => void = m.redraw) {
+    this.platform = platform;
+    this.redraw = redraw;
+  }
+
+  get isAsking(): boolean {
+    return this.accountId !== "";
+  }
+
+  /** Ask `accountId` for what it needs. `proceed` is called once, after the
+   * password was set or entered; never for a question that is put away.
+   * `foundOtherwise` is called when the account turns out not to stand as
+   * `need` says: it has a master password already, or no longer has one. */
+  ask(accountId: string, need: ConnectionPasswordNeed, proceed: () => void, foundOtherwise: () => void): void {
+    this.accountId = accountId;
+    this.need = need;
+    this.draft = emptyNewPasswordDraft();
+    this.password = "";
+    this.error = "";
+    this.isBusy = false;
+    this.proceed = proceed;
+    this.foundOtherwise = foundOtherwise;
+    this.redraw();
+  }
+
+  cancel(): void {
+    if (this.isBusy) return;
+    this.close();
+    this.redraw();
+  }
+
+  async submit(): Promise<void> {
+    if (!this.isAsking || this.isBusy) return;
+    if (this.need === "SET_MASTER_PASSWORD") {
+      const problem = newPasswordDraftProblem(this.draft);
+      if (problem !== "") {
+        this.error = problem;
+        this.redraw();
+        return;
+      }
+    }
+    this.isBusy = true;
+    this.error = "";
+    this.redraw();
+    const masterPassword = this.platform.account.masterPassword;
+    const done =
+      this.need === "SET_MASTER_PASSWORD"
+        ? await masterPassword.set(this.accountId, this.draft.password)
+        : // The key of an account entered here is kept on this computer either way.
+          await masterPassword.unlock(this.accountId, this.password, false);
+    this.isBusy = false;
+    if (!done.ok) {
+      this.error = done.refusal.message;
+      if (this.need === "SET_MASTER_PASSWORD" && done.refusal.kind === "ALREADY_SET") {
+        // No new password can be set for the account, and the one it has can be entered here.
+        this.need = "ENTER_MASTER_PASSWORD";
+        this.draft = emptyNewPasswordDraft();
+        this.foundOtherwise?.();
+      } else if (this.need === "ENTER_MASTER_PASSWORD" && done.refusal.kind === "NOT_SET") {
+        // The account has no password to enter any more, and can be given one here.
+        this.need = "SET_MASTER_PASSWORD";
+        this.password = "";
+        this.foundOtherwise?.();
+      }
+      this.redraw();
+      return;
+    }
+    const proceed = this.proceed;
+    this.close();
+    this.redraw();
+    proceed?.();
+  }
+
+  private close(): void {
+    this.accountId = "";
+    this.draft = emptyNewPasswordDraft();
+    this.password = "";
+    this.error = "";
+    this.proceed = null;
+    this.foundOtherwise = null;
   }
 }

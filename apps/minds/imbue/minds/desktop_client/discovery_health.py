@@ -45,8 +45,8 @@ Health is a three-state machine surfaced to the SPA:
 - ``HEALTHY`` -- pipeline fresh; nothing surfaced.
 - ``RECONNECTING`` -- producer stall detected; remediation is healing in the
   background and keeps retrying indefinitely. The currently-loaded workspace
-  still works, so nothing is surfaced (the providers panel's "time since last
-  discovery" counter is the only passive signal).
+  still works, so nothing is surfaced (the providers frame's "time since last
+  discovery" timestamp is the only passive signal).
 - ``BLOCKED`` -- the consumer died: forwarding is down and every machine reads
   unreachable. The SPA surfaces this as a notice band over a displayed machine
   (and an in-page notice on hub pages) offering the app restart, and withholds

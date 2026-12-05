@@ -51,7 +51,7 @@ export function regionChoiceLabel(choice: string): string {
 }
 
 /** Appended to a this-device-only connection's label when it is offered under an account. */
-export const LOCAL_CONNECTION_SUFFIX = " (this device only)";
+export const LOCAL_CONNECTION_SUFFIX = " (local account)";
 
 interface LaunchOption {
   value: string;

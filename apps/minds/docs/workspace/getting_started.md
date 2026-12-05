@@ -125,7 +125,7 @@ often the same person can be invited; the panel says so when a limit
 refuses one. See `specs/inviting-granted-visitors/spec.md` for the rules.
 
 Anyone can turn these emails off for their own account in Settings, on the
-Accounts tab, under "Receive email notifications?". The emails an account needs, such as a
+Account tab, under "Receive email notifications?". The emails an account needs, such as a
 password reset, are never affected.
 
 Turning publishing off drops the address, and anyone connected is cut

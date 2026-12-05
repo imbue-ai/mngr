@@ -26,6 +26,7 @@ import {
   SETTLED_LANDING_EXTRAS,
   stripOf,
 } from "./LandingPage.testing";
+import { providersMessage } from "./settings/Providers.testing";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -94,19 +95,22 @@ describe("the home tabs", () => {
     expect(byId(appsSection, "landing-minds-settings")).toBeDefined();
   });
 
-  it("keeps the destroyed link, under the account's own grid, and the providers panel under the Workspaces tab alone", () => {
-    const { view } = initPage();
+  it("keeps the destroyed link, under the account's own grid, under the Workspaces tab alone, and draws no providers panel under either tab", () => {
+    const { shell, view } = initPage();
+    shell.stores.providers.applyProvidersMessage(providersMessage());
     const workspaces = view();
     // The link belongs to the account's own workspaces, so it sits in their section, above the shared ones.
     const ownSection = required(withAttr(workspaces, "data-home-section")[0]);
     expect(attrsOf(ownSection)["data-home-section"]).toBe("own-workspaces");
     expect(byId(ownSection, "landing-destroyed")).toBeDefined();
-    expect(byId(workspaces, "landing-providers")).toBeDefined();
+    expect(byId(workspaces, "landing-providers")).toBeUndefined();
+    expect(withAttr(workspaces, "data-provider-name")).toEqual([]);
 
     selectTab(workspaces, "apps");
     const apps = view();
     expect(byId(apps, "landing-destroyed")).toBeUndefined();
     expect(byId(apps, "landing-providers")).toBeUndefined();
+    expect(withAttr(apps, "data-provider-name")).toEqual([]);
   });
 });
 

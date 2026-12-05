@@ -6987,7 +6987,7 @@ def test_create_synced_connection_requires_an_unlocked_account_with_a_master_pas
 
     assert response.status_code == 409
     assert json.loads(response.data)["code"] == "master_password_required"
-    assert "local profile" in json.loads(response.data)["error"]
+    assert "local account" in json.loads(response.data)["error"]
     assert parts.connection_store.list_all_views() == []
 
 
@@ -7818,7 +7818,7 @@ def test_create_workspace_that_raises_the_master_password_question_is_refused(
         {
             "error": "The backups of a workspace that is not on Imbue Cloud, such as one on this computer, can be "
             "restored from another computer only if its account has a master password, and this account has none. "
-            "The user sets one in Imbue Studio under Settings > Accounts, in this account's card, or declines by "
+            "The user sets one in Imbue Studio under Settings > Account, in a window of this account, or declines by "
             "creating such a workspace themselves once, in the app. A create with backups off (backup_provider "
             "CONFIGURE_LATER) or on Imbue Cloud (launch_mode IMBUE_CLOUD) needs no answer.",
             "code": "master_password_required",

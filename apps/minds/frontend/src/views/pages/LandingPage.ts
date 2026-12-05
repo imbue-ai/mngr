@@ -10,18 +10,8 @@
 import m from "mithril";
 import { getAppContext } from "../../app-context";
 import { electronBridge } from "../../electron-bridge";
-import type {
-  CreateFormDefaults,
-  LandingExtras,
-  MindLiveness,
-} from "../../models/create";
-import {
-  MindLivenessTracker,
-  connectionBackendOptionFor,
-  fetchCreateFormDefaults,
-  fetchLandingExtras,
-  recoveryRoute,
-} from "../../models/create";
+import type { LandingExtras, MindLiveness } from "../../models/create";
+import { MindLivenessTracker, fetchLandingExtras, recoveryRoute } from "../../models/create";
 import { onboardingProgress } from "../../models/onboarding";
 import { backupBadgeFor } from "../../models/backupState";
 import { isWorkspaceRunning } from "../../models/heldSettings";
@@ -47,40 +37,11 @@ import {
   verdictLabel,
 } from "../../models/sharedWithMe";
 import { showErrorDialog, titledError } from "../../models/errorDialog";
-import { errorFromException, errorFromResponse, fallbackErrorSentence } from "../../models/errors";
 import type { RequestOutcome } from "../../models/errors";
-import { askComputer } from "../../platform/adapter";
 import { getPlatform } from "../../platform/current";
 import { webLogin } from "../../models/webLogin";
 import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messages";
-import type {
-  UiAccountProvidersEntry,
-  UiConnectionEntry,
-  UiProviderEntry,
-  UiSharedWorkspace,
-} from "../../generated/ui";
-import type {
-  ConnectionOwnerOption,
-  RowProblem,
-  StatusChip,
-} from "../../models/providers";
-import {
-  accountSectionTitleFor,
-  connectionRemovalDialog,
-  connectionRowProblemFor,
-  connectionStatusChipFor,
-  editControlFor,
-  providerRowProblemFor,
-  providersSummaryFor,
-  providerStatusChipFor,
-  removeControlFor,
-} from "../../models/providers";
-import {
-  CloudAccountsModal,
-  CloudAccountsModalState,
-  fetchLocalProfiles,
-  redrawingLocalProfilesLoader,
-} from "./create/CloudAccountsModal";
+import type { UiSharedWorkspace } from "../../generated/ui";
 import { Button, ButtonSubmit } from "../components/Button";
 import { Card } from "../components/Card";
 import { ErrorNotice, restartAppActions, updateAppActions } from "../components/ErrorDisplay";
@@ -134,9 +95,6 @@ import { type HomeTab, readRememberedHomeTab, rememberHomeTab } from "../../mode
 import { appIconUrl, wallpaperUrl } from "../../models/workspaceAssets";
 import { wallpaperToneFor } from "../../models/wallpaperTone";
 
-const BADGE_CLASS =
-  "inline-flex items-center px-1.5 py-0.5 rounded-md type-helper font-semibold";
-
 // The update badge is the only badge on a card that does something, so it is a
 // real <button> with a press scale, focus ring and chevron.
 const UPDATE_BADGE_CLASS =
@@ -168,11 +126,6 @@ interface LandingState {
   unlockError: string;
   unlockPassword: string;
   removedHostIds: Set<string>;
-  /** Connection instances whose removal is in flight or done, so Remove cannot be pressed twice. */
-  removingConnectionInstances: Set<string>;
-  /** Connection instances whose "Check again" is in flight, so it cannot be pressed twice. */
-  recheckingConnectionInstances: Set<string>;
-  isProvidersOpen: boolean;
   isExtrasFailed: boolean;
   /** `<agent id>:<version>` of each "Updated to X" note dismissed this
    * session, so a later success on the same machine is news again; hides the
@@ -182,9 +135,6 @@ interface LandingState {
   bulkNoBackupConfirm: "now" | "schedule" | null;
   /** Why the last bulk press was refused, drawn under the bulk buttons. */
   bulkError: { error: UserFacingError; actions: ErrorAction[]; isBugReportOffered: boolean } | null;
-  /** The add-connection modal, and the create-form defaults it reads its region tables from (fetched on first open). */
-  connectionModal: CloudAccountsModalState;
-  formDefaults: CreateFormDefaults | null;
   /** The shared rows' state: the pasted-link input, which rows have an action
    * in flight, and the last refusal to show (specs/shared-with-me, 4.7). */
   sharedLinkDraft: string;
@@ -365,15 +315,10 @@ export const LandingPage: m.ClosureComponent = () => {
     unlockError: "",
     unlockPassword: "",
     removedHostIds: new Set(),
-    removingConnectionInstances: new Set(),
-    recheckingConnectionInstances: new Set(),
-    isProvidersOpen: false,
     isExtrasFailed: false,
     dismissedNoteKeys: new Set(),
     bulkNoBackupConfirm: null,
     bulkError: null,
-    connectionModal: new CloudAccountsModalState(),
-    formDefaults: null,
     sharedLinkDraft: "",
     sharedBusyKeys: new Set(),
     sharedError: "",
@@ -383,91 +328,6 @@ export const LandingPage: m.ClosureComponent = () => {
     pendingDeclinedKeys: new Set(),
     isDeclinedOpen: false,
   };
-
-  /** Run `open` with the create-form defaults the connection modal reads its backend and region tables from (fetched on first use). */
-  function withFormDefaults(open: (defaults: CreateFormDefaults) => void): void {
-    if (state.formDefaults !== null) {
-      open(state.formDefaults);
-      return;
-    }
-    fetchCreateFormDefaults(null, getAppContext().shell.accountId)
-      .then((defaults) => {
-        state.formDefaults = defaults;
-        open(defaults);
-      })
-      .catch((error: unknown) => {
-        console.error("Failed to load the connection form defaults", error);
-        showErrorDialog(
-          titledError(
-            "Couldn't open the connection form",
-            errorFromException("Couldn't open the connection form", error),
-          ),
-        );
-      });
-  }
-
-  function openAddConnection(owner: ConnectionOwnerOption): void {
-    const ownerOptions =
-      getAppContext().stores.providers.connectionOwnerOptions();
-    withFormDefaults((defaults) => {
-      // The server lists the backends in its own order; the first is the modal's opening pick.
-      const backend = defaults.connection_backends[0];
-      if (backend === undefined) {
-        showErrorDialog({
-          title: "Couldn't add a connection",
-          error: {
-            // The form defaults are kept once fetched, so opening the form again finds the same empty list.
-            message: fallbackErrorSentence(
-              "Imbue Studio couldn't find a cloud provider to add one for",
-              { isRetryable: false },
-            ),
-            details: "The create form's defaults list no connection backends.",
-          },
-        });
-        return;
-      }
-      state.connectionModal.openForBackend(
-        backend,
-        owner,
-        defaults.region_selected_by_launch_mode,
-        ownerOptions,
-      );
-      m.redraw();
-    });
-  }
-
-  function openEditConnection(
-    entry: UiConnectionEntry,
-    owner: ConnectionOwnerOption,
-  ): void {
-    withFormDefaults((defaults) => {
-      const backend = connectionBackendOptionFor(
-        defaults.connection_backends,
-        entry.backend,
-      );
-      if (backend === null) {
-        showErrorDialog({
-          title: `Couldn't edit ${entry.alias}`,
-          error: {
-            message:
-              `This version of Imbue Studio can't edit ${entry.backend_label} connections. ` +
-              "*Update Imbue Studio, then try again.*",
-            details: `Unknown connection backend: ${entry.backend}`,
-          },
-          actions: updateAppActions(),
-          isBugReportOffered: false,
-        });
-        return;
-      }
-      state.connectionModal.openForEdit(
-        entry,
-        backend,
-        owner,
-        redrawingLocalProfilesLoader(fetchLocalProfiles),
-      );
-      m.redraw();
-    });
-  }
 
   function submitSyncUnlock(): void {
     if (state.isUnlockPending) return;
@@ -508,55 +368,6 @@ export const LandingPage: m.ClosureComponent = () => {
               ? updateAppActions()
               : [],
         });
-      }
-      m.redraw();
-    });
-  }
-
-  /** Re-check a connection after the user fixed it outside the app: bounce discovery and wait for the next frame. */
-  function recheckConnection(entry: UiConnectionEntry): void {
-    if (state.recheckingConnectionInstances.has(entry.instance)) return;
-    state.recheckingConnectionInstances.add(entry.instance);
-    void askComputer(getPlatform(), "hasLocalProviders", (computer) =>
-      computer.cloudAccounts.recheck(entry.instance),
-    ).then((outcome) => {
-      state.recheckingConnectionInstances.delete(entry.instance);
-      if (!outcome.ok) {
-        console.error("Failed to re-check connection", entry.instance, outcome.status, outcome.body);
-        showErrorDialog(
-          titledError(
-            `Couldn't check ${entry.alias} again`,
-            errorFromResponse(`Couldn't check ${entry.alias} again`, outcome),
-          ),
-        );
-      }
-      m.redraw();
-    });
-  }
-
-  function removeConnection(entry: UiConnectionEntry): void {
-    const whatIsForgotten =
-      entry.credential_source === "local_profile"
-        ? "The connection is removed from every device that syncs this account; the login it uses on each " +
-          "device is untouched."
-        : "The stored keys are forgotten on every device that syncs this account.";
-    const isConfirmed = window.confirm(
-      `Remove "${entry.alias}" (${entry.backend_label}) from Imbue Studio? ${whatIsForgotten} ` +
-        "Your cloud resources (and anything created outside Imbue Studio) are " +
-        "untouched; a workspace created on this connection by an older version of the app, or never linked to " +
-        "the account, would disappear from the list for good (adding the connection again makes a new one, " +
-        "which does not bring such a workspace back).",
-    );
-    if (!isConfirmed || state.removingConnectionInstances.has(entry.instance))
-      return;
-    state.removingConnectionInstances.add(entry.instance);
-    void askComputer(getPlatform(), "hasLocalProviders", (computer) =>
-      computer.cloudAccounts.remove(entry.instance),
-    ).then((outcome) => {
-      if (!outcome.ok) {
-        state.removingConnectionInstances.delete(entry.instance);
-        console.error("Failed to remove connection", entry.instance, outcome.status, outcome.body);
-        showErrorDialog(connectionRemovalDialog(entry.alias, outcome, updateAppActions()));
       }
       m.redraw();
     });
@@ -1804,233 +1615,6 @@ export const LandingPage: m.ClosureComponent = () => {
     rememberHomeTab(next);
   }
 
-  function badgeClassForTone(tone: StatusChip["tone"]): string {
-    switch (tone) {
-      case "ok":
-        return "bg-success/15 text-success";
-      case "error":
-        return "bg-important/15 text-important";
-      case "warn":
-        return "bg-warning/15 text-warning";
-      case "muted":
-        return "bg-fill-subtle text-secondary";
-    }
-  }
-
-  function statusChipBadge(chip: StatusChip): m.Children {
-    return m(
-      "span",
-      { class: `${BADGE_CLASS} ${badgeClassForTone(chip.tone)}` },
-      chip.label,
-    );
-  }
-
-  /** A row of the panel: its one-line header (name, chip, controls), and
-   * under it, across the card's width, what the row's problem is with the raw
-   * error behind See details. A failed check offers a report; a login to set
-   * up is the user's step, confirmed by the notice's own Check again. */
-  function panelRow(
-    rowAttrs: Record<string, string>,
-    header: m.Children[],
-    problem: RowProblem | null,
-    problemId: string,
-    problemActions: ErrorAction[] = [],
-  ): m.Children {
-    return m(Card, { padding: "tight", ...rowAttrs }, [
-      m("div", { class: "flex items-center gap-1.5" }, header),
-      problem === null
-        ? null
-        : m(ErrorNotice, {
-            id: problemId,
-            error: problem,
-            tone: problem.isFailedCheck ? "error" : "warn",
-            isBugReportOffered: problem.isFailedCheck,
-            actions: problemActions,
-            extra: "mt-1",
-          }),
-    ]);
-  }
-
-  function providerRow(entry: UiProviderEntry, subject: "account" | "provider"): m.Children {
-    return panelRow(
-      { "data-provider-name": entry.name },
-      [
-        m("span", { class: "font-semibold text-primary" }, entry.name),
-        entry.backend
-          ? m("span", { class: "type-helper text-secondary" }, entry.backend)
-          : null,
-        statusChipBadge(providerStatusChipFor(entry.status)),
-      ],
-      providerRowProblemFor(entry, subject),
-      `provider-problem-${entry.name}`,
-    );
-  }
-
-  function connectionRow(
-    entry: UiConnectionEntry,
-    owner: ConnectionOwnerOption,
-  ): m.Children {
-    const remove = removeControlFor(entry);
-    const edit = editControlFor(entry);
-    const isRemoving = state.removingConnectionInstances.has(entry.instance);
-    const isRechecking = state.recheckingConnectionInstances.has(entry.instance);
-    const placement =
-      entry.placement.default_region ?? entry.placement.default_zone ?? "";
-    return panelRow(
-      { "data-connection-instance": entry.instance },
-      [
-        m("span", { class: "font-semibold text-primary" }, entry.alias),
-        m(
-          "span",
-          { class: "type-helper text-secondary" },
-          entry.backend_label,
-        ),
-        placement
-          ? m("span", { class: "type-helper text-tertiary" }, placement)
-          : null,
-        m(
-          "span",
-          { class: "type-helper text-tertiary", title: entry.instance },
-          entry.identifier,
-        ),
-        statusChipBadge(connectionStatusChipFor(entry.status)),
-        m("span", { class: "flex-1" }),
-        m(
-          Button,
-          {
-            variant: "secondary",
-            disabled: !edit.isEnabled || isRemoving,
-            title: isRemoving ? "Removing this connection" : edit.tooltip,
-            onclick: () => openEditConnection(entry, owner),
-          },
-          "Edit",
-        ),
-        m(
-          Button,
-          {
-            variant: "secondary",
-            disabled: !remove.isEnabled || isRemoving,
-            title: isRemoving ? "Removing this connection" : remove.tooltip,
-            onclick: () => removeConnection(entry),
-          },
-          "Remove",
-        ),
-      ],
-      connectionRowProblemFor(entry),
-      `connection-problem-${entry.instance}`,
-      entry.status === "PROFILE_MISSING" || entry.status === "ERROR"
-        ? [
-            {
-              id: `connection-recheck-${entry.instance}`,
-              label: "Check again",
-              isBusy: isRechecking,
-              isDisabled: isRemoving,
-              tooltip: isRemoving
-                ? "Removing this connection"
-                : entry.status === "PROFILE_MISSING"
-                  ? "Check again whether the login is set up on this computer"
-                  : "Check this connection again",
-              onclick: () => recheckConnection(entry),
-            },
-          ]
-        : [],
-    );
-  }
-
-  function accountSection(entry: UiAccountProvidersEntry): m.Children {
-    const owner: ConnectionOwnerOption = {
-      userId: entry.user_id,
-      label: accountSectionTitleFor(entry),
-    };
-    const rows: m.Children[] = [];
-    if (entry.imbue_cloud !== null) rows.push(providerRow(entry.imbue_cloud, "account"));
-    for (const connection of entry.connections)
-      rows.push(connectionRow(connection, owner));
-    return m("div", { class: "mt-3", "data-account-section": entry.user_id }, [
-      m("div", { class: "flex items-center justify-between gap-3 mb-1.5" }, [
-        m(
-          "span",
-          { class: "type-label uppercase tracking-wide text-secondary" },
-          accountSectionTitleFor(entry),
-        ),
-        // Only an owner the modal would keep: a locked or signed-out account
-        // would silently fall back to this device.
-        entry.is_connection_owner_eligible
-          ? m(
-              Button,
-              {
-                variant: "ghost",
-                onclick: () => openAddConnection(owner),
-              },
-              "Add connection",
-            )
-          : null,
-      ]),
-      rows.length > 0
-        ? m("div", { class: "flex flex-col gap-1.5" }, rows)
-        : m("p", { class: "type-helper text-tertiary" }, "No connections yet."),
-    ]);
-  }
-
-  function deviceSection(entries: readonly UiProviderEntry[]): m.Children {
-    if (entries.length === 0) return null;
-    return m("div", { class: "mt-3", "data-account-section": "device" }, [
-      m("div", { class: "mb-1.5" }, [
-        m(
-          "span",
-          { class: "type-label uppercase tracking-wide text-secondary" },
-          "This device's providers",
-        ),
-      ]),
-      m(
-        "div",
-        { class: "flex flex-col gap-1.5" },
-        entries.map((entry) => providerRow(entry, "provider")),
-      ),
-    ]);
-  }
-
-  function providersPanel(): m.Children {
-    const providersStore = getAppContext().stores.providers;
-    return m(
-      "section",
-      {
-        class: "mt-8 pt-6 border-t border-default",
-        id: "landing-providers",
-      },
-      [
-        m(
-          "button",
-          {
-            type: "button",
-            class:
-              "w-full flex items-center justify-between text-left type-body text-primary bg-transparent border-0 cursor-pointer p-0",
-            onclick: () => {
-              state.isProvidersOpen = !state.isProvidersOpen;
-            },
-          },
-          [
-            m(
-              "span",
-              providersSummaryFor(providersStore.rowCount(), providersStore.attentionCount()),
-            ),
-            m(
-              "span",
-              { class: "text-tertiary ml-2" },
-              state.isProvidersOpen ? "▾" : "▸",
-            ),
-          ],
-        ),
-        state.isProvidersOpen
-          ? m("div", [
-              providersStore.accounts.map((entry) => accountSection(entry)),
-              deviceSection(providersStore.deviceProviders),
-            ])
-          : null,
-      ],
-    );
-  }
-
   // Every input (the extras landing, the workspace list, the onboarding copy)
   // arrives with a redraw, so the hook sees each change; view() stays free of
   // navigation.
@@ -2180,7 +1764,6 @@ export const LandingPage: m.ClosureComponent = () => {
         return [
           yourWorkspaces,
           isSignedIn ? sharedWorkspacesSection(sharedRows.workspaceShares) : null,
-          capabilities.hasLocalProviders ? providersPanel() : null,
         ];
       }
       function appsTabSections(): m.Children[] {
@@ -2285,8 +1868,7 @@ export const LandingPage: m.ClosureComponent = () => {
                     {
                       variant: "secondary",
                       id: "master-password-removed-review-btn",
-                      onclick: () =>
-                        shell.openSettings({ tab: "accounts", settings_account: shell.accountId }),
+                      onclick: () => shell.openSettings({ tab: "account" }),
                     },
                     "Review in Settings",
                   ),
@@ -2303,17 +1885,6 @@ export const LandingPage: m.ClosureComponent = () => {
           { class: "flex flex-col gap-12", "data-home-tab-panel": tab },
           tab === "workspaces" ? workspacesTabSections() : tab === "apps" ? appsTabSections() : invitationsTabSections(),
         ),
-        capabilities.hasLocalProviders
-          ? m(CloudAccountsModal, {
-              state: state.connectionModal,
-              regionOptionsByBackend:
-                state.formDefaults?.region_options_by_launch_mode ?? {},
-              backends: state.formDefaults?.connection_backends ?? [],
-              ownerOptions: getAppContext().stores.providers.connectionOwnerOptions(),
-              // The panel re-renders from the next providers frame (the materializer bounces discovery).
-              onAccountAdded: () => m.redraw(),
-            })
-          : null,
         m("div", { class: "h-20", "aria-hidden": "true" }),
       ]);
     },

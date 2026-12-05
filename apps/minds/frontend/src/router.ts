@@ -136,7 +136,7 @@ export function mountRouter(root: Element, shell: ShellState): void {
   resolvers["/accounts"] = {
     onmatch(_args, requestedPath) {
       const query = Object.fromEntries(new URLSearchParams(queryOf(requestedPath)));
-      m.route.set(SETTINGS_PATH, { ...query, tab: "accounts" }, { replace: true });
+      m.route.set(SETTINGS_PATH, { ...query, tab: "account" }, { replace: true });
     },
   };
   resolvers["/workspace/:agentId/options"] = {

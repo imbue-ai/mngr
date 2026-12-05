@@ -101,7 +101,7 @@ export class CloudAccountsModalState {
   isLocalProfilesLoading = false;
   localProfilesError = "";
   ownerUserId = LOCAL_PROFILE_USER_ID;
-  /** Why the preselected owner was replaced by this device only; "" when it was kept. */
+  /** Why the preselected owner was replaced by the local account; "" when it was kept. */
   ineligibleOwnerNote = "";
   alias = "";
   awsAccessKeyId = "";
@@ -155,7 +155,7 @@ export class CloudAccountsModalState {
   /** The connection is registered (or updated): show the result and hand it to the form. */
   finishWithAccount(account: CloudAccountOption, onAccountAdded: (account: CloudAccountOption) => void): void {
     this.isPrepareInFlight = false;
-    // An edit changes nothing the create form offers; the providers panel refreshes from the next frame.
+    // An edit changes nothing the create form offers; Settings' providers rows are drawn again from the next frame.
     if (this.mode === "add") onAccountAdded(account);
     const where = account.is_region_pinned ? ` in ${account.region}` : "";
     const synced =
@@ -187,7 +187,7 @@ export class CloudAccountsModalState {
   /**
    * Open the add form for `backend` under `owner`, when `ownerOptions` offers
    * it; an owner that cannot take a synced connection here (locked, or no
-   * master password) is replaced by this device only, with a note saying so.
+   * master password) is replaced by the local account, with a note saying so.
    */
   openForBackend(
     backend: ConnectionBackendOption,
@@ -206,7 +206,7 @@ export class CloudAccountsModalState {
     this.ineligibleOwnerNote = isOwnerEligible
       ? ""
       : `${owner.label || owner.userId} cannot own a synced connection on this device (locked, or no master ` +
-        "password), so this connection stays on this device only.";
+        "password), so this connection stays in your local account.";
     this.formError = "";
     this.view = "form";
     this.isOpen = true;
@@ -431,6 +431,9 @@ export interface CloudAccountsModalAttrs {
   /** The backends a connection can be added for, as the form defaults list them. */
   backends: readonly ConnectionBackendOption[];
   ownerOptions: readonly ConnectionOwnerOption[];
+  /** The caller named the owner (Settings' providers, which are one owner's), so the dialog offers no choice of
+   * one and has no opening pick to explain. */
+  isOwnerFixed?: boolean;
   onAccountAdded(account: CloudAccountOption): void;
   /** Lists this device's logins for a backend; defaults to the API route. */
   loadLocalProfiles?: LocalProfilesLoader;
@@ -453,7 +456,7 @@ export function localProfileChoiceLabel(backend: string): string {
 /** The explanation shown when no signed-in account can own a synced connection here. */
 const NO_ELIGIBLE_OWNER_MESSAGE =
   "Syncing a connection to your other devices needs a master password: set one in Settings and unlock the " +
-  "account here. Until then the connection stays on this device only.";
+  "account here. Until then the connection stays in your local account.";
 
 /**
  * The result view's message for a failed add, chosen by the body's `code`
@@ -469,7 +472,7 @@ export function connectionFailureMessage(
     case "master_password_required":
       return (
         "Syncing this connection needs a master password: set one in Settings and unlock the account here, " +
-        "or add it to this device only."
+        "or add it to your local account."
       );
     case "credentials_rejected":
       return [serverMessage, "Nothing was saved; fix the keys or permissions and try again."]
@@ -478,7 +481,7 @@ export function connectionFailureMessage(
     case "sync_failed":
       return (
         "The credentials work, but the connection could not be saved to your account. Check your network and " +
-        "try again, or add it to this device only."
+        "try again, or add it to your local account."
       );
     case "account_listing_failed":
       return "Could not read the signed-in accounts; try again in a moment.";
@@ -624,6 +627,7 @@ export function CloudAccountsModal(): m.Component<CloudAccountsModalAttrs> {
         regionOptionsByBackend,
         backends,
         ownerOptions,
+        isOwnerFixed = false,
         onAccountAdded,
         loadLocalProfiles: listLocalProfiles = fetchLocalProfiles,
       } = vnode.attrs;
@@ -662,14 +666,17 @@ export function CloudAccountsModal(): m.Component<CloudAccountsModalAttrs> {
                   "div",
                   { class: "mt-3 flex items-center justify-between gap-3" },
                   [
-                    isEdit
+                    isEdit || isOwnerFixed
                       ? m("span", { class: "type-label text-primary" }, "Owner")
                       : m(FormLabel, { target: "ca-owner", inline: true }, "Owner"),
-                    isEdit
+                    isEdit || isOwnerFixed
                       ? m(
                           "span",
                           { id: "ca-owner-fixed", class: "type-body text-secondary" },
-                          state.editOwnerLabel,
+                          isEdit
+                            ? state.editOwnerLabel
+                            : (ownerOptions.find((option) => option.userId === state.ownerUserId)?.label ??
+                                state.ownerUserId),
                         )
                       : m(
                           Select,
@@ -706,7 +713,9 @@ export function CloudAccountsModal(): m.Component<CloudAccountsModalAttrs> {
                       "The connection keeps its owner, provider and region; paste the full set of new credentials, " +
                         "or switch it to a login on this device.",
                     )
-                  : state.ineligibleOwnerNote !== "" || isOnlyLocalOwner
+                  : isOwnerFixed
+                    ? null
+                    : state.ineligibleOwnerNote !== "" || isOnlyLocalOwner
                     ? m(
                         "p",
                         {
@@ -719,7 +728,7 @@ export function CloudAccountsModal(): m.Component<CloudAccountsModalAttrs> {
                         "p",
                         { class: "mt-1 type-helper text-tertiary" },
                         "A connection owned by an account follows you to every device that unlocks it; " +
-                          "one owned by this device stays here.",
+                          "one in your local account stays on this computer.",
                       ),
                 m(
                   "div",

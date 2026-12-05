@@ -1104,13 +1104,13 @@ class MngrCliBackendResolver(BackendResolverInterface):
     _provider_by_name: dict[ProviderInstanceName, DiscoveredProvider] = PrivateAttr(default_factory=dict)
     _error_by_provider_name: dict[ProviderInstanceName, DiscoveryError] = PrivateAttr(default_factory=dict)
     # Timestamp (UTC) of the most recently received discovery event of any kind.
-    # Used by the providers panel's "time since last discovery event" counter and
+    # Carried by the providers frame as its "time since last discovery event" and used
     # by the discovery-health watchdog's stall detection.
     _last_event_at: datetime | None = PrivateAttr(default=None)
     # Most recent per-provider snapshot time, keyed by provider name. Each provider
     # is discovered on its own decoupled loop and emits its own snapshot, so
     # freshness is tracked per provider rather than via a single global snapshot:
-    # the aggregate (max across providers) backs the providers panel's "time since
+    # the aggregate (max across providers) is the providers frame's "time since
     # last full discovery event" counter, while a workspace's recovery redirect
     # gates on its own provider's entry.
     _last_snapshot_at_by_provider: dict[ProviderInstanceName, datetime] = PrivateAttr(default_factory=dict)
@@ -1571,7 +1571,7 @@ class MngrCliBackendResolver(BackendResolverInterface):
             return dict(self._error_by_provider_name)
 
     def get_freshness_timestamps(self) -> tuple[datetime | None, datetime | None]:
-        """Return ``(last_event_at, aggregate_last_snapshot_at)`` for the providers panel.
+        """Return ``(last_event_at, aggregate_last_snapshot_at)`` for the providers frame.
 
         The aggregate is the most recent per-provider snapshot time across all
         providers (``None`` until any snapshot has arrived). Callers that need the

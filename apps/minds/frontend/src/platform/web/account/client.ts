@@ -4,10 +4,12 @@
 
 import type { AccountClient } from "../../account/client";
 import { createAccountPlan } from "../../account/plan";
+import { createAccountProfile } from "../../account/profile";
 import type { Fetcher } from "../../result";
 import { createConnectorApi } from "../../connector/api";
 import { connectorFailureOf } from "../../connector/failure";
 import { createPlan } from "../../connector/plan";
+import { createProfile } from "../../connector/profile";
 import {
   connectorRefusal,
   recordRefusal,
@@ -51,6 +53,8 @@ export interface WebAccountDeps {
   readonly leaveFor: (url: string) => void;
   /** Called when a change to the account's records should be shown at once. */
   readonly onRecordsChanged: () => void;
+  /** Called when the account's name or picture changed, and the session should be read again at once. */
+  readonly onIdentityChanged: () => void;
 }
 
 function notSignedIn(): FailedResult {
@@ -61,7 +65,9 @@ function notSignedIn(): FailedResult {
 
 export function createWebAccountClient(deps: WebAccountDeps): AccountClient {
   const { session, dataKey, records, settings } = deps;
-  const connectorPlan = createPlan(createConnectorApi(deps.connector));
+  const connectorApi = createConnectorApi(deps.connector);
+  const connectorPlan = createPlan(connectorApi);
+  const connectorProfile = createProfile(connectorApi, deps.connector);
 
   return {
     access: createWebAccess(session, dataKey, deps.leaveFor),
@@ -107,6 +113,13 @@ export function createWebAccountClient(deps: WebAccountDeps): AccountClient {
       session,
       dataKey,
       records,
+    }),
+
+    // The one account a tab changes is the browser session's, and the feed's
+    // next read of the session is what brings its new name or picture to the page.
+    profile: createAccountProfile({
+      connector: (accountId) => (accountId === session.accountId() ? connectorProfile : null),
+      identityChanged: async () => deps.onIdentityChanged(),
     }),
 
     // Freeing an account's backup space is a desktop operation, so the web

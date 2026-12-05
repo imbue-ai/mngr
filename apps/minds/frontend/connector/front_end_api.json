@@ -1525,6 +1525,24 @@
         "title": "PlanEntitlementsWithTunnelFields",
         "type": "object"
       },
+      "ProfileUpdateRequest": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new display name (trimmed; at most 80 characters); null clears it",
+            "title": "Display Name"
+          }
+        },
+        "title": "ProfileUpdateRequest",
+        "type": "object"
+      },
       "RekeyDocumentEntry": {
         "description": "One document a rekey lists: the row as the caller read it, and its payload under the new key.",
         "properties": {
@@ -3809,6 +3827,182 @@
           }
         },
         "summary": "Set Account Plan",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/accounts/api/profile": {
+      "put": {
+        "description": "Set (or clear) the caller's display name.",
+        "operationId": "update_own_profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Update Own Profile",
+        "tags": [
+          "client-api"
+        ]
+      }
+    },
+    "/accounts/api/profile/picture": {
+      "delete": {
+        "description": "Remove the caller's profile picture.",
+        "operationId": "delete_own_profile_picture",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Delete Own Profile Picture",
+        "tags": [
+          "client-api"
+        ]
+      },
+      "put": {
+        "description": "Replace the caller's profile picture with the uploaded image (png, jpeg, or webp; at most 256 KB).",
+        "operationId": "upload_own_profile_picture",
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "title": "Profile Picture Bytes",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientApiError"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Upload Own Profile Picture",
         "tags": [
           "client-api"
         ]

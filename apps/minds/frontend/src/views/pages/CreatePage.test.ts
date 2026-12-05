@@ -719,7 +719,7 @@ describe("CreatePage's master password question", () => {
 describe("CreatePage's hold on storage of the user's own", () => {
   const HELD_SENTENCE =
     "Storage of your own needs a master password, so that only you hold its keys. " +
-    "Set one under Settings > Accounts, in this account's card.";
+    "Set one under Settings > Account.";
 
   function pickPreset(page: m.Component<CreatePageAttrs>, vnode: m.Vnode<CreatePageAttrs>, name: PresetName): void {
     const cards = collectVnodes(page.view.call(page, vnode)).find((node) => node.tag === PresetCards) as AnyVnode;

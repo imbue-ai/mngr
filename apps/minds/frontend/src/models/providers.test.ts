@@ -1,35 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { UiAccountProvidersEntry, UiConnectionEntry } from "../generated/ui";
+import type { UiAccountProvidersEntry } from "../generated/ui";
 import { TextResponseBody } from "./errors";
 import type { RequestOutcome } from "./errors";
 import {
   ProvidersStore,
-  accountSectionTitleFor,
   connectionLaunchLabel,
+  connectionOwnerNeedFor,
   connectionRemovalDialog,
   connectionRowProblemFor,
   connectionStatusChipFor,
   editControlFor,
   providerRowProblemFor,
-  providersSummaryFor,
   providerStatusChipFor,
   removeControlFor,
 } from "./providers";
-
-function connection(overrides: Partial<UiConnectionEntry> = {}): UiConnectionEntry {
-  return {
-    id: "conn-1",
-    instance: "modal_" + "0".repeat(32),
-    backend: "modal",
-    backend_label: "Modal",
-    alias: "team modal",
-    identifier: "ak…1234",
-    placement: {},
-    status: "OK",
-    workspace_count: 0,
-    ...overrides,
-  };
-}
 
 function account(overrides: Partial<UiAccountProvidersEntry> = {}): UiAccountProvidersEntry {
   return {
@@ -44,7 +28,7 @@ function account(overrides: Partial<UiAccountProvidersEntry> = {}): UiAccountPro
 }
 
 describe("ProvidersStore", () => {
-  it("offers eligible accounts as connection owners, then this device", () => {
+  it("offers eligible accounts as connection owners, then the local account", () => {
     const store = new ProvidersStore();
     store.applyProvidersMessage({
       type: "providers",
@@ -59,37 +43,8 @@ describe("ProvidersStore", () => {
     });
     expect(store.connectionOwnerOptions()).toEqual([
       { userId: "user-1", label: "alice@example.com" },
-      { userId: "local", label: "This device only" },
+      { userId: "local", label: "Local account" },
     ]);
-  });
-
-  it("counts every row, and every row that asks something of the user, across sections", () => {
-    const store = new ProvidersStore();
-    store.applyProvidersMessage({
-      type: "providers",
-      accounts: [
-        account({
-          imbue_cloud: { name: "imbue_cloud_user-1", backend: null, status: "ERROR", error_type: "X", error_message: "y" },
-          connections: [
-            connection(),
-            connection({ id: "conn-2", status: "ERROR" }),
-            connection({ id: "conn-3", status: "PROFILE_MISSING" }),
-            connection({ id: "conn-4", status: "UNLISTED" }),
-          ],
-        }),
-        account({ user_id: "local", email: "", imbue_cloud: null }),
-      ],
-      device_providers: [
-        { name: "docker", backend: "docker", status: "OK" },
-        { name: "lima", backend: null, status: "ERROR", error_type: "E", error_message: "m" },
-      ],
-      last_event_at: null,
-      last_full_snapshot_at: null,
-    });
-    expect(store.rowCount()).toBe(7);
-    // A connection still starting up is not the user's to fix; a missing login is.
-    expect(store.attentionCount()).toBe(4);
-    expect(providersSummaryFor(store.rowCount(), store.attentionCount())).toBe("7 providers, 4 need attention");
   });
 });
 
@@ -98,11 +53,13 @@ describe("row decisions", () => {
     expect(connectionLaunchLabel("team cloud", "AWS")).toBe("team cloud (AWS)");
   });
 
-  it("labels section titles", () => {
-    expect(accountSectionTitleFor({ user_id: "local", email: "", state: "SIGNED_IN" })).toBe("This device only");
-    expect(accountSectionTitleFor({ user_id: "u", email: "a@b.c", state: "LOCKED" })).toBe("a@b.c (locked)");
-    expect(accountSectionTitleFor({ user_id: "12345678-abcd", email: "", state: "SIGNED_OUT" })).toBe(
-      "12345678… (signed out)",
+  it("asks nothing of an owner that can take a connection, a new master password of one with none, and the one it has of a locked account", () => {
+    expect(connectionOwnerNeedFor({ state: "SIGNED_IN", is_connection_owner_eligible: true })).toBe("NONE");
+    expect(connectionOwnerNeedFor({ state: "SIGNED_IN", is_connection_owner_eligible: false })).toBe(
+      "SET_MASTER_PASSWORD",
+    );
+    expect(connectionOwnerNeedFor({ state: "LOCKED", is_connection_owner_eligible: false })).toBe(
+      "ENTER_MASTER_PASSWORD",
     );
   });
 
@@ -183,12 +140,6 @@ describe("row decisions", () => {
     expect(providerRowProblemFor({ status: "OK", error_type: null, error_message: null }, "provider")).toBeNull();
   });
 
-  it("summarises the panel by rows needing attention rather than errors", () => {
-    expect(providersSummaryFor(3, 0)).toBe("3 providers");
-    expect(providersSummaryFor(1, 1)).toBe("1 provider, 1 needs attention");
-    expect(providersSummaryFor(5, 2)).toBe("5 providers, 2 need attention");
-  });
-
   it("keeps a removal's in-use refusal visible, since the user can act on it, and hides anything else behind details", () => {
     const removalError = (outcome: RequestOutcome) => connectionRemovalDialog("team modal", outcome, []).error;
     const inUse = removalError({
@@ -232,18 +183,21 @@ describe("row decisions", () => {
     expect(removeControlFor({ workspace_count: 0, status: "READ_ONLY" }).isEnabled).toBe(false);
   });
 
-  it("offers Edit only while the connection's credentials are usable here", () => {
+  it("offers Edit while the connection's credentials are usable here, or a master password would make them so", () => {
     for (const status of ["OK", "ERROR", "UNLISTED"] as const) {
       expect(editControlFor({ status })).toEqual({
         isEnabled: true,
         tooltip: "Replace this connection's credentials",
       });
     }
+    // A locked row's Edit asks for the master password that opens it.
     expect(editControlFor({ status: "LOCKED" })).toEqual({
-      isEnabled: false,
+      isEnabled: true,
       tooltip: "Enter your master password to edit this connection",
     });
+    // No password brings these back.
     expect(editControlFor({ status: "NO_CREDENTIALS" }).isEnabled).toBe(false);
+    expect(editControlFor({ status: "READ_ONLY" }).isEnabled).toBe(false);
     expect(editControlFor({ status: "PROFILE_MISSING" })).toEqual({
       isEnabled: true,
       tooltip: "Use another login or paste keys instead",

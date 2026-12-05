@@ -1,14 +1,18 @@
-// The This computer panel: the switch that lets agents run commands here, and
-// the warning that stands between flipping it on and writing it.
+// The This computer panel: the switch that lets agents run commands here, the
+// warning that stands between flipping it on and writing it, this computer's
+// resource warnings, and its providers.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppContext } from "../../../app-context";
 import {
   clearAppContextForTests,
   registerAppContext,
 } from "../../../app-context";
+import { createEmptyStores } from "../../../models/boot";
 import { DeviceResourcesStore } from "../../../models/deviceResources";
 import { SettingsModel } from "../../../models/settings";
+import type { PlatformAdapter } from "../../../platform/adapter";
+import { ShellState } from "../../shell/shell-state";
+import { localConnectionEntry, localProvidersEntry, providersMessage, rowOrder } from "./Providers.testing";
 import { studioSettingsPanel } from "./SettingsSections";
 import { REMOTE_EXECUTION_CONSEQUENCES } from "../../components/RemoteExecutionWarning";
 import type { AnyVnode } from "../../../testing";
@@ -23,17 +27,37 @@ import {
   renderDeep,
   settingsOverview,
   settle,
+  withAttr,
+  withCapabilities,
 } from "../../../testing";
 
+// The adapter the panel finds as the running app's, which says whether the user has providers of their own.
+const running = vi.hoisted(() => ({
+  platform: null as PlatformAdapter | null,
+}));
+vi.mock("../../../platform/current", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../../platform/current")>();
+  return { getPlatform: () => running.platform ?? original.getPlatform() };
+});
+
+/** A window on `accountId` as the panel finds it: the app's stores, with `deviceResources` in place of the
+ * resources store when one is given. */
+function registerWindow(accountId = "user-7", deviceResources?: DeviceResourcesStore): ShellState {
+  const stores = { ...createEmptyStores(), ...(deviceResources === undefined ? {} : { deviceResources }) };
+  const shell = new ShellState(stores);
+  shell.accountId = accountId;
+  registerAppContext({ stores, shell });
+  return shell;
+}
+
 beforeEach(() => {
-  registerAppContext({
-    shell: { accountId: "user-7", stores: { deviceResources: new DeviceResourcesStore() } },
-  } as unknown as AppContext);
+  registerWindow();
 });
 
 afterEach(() => {
   clearAppContextForTests();
   vi.unstubAllGlobals();
+  running.platform = null;
 });
 
 interface Harness {
@@ -177,7 +201,7 @@ describe("the This computer panel's resource warnings", () => {
   function renderWith(view: ReturnType<typeof deviceResourcesWireView>): AnyVnode {
     const store = new DeviceResourcesStore(platformOverFetch(async () => jsonResponse(view)));
     store.applyMessage({ view });
-    registerAppContext({ shell: { accountId: "user-7", stores: { deviceResources: store } } } as unknown as AppContext);
+    registerWindow("user-7", store);
     return harness(false).render();
   }
 
@@ -200,5 +224,70 @@ describe("the This computer panel's resource warnings", () => {
       }),
     );
     expect(allText(root)).toContain("! Disk space is low");
+  });
+});
+
+describe("the This computer panel's providers", () => {
+  const KEPT_HERE = localConnectionEntry();
+
+  /** The panel in a window on `accountId` that was sent this computer's resource readings and the providers
+   * frame every window is sent. */
+  function renderIn(accountId: string): AnyVnode {
+    const view = deviceResourcesWireView();
+    const resources = new DeviceResourcesStore(platformOverFetch(async () => jsonResponse(view)));
+    resources.applyMessage({ view });
+    registerWindow(accountId, resources).stores.providers.applyProvidersMessage(
+      providersMessage({ accounts: [localProvidersEntry([KEPT_HERE])] }),
+    );
+    return harness(false).render();
+  }
+
+  it("ends with this computer's own providers and the local account's connections, under the resource warnings", () => {
+    const root = renderIn("user-7");
+    const section = byId(root, "computer-providers");
+    if (section === undefined) throw new Error("the providers are not drawn");
+
+    expect(allText(section)).toContain("Providers");
+    expect(allText(section)).toContain(
+      "Where workspaces can run from this computer, whichever account a window shows.",
+    );
+    // Each row is drawn once by its card, which carries the row's name.
+    expect(rowOrder(section)).toEqual(["docker", "lima", KEPT_HERE.instance]);
+    expect(allText(section)).toContain("Connections on this computer only");
+    expect(allText(section)).toContain("kept here");
+    expect(byId(section, "computer-add-connection")).toBeDefined();
+    const text = allText(root);
+    expect(text.indexOf("Resource warnings")).toBeGreaterThan(-1);
+    expect(text.indexOf("Where workspaces can run from this computer")).toBeGreaterThan(
+      text.indexOf("Resource warnings"),
+    );
+  });
+
+  it("draws the same providers in the local account's window as in an account's", () => {
+    const inAccountWindow = allText(byId(renderIn("user-7"), "computer-providers"));
+    clearAppContextForTests();
+
+    const inLocalWindow = allText(byId(renderIn("local"), "computer-providers"));
+
+    expect(inLocalWindow).toBe(inAccountWindow);
+    expect(inLocalWindow).toContain("kept here");
+  });
+
+  it("draws no providers before any providers frame has arrived, and the rest of the panel as it was", () => {
+    const root = harness(false).render();
+
+    expect(byId(root, "computer-providers")).toBeUndefined();
+    expect(byId(root, "remote-execution-switch")).toBeDefined();
+  });
+
+  it("draws no providers on a platform where the user has none of their own", () => {
+    running.platform = withCapabilities(platformOverFetch(async () => jsonResponse({})), { hasLocalProviders: false });
+
+    const root = renderIn("user-7");
+
+    expect(byId(root, "computer-providers")).toBeUndefined();
+    expect(withAttr(root, "data-provider-name")).toEqual([]);
+    expect(allText(root)).not.toContain("Connections on this computer only");
+    expect(byId(root, "remote-execution-switch")).toBeDefined();
   });
 });

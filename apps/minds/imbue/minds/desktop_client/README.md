@@ -174,7 +174,8 @@ the window's account, 409 ``account_not_signed_in`` otherwise):
 `/api/v1/desktop/cloud-accounts` (POST, cookie or bearer auth):
     registers a cloud connection: body carries the backend (aws / gcp / azure / modal), an alias,
     the credentials, the region for the pinned backends, and the owner (an account's user id, or
-    "local" for this device only; required: the providers panel and the create form pass the window's account). A this-device-only Modal connection
+    "local" for this device only; required: each of Settings' providers sections passes the owner whose connections it
+    lists, and the create form passes the window's account). A this-device-only Modal connection
     may also name its Modal namespace (``modal_user_id``, the block's ``user_id`` and so the
     environment name) instead of deriving it from the connection id; 400 under an account owner. The connection is stored
     and its provider block materialized at once; then the route answers 202 with an operation handle
@@ -197,7 +198,7 @@ the window's account, 409 ``account_not_signed_in`` otherwise):
     profile (``modal_profile``); GCP has no such form (400). The login rides the connection's
     plaintext placement, the document carries no payload, and the provider block names the login
     instead of keys, so nothing secret is stored or synced. The same validation runs. A device
-    without that login sees the connection as ``PROFILE_MISSING`` in the providers panel, with the
+    without that login sees the connection as ``PROFILE_MISSING`` on its row in Settings, with the
     command that sets it up; discovery re-checks it every two minutes on its own.
 
 `/api/v1/desktop/cloud-accounts/local-profiles?backend=<aws|azure|modal>` (GET):
@@ -208,7 +209,7 @@ the window's account, 409 ``account_not_signed_in`` otherwise):
     with an ``mfa_serial``).
 
 `/api/v1/desktop/cloud-accounts/<instance>/recheck` (POST):
-    re-checks a connection now by bouncing discovery: the providers panel's "Check again" button
+    re-checks a connection now by bouncing discovery: the "Check again" button of its row in Settings,
     after a login was set up, or a failed check fixed, outside the app. 404 for an unknown connection.
 
 `/api/v1/desktop/cloud-accounts/operations/<instance>` (GET):
@@ -239,10 +240,11 @@ the window's account, 409 ``account_not_signed_in`` otherwise):
     any account's synced records, while a workspace is still being created on it, or while its
     registration or an update of its credentials is still validating.
 
-The providers panel on the home screen is fed by the `/ui/ws` channel's ``providers`` frame, scoped
+The providers sections of Settings are fed by the `/ui/ws` channel's ``providers`` frame, scoped
 to the window's account: that account's section (its Imbue Cloud instance and its connections, each
-with a status; an empty signed-out section for an account that is signed out), the local profile's
-section, and the device providers (docker, lima, vultr).
+with a status; an empty signed-out section for an account that is signed out), which the Account tab
+draws, and the local profile's section and the device providers (docker, lima, vultr), which Studio >
+This computer draws the same in every window.
 
 The home screen's cards and app icons (`specs/home-screen-redesign/spec.md`) read the rest of what
 they draw from the `/ui/ws` channel's ``workspaces`` frame: each live owned entry carries its ``apps``
@@ -277,6 +279,16 @@ they draw from the `/ui/ws` channel's ``workspaces`` frame: each live owned entr
     from the connector itself, through the account's pass-through, and words them in the front end
     (`frontend/src/platform/account/plan.ts`); the backend builds no plan view.
 
+`/ui/api/accounts/<user_id>/identity/refresh` (POST, `ui_api_settings.py`, requires the session):
+    Read a signed-in account's display name and profile picture from the connector again, through
+    `mngr imbue_cloud auth refresh-identity`, which rewrites the account's session file when either
+    changed. The page asks for this after it changes either at the connector
+    (`frontend/src/platform/account/profile.ts`), since the session otherwise holds what they were at
+    sign-in; the sync pass does the same for every account once every ten minutes. Answers
+    `{display_name, profile_picture_url}` ('' for none), and a changed identity reaches every window in
+    its accounts frame. 404 for an account that is not signed in, 502 with the plugin's sentence when
+    the read failed.
+
 `/ui/api/accounts/<user_id>/master-password` (`ui_api_master_password.py`, requires the session):
     One signed-in account's master password (see "The account's key and its master password" below).
     `GET` reads where it stands on this device, with no request to the connector: `{"state", "removal_blockers"}`, where `state` is `NOT_SET`, `SET`, `LOCKED` (set, and yet to be entered here) or `REMOVED_ELSEWHERE` (this device knows the account to have one, and the connector answers that it has none), and `removal_blockers` lists, for `SET`, what stands in the way of removing it, each as `{"kind", "id", "name", "is_destroyed"}` with `kind` one of `CONNECTION`, `WORKSPACE`, `DOCUMENT`.
@@ -288,6 +300,7 @@ they draw from the `/ui/ws` channel's ``workspaces`` frame: each live owned entr
     `removal_blockers` is filled for `REMOVAL_BLOCKED` alone.
     A request that cannot be acted on at all answers `{"error"}`: 401 with no session, 403 over the same-machine socket, 404 for an account that is not signed in, 400 for a malformed body, 503 when sync is not configured or the signed-in accounts could not be listed.
     After a set or an unlock the backend applies what the account's records carry under the key at once (backup credentials, the keys of its cloud workspaces, its connections' provider blocks) and asks for a sync pass.
+    Every write, done or refused, wakes the channel publisher: the providers frame says whether the account is locked here and whether it can own a connection, and Settings' providers sections decide from it whether adding or editing a connection asks for the master password first.
     `POST .../decline-local-backups` takes no body and answers 204: it records "Not now", the answer to the question backups raise (see "The question backups raise" below).
     It answers `{"error"}` like the others, and 503 on an app with no `config.toml` store, 500 when the file could not be written.
     These routes take the window's session cookie alone (`is_window_request_authenticated` in `ui_auth.py`) and are no part of `/api/v1`, so no agent can call them, in a workspace or on this machine.
@@ -478,7 +491,7 @@ A create raises it when its `launch_mode` is not `IMBUE_CLOUD` and its backup pr
 `POST /api/v1/workspaces` refuses it with `409 {"error", "code": "master_password_required"}` until the account's owner has answered, whoever sends it: the create form, the template create page, the first run, a retry and an agent all go through that one route.
 The owner answers by setting a master password, after which the question is no longer raised, or with "Not now", which is kept for the account on this device in `config.toml` (`[master_password].declined_for_local_backups`, the user ids that declined) and forgotten when a master password is set here.
 The create form, the template create page and the first run read what they need to ask first from the form's defaults (`GET /ui/api/create/form-defaults`, whose `account` carries `is_master_password_set` and `is_master_password_declined_for_local_backups`), ask, and record "Not now" through the route above.
-An agent cannot be asked and must never be handed a master password, so the refusal's sentence is written for it to pass on: it says what a master password adds, where the user sets one (Settings > Accounts, in the account's card), that the user can instead decline by creating such a workspace themselves once, and which two creates need no answer.
+An agent cannot be asked and must never be handed a master password, so the refusal's sentence is written for it to pass on: it says what a master password adds, where the user sets one (Settings > Account, in a window of the account), that the user can instead decline by creating such a workspace themselves once, and which two creates need no answer.
 
 A workspace created with backups off raised no question, so the Backup page asks when its backups are turned on.
 The workspace's backup listing (`GET /api/v1/workspaces/<id>/backups`) answers `is_master_password_question_raised_by_enabling`: the workspace is under an account that has no master password, is not on Imbue Cloud, and "Not now" is not recorded for the account here.

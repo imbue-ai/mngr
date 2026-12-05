@@ -44,6 +44,7 @@ describe("the accounts and the providers", () => {
         user_id: OWNER_USER_ID,
         email: OWNER_EMAIL,
         display_name: "",
+        profile_picture_url: "",
         workspace_count: 1,
       },
     ]);
@@ -57,6 +58,49 @@ describe("the accounts and the providers", () => {
       connections: [],
     });
     expect(browser.stores.providers.deviceProviders).toEqual([]);
+  });
+
+  it("carry the account's new name and picture as soon as its profile is changed, without waiting for the next poll", async () => {
+    const world = new WebWorld();
+    const browser = world.openBrowser();
+    await browser.openAccount();
+    browser.startFeed();
+    await polled(browser);
+    const sessionReads = count(world.connector.lines(), "GET /accounts/api/me");
+    const picture = new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: "image/jpeg" });
+
+    const named = await browser.platform.account.profile.setDisplayName(OWNER_USER_ID, "Olive Owner");
+    const pictured = await browser.platform.account.profile.setPicture(OWNER_USER_ID, picture);
+
+    expect(named).toMatchObject({ ok: true, body: { display_name: "Olive Owner" } });
+    expect(pictured).toMatchObject({ ok: true, body: { profile_picture_url: world.connector.profilePictureUrl } });
+    expect(world.connector.uploadedPictures).toEqual([picture]);
+    await until(() => browser.stores.accounts.accounts[0]?.profile_picture_url === world.connector.profilePictureUrl);
+    expect(browser.stores.accounts.accounts[0]).toMatchObject({
+      user_id: OWNER_USER_ID,
+      display_name: "Olive Owner",
+      profile_picture_url: world.connector.profilePictureUrl,
+    });
+    // The session was read again for it, with no tick of the clock.
+    expect(count(world.connector.lines(), "GET /accounts/api/me")).toBeGreaterThan(sessionReads);
+
+    await browser.platform.account.profile.removePicture(OWNER_USER_ID);
+    await until(() => browser.stores.accounts.accounts[0]?.profile_picture_url === "");
+  });
+
+  it("change no other account's profile than the browser session's, and read nothing again for the try", async () => {
+    const world = new WebWorld();
+    const browser = world.openBrowser();
+    await browser.openAccount();
+    browser.startFeed();
+    await polled(browser);
+    const before = world.connector.lines().length;
+
+    const result = await browser.platform.account.profile.setDisplayName("user-someone-else", "Mallory");
+
+    expect(result.ok).toBe(false);
+    expect(world.connector.lines()).toHaveLength(before);
+    expect(world.connector.displayName).toBeNull();
   });
 
   it("name the account the page was opened for at once, before anything is read", async () => {

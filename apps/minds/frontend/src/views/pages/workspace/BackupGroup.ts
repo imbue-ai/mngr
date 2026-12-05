@@ -428,7 +428,6 @@ function renderRestorableHereOnly(model: BackupSettingsModel): m.Children {
       RESTORABLE_HERE_ONLY_SENTENCE,
       " ",
       accountCardLink(
-        model,
         "backup-set-master-password-link",
         RESTORABLE_ELSEWHERE_LINK_LABEL,
       ),
@@ -436,14 +435,9 @@ function renderRestorableHereOnly(model: BackupSettingsModel): m.Children {
   );
 }
 
-/** A link to the card of the workspace's account in Settings, where a master
- * password is set. */
-function accountCardLink(
-  model: BackupSettingsModel,
-  id: string,
-  label: string,
-): m.Children {
-  const accountId = accountIdOf(model.agentId);
+/** A link to the window's account in Settings, where a master password is
+ * set: a workspace's settings are shown in a window of its own account. */
+function accountCardLink(id: string, label: string): m.Children {
   return m(
     "a",
     {
@@ -452,10 +446,7 @@ function accountCardLink(
       class: "underline",
       onclick: (event: MouseEvent) => {
         event.preventDefault();
-        rememberSettingsPlace({
-          tab: "accounts",
-          settings_account: accountId === "" ? null : accountId,
-        });
+        rememberSettingsPlace({ tab: "account" });
       },
     },
     label,
@@ -779,7 +770,6 @@ function renderStorageForm(
                     OWN_STORAGE_NEEDS_MASTER_PASSWORD_SENTENCE,
                     " ",
                     accountCardLink(
-                      model,
                       "backup-own-storage-master-password-link",
                       OWN_STORAGE_MASTER_PASSWORD_LINK_LABEL,
                     ),

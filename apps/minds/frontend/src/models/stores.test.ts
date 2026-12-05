@@ -127,11 +127,11 @@ describe("AccountsStore", () => {
     ]);
     expect(store.isSignedIn("user-1")).toBe(true);
     expect(store.isSignedIn("user-gone")).toBe(false);
-    // A display name leads; an account without one is its email; the device and an unknown id are named plainly.
+    // A display name leads; an account without one is its email; the local account and an unknown id are named plainly.
     expect(store.labelFor("user-1")).toBe("Alice A.");
     expect(store.labelFor("user-2")).toBe("bob@example.com");
     expect(store.labelFor("user-gone")).toBe("gone@example.com");
-    expect(store.labelFor("local")).toBe("This device");
+    expect(store.labelFor("local")).toBe("Local account");
     expect(store.labelFor("user-unknown")).toBe("user-unknown");
   });
 });

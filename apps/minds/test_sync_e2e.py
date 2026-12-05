@@ -17,7 +17,8 @@ The cloud-connection tests come in both shapes: one drives two
 ``ConnectionStore`` instances (the two "devices") over the real ``mngr
 imbue_cloud sync documents`` CLI with no Electron, pinning the store-level
 round trip on its own; the other adds a connection on one device and waits for
-it to reach the providers panel of the real Electron app on another.
+it to reach the account's providers in Settings of the real Electron app on
+another.
 
 Isolation model: every test gets its own minds root name
 (``minds-ci-e2e<rand>``), so the app derives a private data root + mngr host
@@ -86,7 +87,8 @@ from imbue.minds.desktop_client.e2e_workspace_runner import workspace_coordinate
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.master_password import set_master_password
 from imbue.minds.desktop_client.master_password import unlock_with_master_password
-from imbue.minds.desktop_client.ui_account_scope import ACCOUNTS_SETTINGS_ROUTE
+from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_QUERY_PARAMETER
+from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_SETTINGS_ROUTE
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
 from imbue.minds.mngr_settings.profile_paths import read_active_profile_dir
 from imbue.minds.primitives import DeviceId
@@ -109,7 +111,7 @@ _DOCKER_STATE_MARKER: Final[str] = "docker-state"
 # sandbox -- not from fear. The measured cost of each step is noted so a
 # future regression shows up as a failure here instead of being absorbed by a
 # budget nobody re-derived.
-# Headless `auth signin` + the app's account poll listing it on /accounts.
+# Headless `auth signin` + the app's account poll showing it on Settings' Account tab.
 _SIGN_IN_TIMEOUT_SECONDS: Final[int] = 90
 # The account reaching the Owner section's "Link to <email>" button: measured ~7s.
 _ACCOUNT_VISIBLE_TIMEOUT_SECONDS: Final[int] = 90
@@ -451,7 +453,7 @@ def _agent_id_for_coordinate(runtime: _SyncE2ERuntime, coordinate: str) -> str:
     raise AssertionError(f"No agent on host {coordinate!r} in `mngr list` output:\n{result.stdout[:4000]}")
 
 
-def _sign_in_headless(runtime: _SyncE2ERuntime, page: Page, email: str, password: str) -> str:
+def _sign_in_headless(runtime: _SyncE2ERuntime, page: Page, account: SyncE2EAccount) -> str:
     """Sign in via the headless ``auth signin`` CLI; returns the backend origin.
 
     The in-app email/password form was replaced by the hosted browser flow
@@ -459,8 +461,8 @@ def _sign_in_headless(runtime: _SyncE2ERuntime, page: Page, email: str, password
     sandbox cannot drive; the hosted pages themselves are covered by the
     connector deployment tests (apps/minds/deployment_tests/test_accounts_web.py).
     The headless signin writes the same on-disk session store the app's own
-    ``mngr imbue_cloud`` subprocesses read, so the /accounts gate below still
-    proves the app discovered the session.
+    ``mngr imbue_cloud`` subprocesses read, so the wait below, for the account's
+    card on Settings' Account tab, still proves the app discovered the session.
 
     The subprocess runs from ``runtime.host_config_root`` (whose settings.toml
     carries the pytest config-guard opt-in; the repo root's does not) with the
@@ -468,6 +470,7 @@ def _sign_in_headless(runtime: _SyncE2ERuntime, page: Page, email: str, password
     initialized that mngr profile (the plugin's session store needs its
     config.toml).
     """
+    account_id, email, password = account.user_id, account.email, account.password.get_secret_value()
     origin = backend_origin_from_page(page)
     profile_config = mngr_host_dir_for(runtime.root_name) / "config.toml"
     _wait_until(
@@ -486,12 +489,14 @@ def _sign_in_headless(runtime: _SyncE2ERuntime, page: Page, email: str, password
         f"auth signin for {email} failed (exit {result.returncode}): {result.stderr.strip() or result.stdout.strip()}"
     )
 
-    def account_listed() -> bool | None:
-        page.goto(f"{origin}{ACCOUNTS_SETTINGS_ROUTE}", wait_until="domcontentloaded")
-        return True if email in page.inner_text("body") else None
+    # Only a signed-in account's card carries its email under this id.
+    def account_shown() -> bool | None:
+        page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
+        shown_email = page.query_selector("#account-email")
+        return True if shown_email is not None and email in shown_email.inner_text() else None
 
     _wait_until(
-        f"the signed-in account {email} to appear in Settings' Accounts tab", _SIGN_IN_TIMEOUT_SECONDS, account_listed
+        f"the signed-in account {email} to appear on Settings' Account tab", _SIGN_IN_TIMEOUT_SECONDS, account_shown
     )
     _mark_onboarding_complete(page)
     logger.info("Signed in as {}", email)
@@ -692,8 +697,13 @@ _MASTER_PASSWORD_OPERATION_TIMEOUT_MS: Final[int] = 120_000
 
 
 def _account_card_url(origin: str, account_id: str) -> str:
-    """Settings on the Accounts tab, at one account's card (settings-route.ts)."""
-    return f"{origin}{ACCOUNTS_SETTINGS_ROUTE}&settings_account={account_id}"
+    """Settings on the Account tab, in a window for the account."""
+    return f"{origin}{ACCOUNT_SETTINGS_ROUTE}&{ACCOUNT_QUERY_PARAMETER}={account_id}"
+
+
+def _this_computer_url(origin: str, account_id: str) -> str:
+    """Settings on the Studio tab's This computer section, in a window for the account."""
+    return f"{origin}/settings?tab=studio&section=this-computer&{ACCOUNT_QUERY_PARAMETER}={account_id}"
 
 
 def _master_password_section_selector(state: str) -> str:
@@ -835,7 +845,7 @@ def _goto_landing(page: Page, origin: str, account_id: str) -> None:
     """Open the account's home page.
 
     Every window shows one account, and a home page lists only that account's
-    workspaces, its providers section and its unlock banner, so the tests name
+    workspaces and its unlock banner, so the tests name
     the account rather than load ``/`` (which lands on the window's current
     account, the device's on a fresh install). No consent detour: the SPA shows
     the error-reporting consent screen only on its own /consent route, which
@@ -1139,9 +1149,7 @@ def test_amnesia_and_recover_full_lifecycle_via_electron(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(
-                runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
-            )
+            origin = _sign_in_headless(runtime, page, sync_e2e_account)
             _associate_workspace_via_ui(page, origin, agent_id, sync_e2e_account.email)
             _configure_backups_via_app(page, origin, agent_id, "IMBUE_CLOUD")
             # With no master password, a workspace on this computer keeps its backup credentials here.
@@ -1169,9 +1177,7 @@ def test_amnesia_and_recover_full_lifecycle_via_electron(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(
-                runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
-            )
+            origin = _sign_in_headless(runtime, page, sync_e2e_account)
             _unlock_via_banner(
                 page, origin, sync_e2e_account.user_id, f"wrong-{master_password}", expect_success=False
             )
@@ -1234,9 +1240,7 @@ def test_legacy_association_files_migrate_into_synced_records(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(
-                runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
-            )
+            origin = _sign_in_headless(runtime, page, sync_e2e_account)
 
             record = _wait_for_synced_record(runtime, sync_e2e_account, agent_id, _SYNC_CONVERGENCE_TIMEOUT_SECONDS)
 
@@ -1295,9 +1299,7 @@ def test_legacy_association_files_migrate_into_synced_records(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(
-                runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
-            )
+            origin = _sign_in_headless(runtime, page, sync_e2e_account)
             _assert_remote_row_visible(page, origin, sync_e2e_account.user_id, agent_id)
             _assert_no_unlock_banner(
                 page,
@@ -1347,9 +1349,7 @@ def test_master_password_lifecycle_sets_changes_and_holds_while_it_protects(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(
-                runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
-            )
+            origin = _sign_in_headless(runtime, page, sync_e2e_account)
             _associate_workspace_via_ui(page, origin, agent_id, sync_e2e_account.email)
             _configure_backups_via_app(
                 page, origin, agent_id, "API_KEY", api_key_env=f"RESTIC_REPOSITORY={tmp_path / 'pw-repo'}"
@@ -1409,9 +1409,7 @@ def test_master_password_lifecycle_sets_changes_and_holds_while_it_protects(
             _browser,
             page,
         ):
-            origin = _sign_in_headless(
-                runtime, page, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
-            )
+            origin = _sign_in_headless(runtime, page, sync_e2e_account)
             _unlock_via_banner(page, origin, sync_e2e_account.user_id, password_two)
             _assert_remote_row_visible(page, origin, sync_e2e_account.user_id, agent_id)
     finally:
@@ -1566,58 +1564,57 @@ def _record_store_of_device(cli: ImbueCloudCli, paths: InstallationPaths, device
     return WorkspaceRecordStore(paths=paths, cli=cli, device_id=DeviceId.generate(), device_label=device_label)
 
 
-# One Playwright wait per poll of the providers panel; the timeout counts as
+# One Playwright wait per poll of the account's providers; the timeout counts as
 # transient so _wait_until keeps polling until the sync convergence deadline.
-_PANEL_ROW_WAIT_SECONDS: Final[int] = 5
+_PROVIDER_ROW_WAIT_SECONDS: Final[int] = 5
 
 
-def _wait_for_connection_in_panel(page: Page, origin: str, account_id: str, instance_name: str) -> str:
-    """Open the landing providers panel and wait for the connection's row; returns the row's text.
-
-    The panel body renders on the redraw after the toggle click, so the row is
-    awaited with a Playwright wait rather than read in the same tick. The panel
-    is opened only while closed (no provider row is on the page), so a landing
-    reload that resets it is re-opened on the next poll.
-    """
-    _goto_landing(page, origin, account_id)
+def _wait_for_connection_in_account_settings(page: Page, origin: str, account_id: str, instance_name: str) -> str:
+    """Open the account's providers in Settings and wait for the connection's row; returns the row's text."""
+    page.goto(_account_card_url(origin, account_id), wait_until="domcontentloaded")
 
     def connection_row() -> str | None:
-        toggle = page.query_selector("#landing-providers button")
-        if toggle is None:
-            return None
-        if page.query_selector("#landing-providers [data-provider-name]") is None:
-            toggle.click()
         row = page.wait_for_selector(
-            f'[data-connection-instance="{instance_name}"]', timeout=_PANEL_ROW_WAIT_SECONDS * 1000
+            f'#account-providers [data-connection-instance="{instance_name}"]',
+            timeout=_PROVIDER_ROW_WAIT_SECONDS * 1000,
         )
         return row.inner_text() if row is not None else None
 
     try:
         return _wait_until(
-            f"the connection {instance_name} to appear in the providers panel",
+            f"the connection {instance_name} to appear among the account's providers",
             _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
             connection_row,
         )
     except AssertionError as e:
-        raise AssertionError(f"{e}; {_landing_state_snapshot(page)}") from None
+        raise AssertionError(f"{e}; {_settings_state_snapshot(page)}") from None
 
 
-def _wait_for_device_provider_ok(page: Page, provider_name: str) -> str:
-    """Wait for the open providers panel's device section to report ``provider_name`` as OK; returns the row's text.
+def _settings_state_snapshot(page: Page) -> str:
+    """Best-effort description of what Settings currently shows (for failures)."""
+    try:
+        return f"settings body={' '.join(page.inner_text('body').split())[:500]!r}"
+    except PlaywrightError as e:
+        return f"(snapshot unavailable: {e})"
+
+
+def _wait_for_device_provider_ok(page: Page, origin: str, account_id: str, provider_name: str) -> str:
+    """Wait for Settings' This computer section to report ``provider_name`` as OK; returns the row's text.
 
     Discovery reaches the device provider through its CLI, so this also pins
     the test's docker use to its own call window for the resource guard.
     """
+    page.goto(_this_computer_url(origin, account_id), wait_until="domcontentloaded")
 
     def provider_row() -> str | None:
-        row = page.query_selector(f'[data-provider-name="{provider_name}"]')
+        row = page.query_selector(f'#computer-providers [data-provider-name="{provider_name}"]')
         if row is None:
             return None
         text = row.inner_text()
         return text if "OK" in text else None
 
     return _wait_until(
-        f"the {provider_name} device provider to report OK in the providers panel",
+        f"the {provider_name} device provider to report OK under This computer",
         _SYNC_CONVERGENCE_TIMEOUT_SECONDS,
         provider_row,
     )
@@ -1648,8 +1645,8 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
 
     Device A (store-level, its own mngr profile) sets the master password and
     pushes a Modal connection under the account. Device B is the real Electron
-    app on a fresh install: it signs in, its providers panel lists the
-    connection under the account (locked) beside this device's docker
+    app on a fresh install: it signs in, its Account tab lists the connection
+    among the account's providers (locked), This computer lists the docker
     provider, it unlocks from the account's card, and then its mngr profile
     carries the connection's provider block and ``mngr list`` on that profile
     names the instance. The
@@ -1704,16 +1701,16 @@ def test_cloud_connection_added_on_one_device_reaches_the_app_on_another(
         _browser,
         page,
     ):
-        origin = _sign_in_headless(runtime, page, email, sync_e2e_account.password.get_secret_value())
+        origin = _sign_in_headless(runtime, page, sync_e2e_account)
 
-        # The connection reaches the panel (locked: no DEK here yet) before the
-        # unlock, the order a real user sees: the unlock banner only appears once
-        # the pulled connection marks the account locked on this device.
-        row_text = _wait_for_connection_in_panel(page, origin, user_id, instance_name)
+        # The connection reaches the account's providers (locked: no DEK here yet)
+        # before the unlock, the order a real user sees: the unlock banner only
+        # appears once the pulled connection marks the account locked on this device.
+        row_text = _wait_for_connection_in_account_settings(page, origin, user_id, instance_name)
         assert alias in row_text
         assert "Modal" in row_text
-        # The device section lists this device's docker provider alongside the account's connection.
-        _wait_for_device_provider_ok(page, "docker")
+        # This computer lists its docker provider, whichever account the window is for.
+        _wait_for_device_provider_ok(page, origin, user_id, "docker")
         _unlock_via_account_card(page, origin, user_id, master_password)
 
         mngr_host_dir_b = mngr_host_dir_for(runtime.root_name)

@@ -31,6 +31,7 @@ import {
   platformOverFetch,
   sentRequest,
   settle,
+  typeInto,
 } from "../../../testing";
 import { AccountCard } from "./AccountCard";
 
@@ -155,13 +156,6 @@ function sectionOf(root: ParentNode): HTMLElement {
   return section;
 }
 
-function type(root: ParentNode, selector: string, text: string): void {
-  const input = root.querySelector<HTMLInputElement>(selector);
-  if (input === null) throw new Error(`no ${selector}`);
-  input.value = text;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
 /** Submit a form the way Enter in one of its fields does: the browser submits a form that has a submit button
  * of its own which is not held. Throws for a form Enter would not submit. */
 async function pressEnterIn(
@@ -195,8 +189,8 @@ describe("the card of an account with no master password", () => {
     expect(sectionOf(root).textContent).toContain(NO_MASTER_PASSWORD_SENTENCE);
     expect(sectionOf(root).dataset.masterPasswordState).toBe("NOT_SET");
 
-    type(root, "#master-password-new", " correct horse ");
-    type(root, "#master-password-confirm", " correct horse ");
+    typeInto(root, "#master-password-new", " correct horse ");
+    typeInto(root, "#master-password-confirm", " correct horse ");
     await pressEnterIn(root, "#master-password-set-form");
 
     expect(backend.posts).toEqual([
@@ -215,8 +209,8 @@ describe("the card of an account with no master password", () => {
     const backend = new FakeBackend("NOT_SET");
     const root = await mountOnDesktop(backend);
 
-    type(root, "#master-password-new", "correct horse");
-    type(root, "#master-password-confirm", "correct house");
+    typeInto(root, "#master-password-new", "correct horse");
+    typeInto(root, "#master-password-confirm", "correct house");
     await pressEnterIn(root, "#master-password-set-form");
 
     expect(backend.posts).toEqual([]);
@@ -238,8 +232,8 @@ describe("the card of an account with no master password", () => {
     });
     const root = await mountOnDesktop(backend);
 
-    type(root, "#master-password-new", "short");
-    type(root, "#master-password-confirm", "short");
+    typeInto(root, "#master-password-new", "short");
+    typeInto(root, "#master-password-confirm", "short");
     await pressEnterIn(root, "#master-password-set-form");
 
     expect(errorOf(root)).toBe("A master password has at least 8 characters");
@@ -265,8 +259,8 @@ describe("the card of an account with no master password", () => {
     backend.statusAfterRefusal = { state: "LOCKED", removal_blockers: [] };
     const root = await mountOnDesktop(backend);
 
-    type(root, "#master-password-new", "correct horse");
-    type(root, "#master-password-confirm", "correct horse");
+    typeInto(root, "#master-password-new", "correct horse");
+    typeInto(root, "#master-password-confirm", "correct horse");
     await pressEnterIn(root, "#master-password-set-form");
 
     expect(errorOf(root)).toBe("This account already has a master password");
@@ -281,8 +275,8 @@ describe("the card of an account with a master password", () => {
     const root = await mountOnDesktop(backend);
     expect(sectionOf(root).textContent).toContain(MASTER_PASSWORD_SET_SENTENCE);
 
-    type(root, "#master-password-new", "a newer password");
-    type(root, "#master-password-confirm", "a newer password");
+    typeInto(root, "#master-password-new", "a newer password");
+    typeInto(root, "#master-password-confirm", "a newer password");
     await pressEnterIn(root, "#master-password-change-form");
 
     expect(backend.posts).toEqual([
@@ -404,7 +398,7 @@ describe("the card of an account that is locked on this device", () => {
     expect(sectionOf(root).textContent).toContain(LOCKED_SENTENCE);
     expect(root.querySelector("#master-password-remember")).toBeNull();
 
-    type(root, "#master-password-unlock", "correct horse");
+    typeInto(root, "#master-password-unlock", "correct horse");
     await pressEnterIn(root, "#master-password-unlock-form");
 
     expect(backend.posts).toEqual([
@@ -426,7 +420,7 @@ describe("the card of an account that is locked on this device", () => {
     });
     const root = await mountOnDesktop(backend);
 
-    type(root, "#master-password-unlock", "not it");
+    typeInto(root, "#master-password-unlock", "not it");
     await pressEnterIn(root, "#master-password-unlock-form");
 
     expect(errorOf(root)).toBe("That is not the account's master password");
@@ -458,8 +452,8 @@ describe("the card of an account whose master password the servers no longer sto
     const backend = new FakeBackend("REMOVED_ELSEWHERE");
     const root = await mountOnDesktop(backend);
 
-    type(root, "#master-password-new", "correct horse");
-    type(root, "#master-password-confirm", "correct horse");
+    typeInto(root, "#master-password-new", "correct horse");
+    typeInto(root, "#master-password-confirm", "correct horse");
     await pressEnterIn(root, "#master-password-set-form");
 
     expect(backend.posts).toEqual([
@@ -493,10 +487,10 @@ describe("a refusal of any kind", () => {
       const root = await mountOnDesktop(backend);
 
       if (operation === "unlock") {
-        type(root, "#master-password-unlock", "correct horse");
+        typeInto(root, "#master-password-unlock", "correct horse");
       } else {
-        type(root, "#master-password-new", "correct horse");
-        type(root, "#master-password-confirm", "correct horse");
+        typeInto(root, "#master-password-new", "correct horse");
+        typeInto(root, "#master-password-confirm", "correct horse");
       }
       await pressEnterIn(root, `#master-password-${operation}-form`);
 
@@ -514,7 +508,7 @@ describe("a refusal of any kind", () => {
     ).toContain(
       "Couldn't load your master password settings. Try again. If this persists, report a bug.",
     );
-    expect(root.querySelector("form")).toBeNull();
+    expect(sectionOf(root).querySelector("form")).toBeNull();
 
     backend.isReadFailing = false;
     buttonLabelled(root, "Try again").click();
@@ -543,16 +537,16 @@ describe("the card on the web", () => {
     const root = await mountCard(browser.platform, OWNER);
     expect(sectionOf(root).textContent).toContain(NO_MASTER_PASSWORD_SENTENCE);
 
-    type(root, "#master-password-new", MASTER_PASSWORD);
-    type(root, "#master-password-confirm", MASTER_PASSWORD);
+    typeInto(root, "#master-password-new", MASTER_PASSWORD);
+    typeInto(root, "#master-password-confirm", MASTER_PASSWORD);
     await pressEnterIn(root, "#master-password-set-form");
     await untilState(root, "SET");
     expect(world.connector.keyBundle).not.toBeNull();
     const wrappedUnderTheFirstPassword =
       world.connector.keyBundle?.["wrapped_dek"];
 
-    type(root, "#master-password-new", "another long password");
-    type(root, "#master-password-confirm", "another long password");
+    typeInto(root, "#master-password-new", "another long password");
+    typeInto(root, "#master-password-confirm", "another long password");
     await pressEnterIn(root, "#master-password-change-form");
     await until(
       () =>
@@ -578,8 +572,8 @@ describe("the card on the web", () => {
     await browser.openAccount();
     const root = await mountCard(browser.platform, OWNER);
 
-    type(root, "#master-password-new", "short");
-    type(root, "#master-password-confirm", "short");
+    typeInto(root, "#master-password-new", "short");
+    typeInto(root, "#master-password-confirm", "short");
     await pressEnterIn(root, "#master-password-set-form");
     await until(() => {
       m.redraw.sync();
@@ -608,7 +602,7 @@ describe("the card on the web", () => {
       "Remember on this device",
     );
 
-    type(root, "#master-password-unlock", "not the password");
+    typeInto(root, "#master-password-unlock", "not the password");
     await pressEnterIn(root, "#master-password-unlock-form");
     await until(() => {
       m.redraw.sync();
@@ -616,7 +610,7 @@ describe("the card on the web", () => {
     });
     expect(errorOf(root)).toBe("That is not the account's master password.");
 
-    type(root, "#master-password-unlock", MASTER_PASSWORD);
+    typeInto(root, "#master-password-unlock", MASTER_PASSWORD);
     await pressEnterIn(root, "#master-password-unlock-form");
     await untilState(root, "SET");
     expect(browser.tabKeys.getItem("minds-web-dek")).not.toBeNull();

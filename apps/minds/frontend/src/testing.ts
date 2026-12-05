@@ -18,6 +18,7 @@ import type { RequestResult } from "./models/errors";
 import type { PlatformAdapter } from "./platform/adapter";
 import type { Capabilities } from "./platform/capabilities";
 import type { AccountInfo, BackupUsage } from "./platform/connector/plan";
+import type { OwnProfile } from "./platform/connector/profile";
 import { createDesktopAdapter } from "./platform/desktop/adapter";
 import { desktopTransportOverFetch, desktopTransportOverJson, noRawFetch } from "./platform/desktop/transport";
 import type { MachineCredentials } from "./platform/machine/credentials";
@@ -50,6 +51,7 @@ import type { WorkspaceSettingsOptions } from "./platform/workspace/settingsOpti
 import { triggerIdFor } from "./views/components/Collapsible";
 import { BTN_VARIANTS } from "./views/components/constants";
 import { ICONS_16 } from "./views/components/icons";
+import { dismissTopmostModal } from "./views/components/Modal";
 import { ShellState } from "./views/shell/shell-state";
 
 /** A request helper's result a test expects to have failed, narrowed to its
@@ -612,6 +614,17 @@ export function forwardedResponse(payload: unknown, status = 200): Response {
   return response;
 }
 
+/** An answerer that gives each of `answers` in turn, one to a request, and
+ * throws when it is asked for more than it was given. */
+export function answeringInTurn<T>(...answers: (() => T)[]): () => T {
+  const remaining = [...answers];
+  return () => {
+    const next = remaining.shift();
+    if (next === undefined) throw new Error("more requests were sent than answers were given");
+    return next();
+  };
+}
+
 /** A forwarded answer whose body is `text` as it stands, which is no JSON. */
 export function forwardedTextResponse(text: string, status = 200): Response {
   const response = new Response(text, { status });
@@ -639,6 +652,18 @@ export function accountInfo(overrides: Partial<AccountInfo> = {}): AccountInfo {
     usage: {} as AccountInfo["usage"],
     ...overrides,
   } as AccountInfo;
+}
+
+/** The identity record the connector answers a change to an account's own
+ * profile with: accountEntry's account, with no name and no picture. */
+export function ownProfile(overrides: Partial<OwnProfile> = {}): OwnProfile {
+  return {
+    user_id: "user-1",
+    email: "alice@example.com",
+    display_name: null,
+    profile_picture_url: null,
+    ...overrides,
+  };
 }
 
 /** The requests the desktop's read of `accountId`'s plan sends, in the
@@ -903,6 +928,12 @@ export async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** Let what is pending land, then draw every mounted page again at once. */
+export async function settleAndRedraw(): Promise<void> {
+  await settle();
+  m.redraw.sync();
+}
+
 /** Mount `view` into a fresh element appended to document.body (jsdom tests
  * that click through the real DOM). */
 export function mountInBody(view: () => m.Children): HTMLElement {
@@ -911,6 +942,30 @@ export function mountInBody(view: () => m.Children): HTMLElement {
   m.mount(root, { view });
   return root;
 }
+
+/** Type `text` into the input `selector` names under `root`, the way a keystroke arrives: the value, then its
+ * input event. */
+export function typeInto(root: ParentNode, selector: string, text: string): void {
+  const input = root.querySelector<HTMLInputElement>(selector);
+  if (input === null) throw new Error(`no ${selector}`);
+  input.value = text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** Unmount everything `mountInBody` mounted and empty the body: what a file
+ * of such tests does after each one. */
+export function unmountBody(): void {
+  for (const root of [...document.body.children]) m.mount(root, null);
+  document.body.replaceChildren();
+}
+
+/** The ways a dialog drawn under `root` is put away without its action being
+ * chosen, each by its name and how it is done. */
+export const MODAL_PUT_AWAYS: readonly (readonly [string, (root: HTMLElement) => void])[] = [
+  ["Cancel", (root) => buttonLabelled(root, "Cancel").click()],
+  ["the close button", (root) => root.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click()],
+  ["Escape", () => void dismissTopmostModal()],
+];
 
 /** Press, release and click on the backdrop of the Modal drawn under `root`, the
  * way a mouse click on it arrives; throws when no Modal is drawn. */
@@ -1438,6 +1493,31 @@ export function platformWithForwardOrigin(forwardOrigin: string): PlatformAdapte
 /** The desktop's adapter over a fake `fetch`. */
 export function platformOverFetch(fetcher: Fetcher): PlatformAdapter {
   return createDesktopAdapter(desktopTransportOverFetch(fetcher));
+}
+
+/** A request a fake backend took: its method and path on one line, and its body as it was sent. */
+export interface SentLine {
+  line: string;
+  body: BodyInit | null | undefined;
+}
+
+/** The desktop's adapter over a backend whose connector pass-through answers each request from `connector` and
+ * whose own routes answer from `backend`. `sent` holds every request in the order it was sent, and
+ * `sentToConnector` those of the pass-through alone. */
+export function platformOverConnector(
+  connector: () => Response | Promise<Response>,
+  backend: () => Response | Promise<Response> = () => jsonResponse({}),
+): { platform: PlatformAdapter; sent: SentLine[]; sentToConnector: SentLine[] } {
+  const sent: SentLine[] = [];
+  const sentToConnector: SentLine[] = [];
+  const platform = platformOverFetch((path, init) => {
+    const request = { line: `${init?.method ?? "GET"} ${path}`, body: init?.body };
+    sent.push(request);
+    if (!path.startsWith(CONNECTOR_PASSTHROUGH_PREFIX)) return Promise.resolve(backend());
+    sentToConnector.push(request);
+    return Promise.resolve(connector());
+  });
+  return { platform, sent, sentToConnector };
 }
 
 /** `platform` with some of its capabilities replaced and everything else as

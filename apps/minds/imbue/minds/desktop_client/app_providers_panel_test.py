@@ -1,4 +1,4 @@
-"""The providers panel's connection rows: how a connection's availability and discovery's verdict combine."""
+"""The providers frame's connection entries: how a connection's availability and discovery's verdict combine."""
 
 from imbue.minds.desktop_client.app import _connection_entry
 from imbue.minds.desktop_client.connections.data_types import ConnectionAvailability

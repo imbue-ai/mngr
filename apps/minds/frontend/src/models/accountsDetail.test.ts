@@ -60,6 +60,16 @@ function planReadOr(url: string, answers: PlanReadAnswers): Response {
   return planReadResponse(url, answers) ?? jsonResponse({});
 }
 
+/** A model whose every request is answered at once, a read of the plan from `answers`, and whose scheduled
+ * work runs at once. */
+function modelOverPlan(answers: PlanReadAnswers = {}): AccountsDetailModel {
+  return new AccountsDetailModel(
+    platformOverFetch(async (input) => planReadOr(String(input), answers)),
+    () => {},
+    (callback) => callback(),
+  );
+}
+
 afterEach(() => {
   clearAccountPlanCacheForTests();
 });
@@ -320,11 +330,7 @@ describe("the cached plan", () => {
   }
 
   async function visitOnce(account: typeof ACCOUNT_INFO): Promise<void> {
-    const model = new AccountsDetailModel(
-      platformOverFetch(async (input) => planReadOr(String(input), { account })),
-      () => {},
-      (callback) => callback(),
-    );
+    const model = modelOverPlan({ account });
     model.syncAccounts([ACCOUNT]);
     await settle();
     model.dispose();
@@ -365,11 +371,7 @@ describe("the cached plan", () => {
 
   it("drops a logged-out account's plan, so adding it back loads from scratch", async () => {
     await visitOnce(ACCOUNT_INFO);
-    const pruner = new AccountsDetailModel(
-      platformOverFetch(async (input) => planReadOr(String(input), {})),
-      () => {},
-      (callback) => callback(),
-    );
+    const pruner = modelOverPlan();
     pruner.syncAccounts([]);
     const { model } = modelWithHeldReads();
 
@@ -378,6 +380,54 @@ describe("the cached plan", () => {
     const shown = model.planStateFor(ACCOUNT.user_id);
     expect(shown.isLoaded).toBe(false);
     expect(shown.planView).toBeNull();
+  });
+
+  it("keeps the plan of an account that is still signed in while another is the one shown, so coming back shows it at once", async () => {
+    await visitOnce(ACCOUNT_INFO);
+    const other = secondAccountEntry();
+    const signedIn = [ACCOUNT.user_id, other.user_id];
+    const elsewhere = modelOverPlan();
+    // The window moves to the other account, then shows no account at all: the first stays signed in throughout.
+    elsewhere.syncAccounts([other], signedIn);
+    elsewhere.syncAccounts([], signedIn);
+    const { model } = modelWithHeldReads();
+
+    model.syncAccounts([ACCOUNT], signedIn);
+
+    const shown = model.planStateFor(ACCOUNT.user_id);
+    expect(shown.isLoaded).toBe(true);
+    expect(shown.planView).toEqual(PLAN_VIEW);
+    expect(shown.isRefreshing).toBe(true);
+  });
+
+  it("drops the plan of an account that is no longer signed in, though it was never the one shown again", async () => {
+    await visitOnce(ACCOUNT_INFO);
+    const other = secondAccountEntry();
+    const elsewhere = modelOverPlan();
+    // The first account is logged out while the window shows the other.
+    elsewhere.syncAccounts([other], [other.user_id]);
+    const { model } = modelWithHeldReads();
+
+    model.syncAccounts([ACCOUNT], [ACCOUNT.user_id, other.user_id]);
+
+    const shown = model.planStateFor(ACCOUNT.user_id);
+    expect(shown.isLoaded).toBe(false);
+    expect(shown.planView).toBeNull();
+  });
+});
+
+describe("an account's profile model", () => {
+  it("is one per account for as long as the page's model lives, so nothing typed for one account is another's", () => {
+    const model = modelOverPlan();
+    const other = secondAccountEntry();
+
+    const profile = model.profileFor(ACCOUNT.user_id);
+    profile.nameDraft = "Alice Liddell";
+
+    expect(model.profileFor(ACCOUNT.user_id)).toBe(profile);
+    expect(model.profileFor(other.user_id)).not.toBe(profile);
+    expect(model.profileFor(other.user_id).nameDraft).toBeNull();
+    expect(model.profileFor(other.user_id).nameFieldValue(other)).toBe("");
   });
 });
 

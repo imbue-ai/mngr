@@ -55,6 +55,7 @@ import {
   randomBytes,
 } from "node:crypto";
 import { jsonResponse } from "../../testing";
+import { MAX_DISPLAY_NAME_LENGTH } from "../connector/profile";
 import type { Schedule } from "../lifecycle/operation";
 import type { Fetcher, JsonObject } from "../result";
 import { isImbueCloudProviderKind } from "./account/recordChanges";
@@ -290,6 +291,11 @@ export class FakeConnector {
   isEmailVerified = true;
   /** The account the browser's session is for. */
   signedInUserId = OWNER_USER_ID;
+  /** The signed-in account's display name and profile picture, as its profile routes hold them. */
+  displayName: string | null = null;
+  profilePictureUrl: string | null = null;
+  /** Each picture the profile's picture route was sent, as it was sent. */
+  readonly uploadedPictures: Blob[] = [];
   /** The account's wrapped data key, or null while it has no master password. */
   keyBundle: Stored | null = null;
   /** The key the connector derives for an account with no master password,
@@ -502,6 +508,7 @@ export class FakeConnector {
       headers: new Headers(init?.headers),
       credentials: init?.credentials,
     });
+    if (init?.body instanceof Blob) this.uploadedPictures.push(init.body);
     const line = `${method} ${path}`;
     const queued = this.nextAnswers.get(line)?.shift();
     if (queued?.type === "error") throw new TypeError("Failed to fetch");
@@ -535,6 +542,8 @@ export class FakeConnector {
         : jsonResponse({ signed_in: false }, 401);
     if (!this.isSignedIn) return detail("unauthorised", 401);
     if (line === "GET /account") return jsonResponse(this.account());
+    const profile = this.profileAnswer(line, body);
+    if (profile !== null) return profile;
     const keyed = this.keyAnswer(line, body);
     if (keyed !== null) return keyed;
     const answered =
@@ -1174,17 +1183,39 @@ export class FakeConnector {
       user_id: this.signedInUserId,
       email: OWNER_EMAIL,
       email_verified: this.isEmailVerified,
-      display_name: null,
-      profile_picture_url: null,
+      display_name: this.displayName,
+      profile_picture_url: this.profilePictureUrl,
     };
+  }
+
+  /** The account's own profile routes, each answering its identity record as it then stands. */
+  private profileAnswer(line: string, body: JsonObject | null): Response | null {
+    if (line === "PUT /accounts/api/profile" && body !== null) {
+      const name = body["display_name"];
+      if (typeof name === "string" && name.length > MAX_DISPLAY_NAME_LENGTH)
+        return detail(`Display name must be at most ${MAX_DISPLAY_NAME_LENGTH} characters`, 400);
+      this.displayName = typeof name === "string" ? name : null;
+    } else if (line === "PUT /accounts/api/profile/picture") {
+      this.profilePictureUrl = `https://pictures.example/${this.signedInUserId}-${this.uploadedPictures.length}.jpg`;
+    } else if (line === "DELETE /accounts/api/profile/picture") {
+      this.profilePictureUrl = null;
+    } else {
+      return null;
+    }
+    return jsonResponse({
+      user_id: this.signedInUserId,
+      email: OWNER_EMAIL,
+      display_name: this.displayName,
+      profile_picture_url: this.profilePictureUrl,
+    });
   }
 
   private account(): JsonObject {
     return {
       user_id: this.signedInUserId,
       email: OWNER_EMAIL,
-      display_name: null,
-      profile_picture_url: null,
+      display_name: this.displayName,
+      profile_picture_url: this.profilePictureUrl,
       plan_name: this.planName,
       available_plans: ["explorer", "ally"],
       entitlements: {

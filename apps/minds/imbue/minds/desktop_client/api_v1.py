@@ -5357,7 +5357,7 @@ def _resolve_connection_owner(raw_owner: object) -> tuple[str, str | None] | Res
         return LOCAL_PROFILE_USER_ID, None
     if not owner_user_id:
         return _json_field_error(
-            "Name the account that owns this connection, or add it to this device only (owner 'local').", "owner"
+            "Name the account that owns this connection, or add it to the local account (owner 'local').", "owner"
         )
     state = get_state()
     session = state.session_store.get_session(owner_user_id) if state.session_store is not None else None

@@ -1,9 +1,8 @@
-// One signed-in account's card on Settings' Accounts tab: identity row, the log-out
-// action, the asynchronously-loaded plan/usage section, and the account's
-// master password. Port of the
-// account loop in templates/pages/Accounts.jinja + AccountPlanSection.jinja +
-// accounts.js. Which account a window shows is the titlebar switcher's
-// business, so the card has no default control.
+// The signed-in account's card on Settings' Account tab: its profile (picture,
+// display name, email), the log-out action, the asynchronously-loaded
+// plan/usage section, and the account's master password. Which account a
+// window shows is the titlebar switcher's business, so the card has no default
+// control.
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
@@ -15,6 +14,7 @@ import type {
   AccountsDetailModel,
 } from "../../../models/accountsDetail";
 import { accountReadError } from "../../../models/accountsDetail";
+import type { AccountProfileModel } from "../../../models/accountProfile";
 import type { ErrorAction } from "../../../models/errors";
 import type { MasterPasswordSectionModel, NewPasswordDraft } from "../../../models/masterPassword";
 import {
@@ -29,6 +29,8 @@ import {
   masterPasswordReadError,
   removalBlockerLabel,
 } from "../../../models/masterPassword";
+import { MAX_DISPLAY_NAME_LENGTH } from "../../../platform/connector/profile";
+import { Avatar } from "../../components/Avatar";
 import { Button, ButtonSubmit } from "../../components/Button";
 import { ErrorNotice, restartAppActions, updateAppActions } from "../../components/ErrorDisplay";
 import { webLogin } from "../../../models/webLogin";
@@ -39,6 +41,7 @@ import { FormLabel, Select, TextInput } from "../../components/FormControls";
 import { InlineError } from "../../components/errorDesign";
 import { Spinner } from "../../components/Spinner";
 import { renderSwitch, renderSwitchWord } from "../../components/Switch";
+import { ProfilePictureDialog } from "./ProfilePictureDialog";
 
 interface AccountCardAttrs {
   model: AccountsDetailModel;
@@ -127,6 +130,31 @@ function pendingPlanDetails(
   ]);
 }
 
+/** The buttons that fit a failure of the card's kind: what the user can do
+ * about it, with `tryAgain` where a second try could go differently. */
+function failureRemedyActions(kind: AccountReadFailure["kind"], tryAgain: ErrorAction[]): ErrorAction[] {
+  switch (kind) {
+    case "SESSION_REJECTED":
+      return [
+        {
+          label: "Sign in",
+          onclick: () => void webLogin.start("", { isClosedOnSignIn: true }),
+        },
+        ...tryAgain,
+      ];
+    case "WINDOW_LOGIN_LAPSED":
+      return restartAppActions();
+    case "CLIENT_TOO_OLD":
+      return updateAppActions();
+    case "NOT_CONFIGURED":
+      return [];
+    case "EMAIL_NOT_VERIFIED":
+    case "NOT_SIGNED_IN":
+    case "FAILED":
+      return tryAgain;
+  }
+}
+
 /** A card section that could not be read: the sentence for why, and the
  * button that fits it. */
 function readFailureNotice(
@@ -135,33 +163,7 @@ function readFailureNotice(
   failure: AccountReadFailure,
   retry: () => void,
 ): m.Children {
-  const tryAgain: ErrorAction = { label: "Try again", onclick: retry };
-  let actions: ErrorAction[];
-  switch (failure.kind) {
-    case "SESSION_REJECTED":
-      actions = [
-        {
-          label: "Sign in",
-          onclick: () => void webLogin.start("", { isClosedOnSignIn: true }),
-        },
-        tryAgain,
-      ];
-      break;
-    case "WINDOW_LOGIN_LAPSED":
-      actions = restartAppActions();
-      break;
-    case "CLIENT_TOO_OLD":
-      actions = updateAppActions();
-      break;
-    case "NOT_CONFIGURED":
-      actions = [];
-      break;
-    case "EMAIL_NOT_VERIFIED":
-    case "NOT_SIGNED_IN":
-    case "FAILED":
-      actions = [tryAgain];
-      break;
-  }
+  const actions = failureRemedyActions(failure.kind, [{ label: "Try again", onclick: retry }]);
   return m(ErrorNotice, { id, error: accountReadError(section, failure), actions });
 }
 
@@ -663,28 +665,153 @@ function masterPasswordSection(section: MasterPasswordSectionModel): m.Children 
   );
 }
 
+const PROFILE_PICTURE_FILE_INPUT_ID = "profile-picture-file";
+
+/** Why the profile's last change was not made, with the remedy that fits it. */
+function profileFailureNotice(profile: AccountProfileModel): m.Children {
+  const failure = profile.failure;
+  if (failure === null) return null;
+  if (failure.kind === "REFUSED") {
+    return m("div", { id: "profile-refusal", role: "alert" }, m(InlineError, { message: failure.error.message }));
+  }
+  const tryAgain: ErrorAction[] = profile.retry === null ? [] : [{ label: "Try again", onclick: profile.retry }];
+  const actions = failureRemedyActions(failure.kind, tryAgain);
+  return m(ErrorNotice, { id: "profile-error", error: failure.error, actions });
+}
+
+/** The account's picture, display name and email, with the controls that change the first two. */
+function profileBlock(
+  profile: AccountProfileModel,
+  account: UiAccountEntry,
+  onPictureChosen: (file: File) => void,
+): m.Children {
+  const shown = profile.shown(account);
+  const isBusy = profile.busy !== null;
+  const label = shown.displayName || account.email;
+  return m("div", { id: "account-profile", class: "flex flex-col gap-3" }, [
+    m("div", { class: "flex items-start gap-4" }, [
+      m("div", { class: "flex shrink-0 flex-col items-center gap-2" }, [
+        m(Avatar, { id: "profile-picture", src: shown.pictureUrl || null, label, size: 64 }),
+        m("input", {
+          id: PROFILE_PICTURE_FILE_INPUT_ID,
+          type: "file",
+          accept: "image/*",
+          class: "hidden",
+          onchange: (event: Event) => {
+            const input = event.target as HTMLInputElement;
+            const file = input.files?.[0];
+            // Cleared so that choosing the same file again is still a change.
+            input.value = "";
+            if (file !== undefined) onPictureChosen(file);
+          },
+        }),
+        m(
+          Button,
+          {
+            id: "profile-picture-change",
+            variant: "secondary",
+            disabled: isBusy,
+            onclick: () => document.getElementById(PROFILE_PICTURE_FILE_INPUT_ID)?.click(),
+          },
+          profile.busy === "PICTURE" ? [m(Spinner, { size: "sm" }), "Saving…"] : "Change photo",
+        ),
+        shown.pictureUrl !== ""
+          ? m(
+              Button,
+              {
+                id: "profile-picture-remove",
+                variant: "ghost",
+                disabled: isBusy,
+                onclick: () => void profile.removePicture(account),
+              },
+              profile.busy === "REMOVE_PICTURE" ? [m(Spinner, { size: "sm" }), "Removing…"] : "Remove photo",
+            )
+          : null,
+      ]),
+      m(
+        "form",
+        {
+          id: "profile-name-form",
+          class: "flex min-w-0 flex-1 flex-col gap-2",
+          onsubmit: (event: Event) => {
+            event.preventDefault();
+            void profile.saveName(account);
+          },
+        },
+        [
+          m("div", [
+            m(FormLabel, { target: "profile-name" }, "Name"),
+            m("div", { class: "flex items-center gap-2" }, [
+              m(TextInput, {
+                id: "profile-name",
+                name: "display_name",
+                autocomplete: "name",
+                maxlength: MAX_DISPLAY_NAME_LENGTH,
+                disabled: isBusy,
+                value: profile.nameFieldValue(account),
+                oninput: (event: InputEvent) => {
+                  profile.nameDraft = (event.target as HTMLInputElement).value;
+                },
+              }),
+              m(
+                ButtonSubmit,
+                { id: "profile-name-save", variant: "secondary", disabled: isBusy || !profile.isNameChanged(account) },
+                profile.busy === "NAME" ? [m(Spinner, { size: "sm" }), "Saving…"] : "Save",
+              ),
+            ]),
+          ]),
+          m("div", [
+            m("div", { id: "account-email", class: "type-body text-primary truncate" }, account.email),
+            m("div", { class: "type-helper text-tertiary" }, `${account.workspace_count} workspace(s)`),
+          ]),
+        ],
+      ),
+    ]),
+    profile.pictureProblem !== ""
+      ? m("div", { id: "profile-picture-problem", role: "alert" }, m(InlineError, { message: profile.pictureProblem }))
+      : null,
+    profileFailureNotice(profile),
+  ]);
+}
+
 export function AccountCard(): m.Component<AccountCardAttrs> {
   const selectedPlanByUserId = new Map<string, string>();
   const isExplorerAgreementCheckedByUserId = new Map<string, boolean>();
+  // The image chosen for a new picture, while its crop dialog is open.
+  let pictureToCrop: File | null = null;
   return {
     oninit(vnode) {
       void vnode.attrs.model.masterPasswordFor(vnode.attrs.account.user_id).open();
     },
     view(vnode) {
       const { model, account } = vnode.attrs;
-      const workspaceNoun = "workspace(s)";
+      const profile = model.profileFor(account.user_id);
       const sharedFailure = sharedReadFailure(model, account.user_id);
       return m(Card, [
-        m("div", { class: "flex items-center justify-between" }, [
-          m("div", [
-            m("div", { class: "font-semibold" }, account.email),
-            m(
-              "div",
-              { class: "type-helper text-tertiary" },
-              `${account.workspace_count} ${workspaceNoun}`,
-            ),
-          ]),
-          m("div", { class: "flex gap-2" }, [
+        m(ProfilePictureDialog, {
+          file: pictureToCrop,
+          onUse: (picture: Blob) => {
+            pictureToCrop = null;
+            void profile.setPicture(account, picture);
+          },
+          onCancel: () => {
+            pictureToCrop = null;
+          },
+          onRefused: (sentence: string) => {
+            pictureToCrop = null;
+            profile.refusePicture(sentence);
+          },
+        }),
+        m("div", { class: "flex items-start justify-between gap-4" }, [
+          m(
+            "div",
+            { class: "min-w-0 flex-1" },
+            profileBlock(profile, account, (file) => {
+              profile.refusePicture("");
+              pictureToCrop = file;
+            }),
+          ),
+          m("div", { class: "flex shrink-0 gap-2" }, [
             m(
               Button,
               {

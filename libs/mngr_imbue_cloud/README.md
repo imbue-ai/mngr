@@ -45,6 +45,8 @@ An account is signed in on this machine only once its email is verified: none of
 
 `mngr imbue_cloud auth signout` revokes only this machine's session; pass `--all-devices` to revoke every session for the account (other machines and the browser).
 
+`mngr imbue_cloud auth refresh-identity` brings a saved session's display name and profile picture up to date: a session takes both at sign-in, so a change made to the profile since then reaches this machine only through this command. It reads the account's identity record from the connector and saves the session again only when either differs, which `is_changed` in its JSON output reports beside `user_id`, `email`, `display_name` and `profile_picture_url`. The tokens, the email and the active account are left as they are.
+
 ## Account plans and quotas
 
 Every account has a plan whose quotas cap resource use: remote workspaces, buckets, total bucket storage, monthly LLM spend, synced workspaces, and shared workspaces. New accounts pick "free" (one remote workspace) or "explorer" (two remote workspaces, in exchange for sharing product data from those workspaces with Imbue) at signup; an account with no recorded choice defaults to "free". "Ally" grants higher limits and requires a paid-listed email. While Imbue Cloud is waitlisted, an account created without an invite code lands on "guest", which holds zero of everything until the invite link from its invitation email is opened (the connector answers such accounts' create, share, and plan-switch requests with a waitlist message). The connector enforces quotas at grant time and returns a structured 403 (`quota_exceeded`, with the entitlement name, limit, and current usage) when a cap is hit.

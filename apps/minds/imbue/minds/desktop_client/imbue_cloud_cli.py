@@ -382,6 +382,16 @@ class ImbueCloudAuthAccount(WireModel):
     is_active: bool = False
 
 
+class IdentityRefreshCliInfo(WireModel):
+    """What `mngr imbue_cloud auth refresh-identity` prints: the account's identity as its session now holds it."""
+
+    user_id: str
+    email: str
+    display_name: str | None = None
+    profile_picture_url: str | None = None
+    is_changed: bool = Field(description="Whether the name or the picture differed, so the session was saved again")
+
+
 class UserIdentityCliInfo(WireModel):
     """One user's identity record from `mngr imbue_cloud users show|resolve` or `contacts add`.
 
@@ -1010,6 +1020,20 @@ class ImbueCloudCli(MutableModel):
             cg_name="imbue-cloud-auth-refresh",
         )
         return self._expect_success(result, "auth refresh")
+
+    def auth_refresh_identity(self, account: str) -> IdentityRefreshCliInfo:
+        """Bring the account's saved display name and profile picture in line with the connector's record."""
+        result = self._run(
+            ["auth", "refresh-identity", "--account", account],
+            cg_name="imbue-cloud-auth-refresh-identity",
+        )
+        parsed = self._expect_success(result, "auth refresh-identity")
+        try:
+            return IdentityRefreshCliInfo.model_validate(parsed)
+        except ValidationError as e:
+            raise ImbueCloudCliError(
+                f"Malformed auth refresh-identity output: {describe_problems_without_values(e)}"
+            ) from e
 
     def auth_refresh_outcome(self, account: str) -> AuthRefreshOutcome:
         """Force a refresh and classify the result: alive, provably dead, or unknown (transient failure).

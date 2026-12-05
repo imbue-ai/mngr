@@ -669,7 +669,7 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
         m(
           "p",
           { id: "create-account", class: "type-body text-primary mt-1" },
-          model.selectedAccountEmail() || "No account (this device only)",
+          model.selectedAccountEmail() || "Local account (this device only)",
         ),
       ]),
       trustCheckbox("mt-6"),

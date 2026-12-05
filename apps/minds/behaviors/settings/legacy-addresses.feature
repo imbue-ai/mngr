@@ -11,7 +11,8 @@ Feature: Legacy addresses land on their place in Settings
 
     Examples:
       | address                                                   | place                                                              |
-      | /accounts                                                 | the Accounts tab                                                   |
+      | /accounts                                                 | the Account tab                                                    |
+      | /settings?tab=accounts                                    | the Account tab                                                    |
       | /workspace/<id>/options?tab=settings                      | that workspace's General page                                      |
       | /workspace/<id>/options?tab=settings&group=backup         | that workspace's Backup page                                       |
       | /workspace/<id>/options?tab=settings&group=updates        | that workspace's Updates page                                      |
@@ -36,4 +37,4 @@ Feature: Legacy addresses land on their place in Settings
   Scenario: The legacy accounts address keeps the window's account
     Given a window for the account "alice@example.com"
     When it arrives at "/accounts" naming Alice as the window's account
-    Then Settings opens on the Accounts tab in a window still for Alice
+    Then Settings opens on the Account tab in a window still for Alice

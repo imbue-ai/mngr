@@ -169,7 +169,7 @@ Send `backup_provider: "CONFIGURE_LATER"` only when the user asks for a workspac
 
 A `409` whose `code` is `master_password_required` refuses a create that only the user can allow: the workspace would not be on Imbue Cloud, would have backups, and its account has no master password, so its backups could be restored from the user's computer alone.
 Do not send the create again, and do not change it to get past the refusal.
-Tell the user what the answer's `error` says: they set a master password in Imbue Studio under Settings > Accounts, in that account's card, or decline by creating such a workspace themselves once, in the app.
+Tell the user what the answer's `error` says: they set a master password in Imbue Studio under Settings > Account, in a window of that account, or decline by creating such a workspace themselves once, in the app.
 Either one is the user's to do (section 8); once they say it is done, send the same create again.
 A create with `backup_provider: "CONFIGURE_LATER"`, and one with `launch_mode: "IMBUE_CLOUD"`, needs no answer: mention them as the user's other choices, and send one only when the user picks it.
 

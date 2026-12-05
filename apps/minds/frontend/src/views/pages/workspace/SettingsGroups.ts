@@ -770,7 +770,7 @@ function providerTroubleNotice(data: WorkspaceSettingsOptions): m.Children {
         {
           variant: "primary",
           extra: "mt-2",
-          onclick: () => rememberSettingsPlace({ tab: "accounts" }),
+          onclick: () => rememberSettingsPlace({ tab: "account" }),
         },
         "Sign in",
       ),
@@ -953,7 +953,7 @@ function renderAssociatePrompt(
           {
             type: "button",
             class: "text-primary underline cursor-pointer",
-            onclick: () => rememberSettingsPlace({ tab: "accounts" }),
+            onclick: () => rememberSettingsPlace({ tab: "account" }),
           },
           "Sign in or create an account",
         ),

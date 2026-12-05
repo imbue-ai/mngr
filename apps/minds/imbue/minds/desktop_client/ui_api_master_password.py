@@ -92,7 +92,7 @@ _REQUEST_FAILED_STATUS: Final[int] = 502
 
 _WINDOW_ONLY_MESSAGE: Final[str] = (
     "An account's master password is set, changed, removed and entered by the account's owner in the app's "
-    "window, under Settings > Accounts, in that account's card. It is not available to an agent."
+    "window for that account, under Settings > Account. It is not available to an agent."
 )
 
 
@@ -204,6 +204,19 @@ def _make_workspaces_reachable_with_the_new_key(account: _RequestedAccount) -> N
         bounce_latchkey_forward_supervisor(state.latchkey_forward_supervisor)
 
 
+def _wake_ui_publisher() -> None:
+    """Have every window's frames derived again after a write, done or refused.
+
+    The providers frame says whether an account is locked on this device and
+    whether it can own a connection here, both read from its key files. A
+    refusal moves them too, where the write found the account's bundle
+    changed on another device.
+    """
+    ui_publisher = get_state().ui_publisher
+    if ui_publisher is not None:
+        ui_publisher.notify_change()
+
+
 def _handle_master_password_read(user_id: str) -> Response:
     """GET /ui/api/accounts/<user_id>/master-password."""
     account = _requested_account(user_id)
@@ -228,6 +241,8 @@ def _handle_master_password_set(user_id: str) -> Response:
         return _refusal_response(account, e)
     except SyncCryptoError as e:
         return _key_file_failure_response(e)
+    finally:
+        _wake_ui_publisher()
     _forget_declined_local_backups(account)
     _make_workspaces_reachable_with_the_new_key(account)
     return _status_response(account)
@@ -247,6 +262,8 @@ def _handle_master_password_change(user_id: str) -> Response:
         return _refusal_response(account, e)
     except SyncCryptoError as e:
         return _key_file_failure_response(e)
+    finally:
+        _wake_ui_publisher()
     return _status_response(account)
 
 
@@ -261,6 +278,8 @@ def _handle_master_password_remove(user_id: str) -> Response:
         return _refusal_response(account, e)
     except SyncCryptoError as e:
         return _key_file_failure_response(e)
+    finally:
+        _wake_ui_publisher()
     sync_scheduler = get_state().sync_scheduler
     if sync_scheduler is not None:
         sync_scheduler.kick()
@@ -281,6 +300,8 @@ def _handle_master_password_unlock(user_id: str) -> Response:
         return _refusal_response(account, e)
     except SyncCryptoError as e:
         return _key_file_failure_response(e)
+    finally:
+        _wake_ui_publisher()
     _make_workspaces_reachable_with_the_new_key(account)
     return _status_response(account)
 
@@ -296,6 +317,8 @@ def _handle_master_password_confirm_removal(user_id: str) -> Response:
         return _refusal_response(account, e)
     except SyncCryptoError as e:
         return _key_file_failure_response(e)
+    finally:
+        _wake_ui_publisher()
     sync_scheduler = get_state().sync_scheduler
     if sync_scheduler is not None:
         sync_scheduler.kick()
