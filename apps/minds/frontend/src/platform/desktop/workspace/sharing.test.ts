@@ -120,7 +120,7 @@ describe("a workspace that serves the sharing routes", () => {
       [CONNECTOR_PUSH]: grantsPushed,
     });
 
-    const result = await sharing.putGrants(SUBJECT, FRIEND);
+    const result = await sharing.putGrants(SUBJECT, FRIEND, null);
 
     expect(backend.lines()).toEqual([
       STATUS,
@@ -175,7 +175,7 @@ describe("a workspace on a template from before the sharing routes", () => {
 
     const read = await sharing.get(SUBJECT);
     await sharing.local(SUBJECT);
-    await sharing.putGrants(SUBJECT, FRIEND);
+    await sharing.putGrants(SUBJECT, FRIEND, null);
 
     expect(backend.lines()).toEqual([
       STATUS,
@@ -193,7 +193,7 @@ describe("a workspace on a template from before the sharing routes", () => {
       [ROUTE_READ]: SERVED_STATE,
     });
 
-    await sharing.putGrants(SUBJECT, FRIEND);
+    await sharing.putGrants(SUBJECT, FRIEND, null);
 
     expect(backend.lines()).toEqual([STATUS, `PUT ${BACKEND}/grants`]);
   });
@@ -219,7 +219,7 @@ describe("a workspace on a template this build is too old for", () => {
 
     expect(await sharing.get(SUBJECT)).toEqual(REFUSAL);
     expect(await sharing.local(SUBJECT)).toEqual(REFUSAL);
-    expect(await sharing.putGrants(SUBJECT, FRIEND)).toEqual(REFUSAL);
+    expect(await sharing.putGrants(SUBJECT, FRIEND, null)).toEqual(REFUSAL);
     expect(await sharing.publish(WORKSPACE)).toEqual(REFUSAL);
     expect(await sharing.unpublish(WORKSPACE)).toEqual(REFUSAL);
     expect(await agents.list(WORKSPACE)).toEqual(REFUSAL);
@@ -276,7 +276,7 @@ describe("a workspace that cannot be asked what it serves", () => {
   it("has nothing written to it", async () => {
     const { backend, sharing } = harness({ [STATUS]: UNREACHED_STATUS });
 
-    const result = await sharing.putGrants(SUBJECT, FRIEND);
+    const result = await sharing.putGrants(SUBJECT, FRIEND, null);
 
     expect(backend.lines()).toEqual([STATUS]);
     expect(result).toMatchObject({
@@ -320,7 +320,10 @@ describe("a workspace this window's lapsed login with the backend keeps it from"
   > = [
     ["a read of its sharing", (sharing) => sharing.get(SUBJECT)],
     ["the panel's first draw", (sharing) => sharing.local(SUBJECT)],
-    ["a save of its grants", (sharing) => sharing.putGrants(SUBJECT, FRIEND)],
+    [
+      "a save of its grants",
+      (sharing) => sharing.putGrants(SUBJECT, FRIEND, null),
+    ],
   ];
 
   it.each(OPERATIONS)(

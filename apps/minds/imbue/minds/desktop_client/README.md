@@ -462,7 +462,17 @@ A push of an account's connection carries the encrypted payload only when it mea
 | Anything else, which is a change of its metadata alone | No payload member: the connector keeps the one it stores |
 
 The last row is what keeps a device from putting back a payload it only pulled: after a reset and a new master password, such a copy is sealed under a key the account no longer uses.
-A push that leaves the payload out does so on the rebase after a revision conflict too, and the row then keeps the payload the connector answered.
+A push built again after a refusal is read by the same table, as the row built on the document the refusal answered.
+One that left the payload out never sends this device's copy: it leaves the payload out again, or sends the explicit null where the stored connection has become a login on each device, and the row then keeps the payload the connector answered.
+
+**A push is a change, not this device's copy.**
+An account document (the settings, a connection) has several writers, and this device's copy of one can be a minute old.
+A row therefore keeps the metadata keys that were changed on this device (`dirty_metadata_keys`), and a push the connector refuses because the document moved is built again on the document the refusal answered: that document's metadata, with those keys alone (`AccountDocumentStore._push_document`).
+It is built again up to three times, by the loop a workspace record's write runs through (`rebuilt_write.py`), and a rebuilt push that would change nothing is not sent.
+A setting another client changed since this device last read the document therefore stands, where this device changed another one.
+A document that is still moving after that keeps its change owed for the next sync pass.
+A row a build from before this left dirty names no key, and is written whole.
+`frontend/document-rewrite-cases.json` holds the exchanges the settings document's writers are tested against, here and on the web.
 
 **A write that cannot be made is kept.**
 An action this device owes to an encrypted part it cannot change (the part does not open with the account's key, is in a newer format, or was refused) stays owed, and is tried again once the record's revision or the account's key has moved.

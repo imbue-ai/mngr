@@ -17,6 +17,13 @@
 // without the connector, and the read of a workspace that cannot be asked,
 // wait on nothing.
 //
+// The grants have more than one writer: each of the owner's clients, and the
+// workspace's share gateway, which turns an invited address into the account
+// that arrived with it. A save is a whole document, so it says which grants
+// it was built on, and is not written over grants that have changed since:
+// it answers `GRANTS_MOVED`, and the caller reads the grants again, makes its
+// change to them and saves once more.
+//
 // Every method answers the document the share panel draws from, or a sharing
 // failure (`sharingFailures.ts`).
 
@@ -127,10 +134,20 @@ export interface SharingOperations {
    * that are not known, and a share only the connector can tell. */
   readLocalUnreached(subject: SharingSubject): SharingResult;
   /** Replace whom the workspace and each of its apps admit, and tell the
-   * connector when the workspace has an address on the web. */
+   * connector when the workspace has an address on the web.
+   *
+   * `builtOn` is the grants the document was made from, as an earlier read or
+   * save answered them; null where the caller holds none. The document is
+   * written only while the workspace still holds those grants, and the save
+   * answers `GRANTS_MOVED` otherwise, having written nothing.
+   *
+   * The connector refuses entries only once the workspace has stored the
+   * document. That refusal carries the stored document as `grants`, which a
+   * save that takes the refused entries back out names as `builtOn`. */
   saveGrants(
     subject: SharingSubject,
     grants: SharingGrantsDocument,
+    builtOn: SharingGrantsDocument | null,
   ): Promise<SharingResult>;
 }
 
@@ -152,6 +169,8 @@ interface SharingStateAnswer {
   readonly grants_error: string;
   /** Absent from a template that serves the route and predates the list. */
   readonly shareable_apps?: readonly ShareableApp[];
+  /** Absent from a template that predates it. */
+  readonly grants_revision?: string;
 }
 
 /** What `PUT /api/workspace/sharing/grants` answers. */
@@ -168,6 +187,9 @@ type SharingStateRead =
       readonly grants: SharingGrantsDocument;
       /** Null for an answer with no list, which is not a workspace with no apps. */
       readonly apps: readonly ShareableApp[] | null;
+      /** What a save names so that the workspace refuses it once the grants
+       * have changed; null for a template that names none. */
+      readonly revision: string | null;
     }
   | { readonly kind: "UNREADABLE_GRANTS" }
   | { readonly kind: "UNREACHED"; readonly detail: string }
@@ -203,6 +225,7 @@ const NO_SHARE: Publication = {
 
 const GRANTS_ERROR_UNREADABLE = "UNREADABLE";
 const INVALID_GRANTS_CODE = "INVALID_GRANTS";
+const GRANTS_MOVED_CODE = "GRANTS_MOVED";
 const NOT_PUBLISHED_CODE = "not_published";
 const GRANTS_REFUSED_CODE = "grants_refused";
 
@@ -301,7 +324,63 @@ function stateReadOf(
     isShared: answer.is_shared,
     grants: grantsDocumentOf(answer.grants),
     apps: shareableAppsOf(answer.shareable_apps),
+    revision:
+      typeof answer.grants_revision === "string"
+        ? answer.grants_revision
+        : null,
   };
+}
+
+function isSameEntries(
+  one: readonly string[] | undefined,
+  other: readonly string[] | undefined,
+): boolean {
+  const entries = new Set(one ?? []);
+  const others = new Set(other ?? []);
+  return (
+    entries.size === others.size &&
+    [...entries].every((entry) => others.has(entry))
+  );
+}
+
+function isSameGrantList(
+  one: SharingGrantList | undefined,
+  other: SharingGrantList | undefined,
+): boolean {
+  return (
+    isSameEntries(one?.users, other?.users) &&
+    isSameEntries(one?.emails, other?.emails) &&
+    isSameEntries(one?.email_domains, other?.email_domains)
+  );
+}
+
+/** Whether two grants documents admit the same people to the same things,
+ * whatever order they list them in. An app with nobody granted is the same
+ * as an app the document does not name. */
+export function isSameGrantsDocument(
+  one: SharingGrantsDocument,
+  other: SharingGrantsDocument,
+): boolean {
+  const appNames = new Set([
+    ...Object.keys(one.services ?? {}),
+    ...Object.keys(other.services ?? {}),
+  ]);
+  return (
+    isSameGrantList(one.workspace, other.workspace) &&
+    [...appNames].every((name) =>
+      isSameGrantList(one.services?.[name], other.services?.[name]),
+    )
+  );
+}
+
+const GRANTS_MOVED_STATUS = 409;
+
+function grantsMovedFailure(): SharingFailure {
+  return sharingFailure(
+    "GRANTS_MOVED",
+    "Who this workspace is shared with changed somewhere else, so this change was not saved over it.",
+    GRANTS_MOVED_STATUS,
+  );
 }
 
 /** Whether an account id can be one segment of a connector path. The ids of
@@ -798,6 +877,7 @@ export function createSharingOperations(
   const saveGrants: SharingOperations["saveGrants"] = async (
     subject,
     grants,
+    builtOn,
   ) => {
     if (isMachineUnknown(subject)) return unknownWorkspaceFailure(subject);
     const connector = ownerConnector(subject);
@@ -820,11 +900,15 @@ export function createSharingOperations(
         "GRANTS_UNREADABLE",
         "This workspace's grants document exists but could not be read.",
       );
+    // A document made from grants the workspace no longer holds would take
+    // back whatever changed them, so it is not sent.
+    if (builtOn !== null && !isSameGrantsDocument(builtOn, state.grants))
+      return grantsMovedFailure();
     const refusals = validateGrantsDocument(grants, state.grants, {
       granterEmail: subject.granterEmail,
       publicEmailDomains: new Set(subject.publicEmailDomains),
     });
-    if (refusals.length > 0) return grantsRefusedFailure(refusals);
+    if (refusals.length > 0) return grantsRefusedFailure(refusals, null);
     const normalized = normalizedGrantsDocument(grants);
     const identities = await resolveIdentities(
       connector,
@@ -842,6 +926,13 @@ export function createSharingOperations(
             { email: record.email, display_name: record.display_name },
           ]),
         ),
+        // The read above is of the grants this document was made from, so
+        // naming its revision has the workspace refuse the write when they
+        // change between that read and this write. A template from before
+        // the revision refuses a request that names one.
+        ...(builtOn !== null && state.revision !== null
+          ? { expected_revision: state.revision }
+          : {}),
       },
     });
     if (write.reach === "NEWER_WORKSPACE")
@@ -854,7 +945,12 @@ export function createSharingOperations(
         refused.code === INVALID_GRANTS_CODE &&
         Array.isArray(refused.body.refusals)
       )
-        return grantsRefusedFailure(refused.body.refusals as GrantRefusal[]);
+        return grantsRefusedFailure(
+          refused.body.refusals as GrantRefusal[],
+          null,
+        );
+      if (refused !== null && refused.code === GRANTS_MOVED_CODE)
+        return grantsMovedFailure();
       return sharingFailure(
         "WRITE_FAILED",
         `Could not write this workspace's grants: ${refused?.detail || write.failureDetail || "the workspace has no route for it"}`,
@@ -876,7 +972,10 @@ export function createSharingOperations(
         ),
       );
     const sync = await pushGrants(connector, subject, stored, state.apps);
-    if (sync.kind === "REFUSED") return grantsRefusedFailure(sync.refusals);
+    // The workspace holds the document by now, so the refusal says so: the
+    // save that takes the refused entries back out is built on it.
+    if (sync.kind === "REFUSED")
+      return grantsRefusedFailure(sync.refusals, stored);
     let share: ShareStatus | null = null;
     if (sync.kind === "PUSHED") share = sync.pushed.share;
     else if (sync.kind === "FAILED") {
@@ -908,7 +1007,7 @@ export function createSharingOperations(
     readUnreached,
     readLocal,
     readLocalUnreached,
-    saveGrants: (subject, grants) =>
-      inTurn(subject, () => saveGrants(subject, grants)),
+    saveGrants: (subject, grants, builtOn) =>
+      inTurn(subject, () => saveGrants(subject, grants, builtOn)),
   };
 }

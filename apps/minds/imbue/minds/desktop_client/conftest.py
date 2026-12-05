@@ -1589,7 +1589,7 @@ def rename_connection_for_test(store: ConnectionStore, user_id: str, doc_id: str
     record = store.get_record(user_id, doc_id)
     assert record is not None
     with store._lock:
-        store._write_metadata_unlocked(user_id, doc_id, {**record.metadata, "alias": alias})
+        store._change_metadata_unlocked(user_id, doc_id, {"alias": alias})
 
 
 TEST_MASTER_PASSWORD: Final[str] = "the master password"

@@ -27,6 +27,7 @@ import { inviteAfterSendingGrants } from "../platform/connector/shareInvitations
 import { getPlatform } from "../platform/current";
 import type { WorkspaceClient } from "../platform/workspace/client";
 import { sharingOutcomeOfConnector } from "../platform/workspace/sharingFailures";
+import type { SharingFailureReason } from "../platform/workspace/sharingFailures";
 import {
   RESERVED_TARGET_PREFIXES,
   noOwnerFailure,
@@ -44,6 +45,7 @@ import {
   normalizeGrantAddress,
   normalizeGrantDomain,
 } from "../platform/workspace/shareGrantRules";
+import { REWRITE_LIMIT } from "../platform/rebuiltWrite";
 import type { GrantRefusal } from "../platform/workspace/shareGrantRules";
 import m from "mithril";
 import { getAppQueryClient } from "./queryClient";
@@ -118,6 +120,7 @@ function isPublicationAttempt(value: unknown): value is PublicationAttempt {
 
 // A document that did not reach Imbue Cloud is sent again by the next load.
 const GRANTS_SYNC_RETRY_MS = 15_000;
+const GRANTS_MOVED_REASON: SharingFailureReason = "GRANTS_MOVED";
 
 /** The entries the panel's own check holds a typed one against: it has
  * already looked for a second copy among its rows. */
@@ -446,6 +449,10 @@ export class SharePanelModel {
   private isGrantsListKnown = false;
   private isGrantsWriteInFlight = false;
   private isGrantsWriteDirty = false;
+  // The grants the rows were last taken from. A save names them, and is not
+  // written over grants another client or the workspace changed since.
+  private grantsBuiltOn: SharingGrantsDocument | null = null;
+  private movedGrantsSaveCount = 0;
   // A save waiting for the switch to answer. The backend gives a workspace
   // its address from the grants it read first, and a save that lands in
   // between is overwritten in the workspace or never reaches Imbue Cloud.
@@ -1998,8 +2005,27 @@ export class SharePanelModel {
       const result = await this.workspace.sharing.putGrants(
         this.subject,
         document,
+        this.grantsBuiltOn,
       );
       if (this.isDisposed) return;
+      if (
+        !result.ok &&
+        reasonFromBody(result.body) === GRANTS_MOVED_REASON &&
+        this.movedGrantsSaveCount < REWRITE_LIMIT
+      ) {
+        // Nothing was written. The rows still saving and the removals still
+        // pending are this panel's change, and are sent again on top of the
+        // grants as they now stand.
+        this.movedGrantsSaveCount += 1;
+        const isReadAgain = await this.readGrantsAgain();
+        if (this.isDisposed) return;
+        if (isReadAgain) {
+          this.enqueueGrantsWrite();
+          this.redraw();
+          return;
+        }
+      }
+      this.movedGrantsSaveCount = 0;
       if (result.ok) {
         // Read back before settling: the merge keeps every row still saving, and
         // this write's rows are settled on top of what came back.
@@ -2020,6 +2046,11 @@ export class SharePanelModel {
       // without the rows it named. A refusal naming nothing this panel can drop
       // would send the same document forever, so it is reported as a failure.
       const refusals = grantRefusalsFrom(result.status, result.body);
+      // Imbue Cloud refuses an entry after the workspace has stored the
+      // document that named it, so the save that takes the entry back out is
+      // built on what the workspace then holds.
+      const written = grantsWrittenBeforeRefusal(result.body);
+      if (refusals !== null && written !== null) this.grantsBuiltOn = written;
       if (refusals !== null && this.applyRefusals(refusals) > 0) {
         this.enqueueGrantsWrite();
       } else {
@@ -2166,6 +2197,7 @@ export class SharePanelModel {
       this.identities[userId] = record;
     if (data.grants) {
       this.isGrantsListKnown = true;
+      this.grantsBuiltOn = data.grants;
       this.adoptGrants(data.grants);
     }
     if ("grants_synced" in data) {
@@ -2228,6 +2260,23 @@ export class SharePanelModel {
     }
     this.releaseHeldGrantsWrite();
     this.redraw();
+  }
+
+  /** Read the grants again after a save found them changed elsewhere, and
+   * take them into the rows: a settled row follows the document, and a row
+   * still saving or still being taken out stays as it is. False when they
+   * could not be read. */
+  private async readGrantsAgain(): Promise<boolean> {
+    const sequence = this.nextStatusSequence();
+    const result = await this.workspace.sharing.get(this.subject);
+    if (this.isDisposed || !result.ok) return false;
+    const document = result.body as MachineSharingResponse;
+    if (!document.grants) return false;
+    if (this.adoptStatusDocument(document, sequence)) {
+      this.queryClient.setQueryData(this.queryKey, document);
+      this.adoptOrReadOutcomes(document);
+    }
+    return true;
   }
 
   private async readStatusDocument(): Promise<MachineSharingResponse> {
@@ -2593,4 +2642,16 @@ function grantRefusalsFrom(
   if (body["error"] !== "grant_refused" || !Array.isArray(refusals))
     return null;
   return refusals as GrantRefusal[];
+}
+
+/** The grants a refused save left in the workspace, where the refusal says
+ * so; null for a refusal that came before anything was written. */
+function grantsWrittenBeforeRefusal(
+  body: ResponseBody,
+): SharingGrantsDocument | null {
+  if (body === null || body instanceof TextResponseBody) return null;
+  const grants = body["grants"];
+  return typeof grants === "object" && grants !== null && !Array.isArray(grants)
+    ? (grants as unknown as SharingGrantsDocument)
+    : null;
 }

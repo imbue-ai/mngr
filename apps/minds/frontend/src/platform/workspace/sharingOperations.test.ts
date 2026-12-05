@@ -566,10 +566,14 @@ describe("reading a workspace's sharing", () => {
     expect(failureOf(operations.readLocalUnreached(unknown))).toEqual(expected);
     expect(
       failureOf(
-        await operations.saveGrants(unknown, {
-          workspace: grantList({ emails: ["friend@example.com"] }),
-          services: {},
-        }),
+        await operations.saveGrants(
+          unknown,
+          {
+            workspace: grantList({ emails: ["friend@example.com"] }),
+            services: {},
+          },
+          null,
+        ),
       ),
     ).toEqual(expected);
     expect(lines()).toEqual([]);
@@ -750,13 +754,17 @@ describe("saving a workspace's grants", () => {
     });
 
     const document = documentOf(
-      await operations.saveGrants(SUBJECT, {
-        workspace: grantList({
-          users: [" user-2 "],
-          emails: [" Friend@Example.com "],
-        }),
-        services: {},
-      }),
+      await operations.saveGrants(
+        SUBJECT,
+        {
+          workspace: grantList({
+            users: [" user-2 "],
+            emails: [" Friend@Example.com "],
+          }),
+          services: {},
+        },
+        null,
+      ),
     );
 
     expect(lines()).toEqual([
@@ -820,7 +828,7 @@ describe("saving a workspace's grants", () => {
 
     // Long enough after for the record read then to be asked for again.
     clock.now = IDENTITY_KEPT_MS;
-    await operations.saveGrants(SUBJECT, granted);
+    await operations.saveGrants(SUBJECT, granted, null);
 
     expect(
       lines().filter((line) => line === "connector GET /users/user-2"),
@@ -839,13 +847,17 @@ describe("saving a workspace's grants", () => {
     });
 
     const failure = failureOf(
-      await operations.saveGrants(SUBJECT, {
-        workspace: grantList({
-          emails: ["owner@example.com"],
-          email_domains: ["gmail.com"],
-        }),
-        services: {},
-      }),
+      await operations.saveGrants(
+        SUBJECT,
+        {
+          workspace: grantList({
+            emails: ["owner@example.com"],
+            email_domains: ["gmail.com"],
+          }),
+          services: {},
+        },
+        null,
+      ),
     );
 
     expect(lines()).toEqual([STATUS, READ]);
@@ -892,10 +904,14 @@ describe("saving a workspace's grants", () => {
         }),
     });
 
-    const result = await operations.saveGrants(SUBJECT, {
-      workspace: grantList({ email_domains: ["gmail.com"] }),
-      services: {},
-    });
+    const result = await operations.saveGrants(
+      SUBJECT,
+      {
+        workspace: grantList({ email_domains: ["gmail.com"] }),
+        services: {},
+      },
+      null,
+    );
 
     expect(result.ok).toBe(true);
     expect(lines()).toEqual([STATUS, READ, WRITE]);
@@ -908,7 +924,9 @@ describe("saving a workspace's grants", () => {
       [WRITE]: friendStored,
     });
 
-    const document = documentOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const document = documentOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines()).toEqual([STATUS, READ, WRITE]);
     expect(document.enabled).toBe(false);
@@ -924,7 +942,9 @@ describe("saving a workspace's grants", () => {
       [PUSH]: () => connectorRefusalResponse("not_published"),
     });
 
-    const document = documentOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const document = documentOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     // The share's status is not read: the connector has said there is none.
     expect(lines()).toEqual([STATUS, READ, WRITE, PUSH]);
@@ -946,14 +966,18 @@ describe("saving a workspace's grants", () => {
       [SHARE_STATUS]: () => forwardedResponse(connectorShare()),
     });
 
-    const first = documentOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const first = documentOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines()).toEqual([STATUS, READ, WRITE, PUSH, SHARE_STATUS]);
     expect(first.grants_synced).toBe(false);
     expect(first.enabled).toBe(true);
 
     isConnectorDown = false;
-    const second = documentOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const second = documentOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines().slice(5)).toEqual([READ, WRITE, PUSH]);
     expect(second.grants_synced).toBe(true);
@@ -978,7 +1002,7 @@ describe("saving a workspace's grants", () => {
     });
 
     const reading = operations.read(SUBJECT);
-    const saving = operations.saveGrants(SUBJECT, FRIEND);
+    const saving = operations.saveGrants(SUBJECT, FRIEND, null);
     await settle();
     expect(lines()).toEqual([STATUS, READ, PUSH]);
 
@@ -1009,7 +1033,9 @@ describe("saving a workspace's grants", () => {
       [SHARE_STATUS]: () => forwardedResponse({ detail: "boom" }, 500),
     });
 
-    expect(failureOf(await operations.saveGrants(SUBJECT, FRIEND))).toEqual({
+    expect(
+      failureOf(await operations.saveGrants(SUBJECT, FRIEND, null)),
+    ).toEqual({
       status: 502,
       body: {
         error: "Could not read the workspace's sharing status: boom",
@@ -1018,7 +1044,7 @@ describe("saving a workspace's grants", () => {
     });
   });
 
-  it("names the entries the connector refuses, which stays the authority", async () => {
+  it("names the entries the connector refuses, which stays the authority, and the grants the workspace stored before it did", async () => {
     const refusals = [
       {
         scope: "workspace",
@@ -1030,14 +1056,22 @@ describe("saving a workspace's grants", () => {
     const { operations } = harness({
       [STATUS]: sharingStatus,
       [READ]: sharingState,
-      [WRITE]: () =>
-        forwardedResponse({ grants: { workspace: grantList(), services: {} } }),
+      [WRITE]: friendStored,
       [PUSH]: () => connectorRefusalResponse("grants_refused", { refusals }),
     });
 
-    expect(failureOf(await operations.saveGrants(SUBJECT, FRIEND))).toEqual({
+    expect(
+      failureOf(await operations.saveGrants(SUBJECT, FRIEND, null)),
+    ).toEqual({
       status: 400,
-      body: { error: "grant_refused", refusals },
+      body: {
+        error: "grant_refused",
+        refusals,
+        grants: {
+          workspace: grantList({ emails: ["friend@example.com"] }),
+          services: {},
+        },
+      },
     });
   });
 
@@ -1060,7 +1094,9 @@ describe("saving a workspace's grants", () => {
         ),
     });
 
-    const failure = failureOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const failure = failureOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines()).toEqual([STATUS, READ, WRITE]);
     expect(failure).toEqual({
@@ -1083,7 +1119,9 @@ describe("saving a workspace's grants", () => {
         ),
     });
 
-    const failure = failureOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const failure = failureOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines()).toEqual([STATUS, READ, WRITE]);
     expect(failure.body).toEqual({
@@ -1096,7 +1134,9 @@ describe("saving a workspace's grants", () => {
   it("writes nothing to a workspace it cannot ask what it holds", async () => {
     const { operations, lines } = harness({ [STATUS]: sharingStatus });
 
-    const failure = failureOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const failure = failureOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines()).toEqual([STATUS, READ]);
     expect(failure.body.reason).toBe("WORKSPACE_UNREACHABLE");
@@ -1108,7 +1148,9 @@ describe("saving a workspace's grants", () => {
       [READ]: () => sharingState({ grants: null, grants_error: "UNREADABLE" }),
     });
 
-    const failure = failureOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const failure = failureOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines()).toEqual([STATUS, READ]);
     expect(failure.body.reason).toBe("GRANTS_UNREADABLE");
@@ -1118,12 +1160,17 @@ describe("saving a workspace's grants", () => {
     const { operations, lines } = harness({});
 
     const unlinked = failureOf(
-      await operations.saveGrants({ ...SUBJECT, ownerAccountId: null }, FRIEND),
+      await operations.saveGrants(
+        { ...SUBJECT, ownerAccountId: null },
+        FRIEND,
+        null,
+      ),
     );
     const signedOut = failureOf(
       await operations.saveGrants(
         { ...SUBJECT, ownerAccountId: null, ownerAbsence: "OWNER_SIGNED_OUT" },
         FRIEND,
+        null,
       ),
     );
 
@@ -1156,6 +1203,7 @@ describe("saving a workspace's grants", () => {
           // the workspace reads as plainly unshared.
           { ...SUBJECT, ownerAccountId: null, ownerAbsence: null, ownerFailure },
           FRIEND,
+          null,
         ),
       );
 
@@ -1174,6 +1222,7 @@ describe("saving a workspace's grants", () => {
       await operations.saveGrants(
         { ...SUBJECT, ownerAccountId: null, ownerAbsence: "UNREADABLE" },
         FRIEND,
+        null,
       ),
     );
 
@@ -1205,7 +1254,9 @@ describe("saving a workspace's grants", () => {
       const { operations, lines } = harness({ [STATUS]: status });
 
       const local = failureOf(await operations.readLocal(SUBJECT));
-      const saved = failureOf(await operations.saveGrants(SUBJECT, FRIEND));
+      const saved = failureOf(
+        await operations.saveGrants(SUBJECT, FRIEND, null),
+      );
 
       expect(local.body.reason).toBe(reason);
       expect(saved.body.reason).toBe(reason);
@@ -1218,7 +1269,9 @@ describe("saving a workspace's grants", () => {
       [STATUS]: () => sharingStatus({ compatibility: 2 }),
     });
 
-    const failure = failureOf(await operations.saveGrants(SUBJECT, FRIEND));
+    const failure = failureOf(
+      await operations.saveGrants(SUBJECT, FRIEND, null),
+    );
 
     expect(lines()).toEqual([STATUS]);
     expect(failure.body).toEqual({
@@ -1226,6 +1279,178 @@ describe("saving a workspace's grants", () => {
       code: "NEWER_WORKSPACE",
       remedy: "UPDATE_APP",
       reason: "NEWER_WORKSPACE",
+    });
+  });
+
+  describe("a save that says which grants it was built on", () => {
+    const BOB = {
+      workspace: grantList({ emails: ["bob@example.com"] }),
+      services: {},
+    };
+    const BOB_AND_FRIEND = {
+      workspace: grantList({
+        emails: ["bob@example.com", "friend@example.com"],
+      }),
+      services: {},
+    };
+    const GRANTS_MOVED = {
+      status: 409,
+      body: {
+        error:
+          "Who this workspace is shared with changed somewhere else, so this change was not saved over it.",
+        reason: "GRANTS_MOVED",
+      },
+    };
+
+    it("names the revision the workspace read answered, while the workspace still holds those grants", async () => {
+      const { operations, lines, bodyOf } = harness({
+        [STATUS]: sharingStatus,
+        [READ]: () =>
+          sharingState({
+            is_shared: false,
+            grants: BOB,
+            grants_revision: "rev-1",
+          }),
+        [WRITE]: () =>
+          forwardedResponse({
+            grants: BOB_AND_FRIEND,
+            grants_revision: "rev-2",
+          }),
+      });
+
+      const document = documentOf(
+        await operations.saveGrants(SUBJECT, BOB_AND_FRIEND, BOB),
+      );
+
+      expect(lines()).toEqual([STATUS, READ, WRITE]);
+      expect(bodyOf(WRITE)).toEqual({
+        grants: BOB_AND_FRIEND,
+        identities: {},
+        expected_revision: "rev-1",
+      });
+      expect(document.grants).toEqual(BOB_AND_FRIEND);
+    });
+
+    it("reads grants listed in another order, and an app with nobody granted, as the same grants", async () => {
+      const { operations, lines } = harness({
+        [STATUS]: sharingStatus,
+        [READ]: () =>
+          sharingState({
+            is_shared: false,
+            grants: {
+              workspace: grantList({
+                emails: ["friend@example.com", "bob@example.com"],
+              }),
+              services: { web: grantList() },
+            },
+            grants_revision: "rev-1",
+          }),
+        [WRITE]: () =>
+          forwardedResponse({
+            grants: BOB_AND_FRIEND,
+            grants_revision: "rev-2",
+          }),
+      });
+
+      await operations.saveGrants(SUBJECT, BOB_AND_FRIEND, BOB_AND_FRIEND);
+
+      expect(lines()).toEqual([STATUS, READ, WRITE]);
+    });
+
+    it("writes nothing over grants that changed since the ones it was built on", async () => {
+      // Another client admitted carol after this one read the grants.
+      const { operations, lines } = harness({
+        [STATUS]: sharingStatus,
+        [READ]: () =>
+          sharingState({
+            is_shared: false,
+            grants: {
+              workspace: grantList({
+                emails: ["bob@example.com", "carol@example.com"],
+              }),
+              services: {},
+            },
+            grants_revision: "rev-2",
+          }),
+      });
+
+      const failure = failureOf(
+        await operations.saveGrants(SUBJECT, BOB_AND_FRIEND, BOB),
+      );
+
+      expect(failure).toEqual(GRANTS_MOVED);
+      expect(lines()).toEqual([STATUS, READ]);
+    });
+
+    it("answers the same when the workspace refuses the write for grants that changed after its read", async () => {
+      const { operations, lines } = harness({
+        [STATUS]: sharingStatus,
+        [READ]: () =>
+          sharingState({
+            is_shared: false,
+            grants: BOB,
+            grants_revision: "rev-1",
+          }),
+        [WRITE]: () =>
+          forwardedResponse(
+            {
+              detail:
+                "The grants changed after they were read, so this save was not written.",
+              code: "GRANTS_MOVED",
+              grants: BOB,
+              grants_revision: "rev-2",
+            },
+            409,
+          ),
+      });
+
+      const failure = failureOf(
+        await operations.saveGrants(SUBJECT, BOB_AND_FRIEND, BOB),
+      );
+
+      expect(failure).toEqual(GRANTS_MOVED);
+      expect(lines()).toEqual([STATUS, READ, WRITE]);
+    });
+
+    it("names no revision to a workspace whose read answers none, and still writes nothing over grants that changed", async () => {
+      const unchanged = harness({
+        [STATUS]: sharingStatus,
+        [READ]: () => sharingState({ is_shared: false, grants: BOB }),
+        [WRITE]: () => forwardedResponse({ grants: BOB_AND_FRIEND }),
+      });
+      const changed = harness({
+        [STATUS]: sharingStatus,
+        [READ]: () =>
+          sharingState({ is_shared: false, grants: BOB_AND_FRIEND }),
+      });
+
+      await unchanged.operations.saveGrants(SUBJECT, BOB_AND_FRIEND, BOB);
+      const failure = failureOf(
+        await changed.operations.saveGrants(SUBJECT, BOB_AND_FRIEND, BOB),
+      );
+
+      expect(unchanged.bodyOf(WRITE)).not.toHaveProperty("expected_revision");
+      expect(failure).toEqual(GRANTS_MOVED);
+      expect(changed.lines()).toEqual([STATUS, READ]);
+    });
+
+    it("replaces whatever the workspace holds for a caller that says nothing of what it built on", async () => {
+      const { operations, lines, bodyOf } = harness({
+        [STATUS]: sharingStatus,
+        [READ]: () =>
+          sharingState({
+            is_shared: false,
+            grants: BOB,
+            grants_revision: "rev-1",
+          }),
+        [WRITE]: () =>
+          forwardedResponse({ grants: FRIEND, grants_revision: "rev-2" }),
+      });
+
+      await operations.saveGrants(SUBJECT, FRIEND, null);
+
+      expect(lines()).toEqual([STATUS, READ, WRITE]);
+      expect(bodyOf(WRITE)).not.toHaveProperty("expected_revision");
     });
   });
 });

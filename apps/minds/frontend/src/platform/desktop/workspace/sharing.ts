@@ -70,9 +70,9 @@ export function createDesktopSharing(
       unlessNewerWorkspace(routes, workspaceId, () =>
         transport.json(workspaceSharingPath(workspaceId), { method: "DELETE" }),
       ),
-    putGrants: (subject, grants) =>
+    putGrants: (subject, grants, builtOn) =>
       routeOrOlderPath(routes, subject.workspaceId, "sharing.grants.write", {
-        route: () => shared.saveGrants(subject, grants),
+        route: () => shared.saveGrants(subject, grants, builtOn),
         olderTemplate: () =>
           transport.json(
             `${workspaceSharingPath(subject.workspaceId)}/grants`,

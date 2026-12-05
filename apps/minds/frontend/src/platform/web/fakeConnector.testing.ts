@@ -1153,7 +1153,13 @@ export class FakeConnector {
     const storedRevision = (stored?.["revision"] as number | undefined) ?? 0;
     if (body["revision"] !== storedRevision + 1)
       return jsonResponse(
-        { detail: { message: "revision conflict", stored: stored ?? null } },
+        {
+          detail: {
+            code: "revision_conflict",
+            message: "revision conflict",
+            stored: stored ?? null,
+          },
+        },
         409,
       );
     if (typeof body["encrypted_secrets"] === "string") {

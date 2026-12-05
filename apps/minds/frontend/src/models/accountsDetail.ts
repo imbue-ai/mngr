@@ -254,9 +254,6 @@ export class AccountsDetailModel {
   ): Promise<void> {
     const state = this.notificationPreferencesFor(userId);
     if (state.isWriting || state.channels === null) return;
-    // The connector takes every channel at once, and only email is switched
-    // from here.
-    const isInAppEnabled = state.channels.in_app_enabled;
     state.isWriting = true;
     this.actionError = null;
     this.actionErrorRetry = null;
@@ -264,10 +261,9 @@ export class AccountsDetailModel {
     const { channels, failure } = await this.askForNotificationChannels(
       userId,
       (connector) =>
-        connector.notificationPreferences.set({
-          email_enabled: isEnabled,
-          in_app_enabled: isInAppEnabled,
-        }),
+        // Only the channel switched here is named: the connector keeps the
+        // others as it stores them.
+        connector.notificationPreferences.set({ email_enabled: isEnabled }),
     );
     if (failure === null) {
       state.channels = channels;

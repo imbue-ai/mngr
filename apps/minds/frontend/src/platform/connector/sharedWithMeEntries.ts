@@ -13,6 +13,7 @@
 
 import type { components } from "../../generated/connector";
 import type { SharedVerdict } from "../../models/sharedWithMe";
+import { ended, moved, writeRebuildingOnRefusal } from "../rebuiltWrite";
 import type {
   ClientResult,
   Fetcher,
@@ -70,9 +71,6 @@ const DELETED_STATE = "deleted";
 /** The newest format of an account document this build writes. One stored
  * above it was written by a newer client: it is read, and never written. */
 const SUPPORTED_DOCUMENT_FORMAT = 1;
-/** How many times a refused write is built again on the document the refusal
- * answered. */
-const REWRITE_LIMIT = 3;
 
 const HTTP_CONFLICT = 409;
 const REVISION_CONFLICT_CODE = "revision_conflict";
@@ -259,67 +257,75 @@ export function createSharedWithMeEntries(
         const failure = await readNow();
         if (failure !== null) return notSaved(failure);
       }
-      let current = documents.get(key) ?? null;
-      for (let attempt = 0; attempt <= REWRITE_LIMIT; attempt++) {
-        if ((current?.document_format ?? 0) > SUPPORTED_DOCUMENT_FORMAT)
-          return writtenByNewerClient();
-        const stored = entryOfDocument(current);
-        const changed = change(stored);
-        if (changed === "LEAVE" || (changed === "REMOVE" && current === null))
-          return { ok: true, status: 200, body: { isWritten: false } };
-        const isLive = current !== null && current.state === ACTIVE_STATE;
-        if (changed === "REMOVE" && !isLive)
-          return { ok: true, status: 200, body: { isWritten: false } };
-        // A key of the stored metadata this build does not know is another
-        // client's, and stays.
-        const kept = isLive ? (current?.metadata ?? {}) : {};
-        const stamp = new Date(now()).toISOString();
-        const written = await connectorResult(
-          api.PUT("/sync/documents/{kind}/{doc_id}", {
-            params: { path: { kind: SHARED_WITH_ME_KIND, doc_id: key } },
-            // The stamps are the connector's own; it ignores what a request
-            // sends for them.
-            body: {
-              kind: SHARED_WITH_ME_KIND,
-              doc_id: key,
-              document_format: SUPPORTED_DOCUMENT_FORMAT,
-              revision: (current?.revision ?? 0) + 1,
-              state: changed === "REMOVE" ? DELETED_STATE : ACTIVE_STATE,
-              metadata:
-                changed === "REMOVE" ? kept : { ...kept, ...changed.put },
-              created_at: current?.created_at ?? stamp,
-              updated_at: stamp,
-            },
-          }),
-        );
-        if (written.ok) {
+      return writeRebuildingOnRefusal<
+        AccountDocument | null,
+        ClientResult<{ isWritten: boolean }>
+      >(
+        documents.get(key) ?? null,
+        async (current) => {
+          if ((current?.document_format ?? 0) > SUPPORTED_DOCUMENT_FORMAT)
+            return ended(writtenByNewerClient());
+          const stored = entryOfDocument(current);
+          const changed = change(stored);
+          if (changed === "LEAVE" || (changed === "REMOVE" && current === null))
+            return ended({ ok: true, status: 200, body: { isWritten: false } });
+          const isLive = current !== null && current.state === ACTIVE_STATE;
+          if (changed === "REMOVE" && !isLive)
+            return ended({ ok: true, status: 200, body: { isWritten: false } });
+          // A key of the stored metadata this build does not know is another
+          // client's, and stays.
+          const kept = isLive ? (current?.metadata ?? {}) : {};
+          const stamp = new Date(now()).toISOString();
+          const written = await connectorResult(
+            api.PUT("/sync/documents/{kind}/{doc_id}", {
+              params: { path: { kind: SHARED_WITH_ME_KIND, doc_id: key } },
+              // The stamps are the connector's own; it ignores what a request
+              // sends for them.
+              body: {
+                kind: SHARED_WITH_ME_KIND,
+                doc_id: key,
+                document_format: SUPPORTED_DOCUMENT_FORMAT,
+                revision: (current?.revision ?? 0) + 1,
+                state: changed === "REMOVE" ? DELETED_STATE : ACTIVE_STATE,
+                metadata:
+                  changed === "REMOVE" ? kept : { ...kept, ...changed.put },
+                created_at: current?.created_at ?? stamp,
+                updated_at: stamp,
+              },
+            }),
+          );
+          if (written.ok) {
+            changeCount += 1;
+            documents.set(key, written.body);
+            return ended({
+              ok: true,
+              status: written.status,
+              body: { isWritten: true },
+            });
+          }
+          const failure = connectorFailureOf(written);
+          if (written.status !== HTTP_CONFLICT) return ended(notSaved(written));
+          if (failure.code === DOCUMENT_FORMAT_TOO_NEW_CODE)
+            return ended(writtenByNewerClient());
+          if (failure.code !== REVISION_CONFLICT_CODE)
+            return ended(notSaved(written));
+          const answered = failure.fields["stored"];
+          // The connector holds no document: the one this write was built on
+          // was purged, and the write is a first one.
+          if (!isDocument(answered) && current === null)
+            return ended(notSaved(written));
+          const storedNow = isDocument(answered) ? answered : null;
           changeCount += 1;
-          documents.set(key, written.body);
-          return {
-            ok: true,
-            status: written.status,
-            body: { isWritten: true },
-          };
-        }
-        const failure = connectorFailureOf(written);
-        if (written.status !== HTTP_CONFLICT) return notSaved(written);
-        if (failure.code === DOCUMENT_FORMAT_TOO_NEW_CODE)
-          return writtenByNewerClient();
-        if (failure.code !== REVISION_CONFLICT_CODE) return notSaved(written);
-        const answered = failure.fields["stored"];
-        if (isDocument(answered)) current = answered;
-        // The connector holds no document: the one this write was built on
-        // was purged, and the write is a first one.
-        else if (current !== null) current = null;
-        else return notSaved(written);
-        changeCount += 1;
-        if (current === null) documents.delete(key);
-        else documents.set(key, current);
-      }
-      return refusal(
-        HTTP_CONFLICT,
-        "What you keep about your shares kept changing while it was saved; the change was not saved. Try again.",
-        "conflict",
+          if (storedNow === null) documents.delete(key);
+          else documents.set(key, storedNow);
+          return moved(storedNow);
+        },
+        () =>
+          refusal(
+            HTTP_CONFLICT,
+            "What you keep about your shares kept changing while it was saved; the change was not saved. Try again.",
+            "conflict",
+          ),
       );
     },
   };

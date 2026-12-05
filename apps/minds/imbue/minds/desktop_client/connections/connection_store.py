@@ -1,9 +1,9 @@
 """Local replica + sync engine for per-account cloud connections.
 
 The generic replica/push/pull machinery (one replica file per account, dirty
-rows that win until pushed, CAS pushes with one rebase on conflict, tombstones
-that delete the local row once it is clean) lives in the account-documents
-base store; this subclass layers the connection-specific parts on top. The
+rows that win until pushed, pushes built again on the document a refusal
+answers, tombstones that delete the local row once it is clean) lives in the
+account-documents base store; this subclass layers the connection-specific parts on top. The
 credentials payload stays encrypted at rest and is decrypted on demand with
 the account DEK, the local profile (``local.json``) holds unsynced connections
 with a plaintext payload and is never pushed, and an in-place credential
@@ -38,6 +38,7 @@ from imbue.imbue_common.secret_wrapping import decrypt_secrets
 from imbue.imbue_common.secret_wrapping import encrypt_secrets
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client import dek_store
+from imbue.minds.desktop_client.account_documents.data_types import dirty_metadata_keys_with
 from imbue.minds.desktop_client.account_documents.store import AccountDocumentStore
 from imbue.minds.desktop_client.connections.data_types import CONNECTION_STATE_ACTIVE
 from imbue.minds.desktop_client.connections.data_types import CONNECTION_STATE_DELETED
@@ -655,20 +656,24 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
         if is_connection_metadata_too_new(existing) or credential_source_of_raw_metadata(existing.metadata) is None:
             raise ConnectionTooNewError(CONNECTION_TOO_NEW_MESSAGE)
         _check_no_update_in_progress(existing)
-        metadata = {
-            **existing.metadata,
+        # An update sets these whatever they held, so each is owed to the connector, the
+        # credential source among them: it says what the payload this update writes holds.
+        changed: dict[str, Any] = {
             "alias": alias,
             "identifier": identifier,
             "credential_source": credential_source_name(credential_source),
         }
         if placement is not None:
-            metadata["placement"] = dict(placement)
+            changed["placement"] = dict(placement)
+        metadata = {**existing.metadata, **changed}
+        owed_keys = dirty_metadata_keys_with(existing, tuple(changed))
         plaintext = _plaintext_payload_for(credential_source, credentials)
         if owner_user_id == LOCAL_PROFILE_USER_ID:
             updated = existing.model_copy_update(
                 to_update(existing.field_ref().metadata, metadata),
                 to_update(existing.field_ref().payload, plaintext),
                 to_update(existing.field_ref().is_dirty, True),
+                to_update(existing.field_ref().dirty_metadata_keys, owed_keys),
                 to_update(existing.field_ref().validation_rollback, existing),
             )
         else:
@@ -690,6 +695,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
                     _key_check_text(dek) if plaintext is not None else None,
                 ),
                 to_update(existing.field_ref().is_dirty, True),
+                to_update(existing.field_ref().dirty_metadata_keys, owed_keys),
                 to_update(existing.field_ref().validation_rollback, existing),
             )
         with self._lock:
@@ -752,6 +758,7 @@ class ConnectionStore(AccountDocumentStore[ConnectionReplicaRecord]):
             to_update(existing.field_ref().state, CONNECTION_STATE_DELETED),
             to_update(existing.field_ref().encrypted_payload, None),
             to_update(existing.field_ref().is_dirty, True),
+            to_update(existing.field_ref().dirty_metadata_keys, dirty_metadata_keys_with(existing, ())),
         )
         with self._lock:
             self._set_record_unlocked(owner_user_id, tombstoned)

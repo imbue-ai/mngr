@@ -1486,22 +1486,33 @@
         "type": "object"
       },
       "NotificationPreferencesRequest": {
+        "description": "A change to an account's channels: one left out, or null, keeps the value stored.",
         "properties": {
           "email_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "description": "Whether notification email may be sent to the account's address",
-            "title": "Email Enabled",
-            "type": "boolean"
+            "title": "Email Enabled"
           },
           "in_app_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "description": "Whether in-app notifications may be delivered to the account",
-            "title": "In App Enabled",
-            "type": "boolean"
+            "title": "In App Enabled"
           }
         },
-        "required": [
-          "email_enabled",
-          "in_app_enabled"
-        ],
         "title": "NotificationPreferencesRequest",
         "type": "object"
       },
@@ -4175,7 +4186,7 @@
         ]
       },
       "put": {
-        "description": "Set the caller's preferences.",
+        "description": "Set the channels the request names, and answer the caller's preferences as they then stand.\n\nA channel the request leaves out keeps its stored value, so two clients\nthat each switch another channel do not undo each other.",
         "operationId": "set_my_notification_preferences",
         "requestBody": {
           "content": {

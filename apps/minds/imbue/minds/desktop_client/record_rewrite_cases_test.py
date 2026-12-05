@@ -21,9 +21,9 @@ from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.dek_store import dek_file_path
 from imbue.minds.desktop_client.dek_store import wrap_dek_to_bundle_json
 from imbue.minds.desktop_client.dek_store import write_bundle_mirror
+from imbue.minds.desktop_client.rebuilt_write import REWRITE_LIMIT
 from imbue.minds.desktop_client.sealed_blob_binding import without_sealed_for
 from imbue.minds.desktop_client.testing import device_id_for_test
-from imbue.minds.desktop_client.workspace_record_changes import RECORD_REWRITE_LIMIT
 from imbue.minds.desktop_client.workspace_record_changes import SUPPORTED_PAYLOAD_FORMAT
 from imbue.minds.desktop_client.workspace_record_store import ReplicaRecord
 from imbue.minds.desktop_client.workspace_record_store import WorkspaceRecordStore
@@ -153,7 +153,7 @@ def _is_naming_its_key_exactly_when_sealed(wire: Mapping[str, object]) -> bool:
 def test_the_shared_cases_were_written_for_the_formats_and_limit_this_app_has() -> None:
     assert _CASES_DOCUMENT["supported_record_format"] == SUPPORTED_RECORD_FORMAT
     assert _CASES_DOCUMENT["supported_payload_format"] == SUPPORTED_PAYLOAD_FORMAT
-    assert _CASES_DOCUMENT["rewrite_limit"] == RECORD_REWRITE_LIMIT
+    assert _CASES_DOCUMENT["rewrite_limit"] == REWRITE_LIMIT
 
 
 @pytest.mark.parametrize("case", _CASES_DOCUMENT["cases"], ids=[case["name"] for case in _CASES_DOCUMENT["cases"]])

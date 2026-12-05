@@ -16,9 +16,13 @@ export interface WorkspaceSharing {
   readiness(workspaceId: string): Promise<RequestResult>;
   publish(workspaceId: string): Promise<RequestResult>;
   unpublish(workspaceId: string): Promise<RequestResult>;
-  /** Replace whom the workspace and each of its apps admit. */
+  /** Replace whom the workspace and each of its apps admit. `builtOn` is the
+   * grants the document was made from, as this client last read them; null
+   * where it holds none. A document made from grants the workspace no longer
+   * holds is not written, and answers the reason `GRANTS_MOVED`. */
   putGrants(
     subject: SharingSubject,
     grants: SharingGrantsDocument,
+    builtOn: SharingGrantsDocument | null,
   ): Promise<RequestResult>;
 }

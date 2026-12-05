@@ -175,7 +175,7 @@ def test_a_reopened_store_drops_the_add_a_dead_process_never_finished_but_keeps_
     assert reopened.discard_unregistered_connections() == 0
 
 
-def test_push_rebases_once_on_a_revision_conflict_with_local_content_winning(tmp_path: Path) -> None:
+def test_a_removal_refused_for_a_row_that_moved_is_built_again_on_that_row(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
     user_id, email = _unlocked_account(store)
@@ -191,7 +191,8 @@ def test_push_rebases_once_on_a_revision_conflict_with_local_content_winning(tmp
     stored = cli.sync_documents_by_email[email][CONNECTION_DOCUMENT_KIND][str(connection_id)]
     assert stored["state"] == CONNECTION_STATE_DELETED
     assert stored["revision"] == 3
-    assert stored["metadata"]["alias"] == "Work AWS"
+    # A removal names no metadata, so the tombstone keeps what the other device wrote.
+    assert stored["metadata"]["alias"] == "renamed elsewhere"
     # The tombstone acknowledged by the server drops out of the replica.
     assert store.list_connections(user_id) == []
 
@@ -1041,9 +1042,9 @@ def test_a_switch_to_a_local_login_sends_an_explicit_null_so_the_old_secret_is_d
     assert stored["metadata"]["credential_source"] == "local_profile"
 
 
-def test_a_rename_of_a_local_login_connection_keeps_saying_that_it_holds_no_secret(tmp_path: Path) -> None:
-    """Another device made the connection one of pasted keys again, which this device's rename is rebased over:
-    its metadata wins whole, so the payload that goes with the other device's metadata must not stay."""
+def test_a_rename_refused_for_a_row_given_pasted_keys_elsewhere_leaves_those_keys_stored(tmp_path: Path) -> None:
+    """Another device made the connection one of pasted keys again, and this device's rename is built again on
+    that row: the rename names the alias alone, so the other device's credential source and payload stand."""
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
     user_id, email = _unlocked_account(store)
@@ -1051,18 +1052,90 @@ def test_a_rename_of_a_local_login_connection_keeps_saying_that_it_holds_no_secr
     assert dek is not None
     connection_id = _add_aws_profile(store, user_id, "work")
     store.push_connection(user_id, email, str(connection_id))
+    payload_of_the_other_device = b64encode(encrypt_secrets(dek, b'{"payload_format":1}')).decode("ascii")
     server_row = _stored_document(cli, email, connection_id)
     server_row["revision"] = 2
     server_row["metadata"] = {**server_row["metadata"], "credential_source": "pasted"}
-    server_row["encrypted_payload"] = b64encode(encrypt_secrets(dek, b'{"payload_format":1}')).decode("ascii")
+    server_row["encrypted_payload"] = payload_of_the_other_device
 
     rename_connection_for_test(store, user_id, str(connection_id), "Renamed profile")
+    store.push_dirty(user_id, email)
+
+    first_push, rebuilt_push = cli.document_pushes[-2:]
+    # The row as this device held it is of a local login, whose push says the connector must hold no secret.
+    assert first_push["encrypted_payload"] is None
+    assert "encrypted_payload" not in rebuilt_push
+    stored = _stored_document(cli, email, connection_id)
+    assert stored["revision"] == 3
+    assert stored["metadata"]["credential_source"] == "pasted"
+    assert stored["metadata"]["alias"] == "Renamed profile"
+    assert stored["encrypted_payload"] == payload_of_the_other_device
+    (record,) = store.list_connections(user_id)
+    assert (record.revision, record.is_dirty, record.encrypted_payload) == (3, False, payload_of_the_other_device)
+
+
+def test_a_rename_refused_for_a_row_made_a_local_login_elsewhere_stores_no_secret(tmp_path: Path) -> None:
+    """Another device switched the connection to a local login, which cleared the stored secret. This device's
+    rename names the alias alone, so the push built again on that row must not carry the secret this device
+    still holds."""
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    user_id, email = _unlocked_account(store)
+    connection_id = _add_aws(store, user_id)
+    store.push_connection(user_id, email, str(connection_id))
+    payload_of_this_device = _stored_document(cli, email, connection_id)["encrypted_payload"]
+    assert payload_of_this_device is not None
+    server_row = _stored_document(cli, email, connection_id)
+    server_row["revision"] = 2
+    server_row["metadata"] = {**server_row["metadata"], "credential_source": "local_profile"}
+    server_row["encrypted_payload"] = None
+
+    rename_connection_for_test(store, user_id, str(connection_id), "Renamed AWS")
+    store.push_dirty(user_id, email)
+
+    first_push, rebuilt_push = cli.document_pushes[-2:]
+    assert "encrypted_payload" not in first_push
+    assert rebuilt_push["encrypted_payload"] is None
+    stored = _stored_document(cli, email, connection_id)
+    assert stored["revision"] == 3
+    assert stored["metadata"]["credential_source"] == "local_profile"
+    assert stored["metadata"]["alias"] == "Renamed AWS"
+    assert stored["encrypted_payload"] is None
+    (record,) = store.list_connections(user_id)
+    assert (record.revision, record.is_dirty, record.encrypted_payload) == (3, False, None)
+
+
+def test_a_switch_to_a_local_login_refused_for_a_row_that_moved_still_clears_the_stored_secret(
+    tmp_path: Path,
+) -> None:
+    """An update names the credential source, so one built again on a row another device renamed keeps its own
+    source, and with it the explicit null that leaves the connector holding no secret."""
+    cli = make_fake_imbue_cloud_cli()
+    store = make_connection_store_for_test(tmp_path, cli)
+    user_id, email = _unlocked_account(store)
+    connection_id = _add_aws(store, user_id)
+    store.push_connection(user_id, email, str(connection_id))
+    server_row = _stored_document(cli, email, connection_id)
+    server_row["revision"] = 2
+    server_row["metadata"] = {**server_row["metadata"], "created_on_device_label": "another laptop"}
+
+    store.update_connection(
+        user_id,
+        str(connection_id),
+        alias="Work AWS",
+        identifier="profile work",
+        credentials=None,
+        credential_source=ConnectionCredentialSource.LOCAL_PROFILE,
+        placement={**_AWS_PLACEMENT, "aws_profile": "work"},
+    )
+    store.clear_validation_rollback(user_id, str(connection_id))
     store.push_dirty(user_id, email)
 
     stored = _stored_document(cli, email, connection_id)
     assert stored["revision"] == 3
     assert stored["metadata"]["credential_source"] == "local_profile"
-    assert stored["metadata"]["alias"] == "Renamed profile"
+    assert stored["metadata"]["placement"]["aws_profile"] == "work"
+    assert stored["metadata"]["created_on_device_label"] == "another laptop"
     assert stored["encrypted_payload"] is None
 
 
@@ -1081,9 +1154,7 @@ def test_a_tombstones_push_sends_an_explicit_null(tmp_path: Path) -> None:
     assert _stored_document(cli, email, connection_id)["encrypted_payload"] is None
 
 
-def test_a_rename_rebased_after_a_conflict_wins_the_metadata_and_keeps_the_payload_the_connector_stores(
-    tmp_path: Path,
-) -> None:
+def test_a_rename_built_again_after_a_refusal_keeps_what_the_other_device_wrote(tmp_path: Path) -> None:
     cli = make_fake_imbue_cloud_cli()
     store = make_connection_store_for_test(tmp_path, cli)
     user_id, email = _unlocked_account(store)
@@ -1104,12 +1175,12 @@ def test_a_rename_rebased_after_a_conflict_wins_the_metadata_and_keeps_the_paylo
     rename_connection_for_test(store, user_id, str(connection_id), "Renamed AWS")
     store.push_dirty(user_id, email)
 
-    first_push, rebased_push = cli.document_pushes[-2:]
-    assert (first_push["revision"], rebased_push["revision"]) == (2, 3)
-    assert "encrypted_payload" not in first_push and "encrypted_payload" not in rebased_push
+    first_push, rebuilt_push = cli.document_pushes[-2:]
+    assert (first_push["revision"], rebuilt_push["revision"]) == (2, 3)
+    assert "encrypted_payload" not in first_push and "encrypted_payload" not in rebuilt_push
     stored = _stored_document(cli, email, connection_id)
-    # The metadata is this device's, whole. The payload is the one the other device stored.
-    assert (stored["metadata"]["alias"], stored["metadata"]["identifier"]) == ("Renamed AWS", "AKIA…PLE9")
+    # The alias is this device's. The identifier and the payload are the ones the other device stored.
+    assert (stored["metadata"]["alias"], stored["metadata"]["identifier"]) == ("Renamed AWS", "AKIA…TED1")
     assert stored["encrypted_payload"] == payload_of_the_other_device
     # This device's row holds the payload the connector answered, as a pull would bring it.
     (record,) = store.list_connections(user_id)

@@ -2,11 +2,29 @@
 
 The abstract base every account-document client builds on: one replica file
 per account under a kind-specific directory, dirty rows that win until pushed,
-CAS pushes with one rebase on conflict (local wins), tombstones that delete
-the local row once it is clean, and a too-new gate that keeps this app from
-rewriting a document a newer app wrote. ``ConnectionStore`` layers the
-connection-specific machinery (payload encryption, validation rollback,
-materialization) on top; ``AccountSettingsStore`` is a second, thinner client.
+tombstones that delete the local row once it is clean, and a too-new gate that
+keeps this app from rewriting a document a newer app wrote. ``ConnectionStore``
+layers the connection-specific machinery (payload encryption, validation
+rollback, materialization) on top; ``AccountSettingsStore`` is a second,
+thinner client.
+
+A document has several writers: every desktop signed in to the account, and
+for some kinds the web client. A push follows the rules a workspace record's
+write follows (``workspace_record_changes.py``):
+
+1. A row owes the connector the metadata keys this device changed
+   (``dirty_metadata_keys``), not its whole copy.
+2. A push the connector refuses because the document moved is built again on
+   the document the refusal answered: that document's metadata, with the keys
+   the row owes. It is built again a bounded number of times
+   (``rebuilt_write.py``), and what was built before a refusal is never sent
+   again. A rebuilt push that would change nothing is not sent.
+3. The payload is replaced only by a push that means to
+   (``_is_payload_included_on_push``), and a removal another device made
+   stands over a change made here.
+
+``frontend/document-rewrite-cases.json`` holds the exchanges these rules are
+tested against, with the web's writer of the settings document.
 
 Subclasses configure the kind, the replica location, and the record type, and
 may tighten the policy hooks (what counts as too new, which dirty rows a sync
@@ -34,14 +52,21 @@ from imbue.minds.desktop_client.account_documents.data_types import DOCUMENT_STA
 from imbue.minds.desktop_client.account_documents.data_types import DOCUMENT_STATE_DELETED
 from imbue.minds.desktop_client.account_documents.data_types import DocumentPullOutcome
 from imbue.minds.desktop_client.account_documents.data_types import RecordT
+from imbue.minds.desktop_client.account_documents.data_types import dirty_metadata_keys_with
 from imbue.minds.desktop_client.account_documents.data_types import document_record_from_wire
+from imbue.minds.desktop_client.account_documents.data_types import metadata_built_on
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudKeyNotCurrentCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudRecordFormatTooNewCliError
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudSyncConflictCliError
+from imbue.minds.desktop_client.rebuilt_write import MovedCopy
+from imbue.minds.desktop_client.rebuilt_write import WriteEnded
+from imbue.minds.desktop_client.rebuilt_write import write_rebuilding_on_refusal
+from imbue.minds.errors import AccountDocumentConflictError
 from imbue.minds.errors import AccountDocumentRemovedElsewhereError
 from imbue.minds.errors import AccountDocumentTooNewError
+from imbue.minds.errors import StoredCopyKeptMovingError
 from imbue.minds.errors import WorkspaceSyncError
 from imbue.mngr.utils.file_utils import atomic_write
 from imbue.mngr_imbue_cloud.wire_types import SUPPORTED_DOCUMENT_FORMAT
@@ -174,10 +199,12 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
         self._records_by_user_id.setdefault(user_id, {})[record.doc_id] = record
         self._save_unlocked(user_id)
 
-    def _write_metadata_unlocked(self, user_id: str, doc_id: str, metadata: Mapping[str, object]) -> None:
-        """Replace the document's metadata (creating it when absent), make it active, and mark it for the next push.
+    def _change_metadata_unlocked(self, user_id: str, doc_id: str, value_by_key: Mapping[str, object]) -> None:
+        """Set the named metadata keys (creating the document when absent), make it active, and owe them a push.
 
-        Raises the kind's too-new error for a document a newer app wrote, which this app must not rewrite.
+        Every other key keeps the value the row holds. Raises the kind's
+        too-new error for a document a newer app wrote, which this app must
+        not rewrite.
         """
         self._load_unlocked()
         existing = self._records_by_user_id.get(user_id, {}).get(doc_id)
@@ -185,12 +212,17 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
             raise self._too_new_error()
         if existing is not None:
             record = existing.model_copy_update(
-                to_update(existing.field_ref().metadata, dict(metadata)),
+                to_update(existing.field_ref().metadata, {**existing.metadata, **value_by_key}),
                 to_update(existing.field_ref().state, DOCUMENT_STATE_ACTIVE),
                 to_update(existing.field_ref().is_dirty, True),
+                to_update(
+                    existing.field_ref().dirty_metadata_keys, dirty_metadata_keys_with(existing, tuple(value_by_key))
+                ),
             )
         else:
-            record = self._record_type()(doc_id=doc_id, metadata=dict(metadata), is_dirty=True)
+            record = self._record_type()(
+                doc_id=doc_id, metadata=dict(value_by_key), is_dirty=True, dirty_metadata_keys=tuple(value_by_key)
+            )
         self._set_record_unlocked(user_id, record)
 
     def _drop_record_unlocked(self, user_id: str, doc_id: str) -> None:
@@ -219,7 +251,7 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
 
     # Push / pull
     def _wire_for_push(self, user_id: str, record: RecordT, push_revision: int) -> dict[str, object]:
-        """The document as a push sends it, naming the key a payload it carries is sealed under."""
+        """The row as a push sends it, naming the key a payload it carries is sealed under."""
         wire = record.to_wire(
             self._document_kind(), push_revision, is_payload_included=self._is_payload_included_on_push(record)
         )
@@ -247,62 +279,126 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
         except ImbueCloudRecordFormatTooNewCliError as e:
             raise self._too_new_error() from e
 
-    def _push_document(self, user_id: str, account_email: str, record: RecordT) -> RecordT:
-        """CAS-push one document; on a revision conflict, rebase once onto the stored revision (local wins).
+    def _row_built_on(self, record: RecordT, stored_record: RecordT) -> RecordT:
+        """A dirty row as it is written over a document the connector answered: that document's metadata and
+        revision, with the keys the row owes.
 
-        Local wins for what the push sends: the metadata always, and the
-        payload only where the push carries it. A push that leaves the
-        payload out changes none, on the first send and on the rebase alike,
-        and the row then keeps the payload the connector answered, as a pull
-        would bring it.
+        The payload is the row's own only where the row carries it on a push.
+        A row that leaves it out holds the answered document's payload, as a
+        pull would bring it: its own copy goes with metadata the built row no
+        longer has, and must not be sent where the answered metadata would
+        have the built row carry one.
         """
-        if self.cli is None:
-            raise WorkspaceSyncError(f"{self._document_kind()} sync is not configured (no imbue_cloud CLI)")
-        if self._is_record_too_new(record):
-            raise self._too_new_error()
-        kind = self._document_kind()
+        built = record.model_copy_update(
+            to_update(record.field_ref().metadata, metadata_built_on(record, stored_record.metadata)),
+            to_update(record.field_ref().revision, stored_record.revision),
+        )
+        if self._is_payload_included_on_push(record):
+            return built
+        return built.model_copy_update(to_update(built.field_ref().encrypted_payload, stored_record.encrypted_payload))
+
+    def _is_write_needed_over(self, built: RecordT, stored_record: RecordT) -> bool:
+        """Whether a row built on a document the connector answered would change that document."""
+        return (
+            built.metadata != stored_record.metadata
+            or built.state != stored_record.state
+            or self._is_payload_included_on_push(built)
+        )
+
+    def _attempt_push(
+        self, cli: ImbueCloudCli, user_id: str, account_email: str, row: RecordT
+    ) -> WriteEnded[RecordT | None] | MovedCopy[RecordT]:
+        """Send one push of ``row``.
+
+        Ends with the row the connector acknowledged, or with None for a
+        removal with nothing left to remove. A push refused because the
+        document moved answers the row built on the document the refusal
+        carried, or ends with that row where it would change nothing.
+        """
         try:
             stored = self._send_document(
-                self.cli, user_id, account_email, self._wire_for_push(user_id, record, record.revision + 1)
+                cli, user_id, account_email, self._wire_for_push(user_id, row, row.revision + 1)
             )
         except ImbueCloudSyncConflictCliError as conflict:
             if conflict.stored_record is None:
-                if record.state == DOCUMENT_STATE_DELETED:
+                if row.state == DOCUMENT_STATE_DELETED:
                     # The server holds no row (e.g. retention purged another device's
                     # tombstone), so the delete is already complete there.
                     logger.debug(
-                        "{} document {} is already gone on the server; dropping its tombstone", kind, record.doc_id
+                        "{} document {} is already gone on the server; dropping its tombstone",
+                        self._document_kind(),
+                        row.doc_id,
                     )
-                    with self._lock:
-                        self._drop_record_unlocked(user_id, record.doc_id)
-                    return record.model_copy_update(to_update(record.field_ref().is_dirty, False))
+                    return WriteEnded(result=None)
                 raise
             stored_record = document_record_from_wire(self._record_type(), conflict.stored_record)
             if self._is_record_too_new(stored_record):
                 raise self._too_new_error() from conflict
             if stored_record.state == DOCUMENT_STATE_DELETED:
-                if record.state == DOCUMENT_STATE_DELETED:
+                if row.state == DOCUMENT_STATE_DELETED:
                     # Both sides removed it: the delete is complete, whichever device landed it.
-                    with self._lock:
-                        self._drop_record_unlocked(user_id, record.doc_id)
-                    return stored_record
+                    return WriteEnded(result=None)
                 raise self._removed_elsewhere_error() from conflict
-            server_revision = int(str(conflict.stored_record.get("revision", 0)))
-            stored = self._send_document(
-                self.cli, user_id, account_email, self._wire_for_push(user_id, record, server_revision + 1)
+            built = self._row_built_on(row, stored_record)
+            if self._is_write_needed_over(built, stored_record):
+                return MovedCopy(stored=built)
+            return WriteEnded(
+                result=built.model_copy_update(
+                    to_update(built.field_ref().encrypted_payload, stored_record.encrypted_payload)
+                )
             )
-        is_stored_payload_kept = not self._is_payload_included_on_push(record) and "encrypted_payload" in stored
+        is_stored_payload_kept = not self._is_payload_included_on_push(row) and "encrypted_payload" in stored
         answered_payload = stored.get("encrypted_payload")
-        acked = self._row_once_acknowledged(
-            record.model_copy_update(
-                to_update(record.field_ref().revision, int(str(stored.get("revision", record.revision + 1)))),
-                to_update(record.field_ref().is_dirty, False),
+        return WriteEnded(
+            result=row.model_copy_update(
+                to_update(row.field_ref().revision, int(str(stored.get("revision", row.revision + 1)))),
                 to_update(
-                    record.field_ref().encrypted_payload,
+                    row.field_ref().encrypted_payload,
                     (str(answered_payload) if answered_payload is not None else None)
                     if is_stored_payload_kept
-                    else record.encrypted_payload,
+                    else row.encrypted_payload,
                 ),
+            )
+        )
+
+    def _push_document(self, user_id: str, account_email: str, record: RecordT) -> RecordT:
+        """Push one dirty row, building the push again each time the connector refuses it because the document moved.
+
+        The first push sends the row as it stands. One the connector refuses
+        is built on the document the refusal answered: that document's
+        metadata, with the keys this device changed, and this device's payload
+        only where the row meant to replace the stored one. A push that leaves
+        the payload out changes none, and the row then keeps the payload the
+        connector answered, as a pull would bring it.
+
+        Raises ``AccountDocumentConflictError`` when the document is still
+        moving after ``REWRITE_LIMIT`` rebuilt pushes, the kind's too-new error
+        for a document a newer app wrote, and its removed-elsewhere error for
+        a change to a document another device removed.
+        """
+        cli = self.cli
+        if cli is None:
+            raise WorkspaceSyncError(f"{self._document_kind()} sync is not configured (no imbue_cloud CLI)")
+        if self._is_record_too_new(record):
+            raise self._too_new_error()
+        try:
+            written = write_rebuilding_on_refusal(
+                record,
+                lambda row, _refusal_count: self._attempt_push(cli, user_id, account_email, row),
+            )
+        except StoredCopyKeptMovingError as e:
+            raise AccountDocumentConflictError(
+                f"The {self._document_kind()} document {record.doc_id} kept changing while it was written; "
+                "the change is still owed"
+            ) from e
+        if written is None:
+            with self._lock:
+                self._drop_record_unlocked(user_id, record.doc_id)
+            return record.model_copy_update(to_update(record.field_ref().is_dirty, False))
+        acked = self._row_once_acknowledged(
+            written.model_copy_update(
+                to_update(written.field_ref().is_dirty, False),
+                to_update(written.field_ref().dirty_metadata_keys, None),
             )
         )
         with self._lock:
@@ -311,7 +407,7 @@ class AccountDocumentStore(MutableModel, ABC, Generic[RecordT]):
             if current != record:
                 # The row changed (or was dropped) while the push was on the
                 # wire: the newer row stands, still dirty, and its next push
-                # CAS-conflicts on the acked revision and rebases onto it.
+                # is refused for the acked revision and built again on it.
                 return acked
             if acked.state == DOCUMENT_STATE_DELETED:
                 self._drop_record_unlocked(user_id, acked.doc_id)

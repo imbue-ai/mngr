@@ -496,8 +496,20 @@ class WorkspaceRecordChangeError(WorkspaceSyncError, ValueError):
     ...
 
 
-class WorkspaceRecordConflictError(WorkspaceSyncError):
+class StoredCopyKeptMovingError(WorkspaceSyncError):
+    """Raised when what the connector stores kept moving under a change for every write the client is allowed."""
+
+    ...
+
+
+class WorkspaceRecordConflictError(StoredCopyKeptMovingError):
     """Raised when a record kept moving under a change for every write the client is allowed."""
+
+    ...
+
+
+class AccountDocumentConflictError(StoredCopyKeptMovingError):
+    """Raised when an account document kept moving under a change for every write the client is allowed."""
 
     ...
 

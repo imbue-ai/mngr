@@ -303,6 +303,12 @@ function wordingForReason(
         remedies: ["ASK_AGENT"],
         isBugReportOffered: true,
       };
+    case "GRANTS_MOVED":
+      return {
+        message:
+          "Who this workspace is shared with kept changing somewhere else, so " +
+          "this change wasn't saved. *Try again.*",
+      };
     case "WRITE_FAILED":
       return {
         message: fallbackErrorSentence(

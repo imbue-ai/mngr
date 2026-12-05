@@ -20,11 +20,13 @@ import type {
 } from "./workspaceOptions";
 import {
   connectorRefusal,
+  connectorRefusalResponse,
   forwardedResponse,
   isResolveUserRequest,
   platformOverFetch,
   UNVERIFIED_REFUSAL_STATUS,
 } from "../testing";
+import { REWRITE_LIMIT } from "../platform/rebuiltWrite";
 import { NEWER_WORKSPACE_SENTENCE } from "../platform/workspace/routes";
 import {
   grantList,
@@ -444,6 +446,117 @@ describe("SharePanelModel adding a grant", () => {
     await settle();
 
     expect(model.grantsFor(WHOLE)[0].status.state).toBe("settled");
+  });
+
+  describe("a save answered that the grants changed somewhere else", () => {
+    const GRANTS_MOVED: FetchResult = {
+      ok: false,
+      status: 409,
+      body: {
+        error:
+          "Who this workspace is shared with changed somewhere else, so this change was not saved over it.",
+        reason: "GRANTS_MOVED",
+      },
+    };
+
+    /** A panel over a workspace that holds `read` until the panel's first
+     * save, which finds that another client has stored `changedElsewhere`.
+     * Each later save is stored as it was sent. */
+    function panelWhoseFirstSaveFindsGrantsChanged(
+      read: SharingGrantsDocument,
+      changedElsewhere: SharingGrantsDocument,
+    ): { model: SharePanelModel; requests: RecordedRequest[] } {
+      let stored = read;
+      let isFirstWrite = true;
+      return makeSharePanel((_url, init) => {
+        if (init?.method !== "PUT")
+          return okResult(sharingResponse({ grants: stored }));
+        if (isFirstWrite) {
+          isFirstWrite = false;
+          stored = changedElsewhere;
+          return GRANTS_MOVED;
+        }
+        stored = sentDocument(init);
+        return okResult(sharingResponse({ grants: stored }));
+      });
+    }
+
+    it("reads the grants again and sends its change on top of what another client saved", async () => {
+      // Another client admits carol after this panel read the grants.
+      const { model, requests } = panelWhoseFirstSaveFindsGrantsChanged(
+        grantsDocument({ emails: ["bob@example.com"] }),
+        grantsDocument({ emails: ["bob@example.com", "carol@example.com"] }),
+      );
+      await model.load();
+
+      model.addGrant(WHOLE, "email", "friend@example.com");
+      await settle();
+
+      const writes = grantsWrites(requests);
+      expect(writes).toHaveLength(2);
+      expect(writtenDocument(writes[0]).workspace.emails).toEqual([
+        "bob@example.com",
+        "friend@example.com",
+      ]);
+      expect([...writtenDocument(writes[1]).workspace.emails].sort()).toEqual([
+        "bob@example.com",
+        "carol@example.com",
+        "friend@example.com",
+      ]);
+      expect([...grantValues(model)].sort()).toEqual([
+        "bob@example.com",
+        "carol@example.com",
+        "friend@example.com",
+      ]);
+      expect(model.grantsFor(WHOLE).map((grant) => grant.status.state)).toEqual(
+        ["settled", "settled", "settled"],
+      );
+    });
+
+    it("still takes out a grant it was removing, and keeps what another client added", async () => {
+      const { model, requests } = panelWhoseFirstSaveFindsGrantsChanged(
+        grantsDocument({ emails: ["bob@example.com", "dan@example.com"] }),
+        grantsDocument({
+          emails: ["bob@example.com", "dan@example.com", "carol@example.com"],
+        }),
+      );
+      await model.load();
+      const dan = model
+        .grantsFor(WHOLE)
+        .find((grant) => grant.grantee.value === "dan@example.com");
+      if (dan === undefined) throw new Error("the panel lists no row for dan");
+
+      model.removeGrant(WHOLE, dan.key);
+      await settle();
+
+      const writes = grantsWrites(requests);
+      expect(writes).toHaveLength(2);
+      expect([...writtenDocument(writes[1]).workspace.emails].sort()).toEqual([
+        "bob@example.com",
+        "carol@example.com",
+      ]);
+      expect([...grantValues(model)].sort()).toEqual([
+        "bob@example.com",
+        "carol@example.com",
+      ]);
+    });
+
+    it("gives up after the limit of saves built again, and offers the row's retry", async () => {
+      const { model, requests } = makeSharePanel((_url, init) =>
+        init?.method === "PUT"
+          ? GRANTS_MOVED
+          : okResult(sharingResponse({ grants: grantsDocument() })),
+      );
+      await model.load();
+
+      model.addGrant(WHOLE, "email", "friend@example.com");
+      await settle();
+
+      expect(grantsWrites(requests)).toHaveLength(REWRITE_LIMIT + 1);
+      expect(failureMessageOf(model.grantsFor(WHOLE)[0])).toBe(
+        "Who this workspace is shared with kept changing somewhere else, so this change wasn't saved. *Try again.*",
+      );
+    });
   });
 
   it("saves a grant on the app target it was added to", async () => {
@@ -4456,5 +4569,87 @@ describe("SharePanelModel on a workspace that serves the sharing routes", () => 
     expect(model.loadStatus).toBe("ready");
     expect(model.appTargets).toEqual(["web", "docs"]);
     expect(grantValues(model, "web")).toEqual(["dev@example.com"]);
+  });
+
+  it("takes an entry Imbue Cloud refused back out of a workspace that had already stored it", async () => {
+    const refusal = {
+      scope: "workspace",
+      kind: "email_domain",
+      value: "example.com",
+      message:
+        "example.com cannot be granted permissions because it is a public email provider.",
+    };
+    // A workspace that refuses a save built on another revision of its
+    // grants, and a connector that refuses a domain this client's own rules
+    // let through, once it is pushed.
+    let stored = grantsDocument({ emails: ["friend@example.com"] });
+    let revisionCount = 1;
+    const model = new SharePanelModel(
+      sharePanelOptions({
+        agentId: WORKSPACE,
+        ownerAccountId: "user-owner",
+        platform: platformOverFetch(async (path, init) => {
+          const line = `${init?.method ?? "GET"} ${path}`;
+          const body =
+            typeof init?.body === "string"
+              ? (JSON.parse(init.body) as {
+                  grants: SharingGrantsDocument;
+                  expected_revision?: string;
+                  workspace: SharingGrantList;
+                })
+              : null;
+          if (line === `GET ${SHELL}/api/workspace/status`)
+            return sharingStatus();
+          if (line === `GET ${SHELL}/api/workspace/sharing`)
+            return forwardedResponse({
+              is_shared: true,
+              grants: stored,
+              grants_error: "",
+              grants_revision: `rev-${revisionCount}`,
+            });
+          if (line === `PUT ${SHELL}/api/workspace/sharing/grants` && body) {
+            if (
+              body.expected_revision !== undefined &&
+              body.expected_revision !== `rev-${revisionCount}`
+            )
+              return forwardedResponse(
+                {
+                  detail: "The grants changed after they were read.",
+                  code: "GRANTS_MOVED",
+                  grants: stored,
+                  grants_revision: `rev-${revisionCount}`,
+                },
+                409,
+              );
+            stored = body.grants;
+            revisionCount += 1;
+            return forwardedResponse({
+              grants: stored,
+              grants_revision: `rev-${revisionCount}`,
+            });
+          }
+          if (line === `PUT ${CONNECTOR}/shares/${HOST}/grants` && body)
+            return body.workspace.email_domains.includes("example.com")
+              ? connectorRefusalResponse("grants_refused", {
+                  refusals: [refusal],
+                })
+              : grantsPushed();
+          return forwardedResponse({ detail: "not found" }, 404);
+        }),
+      }),
+    );
+    await model.load();
+    await settle();
+
+    model.addGrant(WHOLE, "email_domain", "example.com");
+    await settle();
+
+    expect(stored).toEqual(grantsDocument({ emails: ["friend@example.com"] }));
+    const refused = model
+      .grantsFor(WHOLE)
+      .find((grant) => grant.grantee.value === "example.com");
+    if (refused === undefined)
+      throw new Error("the panel lists no row for the refused domain");
+    expect(failureMessageOf(refused)).toBe(refusal.message);
   });
 });

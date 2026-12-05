@@ -9,6 +9,7 @@
 // case.
 
 import { describe, expect, it } from "vitest";
+import { REWRITE_LIMIT } from "../../rebuiltWrite";
 import casesDocument from "../../../../record-rewrite-cases.json";
 import { connectorFailureOf } from "../../connector/failure";
 import type { Fetcher, JsonObject } from "../../result";
@@ -22,7 +23,6 @@ import {
   uncheckedSealingKey,
 } from "../lifecycle/fakes.testing";
 import {
-  RECORD_REWRITE_LIMIT,
   SUPPORTED_PAYLOAD_FORMAT,
   SUPPORTED_RECORD_FORMAT,
 } from "./recordChanges";
@@ -234,7 +234,7 @@ describe("the shared cases of the record's read-and-rewrite loop", () => {
   it("were written for the formats and the limit this build has", () => {
     expect(CASES.supported_record_format).toBe(SUPPORTED_RECORD_FORMAT);
     expect(CASES.supported_payload_format).toBe(SUPPORTED_PAYLOAD_FORMAT);
-    expect(CASES.rewrite_limit).toBe(RECORD_REWRITE_LIMIT);
+    expect(CASES.rewrite_limit).toBe(REWRITE_LIMIT);
   });
 
   it.each(CASES.cases)("$name", async (testCase) => {

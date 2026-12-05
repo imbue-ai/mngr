@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from collections.abc import Sequence
 from typing import Any
 from typing import TypeVar
 
@@ -33,6 +34,14 @@ class AccountDocumentRecord(FrozenModel):
     document_format: int = Field(default=1, description="Semantic format of the document")
     deleted_at: str | None = Field(default=None, description="Server tombstone stamp")
     is_dirty: bool = Field(default=False, description="Local changes not yet pushed")
+    dirty_metadata_keys: tuple[str, ...] | None = Field(
+        default=None,
+        description=(
+            "Local-only, read for a dirty row alone: the metadata keys whose values here (or whose absence) were "
+            "chosen on this device and are not yet written to the connector. A write built on a copy the "
+            "connector answered names these and takes every other key from that copy. None is the whole metadata"
+        ),
+    )
 
     def to_wire(self, kind: str, push_revision: int, is_payload_included: bool) -> dict[str, object]:
         """Render the document for a CLI push; the payload key is omitted (server keeps its blob) unless included."""
@@ -68,6 +77,33 @@ def document_record_from_wire(record_type: type[RecordT], wire: Mapping[str, obj
         deleted_at=str(raw_deleted_at) if raw_deleted_at is not None else None,
         is_dirty=False,
     )
+
+
+@pure
+def dirty_metadata_keys_with(record: AccountDocumentRecord, keys: Sequence[str]) -> tuple[str, ...] | None:
+    """The keys a row owes the connector once ``keys`` are changed on this device too."""
+    if not record.is_dirty:
+        return tuple(keys)
+    if record.dirty_metadata_keys is None:
+        return None
+    return (*record.dirty_metadata_keys, *(key for key in keys if key not in record.dirty_metadata_keys))
+
+
+@pure
+def metadata_built_on(record: AccountDocumentRecord, stored_metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """The metadata a dirty row writes over a copy the connector answered: that copy, with the row's own keys.
+
+    A key the row owes and no longer holds is taken out of the copy.
+    """
+    if record.dirty_metadata_keys is None:
+        return dict(record.metadata)
+    built = dict(stored_metadata)
+    for key in record.dirty_metadata_keys:
+        if key in record.metadata:
+            built[key] = record.metadata[key]
+        else:
+            built.pop(key, None)
+    return built
 
 
 class DocumentPullOutcome(FrozenModel):

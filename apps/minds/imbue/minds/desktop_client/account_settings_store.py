@@ -96,8 +96,13 @@ class AccountSettingsStore(AccountDocumentStore[AccountDocumentRecord]):
         # the next push creates it (spec section 7.5); a record the server
         # once acknowledged and no longer holds was removed there, and the
         # defaults return.
+        # The seed owes no key of its own: a document another device stores
+        # in the meantime stands whole over it, as one a pull finds does.
         if record.revision == 0:
-            return record.model_copy_update(to_update(record.field_ref().is_dirty, True))
+            return record.model_copy_update(
+                to_update(record.field_ref().is_dirty, True),
+                to_update(record.field_ref().dirty_metadata_keys, ()),
+            )
         return None
 
     # Reads
@@ -123,9 +128,10 @@ class AccountSettingsStore(AccountDocumentStore[AccountDocumentRecord]):
     def apply_settings_values(self, user_id: str, value_by_key: Mapping[str, object]) -> None:
         """Merge explicitly-chosen setting values into the account's record and mark it for the next push.
 
-        Only the given keys change: keys never chosen stay absent (the
-        carrier's defaults answer them), and keys a newer client wrote are
-        carried through untouched. Raises ``SettingsRecordTooNewError`` for a
+        Only the given keys change, and only they are owed to the connector,
+        so a setting another client changed meanwhile stands: keys never
+        chosen stay absent (the carrier's defaults answer them), and keys a
+        newer client wrote are carried through untouched. Raises ``SettingsRecordTooNewError`` for a
         record this app must not rewrite, and ``SettingValueError`` when the
         merged record does not validate against the carrier: routes validate
         their input shape before calling, so it is the stored record that
@@ -136,14 +142,12 @@ class AccountSettingsStore(AccountDocumentStore[AccountDocumentRecord]):
             existing = self._records_by_user_id.get(user_id, {}).get(SETTINGS_DOCUMENT_ID)
             if existing is not None and self._is_record_too_new(existing):
                 raise self._too_new_error()
-            metadata = dict(existing.metadata) if existing is not None else {}
-            metadata.update(dict(value_by_key))
-            metadata["settings_format"] = SUPPORTED_SETTINGS_FORMAT
+            changed = {**value_by_key, "settings_format": SUPPORTED_SETTINGS_FORMAT}
             try:
-                AccountSettings.model_validate(metadata)
+                AccountSettings.model_validate({**(existing.metadata if existing is not None else {}), **changed})
             except ValidationError as e:
                 raise SettingValueError(f"The settings write for {user_id[:8]} does not validate: {e}") from e
-            self._write_metadata_unlocked(user_id, SETTINGS_DOCUMENT_ID, metadata)
+            self._change_metadata_unlocked(user_id, SETTINGS_DOCUMENT_ID, changed)
 
     def seed_if_absent(self, user_id: str, value_by_key: Mapping[str, object]) -> bool:
         """Create the account's record from migrated values when none exists yet; returns whether it did.

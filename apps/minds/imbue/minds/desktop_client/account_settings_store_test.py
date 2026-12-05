@@ -5,6 +5,7 @@ The push/pull/rebase/tombstone/too-new paths exercised here run in the shared
 documents semantics -- the same ones the connection store's own tests drive.
 """
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -177,7 +178,7 @@ def test_a_write_landing_during_a_push_keeps_its_value_and_is_pushed_by_the_next
     assert refreshed.is_dirty is False
 
 
-def test_a_push_conflict_rebases_once_and_the_local_values_win(tmp_path: Path) -> None:
+def test_a_refused_push_is_built_again_and_the_value_changed_here_wins(tmp_path: Path) -> None:
     user_id = uuid4().hex
     email = f"user-{uuid4().hex}@example.com"
     cli = make_fake_imbue_cloud_cli()
@@ -191,6 +192,78 @@ def test_a_push_conflict_rebases_once_and_the_local_values_win(tmp_path: Path) -
     record = store.get_record(user_id, "default")
     assert record is not None
     assert (record.is_dirty, record.revision) == (False, 4)
+
+
+def test_a_refused_push_keeps_a_setting_another_client_changed_since_the_last_pull(tmp_path: Path) -> None:
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    cli = make_fake_imbue_cloud_cli()
+    _seed_server_settings(cli, email, {"settings_format": 1, "notifications_enabled": True})
+    store = _make_store(tmp_path, cli)
+    store.pull(user_id, email)
+    # Another client turns notifications off, and this device has not pulled since.
+    _seed_server_settings(cli, email, {"settings_format": 1, "notifications_enabled": False}, revision=2)
+
+    store.apply_settings_values(user_id, {"auto_update_workspaces": True})
+    store.push_dirty(user_id, email)
+
+    assert _server_settings_metadata(cli, email) == {
+        "settings_format": 1,
+        "notifications_enabled": False,
+        "auto_update_workspaces": True,
+    }
+    record = store.get_record(user_id, "default")
+    assert record is not None
+    assert (record.is_dirty, record.revision, record.metadata) == (False, 3, _server_settings_metadata(cli, email))
+
+
+def test_a_seed_refused_for_a_document_stored_meanwhile_gives_way_to_it_whole(tmp_path: Path) -> None:
+    """Spec 7.5: an existing server document wins over the migration seed, also when it appears between this
+    device's pull and its push."""
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    cli = make_fake_imbue_cloud_cli()
+    store = _make_store(tmp_path, cli)
+    store.seed_if_absent(user_id, {"update_window_start_hour": 22, "update_window_end_hour": 6})
+    store.pull(user_id, email)
+    stored_meanwhile: dict[str, object] = {
+        "settings_format": 1,
+        "update_window_start_hour": 1,
+        "update_window_end_hour": 7,
+    }
+    _seed_server_settings(cli, email, stored_meanwhile)
+
+    store.push_dirty(user_id, email)
+
+    assert _server_settings_metadata(cli, email) == stored_meanwhile
+    assert cli.sync_documents_by_email[email][SETTINGS_DOCUMENT_KIND]["default"]["revision"] == 1
+    record = store.get_record(user_id, "default")
+    assert record is not None
+    assert (record.is_dirty, record.revision, record.metadata) == (False, 1, stored_meanwhile)
+
+
+def test_a_dirty_row_of_an_earlier_build_is_written_whole(tmp_path: Path) -> None:
+    """A row that names no key it owes was left dirty by a build that kept none, and owes all it holds."""
+    user_id = uuid4().hex
+    email = f"user-{uuid4().hex}@example.com"
+    cli = make_fake_imbue_cloud_cli()
+    _seed_server_settings(cli, email, {"settings_format": 1, "notifications_enabled": True}, revision=2)
+    replica = tmp_path / "data" / "account_documents" / SETTINGS_DOCUMENT_KIND / f"{user_id}.json"
+    replica.parent.mkdir(parents=True)
+    row_of_an_earlier_build = {
+        "doc_id": "default",
+        "metadata": {"settings_format": 1, "auto_update_workspaces": True},
+        "state": "active",
+        "revision": 1,
+        "document_format": 1,
+        "is_dirty": True,
+    }
+    replica.write_text(json.dumps({"documents": [row_of_an_earlier_build]}))
+    store = _make_store(tmp_path, cli)
+
+    store.push_dirty(user_id, email)
+
+    assert _server_settings_metadata(cli, email) == {"settings_format": 1, "auto_update_workspaces": True}
 
 
 def test_pull_takes_another_devices_document_and_replaces_a_clean_seed(tmp_path: Path) -> None:

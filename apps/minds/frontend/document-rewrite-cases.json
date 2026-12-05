@@ -1,0 +1,700 @@
+{
+  "about": [
+    "The cases of the loop by which a client writes an account's settings document: it applies a change to the",
+    "document it read and sends the result at the next revision, and when the connector refuses that because the",
+    "document moved, builds the write again on the document the refusal answered. account-settings-cases.json",
+    "holds what a stored document resolves to and what a single change writes; these hold every request of a",
+    "whole exchange. The web runs them through frontend/src/platform/web/account/settingsDocument.ts and the",
+    "desktop through imbue/minds/desktop_client/account_settings_store.py, each over its fake of the connector,",
+    "which accepts a write only at the stored revision plus one and answers a refusal with the document it stores.",
+    "'read' is the settings document the client read before the change, its 'revision' and its 'metadata', or",
+    "null where the account has none. 'change' is the change asked for, as the settings page sends it.",
+    "'answers' are the connector's answers to the client's writes, in order: 'accepted', or 'refused_with' and the",
+    "document another client stored meanwhile, which is the document the refusal answers. A document is of",
+    "'document_format' 1 unless it says otherwise.",
+    "'expect.writes' is every write the client sends, in order, each by its 'revision' and its 'metadata'.",
+    "'expect.outcome' is how the exchange ends: STORED (the last write was accepted), NOTHING_TO_WRITE (a document",
+    "the connector answered already holds what the change asks for), CONFLICT (the document was still moving",
+    "after the limit of rebuilt writes) and SETTINGS_TOO_NEW (the document, or the settings in it, is of a format",
+    "above what the client knows). 'expect.stored' is the document the connector holds once the exchange has ended.",
+    "The web answers the outcome to whatever asked for the change. The desktop's store is told of a change and",
+    "answers nobody: it holds the stored document once the exchange has ended as STORED or NOTHING_TO_WRITE, still",
+    "owes the document a change that ended as CONFLICT, and gives up one that ended as SETTINGS_TOO_NEW when it",
+    "next reads the account's documents."
+  ],
+  "supported_settings_format": 1,
+  "supported_document_format": 1,
+  "rewrite_limit": 3,
+  "cases": [
+    {
+      "name": "first_write_names_the_change_at_the_next_revision",
+      "about": "The write holds the document as read with the change's fields, at the revision after the one read.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1,
+          "notifications_enabled": false
+        }
+      },
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 4,
+          "metadata": {
+            "settings_format": 1,
+            "notifications_enabled": false,
+            "auto_update_workspaces": true
+          }
+        }
+      }
+    },
+    {
+      "name": "first_write_for_an_account_with_no_document",
+      "about": "An account's first document holds the change's fields and the format, at revision 1.",
+      "read": null,
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 1,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 1,
+          "metadata": {
+            "settings_format": 1,
+            "auto_update_workspaces": true
+          }
+        }
+      }
+    },
+    {
+      "name": "refused_change_keeps_a_setting_another_client_changed",
+      "about": "The write built again takes every field the change does not name from the document the refusal answered.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1,
+          "notifications_enabled": true
+        }
+      },
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": true,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 5,
+          "metadata": {
+            "settings_format": 1,
+            "notifications_enabled": false,
+            "auto_update_workspaces": true
+          }
+        }
+      }
+    },
+    {
+      "name": "refused_change_wins_the_setting_both_clients_changed",
+      "about": "A field the change names is written over what another client stored for it meanwhile.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1
+        }
+      },
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": false,
+              "update_window_start_hour": 1,
+              "update_window_end_hour": 7
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true,
+              "update_window_start_hour": 1,
+              "update_window_end_hour": 7
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 5,
+          "metadata": {
+            "settings_format": 1,
+            "auto_update_workspaces": true,
+            "update_window_start_hour": 1,
+            "update_window_end_hour": 7
+          }
+        }
+      }
+    },
+    {
+      "name": "refused_change_of_the_update_window_writes_both_of_its_hours",
+      "about": "The two hours of the window are named together, so one built again holds neither of another client's.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1,
+          "update_window_start_hour": 2,
+          "update_window_end_hour": 5
+        }
+      },
+      "change": {
+        "update_window_start_hour": 22,
+        "update_window_end_hour": 6
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "update_window_start_hour": 1,
+              "update_window_end_hour": 7,
+              "auto_update_prompt_decision": "accepted"
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "update_window_start_hour": 22,
+              "update_window_end_hour": 6
+            }
+          },
+          {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "update_window_start_hour": 22,
+              "update_window_end_hour": 6,
+              "auto_update_prompt_decision": "accepted"
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 5,
+          "metadata": {
+            "settings_format": 1,
+            "update_window_start_hour": 22,
+            "update_window_end_hour": 6,
+            "auto_update_prompt_decision": "accepted"
+          }
+        }
+      }
+    },
+    {
+      "name": "refused_change_keeps_a_field_no_client_knows",
+      "about": "A field of the answered document that neither implementation knows is another client's, and stays.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1
+        }
+      },
+      "change": {
+        "notifications_enabled": false
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "from_a_later_client": {
+                "kept": [
+                  1,
+                  "two"
+                ]
+              }
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          },
+          {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "from_a_later_client": {
+                "kept": [
+                  1,
+                  "two"
+                ]
+              },
+              "notifications_enabled": false
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 5,
+          "metadata": {
+            "settings_format": 1,
+            "from_a_later_client": {
+              "kept": [
+                1,
+                "two"
+              ]
+            },
+            "notifications_enabled": false
+          }
+        }
+      }
+    },
+    {
+      "name": "refused_change_the_other_client_already_made_is_not_sent_again",
+      "about": "A write built again on a document that already holds the change would change nothing, and is not sent.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1,
+          "notifications_enabled": true
+        }
+      },
+      "change": {
+        "notifications_enabled": false
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        ],
+        "outcome": "NOTHING_TO_WRITE",
+        "stored": {
+          "revision": 4,
+          "metadata": {
+            "settings_format": 1,
+            "notifications_enabled": false
+          }
+        }
+      }
+    },
+    {
+      "name": "first_document_refused_for_one_stored_meanwhile_is_built_on_it",
+      "about": "Two clients write an account's first document at once: the second is built again on the first's.",
+      "read": null,
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 1,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 1,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 2,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 2,
+          "metadata": {
+            "settings_format": 1,
+            "notifications_enabled": false,
+            "auto_update_workspaces": true
+          }
+        }
+      }
+    },
+    {
+      "name": "third_rebuilt_write_is_the_last_one_sent",
+      "about": "A write refused three times is built a third time, and that one is accepted.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1
+        }
+      },
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": true
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "revision": 6,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        },
+        "accepted"
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 6,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": true,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 7,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "STORED",
+        "stored": {
+          "revision": 7,
+          "metadata": {
+            "settings_format": 1,
+            "notifications_enabled": false,
+            "auto_update_workspaces": true
+          }
+        }
+      }
+    },
+    {
+      "name": "document_that_keeps_moving_is_given_up",
+      "about": "After the limit of rebuilt writes the change is not written, and what another client stored last stands.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1
+        }
+      },
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": true
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "revision": 6,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false
+            }
+          }
+        },
+        {
+          "refused_with": {
+            "revision": 7,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": true
+            }
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 5,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 6,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": true,
+              "auto_update_workspaces": true
+            }
+          },
+          {
+            "revision": 7,
+            "metadata": {
+              "settings_format": 1,
+              "notifications_enabled": false,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "CONFLICT",
+        "stored": {
+          "revision": 7,
+          "metadata": {
+            "settings_format": 1,
+            "notifications_enabled": true
+          }
+        }
+      }
+    },
+    {
+      "name": "refused_change_stops_at_settings_of_a_newer_format",
+      "about": "A document a newer client gave a settings format this one does not know is never written over.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1
+        }
+      },
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 2,
+              "auto_update_workspaces": false
+            }
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "SETTINGS_TOO_NEW",
+        "stored": {
+          "revision": 4,
+          "metadata": {
+            "settings_format": 2,
+            "auto_update_workspaces": false
+          }
+        }
+      }
+    },
+    {
+      "name": "refused_change_stops_at_a_document_of_a_newer_format",
+      "about": "A document a newer client stored at a document format this one does not know is never written over.",
+      "read": {
+        "revision": 3,
+        "metadata": {
+          "settings_format": 1
+        }
+      },
+      "change": {
+        "auto_update_workspaces": true
+      },
+      "answers": [
+        {
+          "refused_with": {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": false
+            },
+            "document_format": 2
+          }
+        }
+      ],
+      "expect": {
+        "writes": [
+          {
+            "revision": 4,
+            "metadata": {
+              "settings_format": 1,
+              "auto_update_workspaces": true
+            }
+          }
+        ],
+        "outcome": "SETTINGS_TOO_NEW",
+        "stored": {
+          "revision": 4,
+          "metadata": {
+            "settings_format": 1,
+            "auto_update_workspaces": false
+          },
+          "document_format": 2
+        }
+      }
+    }
+  ]
+}

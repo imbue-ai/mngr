@@ -26,6 +26,7 @@
 // `record-write-cases.json` at the front end's root holds the cases both
 // implementations are tested against.
 
+import { ended, moved, writeRebuildingOnRefusal } from "../../rebuiltWrite";
 import type { JsonObject } from "../../result";
 import { repositoryOfEnv } from "../../workspace/resticEnv";
 import type { RecordSecrets } from "./recordSecrets";
@@ -36,10 +37,6 @@ export const SUPPORTED_RECORD_FORMAT = 1;
 /** The newest format of the encrypted part this build understands. Format 2
  * added `host_access`; a payload without it is still written as format 1. */
 export const SUPPORTED_PAYLOAD_FORMAT = 2;
-
-/** How many times a refused write is built again from the record the refusal
- * answered. */
-export const RECORD_REWRITE_LIMIT = 3;
 
 export const RECORD_TOO_NEW_MESSAGE =
   "This workspace was managed by a newer version of Imbue Studio; reload the page to manage it.";
@@ -279,7 +276,7 @@ export class RecordConflictError extends Error {}
  * is a defect in the caller, never something a user did. */
 export class UnknownRecordChangeError extends Error {}
 
-function isJsonEqual(left: unknown, right: unknown): boolean {
+export function isJsonEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) || Array.isArray(right)) {
     return (
@@ -596,7 +593,7 @@ export function planRecordWrite(
  * and answers null for a record with none. `sendWrite` sends one request.
  *
  * Throws `RecordConflictError` when the record is still moving after
- * `RECORD_REWRITE_LIMIT` rebuilt writes. */
+ * `REWRITE_LIMIT` rebuilt writes. */
 export async function applyRecordChange<StoredRecord extends JsonObject>(
   agentId: string,
   storedRecord: StoredRecord | null,
@@ -609,30 +606,34 @@ export async function applyRecordChange<StoredRecord extends JsonObject>(
   ) =>
     RecordWriteAnswer<StoredRecord> | Promise<RecordWriteAnswer<StoredRecord>>,
 ): Promise<RecordWriteOutcome<StoredRecord>> {
-  let current = storedRecord;
-  for (let attempt = 0; attempt <= RECORD_REWRITE_LIMIT; attempt++) {
-    const secrets = current !== null ? await readSecrets(current) : null;
-    const write = planRecordWrite(agentId, current, secrets, change);
-    if (!write.isNeeded) {
-      return {
-        storedRecord: current,
-        isStoredRecordAnswered: attempt > 0,
-        writtenSecrets: null,
-        writeCount: 0,
-      };
-    }
-    const answer = await sendWrite(write);
-    if (answer.kind === "STORED") {
-      return {
+  return writeRebuildingOnRefusal<
+    StoredRecord | null,
+    RecordWriteOutcome<StoredRecord>
+  >(
+    storedRecord,
+    async (current, refusalCount) => {
+      const secrets = current !== null ? await readSecrets(current) : null;
+      const write = planRecordWrite(agentId, current, secrets, change);
+      if (!write.isNeeded)
+        return ended({
+          storedRecord: current,
+          isStoredRecordAnswered: refusalCount > 0,
+          writtenSecrets: null,
+          writeCount: 0,
+        });
+      const answer = await sendWrite(write);
+      if (answer.kind !== "STORED") return moved(answer.storedRecord);
+      return ended({
         storedRecord: answer.record,
         isStoredRecordAnswered: true,
         writtenSecrets: write.secrets,
         writeCount: 1,
-      };
-    }
-    current = answer.storedRecord;
-  }
-  throw new RecordConflictError(
-    `The record of ${agentId} kept changing while it was written; the change was not saved`,
+      });
+    },
+    () => {
+      throw new RecordConflictError(
+        `The record of ${agentId} kept changing while it was written; the change was not saved`,
+      );
+    },
   );
 }

@@ -676,7 +676,7 @@ describe("AccountsDetailModel notification preferences", () => {
     );
   }
 
-  it("loads each listed account's channels beside its plan, and writes the email switch with the in-app one as it was read", async () => {
+  it("loads each listed account's channels beside its plan, and writes the email switch alone, so the connector keeps the in-app one", async () => {
     const calls: { url: string; method: string; body: unknown }[] = [];
     let channels = { email_enabled: true, in_app_enabled: false };
     const model = new AccountsDetailModel(
@@ -686,7 +686,9 @@ describe("AccountsDetailModel notification preferences", () => {
         calls.push({ url, method: init?.method ?? "GET", body });
         if (url !== PREFERENCES_URL)
           return jsonResponse({ plan_view: null, trim_status: null });
-        if (init?.method === "PUT") channels = body as typeof channels;
+        // As the connector does, a channel the write leaves out is kept.
+        if (init?.method === "PUT")
+          channels = { ...channels, ...(body as Partial<typeof channels>) };
         return forwardedResponse(channels);
       }),
       () => {},
@@ -710,7 +712,7 @@ describe("AccountsDetailModel notification preferences", () => {
       {
         url: PREFERENCES_URL,
         method: "PUT",
-        body: { email_enabled: false, in_app_enabled: false },
+        body: { email_enabled: false },
       },
     ]);
     expect(model.notificationPreferencesFor(ACCOUNT.user_id).channels).toEqual({
@@ -1081,8 +1083,8 @@ describe("AccountsDetailModel notification preferences", () => {
     );
 
     expect(written).toEqual([
-      { email_enabled: false, in_app_enabled: true },
-      { email_enabled: false, in_app_enabled: true },
+      { email_enabled: false },
+      { email_enabled: false },
     ]);
     expect(model.actionError).toBeNull();
     expect(model.actionErrorRetry).toBeNull();

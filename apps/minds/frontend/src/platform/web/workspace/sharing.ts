@@ -92,9 +92,9 @@ export function createWebSharing(
     readiness: () => Promise.resolve(managedFromDesktop(PUBLISHING_SENTENCE)),
     publish: () => Promise.resolve(managedFromDesktop(PUBLISHING_SENTENCE)),
     unpublish: () => Promise.resolve(managedFromDesktop(PUBLISHING_SENTENCE)),
-    putGrants: (subject, grants) =>
+    putGrants: (subject, grants, builtOn) =>
       routeOnly<unknown>(subject.workspaceId, "sharing.grants.write", {
-        route: () => shared.saveGrants(withDomains(subject), grants),
+        route: () => shared.saveGrants(withDomains(subject), grants, builtOn),
         newerWorkspace: () =>
           newerWorkspaceSharingFailure(routes.gettingCurrent),
         notReached: unreachable,

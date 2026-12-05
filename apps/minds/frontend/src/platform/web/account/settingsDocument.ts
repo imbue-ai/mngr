@@ -22,6 +22,8 @@ import type {
 import type { AccountSettingsDocument } from "../../account/settingsDocument";
 import { connectorResult, createConnectorApi } from "../../connector/api";
 import { connectorFailureOf } from "../../connector/failure";
+import { ended, moved, writeRebuildingOnRefusal } from "../../rebuiltWrite";
+import { isJsonEqual } from "./recordChanges";
 import type {
   ClientResult,
   Fetcher,
@@ -70,9 +72,6 @@ const SWITCH_FIELDS: readonly (keyof AccountSettingsWrite)[] = [
   "auto_update_workspaces",
   "notifications_enabled",
 ];
-/** How many times a refused write is built again on the document the refusal
- * answered. */
-const REWRITE_LIMIT = 3;
 
 const HTTP_BAD_REQUEST = 400;
 const HTTP_CONFLICT = 409;
@@ -339,81 +338,99 @@ export function createWebSettingsDocument(
         );
       const read = await stored();
       if (!read.ok) return read;
-      let current = read.body;
-      for (let attempt = 0; attempt <= REWRITE_LIMIT; attempt++) {
-        const existing = metadataOf(current);
-        const format = existing?.["settings_format"];
-        if (isWholeNumber(format) && format > SUPPORTED_SETTINGS_FORMAT)
-          return savedByNewerClient(
-            `The stored settings record is format ${format}.`,
-          );
-        const documentFormat =
-          current?.document_format ?? SUPPORTED_DOCUMENT_FORMAT;
-        if (documentFormat > SUPPORTED_DOCUMENT_FORMAT)
-          return savedByNewerClient(
-            `The stored settings document is format ${documentFormat}.`,
-          );
-        // Only the fields the write names land: a setting never chosen stays
-        // absent from the document, which is what "never chosen" means to it.
-        const metadata = {
-          ...(existing ?? {}),
-          ...named,
-          settings_format: SUPPORTED_SETTINGS_FORMAT,
-        };
-        // Written, such a document would resolve to the defaults, and the
-        // change with them.
-        if (settingsHeldBy(metadata) === null)
-          return refusal(
-            HTTP_CONFLICT,
-            "These settings hold a value this version of Imbue Studio cannot read, so the change was not saved.",
-            "SETTINGS_UNREADABLE",
-          );
-        const now = new Date().toISOString();
-        const written = await connectorResult(
-          api.PUT("/sync/documents/{kind}/{doc_id}", {
-            params: {
-              path: { kind: SETTINGS_KIND, doc_id: SETTINGS_DOCUMENT_ID },
-            },
-            // The stamps are the connector's own; it ignores what a request
-            // sends for them. The payload is left out, which keeps it.
-            body: {
-              kind: SETTINGS_KIND,
-              doc_id: SETTINGS_DOCUMENT_ID,
-              document_format: SUPPORTED_DOCUMENT_FORMAT,
-              revision: (current?.revision ?? 0) + 1,
-              state: ACTIVE_STATE,
-              metadata,
-              created_at: current?.created_at ?? now,
-              updated_at: now,
-            },
-          }),
-        );
-        if (written.ok)
-          return {
-            ok: true,
-            status: written.status,
-            body: asWritten(written.body.metadata),
+      return writeRebuildingOnRefusal<AccountDocument | null, RequestResult>(
+        read.body,
+        async (current, refusalCount) => {
+          const existing = metadataOf(current);
+          const format = existing?.["settings_format"];
+          if (isWholeNumber(format) && format > SUPPORTED_SETTINGS_FORMAT)
+            return ended(
+              savedByNewerClient(
+                `The stored settings record is format ${format}.`,
+              ),
+            );
+          const documentFormat =
+            current?.document_format ?? SUPPORTED_DOCUMENT_FORMAT;
+          if (documentFormat > SUPPORTED_DOCUMENT_FORMAT)
+            return ended(
+              savedByNewerClient(
+                `The stored settings document is format ${documentFormat}.`,
+              ),
+            );
+          // Only the fields the write names land: a setting never chosen
+          // stays absent from the document, which is what "never chosen"
+          // means to it.
+          const metadata = {
+            ...(existing ?? {}),
+            ...named,
+            settings_format: SUPPORTED_SETTINGS_FORMAT,
           };
-        const failure = connectorFailureOf(written);
-        if (
-          written.status === HTTP_CONFLICT &&
-          failure.code === DOCUMENT_FORMAT_TOO_NEW_CODE
-        )
-          return savedByNewerClient(failure.message);
-        const answered = failure.fields["stored"];
-        if (
-          written.status !== HTTP_CONFLICT ||
-          failure.code !== REVISION_CONFLICT_CODE ||
-          answered === null ||
-          typeof answered !== "object"
-        )
-          return written;
-        current = answered as AccountDocument;
-      }
-      return refusal(
-        HTTP_CONFLICT,
-        "Your settings kept changing while they were saved; the change was not saved. Try again.",
-        "CONFLICT",
+          // Written, such a document would resolve to the defaults, and the
+          // change with them.
+          if (settingsHeldBy(metadata) === null)
+            return ended(
+              refusal(
+                HTTP_CONFLICT,
+                "These settings hold a value this version of Imbue Studio cannot read, so the change was not saved.",
+                "SETTINGS_UNREADABLE",
+              ),
+            );
+          // Another client made the same change meanwhile: a write built
+          // again on its document would change nothing, and is not sent.
+          if (
+            refusalCount > 0 &&
+            existing !== null &&
+            isJsonEqual(metadata, existing)
+          )
+            return ended({ ok: true, status: 200, body: asWritten(existing) });
+          const now = new Date().toISOString();
+          const written = await connectorResult(
+            api.PUT("/sync/documents/{kind}/{doc_id}", {
+              params: {
+                path: { kind: SETTINGS_KIND, doc_id: SETTINGS_DOCUMENT_ID },
+              },
+              // The stamps are the connector's own; it ignores what a request
+              // sends for them. The payload is left out, which keeps it.
+              body: {
+                kind: SETTINGS_KIND,
+                doc_id: SETTINGS_DOCUMENT_ID,
+                document_format: SUPPORTED_DOCUMENT_FORMAT,
+                revision: (current?.revision ?? 0) + 1,
+                state: ACTIVE_STATE,
+                metadata,
+                created_at: current?.created_at ?? now,
+                updated_at: now,
+              },
+            }),
+          );
+          if (written.ok)
+            return ended({
+              ok: true,
+              status: written.status,
+              body: asWritten(written.body.metadata),
+            });
+          const failure = connectorFailureOf(written);
+          if (
+            written.status === HTTP_CONFLICT &&
+            failure.code === DOCUMENT_FORMAT_TOO_NEW_CODE
+          )
+            return ended(savedByNewerClient(failure.message));
+          const answered = failure.fields["stored"];
+          if (
+            written.status !== HTTP_CONFLICT ||
+            failure.code !== REVISION_CONFLICT_CODE ||
+            answered === null ||
+            typeof answered !== "object"
+          )
+            return ended(written);
+          return moved(answered as AccountDocument);
+        },
+        () =>
+          refusal(
+            HTTP_CONFLICT,
+            "Your settings kept changing while they were saved; the change was not saved. Try again.",
+            "CONFLICT",
+          ),
       );
     },
   };

@@ -86,6 +86,7 @@ const KEY_NOT_CURRENT_MESSAGE =
   "The account's key is no longer the one this page holds, so this workspace's secrets were not saved.";
 const REFUSED_STATUS = 409;
 const RECORD_FORMAT_TOO_NEW_CODE = "record_format_too_new";
+const REVISION_CONFLICT_CODE = "revision_conflict";
 const KEY_NOT_CURRENT_CODE = "key_not_current";
 const MASTER_PASSWORD_REQUIRED_CODE = "master_password_required";
 
@@ -346,7 +347,12 @@ export function createWebWorkspaceRecords(
     if (refusal.code === MASTER_PASSWORD_REQUIRED_CODE)
       throw new MasterPasswordRequiredError(refusal.message);
     const stored = refusal.fields["stored"];
-    if (refusal.code !== null || !isJsonObject(stored))
+    // CLEANUP: a connector from before it named this refusal sends no code
+    // with it. Drop the `null` reading once every tier's connector names
+    // `revision_conflict` for a record, as it does for a document.
+    const isRecordMoved =
+      refusal.code === REVISION_CONFLICT_CODE || refusal.code === null;
+    if (!isRecordMoved || !isJsonObject(stored))
       throw new RequestFailedError(result);
     return { kind: "REFUSED", storedRecord: stored as WorkspaceRecord };
   }

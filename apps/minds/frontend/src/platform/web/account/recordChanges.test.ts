@@ -6,11 +6,11 @@
 // this one lacks.
 
 import { describe, expect, it } from "vitest";
+import { REWRITE_LIMIT } from "../../rebuiltWrite";
 import casesDocument from "../../../../record-write-cases.json";
 import type { JsonObject } from "../../result";
 import { CLAIMED_ANSWER_KEY_LINE } from "../fakeConnector.testing";
 import {
-  RECORD_REWRITE_LIMIT,
   RECORD_SECRETS_ACTION_KINDS,
   RecordChangeError,
   RecordConflictError,
@@ -147,7 +147,7 @@ describe("the shared cases of the record's write rules", () => {
   it("were written for the formats and the limit this build has", () => {
     expect(CASES.supported_record_format).toBe(SUPPORTED_RECORD_FORMAT);
     expect(CASES.supported_payload_format).toBe(SUPPORTED_PAYLOAD_FORMAT);
-    expect(CASES.rewrite_limit).toBe(RECORD_REWRITE_LIMIT);
+    expect(CASES.rewrite_limit).toBe(REWRITE_LIMIT);
   });
 
   it("use exactly the actions on the encrypted part that this build applies", () => {

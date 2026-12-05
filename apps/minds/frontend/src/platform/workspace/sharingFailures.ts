@@ -10,6 +10,7 @@ import {
   connectorReadFailureKindOf,
 } from "../connector/failure";
 import type { ConnectorReadFailureKind } from "../connector/failure";
+import type { SharingGrantsDocument } from "../../models/workspaceOptions";
 import type { ClientResult, RequestOutcome, RequestResult } from "../result";
 import { newerWorkspaceFailure } from "./refusals";
 import type { GettingCurrent, WorkspaceRoutes } from "./routes";
@@ -45,6 +46,9 @@ export type SharingFailureReason =
   | "WRITE_FAILED"
   // The grants name entries that must not be granted.
   | "GRANTS_REFUSED"
+  // The grants changed after the ones a save was built on were read, so the
+  // save was not written over them.
+  | "GRANTS_MOVED"
   // The workspace has no address on the web.
   | "NOT_PUBLISHED"
   // The workspace's template predates visiting agents.
@@ -94,14 +98,21 @@ export async function unlessNewerWorkspace(
 }
 
 /** A save refused for the entries it carries, each named so the panel can
- * mark its row. */
+ * mark its row. `written` is the grants the workspace stored before the
+ * refusal came, which the caller's next save is built on; null for a refusal
+ * that wrote nothing. */
 export function grantsRefusedFailure(
   refusals: readonly GrantRefusal[],
+  written: SharingGrantsDocument | null,
 ): SharingFailure {
   return {
     ok: false,
     status: GRANTS_REFUSED_STATUS,
-    body: { error: "grant_refused", refusals },
+    body: {
+      error: "grant_refused",
+      refusals,
+      ...(written === null ? {} : { grants: written }),
+    },
   };
 }
 

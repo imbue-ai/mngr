@@ -8,7 +8,8 @@ follows:
 1. A write is a change applied to the record as stored.
 2. A write the connector refuses because the record moved is built again, from
    the same change and the record the refusal answered, a bounded number of
-   times. What was built before the refusal is never sent again.
+   times (``rebuilt_write.py``). What was built before the refusal is never
+   sent again.
 3. A field of the encrypted part is set or moved only by an action that
    means it (:class:`RecordSecretsActionKind`). No action removes backup
    credentials outright: the ones taken out of use move to
@@ -49,6 +50,10 @@ from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.backup_env_store import repository_of_env
+from imbue.minds.desktop_client.rebuilt_write import MovedCopy
+from imbue.minds.desktop_client.rebuilt_write import WriteEnded
+from imbue.minds.desktop_client.rebuilt_write import write_rebuilding_on_refusal
+from imbue.minds.errors import StoredCopyKeptMovingError
 from imbue.minds.errors import WorkspaceRecordChangeError
 from imbue.minds.errors import WorkspaceRecordConflictError
 from imbue.minds.errors import WorkspaceRecordPayloadTooNewError
@@ -58,9 +63,6 @@ from imbue.mngr_imbue_cloud.wire_types import SUPPORTED_RECORD_FORMAT
 # The newest format of the encrypted part this app understands. Format 2 added
 # ``host_access``; a payload without it is still written as format 1.
 SUPPORTED_PAYLOAD_FORMAT: Final[int] = 2
-
-# How many times a refused write is built again from the record the refusal answered.
-RECORD_REWRITE_LIMIT: Final[int] = 3
 
 RECORD_TOO_NEW_MESSAGE: Final[str] = (
     "This workspace was managed by a newer version of the app; update the app to manage it."
@@ -377,6 +379,31 @@ def plan_record_write(
     )
 
 
+def _attempt_record_write(
+    agent_id: str,
+    change: RecordChange,
+    read_secrets: Callable[[Mapping[str, Any]], Mapping[str, Any] | None],
+    send_write: Callable[[RecordWrite], Mapping[str, Any] | RecordWriteRefusal],
+    # The record the write is built on, and how many writes were refused before this one.
+    current: dict[str, Any] | None,
+    refusal_count: int,
+) -> WriteEnded[RecordWriteOutcome] | MovedCopy[dict[str, Any] | None]:
+    """Build one write of ``change`` on ``current`` and send it."""
+    write = plan_record_write(agent_id, current, read_secrets(current) if current is not None else None, change)
+    if not write.is_needed:
+        return WriteEnded(
+            result=RecordWriteOutcome(
+                stored_record=current, is_stored_record_answered=refusal_count > 0, write_count=0
+            )
+        )
+    answer = send_write(write)
+    if isinstance(answer, RecordWriteRefusal):
+        return MovedCopy(stored=answer.stored_record)
+    return WriteEnded(
+        result=RecordWriteOutcome(stored_record=dict(answer), is_stored_record_answered=True, write_count=1)
+    )
+
+
 def apply_record_change(
     agent_id: str,
     stored_record: Mapping[str, Any] | None,
@@ -389,17 +416,16 @@ def apply_record_change(
     """Apply ``change`` to the stored record, building the write again each time the connector refuses it.
 
     Raises ``WorkspaceRecordConflictError`` when the record is still moving
-    after ``RECORD_REWRITE_LIMIT`` rebuilt writes.
+    after ``REWRITE_LIMIT`` rebuilt writes.
     """
-    current = dict(stored_record) if stored_record is not None else None
-    for attempt_idx in range(RECORD_REWRITE_LIMIT + 1):
-        write = plan_record_write(agent_id, current, read_secrets(current) if current is not None else None, change)
-        if not write.is_needed:
-            return RecordWriteOutcome(stored_record=current, is_stored_record_answered=attempt_idx > 0, write_count=0)
-        answer = send_write(write)
-        if not isinstance(answer, RecordWriteRefusal):
-            return RecordWriteOutcome(stored_record=dict(answer), is_stored_record_answered=True, write_count=1)
-        current = answer.stored_record
-    raise WorkspaceRecordConflictError(
-        f"The record of {agent_id} kept changing while it was written; the change was not saved"
-    )
+    try:
+        return write_rebuilding_on_refusal(
+            dict(stored_record) if stored_record is not None else None,
+            lambda current, refusal_count: _attempt_record_write(
+                agent_id, change, read_secrets, send_write, current, refusal_count
+            ),
+        )
+    except StoredCopyKeptMovingError as e:
+        raise WorkspaceRecordConflictError(
+            f"The record of {agent_id} kept changing while it was written; the change was not saved"
+        ) from e

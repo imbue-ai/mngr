@@ -1658,14 +1658,19 @@ describe("a workspace the web can act on", () => {
         workspace: { ...emptyList, email_domains: ["gmail.com"] },
         services: {},
       },
+      null,
     );
     expect(refused.ok).toBe(false);
     expect(world.connector.pushedGrants.size).toBe(0);
 
-    const saved = await browser.platform.workspace.sharing.putGrants(subject, {
-      workspace: { ...emptyList, emails: ["carol@example.org"] },
-      services: {},
-    });
+    const saved = await browser.platform.workspace.sharing.putGrants(
+      subject,
+      {
+        workspace: { ...emptyList, emails: ["carol@example.org"] },
+        services: {},
+      },
+      null,
+    );
 
     expect(saved).toMatchObject({ ok: true });
     expect(world.shell.grants).toMatchObject({

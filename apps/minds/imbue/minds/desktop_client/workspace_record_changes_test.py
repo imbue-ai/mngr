@@ -6,8 +6,8 @@ from typing import Final
 
 import pytest
 
+from imbue.minds.desktop_client.rebuilt_write import REWRITE_LIMIT
 from imbue.minds.desktop_client.workspace_record_changes import AccountKeyState
-from imbue.minds.desktop_client.workspace_record_changes import RECORD_REWRITE_LIMIT
 from imbue.minds.desktop_client.workspace_record_changes import RecordChange
 from imbue.minds.desktop_client.workspace_record_changes import RecordFieldsChange
 from imbue.minds.desktop_client.workspace_record_changes import RecordSecretsAction
@@ -77,7 +77,7 @@ def _run_case(case: Mapping[str, Any]) -> dict[str, Any]:
 def test_the_shared_cases_were_written_for_the_formats_and_limit_this_app_has() -> None:
     assert _CASES_DOCUMENT["supported_record_format"] == SUPPORTED_RECORD_FORMAT
     assert _CASES_DOCUMENT["supported_payload_format"] == SUPPORTED_PAYLOAD_FORMAT
-    assert _CASES_DOCUMENT["rewrite_limit"] == RECORD_REWRITE_LIMIT
+    assert _CASES_DOCUMENT["rewrite_limit"] == REWRITE_LIMIT
 
 
 def test_the_shared_cases_cover_every_action_on_the_encrypted_part() -> None:

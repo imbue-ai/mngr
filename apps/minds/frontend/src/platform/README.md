@@ -906,7 +906,7 @@ A repository's address is read as the Python reads it (`repositoryOfEnv` in `wor
 An action is added to both implementations and to that file together: `recordChanges.test.ts` runs every case, and fails on one whose action this port has no rule for.
 
 **The cases both implementations run.**
-The account's keys and records are handled twice, here and in the desktop's backend (`imbue/minds/desktop_client`), and four files at the front end's root hold the two to each other.
+The account's keys, records and settings document are handled twice, here and in the desktop's backend (`imbue/minds/desktop_client`), and the files below, at the front end's root, hold the two to each other.
 Each is read by a test here and by a test there.
 
 | File | What its cases hold | Run here by | Run there by |
@@ -914,6 +914,7 @@ Each is read by a test here and by a test there.
 | `secrets-encryption-cases.json` | The key a password derives, the wrapped data key, a record's encrypted part, an SSH key that each implementation wrote for the other to read, the master password (below), a key's check value, and whether a kept key is the account's | `secretbox.test.ts`, `recordSecrets.test.ts`, `masterPasswordCases.test.ts` | `test_secrets_encryption_cases.py` |
 | `record-write-cases.json` | The rules of one write: a stored record, a change, and the one request that must be accepted. Under `sealing_rule`, whether each action on a record's encrypted part is written, by the account's key state and the record's provider | `recordChanges.test.ts` | `workspace_record_changes_test.py` |
 | `record-rewrite-cases.json` | The read-and-rewrite loop: the record read, the change, the connector's answers in order, every request sent, and how the exchange ends | `recordRewriteCases.test.ts`, through `applyChange` and `retire` over the fake connector | `record_rewrite_cases_test.py`, through the record store over its fake connector |
+| `document-rewrite-cases.json` | The same loop for the account's settings document: the document read, the change, the connector's answers in order, every request sent, how the exchange ends, and the document the connector then holds | `documentRewriteCases.test.ts`, through `createWebSettingsDocument` over the fake connector | `document_rewrite_cases_test.py`, through the settings store over its fake connector |
 | `rekey-cases.json` | The request that changes an account's data key: a listing of sealed blobs, the keys held, the request that must be built (with the key it names, a blob that does not open, a destroyed record, and what a set leaves as stored under the default key), and what in the listing stands in the way of a removal | `rekeyCases.test.ts` | `rekey_cases_test.py` |
 | `own-storage-env-cases.json` | Whether a `restic.env` names storage of the user's own or a repository Imbue Cloud made | `platform/workspace/resticEnv.test.ts` | `own_storage_env_cases_test.py` |
 
@@ -930,6 +931,10 @@ The loop's cases cover the first write of a field and of an action, a refusal wh
 The web answers how an exchange ended to whatever asked for the change, and the desktop's store keeps a change it could not write owed for its next sync, which the file's own description spells out.
 
 The rewrite loop's cases are run for an account that has a master password, and each write that carries an encrypted part is checked to name the key it was sealed under, which the cases leave out of what they expect.
+
+Both loops are one function (`rebuiltWrite.ts`, and `rebuilt_write.py` in the backend): a write is built on the copy the client holds, and built again, up to three times, on the copy the connector answers each refusal with.
+The record's write, the settings document's and the entries an account keeps about what is shared with it (`connector/sharedWithMeEntries.ts`) all run through it.
+The settings document's cases cover a refusal whose document another client changed in another setting, in the same one, in a field no client knows, or to hold the change already, an account's first document written by two clients at once, the third rebuilt write and the give-up after it, and a document of a newer format.
 
 The account's settings document has two implementations that both stay: the desktop's backend keeps a replica of it, which it reads with no window open (`imbue/minds/desktop_client/settings/`, `account_settings_store.py`, `ui_api_settings.py` and `ui_api_held_settings.py`), and the web reads and writes the document at the connector.
 `account-settings-cases.json` holds the cases both run, through `accountSettingsCases.test.ts` here and `account_settings_cases_test.py` there.
@@ -1169,6 +1174,11 @@ The connector holds the share that gives the workspace its address on the web, t
 
 `workspace/sharingOperations.ts` composes the two, and is the same code on every platform: `read`, `readLocal` and `saveGrants` take a `SharingSubject` (the workspace, the host its share is known by, the account it is shared from, and what the caller knows that neither owner says) and answer the document the share panel draws from.
 A save checks the new entries (`workspace/shareGrantRules.ts`), resolves each granted account through the connector, writes the workspace, and then tells the connector when the workspace has an address on the web.
+A save is a whole document, and the grants have other writers: the owner's other clients, and the workspace's share gateway, which turns an invited address into the account that arrived with it.
+So a save also takes the grants its document was built on, which the share panel keeps from the document it last drew its rows from.
+`saveGrants` writes nothing when the workspace no longer holds those grants, and names the workspace's `grants_revision` in its write, so the workspace refuses it when they change between the read and the write (a template from before the revision is sent none).
+Either way it answers the reason `GRANTS_MOVED`. The panel then reads the grants again into its rows, which keeps the rows still saving and the removals still pending, and sends its change again on top of them, up to three times before the row offers its retry.
+The connector refuses an entry only after the workspace has stored the document that named it, so that refusal carries the stored document (`grants`), and the panel builds the save that takes the entry back out on it.
 A failure is a sharing failure (`workspace/sharingFailures.ts`): a sentence, and the `reason` the panel words its own sentence from.
 The refusal of a workspace this build is too old for is the one every workspace method gives (`workspace/refusals.ts`), with the reason `NEWER_WORKSPACE` added.
 
