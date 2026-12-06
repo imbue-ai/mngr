@@ -288,6 +288,18 @@ describe('the package of a machine', () => {
     expect(unit).not.toContain('{{');
   });
 
+  it('holds the doorway to a share of the memory a machine keeps outside its container, and has it killed first', () => {
+    const unit = textOf(readUsualPackage().dataFiles, UNIT_PATH);
+
+    expect(unit).toContain('\nMemoryMax=384M\n');
+    expect(unit).toContain('\nMemorySwapMax=0\n');
+    expect(unit).toContain('\nOOMScoreAdjust=1000\n');
+    // The doorway is started again after the kernel kills it at the limit.
+    expect(unit).toContain('\nRestart=always\n');
+    // A request body the gateway reads whole is far under the limit, so it is refused and does not have the doorway killed.
+    expect(machineConfigurationOf().maxBodySizeBytes).toBe(16 * 1024 * 1024);
+  });
+
   it('tells the doorway where the updater reads what to do and writes what came of it', () => {
     const unit = textOf(readUsualPackage().dataFiles, UNIT_PATH);
 

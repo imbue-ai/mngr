@@ -53,6 +53,17 @@ ExecStartPre=/usr/bin/install -d -m 0700 -o root -g root {{ update_request_dir }
 ExecStart={{ node_path }} {{ install_dir }}/dist/main.js machine
 Restart=always
 RestartSec=5
+# The doorway runs outside the workspace's container, in the memory the
+# machine keeps back from it for everything else that runs here. Its gateway
+# holds a request's body and a response's body whole, so one large transfer
+# can use all of that. Past this limit the kernel kills the doorway in its own
+# group, before the machine as a whole runs short, and systemd starts it again.
+MemoryMax={{ memory_max_mebibytes }}M
+MemorySwapMax=0
+# Should the machine run out of memory all the same, the doorway is what the
+# kernel is to kill first: it keeps nothing in memory that is not on disk and
+# is back within seconds, where the largest process here is the workspace.
+OOMScoreAdjust=1000
 # The doorway gives the requests it is serving ten seconds when it is stopped.
 # The stop signal goes to the doorway alone, so that the curl of a request in
 # flight is not ended ahead of that; what the doorway leaves is killed after it.

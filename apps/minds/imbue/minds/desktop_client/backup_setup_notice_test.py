@@ -1,16 +1,13 @@
 from pathlib import Path
 
 import pytest
-from pydantic import Field
 
-from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_NOTICE_AFTER_SECONDS
 from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_NOTICE_TITLE
 from imbue.minds.desktop_client.backup_setup_notice import BackupSetupFailureNotifier
-from imbue.minds.desktop_client.backup_setup_notice import BackupSetupWatch
-from imbue.minds.desktop_client.backup_setup_notice import watch_after_setup_read
 from imbue.minds.desktop_client.testing import RecordingNotificationDispatcher
+from imbue.minds.desktop_client.testing import SettableSecondsClock
 from imbue.minds.desktop_client.testing import make_notification_feed_for_test
 from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupSetupState
 from imbue.mngr.primitives import AgentId
@@ -24,17 +21,8 @@ _MINUTE = 60.0
 _START = 1_000_000.0
 
 
-class _SettableClock(MutableModel):
-    """A clock the test moves by hand."""
-
-    now: float = Field(default=_START, description="The current reading")
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def _notifier(
-    tmp_path: Path, clock: _SettableClock, dispatcher: RecordingNotificationDispatcher
+    tmp_path: Path, clock: SettableSecondsClock, dispatcher: RecordingNotificationDispatcher
 ) -> BackupSetupFailureNotifier:
     """A notifier over ``tmp_path``'s records, as the app builds one each time it starts."""
     return BackupSetupFailureNotifier(
@@ -47,7 +35,7 @@ def _notifier(
 
 def _read_every_minute(
     notifier: BackupSetupFailureNotifier,
-    clock: _SettableClock,
+    clock: SettableSecondsClock,
     agent_id: AgentId,
     states: list[WorkspaceBackupSetupState],
 ) -> None:
@@ -55,12 +43,6 @@ def _read_every_minute(
     for state in states:
         notifier.note_setup_read(agent_id, state)
         clock.now += _MINUTE
-
-
-def test_the_first_failing_read_starts_the_count_and_raises_nothing() -> None:
-    watch, is_raised = watch_after_setup_read(BackupSetupWatch(), _FAILED, _START)
-
-    assert (watch, is_raised) == (BackupSetupWatch(failing_since=_START, is_notice_raised=False), False)
 
 
 @pytest.mark.parametrize(
@@ -74,7 +56,7 @@ def test_the_first_failing_read_starts_the_count_and_raises_nothing() -> None:
 def test_one_entry_is_raised_once_a_setup_has_failed_for_an_hour_and_it_opens_the_backup_page(
     tmp_path: Path, states_in_the_hour: list[WorkspaceBackupSetupState]
 ) -> None:
-    clock = _SettableClock()
+    clock = SettableSecondsClock(now=_START)
     dispatcher = RecordingNotificationDispatcher(is_electron=True)
     notifier = _notifier(tmp_path, clock, dispatcher)
     agent_id = AgentId()
@@ -95,7 +77,7 @@ def test_one_entry_is_raised_once_a_setup_has_failed_for_an_hour_and_it_opens_th
 def test_a_read_of_ready_or_of_backups_turned_off_ends_the_count(
     tmp_path: Path, ending_state: WorkspaceBackupSetupState
 ) -> None:
-    clock = _SettableClock()
+    clock = SettableSecondsClock(now=_START)
     dispatcher = RecordingNotificationDispatcher(is_electron=True)
     notifier = _notifier(tmp_path, clock, dispatcher)
     agent_id = AgentId()
@@ -108,7 +90,7 @@ def test_a_read_of_ready_or_of_backups_turned_off_ends_the_count(
 
 
 def test_no_second_entry_is_raised_until_a_read_has_said_ready(tmp_path: Path) -> None:
-    clock = _SettableClock()
+    clock = SettableSecondsClock(now=_START)
     dispatcher = RecordingNotificationDispatcher(is_electron=True)
     notifier = _notifier(tmp_path, clock, dispatcher)
     agent_id = AgentId()
@@ -126,7 +108,7 @@ def test_no_second_entry_is_raised_until_a_read_has_said_ready(tmp_path: Path) -
 
 
 def test_restarting_the_app_neither_repeats_an_entry_nor_starts_the_hour_afresh(tmp_path: Path) -> None:
-    clock = _SettableClock()
+    clock = SettableSecondsClock(now=_START)
     dispatcher = RecordingNotificationDispatcher(is_electron=True)
     agent_id = AgentId()
 
@@ -144,7 +126,7 @@ def test_restarting_the_app_neither_repeats_an_entry_nor_starts_the_hour_afresh(
 
 
 def test_each_workspace_is_counted_by_itself(tmp_path: Path) -> None:
-    clock = _SettableClock()
+    clock = SettableSecondsClock(now=_START)
     dispatcher = RecordingNotificationDispatcher(is_electron=True)
     notifier = _notifier(tmp_path, clock, dispatcher)
     failing_id = AgentId()

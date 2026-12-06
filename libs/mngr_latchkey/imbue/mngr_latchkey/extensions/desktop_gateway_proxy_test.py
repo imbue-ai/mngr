@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from typing import Final
 
+import pytest
 from pydantic import Field
 
 from imbue.imbue_common.frozen_model import FrozenModel
@@ -30,6 +31,8 @@ _EXTENSION_PATH: Final[Path] = Path(__file__).resolve().parent / "desktop_gatewa
 _DESKTOP_EXTENSION_PATH: Final[Path] = Path(__file__).resolve().parent / "permission_requests.mjs"
 
 _PASSWORD_HEADER: Final[str] = "X-Latchkey-Gateway-Password"
+# The extension's own limit on a body it reads whole.
+_BUFFERED_BODY_LIMIT_BYTES: Final[int] = 1024 * 1024
 _OVERRIDE_HEADER: Final[str] = "X-Latchkey-Gateway-Permissions-Override"
 
 
@@ -58,7 +61,10 @@ class _RecordingHandler(BaseHTTPRequestHandler):
                 body=body,
             )
         )
-        response = json.dumps({"served_by": server.label, "path": self.path, "body": body.decode("utf-8")}).encode()
+        answer = {"served_by": server.label, "path": self.path, "body": body.decode("utf-8")}
+        if server.padding_byte_count > 0:
+            answer["padding"] = "x" * server.padding_byte_count
+        response = json.dumps(answer).encode()
         self.send_response(server.status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(response)))
@@ -84,15 +90,22 @@ class _RecordingServer(ThreadingHTTPServer):
     received: list[_RecordedRequest]
     label: str
     status: int
+    padding_byte_count: int
 
 
 @contextmanager
-def _desktop_gateway(label: str, status: int = 200) -> Generator[tuple[int, _RecordingServer], None, None]:
-    """A fake desktop gateway on a loopback port, as a desktop's tunnel would expose it on a machine."""
+def _desktop_gateway(
+    label: str, status: int = 200, padding_byte_count: int = 0
+) -> Generator[tuple[int, _RecordingServer], None, None]:
+    """A fake desktop gateway on a loopback port, as a desktop's tunnel would expose it on a machine.
+
+    ``padding_byte_count`` makes every answer that many bytes longer.
+    """
     server = _RecordingServer(("127.0.0.1", 0), _RecordingHandler)
     server.received = []
     server.label = label
     server.status = status
+    server.padding_byte_count = padding_byte_count
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -406,6 +419,115 @@ def test_a_plural_request_that_comes_down_to_no_desktop_answers_503(tmp_path: Pa
     assert MULTIPLE_DESKTOPS_MATCHED_HEADER.lower() not in all_headers
     assert MULTIPLE_DESKTOPS_MATCHED_HEADER.lower() not in listed_headers
     assert server_a.received == []
+
+
+@pytest.mark.parametrize(
+    "oversized_body",
+    [
+        pytest.param(b"x" * (_BUFFERED_BODY_LIMIT_BYTES + 1), id="of-a-stated-length"),
+        pytest.param([b"x" * (_BUFFERED_BODY_LIMIT_BYTES // 2)] * 3, id="in-chunks-of-no-stated-length"),
+    ],
+)
+def test_a_request_for_several_desktops_that_is_over_the_buffered_limit_is_refused_and_reaches_none(
+    tmp_path: Path, oversized_body: bytes | list[bytes]
+) -> None:
+    with _desktop_gateway("a") as (port_a, server_a), _desktop_gateway("b") as (port_b, server_b):
+        _announce(tmp_path, "desktop-a", port_a, seconds_ago=1)
+        _announce(tmp_path, "desktop-b", port_b, seconds_ago=2)
+        with node_extension_gateway(_EXTENSION_PATH, _machine_env(tmp_path)) as gateway_url:
+            status, response_headers, body = http_request_with_headers(
+                f"{gateway_url}/minds-api-proxy/api/v1/files/somewhere",
+                method="POST",
+                headers=_caller_headers("*"),
+                body=oversized_body,
+            )
+            # The gateway still serves after the refusal.
+            status_after, _body_after = http_request(f"{gateway_url}/devices")
+
+    assert status == 413
+    assert MULTIPLE_DESKTOPS_MATCHED_HEADER.lower() not in response_headers
+    error = json.loads(body)["error"]
+    assert str(_BUFFERED_BODY_LIMIT_BYTES) in error
+    assert DEVICE_HEADER in error
+    assert server_a.received == []
+    assert server_b.received == []
+    assert status_after == 200
+
+
+def test_a_request_for_several_desktops_at_the_buffered_limit_reaches_each_one(tmp_path: Path) -> None:
+    body_at_limit = b"x" * _BUFFERED_BODY_LIMIT_BYTES
+    with _desktop_gateway("a") as (port_a, server_a), _desktop_gateway("b") as (port_b, server_b):
+        _announce(tmp_path, "desktop-a", port_a, seconds_ago=1)
+        _announce(tmp_path, "desktop-b", port_b, seconds_ago=2)
+        with node_extension_gateway(_EXTENSION_PATH, _machine_env(tmp_path)) as gateway_url:
+            status, response_headers, _body = http_request_with_headers(
+                f"{gateway_url}/minds-api-proxy/api/v1/files/somewhere",
+                method="POST",
+                headers=_caller_headers("*"),
+                body=body_at_limit,
+            )
+
+    assert status == 200
+    assert response_headers[MULTIPLE_DESKTOPS_MATCHED_HEADER.lower()] == "true"
+    assert server_a.received[0].body == body_at_limit
+    assert server_b.received[0].body == body_at_limit
+
+
+def test_a_request_for_one_desktop_is_streamed_whatever_its_size(tmp_path: Path) -> None:
+    large_body = b"x" * (2 * _BUFFERED_BODY_LIMIT_BYTES)
+    with _desktop_gateway("a") as (port_a, server_a):
+        _announce(tmp_path, "desktop-a", port_a)
+        with node_extension_gateway(_EXTENSION_PATH, _machine_env(tmp_path)) as gateway_url:
+            status, body = http_request(
+                f"{gateway_url}/minds-api-proxy/api/v1/files/somewhere",
+                method="POST",
+                headers=_caller_headers("desktop-a"),
+                body=large_body,
+            )
+
+    assert status == 200
+    assert server_a.received[0].body == large_body
+    # The desktop's answer, which echoes the body and so is larger still, came back whole.
+    assert json.loads(body)["body"] == large_body.decode()
+
+
+def test_a_desktop_that_answers_more_than_the_buffered_limit_is_an_error_among_the_other_responses(
+    tmp_path: Path,
+) -> None:
+    with (
+        _desktop_gateway("small") as (port_small, _server_small),
+        _desktop_gateway("large", padding_byte_count=_BUFFERED_BODY_LIMIT_BYTES) as (port_large, _server_large),
+    ):
+        _announce(tmp_path, "desktop-small", port_small, seconds_ago=1)
+        _announce(tmp_path, "desktop-large", port_large, seconds_ago=2)
+        with node_extension_gateway(_EXTENSION_PATH, _machine_env(tmp_path)) as gateway_url:
+            status, response_headers, body = http_request_with_headers(
+                f"{gateway_url}/minds-api-proxy/api/v1/timezone", headers=_caller_headers("*")
+            )
+
+    assert status == 200
+    assert response_headers[MULTIPLE_DESKTOPS_MATCHED_HEADER.lower()] == "true"
+    small, large = json.loads(body)["responses"]
+    assert (small["device_id"], small["status"]) == ("desktop-small", 200)
+    assert json.loads(small["body"])["served_by"] == "small"
+    assert (large["device_id"], large["status"]) == ("desktop-large", 502)
+    assert "body" not in large
+    assert str(_BUFFERED_BODY_LIMIT_BYTES) in large["error"]
+
+
+def test_a_filed_request_over_the_buffered_limit_is_refused_and_neither_kept_nor_forwarded(tmp_path: Path) -> None:
+    oversized_body = json.dumps({**_FILED_BODY, "rationale": "x" * _BUFFERED_BODY_LIMIT_BYTES}).encode()
+    with _desktop_gateway("a") as (port_a, server_a):
+        _announce(tmp_path, "desktop-a", port_a)
+        with node_extension_gateway(_EXTENSION_PATH, _machine_env(tmp_path)) as gateway_url:
+            status, body = http_request(
+                f"{gateway_url}/permission-requests", method="POST", headers=_caller_headers(), body=oversized_body
+            )
+
+    assert status == 413
+    assert "permission request" in json.loads(body)["error"]
+    assert server_a.received == []
+    assert _filed_requests(tmp_path) == {}
 
 
 def test_a_filed_request_gets_one_id_for_every_desktop_and_is_kept_on_the_machine(tmp_path: Path) -> None:

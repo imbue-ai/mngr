@@ -493,7 +493,23 @@ The design is [`specs/web-desktop-consolidation/phase_10_machine_update.md`](../
 
 The package's unit starts the doorway with the package's own Node.js, its signed listener on port 1990, root's `authorized_keys` and an answer key of the doorway's own, `doorway_answer_key` in the machine's latchkey directory.
 The key is therefore kept wherever the machine's credential store is kept: removing or purging the package leaves the latchkey directory as it is.
-Its firewall keeps both ports, 1989 and 1990, to the workspace's container and the machine's own processes: a packet for either that arrives on any interface but the docker bridge and loopback is dropped, and so is a new connection from the bridge to any other port of the machine.
+
+The unit also holds the doorway to a share of the machine's memory.
+The doorway runs outside the workspace's container, in the 1024 MiB a machine keeps back from that container for everything else, and its gateway holds a request's body and a response's body whole.
+
+- `MemoryMax=384M` (with `MemorySwapMax=0`): past it the kernel kills the doorway in its own group, before the machine as a whole runs short, and systemd starts it again within seconds. The requests it was serving are lost, and nothing it keeps is: all of that is on disk.
+- `OOMScoreAdjust=1000`: should the machine run out of memory all the same, the doorway is what the kernel kills first, ahead of the workspace's sandbox, which is the largest process there.
+- `DOORWAY_MAX_BODY_SIZE_BYTES` is 16 MiB: the gateway answers a larger request body a 413, where reading it would have the doorway killed at the limit. A git push through the gateway whose packfile is larger therefore fails on a machine.
+
+The numbers are measured, on a machine, with latchkey 3.30.1.
+The doorway idles at about 40 MiB.
+A request costs it 10 to 12 times its body while it is handled: a 16 MiB body peaks near 215 MiB, a 24 MiB one near 325 MiB, and a 32 MiB one has the doorway killed.
+A response costs it twice its body: one of 150 MiB peaks near 340 MiB, and one of 200 MiB has the doorway killed, so a larger download through the gateway ends with the doorway restarted and the download cut off.
+What a request left behind is not always freed before the next one arrives, so several large ones in a row can reach the limit where one would not.
+[latchkey#222](https://github.com/imbue-ai/latchkey/issues/222) asks for responses to be streamed and for fewer copies of a request body, with which the body limit can be raised.
+
+The doorway of the user's computer has none of the three: the app starts it, and it reads request bodies of up to 512 MiB.
+The package's firewall keeps both ports, 1989 and 1990, to the workspace's container and the machine's own processes: a packet for either that arrives on any interface but the docker bridge and loopback is dropped, and so is a new connection from the bridge to any other port of the machine.
 
 Its `preinst` refuses the install over a policy in a format the package's doorway does not know: a stamp in `permissions-format-version`, in the machine's latchkey directory, that is later than the format the build knows.
 A doorway installed over such a policy would answer it to a client as a policy of a format it knows.

@@ -13,6 +13,7 @@ import tarfile
 import urllib.error
 import urllib.request
 from collections.abc import Generator
+from collections.abc import Iterable
 from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -523,9 +524,12 @@ def node_extension_gateway(
 
 
 def http_request_with_headers(
-    url: str, method: str = "GET", headers: dict[str, str] | None = None, body: bytes | None = None
+    url: str, method: str = "GET", headers: dict[str, str] | None = None, body: bytes | Iterable[bytes] | None = None
 ) -> tuple[int, dict[str, str], bytes]:
-    """Send one HTTP request and return its status, lower-cased response headers and body, an error status included."""
+    """Send one HTTP request and return its status, lower-cased response headers and body, an error status included.
+
+    A ``body`` given as chunks is sent chunked, with no ``Content-Length``.
+    """
     request = urllib.request.Request(url, method=method, headers=headers or {}, data=body)
     try:
         with urllib.request.urlopen(request, timeout=5.0) as response:
@@ -539,7 +543,7 @@ def http_request_with_headers(
 
 
 def http_request(
-    url: str, method: str = "GET", headers: dict[str, str] | None = None, body: bytes | None = None
+    url: str, method: str = "GET", headers: dict[str, str] | None = None, body: bytes | Iterable[bytes] | None = None
 ) -> tuple[int, bytes]:
     """Send one HTTP request and return its status and body, an error status included."""
     status, _response_headers, response_body = http_request_with_headers(url, method, headers, body)

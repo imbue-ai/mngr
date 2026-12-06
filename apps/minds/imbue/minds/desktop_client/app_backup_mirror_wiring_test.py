@@ -8,10 +8,13 @@ from imbue.minds.desktop_client.app import create_desktop_client
 from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backup_env_store import env_content_sha256
 from imbue.minds.desktop_client.backup_env_store import read_canonical_env
+from imbue.minds.desktop_client.backup_failure_watch import BackupFailureWatch
+from imbue.minds.desktop_client.backup_run_notice import BACKUP_RUN_NOTICE_AFTER_SECONDS
+from imbue.minds.desktop_client.backup_run_notice import BACKUP_RUN_NOTICE_TITLE
+from imbue.minds.desktop_client.backup_run_notice import BACKUP_RUN_WATCH_DIRNAME
 from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_NOTICE_AFTER_SECONDS
 from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_NOTICE_TITLE
 from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_WATCH_DIRNAME
-from imbue.minds.desktop_client.backup_setup_notice import BackupSetupWatch
 from imbue.minds.desktop_client.conftest import FAKE_CONNECTOR_URL
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
@@ -27,7 +30,7 @@ from imbue.mngr.primitives import HostState
 _ENV = "RESTIC_REPOSITORY=rest:https://store.example/user/agent/\nRESTIC_PASSWORD=made-by-the-workspace\n"
 
 
-def test_the_record_sync_of_a_running_app_mirrors_a_workspaces_credentials_and_tells_of_a_setup_that_keeps_failing(
+def test_the_record_sync_of_a_running_app_mirrors_a_workspaces_credentials_and_tells_of_a_setup_and_of_backups_that_keep_failing(
     tmp_path: Path,
 ) -> None:
     agent_id = AgentId()
@@ -39,7 +42,8 @@ def test_the_record_sync_of_a_running_app_mirrors_a_workspaces_credentials_and_t
     record_store = session_store.record_store
     assert record_store is not None
     # The workspace changed where its backups go, and the new destination's setup has been failing since
-    # before this app was started: it still backs up with the credentials it has.
+    # before this app was started: it still backs up with the credentials it has, and those backups have
+    # been failing for as long.
     _requests, handler = routing_workspace_forward(
         {
             ("GET", "/api/workspace/backups"): httpx2.Response(
@@ -52,6 +56,12 @@ def test_the_record_sync_of_a_running_app_mirrors_a_workspaces_credentials_and_t
                     "repository": "s3:https://s3.example/elsewhere",
                     "credentials_digest": env_content_sha256(_ENV),
                     "lease": None,
+                    "runs": {
+                        "state": "FAILING",
+                        "last_success_at": None,
+                        "last_failure_at": 9.0,
+                        "failure_detail": "the storage refused",
+                    },
                 },
             ),
             ("GET", "/api/workspace/backups/credentials"): httpx2.Response(
@@ -59,11 +69,15 @@ def test_the_record_sync_of_a_running_app_mirrors_a_workspaces_credentials_and_t
             ),
         }
     )
-    watch_path = record_store.paths.data_dir / BACKUP_SETUP_WATCH_DIRNAME / f"{agent_id}.json"
-    watch_path.parent.mkdir(parents=True)
-    watch_path.write_text(
-        BackupSetupWatch(failing_since=time.time() - 2 * BACKUP_SETUP_NOTICE_AFTER_SECONDS).model_dump_json()
-    )
+    for watch_dirname, notice_after_seconds in (
+        (BACKUP_SETUP_WATCH_DIRNAME, BACKUP_SETUP_NOTICE_AFTER_SECONDS),
+        (BACKUP_RUN_WATCH_DIRNAME, BACKUP_RUN_NOTICE_AFTER_SECONDS),
+    ):
+        watch_path = record_store.paths.data_dir / watch_dirname / f"{agent_id}.json"
+        watch_path.parent.mkdir(parents=True)
+        watch_path.write_text(
+            BackupFailureWatch(failing_since=time.time() - 2 * notice_after_seconds).model_dump_json()
+        )
     scheduler = WorkspaceSyncScheduler(record_store=record_store, session_store=session_store, resolver=resolver)
     dispatcher = RecordingNotificationDispatcher(is_electron=True)
     create_desktop_client(
@@ -82,5 +96,6 @@ def test_the_record_sync_of_a_running_app_mirrors_a_workspaces_credentials_and_t
 
     assert read_canonical_env(record_store.paths, agent_id) == _ENV
     assert [(request.subtitle, request.url) for request in dispatcher.dispatched] == [
-        (BACKUP_SETUP_NOTICE_TITLE, f"/workspace/{agent_id}/backups")
+        (BACKUP_SETUP_NOTICE_TITLE, f"/workspace/{agent_id}/backups"),
+        (BACKUP_RUN_NOTICE_TITLE, f"/workspace/{agent_id}/backups"),
     ]

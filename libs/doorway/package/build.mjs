@@ -50,6 +50,20 @@ const DEV_KEYRING_FILENAME = 'imbue-doorway-dev-archive-keyring.asc';
 const RELEASE_KEYRING_PATH = `/usr/share/keyrings/${RELEASE_KEYRING_FILENAME}`;
 const REPOSITORY_URL_PREFIX = 'https://apt.imbuepackages.com/doorway';
 
+// The most memory the doorway and the programs it starts may use on a machine,
+// past which the kernel kills it and systemd starts it again. A machine keeps
+// 1024 MiB back from its workspace's container for everything outside it, of
+// which about half is in use before the doorway is counted.
+const MEMORY_MAX_MEBIBYTES = 384;
+// The largest request body the doorway's gateway reads: a larger one is
+// answered a 413 where it would otherwise have the doorway killed at the limit
+// above, since a request costs the doorway 10 to 12 times its body while it is
+// handled (the README has the measurements). A git push through the gateway
+// carries its packfile as one such body.
+// https://github.com/imbue-ai/latchkey/issues/222 asks for fewer copies, with
+// which this can be raised.
+const MAX_BODY_SIZE_MEBIBYTES = 16;
+
 // What the package depends on, which apt installs with it.
 // A dependency added here reaches a machine at its first install of the doorway alone: the installer installs
 // what the machine lacks from its own sources before it, but does nothing more on a machine that already runs
@@ -94,7 +108,8 @@ const STATIC_CONTEXT = {
   app_name_prefix: 'Imbue',
   plugin_commit_stamp_filename: PLUGIN_COMMIT_STAMP_FILENAME,
   device_announcement_interval_seconds: '30',
-  max_body_size_bytes: String(512 * 1024 * 1024),
+  max_body_size_bytes: String(MAX_BODY_SIZE_MEBIBYTES * 1024 * 1024),
+  memory_max_mebibytes: String(MEMORY_MAX_MEBIBYTES),
   debian_dependencies: DEBIAN_DEPENDENCIES.join(' '),
   debian_depends: DEBIAN_DEPENDENCIES.join(', '),
   outcome_done: 'MNGR_LATCHKEY_OUTCOME=DONE',

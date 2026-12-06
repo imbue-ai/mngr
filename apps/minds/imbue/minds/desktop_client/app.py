@@ -51,10 +51,12 @@ from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backup_credentials_mirror import BackupCredentialsMirror
 from imbue.minds.desktop_client.backup_env_store import read_canonical_env
+from imbue.minds.desktop_client.backup_failure_watch import forget_backup_failure_watch
+from imbue.minds.desktop_client.backup_run_notice import BACKUP_RUN_WATCH_DIRNAME
+from imbue.minds.desktop_client.backup_run_notice import BackupRunFailureNotifier
 from imbue.minds.desktop_client.backup_setup_failures import BackupSetupFailureReporter
 from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_WATCH_DIRNAME
 from imbue.minds.desktop_client.backup_setup_notice import BackupSetupFailureNotifier
-from imbue.minds.desktop_client.backup_setup_notice import forget_backup_setup_watch
 from imbue.minds.desktop_client.connection_operations import ConnectionOperationRegistry
 from imbue.minds.desktop_client.connections.account_lifecycle import CREATE_IN_FLIGHT_ON_ACCOUNT_MESSAGE
 from imbue.minds.desktop_client.connections.account_lifecycle import account_panel_state
@@ -1055,7 +1057,8 @@ def _finalize_destroyed_workspace(
             workspace_install_settings_store.forget_workspace(str(agent_id))
         except WorkspaceInstallSettingsStoreError as e:
             logger.warning("Could not drop destroyed agent {}'s client permissions: {}", agent_id, e)
-    forget_backup_setup_watch(paths.data_dir / BACKUP_SETUP_WATCH_DIRNAME, agent_id)
+    forget_backup_failure_watch(paths.data_dir / BACKUP_SETUP_WATCH_DIRNAME, agent_id)
+    forget_backup_failure_watch(paths.data_dir / BACKUP_RUN_WATCH_DIRNAME, agent_id)
     delete_destroying(agent_id, paths)
 
 
@@ -3100,7 +3103,7 @@ def create_desktop_client(
         sync_scheduler.on_account_signed_out = AccountSignedOutReporter(notification_feed=notification_feed)
     # A workspace sets up its own backups and holds the credentials that are right. The record sync mirrors
     # them to this device and to the record with no window open, and its read of each workspace's backup
-    # state is what tells of a setup that keeps failing.
+    # state is what tells of a setup, and of backups, that keep failing.
     if (
         sync_scheduler is not None
         and session_store is not None
@@ -3112,13 +3115,19 @@ def create_desktop_client(
             notification_feed=notification_feed,
             backend_resolver=backend_resolver,
         )
+        backup_run_notifier = BackupRunFailureNotifier(
+            records_dir=paths.data_dir / BACKUP_RUN_WATCH_DIRNAME,
+            notification_feed=notification_feed,
+            backend_resolver=backend_resolver,
+        )
         sync_scheduler.mirror_backup_credentials = BackupCredentialsMirror(
             paths=paths,
             session_store=session_store,
             workspace_routes=resolved_workspace_routes_client,
             resolver=backend_resolver,
-            on_backup_state_read=lambda agent_id, state: backup_setup_notifier.note_setup_read(
-                agent_id, state.setup.state
+            on_backup_state_read_callbacks=(
+                lambda agent_id, state: backup_setup_notifier.note_setup_read(agent_id, state.setup.state),
+                lambda agent_id, state: backup_run_notifier.note_run_read(agent_id, state.runs),
             ),
         ).mirror_all
     if system_interface_health_tracker is not None:

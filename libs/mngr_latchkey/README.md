@@ -1735,11 +1735,12 @@ The extension exposes the desktops it knows and lets a caller pick among them:
     exactly one desktop, the request is forwarded to it and
     its response relayed as is, streaming included. Otherwise the request goes
     to every target (the body read whole first, since it is sent once per
+    desktop, and so at most 1 MiB: a longer one is a 413 that reaches no
     desktop) and the answer is `200` with the responses side by side:
     `{"responses": [{"device_id", "hostname", "status", "content_type",
     "body"}, ...]}`, where a desktop
-    that could not be reached contributes an entry carrying an `error` (and
-    the status it would have answered alone) instead of a body. Such an
+    that could not be reached, or that answered more than 1 MiB, contributes
+    an entry carrying an `error` and the status `502` instead of a body. Such an
     aggregated answer, and only it, carries the response header
     `X-Latchkey-Multiple-Desktops-Matched: true`, so a caller can tell it from
     a single desktop's response without inspecting the body. A streaming
@@ -1778,7 +1779,10 @@ therefore the one forwarded request the machine takes part in:
 * The machine assigns the request its id before forwarding and puts it in the
   body as `request_id` (a body that already carries one is a 400), so every
   desktop the header names files the same request under the same id. Agents
-  send `X-Latchkey-Device: *` to reach every desktop at once.
+  send `X-Latchkey-Device: *` to reach every desktop at once. The machine
+  reads the request whole to do so, and each desktop's response to it to
+  decide what to keep, so each may be at most 1 MiB whatever desktops the
+  header names: a longer request is a 413 that is neither forwarded nor kept.
 * The machine keeps a record of what the agent sent under
   `~/.latchkey/filed_permission_requests/v1/<request_id>.json`
   (`imbue.mngr_latchkey.filed_permission_requests.FiledPermissionRequest`):

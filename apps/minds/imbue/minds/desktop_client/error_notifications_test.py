@@ -4,10 +4,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from pydantic import Field
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
-from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.conftest import build_desktop_client_for_test
 from imbue.minds.desktop_client.error_notifications import ACCOUNT_SIGNED_OUT_TITLE
@@ -25,6 +23,7 @@ from imbue.minds.desktop_client.system_interface_health import HostRecoveryKind
 from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCause
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.testing import RecordingNotificationDispatcher
+from imbue.minds.desktop_client.testing import SettableSecondsClock
 from imbue.minds.desktop_client.testing import bring_stub_network_back
 from imbue.minds.desktop_client.testing import build_stub_connectivity_detector
 from imbue.minds.desktop_client.testing import make_notification_feed_for_test
@@ -35,21 +34,12 @@ from imbue.mngr_forward.ssh_tunnel import RemoteSSHInfo
 _COOLDOWN_SECONDS = 600.0
 
 
-class _SettableClock(MutableModel):
-    """A clock the test moves by hand."""
-
-    now: float = Field(default=1000.0, description="The current reading")
-
-    def __call__(self) -> float:
-        return self.now
-
-
-def _make_gate(clock: _SettableClock) -> ErrorNotificationGate:
+def _make_gate(clock: SettableSecondsClock) -> ErrorNotificationGate:
     return ErrorNotificationGate(cooldown_seconds=_COOLDOWN_SECONDS, get_now_seconds=clock)
 
 
 def test_gate_admits_only_the_first_report_of_an_episode() -> None:
-    gate = _make_gate(_SettableClock())
+    gate = _make_gate(SettableSecondsClock())
     key = f"episode-{uuid4().hex}"
 
     assert gate.admit_episode_start(key) is True
@@ -57,7 +47,7 @@ def test_gate_admits_only_the_first_report_of_an_episode() -> None:
 
 
 def test_gate_does_not_readmit_an_ended_episode_within_the_cooldown() -> None:
-    clock = _SettableClock()
+    clock = SettableSecondsClock()
     gate = _make_gate(clock)
     key = f"episode-{uuid4().hex}"
     assert gate.admit_episode_start(key) is True
@@ -75,7 +65,7 @@ def test_gate_does_not_readmit_an_ended_episode_within_the_cooldown() -> None:
 
 
 def test_gate_keeps_keys_independent() -> None:
-    gate = _make_gate(_SettableClock())
+    gate = _make_gate(SettableSecondsClock())
 
     assert gate.admit_episode_start(f"episode-{uuid4().hex}") is True
     assert gate.admit_episode_start(f"episode-{uuid4().hex}") is True
@@ -112,7 +102,7 @@ def test_account_signed_out_reporter_leaves_the_banner_to_the_toast_while_a_main
 
 
 def _make_recovery_failure_setup(
-    clock: _SettableClock,
+    clock: SettableSecondsClock,
 ) -> tuple[SystemInterfaceHealthTracker, RecordingNotificationDispatcher, AgentId]:
     dispatcher = RecordingNotificationDispatcher(is_electron=True)
     tracker = SystemInterfaceHealthTracker()
@@ -137,7 +127,7 @@ def _fail_recovery(tracker: SystemInterfaceHealthTracker, agent_id: AgentId) -> 
 
 
 def test_recovery_failure_reporter_notifies_once_per_outage_and_lands_on_the_workspace() -> None:
-    tracker, dispatcher, agent_id = _make_recovery_failure_setup(_SettableClock())
+    tracker, dispatcher, agent_id = _make_recovery_failure_setup(SettableSecondsClock())
 
     _fail_recovery(tracker, agent_id)
     # A retry that fails again inside the same outage re-fires RECOVERY_FAILED.
@@ -151,7 +141,7 @@ def test_recovery_failure_reporter_notifies_once_per_outage_and_lands_on_the_wor
 
 
 def test_recovery_failure_reporter_stays_silent_for_stuck_and_recovering() -> None:
-    tracker, dispatcher, agent_id = _make_recovery_failure_setup(_SettableClock())
+    tracker, dispatcher, agent_id = _make_recovery_failure_setup(SettableSecondsClock())
 
     tracker.mark_stuck(agent_id)
     tracker.mark_recovering(agent_id, HostRecoveryKind.START)
@@ -161,7 +151,7 @@ def test_recovery_failure_reporter_stays_silent_for_stuck_and_recovering() -> No
 
 
 def test_recovery_failure_reporter_notifies_a_new_outage_once_the_cooldown_has_passed() -> None:
-    clock = _SettableClock()
+    clock = SettableSecondsClock()
     tracker, dispatcher, agent_id = _make_recovery_failure_setup(clock)
 
     _fail_recovery(tracker, agent_id)

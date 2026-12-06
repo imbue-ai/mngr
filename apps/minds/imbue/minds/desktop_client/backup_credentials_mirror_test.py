@@ -113,7 +113,7 @@ class _MirrorHarness:
             session_store=self.session_store,
             workspace_routes=make_fake_workspace_routes_client(handler),
             resolver=resolver,
-            on_backup_state_read=lambda agent_id, state: self.states_read.append((agent_id, state)),
+            on_backup_state_read_callbacks=(lambda agent_id, state: self.states_read.append((agent_id, state)),),
         )
 
     def unlock(self) -> None:

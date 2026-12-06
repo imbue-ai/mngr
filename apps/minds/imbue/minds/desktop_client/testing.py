@@ -1724,6 +1724,15 @@ class ManualClock:
         self._now += timedelta(seconds=seconds)
 
 
+class SettableSecondsClock(MutableModel):
+    """A clock in seconds since the epoch that a test moves by hand."""
+
+    now: float = Field(default=1_000_000.0, description="The current reading")
+
+    def __call__(self) -> float:
+        return self.now
+
+
 class RecordingProducerRemediator(ProducerRemediator):
     """Records remediation calls instead of touching a real supervisor.
 

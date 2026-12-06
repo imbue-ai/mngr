@@ -46,8 +46,9 @@ from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.backend_resolver import StaticBackendResolver
 from imbue.minds.desktop_client.backup_env_store import write_canonical_env
+from imbue.minds.desktop_client.backup_failure_watch import BackupFailureWatch
+from imbue.minds.desktop_client.backup_run_notice import BACKUP_RUN_WATCH_DIRNAME
 from imbue.minds.desktop_client.backup_setup_notice import BACKUP_SETUP_WATCH_DIRNAME
-from imbue.minds.desktop_client.backup_setup_notice import BackupSetupWatch
 from imbue.minds.desktop_client.conftest import DEFAULT_SERVICE_NAME
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
 from imbue.minds.desktop_client.conftest import add_modal_connection_for_test
@@ -1067,17 +1068,20 @@ def test_a_removed_workspace_forgets_its_client_permissions(tmp_path: Path) -> N
     assert store.read(str(kept_agent_id)).client_permissions == {"microphone": ClientPermissionDecision.GRANTED}
 
 
-def test_a_removed_workspace_forgets_what_was_kept_of_its_failing_backup_setup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("watch_dirname", [BACKUP_SETUP_WATCH_DIRNAME, BACKUP_RUN_WATCH_DIRNAME])
+def test_a_removed_workspace_forgets_what_was_kept_of_its_failing_backup_setup_and_runs(
+    tmp_path: Path, watch_dirname: str
+) -> None:
     paths = InstallationPaths(data_dir=tmp_path)
     removed_agent_id = AgentId.generate()
     kept_agent_id = AgentId.generate()
     write_dead_destroy_marker(paths, removed_agent_id, HostId.generate())
-    watch_dir = tmp_path / BACKUP_SETUP_WATCH_DIRNAME
+    watch_dir = tmp_path / watch_dirname
     watch_dir.mkdir()
-    # Each was told of a setup that kept failing; no read of the removed one will ever say READY.
+    # Each was told of what kept failing; no read of the removed one will ever say it is well again.
     for agent_id in (removed_agent_id, kept_agent_id):
         (watch_dir / f"{agent_id}.json").write_text(
-            BackupSetupWatch(failing_since=1_000_000.0, is_notice_raised=True).model_dump_json()
+            BackupFailureWatch(failing_since=1_000_000.0, is_notice_raised=True).model_dump_json()
         )
 
     _finalize_and_mark_destroying(paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None)

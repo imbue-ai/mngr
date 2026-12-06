@@ -28,7 +28,10 @@ from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_PATH
 from imbue.minds.desktop_client.workspace_routes import WRITE_BACKUP_DESTINATION
 from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupDestination
 from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupDestinationRequest
+from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupRunState
+from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupRuns
 from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupSetupState
+from imbue.minds.desktop_client.workspace_routes import WorkspaceBackupState
 from imbue.minds.desktop_client.workspace_routes import WorkspaceGrantListRequest
 from imbue.minds.desktop_client.workspace_routes import WorkspaceGrantedIdentity
 from imbue.minds.desktop_client.workspace_routes import WorkspaceGrantsRequest
@@ -601,6 +604,61 @@ def test_the_backup_state_is_read_with_its_setup_and_the_holder_of_its_lease() -
     assert state.setup.state is WorkspaceBackupSetupState.FAILED
     assert (state.setup.detail, state.setup.retry_at) == ("the store refused", 62.0)
     assert state.lease is not None and state.lease.holder == "setup"
+
+
+def test_the_backup_state_of_a_workspace_that_says_nothing_of_its_runs_reads_none() -> None:
+    _requests, client = _client(workspace_status_response(), httpx2.Response(200, json=_BACKUP_STATE))
+
+    state = client.call(_AGENT_ID, READ_BACKUPS, None, _TIMEOUT_SECONDS).answer
+
+    assert state is not None and state.runs is None
+
+
+def test_the_backup_state_is_read_with_how_its_runs_stand() -> None:
+    answered_runs = {
+        "state": "OUT_OF_STORAGE",
+        "last_success_at": 5.0,
+        "last_failure_at": 9.0,
+        "failure_detail": "full",
+    }
+    _requests, client = _client(
+        workspace_status_response(), httpx2.Response(200, json={**_BACKUP_STATE, "runs": answered_runs})
+    )
+
+    state = client.call(_AGENT_ID, READ_BACKUPS, None, _TIMEOUT_SECONDS).answer
+
+    assert state is not None and state.runs is not None
+    assert state.runs.state is WorkspaceBackupRunState.OUT_OF_STORAGE
+
+
+@pytest.mark.parametrize(
+    "answered_runs",
+    [
+        pytest.param(None, id="null"),
+        pytest.param({"state": "PAUSED", "last_success_at": None}, id="a-state-this-build-does-not-know"),
+        pytest.param({"last_success_at": 5.0}, id="no-state"),
+        pytest.param({"state": ["FAILING"]}, id="a-state-that-is-not-a-string"),
+        pytest.param("FAILING", id="not-an-object"),
+    ],
+)
+def test_runs_this_build_cannot_read_leave_the_rest_of_the_backup_state_read(answered_runs: object) -> None:
+    _requests, client = _client(
+        workspace_status_response(), httpx2.Response(200, json={**_BACKUP_STATE, "runs": answered_runs})
+    )
+
+    call = client.call(_AGENT_ID, READ_BACKUPS, None, _TIMEOUT_SECONDS)
+
+    assert call.reach is WorkspaceRouteReach.SERVED
+    assert call.answer is not None and call.answer.runs is None
+    assert call.answer.setup.state is WorkspaceBackupSetupState.FAILED
+
+
+def test_a_backup_state_built_with_its_runs_keeps_them() -> None:
+    runs = WorkspaceBackupRuns(state=WorkspaceBackupRunState.STALE)
+
+    state = WorkspaceBackupState.model_validate({**_BACKUP_STATE, "runs": runs})
+
+    assert state.runs == runs
 
 
 def test_a_destination_request_carries_the_storage_as_the_route_takes_it_with_its_token_whole() -> None:

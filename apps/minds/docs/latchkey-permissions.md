@@ -1078,6 +1078,14 @@ therefore knows the user's desktops, and lets a workspace address them:
   "hostname", "status", "content_type", "body"}, ...]}`, a desktop that could
   not be reached carrying an `error` instead), and only that aggregated answer
   carries the `X-Latchkey-Multiple-Desktops-Matched: true` response header.
+  A request that goes to several desktops is read whole by the machine, and so
+  is each of their responses, so each may be at most 1 MiB: a longer request
+  is answered a 413 and reaches no desktop, and a desktop that answers more
+  carries an `error` in place of its body. A request for one desktop is
+  streamed and has no such limit, unless it files a permission request
+  (`POST /permission-requests`): the machine reads that whole to give it its
+  id, so it and each desktop's response to it are held to 1 MiB whatever
+  desktops it is for.
   Without the header the request goes to the most recently announced
   desktop, which is what every workspace built before the header did, so
   nothing has to change at once. The exception is `GET /permissions/self`:

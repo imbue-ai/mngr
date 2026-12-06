@@ -62,6 +62,8 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import PrivateAttr
 from pydantic import ValidationError
+from pydantic import ValidatorFunctionWrapHandler
+from pydantic import field_validator
 
 from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
@@ -398,6 +400,23 @@ class WorkspaceBackupLease(WireModel):
     expires_at: float = Field(description="When it runs out unless renewed, seconds since the epoch")
 
 
+class WorkspaceBackupRunState(UpperCaseStrEnum):
+    """How a workspace's backup runs stand."""
+
+    RUNNING = auto()
+    OUT_OF_STORAGE = auto()
+    FAILING = auto()
+    NONE_YET = auto()
+    UP_TO_DATE = auto()
+    STALE = auto()
+
+
+class WorkspaceBackupRuns(WireModel):
+    """What the backend reads of how a workspace's backup runs stand."""
+
+    state: WorkspaceBackupRunState = Field(description="How the runs stand")
+
+
 class WorkspaceBackupState(WireModel):
     """Everything a workspace answers about its backups."""
 
@@ -410,6 +429,26 @@ class WorkspaceBackupState(WireModel):
         description="The SHA-256, in hex, of the text of the restic.env in use; '' when there is none"
     )
     lease: WorkspaceBackupLease | None = Field(description="Who holds the backup lease; None when nobody does")
+    runs: WorkspaceBackupRuns | None = Field(
+        default=None,
+        description=(
+            "How the backup runs stand; None when the workspace says nothing of them, which one on a template "
+            "from before them never does, and when it names a state this build does not know"
+        ),
+    )
+
+    @field_validator("runs", mode="wrap")
+    @classmethod
+    def _read_runs_this_build_cannot_read_as_none(
+        cls, value: object, validate_runs: ValidatorFunctionWrapHandler
+    ) -> WorkspaceBackupRuns | None:
+        """A workspace may come to name a run state this build does not know, and its backup state is still one
+        this build reads: the credentials mirror runs on it."""
+        try:
+            return validate_runs(value)
+        except ValidationError as e:
+            logger.trace("Reading a workspace's backup runs as absent: {}", describe_problems_without_values(e))
+            return None
 
 
 class WorkspaceBackupCredentials(WireModel):

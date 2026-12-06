@@ -39,8 +39,9 @@ device's copy alone. The record store answers no digest to compare for those
 account until it is unlocked.
 
 Each read of a workspace's backup state is also handed on
-(``on_backup_state_read``), which is how the backend learns of a backup setup
-that keeps failing with no window open (``backup_setup_notice``).
+(``on_backup_state_read_callbacks``), which is how the backend learns, with
+no window open, of a backup setup that keeps failing (``backup_setup_notice``)
+and of backups that do (``backup_run_notice``).
 """
 
 from collections.abc import Callable
@@ -81,11 +82,11 @@ class BackupCredentialsMirror(MutableModel):
     )
     workspace_routes: WorkspaceRoutesClient = Field(frozen=True, description="Calls a workspace's own routes")
     resolver: BackendResolverInterface = Field(frozen=True, description="Names the workspaces this device knows")
-    on_backup_state_read: Callable[[AgentId, WorkspaceBackupState], None] | None = Field(
-        default=None,
+    on_backup_state_read_callbacks: tuple[Callable[[AgentId, WorkspaceBackupState], None], ...] = Field(
+        default=(),
         description=(
-            "Handed every backup state a workspace answered, so what watches a workspace's own backup setup "
-            "needs no read of its own"
+            "Each is handed every backup state a workspace answered, so what watches a workspace's own backup "
+            "setup and its backup runs needs no read of its own"
         ),
     )
 
@@ -105,8 +106,8 @@ class BackupCredentialsMirror(MutableModel):
         state = state_call.answer
         if state_call.reach is not WorkspaceRouteReach.SERVED or state is None:
             return
-        if self.on_backup_state_read is not None:
-            self.on_backup_state_read(agent_id, state)
+        for on_backup_state_read in self.on_backup_state_read_callbacks:
+            on_backup_state_read(agent_id, state)
 
         held_env = read_canonical_env(self.paths, agent_id)
         record_digest = self.session_store.backup_credentials_digest_in_record(str(agent_id))

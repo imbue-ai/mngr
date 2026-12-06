@@ -537,11 +537,14 @@ What the backend does for it, with no window open:
   The listing also answers `is_master_password_needed_for_own_storage`: the workspace is on Imbue Cloud under an account with no master password, whose record of it is sealed under a key the connector can derive.
   The Backup page's storage form offers storage of the user's own only where that is false, and an Imbue Cloud record that holds such credentials stands in the way of removing a master password (`master_password.py`).
   A workspace that is stopped, cannot be reached, is too new for this build or is on an older template is not read, and its copy follows its record.
-- **The notification** (`backup_setup_notice.py`).
-  The same read says how the workspace's own setup stands.
+- **The notifications** (`backup_setup_notice.py`, `backup_run_notice.py`, counted by `backup_failure_watch.py`).
+  The same read says how the workspace's own setup stands, and how its backup runs do.
   One entry is raised in the notification feed once a setup has read `FAILED` or `AWAITING_STORAGE` for an hour, and not again until it has been ready.
-  The count is kept under `backup_setup_watch/`, so restarting the app raises no second entry.
-  The entry opens the workspace's Backup page.
+  Another is raised once the runs have read `FAILING`, `OUT_OF_STORAGE` or `STALE` for an hour, worded for a plan with no room where that is why, and not again until they have read `UP_TO_DATE`.
+  A workspace that answers nothing of its runs (backups off, or a template from before it said) raises none.
+  The hour is counted from the first such read this app makes, so backups that were already failing when the app started are told of an hour after.
+  The counts are kept under `backup_setup_watch/` and `backup_run_watch/`, so restarting the app raises no second entry.
+  Each entry opens the workspace's Backup page.
 - **The backup lease** (`workspace_backup_lease.py`).
   The restore, the update of the backup service and the migration of the backup store are each several `mngr exec` commands.
   Each takes the workspace's backup lease at its start, through the template's `system/scripts/backup_lease.py`, keeps it renewed across its commands, and gives it back at its end.

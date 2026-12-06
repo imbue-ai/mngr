@@ -38,7 +38,11 @@
  * carrying an ``error`` instead of a body), marked by the
  * ``X-Latchkey-Multiple-Desktops-Matched: true`` response header, which no
  * other response carries; a streaming response (``?follow=true``) is only
- * forwarded to a single desktop.
+ * forwarded to a single desktop. A request for several desktops is read whole,
+ * and so is each of their responses, so each may be at most 1 MiB: a longer
+ * request is a 413, and a desktop that answers more is an entry carrying an
+ * ``error``. A request forwarded to one desktop is streamed both ways and has
+ * no such limit, unless it files a permission request.
  *
  * ``POST /permission-requests`` is the one forwarded request this machine
  * takes part in, because a permission request outlives the desktops it was
@@ -50,7 +54,9 @@
  * request under the same id, and keeps a copy of what the agent sent under
  * ``<LATCHKEY_DIRECTORY>/filed_permission_requests/v1/<request_id>.json`` --
  * the agent's body as sent, the desktops it was for (``"*"`` or a list of
- * device ids) and when it was filed -- for the desktops to sync against. The
+ * device ids) and when it was filed -- for the desktops to sync against. To
+ * do so it reads the request whole, and each desktop's response to it, so
+ * each may be at most 1 MiB whatever desktops the request is for. The
  * machine validates nothing: the copy is kept when some desktop accepted the
  * request (a 2xx) or when no desktop could be reached to judge it, and dropped
  * when every desktop that answered refused it. The answer to the agent is the
@@ -120,6 +126,12 @@ const VALID_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
 const REQUEST_STORED_NOTE =
   'The request was kept on this machine for the desktops to pick up when they next connect.';
 
+// The most this machine holds of a body it has to read whole. This process
+// runs outside the workspace's container, in the little memory the machine
+// keeps for itself, and its caller is an agent, so nothing it reads whole may
+// be as large as the caller likes.
+const BUFFERED_BODY_LIMIT_BYTES = 1024 * 1024;
+
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
   'keep-alive',
@@ -152,6 +164,14 @@ class NoDesktopAnnouncedError extends DesktopRoutingError {
   constructor() {
     super(503, 'No desktop has announced itself to this machine.');
     this.name = 'NoDesktopAnnouncedError';
+  }
+}
+
+/** A body this machine reads whole is over ``BUFFERED_BODY_LIMIT_BYTES``. */
+class BufferedBodyTooLargeError extends Error {
+  constructor() {
+    super(`The body is over the ${BUFFERED_BODY_LIMIT_BYTES} bytes this machine reads whole.`);
+    this.name = 'BufferedBodyTooLargeError';
   }
 }
 
@@ -437,13 +457,50 @@ function proxyRequest(request, response, desktop) {
   });
 }
 
+/**
+ * The whole body of a stream, to at most ``BUFFERED_BODY_LIMIT_BYTES``. A
+ * longer one rejects with ``BufferedBodyTooLargeError`` and leaves the stream
+ * paused with the rest unread, for the caller to drop or to end.
+ */
 function readWholeBody(stream) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    stream.on('data', (chunk) => chunks.push(chunk));
+    let size = 0;
+    const onData = (chunk) => {
+      size += chunk.length;
+      if (size > BUFFERED_BODY_LIMIT_BYTES) {
+        stream.off('data', onData);
+        stream.pause();
+        reject(new BufferedBodyTooLargeError());
+        return;
+      }
+      chunks.push(chunk);
+    };
+    stream.on('data', onData);
     stream.on('end', () => resolve(Buffer.concat(chunks)));
     stream.on('error', reject);
   });
+}
+
+/**
+ * The whole body of a request this machine cannot stream. One over the limit
+ * is a 413 that ends with ``remedy``. The rest of its body is read and
+ * dropped, so the caller has sent all of it by the time it reads the answer.
+ */
+async function readWholeRequestBody(request, remedy) {
+  const stated = Number(request.headers['content-length']);
+  if (!(stated > BUFFERED_BODY_LIMIT_BYTES)) {
+    try {
+      return await readWholeBody(request);
+    } catch (error) {
+      if (!(error instanceof BufferedBodyTooLargeError)) throw error;
+    }
+  }
+  request.resume();
+  throw new DesktopRoutingError(
+    413,
+    `The request's body is over the ${BUFFERED_BODY_LIMIT_BYTES} bytes this machine reads whole. ${remedy}`,
+  );
 }
 
 /**
@@ -471,6 +528,10 @@ function collectFromDesktop(request, body, desktop) {
             body: upstreamBody.toString('utf-8'),
           }),
         (error) => {
+          if (error instanceof BufferedBodyTooLargeError) {
+            // The rest of the response is never read, so the connection to the desktop is of no further use.
+            upstreamResponse.destroy();
+          }
           const message = error instanceof Error ? error.message : String(error);
           resolve({ desktop, status: 502, failure: `answered, but the response could not be read: ${message}` });
         },
@@ -526,7 +587,10 @@ function sendAggregate(response, collected, leadingFields = {}) {
  * others rather than a failure of the whole.
  */
 async function broadcastRequest(request, response, desktops) {
-  const body = await readWholeBody(request);
+  const body = await readWholeRequestBody(
+    request,
+    `A request that carries more has to name one desktop in ${DEVICE_HEADER}, to which it is streamed.`,
+  );
   const collected = await Promise.all(desktops.map((desktop) => collectFromDesktop(request, body, desktop)));
   sendAggregate(response, collected);
 }
@@ -568,7 +632,7 @@ function filedRequestDevices(selection, targets) {
  * desktops refuse it, and there is no shape to put an id into.
  */
 async function fileRequest(request, response) {
-  const rawBody = await readWholeBody(request);
+  const rawBody = await readWholeRequestBody(request, 'A permission request cannot carry more.');
   let parsed;
   try {
     parsed = JSON.parse(rawBody.toString('utf-8'));
