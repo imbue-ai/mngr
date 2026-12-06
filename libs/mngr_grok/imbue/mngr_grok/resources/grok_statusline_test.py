@@ -51,10 +51,10 @@ def _read_model_state(state_dir: Path) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("label", "expected_state"),
     [
-        ("first_run_as_the_first_prompt_is_typed", {"model": "stub-model", "effort": "high", "fast": False}),
-        ("during_first_turn", {"model": "stub-model", "effort": "high", "fast": False}),
-        ("after_effort_low", {"model": "stub-model", "effort": "low", "fast": False}),
-        ("after_model_without_efforts", {"model": "stub-model-two", "effort": None, "fast": False}),
+        ("at_session_start", {"model": "stub", "effort": "high", "fast": False}),
+        ("during_first_turn", {"model": "stub", "effort": "high", "fast": False}),
+        ("after_effort_low", {"model": "stub", "effort": "low", "fast": False}),
+        ("after_model_without_efforts", {"model": "stub2", "effort": None, "fast": False}),
     ],
 )
 def test_build_model_state_reads_the_model_id_and_effort_level_grok_sent(
@@ -84,14 +84,14 @@ def test_script_prints_nothing_and_writes_only_the_model_state(tmp_path: Path) -
 
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
     assert (state_dir / grok_statusline.MODEL_STATE_FILENAME).read_text() == (
-        '{"model":"stub-model","effort":"high","fast":false}'
+        '{"model":"stub","effort":"high","fast":false}'
     )
     assert [path.name for path in state_dir.iterdir()] == [grok_statusline.MODEL_STATE_FILENAME]
 
 
 def test_an_unchanged_model_state_is_not_rewritten_and_a_switch_rewrites_it(tmp_path: Path) -> None:
     model_state_path = tmp_path / grok_statusline.MODEL_STATE_FILENAME
-    _run_in_process(tmp_path, json.dumps(_load_payload("first_run_as_the_first_prompt_is_typed")))
+    _run_in_process(tmp_path, json.dumps(_load_payload("at_session_start")))
     first_stat = model_state_path.stat()
 
     _run_in_process(tmp_path, json.dumps(_load_payload("during_first_turn")))
@@ -101,7 +101,7 @@ def test_an_unchanged_model_state_is_not_rewritten_and_a_switch_rewrites_it(tmp_
 
     assert (unchanged_stat.st_ino, unchanged_stat.st_mtime_ns) == (first_stat.st_ino, first_stat.st_mtime_ns)
     assert switched_stat.st_ino != first_stat.st_ino
-    assert _read_model_state(tmp_path) == {"model": "stub-model", "effort": "low", "fast": False}
+    assert _read_model_state(tmp_path) == {"model": "stub", "effort": "low", "fast": False}
 
 
 @pytest.mark.parametrize("stdin_text", ["not json", "[1, 2]", '{"model": {"id": 7}}'])
@@ -111,7 +111,7 @@ def test_a_payload_without_a_model_leaves_the_model_state_alone(tmp_path: Path, 
     result = _run_script(tmp_path, stdin_text, {})
 
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
-    assert _read_model_state(tmp_path) == {"model": "stub-model", "effort": "low", "fast": False}
+    assert _read_model_state(tmp_path) == {"model": "stub", "effort": "low", "fast": False}
 
 
 def test_a_malformed_payload_is_logged(tmp_path: Path) -> None:

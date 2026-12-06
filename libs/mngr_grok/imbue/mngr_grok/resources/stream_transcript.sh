@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Raw-transcript streamer for grok agents: runs grok_transcript_streamer.py (installed
-# beside this script), which tails every root and child session's updates.jsonl into
-# logs/grok_transcript/events.jsonl. See that module's docstring for the contract.
+# beside this script), which streams the lines of grok's own transcript files and the
+# hooks mngr's handler records into logs/grok_transcript/events.jsonl. See that module's
+# docstring for the contract.
 #
 # Usage: stream_transcript.sh [--single-pass]
 #   (no arguments)  stream until the agent state directory is removed

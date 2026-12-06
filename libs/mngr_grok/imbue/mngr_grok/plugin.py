@@ -132,30 +132,29 @@ from imbue.mngr_grok.grok_screen import is_idle_and_empty
 from imbue.mngr_grok.grok_screen import is_idle_holding_text
 from imbue.mngr_grok.grok_screen import is_ready_for_paste
 from imbue.mngr_grok.grok_screen import read_composer_text
-from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import build_grok_preserved_items
 from imbue.mngr_grok.grok_sessions import copy_adopted_grok_session
 from imbue.mngr_grok.grok_sessions import copy_cloned_grok_session
 from imbue.mngr_grok.grok_sessions import get_local_user_grok_home
-from imbue.mngr_grok.grok_sessions import record_grok_fork_source
+from imbue.mngr_grok.grok_sessions import record_grok_session_to_resume
 from imbue.mngr_grok.grok_sessions import resolve_canonical_work_dir
 from imbue.mngr_grok.grok_sessions import resolve_grok_adopt_session
 from imbue.mngr_grok.resources.grok_hook import ACTIVE_MARKER_FILENAME
 from imbue.mngr_grok.resources.grok_hook import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SESSION_STARTED_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
-from imbue.mngr_grok.resources.grok_hook import TURN_DROPPED_FLAG
 from imbue.mngr_grok.resources.grok_statusline import MODEL_STATE_FILENAME
 from imbue.mngr_grok.trust import ensure_grok_folder_trust
 from imbue.mngr_grok.trust import prompt_user_to_trust_grok_folder
 
 _GROK_AGENT_TYPE_NAME: Final[str] = "grok"
 _GROK_BINARY_NAME: Final[str] = "grok"
-_GROK_NPM_PACKAGE: Final[str] = "@xai-official/grok"
-# The file _GROK_NPM_PACKAGE installs grok as, with a `grok` link to it.
-_GROK_NPM_BINARY_FILE_NAME: Final[str] = "grok-native"
+_GROK_UNIFIED_INSTALLER_URL: Final[str] = "https://x.ai/cli/unified/install.sh"
+# The start of the file grok runs from: `agent-host-2.0.9-linux-aarch64`.
+_GROK_BINARY_FILE_NAME_PREFIX: Final[str] = "agent-host-"
 _GROK_DISABLE_AUTOUPDATER_ENV_VAR: Final[str] = "GROK_DISABLE_AUTOUPDATER"
 _GROK_BUILD_VERSION_LINE_RE: Final[re.Pattern[str]] = re.compile(GROK_BUILD_VERSION_LINE_PATTERN, re.MULTILINE)
+_GROK_MIN_MAJOR_VERSION: Final[int] = 2
 
 _BACKGROUND_TASKS_SCRIPT_NAME: Final[str] = "grok_background_tasks.sh"
 RAW_TRANSCRIPT_SCRIPT_NAMES: Final[tuple[str, ...]] = ("stream_transcript.sh", "grok_transcript_streamer.py")
@@ -188,26 +187,20 @@ _READY_POLL_INTERVAL_SECONDS: Final[float] = 0.1
 # Two Ctrl+C presses within about a second quit grok.
 _INTERRUPT_MIN_INTERVAL_SECONDS: Final[float] = 1.5
 _INTERRUPT_SPACING_POLL_INTERVAL_SECONDS: Final[float] = 0.05
-# grok ends or drops a cancelled turn, and empties its idle composer at the Ctrl+C that clears it, within a second.
+# grok ends a cancelled turn, and empties its idle composer at the Ctrl+C that clears it, within a second.
 _CANCEL_SETTLE_TIMEOUT_SECONDS: Final[float] = 5.0
 _CANCEL_SETTLE_POLL_INTERVAL_SECONDS: Final[float] = 0.1
 
 # A Ctrl chord as tmux names it: `C-c`, `C-Enter`, `^c`.
 _CTRL_CHORD_RE: Final[re.Pattern[str]] = re.compile(r"\A(?:C-|\^)(?P<key>[^ ]+)\Z", re.IGNORECASE)
 _INTERRUPT_CTRL_KEY: Final[str] = "c"
-_ALWAYS_APPROVE_TOGGLE_CTRL_KEY: Final[str] = "o"
 _QUIT_CTRL_KEY: Final[str] = "q"
 # Shift+Tab as tmux names it (lowercased).
 _MODE_CYCLE_KEYS: Final[frozenset[str]] = frozenset({"btab", "s-tab"})
-# Keys that choose "always approve" on a permission card, as tmux names them (lowercased).
-_PERMISSION_CARD_ALWAYS_APPROVE_KEYS: Final[frozenset[str]] = frozenset({"1", "kp1"})
 # Enter as tmux names it (lowercased); `C-m` is Enter's control code.
 _ENTER_KEYS: Final[frozenset[str]] = frozenset({"enter", "kpenter", "c-m", "^m"})
 
 _UNREADABLE_COMPOSER_TEXT: Final[str] = "(text grok shows in its composer)"
-_DROPPED_TURN_LEFT_RECORDED: Final[str] = (
-    "the agent reads RUNNING until grok's idle notification ends the turn, about a minute later"
-)
 _TRUST_DIALOG_ADVICE_OPENING: Final[str] = (
     "grok is asking whether to trust the agent's work dir, although mngr records grok's folder trust when it "
     "provisions the agent"
@@ -295,13 +288,13 @@ class GrokAgentConfig(AgentTypeConfig):
     check_installation: bool = Field(
         default=True,
         description="Check whether grok is installed, install it if missing, and check that `grok --version` "
-        "reports xAI's Grok Build (if False, assume it is already present).",
+        "reports xAI's Grok Build 2.x (if False, assume it is already present).",
     )
     version: str | None = Field(
         default=None,
-        description="Pin the grok CLI version to install (e.g., '1.0.62'). When set, installation runs "
-        "`npm install -g @xai-official/grok@<version>` and provisioning verifies the installed grok "
-        "matches (see `version_mismatch`). When None (the default), installs the latest version.",
+        description="Pin the grok CLI version to install (e.g., '2.0.9'). When set, installation passes it to "
+        "xAI's unified installer and provisioning verifies the installed grok matches (see `version_mismatch`). "
+        "When None (the default), installs the latest version.",
     )
     version_mismatch: VersionMismatchPolicy = Field(
         default=VersionMismatchPolicy.ERROR,
@@ -353,7 +346,7 @@ class GrokKeyRefusedError(SendMessageError):
 
 
 class GrokCancelUnsettledError(SendMessageError):
-    """Raised when grok dropped the turn mngr's Ctrl+C cancelled and mngr could not clear its composer or end the turn."""
+    """Raised when mngr could not clear the prompt grok put back in its composer after mngr's Ctrl+C cancelled its turn."""
 
     def __init__(self, agent_name: str, reason: str) -> None:
         super().__init__(agent_name, f"pressed Ctrl+C to cancel the turn, but {reason}", SendFailureKind.UNKNOWN)
@@ -533,8 +526,6 @@ def is_grok_interrupt_key(key: str) -> bool:
 def _find_gate_screen_key_refusal(gate_screen: GrokGateScreen, key: str, pane_content: str) -> str | None:
     match gate_screen:
         case GrokGateScreen.PERMISSION_CARD:
-            if key.lower() in _PERMISSION_CARD_ALWAYS_APPROVE_KEYS:
-                return "on a permission card it turns on always-approve for every tool"
             if key.lower() in _ENTER_KEYS and is_always_approve_option_selected(pane_content):
                 return (
                     "the permission card's always-approve option is selected, so it turns that mode on for every tool"
@@ -563,11 +554,9 @@ def _find_interrupt_refusal(pane_content: str, is_cancellable_turn_in_flight: bo
 def find_grok_key_refusal(key: str, pane_content: str, is_cancellable_turn_in_flight: bool) -> str | None:
     """Why mngr must not press `key` into grok now, or None when it may.
 
-    `is_cancellable_turn_in_flight` says whether a top-level turn other than a pending-wake placeholder is in flight.
+    `is_cancellable_turn_in_flight` says whether mngr records a top-level turn in flight.
     """
     ctrl_key = _get_ctrl_chord_key(key)
-    if ctrl_key == _ALWAYS_APPROVE_TOGGLE_CTRL_KEY:
-        return "Ctrl+O turns grok's always-approve mode on and saves it to the agent's config"
     if key.lower() in _MODE_CYCLE_KEYS:
         return (
             "Shift+Tab cycles grok's permission mode, which can turn always-approve on and save it to the agent's "
@@ -638,31 +627,11 @@ def _is_idle_composer_shown(pane: str) -> bool:
 
 
 @pure
-def is_cancel_ended_or_idle(reading: GrokCancelReading) -> bool:
-    """Whether grok reported the end of the cancelled turn, or shows an idle composer, empty or holding text."""
-    return not is_cancelled_turn_still_recorded(reading) or _is_idle_composer_shown(reading.pane)
-
-
-@pure
-def is_cancelled_turn_dropped(reading: GrokCancelReading) -> bool:
-    """Whether the cancelled turn is still recorded while grok shows an idle composer, empty or holding text."""
-    return is_cancelled_turn_still_recorded(reading) and _is_idle_composer_shown(reading.pane)
-
-
-@pure
-def build_end_dropped_turn_command(env_prefix: str, agent_state_dir: Path, dropped_turn: GrokRootTurn) -> str:
-    """One host command ending the turn through the hook handler's TURN_DROPPED_FLAG, then reading the turn's file.
-
-    It ends by printing `turn:<promptId>` for what the file records, `turn:` once it is gone.
-    """
-    hook_path = shlex.quote(str(get_grok_home(agent_state_dir) / _HOOKS_DIRNAME / _HOOK_HANDLER_SCRIPT_NAME))
-    hook_run = (
-        f"{hook_path} {TURN_DROPPED_FLAG} {shlex.quote(dropped_turn.session_id)} {shlex.quote(dropped_turn.prompt_id)}"
-    )
-    record_print = _build_turn_record_print_command(
-        agent_state_dir / ROOT_TURNS_RELATIVE_PATH / dropped_turn.session_id
-    )
-    return f"{env_prefix}{{ {hook_run}; {record_print}; }}"
+def is_cancel_settled(reading: GrokCancelReading) -> bool:
+    """Whether the cancelled turn has ended and grok runs another turn or shows an idle composer, empty or holding text."""
+    if is_cancelled_turn_still_recorded(reading):
+        return False
+    return reading.recorded_prompt_id != "" or _is_idle_composer_shown(reading.pane)
 
 
 @pure
@@ -798,14 +767,14 @@ class GrokAgent(
 
     cancel_settle_timeout_seconds: float = Field(
         default=_CANCEL_SETTLE_TIMEOUT_SECONDS,
-        description="How long a cancelling Ctrl+C waits for grok to end or drop the turn, and for the composer to "
-        "empty once mngr clears the prompt grok put back",
+        description="How long a cancelling Ctrl+C waits for the turn to end, and for the composer to empty once mngr "
+        "clears the prompt grok put back",
     )
 
     # Launched through grok_launch.sh and the configured command, but the process is always grok.
     fixed_process_name: ClassVar[str | None] = _GROK_BINARY_NAME
     # Linux lists a grok that re-executed itself by the name of the file it runs from.
-    alternate_process_names: ClassVar[tuple[str, ...]] = (_GROK_NPM_BINARY_FILE_NAME,)
+    alternate_process_name_prefixes: ClassVar[tuple[str, ...]] = (_GROK_BINARY_FILE_NAME_PREFIX,)
 
     def get_tui_ready_indicator(self) -> Callable[[str], bool]:
         return is_ready_for_paste
@@ -969,19 +938,15 @@ class GrokAgent(
         """Press one tmux key into grok, refusing keys that change settings or quit grok.
 
         Ctrl+C is pressed only into a top-level turn that a fresh capture shows cancellable with an empty composer. When
-        it is the only cancellable top-level turn mngr records, mngr waits for grok to end it, and ends in mngr's records
-        a turn grok drops instead.
+        it is the only top-level turn mngr records, mngr waits for it to end and clears the prompt grok puts back in its
+        composer.
         """
         with self._message_lock(), log_span("Pressing key chord {} to agent {}", key, self.name):
             is_interrupt = is_grok_interrupt_key(key)
             if is_interrupt:
                 self._wait_out_interrupt_spacing(self._read_last_interrupt_time())
             target_arg = self._send_target_arg(self.tmux_target)
-            cancellable_turns = (
-                tuple(root_turn for root_turn in self._read_root_turns() if not root_turn.is_pending_wake)
-                if is_interrupt
-                else ()
-            )
+            cancellable_turns = tuple(self._read_root_turns()) if is_interrupt else ()
             # The turn files lag grok's own turn end, so the pane, captured last, decides.
             refusal_reason = find_grok_key_refusal(
                 key, self._capture_pane_content(target_arg) or "", len(cancellable_turns) > 0
@@ -1035,63 +1000,30 @@ class GrokAgent(
             )
 
     def _settle_cancelled_turn(self, target_arg: str, cancelled_turn: GrokRootTurn, interrupt_time: float) -> None:
-        """Wait for grok to end the cancelled turn, and end it in mngr's records when grok drops it instead.
+        """Wait for the cancelled turn to end, then clear the prompt grok put back in its composer.
 
-        grok drops a turn cancelled before its first reply: it goes idle without reporting the end, with the prompt
-        already back in its composer, which is cleared first. A turn grok first shows idle and empty for is ended as
-        dropped at the deadline unless grok reports its end, and nothing typed meanwhile is cleared. A turn grok still
-        runs at the deadline is left for grok to end.
+        grok puts the prompt of a turn cancelled before its first reply back in its idle composer. A turn still in
+        flight at the deadline is left for grok to end, and nothing is cleared once grok runs another turn.
         """
         probe_command = build_cancel_settle_probe_command(
             self._get_agent_dir(), cancelled_turn, build_tmux_capture_pane_command(target_arg)
         )
         with log_span("Waiting for grok to end the turn cancelled in agent {}", self.name):
-            first_reading, _, elapsed_seconds = poll_for_value(
-                lambda: self._read_cancel_when(probe_command, cancelled_turn, is_cancel_ended_or_idle),
+            settled_reading, _, _ = poll_for_value(
+                lambda: self._read_cancel_when(probe_command, cancelled_turn, is_cancel_settled),
                 timeout=self.cancel_settle_timeout_seconds,
                 poll_interval=_CANCEL_SETTLE_POLL_INTERVAL_SECONDS,
             )
-            if first_reading is None:
-                self._log_cancelled_turn_left_to_grok()
-                return
-            if not is_cancelled_turn_still_recorded(first_reading):
-                return
-            if is_idle_holding_text(first_reading.pane):
-                self._log_dropped_turn(cancelled_turn)
-                self._clear_restored_prompt(target_arg, interrupt_time)
-                self._end_dropped_turn(cancelled_turn)
-                return
-            ended_reading, _, _ = poll_for_value(
-                lambda: self._read_cancel_when(
-                    probe_command, cancelled_turn, lambda reading: not is_cancelled_turn_still_recorded(reading)
-                ),
-                timeout=max(0.0, self.cancel_settle_timeout_seconds - elapsed_seconds),
-                poll_interval=_CANCEL_SETTLE_POLL_INTERVAL_SECONDS,
+        if settled_reading is None:
+            logger.info(
+                "Left the turn cancelled in agent {} for grok to end: it had not ended, with grok idle or running "
+                "another turn, {:g}s after the Ctrl+C",
+                self.name,
+                self.cancel_settle_timeout_seconds,
             )
-        if ended_reading is not None:
             return
-        reading = self._read_cancel(probe_command, cancelled_turn)
-        if reading is not None and not is_cancelled_turn_still_recorded(reading):
-            return
-        if reading is None or not is_cancelled_turn_dropped(reading):
-            self._log_cancelled_turn_left_to_grok()
-            return
-        self._log_dropped_turn(cancelled_turn)
-        self._end_dropped_turn(cancelled_turn)
-
-    def _log_cancelled_turn_left_to_grok(self) -> None:
-        logger.info(
-            "Left the turn cancelled in agent {} for grok to end: grok had not ended it {:g}s after the Ctrl+C",
-            self.name,
-            self.cancel_settle_timeout_seconds,
-        )
-
-    def _log_dropped_turn(self, dropped_turn: GrokRootTurn) -> None:
-        logger.info(
-            "Ending the cancelled turn {} of agent {} in mngr's records: grok dropped it without reporting its end",
-            dropped_turn.prompt_id,
-            self.name,
-        )
+        if is_idle_holding_text(settled_reading.pane):
+            self._clear_restored_prompt(target_arg, interrupt_time)
 
     def _read_cancel(self, probe_command: str, cancelled_turn: GrokRootTurn) -> GrokCancelReading | None:
         """The cancelled turn's record and the pane, or None when the probe fails or its output is cut short."""
@@ -1122,8 +1054,8 @@ class GrokAgent(
         if not is_idle_holding_text(pane):
             raise GrokCancelUnsettledError(
                 str(self.name),
-                "grok dropped it and put its prompt back in its input box, then showed no idle input box when mngr came "
-                "to clear it, so mngr cleared nothing and did not end the turn in mngr's records",
+                "grok put its prompt back in its input box, then showed no idle input box when mngr came to clear it, "
+                "so mngr cleared nothing",
             )
         self._press_into_pane(target_arg, "C-c")
         self._record_interrupt()
@@ -1135,29 +1067,8 @@ class GrokAgent(
         if not is_cleared:
             raise GrokCancelUnsettledError(
                 str(self.name),
-                "grok dropped it and put its prompt back in its input box, which still held it "
-                f"{self.cancel_settle_timeout_seconds:g}s after the Ctrl+C that clears it; "
-                f"{_DROPPED_TURN_LEFT_RECORDED}",
-            )
-
-    def _end_dropped_turn(self, dropped_turn: GrokRootTurn) -> None:
-        """End a turn grok dropped in mngr's records, under the hook handler's state lock, which recomputes `active`."""
-        result = self.host.execute_idempotent_command(
-            build_end_dropped_turn_command(
-                self.host.build_source_env_prefix(self), self._get_agent_dir(), dropped_turn
-            ),
-            timeout_seconds=_HOST_COMMAND_TIMEOUT_SECONDS,
-        )
-        recorded_prompt_ids = _read_labelled_values(result.stdout.split("\n"), _TURN_RECORD_LABEL)
-        is_turn_ended = (
-            result.success and len(recorded_prompt_ids) > 0 and recorded_prompt_ids[-1] != dropped_turn.prompt_id
-        )
-        if not is_turn_ended:
-            raise GrokCancelUnsettledError(
-                str(self.name),
-                "grok dropped it without reporting its end, and mngr's hook handler did not end it in mngr's records "
-                f"(see $MNGR_AGENT_STATE_DIR/logs/grok_hooks.log; stderr={result.stderr!r}); "
-                f"{_DROPPED_TURN_LEFT_RECORDED}",
+                "grok put its prompt back in its input box, which still held it "
+                f"{self.cancel_settle_timeout_seconds:g}s after the Ctrl+C that clears it",
             )
 
     def is_blocked_on_dialog(self) -> bool:
@@ -1193,10 +1104,12 @@ class GrokAgent(
 
     def get_install_command(self) -> str:
         version = self.agent_config.version
-        package = f"{_GROK_NPM_PACKAGE}@{version}" if version is not None else _GROK_NPM_PACKAGE
-        npm_install = f"env -u GROK_HOME npm install -g {shlex.quote(package)}"
-        # The package's postinstall exits 0 even when it fails to place the native binary.
-        return f'{npm_install} && "$(npm prefix -g)/bin/{_GROK_BINARY_NAME}" --version >/dev/null'
+        installer_arguments = "" if version is None else f" -s {shlex.quote(version)}"
+        # A failed download leaves bash an empty script, which exits 0.
+        return (
+            f"curl -fsSL {_GROK_UNIFIED_INSTALLER_URL} | env -u GROK_HOME bash{installer_arguments}"
+            f' && "$HOME/.local/bin/{_GROK_BINARY_NAME}" --version >/dev/null'
+        )
 
     def reconcile_installed_version(self, host: OnlineHostInterface, mngr_ctx: MngrContext) -> None:
         if self.agent_config.version is None:
@@ -1206,13 +1119,14 @@ class GrokAgent(
             binary_name=self.get_install_binary_name(),
             pinned_version=self.agent_config.version,
             mismatch_policy=self.agent_config.version_mismatch,
+            own_version_pattern=_GROK_BUILD_VERSION_LINE_RE,
         )
 
     def provision(self, host: OnlineHostInterface, options: CreateAgentOptions, mngr_ctx: MngrContext) -> None:
         """Install and check grok, settle folder trust, render the per-agent grok home and install the scripts."""
         if self.agent_config.check_installation:
             ensure_cli_installed(host, mngr_ctx, self.get_install_binary_name(), self.get_install_command())
-            self._verify_installed_grok_is_grok_build(host)
+            self._verify_installed_grok_is_supported(host)
         self.reconcile_installed_version(host, mngr_ctx)
         env_prefix = host.build_source_env_prefix(self)
         host_paths = self._resolve_grok_host_paths(host, env_prefix)
@@ -1270,8 +1184,8 @@ class GrokAgent(
             **_build_hook_files(),
         }
 
-    def _verify_installed_grok_is_grok_build(self, host: OnlineHostInterface) -> None:
-        """Raise when `grok --version` prints something other than Grok Build's version line."""
+    def _verify_installed_grok_is_supported(self, host: OnlineHostInterface) -> None:
+        """Raise when `grok --version` reports another program than Grok Build, or a Grok Build older than 2.x."""
         binary_name = self.get_install_binary_name()
         result = host.execute_idempotent_command(
             f"{shlex.quote(binary_name)} --version", timeout_seconds=_HOST_COMMAND_TIMEOUT_SECONDS
@@ -1280,14 +1194,21 @@ class GrokAgent(
         if version_output == "":
             logger.debug("Could not read `{} --version`; skipping the Grok Build check", binary_name)
             return
-        if _GROK_BUILD_VERSION_LINE_RE.search(version_output) is not None:
-            return
-        raise AgentInstallationError(
-            f"`{binary_name} --version` reported {version_output!r}, which is not xAI's Grok Build (it prints "
-            f"`grok X.Y.Z (<build hash>)`). Another program named {binary_name}, such as the community grok-cli, "
-            "comes first on the host's PATH: uninstall it, or set `check_installation = false` when `command` "
-            "already runs Grok Build."
-        )
+        version_line_match = _GROK_BUILD_VERSION_LINE_RE.search(version_output)
+        if version_line_match is None:
+            raise AgentInstallationError(
+                f"`{binary_name} --version` reported {version_output!r}, which is not xAI's Grok Build (its "
+                f"version line starts `grok X.Y.Z (<build hash>`). Another program named {binary_name}, such as the "
+                "community grok-cli, comes first on the host's PATH: uninstall it, or set "
+                "`check_installation = false` when `command` already runs Grok Build."
+            )
+        own_version = version_line_match.group(1)
+        if int(own_version.split(".")[0]) < _GROK_MIN_MAJOR_VERSION:
+            raise AgentInstallationError(
+                f"mngr needs Grok Build {_GROK_MIN_MAJOR_VERSION}.x, but `{binary_name} --version` reports "
+                f"{own_version}; install {_GROK_MIN_MAJOR_VERSION}.x with "
+                f"`curl -fsSL {_GROK_UNIFIED_INSTALLER_URL} | bash`."
+            )
 
     def _prompt_user_to_trust_grok_folder(self, trust_key: Path, user_store_path: Path) -> bool:
         return prompt_user_to_trust_grok_folder(trust_key, user_store_path)
@@ -1375,11 +1296,7 @@ class GrokAgent(
 
         # One host command makes the directories and removes the files this provision does not write.
         stale_paths = [agent_dir / ROLE_PROMPT_RELATIVE_PATH] if role_text == "" else []
-        directories = (
-            grok_home / _HOOKS_DIRNAME,
-            agent_dir / GROK_SESSIONS_RELATIVE_PATH,
-            agent_dir / GROK_PLUGIN_STATE_RELATIVE_PATH,
-        )
+        directories = (grok_home / _HOOKS_DIRNAME, agent_dir / GROK_PLUGIN_STATE_RELATIVE_PATH)
         prepare_command = "mkdir -p " + " ".join(shlex.quote(str(directory)) for directory in directories)
         if stale_paths:
             prepare_command += " && rm -f " + " ".join(shlex.quote(str(path)) for path in stale_paths)
@@ -1423,7 +1340,7 @@ class GrokAgent(
         self.adopt_session(host, options, mngr_ctx)
 
     def adopt_session(self, host: OnlineHostInterface, options: CreateAgentOptions, mngr_ctx: MngrContext) -> None:
-        """Copy the `--adopt` sessions and the `--from` source's session in; the first launch forks the resumed one."""
+        """Copy the `--adopt` sessions and the `--from` source's session in, bound to the work dir, to resume one."""
         if not options.adopt_session and options.source_agent_state_location is None:
             return
         canonical_work_dir = resolve_canonical_work_dir(host, Path(self.work_dir))
@@ -1432,7 +1349,7 @@ class GrokAgent(
             options.source_agent_state_location,
             copy_explicit=lambda adopt_arg: self._copy_adopted_session(host, mngr_ctx, canonical_work_dir, adopt_arg),
             copy_clone=lambda source_location: self._copy_cloned_session(host, canonical_work_dir, source_location),
-            resume=lambda session_id: record_grok_fork_source(host, self._get_agent_dir(), session_id),
+            resume=lambda session_id: record_grok_session_to_resume(host, self._get_agent_dir(), session_id),
         )
 
     def _copy_adopted_session(

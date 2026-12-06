@@ -1581,13 +1581,13 @@ def test_probe_lifecycle_skips_migration_when_the_primary_window_is_named(
 
 
 class _AgentListedUnderAnotherName(SendKeysAgent):
-    """An agent whose ``stub-agent`` process is also listed as ``stub-agent-file``."""
+    """An agent whose ``stub-agent`` process is also listed under names starting ``stub-agent-file-``."""
 
     fixed_process_name: ClassVar[str | None] = "stub-agent"
-    alternate_process_names: ClassVar[tuple[str, ...]] = ("stub-agent-file",)
+    alternate_process_name_prefixes: ClassVar[tuple[str, ...]] = ("stub-agent-file-",)
 
 
-def test_probe_lifecycle_finds_the_agent_process_under_an_alternate_name_of_its_class(
+def test_probe_lifecycle_finds_the_agent_process_under_a_name_with_an_alternate_prefix_of_its_class(
     temp_mngr_ctx: MngrContext,
 ) -> None:
     primary_window_name = temp_mngr_ctx.config.tmux.primary_window_name
@@ -1599,7 +1599,7 @@ def test_probe_lifecycle_finds_the_agent_process_under_an_alternate_name_of_its_
                 stdout=f"{agent_session_name}::MNGR::::MNGR::{primary_window_name}::MNGR::0|bash|12345\n",
                 stderr="",
             ),
-            CommandResult(success=True, stdout="12345 1 bash\n12346 12345 stub-agent-file\n", stderr=""),
+            CommandResult(success=True, stdout="12345 1 bash\n12346 12345 stub-agent-file-1.2.\n", stderr=""),
         ]
     )
     agent = _create_agent_with_stub_host(temp_mngr_ctx, stub, _AgentListedUnderAnotherName)

@@ -1,5 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/g170_trust
+   main /p/t/c/-/b/s/g/a/g170_trust/work
 
 
 
@@ -7,17 +7,17 @@
 
 
 
-                                                                              ⠀⠀⠀⠀⠀⠀⣀⣀⡀⠀⠀⠀⢀⠄
-                                                                              ⠀⠀⠀⣠⣾⠿⠛⠛⠛⠛⢀⡴⠁⠀
-                                                                              ⠀⠀⣼⡟⠁⠀⠀⠀⢀⡴⠻⣿⡀⠀
-                                                                              ⠀⠀⣿⡇⠀⠀⠀⠔⠁⠀⠀⣿⡇⠀
-                                                                              ⠀⠀⢹⣷⠀⠀⠀⠀⠀⢀⣴⡿⠀⠀
-                                                                              ⠀⢀⠞⠁⠠⢶⣶⣶⣶⠿⠋⠀⠀⠀
-                                                                              ⠐⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+                                                                              ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀
+                                                                              ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀
+                                                                              ⠀⣿⣶⣤⣀⠀⠀⠀⠀⠀⠀⢠⣿⠀
+                                                                              ⠀⣿⣿⣿⣿⣷⣦⠀⠀⠀⣰⣿⣿⠀
+                                                                              ⠀⣿⣿⣿⣿⣿⣿⠀⠀⣰⣿⣿⣿⠀
+                                                                              ⠀⠉⠛⠿⣿⣿⣿⠀⣼⣿⠿⠛⠉⠀
+                                                                              ⠀⠀⠀⠀⠈⠙⠻⠞⠋⠁⠀⠀⠀⠀
 
 
                                                                Do you trust the contents of this directory?
-/tmp/scratch/prereq/i
+/tmp/scratch/g170_trust/work
 
                                                          Grok Build may run or modify contents in this directory,
                                                                           posing security risks.
@@ -44,5 +44,5 @@
 
 
 
-                                                                                                                                                      Grok Build  1.0.62
+                                                                                                                                             Grok Build  2.0.9 [unified]
 

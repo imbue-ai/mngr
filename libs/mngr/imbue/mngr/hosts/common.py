@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import platform
 import shlex
-from collections.abc import Collection
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
@@ -241,13 +240,13 @@ def resolve_expected_process_name(
     return get_command_basename(command)
 
 
-def resolve_alternate_process_names(agent_type: str, config: MngrConfig) -> tuple[str, ...]:
-    """The registered agent class's ``alternate_process_names``, knowing only the agent's type.
+def resolve_alternate_process_name_prefixes(agent_type: str, config: MngrConfig) -> tuple[str, ...]:
+    """The registered agent class's ``alternate_process_name_prefixes``, knowing only the agent's type.
 
     Not marked @pure because it reads the global agent class registry.
     """
     agent_class = _find_registered_agent_class(agent_type, config)
-    return agent_class.alternate_process_names if agent_class is not None else ()
+    return agent_class.alternate_process_name_prefixes if agent_class is not None else ()
 
 
 @pure
@@ -392,19 +391,21 @@ def get_descendant_process_names(root_pid: str, ps_output: str) -> list[str]:
 
 
 @pure
-def _is_process_named(comm: str, process_names: Collection[str]) -> bool:
-    """Whether a comm is one of the names, or a path to a file of such a name (e.g. ``/usr/local/bin/claude``)."""
-    return comm.rsplit("/", 1)[-1] in process_names
+def _is_process_named(comm: str, process_name: str, alternate_name_prefixes: Sequence[str]) -> bool:
+    """Whether a comm, or the file its path names (``/usr/local/bin/claude``), is the name or starts with a prefix."""
+    name = comm.rsplit("/", 1)[-1]
+    return name == process_name or name.startswith(tuple(alternate_name_prefixes))
 
 
 @pure
 def _find_process_pid_by_name(
     root_pid: str,
-    process_names: Collection[str],
+    process_name: str,
+    alternate_name_prefixes: Sequence[str],
     children_by_ppid: dict[str, list[str]],
     comm_by_pid: dict[str, str],
 ) -> str | None:
-    """PID of root_pid or its first descendant (BFS) whose comm names one of process_names.
+    """PID of root_pid or its first descendant (BFS) whose comm _is_process_named.
 
     The root is included so an agent whose expected process is the pane's own top
     process (started directly, not under a shell) is still found, in addition to the
@@ -417,7 +418,7 @@ def _find_process_pid_by_name(
         if pid in visited_pids:
             continue
         visited_pids.add(pid)
-        if pid in comm_by_pid and _is_process_named(comm_by_pid[pid], process_names):
+        if pid in comm_by_pid and _is_process_named(comm_by_pid[pid], process_name, alternate_name_prefixes):
             return pid
         queue.extend(children_by_ppid.get(pid, []))
     return None
@@ -543,15 +544,15 @@ def determine_lifecycle_probe_result(
     # None when the process table could not be read.
     ps_output: str | None,
     is_agent_type_known: bool = True,
-    # Other names the agent's process is listed under.
-    alternate_process_names: Sequence[str] = (),
+    # Prefixes of other names the agent's process is listed under.
+    alternate_process_name_prefixes: Sequence[str] = (),
 ) -> LifecycleProbeResult:
     """Determine agent lifecycle state and main process PID from tmux info and ps output.
 
     Works from pre-collected data and makes no host calls. The PID is that of the
-    running process named ``expected_process_name`` or one of ``alternate_process_names``
-    when the agent is RUNNING or WAITING (else None), drawn from the same already-parsed
-    ps tree -- no extra probe.
+    running process named ``expected_process_name``, or whose name starts with one of
+    ``alternate_process_name_prefixes``, when the agent is RUNNING or WAITING (else None),
+    drawn from the same already-parsed ps tree -- no extra probe.
 
     With no process table, a pane whose foreground tmux reports as the expected
     process reads RUNNING or WAITING without a PID, and any other live pane reads
@@ -581,11 +582,11 @@ def determine_lifecycle_probe_result(
     is_working = is_active and not is_blocked_on_dialog
     running_state = AgentLifecycleState.RUNNING if is_working else AgentLifecycleState.WAITING
 
-    process_names = (expected_process_name, *alternate_process_names)
+    is_agent_in_foreground = _is_process_named(current_command, expected_process_name, alternate_process_name_prefixes)
 
     # Without the process table, only tmux's own report of the pane's foreground can settle a live pane.
     if ps_output is None:
-        if current_command in process_names:
+        if is_agent_in_foreground:
             return LifecycleProbeResult(state=running_state)
         return LifecycleProbeResult(state=AgentLifecycleState.UNKNOWN)
 
@@ -595,18 +596,22 @@ def determine_lifecycle_probe_result(
     # Claude Code sets it to its version string like "2.1.73"), which tmux
     # picks up while ps -o comm= still reports the executable, by name or by path.
     children_by_ppid, comm_by_pid = _parse_ps_output(ps_output)
-    pid_str = _find_process_pid_by_name(pane_pid, process_names, children_by_ppid, comm_by_pid)
+    pid_str = _find_process_pid_by_name(
+        pane_pid, expected_process_name, alternate_process_name_prefixes, children_by_ppid, comm_by_pid
+    )
     pid = int(pid_str) if pid_str is not None else None
     running_result = LifecycleProbeResult(state=running_state, pid=pid)
 
     # Check tmux's report first (fast path for well-behaved processes)
-    if current_command in process_names:
+    if is_agent_in_foreground:
         return running_result
 
     # Check descendant processes via ps (authoritative for modified titles)
     descendant_names = _collect_descendant_names(pane_pid, children_by_ppid, comm_by_pid)
 
-    if any(_is_process_named(comm, process_names) for comm in descendant_names):
+    if any(
+        _is_process_named(comm, expected_process_name, alternate_process_name_prefixes) for comm in descendant_names
+    ):
         return running_result
 
     # When the agent type is unknown, we cannot distinguish between

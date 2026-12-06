@@ -1,5 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/w100                                                           [Dashboard]
+  main /p/t/c/-/b/s/g/a/w100/work                                                      [Dashboard]
 
 
 
@@ -20,11 +20,11 @@
 
 
 
-    ⠋ Starting session… 0.0s
+   ⠋ Starting session… 0.0s
 
   ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                                            │
   ╰─────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                    [unified]
 

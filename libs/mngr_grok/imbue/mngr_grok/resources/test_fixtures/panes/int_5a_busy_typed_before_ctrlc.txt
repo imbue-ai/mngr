@@ -1,14 +1,11 @@
 
-  /p/t/c/-/9/s/p/i/work/int                                                                                                                    1.4K / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/int/work                                                                                                                  0 / 131k │ [Dashboard]
 
 
-     ❯ SLOWTEST 5a turn                                                                                                                                        0:00 PM
+     ❯ SLOWTEST 5a                                                                                                                                             0:00 PM
 
 
-     STUB_REPLY: slow one two                                                                                                                                  0:00 PM
-
-
-
+     STUB_SLOW_REPLY                                                                                                                                           0:00 PM
 
 
 
@@ -38,11 +35,14 @@
 
 
 
-    ⠙ Responding… 3.4s                                                                                                                                3.5s ⇣1.38k [stop]
+
+
+
+   ⠙ Responding… 0.0s                                                                                                                                        0.2s [stop]
 
   ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-  │ ❯ draft text during turn                                                                                                                                           │
-  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub · always-approve ─╯
+  │ ❯ typed during 5a                                                                                                                                                  │
+  ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Enter:queue  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+Enter:send now  │  Ctrl+x:shortcuts
+  Enter:queue  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Enter Enter:send now  │  Ctrl+x:shortcuts                                         [unified]
 

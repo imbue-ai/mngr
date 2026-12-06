@@ -38,10 +38,12 @@ from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import mngr_agent_cleanup
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr.utils.testing import run_mngr_subprocess
+from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok.grok_config import GROK_HOME_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import LAUNCH_SCRIPT_NAME
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
-from imbue.mngr_grok.grok_config import compute_session_bucket_name
+from imbue.mngr_grok.grok_sessions import GROK_PROJECTS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import ROOTS_RELATIVE_PATH
 from imbue.mngr_grok.resources.grok_hook import ACTIVE_MARKER_FILENAME
@@ -49,6 +51,7 @@ from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
 from imbue.mngr_grok.resources.grok_hook import TURN_END_FILENAME
 from imbue.mngr_grok.resources.grok_hook import normalized_prompt_tail
 from imbue.mngr_grok.resources.testing import read_common_transcript_records
+from imbue.mngr_grok.resources.testing import read_launch_log_messages
 from imbue.mngr_grok.testing import FOREGROUND_SUBAGENT_TRIGGER
 from imbue.mngr_grok.testing import GrokStubModelServer
 from imbue.mngr_grok.testing import GrokStubScenario
@@ -62,6 +65,7 @@ from imbue.mngr_grok.testing import TOOL_CALL_TRIGGER
 from imbue.mngr_grok.testing import build_stub_custom_model_settings_overrides
 from imbue.mngr_grok.testing import find_pinned_grok_mismatch
 from imbue.mngr_grok.testing import is_pinned_grok_required
+from imbue.mngr_grok.testing import list_session_folders_by_id
 from imbue.mngr_grok.testing import read_pinned_grok_version
 
 _PROJECT_INSTRUCTIONS: Final[str] = "# Project instructions\n\nThis file makes grok ask whether to trust the folder.\n"
@@ -74,6 +78,18 @@ _TMUX_COMMAND_TIMEOUT_SECONDS: Final[float] = 10.0
 _SCREEN_MODE_SWITCH_BY_RE_EXECUTING: Final[str] = "GROK_SCREEN_MODE_SWITCH=exec"
 # Part of the status line grok draws once its minimal screen is up.
 _MINIMAL_MODE_STATUS_TEXT: Final[str] = "/fullscreen to go back"
+# A launcher prefix that fails a `--resume` launch with status 3 while the file `{flag_path}` exists, and runs the
+# launch otherwise.
+_RESUME_FAILING_LAUNCHER_SCRIPT: Final[str] = """#!/usr/bin/env bash
+if [ -e {flag_path} ]; then
+    for argument in "$@"; do
+        if [ "$argument" = "--resume" ]; then
+            exit 3
+        fi
+    done
+fi
+exec "$@"
+"""
 
 
 def _init_grok_source_repo(work_dir: Path) -> None:
@@ -89,10 +105,13 @@ class _GrokReleaseProfile(AgentReleaseProfile):
 
     agent_type = "grok"
     common_transcript_subdir = "grok"
-    forces_tool_call = True
-    # Grok reports usage only on the turn's closing step, which the shared arc checks for before the turn ends.
-    asserts_usage = False
-    native_session_preserved_relpaths = (GROK_SESSIONS_RELATIVE_PATH.as_posix(),)
+    # Grok's transcripts hold no tool results, so the arc's tool turn would find no observation record.
+    forces_tool_call = False
+    asserts_usage = True
+    native_session_preserved_relpaths = (
+        GROK_SESSIONS_RELATIVE_PATH.as_posix(),
+        GROK_PROJECTS_RELATIVE_PATH.as_posix(),
+    )
     clear_slash_command = "/new"
 
     def __init__(
@@ -146,6 +165,10 @@ class _GrokReleaseProfile(AgentReleaseProfile):
     def create_extra_args(self, ctx: AgentReleaseContext) -> Sequence[str]:
         return ["--no-ensure-clean", "--source", str(ctx.project_dir)]
 
+    def seed_prompt(self, secret: str) -> str:
+        """A seed whose turn runs a command and then streams its reply slowly, so the arc finds the agent RUNNING."""
+        return f"{TOOL_CALL_TRIGGER} {SLOW_REPLY_TRIGGER} {super().seed_prompt(secret)}"
+
     def adopt_session_arg(self, preserved_dir: Path) -> str:
         return (preserved_dir / SESSION_ID_RELATIVE_PATH).read_text().strip()
 
@@ -158,12 +181,6 @@ class _GrokReleaseProfile(AgentReleaseProfile):
 
 def _read_agent_work_dir(state_dir: Path) -> Path:
     return Path(json.loads((state_dir / "data.json").read_text())["work_dir"])
-
-
-def _session_bucket_dir(state_dir: Path) -> Path:
-    """The grok session bucket of the agent's work dir in its grok home."""
-    canonical_work_dir = os.path.realpath(_read_agent_work_dir(state_dir))
-    return state_dir / GROK_SESSIONS_RELATIVE_PATH / compute_session_bucket_name(canonical_work_dir)
 
 
 def _read_session_id(state_dir: Path) -> str:
@@ -372,18 +389,16 @@ def test_grok_tool_call_runs_in_the_work_dir_and_reaches_the_common_transcript(
             work_dir = _read_agent_work_dir(state_dir)
             tool_marker_text = (work_dir / TOOL_CALL_MARKER_FILENAME).read_text().strip()
 
-    tool_calls = [
-        call for record in records if record.get("source") == "agent" for call in record.get("tool_calls", [])
-    ]
+    agent_steps = [record for record in records if record.get("source") == "agent"]
+    tool_calls = [call for step in agent_steps for call in step.get("tool_calls", [])]
     assert [(call["function_name"], call["arguments"]["command"]) for call in tool_calls] == [
-        ("run_terminal_command", TOOL_CALL_COMMAND)
+        ("Shell", TOOL_CALL_COMMAND)
     ]
-    observations = [result for record in records if record["type"] == "observation" for result in record["results"]]
-    assert [result["source_call_id"] for result in observations] == [tool_calls[0]["tool_call_id"]]
     assert tool_marker_text == TOOL_CALL_MARKER_TEXT
-    closing_steps = [record for record in records if record.get("extra", {}).get("finish_reason") == "end_turn"]
-    assert len(closing_steps) == 1
-    assert {"prompt_tokens", "completion_tokens", "cached_tokens"} <= set(closing_steps[0]["metrics"])
+    assert [step["extra"].get("finish_reason") for step in agent_steps] == [None, "end_turn"]
+    assert "tool finished" in agent_steps[1]["message"]
+    assert {"prompt_tokens", "completion_tokens", "cached_tokens"} <= set(agent_steps[1]["metrics"])
+    assert {record["type"] for record in records} == {"header", "step"}
 
 
 @pytest.mark.release
@@ -418,7 +433,7 @@ def test_grok_subagent_is_tracked_while_it_runs_and_reaches_the_common_transcrip
         for record in records
         if record.get("source") == "agent"
         for call in record.get("tool_calls", [])
-        if call["function_name"] == "spawn_subagent"
+        if call["function_name"] == "Task"
     ]
     assert len(spawn_calls) == 1
     child_session_id = spawn_calls[0]["extra"]["subagent_session_id"]
@@ -486,7 +501,7 @@ def test_grok_restart_after_new_resumes_the_new_session(
 @pytest.mark.tmux
 @pytest.mark.rsync
 @pytest.mark.timeout(900)
-def test_grok_clone_and_adoption_fork_the_session_into_their_own_buckets(
+def test_grok_clone_and_adoption_resume_the_session_in_their_own_work_dirs(
     build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
 ) -> None:
     secret = f"SECRET-{get_short_random_string()}"
@@ -500,7 +515,7 @@ def test_grok_clone_and_adoption_fork_the_session_into_their_own_buckets(
             _send(profile, ctx, source_name, f"Remember this exact secret for later: {secret}. Reply with just OK.")
             _wait_for_idle(source_state_dir)
             source_session_id = _read_session_id(source_state_dir)
-            source_bucket_dir = _session_bucket_dir(source_state_dir)
+            source_work_dir = os.path.realpath(_read_agent_work_dir(source_state_dir))
 
             clone_name = _new_agent_name("clone")
             with _created_grok_agent(profile, ctx, clone_name, ["--no-ensure-clean", "--from", source_name]) as (
@@ -509,26 +524,29 @@ def test_grok_clone_and_adoption_fork_the_session_into_their_own_buckets(
                 _send(profile, ctx, clone_name, profile.recall_prompt())
                 _wait_for_reply_with(clone_state_dir, secret)
                 clone_session_id = _read_session_id(clone_state_dir)
-                clone_bucket_dir = _session_bucket_dir(clone_state_dir)
-                clone_session_dirs = sorted(path.name for path in clone_bucket_dir.iterdir() if path.is_dir())
+                clone_work_dir = os.path.realpath(_read_agent_work_dir(clone_state_dir))
+                clone_session_folders_by_id = list_session_folders_by_id(clone_state_dir)
 
             adopt_work_dir = tmp_path / "adopt-project"
             _init_grok_source_repo(adopt_work_dir)
             adopt_name = _new_agent_name("adopt")
             # The clone holds a copy of the source session under the same id, so the adoption names its directory.
-            source_session_dir = source_bucket_dir / source_session_id
+            source_session_dir = source_state_dir / GROK_SESSIONS_RELATIVE_PATH / source_session_id
             adopt_args = ["--no-ensure-clean", "--source", str(adopt_work_dir), "--adopt", str(source_session_dir)]
             with _created_grok_agent(profile, ctx, adopt_name, adopt_args) as adopt_state_dir:
                 _send(profile, ctx, adopt_name, profile.recall_prompt())
                 _wait_for_reply_with(adopt_state_dir, secret)
                 adopt_session_id = _read_session_id(adopt_state_dir)
-                adopt_bucket_dir = _session_bucket_dir(adopt_state_dir)
-                adopt_session_dirs = sorted(path.name for path in adopt_bucket_dir.iterdir() if path.is_dir())
+                adopted_work_dir = os.path.realpath(_read_agent_work_dir(adopt_state_dir))
+                adopt_session_folders_by_id = list_session_folders_by_id(adopt_state_dir)
 
-    assert len({source_bucket_dir.name, clone_bucket_dir.name, adopt_bucket_dir.name}) == 3
-    assert len({source_session_id, clone_session_id, adopt_session_id}) == 3
-    assert clone_session_dirs == sorted([source_session_id, clone_session_id])
-    assert adopt_session_dirs == sorted([source_session_id, adopt_session_id])
+            source_session_folders_by_id = list_session_folders_by_id(source_state_dir)
+
+    assert len({source_work_dir, clone_work_dir, adopted_work_dir}) == 3
+    assert (clone_session_id, adopt_session_id) == (source_session_id, source_session_id)
+    assert clone_session_folders_by_id == {source_session_id: [clone_work_dir]}
+    assert adopt_session_folders_by_id == {source_session_id: [adopted_work_dir]}
+    assert source_session_folders_by_id == {source_session_id: [source_work_dir]}
 
 
 def _list_agent_state_and_pid(
@@ -687,3 +705,73 @@ def test_grok_upgrade_moves_an_agent_onto_new_files_and_keeps_its_conversation(
     assert recall_replies == [f"STUB_RECALL: {secret}"]
     assert "kind:COMPLETED" in turn_end
     assert f"current {agent_name}" in second_upgrade.stdout, second_upgrade.stdout
+
+
+@pytest.mark.release
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(600)
+def test_grok_start_whose_resume_fails_leaves_the_agent_done_on_its_session(
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
+) -> None:
+    secret = f"SECRET-{get_short_random_string()}"
+    resume_failure_flag = tmp_path / "fail_resume"
+    launcher_path = tmp_path / "resume_failing_launcher.sh"
+    write_executable_script(
+        launcher_path, _RESUME_FAILING_LAUNCHER_SCRIPT.format(flag_path=shlex.quote(str(resume_failure_flag)))
+    )
+
+    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
+        profile,
+        ctx,
+    ):
+        agent_name = _new_agent_name("resumefail")
+        create_args = [
+            *profile.create_extra_args(ctx),
+            "--setting",
+            f"agent_types.grok.command={shlex.quote(str(launcher_path))} grok",
+        ]
+        with _created_grok_agent(profile, ctx, agent_name, create_args) as state_dir:
+            _send(profile, ctx, agent_name, f"Remember this exact secret for later: {secret}. Reply with just OK.")
+            _wait_for_idle(state_dir)
+            session_id = _read_session_id(state_dir)
+            roots_before = (state_dir / ROOTS_RELATIVE_PATH).read_text()
+            _run_mngr_expecting_success(profile, ctx, "stop", agent_name, timeout=_LIFECYCLE_TIMEOUT_SECONDS)
+            resume_failure_flag.touch()
+            _run_mngr_expecting_success(
+                profile, ctx, "start", agent_name, "--no-connect", timeout=_CREATE_TIMEOUT_SECONDS
+            )
+            wait_for(
+                lambda: len(read_launch_log_messages(state_dir)) >= 2
+                and not _list_pids_running(state_dir / "commands" / LAUNCH_SCRIPT_NAME),
+                timeout=_RESPONSE_TIMEOUT_SECONDS,
+                poll_interval=0.5,
+                error_message="the launch script did not end after its resume launch",
+            )
+            state_after_failure, _ = _list_agent_state_and_pid(profile, ctx, agent_name)
+            launch_messages = read_launch_log_messages(state_dir)
+            session_id_after_failure = _read_session_id(state_dir)
+            roots_after_failure = (state_dir / ROOTS_RELATIVE_PATH).read_text()
+            stored_session_ids = sorted(path.name for path in (state_dir / GROK_SESSIONS_RELATIVE_PATH).iterdir())
+
+            resume_failure_flag.unlink()
+            _run_mngr_expecting_success(profile, ctx, "stop", agent_name, timeout=_LIFECYCLE_TIMEOUT_SECONDS)
+            _run_mngr_expecting_success(
+                profile, ctx, "start", agent_name, "--no-connect", timeout=_CREATE_TIMEOUT_SECONDS
+            )
+            _send(profile, ctx, agent_name, profile.recall_prompt())
+            _wait_for_reply_with(state_dir, "STUB_RECALL")
+            recall_replies = [
+                str(record["message"])
+                for record in read_common_transcript_records(state_dir)
+                if record.get("source") == "agent" and "STUB_RECALL" in str(record.get("message"))
+            ]
+
+    assert launch_messages == [
+        f"Launching grok (new) with session {session_id}",
+        f"Launching grok (resume) with session {session_id}",
+    ]
+    assert state_after_failure == "DONE"
+    assert (session_id_after_failure, roots_after_failure) == (session_id, roots_before)
+    assert stored_session_ids == [session_id]
+    assert recall_replies == [f"STUB_RECALL: {secret}"]

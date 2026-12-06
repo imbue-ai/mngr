@@ -1,7 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/w100                                                           [Dashboard]
-
-     Loading session 6115c8b1-c3e8-4cad-b8fc-4736d584d398...
+  main /p/t/c/-/b/s/g/a/w100/work                                                      [Dashboard]
 
 
 
@@ -21,10 +19,12 @@
 
 
 
+
+   ⠋ Resuming session…
 
   ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                                            │
   ╰─────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                    [unified]
 

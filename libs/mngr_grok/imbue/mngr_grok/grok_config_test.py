@@ -19,18 +19,15 @@ from imbue.mngr_grok.grok_config import GROK_HOOK_EVENT_NAMES
 from imbue.mngr_grok.grok_config import GrokRootTurn
 from imbue.mngr_grok.grok_config import MalformedGrokConfigError
 from imbue.mngr_grok.grok_config import RenderedGrokConfig
-from imbue.mngr_grok.grok_config import SessionBucketNameError
 from imbue.mngr_grok.grok_config import build_config_toml
 from imbue.mngr_grok.grok_config import build_hooks_json
 from imbue.mngr_grok.grok_config import build_launch_command
 from imbue.mngr_grok.grok_config import build_launch_env
 from imbue.mngr_grok.grok_config import build_pinned_grok_environment
 from imbue.mngr_grok.grok_config import build_removed_grok_environment_names
-from imbue.mngr_grok.grok_config import compute_session_bucket_name
 from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_config import merge_consent_answers
 from imbue.mngr_grok.grok_config import parse_grok_config_text
-from imbue.mngr_grok.grok_config import parse_launch_env_work_dir
 from imbue.mngr_grok.grok_config import parse_rendered_model_settings
 from imbue.mngr_grok.grok_config import parse_root_turn
 from imbue.mngr_grok.grok_config import read_carried_over_privacy_banner_ack
@@ -95,8 +92,8 @@ def test_build_config_toml_default_agent_renders_every_pin_and_full_isolation() 
     config = _build_config()
 
     assert config == {
-        "cli": {"auto_update": False, "use_leader": False, "show_tips": False},
-        "features": {"remote_fetch": True},
+        "cli": {"auto_update": False, "show_tips": False},
+        "features": {"remote_fetch": True, "remote_control": False, "cloud_agents": False, "shared_daemon": False},
         "harness": {"disable_workspace_teleport": True, "disable_codebase_upload": True},
         "ui": {
             "permission_mode": "ask",
@@ -119,9 +116,7 @@ def test_build_config_toml_matches_the_config_grok_accepted_with_only_its_own_tw
         status_line_command_path=Path("/fixture/statusline_silent.sh"),
     )
 
-    rendered = tomlkit.parse(render_toml(config)).unwrap()
-    assert rendered.pop("memory") == {"enabled": False}
-    assert rendered == _read_fixture_toml("config_full_isolation.toml")
+    assert tomlkit.parse(render_toml(config)).unwrap() == _read_fixture_toml("config_full_isolation.toml")
 
 
 def test_build_config_toml_auto_allow_permissions_selects_always_approve() -> None:
@@ -133,7 +128,7 @@ def test_build_config_toml_auto_allow_permissions_selects_always_approve() -> No
 def test_build_config_toml_leaves_the_updater_alone_when_self_update_is_allowed() -> None:
     config = _build_config(is_self_update_disabled=False)
 
-    assert config["cli"] == {"use_leader": False, "show_tips": False}
+    assert config["cli"] == {"show_tips": False}
 
 
 def test_build_config_toml_writes_memory_enabled_when_memory_is_on() -> None:
@@ -384,12 +379,10 @@ def test_build_config_toml_override_of_a_pinned_scalar_wins() -> None:
 
 
 def test_build_config_toml_includes_consent_answers_from_the_shared_credential_side() -> None:
-    user_config = (CONFIG_FIXTURES_DIR / "config_after_consent_accept.toml").read_text()
-
-    config = _build_config(user_config_text=user_config)
+    config = _build_config(user_config_text=_answer_toml("retention-notice", 1, "user@example.com"))
 
     assert config["consent"] == {
-        "answers": {"stub-consent": {"version": 1, "account": "stub-user@test.invalid", "acked": True}}
+        "answers": {"retention-notice": {"version": 1, "account": "user@example.com", "acked": True}}
     }
 
 
@@ -555,56 +548,14 @@ def test_write_pinned_grok_home_config_refuses_malformed_toml_naming_the_file(tm
     assert (tmp_path / CONFIG_FILENAME).read_text() == "[ui\n"
 
 
-def test_build_hooks_json_uses_the_entry_shape_grok_ran_directly() -> None:
-    fixture = json.loads((CONFIG_FIXTURES_DIR / "hooks_mngr.json").read_text())
-
-    hooks_json = build_hooks_json()
-
-    assert set(hooks_json["hooks"]) <= set(fixture["hooks"])
-    for event_name, entries in hooks_json["hooks"].items():
-        assert entries == fixture["hooks"][event_name]
+def test_build_hooks_json_is_the_hooks_file_grok_ran() -> None:
+    assert build_hooks_json() == json.loads((CONFIG_FIXTURES_DIR / "hooks_mngr.json").read_text())
 
 
 def test_registered_hook_events_are_exactly_the_events_the_handler_acts_on() -> None:
     registered_snake_case_names = {grok_hook.snake_case_event_name(name) for name in GROK_HOOK_EVENT_NAMES}
 
     assert registered_snake_case_names == set(grok_hook.HOOK_EVENT_HANDLERS)
-
-
-def _load_session_bucket_cases() -> list[dict[str, Any]]:
-    return json.loads((CONFIG_FIXTURES_DIR / "session_buckets.json").read_text())["cases"]
-
-
-@pytest.mark.parametrize(
-    "case",
-    [case for case in _load_session_bucket_cases() if not case["is_long_form"]],
-    ids=lambda case: case["label"],
-)
-def test_compute_session_bucket_name_reproduces_each_bucket_grok_created(case: dict[str, Any]) -> None:
-    assert compute_session_bucket_name(case["canonical_path"]) == case["observed_bucket"]
-
-
-@pytest.mark.parametrize(
-    "case",
-    [case for case in _load_session_bucket_cases() if case["is_long_form"]],
-    ids=lambda case: case["label"],
-)
-def test_compute_session_bucket_name_rejects_paths_grok_stores_under_a_hashed_name(case: dict[str, Any]) -> None:
-    with pytest.raises(SessionBucketNameError, match="over 255"):
-        compute_session_bucket_name(case["canonical_path"])
-
-
-def test_session_bucket_fixture_covers_fifteen_cases_with_both_sides_of_the_boundary() -> None:
-    cases_by_label = {case["label"]: case for case in _load_session_bucket_cases()}
-
-    assert len(cases_by_label) == 15
-    assert len(cases_by_label["ascii_255"]["observed_bucket"]) == 255
-    assert cases_by_label["ascii_256"]["is_long_form"] is True
-
-
-def test_compute_session_bucket_name_rejects_a_relative_path() -> None:
-    with pytest.raises(SessionBucketNameError, match="absolute"):
-        compute_session_bucket_name("relative/work")
 
 
 def test_build_pinned_grok_environment_under_isolation_turns_every_compat_surface_off() -> None:
@@ -646,7 +597,16 @@ def test_build_removed_grok_environment_names_removes_the_auth_path_only_when_au
     shared_names = build_removed_grok_environment_names(is_auth_shared=True)
     unshared_names = build_removed_grok_environment_names(is_auth_shared=False)
 
-    assert shared_names == ("GROK_AGENT", "GROK_CONFIG", "GROK_CONFIG_PATH", "GROK_FOLDER_TRUST", "CLAUDECODE")
+    assert shared_names == (
+        "GROK_AGENT",
+        "CURSOR_AGENT",
+        "CURSOR_CONVERSATION_ID",
+        "CURSOR_REQUEST_ID",
+        "GROK_CONFIG",
+        "GROK_CONFIG_PATH",
+        "GROK_FOLDER_TRUST",
+        "CLAUDECODE",
+    )
     assert unshared_names == shared_names + ("GROK_AUTH_PATH",)
 
 
@@ -714,7 +674,8 @@ def test_build_launch_env_renders_shell_quoted_assignments_and_arrays() -> None:
         "launch_reasoning_effort=''",
         "launch_pinned_environment=('GROK_HOME=/state dir/plugin/grok/home' GROK_CHANGELOG_OFFLINE=1 "
         "GROK_CLAUDE_HOOKS_ENABLED=0 GROK_CURSOR_HOOKS_ENABLED=0)",
-        "launch_removed_environment=(GROK_AGENT GROK_CONFIG GROK_CONFIG_PATH GROK_FOLDER_TRUST CLAUDECODE)",
+        "launch_removed_environment=(GROK_AGENT CURSOR_AGENT CURSOR_CONVERSATION_ID CURSOR_REQUEST_ID GROK_CONFIG "
+        "GROK_CONFIG_PATH GROK_FOLDER_TRUST CLAUDECODE)",
     ]
 
 
@@ -735,47 +696,17 @@ def test_build_launch_env_without_shared_auth_removes_the_inherited_auth_path() 
     assert lines[-1].endswith(" CLAUDECODE GROK_AUTH_PATH)")
 
 
-@pytest.mark.parametrize("work_dir", [Path("/w"), Path("/work/it's here"), Path("/work/$HOME `x`")])
-def test_parse_launch_env_work_dir_reads_the_work_dir_build_launch_env_rendered(work_dir: Path) -> None:
-    launch_env = build_launch_env(
-        grok_home=Path("/g"),
-        work_dir=work_dir,
-        shared_user_auth_path=None,
-        model=None,
-        reasoning_effort=None,
-        is_isolated_from_claude_config=True,
-    )
-
-    assert parse_launch_env_work_dir(launch_env) == work_dir
-
-
-@pytest.mark.parametrize(
-    "launch_env_text", ["", "launch_grok_home=/g\n", "launch_work_dir=\n", "launch_work_dir=a b\n"]
-)
-def test_parse_launch_env_work_dir_is_none_without_a_single_work_dir(launch_env_text: str) -> None:
-    assert parse_launch_env_work_dir(launch_env_text) is None
-
-
 def test_get_grok_home_is_under_the_plugin_state_dir() -> None:
     assert get_grok_home(Path("/hosts/agents/agent-1")) == Path("/hosts/agents/agent-1/plugin/grok/home")
 
 
 @pytest.mark.parametrize(
-    ("turn_text", "expected_prompt_id", "is_pending_wake"),
+    ("turn_text", "expected_prompt_id"),
     [
-        ("0b1c-prompt\nfixthetest\n", "0b1c-prompt", False),
-        (f"task-completed-7\n{grok_hook.AUTO_WAKE_TAIL_MARKER}\n", "task-completed-7", False),
-        (
-            f"{grok_hook.PENDING_WAKE_PROMPT_ID_PREFIX}child-1\n{grok_hook.AUTO_WAKE_TAIL_MARKER}\n",
-            "pending-wake:child-1",
-            True,
-        ),
-        ("", "", False),
+        ("0b1c-prompt\nfixthetest\n", "0b1c-prompt"),
+        (f"0b1c-wake\n{grok_hook.AUTO_WAKE_TAIL_MARKER}\n", "0b1c-wake"),
+        ("", ""),
     ],
 )
-def test_parse_root_turn_reads_the_prompt_id_and_the_pending_wake_placeholder(
-    turn_text: str, expected_prompt_id: str, is_pending_wake: bool
-) -> None:
-    assert parse_root_turn("root-1", turn_text) == GrokRootTurn(
-        session_id="root-1", prompt_id=expected_prompt_id, is_pending_wake=is_pending_wake
-    )
+def test_parse_root_turn_reads_the_prompt_id(turn_text: str, expected_prompt_id: str) -> None:
+    assert parse_root_turn("root-1", turn_text) == GrokRootTurn(session_id="root-1", prompt_id=expected_prompt_id)

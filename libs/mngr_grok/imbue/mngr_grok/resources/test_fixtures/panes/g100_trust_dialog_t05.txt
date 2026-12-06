@@ -1,17 +1,17 @@
 
-  /p/t/c/-/9/s/p/i/work/g100_trust
+   main /p/t/c/-/b/s/g/a/g100_trust/work
 
-                                           ⠀⠀⠀⠀⠀⠀⣀⣀⡀⠀⠀⠀⢀⠄
-                                           ⠀⠀⠀⣠⣾⠿⠛⠛⠛⠛⢀⡴⠁⠀
-                                           ⠀⠀⣼⡟⠁⠀⠀⠀⢀⡴⠻⣿⡀⠀
-                                           ⠀⠀⣿⡇⠀⠀⠀⠔⠁⠀⠀⣿⡇⠀
-                                           ⠀⠀⢹⣷⠀⠀⠀⠀⠀⢀⣴⡿⠀⠀
-                                           ⠀⢀⠞⠁⠠⢶⣶⣶⣶⠿⠋⠀⠀⠀
-                                           ⠐⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+                                           ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀
+                                           ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀
+                                           ⠀⣿⣶⣤⣀⠀⠀⠀⠀⠀⠀⢠⣿⠀
+                                           ⠀⣿⣿⣿⣿⣷⣦⠀⠀⠀⣰⣿⣿⠀
+                                           ⠀⣿⣿⣿⣿⣿⣿⠀⠀⣰⣿⣿⣿⠀
+                                           ⠀⠉⠛⠿⣿⣿⣿⠀⣼⣿⠿⠛⠉⠀
+                                           ⠀⠀⠀⠀⠈⠙⠻⠞⠋⠁⠀⠀⠀⠀
 
 
                             Do you trust the contents of this directory?
-/tmp/scratch/work
+/tmp/scratch/g100_trust/work
 
                       Grok Build may run or modify contents in this directory,
                                        posing security risks.
@@ -26,5 +26,5 @@
 
 
 
-                                                                                Grok Build  1.0.62
+                                                                       Grok Build  2.0.9 [unified]
 

@@ -44,7 +44,7 @@ from imbue.mngr.errors import ConfigParseError
 from imbue.mngr.errors import InvalidUpgradeInputError
 from imbue.mngr.errors import SendFailureKind
 from imbue.mngr.errors import UserInputError
-from imbue.mngr.hosts.common import resolve_alternate_process_names
+from imbue.mngr.hosts.common import resolve_alternate_process_name_prefixes
 from imbue.mngr.hosts.common import resolve_expected_process_name
 from imbue.mngr.hosts.host import SHARED_SHELL_LIB_NAMES
 from imbue.mngr.hosts.host import write_shared_shell_libs
@@ -93,7 +93,6 @@ from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import tmux_session_cleanup
 from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok import resources as grok_resources
-from imbue.mngr_grok.grok_config import FORK_FROM_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_HOME_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GrokRootTurn
@@ -103,16 +102,16 @@ from imbue.mngr_grok.grok_config import ROOT_TURNS_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import build_hooks_json
 from imbue.mngr_grok.grok_config import build_launch_env
-from imbue.mngr_grok.grok_config import compute_session_bucket_name
 from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_screen import GROK_ENTER_RETRY_CONDITION
 from imbue.mngr_grok.grok_screen import GrokGateScreen
 from imbue.mngr_grok.grok_screen import is_ready_for_paste
 from imbue.mngr_grok.grok_screen import read_composer_text
 from imbue.mngr_grok.grok_sessions import GROK_MEMORY_RELATIVE_PATH
+from imbue.mngr_grok.grok_sessions import GROK_PROJECTS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import ROOTS_RELATIVE_PATH
-from imbue.mngr_grok.grok_sessions import SESSION_SUMMARY_FILENAME
+from imbue.mngr_grok.grok_sessions import SESSION_META_FILENAME
 from imbue.mngr_grok.grok_sessions import build_grok_preserved_items
 from imbue.mngr_grok.plugin import GrokAgent
 from imbue.mngr_grok.plugin import GrokAgentConfig
@@ -136,8 +135,7 @@ from imbue.mngr_grok.plugin import build_submissions_log_evidence_probe
 from imbue.mngr_grok.plugin import collect_agent_definition_names
 from imbue.mngr_grok.plugin import describe_grok_role
 from imbue.mngr_grok.plugin import find_grok_key_refusal
-from imbue.mngr_grok.plugin import is_cancel_ended_or_idle
-from imbue.mngr_grok.plugin import is_cancelled_turn_dropped
+from imbue.mngr_grok.plugin import is_cancel_settled
 from imbue.mngr_grok.plugin import is_grok_interrupt_key
 from imbue.mngr_grok.plugin import is_model_switch_command
 from imbue.mngr_grok.plugin import on_before_create
@@ -150,17 +148,17 @@ from imbue.mngr_grok.resources import grok_hook
 from imbue.mngr_grok.resources import grok_statusline
 from imbue.mngr_grok.resources.grok_hook import ACTIVE_MARKER_FILENAME
 from imbue.mngr_grok.resources.grok_hook import AUTO_WAKE_TAIL_MARKER
-from imbue.mngr_grok.resources.grok_hook import PENDING_WAKE_PROMPT_ID_PREFIX
 from imbue.mngr_grok.resources.grok_hook import SESSION_STARTED_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
 from imbue.mngr_grok.resources.grok_hook import normalized_prompt_tail
 from imbue.mngr_grok.resources.testing import HOOK_FIXTURES_DIR
 from imbue.mngr_grok.resources.testing import read_complete_jsonl_records
 from imbue.mngr_grok.resources.testing import read_files_under
+from imbue.mngr_grok.testing import USER_SESSIONS_RELATIVE_PATH
+from imbue.mngr_grok.testing import list_session_folders_by_id
 from imbue.mngr_grok.testing import make_grok_session_dir
 from imbue.mngr_grok.testing import put_executable_first_on_path
 from imbue.mngr_grok.testing import read_pane_fixture
-from imbue.mngr_grok.testing import select_always_approve_option
 from imbue.mngr_grok.testing import write_agent_env_prefix
 
 _PANE_ID: Final[str] = "%41"
@@ -168,9 +166,11 @@ _IDLE_PANE: Final[str] = "w170_c_idle_after_turn.txt"
 _BUSY_PANE: Final[str] = "w170_e_busy_empty.txt"
 _TYPED_PANE: Final[str] = "w170_b_fresh_typed.txt"
 _PERMISSION_CARD_PANE: Final[str] = "perm_card.txt"
+_ALWAYS_APPROVE_SELECTED_PANE: Final[str] = "perm_card_always_approve_selected.txt"
 _TOOL_RUNNING_PANE: Final[str] = "int_5b_tool_busy.txt"
 _PAYWALL_PANE: Final[str] = "gates_paywall_free_tier_default_cta.txt"
-_LOGIN_PANE: Final[str] = "gates_login_screen_after_paywall_l_logout.txt"
+_LOGIN_PANE: Final[str] = "gates_sign_in_failed.txt"
+_SIGN_IN_WAIT_PANE: Final[str] = "gates_sign_in_waiting_for_browser.txt"
 _TRUST_DIALOG_PANE: Final[str] = "g170_trust_dialog_t05.txt"
 _CONSENT_PANE: Final[str] = "gates_consent_notice_default_title_and_label.txt"
 _QUIT_ARMED_PANE: Final[str] = "int_5c_idle_ctrlc_01.txt"
@@ -180,9 +180,7 @@ _TASK_OUTPUT_WAIT_QUEUED_PANE: Final[str] = "wait_task_output_queued.txt"
 _TASK_OUTPUT_WAIT_TYPED_PANE: Final[str] = "wait_task_output_typed.txt"
 _ROOT_SESSION_ID: Final[str] = "01a156e0-c018-7ea0-8286-09c3b145c63a"
 _CANCELLED_PROMPT_ID: Final[str] = "7c1d9e52-4b3a-4f6e-9d8c-2e5f1a0b3c47"
-_CANCELLED_TURN: Final[GrokRootTurn] = GrokRootTurn(
-    session_id=_ROOT_SESSION_ID, prompt_id=_CANCELLED_PROMPT_ID, is_pending_wake=False
-)
+_CANCELLED_TURN: Final[GrokRootTurn] = GrokRootTurn(session_id=_ROOT_SESSION_ID, prompt_id=_CANCELLED_PROMPT_ID)
 _OTHER_ROOT_SESSION_ID: Final[str] = "0b2e7f41-9d3c-4a8e-b6f5-3c7d1e9a2f80"
 _OTHER_ROOT_PROMPT_ID: Final[str] = "5e8a2c19-7f4b-4d6e-a1c3-9b0d2e4f6a85"
 _RESTORED_ONE_LINE_PANE: Final[str] = "drop_restored_one_line.txt"
@@ -190,11 +188,10 @@ _RESTORED_FIVE_LINES_PANE: Final[str] = "drop_restored_five_lines.txt"
 _RESTORED_PASTED_SIX_LINES_PANE: Final[str] = "drop_restored_pasted_six_lines.txt"
 _CLEARED_PANE: Final[str] = "drop_after_clearing_ctrlc.txt"
 _GROK_HOOK_LOG_RELATIVE_PATH: Final[Path] = Path("logs", "grok_hooks.log")
-_TURN_DROPPED_EVENT: Final[str] = f"event={grok_hook.TURN_DROPPED_FLAG}"
-_TURN_DROPPED_LOG_FRAGMENT: Final[str] = (
-    f"{_TURN_DROPPED_EVENT} session={_ROOT_SESSION_ID} prompt={_CANCELLED_PROMPT_ID} turn:end active:off"
-)
+# The wait mngr logs before a Ctrl+C that follows another too closely: `Spacing this Ctrl+C 0.30s after the previous one`.
+_INTERRUPT_SPACING_LOG_RE: Final[re.Pattern[str]] = re.compile(r"Spacing this Ctrl\+C (?P<seconds>[0-9.]+)s after")
 _QUEUED_MESSAGE: Final[str] = "typed while busy one"
+_GROK_2_0_9_VERSION_LINE: Final[str] = "grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]"
 
 
 def _read_resource(file_name: str) -> str:
@@ -203,7 +200,7 @@ def _read_resource(file_name: str) -> str:
 
 def _read_unrecognised_dialog_pane() -> str:
     """A captured permission card whose footer detect_gate_screen does not know, standing in for grok's other dialogs."""
-    return read_pane_fixture(_PERMISSION_CARD_PANE).replace("1/4:select", "↑/↓:choose")
+    return read_pane_fixture(_PERMISSION_CARD_PANE).replace("2/4:select", "↑/↓:choose")
 
 
 def make_grok_agent(
@@ -235,7 +232,7 @@ def make_grok_agent(
 
 
 def _without_installation_check(agent_config: GrokAgentConfig) -> GrokAgentConfig:
-    """The config with check_installation off unless it sets the field, so provisioning never runs npm."""
+    """The config with check_installation off unless it sets the field, so provisioning never runs an install."""
     if "check_installation" in agent_config.model_fields_set:
         return agent_config
     return agent_config.model_copy_update(to_update(agent_config.field_ref().check_installation, False))
@@ -439,17 +436,17 @@ def test_a_listing_that_knows_only_the_grok_type_expects_the_grok_process() -> N
     assert result == "grok"
 
 
-def test_a_listing_that_knows_only_the_grok_type_also_expects_the_file_npm_installs_grok_as() -> None:
+def test_a_listing_that_knows_only_the_grok_type_also_expects_the_versioned_file_grok_runs_from() -> None:
     try:
         register_agent_class("grok", GrokAgent)
-        result = resolve_alternate_process_names("grok", MngrConfig.model_construct(agent_types={}))
+        result = resolve_alternate_process_name_prefixes("grok", MngrConfig.model_construct(agent_types={}))
     finally:
         reset_agent_class_registry()
 
-    assert result == ("grok-native",)
+    assert result == ("agent-host-",)
 
 
-def test_a_grok_that_linux_lists_under_its_npm_file_reads_waiting_under_its_pid(
+def test_a_grok_that_linux_lists_under_its_versioned_file_reads_waiting_under_its_pid(
     local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
     agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig())
@@ -459,7 +456,10 @@ def test_a_grok_that_linux_lists_under_its_npm_file_reads_waiting_under_its_pid(
         window_name=str(agent.tmux_target.window),
         pane_info="0|bash|372",
     )
-    lifecycle_snapshot = HostLifecycleSnapshot(panes=(pane,), ps_output="372 371 bash\n375 372 grok-native\n")
+    lifecycle_snapshot = HostLifecycleSnapshot(
+        panes=(pane,),
+        ps_output="372 371 bash\n375 372 agent-host-2.0.\n376 375 sh\n377 376 node\n378 376 sh\n379 378 cat\n",
+    )
 
     probe = agent.probe_lifecycle_from_snapshot(lifecycle_snapshot)
 
@@ -550,7 +550,7 @@ def test_provision_leaves_the_updater_on_in_the_config_for_auto_updates(
 
     _provision(agent)
 
-    assert _read_config_toml(agent)["cli"] == {"use_leader": False, "show_tips": False}
+    assert _read_config_toml(agent)["cli"] == {"show_tips": False}
 
 
 @pytest.mark.parametrize(
@@ -558,12 +558,13 @@ def test_provision_leaves_the_updater_on_in_the_config_for_auto_updates(
     [
         (
             None,
-            'env -u GROK_HOME npm install -g @xai-official/grok && "$(npm prefix -g)/bin/grok" --version >/dev/null',
+            "curl -fsSL https://x.ai/cli/unified/install.sh | env -u GROK_HOME bash"
+            ' && "$HOME/.local/bin/grok" --version >/dev/null',
         ),
         (
-            "1.0.62",
-            "env -u GROK_HOME npm install -g @xai-official/grok@1.0.62"
-            ' && "$(npm prefix -g)/bin/grok" --version >/dev/null',
+            "2.0.9",
+            "curl -fsSL https://x.ai/cli/unified/install.sh | env -u GROK_HOME bash -s 2.0.9"
+            ' && "$HOME/.local/bin/grok" --version >/dev/null',
         ),
     ],
 )
@@ -592,30 +593,31 @@ def _put_standin_grok_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, v
 def test_reconcile_installed_version_accepts_the_pinned_grok(
     local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    invocation_log_path = _put_standin_grok_on_path(monkeypatch, tmp_path, "grok 1.0.62 (4f2a9c1)")
-    agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig(version="1.0.62"))
+    invocation_log_path = _put_standin_grok_on_path(monkeypatch, tmp_path, _GROK_2_0_9_VERSION_LINE)
+    agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig(version="2.0.9"))
 
     agent.reconcile_installed_version(agent.host, agent.mngr_ctx)
 
     assert invocation_log_path.read_text() == "--version\n"
 
 
-def test_reconcile_installed_version_rejects_another_grok(
-    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("pinned_version", ["2.0.8", "1.0.100"])
+def test_reconcile_installed_version_rejects_a_grok_whose_own_version_is_not_the_pin(
+    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned_version: str
 ) -> None:
-    _put_standin_grok_on_path(monkeypatch, tmp_path, "grok 1.0.70 (4f2a9c1)")
-    agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig(version="1.0.62"))
+    _put_standin_grok_on_path(monkeypatch, tmp_path, _GROK_2_0_9_VERSION_LINE)
+    agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig(version=pinned_version))
 
-    with pytest.raises(AgentInstallationError, match="1.0.62"):
+    with pytest.raises(AgentInstallationError, match=f"pins version '{re.escape(pinned_version)}'"):
         agent.reconcile_installed_version(agent.host, agent.mngr_ctx)
 
 
 def test_reconcile_installed_version_continues_on_another_grok_under_warn(
     local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    invocation_log_path = _put_standin_grok_on_path(monkeypatch, tmp_path, "grok 1.0.70 (4f2a9c1)")
+    invocation_log_path = _put_standin_grok_on_path(monkeypatch, tmp_path, _GROK_2_0_9_VERSION_LINE)
     agent = make_grok_agent(
-        local_provider, tmp_path, GrokAgentConfig(version="1.0.62", version_mismatch=VersionMismatchPolicy.WARN)
+        local_provider, tmp_path, GrokAgentConfig(version="2.0.8", version_mismatch=VersionMismatchPolicy.WARN)
     )
 
     with capture_loguru(level="WARNING") as log_output:
@@ -659,10 +661,34 @@ def test_provision_checks_the_grok_on_path_when_the_command_is_a_wrapper(
         _provision(agent)
 
 
+@pytest.mark.parametrize(
+    ("version_line", "reported_version"),
+    [("grok 1.0.100 (a43f92cc35ed)", "1.0.100"), ("grok 0.1.7567 (4f2a9c1)", "0.1.7567")],
+)
+def test_provision_refuses_a_grok_build_older_than_2_x_in_one_line(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version_line: str,
+    reported_version: str,
+) -> None:
+    _put_standin_grok_on_path(monkeypatch, tmp_path, version_line)
+    agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig(check_installation=True))
+
+    with pytest.raises(AgentInstallationError) as error_info:
+        _provision(agent)
+
+    assert str(error_info.value) == (
+        f"mngr needs Grok Build 2.x, but `grok --version` reports {reported_version}; "
+        "install 2.x with `curl -fsSL https://x.ai/cli/unified/install.sh | bash`."
+    )
+    assert not (_grok_home(agent) / "config.toml").exists()
+
+
 def test_provision_accepts_grok_build_on_path_after_one_version_check(
     local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    invocation_log_path = _put_standin_grok_on_path(monkeypatch, tmp_path, "grok 1.0.62 (4f2a9c1)")
+    invocation_log_path = _put_standin_grok_on_path(monkeypatch, tmp_path, _GROK_2_0_9_VERSION_LINE)
     agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig(check_installation=True))
 
     _provision(agent)
@@ -746,8 +772,13 @@ def test_provision_renders_the_grok_home_and_launch_state(
         "status_line": {"type": "command", "command": str(agent_dir / "commands" / "grok_statusline.py")},
     }
     assert config["memory"] == {"enabled": False}
-    assert config["cli"] == {"auto_update": False, "use_leader": False, "show_tips": False}
-    assert config["features"] == {"remote_fetch": True}
+    assert config["cli"] == {"auto_update": False, "show_tips": False}
+    assert config["features"] == {
+        "remote_fetch": True,
+        "remote_control": False,
+        "cloud_agents": False,
+        "shared_daemon": False,
+    }
     assert config["harness"] == {"disable_workspace_teleport": True, "disable_codebase_upload": True}
     assert config["claude_compat"] == {"imported": True}
     assert stat.S_IMODE((grok_home / "config.toml").stat().st_mode) == 0o600
@@ -755,7 +786,6 @@ def test_provision_renders_the_grok_home_and_launch_state(
     hook_handler = grok_home / "hooks" / "grok_hook.py"
     assert hook_handler.read_text() == _read_resource("grok_hook.py")
     assert stat.S_IMODE(hook_handler.stat().st_mode) == 0o755
-    assert (grok_home / "sessions").is_dir()
     assert (grok_home / "trusted_folders.toml").is_file()
     assert (agent_dir / SESSION_ID_RELATIVE_PATH).read_text() == f"{agent.id.get_uuid()}\n"
     assert not (agent_dir / ROLE_PROMPT_RELATIVE_PATH).exists()
@@ -1095,9 +1125,9 @@ def test_provision_stops_when_the_grok_home_cannot_be_prepared(
     local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
     agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig())
-    sessions_path = _grok_home(agent) / "sessions"
-    sessions_path.parent.mkdir(parents=True)
-    sessions_path.write_text("a file where grok's session store belongs\n")
+    hooks_path = _grok_home(agent) / "hooks"
+    hooks_path.parent.mkdir(parents=True)
+    hooks_path.write_text("a file where the grok home's hooks directory belongs\n")
 
     with pytest.raises(GrokProvisioningError, match=r"Could not prepare .* on the host \(stderr=.*File exists"):
         _provision(agent)
@@ -1260,6 +1290,7 @@ def test_gate_screen_advice_matches_auth_sharing_and_whether_the_agent_is_starti
     [
         (_TRUST_DIALOG_PANE, GrokGateScreen.TRUST_DIALOG, "folder trust.*report the problem"),
         (_LOGIN_PANE, GrokGateScreen.LOGIN, "grok login.*then run the same `mngr create` again"),
+        (_SIGN_IN_WAIT_PANE, GrokGateScreen.LOGIN, "grok login.*then run the same `mngr create` again"),
         (_CONSENT_PANE, GrokGateScreen.CONSENT, "accept it, then run the same `mngr create` again"),
         (_PAYWALL_PANE, GrokGateScreen.PAYWALL, "no subscription"),
         (_PERMISSION_CARD_PANE, GrokGateScreen.PERMISSION_CARD, "permission request while it starts"),
@@ -1813,7 +1844,7 @@ def test_build_submission_evidence_probes_reads_the_pane_the_send_resolved_witho
 @pytest.mark.parametrize(
     ("key", "pane_file_name", "is_cancellable_turn_in_flight", "refusal_fragment"),
     [
-        ("C-o", _IDLE_PANE, False, "always-approve mode"),
+        ("C-o", _IDLE_PANE, False, None),
         ("BTab", _IDLE_PANE, False, "Shift+Tab cycles grok's permission mode"),
         ("S-Tab", _BUSY_PANE, True, "Shift+Tab cycles grok's permission mode"),
         ("C-q", _IDLE_PANE, False, "Ctrl+Q quits grok"),
@@ -1822,13 +1853,12 @@ def test_build_submission_evidence_probes_reads_the_pane_the_send_resolved_witho
         ("Enter", _BUSY_TYPED_PANE, True, None),
         ("Enter", _TASK_OUTPUT_WAIT_QUEUED_PANE, True, None),
         ("Enter", _TASK_OUTPUT_WAIT_TYPED_PANE, True, None),
-        ("1", _PERMISSION_CARD_PANE, True, "always-approve for every tool"),
-        ("KP1", _PERMISSION_CARD_PANE, True, "always-approve for every tool"),
-        ("kp1", _PERMISSION_CARD_PANE, True, "always-approve for every tool"),
+        ("2", _PERMISSION_CARD_PANE, True, None),
         ("Escape", _PERMISSION_CARD_PANE, True, None),
         ("Enter", _PERMISSION_CARD_PANE, True, None),
         ("Enter", _PAYWALL_PANE, False, "paywall screen"),
         ("l", _LOGIN_PANE, False, "login screen"),
+        ("Escape", _SIGN_IN_WAIT_PANE, False, "login screen"),
         ("C-c", _IDLE_PANE, False, "grok is idle"),
         ("C-c", _IDLE_PANE, True, "no Ctrl+c:cancel hint"),
         ("C-c", _BUSY_PANE, False, "grok is idle"),
@@ -1856,7 +1886,7 @@ def test_find_grok_key_refusal(
     [("Enter", True), ("KPEnter", True), ("C-m", True), ("^M", True), ("Tab", False), ("Escape", False)],
 )
 def test_find_grok_key_refusal_on_a_card_with_always_approve_selected(key: str, is_refused: bool) -> None:
-    pane = select_always_approve_option(read_pane_fixture(_PERMISSION_CARD_PANE))
+    pane = read_pane_fixture(_ALWAYS_APPROVE_SELECTED_PANE)
 
     refusal = find_grok_key_refusal(key, pane, is_cancellable_turn_in_flight=True)
 
@@ -1890,7 +1920,6 @@ def test_press_key_chord_refuses_a_key_and_sends_nothing(temp_mngr_ctx: MngrCont
     ("pane_file_name", "prompt_id", "refusal_fragment"),
     [
         pytest.param(_BUSY_PANE, None, "grok is idle", id="subagents_only"),
-        pytest.param(_BUSY_PANE, f"{PENDING_WAKE_PROMPT_ID_PREFIX}child-1", "grok is idle", id="pending_wake"),
         pytest.param(_IDLE_PANE, "p-1", "no Ctrl+c:cancel hint", id="turn_ended_on_screen"),
         pytest.param(_BUSY_TYPED_PANE, "p-1", "composer holds text", id="composer_text"),
         pytest.param(_QUIT_ARMED_PANE, "p-1", "second Ctrl+C", id="quit_armed"),
@@ -1940,11 +1969,11 @@ def test_press_key_chord_checks_the_interrupt_after_waiting_out_the_spacing(temp
 
 
 @pytest.mark.parametrize(
-    ("seconds_since_the_recorded_interrupt", "min_wait_seconds", "max_wait_seconds"),
+    ("seconds_since_the_recorded_interrupt", "min_wait_seconds", "max_spacing_seconds"),
     [
-        pytest.param(1.2, 0.25, 1.2, id="recent"),
-        pytest.param(-60.0, 1.45, 5.0, id="recorded_in_the_future"),
-        pytest.param(60.0, 0.0, 1.0, id="old"),
+        pytest.param(1.2, 0.25, 0.3, id="recent"),
+        pytest.param(-60.0, 1.45, 1.5, id="recorded_in_the_future"),
+        pytest.param(60.0, 0.0, None, id="old"),
     ],
 )
 def test_press_key_chord_spaces_an_interrupt_after_the_recorded_one(
@@ -1953,7 +1982,8 @@ def test_press_key_chord_spaces_an_interrupt_after_the_recorded_one(
     monkeypatch: pytest.MonkeyPatch,
     seconds_since_the_recorded_interrupt: float,
     min_wait_seconds: float,
-    max_wait_seconds: float,
+    # The longest wait mngr may announce for the spacing; None when it must announce none.
+    max_spacing_seconds: float | None,
 ) -> None:
     agent, pane_dir = _make_agent_whose_turn_grok_ends_at_the_press(local_provider, tmp_path, monkeypatch)
     (agent._get_agent_dir() / _LAST_INTERRUPT_RELATIVE_PATH).write_text(
@@ -1961,9 +1991,18 @@ def test_press_key_chord_spaces_an_interrupt_after_the_recorded_one(
     )
 
     started_at = time.monotonic()
-    agent.press_key_chord("C-c")
+    with capture_loguru(level="DEBUG") as log_output:
+        agent.press_key_chord("C-c")
+    waited_seconds = time.monotonic() - started_at
 
-    assert min_wait_seconds <= time.monotonic() - started_at < max_wait_seconds
+    announced_spacings = [
+        float(match.group("seconds")) for match in _INTERRUPT_SPACING_LOG_RE.finditer(log_output.getvalue())
+    ]
+    assert waited_seconds >= min_wait_seconds
+    if max_spacing_seconds is None:
+        assert announced_spacings == []
+    else:
+        assert len(announced_spacings) == 1 and announced_spacings[0] <= max_spacing_seconds
     assert _read_pressed_keys(pane_dir) == ["C-c"]
 
 
@@ -2035,8 +2074,15 @@ def _get_cancelled_turn_path(agent: GrokAgent) -> Path:
     return agent._get_agent_dir() / ROOT_TURNS_RELATIVE_PATH / _ROOT_SESSION_ID
 
 
-def _submit_root_prompt(state_dir: Path, session_id: str, prompt_id: str, prompt: str) -> None:
-    """Run mngr's hook handler on grok's UserPromptSubmit for a top-level session, which records that turn in flight."""
+def _get_run_marker_path(state_dir: Path, session_id: str) -> Path:
+    return state_dir / GROK_PLUGIN_STATE_RELATIVE_PATH / grok_hook.RUN_MARKER_PATH_FORMAT.format(session_id=session_id)
+
+
+def _start_root_turn(state_dir: Path, session_id: str, prompt_id: str, prompt: str) -> None:
+    """Write grok's run marker for a top-level session, then run mngr's hook handler on its UserPromptSubmit."""
+    run_marker_path = _get_run_marker_path(state_dir, session_id)
+    run_marker_path.parent.mkdir(parents=True, exist_ok=True)
+    run_marker_path.write_text(prompt_id)
     _run_grok_hook(
         state_dir,
         {"hookEventName": "UserPromptSubmit", "sessionId": session_id, "promptId": prompt_id, "prompt": prompt},
@@ -2054,7 +2100,7 @@ def _make_agent_with_a_turn_in_flight(local_provider: LocalProviderInstance, tmp
         agent,
         f"MNGR_AGENT_STATE_DIR={shlex.quote(str(agent_dir))}\nMNGR_HOST_DIR={shlex.quote(str(agent.host.host_dir))}\n",
     )
-    _submit_root_prompt(agent_dir, _ROOT_SESSION_ID, _CANCELLED_PROMPT_ID, "HOLDTEST hold the reply")
+    _start_root_turn(agent_dir, _ROOT_SESSION_ID, _CANCELLED_PROMPT_ID, "HOLDTEST hold the reply")
     return agent
 
 
@@ -2062,13 +2108,23 @@ def _with_cancel_settle_timeout(agent: GrokAgent, timeout_seconds: float) -> Gro
     return agent.model_copy_update(to_update(agent.field_ref().cancel_settle_timeout_seconds, timeout_seconds))
 
 
-def _build_stop_cancelled_hook_run(agent: GrokAgent) -> str:
-    """A shell command running the agent's hook handler as grok's StopCancelled hook for the cancelled turn."""
+def _build_cancelled_turn_end(agent: GrokAgent) -> str:
+    """A shell command doing what grok does at a Ctrl+C: remove the turn's run marker, then run its StopCancelled hook."""
     agent_dir = agent._get_agent_dir()
     payload = {"hookEventName": "StopCancelled", "sessionId": _ROOT_SESSION_ID, "promptId": _CANCELLED_PROMPT_ID}
     return (
+        f"rm -f {shlex.quote(str(_get_run_marker_path(agent_dir, _ROOT_SESSION_ID)))}; "
         f"printf '%s' {shlex.quote(json.dumps(payload))} | MNGR_AGENT_STATE_DIR={shlex.quote(str(agent_dir))} "
         f"MNGR_HOST_DIR={shlex.quote(str(agent.host.host_dir))} {shlex.quote(str(_get_hook_path(agent)))}\n"
+    )
+
+
+def _build_sync_run(agent: GrokAgent) -> str:
+    """A shell command running the agent's hook handler as the transcript streamer does for the root session."""
+    agent_dir = agent._get_agent_dir()
+    return (
+        f"MNGR_AGENT_STATE_DIR={shlex.quote(str(agent_dir))} MNGR_HOST_DIR={shlex.quote(str(agent.host.host_dir))} "
+        f"{shlex.quote(str(_get_hook_path(agent)))} {grok_hook.SYNC_RUN_FLAG} {_ROOT_SESSION_ID}\n"
     )
 
 
@@ -2082,7 +2138,7 @@ def _make_agent_whose_turn_grok_ends_at_the_press(
 ) -> tuple[GrokAgent, Path]:
     agent = _make_agent_with_a_turn_in_flight(local_provider, tmp_path)
     pane_dir = _put_scripted_grok_pane_on_path(
-        monkeypatch, tmp_path, (_BUSY_PANE, _IDLE_PANE), on_press_scripts=(_build_stop_cancelled_hook_run(agent),)
+        monkeypatch, tmp_path, (_BUSY_PANE, _IDLE_PANE), on_press_scripts=(_build_cancelled_turn_end(agent),)
     )
     return agent, pane_dir
 
@@ -2100,20 +2156,20 @@ def _is_active(agent: GrokAgent) -> bool:
     return (agent._get_agent_dir() / ACTIVE_MARKER_FILENAME).exists()
 
 
-def test_press_key_chord_returns_once_grok_reports_the_cancelled_turn_s_end_after_going_idle(
+def test_press_key_chord_returns_once_the_cancelled_turn_has_ended_after_grok_went_idle(
     local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """grok shows an idle, empty composer before its StopCancelled hook reports the turn's end."""
+    """grok shows an idle, empty composer before its StopCancelled hook runs."""
     agent = _make_agent_with_a_turn_in_flight(local_provider, tmp_path)
     hook_delay_seconds = 0.3
-    stop_cancelled_hook_run = _build_stop_cancelled_hook_run(agent).strip()
+    cancelled_turn_end = _build_cancelled_turn_end(agent).strip()
     hook_exited_path = tmp_path / "stop_cancelled_hook_exited"
     pane_dir = _put_scripted_grok_pane_on_path(
         monkeypatch,
         tmp_path,
         (_BUSY_PANE, _IDLE_PANE),
         on_press_scripts=(
-            f"( sleep {hook_delay_seconds}; {stop_cancelled_hook_run}; "
+            f"( sleep {hook_delay_seconds}; {cancelled_turn_end}; "
             f"touch {shlex.quote(str(hook_exited_path))} ) >/dev/null 2>&1 &\n",
         ),
     )
@@ -2129,7 +2185,6 @@ def test_press_key_chord_returns_once_grok_reports_the_cancelled_turn_s_end_afte
     # press_key_chord waits for the turn's record to go, not for the hook to finish writing its log.
     wait_for(hook_exited_path.exists, timeout=5.0, error_message="grok's StopCancelled hook run never exited")
     assert "event=stop_cancelled" in _read_hook_log(agent)
-    assert _TURN_DROPPED_EVENT not in _read_hook_log(agent)
 
 
 @pytest.mark.parametrize(
@@ -2140,7 +2195,7 @@ def test_press_key_chord_returns_once_grok_reports_the_cancelled_turn_s_end_afte
         pytest.param(_RESTORED_PASTED_SIX_LINES_PANE, id="pasted_chip"),
     ],
 )
-def test_press_key_chord_clears_what_grok_restores_then_ends_the_turn_it_dropped(
+def test_press_key_chord_clears_the_prompt_grok_puts_back_once_the_cancelled_turn_has_ended(
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2152,7 +2207,7 @@ def test_press_key_chord_clears_what_grok_restores_then_ends_the_turn_it_dropped
         monkeypatch,
         tmp_path,
         (_BUSY_PANE, restored_pane_file_name, _CLEARED_PANE),
-        on_press_scripts=("", _build_turn_record_copy(agent, record_at_clear_path)),
+        on_press_scripts=(_build_cancelled_turn_end(agent), _build_turn_record_copy(agent, record_at_clear_path)),
     )
 
     started_at = time.monotonic()
@@ -2160,62 +2215,41 @@ def test_press_key_chord_clears_what_grok_restores_then_ends_the_turn_it_dropped
 
     assert time.monotonic() - started_at >= 1.45
     assert _read_pressed_keys(pane_dir) == ["C-c", "C-c"]
-    assert record_at_clear_path.read_text().split("\n", 1)[0] == _CANCELLED_PROMPT_ID
+    assert record_at_clear_path.read_text() == ""
     assert not _is_cancelled_turn_recorded(agent)
     assert not _is_active(agent)
-    assert _TURN_DROPPED_LOG_FRAGMENT in _read_hook_log(agent)
 
 
-def test_press_key_chord_ends_a_dropped_turn_at_the_deadline_when_the_composer_is_empty(
+def test_press_key_chord_reports_a_restored_prompt_that_its_clearing_ctrl_c_leaves(
     local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent = _with_cancel_settle_timeout(_make_agent_with_a_turn_in_flight(local_provider, tmp_path), 0.5)
-    pane_dir = _put_scripted_grok_pane_on_path(monkeypatch, tmp_path, (_BUSY_PANE, _IDLE_PANE))
-
-    started_at = time.monotonic()
-    agent.press_key_chord("C-c")
-
-    assert 0.5 <= time.monotonic() - started_at < 1.45
-    assert _read_pressed_keys(pane_dir) == ["C-c"]
-    assert not _is_cancelled_turn_recorded(agent)
-    assert not _is_active(agent)
-    assert _TURN_DROPPED_LOG_FRAGMENT in _read_hook_log(agent)
-
-
-def test_press_key_chord_leaves_the_dropped_turn_recorded_when_the_clear_does_not_take(
-    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = _with_cancel_settle_timeout(_make_agent_with_a_turn_in_flight(local_provider, tmp_path), 0.5)
-    pane_dir = _put_scripted_grok_pane_on_path(monkeypatch, tmp_path, (_BUSY_PANE, _RESTORED_PASTED_SIX_LINES_PANE))
+    pane_dir = _put_scripted_grok_pane_on_path(
+        monkeypatch,
+        tmp_path,
+        (_BUSY_PANE, _RESTORED_PASTED_SIX_LINES_PANE),
+        on_press_scripts=(_build_cancelled_turn_end(agent),),
+    )
 
     with pytest.raises(GrokCancelUnsettledError, match="which still held it"):
         agent.press_key_chord("C-c")
 
     assert _read_pressed_keys(pane_dir) == ["C-c", "C-c"]
-    assert _is_cancelled_turn_recorded(agent)
-    assert _is_active(agent)
-    assert _TURN_DROPPED_EVENT not in _read_hook_log(agent)
+    assert not _is_cancelled_turn_recorded(agent)
 
 
-def test_press_key_chord_reports_a_dropped_turn_the_hook_handler_does_not_end(
-    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "pane_after_the_press",
+    [
+        pytest.param(_BUSY_PANE, id="grok_still_runs_the_turn"),
+        pytest.param(_RESTORED_ONE_LINE_PANE, id="grok_idle_with_the_prompt_back"),
+    ],
+)
+def test_press_key_chord_returns_without_clearing_when_the_cancelled_turn_is_still_recorded_at_the_deadline(
+    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pane_after_the_press: str
 ) -> None:
     agent = _with_cancel_settle_timeout(_make_agent_with_a_turn_in_flight(local_provider, tmp_path), 0.5)
-    write_executable_script(_get_hook_path(agent), "#!/bin/sh\nexit 0\n")
-    pane_dir = _put_scripted_grok_pane_on_path(monkeypatch, tmp_path, (_BUSY_PANE, _IDLE_PANE))
-
-    with pytest.raises(GrokCancelUnsettledError, match="mngr's hook handler did not end it"):
-        agent.press_key_chord("C-c")
-
-    assert _read_pressed_keys(pane_dir) == ["C-c"]
-    assert _is_cancelled_turn_recorded(agent)
-
-
-def test_press_key_chord_returns_when_grok_still_runs_the_cancelled_turn_at_the_deadline(
-    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    agent = _with_cancel_settle_timeout(_make_agent_with_a_turn_in_flight(local_provider, tmp_path), 0.5)
-    pane_dir = _put_scripted_grok_pane_on_path(monkeypatch, tmp_path, (_BUSY_PANE,))
+    pane_dir = _put_scripted_grok_pane_on_path(monkeypatch, tmp_path, (_BUSY_PANE, pane_after_the_press))
 
     with capture_loguru(level="INFO") as log_output:
         agent.press_key_chord("C-c")
@@ -2223,8 +2257,32 @@ def test_press_key_chord_returns_when_grok_still_runs_the_cancelled_turn_at_the_
     assert _read_pressed_keys(pane_dir) == ["C-c"]
     assert _is_cancelled_turn_recorded(agent)
     assert _is_active(agent)
-    assert _TURN_DROPPED_EVENT not in _read_hook_log(agent)
     assert "Left the turn cancelled in agent" in log_output.getvalue()
+
+
+def test_press_key_chord_returns_once_grok_runs_the_turn_it_starts_at_the_cancel(
+    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a message queued, grok starts its turn as it cancels the running one."""
+    agent = _make_agent_with_a_turn_in_flight(local_provider, tmp_path)
+    queued_prompt_id = "9a4f2b17-3c5d-4e8f-b0a6-7d1e2c3f4a5b"
+    run_marker_path = _get_run_marker_path(agent._get_agent_dir(), _ROOT_SESSION_ID)
+    start_of_the_queued_turn = f"printf '%s' {queued_prompt_id} > {shlex.quote(str(run_marker_path))}\n"
+    pane_dir = _put_scripted_grok_pane_on_path(
+        monkeypatch,
+        tmp_path,
+        (_BUSY_PANE, _BUSY_PANE),
+        on_press_scripts=(_build_cancelled_turn_end(agent) + start_of_the_queued_turn + _build_sync_run(agent),),
+    )
+
+    started_at = time.monotonic()
+    with capture_loguru(level="INFO") as log_output:
+        agent.press_key_chord("C-c")
+
+    assert time.monotonic() - started_at < agent.cancel_settle_timeout_seconds / 2
+    assert _read_pressed_keys(pane_dir) == ["C-c"]
+    assert _get_cancelled_turn_path(agent).read_text().split("\n", 1)[0] == queued_prompt_id
+    assert "Left the turn cancelled in agent" not in log_output.getvalue()
 
 
 def _clear_restored_prompt_long_after_the_cancel(agent: GrokAgent) -> None:
@@ -2260,41 +2318,15 @@ def test_clear_restored_prompt_presses_nothing_and_says_so_when_grok_shows_no_id
 
     assert _read_pressed_keys(pane_dir) == []
     assert str(raised.value).endswith(
-        "then showed no idle input box when mngr came to clear it, so mngr cleared nothing and did not end the turn "
-        "in mngr's records"
+        "then showed no idle input box when mngr came to clear it, so mngr cleared nothing"
     )
-
-
-def test_press_key_chord_leaves_text_typed_after_grok_first_shows_an_idle_empty_composer(
-    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """grok puts a dropped prompt back as it goes idle, so text that appears later is a person's draft and stays."""
-    settle_timeout_seconds = 2.0
-    agent = _with_cancel_settle_timeout(
-        _make_agent_with_a_turn_in_flight(local_provider, tmp_path), settle_timeout_seconds
-    )
-    pane_dir = _get_scripted_pane_dir(tmp_path)
-    typed_pane_path = tmp_path / "typed_pane.txt"
-    typed_pane_path.write_text(read_pane_fixture(_RESTORED_ONE_LINE_PANE))
-    type_after_the_cancel = (
-        f"( sleep {settle_timeout_seconds / 2:g}; "
-        f"cp {shlex.quote(str(typed_pane_path))} {shlex.quote(str(pane_dir / 'pane_1.txt'))} ) >/dev/null 2>&1 &\n"
-    )
-    _put_scripted_grok_pane_on_path(monkeypatch, tmp_path, (_BUSY_PANE, _IDLE_PANE), (type_after_the_cancel,))
-
-    agent.press_key_chord("C-c")
-
-    assert _read_pressed_keys(pane_dir) == ["C-c"]
-    assert (pane_dir / "pane_1.txt").read_text() == typed_pane_path.read_text()
-    assert not _is_cancelled_turn_recorded(agent)
-    assert _TURN_DROPPED_LOG_FRAGMENT in _read_hook_log(agent)
 
 
 def test_press_key_chord_settles_nothing_while_another_top_level_session_has_a_turn_recorded(
     local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent = _make_agent_with_a_turn_in_flight(local_provider, tmp_path)
-    _submit_root_prompt(
+    _start_root_turn(
         agent._get_agent_dir(), _OTHER_ROOT_SESSION_ID, _OTHER_ROOT_PROMPT_ID, "a turn in another top-level session"
     )
     pane_dir = _put_scripted_grok_pane_on_path(
@@ -2311,7 +2343,6 @@ def test_press_key_chord_settles_nothing_while_another_top_level_session_has_a_t
     assert _is_cancelled_turn_recorded(agent)
     assert other_turn_path.read_text().split("\n", 1)[0] == _OTHER_ROOT_PROMPT_ID
     assert _is_active(agent)
-    assert _TURN_DROPPED_EVENT not in _read_hook_log(agent)
 
 
 @pytest.mark.parametrize(
@@ -2322,7 +2353,7 @@ def test_cancel_settle_probe_command_prints_the_turn_record_then_the_pane(
     tmp_path: Path, is_turn_recorded: bool, recorded_prompt_id: str
 ) -> None:
     state_dir = tmp_path / "state"
-    _submit_root_prompt(state_dir, _ROOT_SESSION_ID, _CANCELLED_PROMPT_ID, "hi")
+    _start_root_turn(state_dir, _ROOT_SESSION_ID, _CANCELLED_PROMPT_ID, "hi")
     if not is_turn_recorded:
         (state_dir / ROOT_TURNS_RELATIVE_PATH / _ROOT_SESSION_ID).unlink()
     pane_path = tmp_path / "pane.txt"
@@ -2348,28 +2379,28 @@ def test_parse_cancel_settle_probe_output_refuses_output_cut_short() -> None:
 
 
 @pytest.mark.parametrize(
-    ("pane_file_name", "recorded_prompt_id", "is_shown", "is_dropped"),
+    ("pane_file_name", "recorded_prompt_id", "is_settled"),
     [
-        pytest.param(_BUSY_PANE, _CANCELLED_PROMPT_ID, False, False, id="still_running"),
-        pytest.param(_BUSY_TYPED_PANE, _CANCELLED_PROMPT_ID, False, False, id="still_running_with_text"),
-        pytest.param(_QUIT_ARMED_PANE, _CANCELLED_PROMPT_ID, False, False, id="quit_armed"),
-        pytest.param(_BUSY_PANE, "", True, False, id="ended"),
-        pytest.param(_IDLE_PANE, "", True, False, id="ended_and_idle"),
-        pytest.param(_BUSY_PANE, "next-prompt-id", True, False, id="followed_by_another_turn"),
-        pytest.param(_IDLE_PANE, _CANCELLED_PROMPT_ID, True, True, id="idle_and_empty_before_grok_reports_it"),
-        pytest.param(_RESTORED_ONE_LINE_PANE, _CANCELLED_PROMPT_ID, True, True, id="dropped_with_its_prompt_restored"),
-        pytest.param(_RESTORED_PASTED_SIX_LINES_PANE, _CANCELLED_PROMPT_ID, True, True, id="dropped_with_a_chip"),
+        pytest.param(_BUSY_PANE, _CANCELLED_PROMPT_ID, False, id="still_running"),
+        pytest.param(_BUSY_TYPED_PANE, _CANCELLED_PROMPT_ID, False, id="still_running_with_text"),
+        pytest.param(_QUIT_ARMED_PANE, _CANCELLED_PROMPT_ID, False, id="quit_armed"),
+        pytest.param(_IDLE_PANE, _CANCELLED_PROMPT_ID, False, id="idle_and_empty_before_the_turn_ends"),
+        pytest.param(_RESTORED_ONE_LINE_PANE, _CANCELLED_PROMPT_ID, False, id="prompt_restored_before_the_turn_ends"),
+        pytest.param(_BUSY_PANE, "", False, id="ended_before_grok_goes_idle"),
+        pytest.param(_BUSY_PANE, "next-prompt-id", True, id="followed_by_another_turn"),
+        pytest.param(_IDLE_PANE, "", True, id="ended_and_idle"),
+        pytest.param(_RESTORED_ONE_LINE_PANE, "", True, id="ended_with_its_prompt_restored"),
+        pytest.param(_RESTORED_PASTED_SIX_LINES_PANE, "", True, id="ended_with_a_chip"),
     ],
 )
-def test_cancel_is_settled_by_a_reported_end_or_an_idle_composer_and_an_idle_turn_is_dropped(
-    pane_file_name: str, recorded_prompt_id: str, is_shown: bool, is_dropped: bool
+def test_cancel_is_settled_once_the_turn_has_ended_and_grok_is_idle_or_runs_another_turn(
+    pane_file_name: str, recorded_prompt_id: str, is_settled: bool
 ) -> None:
     reading = GrokCancelReading(
         cancelled_turn=_CANCELLED_TURN, recorded_prompt_id=recorded_prompt_id, pane=read_pane_fixture(pane_file_name)
     )
 
-    assert is_cancel_ended_or_idle(reading) is is_shown
-    assert is_cancelled_turn_dropped(reading) is is_dropped
+    assert is_cancel_settled(reading) is is_settled
 
 
 @pytest.mark.parametrize(("key", "sent_key_argument"), [("Escape", "Escape"), (";", "'\\;'")])
@@ -2513,8 +2544,18 @@ def test_agent_field_generators_expose_waiting_reason() -> None:
 # Preservation and offline preservation
 
 
+_AGENT_TRANSCRIPT_LINE: Final[str] = '{"role":"user","message":{"content":[{"type":"text","text":"hi"}]}}\n'
+
+
+def _agent_transcript_path(session_id: str) -> Path:
+    """Where grok keeps the transcript of a session started in the work dir `/w`, relative to the agent state dir."""
+    return GROK_PROJECTS_RELATIVE_PATH / "w" / "agent-transcripts" / session_id / f"{session_id}.jsonl"
+
+
 def _seed_agent_session_state(agent_dir: Path, session_id: str) -> None:
-    make_grok_session_dir(agent_dir / GROK_SESSIONS_RELATIVE_PATH, "%2Fw", session_id)
+    make_grok_session_dir(agent_dir / GROK_SESSIONS_RELATIVE_PATH, session_id)
+    (agent_dir / _agent_transcript_path(session_id)).parent.mkdir(parents=True)
+    (agent_dir / _agent_transcript_path(session_id)).write_text(_AGENT_TRANSCRIPT_LINE)
     (agent_dir / SESSION_ID_RELATIVE_PATH).write_text(session_id + "\n")
     (agent_dir / ROOTS_RELATIVE_PATH).write_text(session_id + "\n")
     memory_dir = agent_dir / GROK_MEMORY_RELATIVE_PATH
@@ -2537,7 +2578,8 @@ def test_on_destroy_preserves_the_session_store_and_the_memory_store_only_with_m
     assert len(preserved_dirs) == 1
     preserved_dir = preserved_dirs[0]
     assert (preserved_dir / SESSION_ID_RELATIVE_PATH).read_text() == session_id + "\n"
-    assert (preserved_dir / GROK_SESSIONS_RELATIVE_PATH / "%2Fw" / session_id / SESSION_SUMMARY_FILENAME).is_file()
+    assert (preserved_dir / GROK_SESSIONS_RELATIVE_PATH / session_id / SESSION_META_FILENAME).is_file()
+    assert (preserved_dir / _agent_transcript_path(session_id)).read_text() == _AGENT_TRANSCRIPT_LINE
     assert (preserved_dir / ROOTS_RELATIVE_PATH).read_text() == session_id + "\n"
     assert (preserved_dir / GROK_MEMORY_RELATIVE_PATH / "store.json").is_file() is is_memory_enabled
 
@@ -2611,9 +2653,10 @@ def test_on_before_host_destroy_preserves_the_volume_state_its_recorded_flags_se
     on_before_host_destroy(host, temp_mngr_ctx)
 
     preserved_dir = get_local_preserved_agent_dir(temp_mngr_ctx, agent_name, agent_id)
-    preserved_session_dir = preserved_dir / GROK_SESSIONS_RELATIVE_PATH / "%2Fw" / session_id
+    preserved_session_dir = preserved_dir / GROK_SESSIONS_RELATIVE_PATH / session_id
     assert (preserved_dir / SESSION_ID_RELATIVE_PATH).is_file() is is_session_preserved
-    assert (preserved_session_dir / SESSION_SUMMARY_FILENAME).is_file() is is_session_preserved
+    assert (preserved_session_dir / SESSION_META_FILENAME).is_file() is is_session_preserved
+    assert (preserved_dir / _agent_transcript_path(session_id)).is_file() is is_session_preserved
     assert (preserved_dir / GROK_MEMORY_RELATIVE_PATH / "store.json").is_file() is is_memory_preserved
 
 
@@ -2633,20 +2676,19 @@ def test_on_before_create_rejects_an_unknown_adopted_session(temp_mngr_ctx: Mngr
 
 def _make_source_agent_state(tmp_path: Path, session_id: str, role_text: str | None) -> Path:
     source_state_dir = tmp_path / "source-agent"
-    make_grok_session_dir(source_state_dir / GROK_SESSIONS_RELATIVE_PATH, "%2Fsource%2Fwork", session_id)
+    make_grok_session_dir(source_state_dir / GROK_SESSIONS_RELATIVE_PATH, session_id)
     (source_state_dir / SESSION_ID_RELATIVE_PATH).write_text(session_id + "\n")
     if role_text is not None:
         (source_state_dir / ROLE_PROMPT_RELATIVE_PATH).write_text(role_text)
     return source_state_dir
 
 
-def _work_dir_bucket(agent: GrokAgent) -> Path:
-    canonical_work_dir = str(Path(agent.work_dir).resolve())
-    return agent._get_agent_dir() / GROK_SESSIONS_RELATIVE_PATH / compute_session_bucket_name(canonical_work_dir)
+def _read_session_id_to_resume(agent: GrokAgent) -> str:
+    return (agent._get_agent_dir() / SESSION_ID_RELATIVE_PATH).read_text()
 
 
 @pytest.mark.rsync
-def test_adopt_session_forks_the_clone_source_session_from_the_new_work_dir(
+def test_adopt_session_resumes_the_clone_source_session_in_the_new_work_dir(
     local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
     agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig())
@@ -2660,8 +2702,8 @@ def test_adopt_session_forks_the_clone_source_session_from_the_new_work_dir(
     with capture_loguru(level="INFO") as log_output:
         agent.on_after_provisioning(agent.host, options, agent.mngr_ctx)
 
-    assert (_work_dir_bucket(agent) / session_id / SESSION_SUMMARY_FILENAME).is_file()
-    assert (agent._get_agent_dir() / FORK_FROM_RELATIVE_PATH).read_text() == session_id + "\n"
+    assert list_session_folders_by_id(agent._get_agent_dir()) == {session_id: [str(Path(agent.work_dir).resolve())]}
+    assert _read_session_id_to_resume(agent) == session_id + "\n"
     assert "with the source's role ('Source role line'); its own role (no role)" in log_output.getvalue()
 
 
@@ -2678,7 +2720,8 @@ def test_adopt_session_without_a_source_session_starts_fresh(
 
     agent.adopt_session(agent.host, options, agent.mngr_ctx)
 
-    assert not (agent._get_agent_dir() / FORK_FROM_RELATIVE_PATH).exists()
+    assert not (agent._get_agent_dir() / SESSION_ID_RELATIVE_PATH).exists()
+    assert not (agent._get_agent_dir() / GROK_SESSIONS_RELATIVE_PATH).exists()
 
 
 @pytest.mark.rsync
@@ -2687,7 +2730,7 @@ def test_adopt_session_copies_every_adopted_session_and_resumes_the_clone(
 ) -> None:
     agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig())
     adopted_id = str(uuid.uuid4())
-    make_grok_session_dir(tmp_path / ".grok" / "sessions", "%2Felsewhere", adopted_id)
+    make_grok_session_dir(tmp_path / USER_SESSIONS_RELATIVE_PATH, adopted_id)
     cloned_id = str(uuid.uuid4())
     source_state_dir = _make_source_agent_state(tmp_path, cloned_id, None)
     options = CreateAgentOptions(
@@ -2698,8 +2741,11 @@ def test_adopt_session_copies_every_adopted_session_and_resumes_the_clone(
 
     agent.adopt_session(agent.host, options, agent.mngr_ctx)
 
-    assert sorted(path.name for path in _work_dir_bucket(agent).iterdir()) == sorted([adopted_id, cloned_id])
-    assert (agent._get_agent_dir() / FORK_FROM_RELATIVE_PATH).read_text() == cloned_id + "\n"
+    work_dir_folders = [str(Path(agent.work_dir).resolve())]
+    assert list_session_folders_by_id(agent._get_agent_dir()) == {
+        session_id: work_dir_folders for session_id in sorted([adopted_id, cloned_id])
+    }
+    assert _read_session_id_to_resume(agent) == cloned_id + "\n"
 
 
 @pytest.mark.rsync
@@ -2713,16 +2759,14 @@ def test_adopt_session_resumes_the_last_adopted_session_and_names_the_role_it_ke
     first_adopted_id = str(uuid.uuid4())
     last_adopted_id = str(uuid.uuid4())
     for adopted_id in (first_adopted_id, last_adopted_id):
-        make_grok_session_dir(tmp_path / ".grok" / "sessions", "%2Felsewhere", adopted_id)
+        make_grok_session_dir(tmp_path / USER_SESSIONS_RELATIVE_PATH, adopted_id)
     options = CreateAgentOptions(agent_type=AgentTypeName("grok"), adopt_session=(first_adopted_id, last_adopted_id))
 
     with capture_loguru(level="INFO") as log_output:
         agent.adopt_session(agent.host, options, agent.mngr_ctx)
 
-    assert sorted(path.name for path in _work_dir_bucket(agent).iterdir()) == sorted(
-        [first_adopted_id, last_adopted_id]
-    )
-    assert (agent._get_agent_dir() / FORK_FROM_RELATIVE_PATH).read_text() == last_adopted_id + "\n"
+    assert sorted(list_session_folders_by_id(agent._get_agent_dir())) == sorted([first_adopted_id, last_adopted_id])
+    assert _read_session_id_to_resume(agent) == last_adopted_id + "\n"
     assert "its own role ('Reviewer role') applies to the sessions it starts later" in log_output.getvalue()
 
 

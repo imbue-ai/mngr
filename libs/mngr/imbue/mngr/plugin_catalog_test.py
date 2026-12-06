@@ -79,9 +79,10 @@ def test_docker_plugin_detects_its_daemon() -> None:
 @pytest.mark.parametrize(
     ("version_output", "is_detected"),
     [
-        ("grok 1.0.62 (1474f9cbdd91)", True),
+        ("grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]", True),
+        ("grok 1.0.100 (a43f92cc35ed)", True),
         ("grok-cli 0.0.34", False),
-        ("1.0.62", False),
+        ("2.0.9", False),
     ],
 )
 def test_grok_signal_accepts_only_the_grok_build_version_format(

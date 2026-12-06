@@ -1,0 +1,24 @@
+
+  main /p/t/c/-/b/s/g/a/w80/work                      40k / 131k │ [Dashboard]
+
+
+     ❯ second queued message two                                     0:00 PM
+
+
+     STUB_REPLY k=51: OK                                             0:00 PM
+
+     Worked for 0.3s
+
+
+
+
+
+
+
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                        │
+  ╰─────────────────────────────────────────────────────────────────── Stub ─╯
+
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                [unified]
+

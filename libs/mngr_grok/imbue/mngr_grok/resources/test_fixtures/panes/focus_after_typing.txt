@@ -1,13 +1,13 @@
 
-  /p/t/c/-/9/s/p/i/work/focus                                                                                                                    21 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/focus/work                                                                                                              40k / 131k │ [Dashboard]
 
 
-     ❯ first turn                                                                                                                                              0:00 PM
+     ❯ hello before focus                                                                                                                                      0:00 PM
 
 
-     STUB_REPLY: hello from the stub model nuser=3 last=[user_query first turn /user_query]                                                                    0:00 PM
+     STUB_REPLY k=88: OK                                                                                                                                       0:00 PM
 
-     Worked for 0.8s
+     Worked for 0.4s
 
 
 
@@ -41,8 +41,8 @@
 
 
   ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-  │ ❯ pasted while unfocusedtyped abc                                                                                                                                  │
+  │ ❯ typed after escape                                                                                                                                               │
   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                                     [unified]
 

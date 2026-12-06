@@ -68,9 +68,9 @@ class AgentInterface(MutableModel, ABC, Generic[AgentConfigT]):
     # agent's type (not a loaded agent) can read it off the registered class.
     fixed_process_name: ClassVar[str | None] = None
 
-    # Other names a process of this class is listed under, e.g. the file it runs from once it has
-    # re-executed itself.
-    alternate_process_names: ClassVar[tuple[str, ...]] = ()
+    # Prefixes of other names a process of this class is listed under, e.g. `agent-host-` for the
+    # versioned file it runs from once it has re-executed itself.
+    alternate_process_name_prefixes: ClassVar[tuple[str, ...]] = ()
 
     @property
     def session_name(self) -> str:

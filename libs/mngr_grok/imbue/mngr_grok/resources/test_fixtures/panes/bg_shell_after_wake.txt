@@ -1,0 +1,48 @@
+
+  main /p/t/c/-/b/s/g/a/toolbusy/work                                                                                                           40k / 131k │ [Dashboard]
+
+
+     ❯ SLOWTOOL 5b                                                                                                                                             0:00 PM
+
+
+     ◆ Ran slow foreground sleep
+
+     STUB_REPLY k=66: tool finished                                                                                                                            0:00 PM
+
+     Worked for 8.6s
+
+
+     ❯ BGTEST background shell                                                                                                                                 0:00 PM
+
+
+     ◆ Task started: background sleep
+
+     STUB_REPLY k=69: tool finished                                                                                                                            0:00 PM
+
+     Worked for 0.5s
+
+     ◆ Task completed in 8.0s: background sleep
+
+     STUB_WAKE_REPLY k=72: acknowledged background completion                                                                                                  0:00 PM
+
+     Worked for 0.4s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                                                                                  │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                                                                          [unified]
+

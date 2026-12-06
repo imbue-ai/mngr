@@ -14,6 +14,7 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from typing import Any
+from typing import ClassVar
 from typing import Final
 from typing import TypeVar
 
@@ -41,6 +42,7 @@ from imbue.mngr.api.upgrade import UpgradeSkipKind
 from imbue.mngr.api.upgrade import format_agent_label
 from imbue.mngr.api.upgrade import upgrade_matched_agent
 from imbue.mngr.config.agent_class_registry import register_agent_class
+from imbue.mngr.config.agent_class_registry import reset_agent_class_registry
 from imbue.mngr.config.agent_config_registry import register_agent_config
 from imbue.mngr.config.data_types import AgentTypeConfig
 from imbue.mngr.config.data_types import MngrContext
@@ -282,6 +284,14 @@ UPGRADE_FAILURE_MESSAGE: Final[str] = "cannot build the hooks"
 
 UPGRADE_CRASHING_COMMAND_AGENT_TYPE: Final[str] = "upgrade-crashing-command"
 
+VERSIONED_FILE_AGENT_TYPE: Final[str] = "versioned-file-agent"
+
+# Linux `ps -e -o pid=,ppid=,comm=` under a pane shell (pid 372) for a grok 2.0.9 that re-executed itself; `comm` holds
+# the first 15 characters of agent-host-2.0.9-linux-aarch64.
+VERSIONED_FILE_AGENT_PANE_INFO: Final[str] = "0|bash|372"
+VERSIONED_FILE_AGENT_PS_OUTPUT: Final[str] = "372 371 bash\n11962 372 agent-host-2.0.\n12292 11962 sh\n"
+VERSIONED_FILE_AGENT_PID: Final[int] = 11962
+
 
 class UpgradeCrashError(Exception):
     """An error from an agent's build that ``mngr upgrade`` does not turn into an agent's outcome."""
@@ -367,6 +377,23 @@ class UpgradeCrashingCommandAgent(UpgradableCommandAgent):
 
     def build_upgraded_files(self, input_content_by_path: Mapping[Path, str | None]) -> dict[Path, HarnessFileSpec]:
         raise UpgradeCrashError(UPGRADE_FAILURE_MESSAGE)
+
+
+class VersionedFileAgent(AgentInterface):
+    """An agent class whose ``grok`` process Linux also lists under names starting ``agent-host-``."""
+
+    fixed_process_name: ClassVar[str | None] = "grok"
+    alternate_process_name_prefixes: ClassVar[tuple[str, ...]] = ("agent-host-",)
+
+
+@contextmanager
+def versioned_file_agent_type_registered() -> Generator[None, None, None]:
+    """Register VERSIONED_FILE_AGENT_TYPE as VersionedFileAgent for the block, then reset the agent class registry."""
+    register_agent_class(VERSIONED_FILE_AGENT_TYPE, VersionedFileAgent)
+    try:
+        yield
+    finally:
+        reset_agent_class_registry()
 
 
 def register_upgradable_command_agent_types() -> None:

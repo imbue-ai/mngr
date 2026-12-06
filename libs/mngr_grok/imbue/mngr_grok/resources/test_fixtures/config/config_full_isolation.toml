@@ -1,10 +1,12 @@
 [cli]
 auto_update = false
-use_leader = false
 show_tips = false
 
 [features]
 remote_fetch = false
+remote_control = false
+cloud_agents = false
+shared_daemon = false
 
 [harness]
 disable_workspace_teleport = true
@@ -23,16 +25,11 @@ command = "/fixture/statusline_silent.sh"
 default = "stub"
 default_reasoning_effort = "high"
 
-[model.stub]
-model = "stub-model"
-base_url = "http://127.0.0.1:18746/v1"
-api_key = "stub-key"
-name = "Stub"
-context_window = 131072
-reasoning_efforts = [{ value = "low" }, { value = "high" }]
-
 [privacy]
 privacy_banner_acked = "2026-10-19T18:00:00Z"
+
+[memory]
+enabled = false
 
 [claude_compat]
 imported = true
@@ -55,3 +52,16 @@ sessions = false
 
 [compat.codex]
 sessions = false
+
+[model.stub]
+model = "stub-model"
+base_url = "http://127.0.0.1:18746/v1"
+api_key = "stub-key"
+name = "Stub"
+context_window = 131072
+
+[[model.stub.reasoning_efforts]]
+value = "low"
+
+[[model.stub.reasoning_efforts]]
+value = "high"

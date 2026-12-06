@@ -1,7 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/w80                                        [Dashboard]
-
-     Loading session 882a506f-0a78-401e-a0e0-8c559c7f985d...
+  main /p/t/c/-/b/s/g/a/w80/work                                   [Dashboard]
 
 
 
@@ -14,11 +12,13 @@
 
 
 
-   Tight on space? Try /compact-mode
+
+
+   ⠋ Resuming session…
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                        │
   ╰─────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Shift+Tab:mode  │  Ctrl+x:shortcuts
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                [unified]
 

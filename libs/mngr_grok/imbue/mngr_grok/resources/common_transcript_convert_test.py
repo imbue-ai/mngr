@@ -1,8 +1,7 @@
 import json
 import logging
-import time
-from datetime import datetime
-from datetime import timezone
+from collections.abc import Mapping
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from typing import Final
@@ -11,276 +10,701 @@ import pytest
 
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
 from imbue.mngr_grok.resources import common_transcript_convert as convert_module
-from imbue.mngr_grok.resources.testing import SESSION_FIXTURES_DIR
+from imbue.mngr_grok.resources.testing import BACKGROUND_SUBAGENT_FOLLOW_UP_TEXT
+from imbue.mngr_grok.resources.testing import SESSION_FIXTURE_NAMES
+from imbue.mngr_grok.resources.testing import describe_common_step
+from imbue.mngr_grok.resources.testing import find_fixture_id
+from imbue.mngr_grok.resources.testing import read_raw_transcript_entries
+from imbue.mngr_grok.resources.testing import read_session_fixture
 from imbue.mngr_grok.resources.testing import render_jsonl
-from imbue.mngr_grok.resources.testing import tag_native_lines
+from imbue.mngr_grok.resources.testing import replay_session_fixture
+
+_AGENT_ID: Final[str] = "agent-0a1b"
+_ROOT: Final[str] = "0199aaaa-0000-7000-8000-00000000000a"
+_CHILD: Final[str] = "0199aaaa-0000-7000-8000-00000000000c"
+_PROMPT: Final[str] = "0199aaaa-0000-7000-8000-000000000001"
+_READ_AT: Final[str] = "2026-12-04T10:15:33.799094000Z"
+_HOOK_TIMESTAMP: Final[str] = "2026-12-04T10:15:34.269441000Z"
+_FOLLOW_UP_STEP: Final[str] = f"R system {BACKGROUND_SUBAGENT_FOLLOW_UP_TEXT!r}"
+
+# What each captured scenario converts to when a pass follows every step: one line per step, in emission order.
+_EXPECTED_STEPS_BY_SCENARIO: Final[Mapping[str, tuple[str, ...]]] = {
+    "bgshell": (
+        "R user 'BGTEST run something in the background' prompt_id=p1",
+        "R agent '' call:Shell",
+        "R agent 'STUB_REPLY k=3: tool finished' prompt_id=p1 finish_reason=end_turn",
+        "R agent 'STUB_WAKE_REPLY k=5: acknowledged background completion' prompt_id=wake1 finish_reason=end_turn",
+    ),
+    "bgsubagent": (
+        "R user 'SUBAGENTBG delegate in the background' prompt_id=p1",
+        "C1<R user 'say hi from the subagent'",
+        "R agent '' call:Task->C1",
+        "R agent 'STUB_REPLY k=4: tool finished' prompt_id=p1 finish_reason=end_turn",
+        "C1<R agent 'STUB_CHILD_REPLY k=3: w1 w2 w3 w4 w5 w6 w7 w8 w9' finish_reason=success",
+        _FOLLOW_UP_STEP,
+        "R agent 'STUB_WAKE_REPLY k=6: acknowledged background completion' prompt_id=wake1 finish_reason=end_turn",
+    ),
+    "bgsubagent_busy_root": (
+        "R user 'SUBAGENTBG delegate in the background' prompt_id=p1",
+        "C1<R user 'say hi from the subagent'",
+        "R agent '' call:Task->C1",
+        "R agent 'STUB_REPLY k=4: tool finished' prompt_id=p1 finish_reason=end_turn",
+        "C1<R agent 'STUB_CHILD_REPLY k=3: w1 w2 w3 w4 w5 w6 w7 w8 w9' finish_reason=success",
+        "R user 'SLOWTEST second turn while the child runs' prompt_id=p2",
+        "R agent 'STUB_SLOW_REPLY k=6: w1 w2 w3 w4 w5 w6 w7 w8 w9' prompt_id=p2 finish_reason=end_turn",
+        _FOLLOW_UP_STEP,
+        "R agent 'STUB_WAKE_REPLY k=9: acknowledged background completion' prompt_id=wake1 finish_reason=end_turn",
+    ),
+    "cancel_before_reply": (
+        "R user 'HOLDTEST nothing arrives before the cancel' prompt_id=p1",
+        "R agent '' prompt_id=p1 finish_reason=user_interrupt",
+        "R user 'hello after the dropped prompt' prompt_id=p2",
+        "R agent 'STUB_REPLY k=3: OK' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "clone": (
+        "R user 'What was the exact secret I asked you to remember earlier? Reply with just the secret.' prompt_id=p1",
+        "R agent 'STUB_RECALL: SECRET-clone1' prompt_id=p1 finish_reason=end_turn",
+        "R user 'hello after the second resume' prompt_id=p2",
+        "R agent 'STUB_REPLY k=3: OK' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "compact_resume": (
+        "R user 'hello before the compaction' prompt_id=p1",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p1 finish_reason=end_turn",
+        "R user 'TOOLTEST tool before the compaction' prompt_id=p2",
+        "R agent '' call:Shell",
+        "R agent 'STUB_REPLY k=5: tool finished' prompt_id=p2 finish_reason=end_turn",
+        "R system 'Context compaction performed' prompt_id=compact1 trigger=manual",
+        "R user 'hello after the compaction' prompt_id=p3",
+        "R agent 'STUB_REPLY k=9: OK' prompt_id=p3 finish_reason=end_turn",
+        "R user 'hello after the resume' prompt_id=p4",
+        "R agent 'STUB_REPLY k=11: OK' prompt_id=p4 finish_reason=end_turn",
+    ),
+    "failed_turn": (
+        'R user "ERRTEST this turn\'s model request fails" prompt_id=p1',
+        "R agent '' prompt_id=p1 finish_reason=invalid_request",
+        "R user 'hello after the failure' prompt_id=p2",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "failed_wake": (
+        "R user 'BGTEST run something in the background' prompt_id=p1",
+        "R agent '' call:Shell",
+        "R agent 'STUB_REPLY k=3: tool finished' prompt_id=p1 finish_reason=end_turn",
+        "R agent '' prompt_id=wake1 finish_reason=invalid_request",
+    ),
+    "fg_subagent": (
+        "R user 'hello before the tools' prompt_id=p1",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p1 finish_reason=end_turn",
+        "R user 'TOOLTEST first tool turn' prompt_id=p2",
+        "R agent '' call:Shell",
+        "R agent 'STUB_REPLY k=5: tool finished' prompt_id=p2 finish_reason=end_turn",
+        "R user 'TOOLTEST second tool turn' prompt_id=p3",
+        "R agent '' call:Shell",
+        "R agent 'STUB_REPLY k=9: tool finished' prompt_id=p3 finish_reason=end_turn",
+        "R user 'SUBAGENTFG delegate in the foreground' prompt_id=p4",
+        "C1<R user 'say hi from the subagent'",
+        "C1<R agent 'STUB_CHILD_REPLY k=12: hi from the subagent' finish_reason=success",
+        "R agent '' call:Task->C1",
+        "R agent 'STUB_REPLY k=13: tool finished' prompt_id=p4 finish_reason=end_turn",
+        "R user 'hello after the resume' prompt_id=p5",
+        "R agent 'STUB_REPLY k=15: OK' prompt_id=p5 finish_reason=end_turn",
+    ),
+    "interrupt": (
+        "R user 'SLOWTEST stream slowly then get cancelled' prompt_id=p1",
+        "R agent 'STUB_SLOW_REPLY k=2: w1' prompt_id=p1 finish_reason=user_interrupt",
+        "R user 'SLOWTOOL run a slow tool then get cancelled' prompt_id=p2",
+        "R agent '' call:Shell prompt_id=p2 finish_reason=user_interrupt",
+        "R user 'hello after the cancels' prompt_id=p3",
+        "R agent 'STUB_REPLY k=4: OK' prompt_id=p3 finish_reason=end_turn",
+    ),
+    "kill_resume": (
+        "R user 'hello before the kill' prompt_id=p1",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p1 finish_reason=end_turn",
+        "R user 'SLOWTEST killed mid reply' prompt_id=p2",
+        "R agent 'STUB_SLOW_REPLY k=4: w1 w2'",
+        "R user 'hello after the kill' prompt_id=p3",
+        "R agent 'STUB_REPLY k=5: OK' prompt_id=p3 finish_reason=end_turn",
+    ),
+    "new_session": (
+        "R user 'hello first root' prompt_id=p1",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p1 finish_reason=end_turn",
+        "R2 user 'hello second root' prompt_id=p2",
+        "R2 agent 'STUB_REPLY k=5: OK' prompt_id=p2 finish_reason=end_turn",
+        "R user 'hello first root again' prompt_id=p3",
+        "R agent 'STUB_REPLY k=7: OK' prompt_id=p3 finish_reason=end_turn",
+    ),
+    "plain": (
+        "R user 'hello plain turn' prompt_id=p1",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p1 finish_reason=end_turn",
+        "R user 'hello second plain turn' prompt_id=p2",
+        "R agent 'STUB_REPLY k=4: OK' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "queued": (
+        "R user 'SLOWTEST a long turn with a queued message' prompt_id=p1",
+        "R agent 'STUB_SLOW_REPLY k=2: w1 w2 w3 w4 w5 w6 w7 w8 w9' prompt_id=p1 finish_reason=end_turn",
+        "R user 'queued follow up message' prompt_id=p2",
+        "R agent 'STUB_REPLY k=3: OK' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "send_now": (
+        "R user 'SLOWTEST a long turn to be replaced' prompt_id=p1",
+        "R agent 'STUB_SLOW_REPLY k=2: w1'",
+        "R user 'replacement message sent now' prompt_id=p2",
+        "R agent 'STUB_REPLY k=3: OK' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "slow_tool": (
+        "R user 'SLOWTEST stream slowly' prompt_id=p1",
+        "R agent 'STUB_SLOW_REPLY k=2: w1 w2 w3' prompt_id=p1 finish_reason=end_turn",
+        "R user 'SLOWTOOL SLOWTEST run a slow tool then answer slowly' prompt_id=p2",
+        "R agent '' call:Shell",
+        "R agent 'STUB_SLOW_REPLY k=5: tool finished w1' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "stop_block": (
+        "R user 'hello gated turn' prompt_id=p1",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p1 finish_reason=end_turn",
+        "R system 'Stop hook feedback:\\n- STOPGATE: continue once more, then stop\\n'",
+        "R agent 'STUB_REPLY k=3: OK' prompt_id=p1 finish_reason=end_turn",
+        "R user 'BGTEST gated background turn' prompt_id=p2",
+        "R agent '' call:Shell",
+        "R agent 'STUB_REPLY k=6: tool finished' prompt_id=p2 finish_reason=end_turn",
+        "R system 'Stop hook feedback:\\n- STOPGATE: continue once more, then stop\\n'",
+        "R agent 'STUB_REPLY k=7: OK' prompt_id=p2 finish_reason=end_turn",
+        "R agent 'STUB_WAKE_REPLY k=10: acknowledged background completion' prompt_id=wake1 finish_reason=end_turn",
+        "R system 'Stop hook feedback:\\n- STOPGATE: continue once more, then stop\\n'",
+        "R agent 'STUB_REPLY k=11: OK' prompt_id=wake1 finish_reason=end_turn",
+    ),
+    "stop_gate_cancel": (
+        "R user 'hello turn whose stop hook sleeps' prompt_id=p1",
+        "R agent 'STUB_REPLY k=2: OK' prompt_id=p1 finish_reason=end_turn",
+        "R agent '' prompt_id=p1 finish_reason=user_interrupt",
+        "R user 'hello after the cancelled stop hook' prompt_id=p2",
+        "R agent 'STUB_REPLY k=3: OK' prompt_id=p2 finish_reason=end_turn",
+    ),
+    "subagent_cancel": (
+        "R user 'SUBAGENTFG delegate in the foreground' prompt_id=p1",
+        "C1<R user 'say hi from the subagent'",
+        "R agent '' call:Task->C1 prompt_id=p1 finish_reason=user_interrupt",
+        "R user 'hello after the cancelled subagent' prompt_id=p2",
+        "R agent 'STUB_REPLY k=4: OK' prompt_id=p2 finish_reason=end_turn",
+        "C1<R agent 'STUB_CHILD_REPLY k=3: w1 w2 w3 w4 w5 w6 w7 w8' finish_reason=aborted",
+    ),
+    "tool": (
+        "R user 'TOOLTEST write the marker' prompt_id=p1",
+        "R agent '' call:Shell",
+        "R agent 'STUB_REPLY k=3: tool finished' prompt_id=p1 finish_reason=end_turn",
+    ),
+}
 
 
-def _raw_entries(scenario: str) -> list[dict[str, Any]]:
-    """The raw-transcript entries the streamer writes for a fixture: roots first, then children of the first root."""
-    scenario_dir = SESSION_FIXTURES_DIR / scenario
-    root_ids = (scenario_dir / "roots").read_text().split()
-    child_ids = sorted(path.name for path in scenario_dir.iterdir() if path.is_dir() and path.name not in root_ids)
-    return [
-        entry
-        for session_id in root_ids + child_ids
-        for entry in tag_native_lines(
-            session_id,
-            None if session_id in root_ids else root_ids[0],
-            (scenario_dir / session_id / "updates.jsonl").read_bytes().splitlines(keepends=True),
-        )
-    ]
-
-
-def _raw_entries_before_first_turn_end(scenario: str) -> list[dict[str, Any]]:
-    entries = _raw_entries(scenario)
-    turn_end_idx = next(
-        idx
-        for idx, entry in enumerate(entries)
-        if entry["record"]["params"]["update"]["sessionUpdate"] == "turn_completed"
+def _convert_fixture(tmp_path: Path, scenario: str) -> list[dict[str, Any]]:
+    """The common records of a captured scenario replayed with a streamer pass after every step."""
+    state_dir = tmp_path / "agent-state"
+    replay_session_fixture(state_dir, scenario, 1)
+    return convert_module.build_common_records(
+        read_raw_transcript_entries(state_dir), is_emitting_open_steps=True, agent_id=_AGENT_ID
     )
-    return entries[:turn_end_idx]
 
 
-def _summarise(record: dict[str, Any]) -> tuple[Any, ...]:
-    if record["type"] == "observation":
-        result = record["results"][0]
-        return ("observation", result["source_call_id"], result["extra"]["is_error"])
-    extra = record["extra"]
-    return (
-        record["source"],
-        record["message"],
-        extra.get("finish_reason"),
-        tuple(tool_call["function_name"] for tool_call in record.get("tool_calls", ())),
-        extra.get("is_sidechain", False),
-    )
-
-
-def _records(scenario: str) -> list[dict[str, Any]]:
-    return convert_module.build_common_records(_raw_entries(scenario), is_emitting_open_steps=True)
-
-
-def test_plain_turn_becomes_a_user_step_and_a_decorated_agent_step() -> None:
-    user_step, agent_step = _records("plain")
-
-    assert user_step == {
-        "type": "step",
-        "event_id": "grok-01a156d6-f927-7091-91a4-f6692a5800da-839-user",
-        "emitter": "grok/common_transcript",
-        "timestamp": "2026-10-20T01:04:53.416Z",
-        "source": "user",
-        "message": "hello plain",
-        "extra": {"session_id": "01a156d6-f927-7091-91a4-f6692a5800da"},
+def _line(
+    line_index: int, record: Mapping[str, Any], session_id: str = _ROOT, parent_session_id: str | None = None
+) -> dict[str, Any]:
+    return {
+        "session_id": session_id,
+        "parent_session_id": parent_session_id,
+        "line_index": line_index,
+        "read_at": _READ_AT,
+        "record": dict(record),
     }
-    assert agent_step["message"].startswith("STUB_REPLY: hello from the stub model")
-    assert agent_step["model_name"] == "stub-model"
-    assert agent_step["metrics"] == {
-        "prompt_tokens": 4,
-        "completion_tokens": 2,
+
+
+def _message(role: str, *parts: Mapping[str, Any]) -> dict[str, Any]:
+    return {"role": role, "message": {"content": [dict(part) for part in parts]}}
+
+
+def _text(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def _tool_use(call_id: str, name: str, tool_input: Any) -> dict[str, Any]:
+    return {"type": "tool_use", "id": call_id, "name": name, "input": tool_input}
+
+
+def _event(event_type: str, **fields: Any) -> dict[str, Any]:
+    event = {"type": event_type, "session_id": _ROOT, "timestamp": _HOOK_TIMESTAMP, "transcript_size": 0, **fields}
+    return {"session_id": _ROOT, "parent_session_id": None, "event": event}
+
+
+def _turn_end(prompt_id: str, native_type: str, usage: Sequence[Mapping[str, Any]], **fields: Any) -> dict[str, Any]:
+    entry = _event("turn_end", prompt_id=prompt_id, kind="COMPLETED", native_type=native_type, **fields)
+    return {**entry, "usage": [dict(usage_entry) for usage_entry in usage]}
+
+
+def _convert(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return convert_module.build_common_records(entries, is_emitting_open_steps=True, agent_id=_AGENT_ID)
+
+
+def test_every_sessions_fixture_has_its_expected_steps() -> None:
+    assert sorted(_EXPECTED_STEPS_BY_SCENARIO) == list(SESSION_FIXTURE_NAMES)
+
+
+@pytest.mark.parametrize("scenario", SESSION_FIXTURE_NAMES)
+def test_a_captured_session_converts_to_one_step_per_message_closed_by_how_its_turn_ended(
+    tmp_path: Path, scenario: str
+) -> None:
+    label_by_id, _ = read_session_fixture(scenario)
+
+    records = _convert_fixture(tmp_path, scenario)
+
+    assert (
+        tuple(describe_common_step(record, label_by_id) for record in records) == _EXPECTED_STEPS_BY_SCENARIO[scenario]
+    )
+    assert len({record["event_id"] for record in records}) == len(records)
+    for record in records:
+        assert validate_common_transcript_record(record) is None, record
+
+
+def test_a_closing_step_carries_its_turn_s_usage_and_the_model_grok_names_for_it(tmp_path: Path) -> None:
+    records = _convert_fixture(tmp_path, "tool")
+
+    tool_step, closing_step = records[1:]
+    assert tool_step["tool_calls"] == [
+        {
+            "tool_call_id": "call_stub_2",
+            "function_name": "Shell",
+            "arguments": {
+                "command": "echo stub-tool-ran > tool_ran.txt && echo done",
+                "description": "write marker file",
+            },
+        }
+    ]
+    assert "metrics" not in tool_step and "model_name" not in tool_step
+    assert closing_step["model_name"] == "stub"
+    assert closing_step["metrics"] == {
+        "prompt_tokens": 12,
+        "completion_tokens": 5,
         "cached_tokens": 0,
-        "extra": {"total_tokens": 6, "reasoning_tokens": 0, "cache_creation_tokens": 0, "model_calls": 1},
-    }
-    assert agent_step["extra"] == {
-        "session_id": "01a156d6-f927-7091-91a4-f6692a5800da",
-        "finish_reason": "end_turn",
-        "prompt_id": "92ca53e0-b715-48bc-aa56-e448fdb65998",
+        "extra": {"total_tokens": 17, "reasoning_tokens": 0, "cache_creation_tokens": 0, "model_calls": 2},
     }
 
 
-def test_tool_call_is_paired_with_its_result_and_the_next_inference_is_its_own_step() -> None:
-    records = _records("tool")
+def test_a_turn_continued_by_a_stop_hook_reports_each_part_s_usage_once(tmp_path: Path) -> None:
+    records = _convert_fixture(tmp_path, "stop_block")
 
-    assert [_summarise(record) for record in records] == [
-        ("user", "TOOLTEST please", None, (), False),
-        ("agent", "", None, ("run_terminal_command",), False),
-        ("observation", "call_stub_2", False),
-        ("agent", "STUB_REPLY: tool finished", "end_turn", (), False),
+    first_prompt_id = find_fixture_id("stop_block", "p1")
+    closing_steps = [
+        record
+        for record in records
+        if record["source"] == "agent" and record["extra"].get("prompt_id") == first_prompt_id
     ]
-    assert records[1]["tool_calls"][0]["arguments"] == {
-        "command": "echo stub-tool-ran > tool_ran.txt && echo done",
-        "description": "write marker file",
+    assert [(step["message"], step["metrics"]["extra"]["total_tokens"]) for step in closing_steps] == [
+        ("STUB_REPLY k=2: OK", 6),
+        ("STUB_REPLY k=3: OK", 11),
+    ]
+
+
+def test_usage_a_later_end_of_the_same_prompt_repeats_is_not_reported_twice() -> None:
+    first_usage = {"turnId": _PROMPT, "inputTokens": 4, "outputTokens": 2, "totalTokens": 6, "modelCalls": 1}
+    later_usage = {"turnId": f"usage:{_PROMPT}:23:0:1", "inputTokens": 8, "outputTokens": 3, "totalTokens": 11}
+    entries = [
+        _line(0, _message("assistant", _text("first reply"))),
+        _turn_end(_PROMPT, "end_turn", [first_usage, later_usage]),
+        _line(1, _message("assistant", _text("second reply"))),
+        _turn_end(_PROMPT, "end_turn", [later_usage, first_usage]),
+    ]
+
+    first_step, second_step = _convert(entries)
+
+    assert first_step["metrics"] == {
+        "prompt_tokens": 12,
+        "completion_tokens": 5,
+        "extra": {"total_tokens": 17, "model_calls": 1},
     }
-    assert records[2]["results"][0]["content"] == "done\n"
-    assert records[2]["results"][0]["extra"]["tool_name"] == "run_terminal_command"
+    assert second_step["metrics"] == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "extra": {"total_tokens": 0, "model_calls": 0},
+    }
 
 
-def test_interrupted_turns_keep_their_partial_reply_and_cancelled_reason() -> None:
-    assert [_summarise(record) for record in _records("interrupt")] == [
-        ("user", "SLOWTEST interrupt me while streaming", None, (), False),
-        ("agent", "STUB_REPLY: slow one two", "cancelled", (), False),
-        ("user", "SLOWTOOL interrupt me during the tool", None, (), False),
-        ("agent", "", "cancelled", ("run_terminal_command",), False),
-        ("user", "hello after interrupts", None, (), False),
-        (
-            "agent",
-            "STUB_REPLY: hello from the stub model k=4 nuser=5 last=[user_query hello after interrupts /user_query]",
-            "end_turn",
-            (),
-            False,
+def test_a_failed_turn_s_empty_step_carries_grok_s_error_and_the_hook_s_time(tmp_path: Path) -> None:
+    records = _convert_fixture(tmp_path, "failed_turn")
+
+    failed_step = records[1]
+    failed_prompt_id = find_fixture_id("failed_turn", "p1")
+    assert failed_step["event_id"] == (
+        f"grok-{_AGENT_ID}-{find_fixture_id('failed_turn', 'R')}-{failed_prompt_id}-turn-end"
+    )
+    assert failed_step["extra"]["error_details"] == (
+        "API error (status 400 Bad Request): invalid_request_error: STUB_ERROR_400 scripted failure"
+    )
+    assert failed_step["timestamp"] != records[0]["timestamp"]
+
+
+def test_a_step_is_never_timed_before_the_step_before_it_in_its_session() -> None:
+    late_read = "2026-12-04T10:15:35.000000000Z"
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        {**_line(0, _message("user", _text("a prompt that fails"))), "read_at": late_read},
+        _turn_end(_PROMPT, "invalid_request", []),
+        _event("compaction", phase="post", source="auto", prompt_id=_PROMPT),
+        _line(0, _message("user", _text("a subagent's prompt")), session_id=_CHILD, parent_session_id=_ROOT),
+    ]
+
+    records = _convert(entries)
+
+    assert [(record["source"], record["timestamp"]) for record in records] == [
+        ("user", late_read),
+        ("agent", late_read),
+        ("system", late_read),
+        ("user", _READ_AT),
+    ]
+
+
+def test_a_compaction_is_a_system_step_marked_as_replacing_the_context(tmp_path: Path) -> None:
+    records = _convert_fixture(tmp_path, "compact_resume")
+
+    (compaction_step,) = [record for record in records if record["message"] == "Context compaction performed"]
+    compaction_prompt_id = find_fixture_id("compact_resume", "compact1")
+    root_id = find_fixture_id("compact_resume", "R")
+    assert compaction_step["source"] == "system"
+    assert compaction_step["event_id"] == f"grok-{_AGENT_ID}-{root_id}-compaction-0"
+    assert compaction_step["extra"] == {
+        "session_id": root_id,
+        "context_management": {"type": "compaction", "boundary": "replace"},
+        "prompt_id": compaction_prompt_id,
+        "trigger": "manual",
+    }
+
+
+def test_two_compactions_under_one_prompt_id_are_two_steps() -> None:
+    entries = [
+        _event("compaction", phase=phase, source="auto", prompt_id=_PROMPT) for phase in ("pre", "post", "pre", "post")
+    ]
+
+    records = _convert(entries)
+
+    assert [record["event_id"] for record in records] == [
+        f"grok-{_AGENT_ID}-{_ROOT}-compaction-0",
+        f"grok-{_AGENT_ID}-{_ROOT}-compaction-1",
+    ]
+    assert [record["extra"]["trigger"] for record in records] == ["auto", "auto"]
+
+
+def test_a_compaction_grok_only_started_is_no_step() -> None:
+    entries = [_event("compaction", phase="pre", source="auto", prompt_id=_PROMPT)]
+
+    assert _convert(entries) == []
+
+
+def test_subagent_steps_are_sidechain_steps_of_their_parent_linked_from_the_call_that_started_them(
+    tmp_path: Path,
+) -> None:
+    records = _convert_fixture(tmp_path, "fg_subagent")
+
+    root_id = find_fixture_id("fg_subagent", "R")
+    child_id = find_fixture_id("fg_subagent", "C1")
+    child_steps = [record for record in records if record["extra"]["session_id"] == child_id]
+    (spawn_call,) = [
+        call for record in records for call in record.get("tool_calls", ()) if call["function_name"] == "Task"
+    ]
+    assert [step["extra"] for step in child_steps] == [
+        {"session_id": child_id, "parent_session_id": root_id, "is_sidechain": True},
+        {"session_id": child_id, "parent_session_id": root_id, "is_sidechain": True, "finish_reason": "success"},
+    ]
+    assert spawn_call["extra"] == {"subagent_session_id": child_id, "subagent_type": "general-purpose"}
+    assert child_steps[1]["metrics"]["extra"]["total_tokens"] == 4108
+
+
+@pytest.mark.parametrize("is_call_first", [True, False])
+def test_a_subagent_is_linked_whether_its_start_or_its_call_arrives_first(is_call_first: bool) -> None:
+    call_line = _line(
+        0, _message("assistant", _tool_use("call-1", "Task", {"description": "review", "prompt": "review it"}))
+    )
+    start_event = _event("subagent_start", subagent_id=_CHILD, subagent_type="general-purpose", description="review")
+
+    (step,) = _convert([call_line, start_event] if is_call_first else [start_event, call_line])
+
+    assert step["tool_calls"][0]["extra"] == {"subagent_session_id": _CHILD, "subagent_type": "general-purpose"}
+
+
+def test_two_subagents_started_by_one_message_are_linked_by_their_descriptions() -> None:
+    other_child = "0199aaaa-0000-7000-8000-00000000000d"
+    entries = [
+        _line(
+            0,
+            _message(
+                "assistant",
+                _tool_use("call-1", "Task", {"description": "first job"}),
+                _tool_use("call-2", "Task", {"description": "second job"}),
+            ),
         ),
+        _event("subagent_start", subagent_id=other_child, subagent_type="", description="second job"),
+        _event("subagent_start", subagent_id=_CHILD, subagent_type="", description="first job"),
+    ]
+
+    (step,) = _convert(entries)
+
+    assert [call["extra"] for call in step["tool_calls"]] == [
+        {"subagent_session_id": _CHILD},
+        {"subagent_session_id": other_child},
     ]
 
 
-def test_send_now_cut_turn_and_the_queued_message_are_separate_turns() -> None:
-    summaries = [_summarise(record) for record in _records("send_now")]
-
-    assert summaries[:3] == [
-        ("user", "SLOWTEST first long turn", None, (), False),
-        ("agent", "STUB_REPLY: slow one two three", "cancelled", (), False),
-        ("user", "queued follow up", None, (), False),
-    ]
-    assert summaries[3][2] == "end_turn"
-
-
-def test_a_blocked_stop_continuation_is_a_second_step_that_carries_the_turn_end() -> None:
-    first_turn = [_summarise(record) for record in _records("stop_block")][:3]
-
-    assert first_turn == [
-        ("user", "hello block one", None, (), False),
-        (
-            "agent",
-            "STUB_REPLY: hello from the stub model k=2 nuser=3 last=[user_query hello block one /user_query]",
-            None,
-            (),
-            False,
-        ),
-        (
-            "agent",
-            "STUB_REPLY: hello from the stub model k=3 nuser=4 last=[k: - STOPGATE_FEEDBACK please continue once more]",
-            "end_turn",
-            (),
-            False,
-        ),
+@pytest.mark.parametrize(
+    "start_fields",
+    [
+        pytest.param({"subagent_type": "general-purpose", "description": "review"}, id="no_subagent_id"),
+        pytest.param({"subagent_id": 7, "description": "review"}, id="subagent_id_not_a_string"),
+    ],
+)
+def test_a_subagent_start_that_names_no_subagent_links_nothing(start_fields: dict[str, Any]) -> None:
+    entries = [
+        _line(0, _message("assistant", _tool_use("call-1", "Task", {"description": "review"}))),
+        _event("subagent_start", **start_fields),
     ]
 
+    (step,) = _convert(entries)
 
-def test_wake_prompts_are_skipped_but_the_wake_reply_is_kept() -> None:
-    summaries = [_summarise(record) for record in _records("background_shell")]
-
-    assert [summary[0] for summary in summaries] == ["user", "agent", "observation", "agent", "agent"]
-    assert summaries[-1][1] == "STUB_WAKE_REPLY: acknowledged background completion k=5"
-    assert summaries[-1][2] == "end_turn"
+    assert "extra" not in step["tool_calls"][0]
 
 
-def test_a_failed_turn_without_output_still_records_its_end() -> None:
-    failed_step = _records("failed_wake")[-1]
-
-    assert failed_step["source"] == "agent"
-    assert failed_step["message"] == ""
-    assert failed_step["extra"]["finish_reason"] == "error"
-    assert failed_step["extra"]["agent_result"] == "empty response from model (no_visible_content)"
-    assert failed_step["extra"]["prompt_id"].startswith("task-completed-")
-    assert "metrics" not in failed_step
-
-
-def test_child_sessions_fold_into_the_stream_as_sidechains_linked_from_the_spawning_call() -> None:
-    records = _records("background_subagent")
-    spawn_step = records[1]
-    spawn_result = records[2]
-    child_records = [record for record in records if record.get("extra", {}).get("is_sidechain")]
-
-    link = {"subagent_session_id": "01a156db-10ae-70c2-9a0f-a0dff6d5f376", "subagent_type": "general-purpose"}
-    assert spawn_step["tool_calls"][0]["extra"] == link
-    assert {key: spawn_result["results"][0]["extra"][key] for key in link} == link
-    assert [_summarise(record) for record in child_records] == [
-        ("user", "say hi from the subagent", None, (), True),
-        (
-            "agent",
-            "STUB_CHILD: slow child one two three four five six seven eight nine ten eleven twelve",
-            "end_turn",
-            (),
-            True,
-        ),
-    ]
-    assert child_records[1]["extra"]["parent_session_id"] == "01a156db-07ea-7993-b2e6-dcaa7cb0a81c"
-    assert child_records[1]["metrics"]["prompt_tokens"] == 32
-
-
-def test_two_roots_after_new_are_two_lanes_of_one_stream() -> None:
-    sessions = [record["extra"]["session_id"] for record in _records("new_session_and_resume")]
-
-    assert sessions == ["f603168f-7fec-4427-9b3f-f621a162e742"] * 4 + ["01a156dc-9ff8-7e32-a636-a71e85c2dfee"] * 2
-
-
-def test_record_ids_come_from_session_and_offset_so_repeated_event_ids_stay_distinct() -> None:
-    entries = _raw_entries("new_session_and_resume")
-    for entry in entries:
-        entry["record"]["params"]["_meta"]["eventId"] = "f603168f-7fec-4427-9b3f-f621a162e742-1"
-
-    event_ids = [record["event_id"] for record in convert_module.build_common_records(entries, True)]
-
-    assert len(event_ids) == 6
-    assert len(set(event_ids)) == 6
-
-
-def test_an_open_step_is_held_until_its_closing_record_unless_emitting_open_steps() -> None:
-    before_turn_end = _raw_entries_before_first_turn_end("plain")
-
-    held = convert_module.build_common_records(before_turn_end, is_emitting_open_steps=False)
-    emitted = convert_module.build_common_records(before_turn_end, is_emitting_open_steps=True)
-
-    assert [record["source"] for record in held] == ["user"]
-    assert [record["source"] for record in emitted] == ["user", "agent"]
-    assert "finish_reason" not in emitted[1]["extra"]
-
-
-def test_the_session_end_closes_a_step_left_open_by_a_quit() -> None:
-    entries = _raw_entries("plain")
-    without_turn_end = [
-        entry for entry in entries if entry["record"]["params"]["update"]["sessionUpdate"] != "turn_completed"
+def test_a_subagent_start_whose_call_never_arrives_links_no_call_of_a_later_turn() -> None:
+    entries = [
+        _event("subagent_start", subagent_id=_CHILD, subagent_type="", description="review"),
+        _turn_end(_PROMPT, "end_turn", []),
+        _line(0, _message("assistant", _tool_use("call-1", "Task", {"description": "another job"}))),
     ]
 
-    records = convert_module.build_common_records(without_turn_end, is_emitting_open_steps=False)
+    records = _convert(entries)
 
-    assert [record["source"] for record in records] == ["user", "agent"]
+    assert "extra" not in records[-1]["tool_calls"][0]
+
+
+def test_a_user_line_in_a_top_level_session_is_a_user_step_only_for_a_submitted_prompt() -> None:
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        _line(0, _message("user", _text("<user_query>\ntyped by the user\n</user_query>"))),
+        _line(1, _message("user", _text("<user_query>\nwritten by grok\n</user_query>"))),
+    ]
+
+    records = _convert(entries)
+
+    assert [(record["source"], record["message"], record["extra"]) for record in records] == [
+        ("user", "typed by the user", {"session_id": _ROOT, "prompt_id": _PROMPT}),
+        ("system", "written by grok", {"session_id": _ROOT}),
+    ]
+    assert [record["event_id"] for record in records] == [
+        f"grok-{_AGENT_ID}-{_ROOT}-line-0-user",
+        f"grok-{_AGENT_ID}-{_ROOT}-line-1-system",
+    ]
+
+
+def test_prompts_submitted_before_their_lines_arrive_name_them_in_order() -> None:
+    other_prompt = "0199aaaa-0000-7000-8000-000000000002"
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        _event("user_prompt", prompt_id=other_prompt),
+        _line(0, _message("user", _text("first"))),
+        _line(1, _message("user", _text("second"))),
+    ]
+
+    records = _convert(entries)
+
+    assert [(record["source"], record["extra"]["prompt_id"]) for record in records] == [
+        ("user", _PROMPT),
+        ("user", other_prompt),
+    ]
+
+
+@pytest.mark.parametrize(
+    "closing_entry",
+    [
+        pytest.param(_turn_end(_PROMPT, "user_interrupt", []), id="its_turn_s_end"),
+        pytest.param(_event("session_end"), id="the_session_s_end"),
+        pytest.param(_event("session_start", source="load"), id="the_session_s_next_start"),
+    ],
+)
+def test_a_prompt_whose_line_never_arrived_does_not_name_a_later_line(closing_entry: dict[str, Any]) -> None:
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        closing_entry,
+        _line(0, _message("user", _text("written by grok"))),
+    ]
+
+    records = _convert(entries)
+
+    assert (records[-1]["source"], records[-1]["extra"]) == ("system", {"session_id": _ROOT})
+
+
+def test_a_turn_end_recorded_after_the_next_prompt_s_submission_closes_its_own_turn_s_last_step() -> None:
+    queued_prompt = "0199aaaa-0000-7000-8000-000000000002"
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        _line(0, _message("user", _text("a turn that is cancelled"))),
+        _line(1, _message("assistant", _text("a partial reply"))),
+        _event("user_prompt", prompt_id=queued_prompt),
+        _turn_end(_PROMPT, "user_interrupt", []),
+        _line(2, _message("user", _text("the message queued behind it"))),
+        _line(3, _message("assistant", _text("its reply"))),
+        _turn_end(queued_prompt, "end_turn", []),
+    ]
+
+    records = _convert(entries)
+
+    assert [
+        (record["source"], record["message"], record["extra"].get("prompt_id"), record["extra"].get("finish_reason"))
+        for record in records
+    ] == [
+        ("user", "a turn that is cancelled", _PROMPT, None),
+        ("agent", "a partial reply", _PROMPT, "user_interrupt"),
+        ("user", "the message queued behind it", queued_prompt, None),
+        ("agent", "its reply", queued_prompt, "end_turn"),
+    ]
+
+
+def test_a_turn_end_recorded_after_a_queued_compaction_s_start_closes_its_own_turn_s_last_step() -> None:
+    compaction_prompt = "0199aaaa-0000-7000-8000-000000000002"
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        _line(0, _message("user", _text("a turn that is cancelled"))),
+        _line(1, _message("assistant", _text("a partial reply"))),
+        _event("compaction", phase="pre", source="manual", prompt_id=compaction_prompt),
+        _turn_end(_PROMPT, "user_interrupt", []),
+        _event("compaction", phase="post", source="manual", prompt_id=compaction_prompt),
+    ]
+
+    records = _convert(entries)
+
+    assert [
+        (record["source"], record["message"], record["extra"].get("prompt_id"), record["extra"].get("finish_reason"))
+        for record in records
+    ] == [
+        ("user", "a turn that is cancelled", _PROMPT, None),
+        ("agent", "a partial reply", _PROMPT, "user_interrupt"),
+        ("system", "Context compaction performed", compaction_prompt, None),
+    ]
+
+
+def test_a_turn_end_whose_own_user_line_has_not_arrived_does_not_close_the_step_of_the_turn_before_it() -> None:
+    entries = [
+        _line(0, _message("assistant", _text("a reply cut by the next prompt"))),
+        _event("user_prompt", prompt_id=_PROMPT),
+        _turn_end(_PROMPT, "invalid_request", []),
+    ]
+
+    cut_step, closing_step = _convert(entries)
+
+    assert (cut_step["message"], cut_step["extra"]) == ("a reply cut by the next prompt", {"session_id": _ROOT})
+    assert (closing_step["message"], closing_step["extra"]) == (
+        "",
+        {"session_id": _ROOT, "prompt_id": _PROMPT, "finish_reason": "invalid_request"},
+    )
+
+
+def test_a_user_line_of_a_subagent_session_is_a_user_step() -> None:
+    entries = [_line(0, _message("user", _text("<user_query>\nreview it\n</user_query>")), _CHILD, _ROOT)]
+
+    (step,) = _convert(entries)
+
+    assert (step["source"], step["message"]) == ("user", "review it")
+    assert step["extra"] == {"session_id": _CHILD, "parent_session_id": _ROOT, "is_sidechain": True}
+
+
+def test_a_subagent_s_ending_line_with_no_step_to_close_is_no_step() -> None:
+    entries = [_line(0, {"type": "turn_ended", "status": "aborted"}, _CHILD, _ROOT)]
+
+    assert _convert(entries) == []
+
+
+def test_a_held_step_is_emitted_by_the_next_record_of_its_lane_but_a_submission_or_when_emitting_open_steps() -> None:
+    reply_line = _line(0, _message("assistant", _text("a reply")))
+    other_lane_line = _line(0, _message("user", _text("review it")), _CHILD, _ROOT)
+    submission = _event("user_prompt", prompt_id=_PROMPT)
+
+    held = convert_module.build_common_records(
+        [reply_line, other_lane_line], is_emitting_open_steps=False, agent_id=_AGENT_ID
+    )
+    held_past_a_submission = convert_module.build_common_records(
+        [reply_line, other_lane_line, submission], is_emitting_open_steps=False, agent_id=_AGENT_ID
+    )
+    emitted_open = convert_module.build_common_records(
+        [reply_line, other_lane_line], is_emitting_open_steps=True, agent_id=_AGENT_ID
+    )
+    released = convert_module.build_common_records(
+        [reply_line, other_lane_line, _event("session_end")], is_emitting_open_steps=False, agent_id=_AGENT_ID
+    )
+
+    assert [record["message"] for record in held] == ["review it"]
+    assert held_past_a_submission == held
+    assert [record["message"] for record in emitted_open] == ["review it", "a reply"]
+    assert [(record["message"], record["extra"]) for record in released] == [
+        ("review it", {"session_id": _CHILD, "parent_session_id": _ROOT, "is_sidechain": True}),
+        ("a reply", {"session_id": _ROOT}),
+    ]
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("<user_query>\nwhat next?\n</user_query>", "what next?"),
+        ("<user_query>no line breaks</user_query>", "no line breaks"),
+        ("<user_query>\nline one\nline two\n</user_query>", "line one\nline two"),
         (
-            "The user sent a message while you were working:\n<user_query>\nqueued follow up\n</user_query>\n"
-            "If the user is asking for a response, address the user first.",
-            "queued follow up",
+            "[Image]\n<image_files>\n1. /tmp/image-1.png\n</image_files>\n<user_query>\n[Image #1] what is this\n"
+            "</user_query>",
+            "[Image #1] what is this",
         ),
-        ("plain words", "plain words"),
+        ("an ordinary message", "an ordinary message"),
     ],
 )
-def test_send_now_wrapper_is_unwrapped(text: str, expected: str) -> None:
+def test_a_user_line_s_message_is_what_its_user_query_block_holds(text: str, expected: str) -> None:
     assert convert_module.unwrap_user_text(text) == expected
 
 
-def test_reasoning_chunks_become_reasoning_content() -> None:
-    entries = _raw_entries("plain")
-    thought = json.loads(json.dumps(entries[3]))
-    thought["record"]["params"]["update"]["sessionUpdate"] = "agent_thought_chunk"
-    thought["record"]["params"]["update"]["content"]["text"] = "thinking first"
-    thought["offset"] = entries[3]["offset"] - 1
-
-    records = convert_module.build_common_records(entries[:3] + [thought] + entries[3:], is_emitting_open_steps=True)
-
-    assert records[1]["reasoning_content"] == "thinking first"
-    assert records[1]["message"].startswith("STUB_REPLY")
-
-
-def test_unknown_kinds_and_malformed_entries_are_ignored() -> None:
-    entries: list[dict[str, Any]] = [
-        {"session_id": "s1", "offset": 0, "record": {"params": {"update": {"sessionUpdate": "plan", "entries": []}}}},
-        {"session_id": "s1", "offset": "not an int", "record": {}},
-        {"session_id": None, "offset": 1, "record": {}},
-        {"session_id": "s1", "offset": 2, "unparsed": "{broken"},
-        {"session_id": "s1", "offset": 3, "record": {"params": "not a mapping"}},
-        {"session_id": "s1", "offset": 4, "record": {"params": {"update": {"sessionUpdate": "tool_call_update"}}}},
+def test_an_assistant_line_s_text_parts_are_joined_and_its_tool_uses_become_calls() -> None:
+    entries = [
+        _line(
+            0,
+            _message(
+                "assistant",
+                _text("running two commands"),
+                _tool_use("call-1", "Shell", {"command": "ls"}),
+                _text("in parallel"),
+                _tool_use("call-2", "Shell", "ls -la"),
+                {"type": "tool_use", "name": "Shell", "input": {}},
+            ),
+        )
     ]
 
-    assert convert_module.build_common_records(entries, is_emitting_open_steps=True) == []
+    (step,) = _convert(entries)
+
+    assert step["message"] == "running two commands\nin parallel"
+    assert step["tool_calls"] == [
+        {"tool_call_id": "call-1", "function_name": "Shell", "arguments": {"command": "ls"}},
+        {"tool_call_id": "call-2", "function_name": "Shell", "arguments": {"_raw": "ls -la"}},
+    ]
+    assert step["timestamp"] == _READ_AT
+
+
+def test_unknown_events_and_malformed_entries_are_ignored() -> None:
+    entries = [
+        {"session_id": None, "line_index": 1, "read_at": _READ_AT, "record": {}},
+        {"session_id": _ROOT, "line_index": 2, "read_at": _READ_AT, "unparsed": "{broken"},
+        {"session_id": _ROOT, "line_index": 3, "read_at": _READ_AT, "record": ["not", "a", "mapping"]},
+        {"session_id": _ROOT, "line_index": 4, "read_at": _READ_AT, "record": {"role": "tool", "message": {}}},
+        {"session_id": _ROOT, "read_at": _READ_AT, "record": _message("user", _text("no line index"))},
+        {"session_id": _ROOT, "line_index": 5, "record": _message("user", _text("no read time"))},
+        _event("a_hook_this_converter_does_not_know"),
+    ]
+
+    assert _convert(entries) == []
 
 
 def test_convert_appends_only_records_not_already_in_the_output(tmp_path: Path) -> None:
     input_path = tmp_path / "raw.jsonl"
     output_path = tmp_path / "out" / "events.jsonl"
-    entries = _raw_entries("tool")
-    input_path.write_text(render_jsonl(entries[:8]) + "{torn\n")
+    state_dir = tmp_path / "agent-state"
+    replay_session_fixture(state_dir, "tool", 1)
+    entries = read_raw_transcript_entries(state_dir)
+    input_path.write_text(render_jsonl(entries[:5]) + "{torn\n")
 
     first_count = convert_module.convert(str(input_path), str(output_path), False, "agent-1")
     input_path.write_text(render_jsonl(entries))
@@ -288,15 +712,31 @@ def test_convert_appends_only_records_not_already_in_the_output(tmp_path: Path) 
     third_count = convert_module.convert(str(input_path), str(output_path), True, "agent-1")
 
     records = [json.loads(line) for line in output_path.read_text().splitlines()]
-    assert (first_count, second_count, third_count) == (4, 1, 0)
+    assert (first_count, second_count, third_count) == (3, 1, 0)
     assert records[0] == convert_module.build_header_record("agent-1")
-    assert [record["type"] for record in records] == ["header", "step", "step", "observation", "step"]
+    assert [record.get("source") for record in records] == [None, "user", "agent", "agent"]
     assert len({record["event_id"] for record in records}) == len(records)
 
 
 def test_convert_of_a_missing_input_appends_nothing(tmp_path: Path) -> None:
     assert convert_module.convert(str(tmp_path / "missing.jsonl"), str(tmp_path / "out.jsonl"), True, "a") == 0
     assert not (tmp_path / "out.jsonl").exists()
+
+
+def test_two_agents_resuming_one_session_give_its_steps_distinct_event_ids() -> None:
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        _line(0, _message("user", _text("a prompt"))),
+        _line(1, _message("assistant", _text("a reply"))),
+        _turn_end(_PROMPT, "end_turn", []),
+        _event("compaction", phase="post", source="manual", prompt_id=_PROMPT),
+    ]
+
+    source_records = convert_module.build_common_records(entries, is_emitting_open_steps=True, agent_id="agent-a")
+    clone_records = convert_module.build_common_records(entries, is_emitting_open_steps=True, agent_id="agent-b")
+
+    assert [record["source"] for record in clone_records] == ["user", "agent", "system"]
+    assert {record["event_id"] for record in source_records}.isdisjoint(record["event_id"] for record in clone_records)
 
 
 def test_header_id_is_distinct_per_agent() -> None:
@@ -307,11 +747,36 @@ def test_header_id_is_distinct_per_agent() -> None:
     assert validate_common_transcript_record(first) is None
 
 
-def test_metrics_skip_missing_and_boolean_counts() -> None:
-    assert convert_module.build_metrics({"inputTokens": True, "outputTokens": 3, "usageIsIncomplete": True}) == {
-        "completion_tokens": 3,
-        "extra": {"usage_is_incomplete": True},
+def test_usage_sums_skip_missing_and_boolean_counts() -> None:
+    usage_entries = [
+        {"inputTokens": True, "outputTokens": 3, "cachedReadTokens": "many"},
+        {"outputTokens": 4, "totalTokens": 9},
+        "not an entry",
+    ]
+
+    assert convert_module.sum_usage_entries(usage_entries) == {"outputTokens": 7, "totalTokens": 9}
+
+
+def test_metrics_name_grok_s_counts_and_flag_incomplete_usage() -> None:
+    usage = {"outputTokens": 7, "totalTokens": 9}
+
+    assert convert_module.build_metrics(usage, is_usage_incomplete=True) == {
+        "completion_tokens": 7,
+        "extra": {"total_tokens": 9, "usage_is_incomplete": True},
     }
+    assert convert_module.build_metrics({}, is_usage_incomplete=False) == {}
+
+
+def test_a_turn_end_whose_usage_grok_marks_incomplete_says_so() -> None:
+    entries = [
+        _line(0, _message("assistant", _text("a reply"))),
+        _turn_end(_PROMPT, "end_turn", [{"turnId": _PROMPT, "totalTokens": 5, "usageIsIncomplete": True}]),
+    ]
+
+    (step,) = _convert(entries)
+
+    assert step["metrics"] == {"extra": {"total_tokens": 5, "usage_is_incomplete": True}}
+    assert "model_name" not in step
 
 
 @pytest.mark.parametrize(
@@ -322,158 +787,11 @@ def test_tool_arguments_always_form_an_object(raw_input: object, expected: dict[
     assert convert_module.build_tool_arguments(raw_input) == expected
 
 
-def _entry(offset: int, update: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "session_id": "s1",
-        "parent_session_id": None,
-        "offset": offset,
-        "record": {"params": {"update": update, "_meta": {"agentTimestampMs": 1792458294289}}},
-    }
-
-
-def test_a_repeated_tool_call_record_adds_the_call_once_and_a_result_without_text_has_no_content() -> None:
-    entries = [
-        _entry(0, {"sessionUpdate": "tool_call", "toolCallId": "call_a", "title": "first title", "rawInput": None}),
-        _entry(1, {"sessionUpdate": "tool_call", "toolCallId": "call_a", "title": "second title"}),
-        _entry(2, {"sessionUpdate": "tool_call_update", "toolCallId": "call_a", "status": "failed", "content": None}),
-    ]
-
-    agent_step, observation = convert_module.build_common_records(entries, is_emitting_open_steps=True)
-
-    assert agent_step["tool_calls"] == [{"tool_call_id": "call_a", "function_name": "first title", "arguments": {}}]
-    assert observation["results"] == [
-        {
-            "source_call_id": "call_a",
-            "extra": {"session_id": "s1", "is_error": True, "tool_name": "first title"},
-        }
-    ]
-
-
-@pytest.mark.parametrize("status", [{"state": "completed"}, ["completed"]])
-def test_a_tool_call_update_whose_status_is_not_a_string_is_ignored(status: object) -> None:
-    entries = [
-        _entry(0, {"sessionUpdate": "tool_call", "toolCallId": "call_a", "title": "run"}),
-        _entry(1, {"sessionUpdate": "tool_call_update", "toolCallId": "call_a", "status": status}),
-        _entry(2, {"sessionUpdate": "tool_call_update", "toolCallId": "call_a", "status": "completed"}),
-    ]
-
-    agent_step, observation = convert_module.build_common_records(entries, is_emitting_open_steps=True)
-
-    assert [tool_call["tool_call_id"] for tool_call in agent_step["tool_calls"]] == ["call_a"]
-    assert observation["event_id"] == "grok-s1-2-observation"
-    assert observation["results"][0]["extra"]["is_error"] is False
-
-
-def test_empty_user_chunks_add_no_text_and_open_no_step() -> None:
-    entries = [
-        _entry(0, {"sessionUpdate": "user_message_chunk", "content": {"text": ""}}),
-        _entry(1, {"sessionUpdate": "user_message_chunk", "content": {"text": "hello"}}),
-        _entry(2, {"sessionUpdate": "user_message_chunk", "content": {}}),
-    ]
-
-    records = convert_module.build_common_records(entries, is_emitting_open_steps=True)
-
-    assert [(record["event_id"], record["message"]) for record in records] == [("grok-s1-1-user", "hello")]
-
-
-_SPAWN_SUBAGENT_CALL: Final[dict[str, Any]] = {
-    "sessionUpdate": "tool_call",
-    "toolCallId": "call_spawn",
-    "_meta": {"x.ai/tool": {"name": "spawn_subagent"}},
-    "rawInput": {"description": "look around"},
-}
-
-
-@pytest.mark.parametrize(
-    ("tool_call", "spawned"),
-    [
-        pytest.param(
-            _SPAWN_SUBAGENT_CALL,
-            {"sessionUpdate": "subagent_spawned", "description": "look around"},
-            id="spawn_without_a_child_id",
-        ),
-        pytest.param(
-            {**_SPAWN_SUBAGENT_CALL, "_meta": {"x.ai/tool": {"name": "run_terminal_command"}}},
-            {"sessionUpdate": "subagent_spawned", "child_session_id": "child-1", "description": "look around"},
-            id="no_spawning_call",
-        ),
-    ],
-)
-def test_a_subagent_spawn_without_a_child_or_a_spawning_call_links_nothing(
-    tool_call: dict[str, Any], spawned: dict[str, Any]
-) -> None:
-    records = convert_module.build_common_records([_entry(0, tool_call), _entry(1, spawned)], True)
-
-    assert [record["type"] for record in records] == ["step"]
-    assert "extra" not in records[0]["tool_calls"][0]
-
-
-def test_a_subagent_spawn_links_the_open_spawn_call_with_its_description() -> None:
-    entries = [
-        _entry(0, {**_SPAWN_SUBAGENT_CALL, "toolCallId": "call_first", "rawInput": {"description": "first look"}}),
-        _entry(1, {**_SPAWN_SUBAGENT_CALL, "toolCallId": "call_second", "rawInput": {"description": "second look"}}),
-        _entry(2, {"sessionUpdate": "subagent_spawned", "child_session_id": "child-2", "description": "second look"}),
-    ]
-
-    (agent_step,) = convert_module.build_common_records(entries, is_emitting_open_steps=True)
-
-    first_call, second_call = agent_step["tool_calls"]
-    assert "extra" not in first_call
-    assert second_call["extra"] == {"subagent_session_id": "child-2"}
-
-
-@pytest.mark.parametrize(
-    ("model_usage", "expected_model_name"),
-    [
-        pytest.param({"grok-build": {"inputTokens": 3}}, "grok-build", id="one_model"),
-        pytest.param({"grok-build": {"inputTokens": 3}, "grok-4.6": {"inputTokens": 1}}, None, id="two_models"),
-    ],
-)
-def test_a_turn_end_names_the_model_only_when_its_usage_names_exactly_one(
-    model_usage: dict[str, Any], expected_model_name: str | None
-) -> None:
-    entries = [
-        _entry(0, {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}),
-        _entry(
-            1, {"sessionUpdate": "turn_completed", "stop_reason": "end_turn", "usage": {"modelUsage": model_usage}}
-        ),
-    ]
-
-    (agent_step,) = convert_module.build_common_records(entries, is_emitting_open_steps=False)
-
-    assert agent_step.get("model_name") == expected_model_name
-
-
-@pytest.mark.parametrize(
-    ("record", "expected"),
-    [
-        pytest.param({"params": {"_meta": {"agentTimestampMs": 1792458294289}}}, "2026-10-20T01:04:54.289Z", id="ms"),
-        pytest.param(
-            {"params": {"_meta": {"agentTimestampMs": True}}, "timestamp": 1792458300},
-            "2026-10-20T01:05:00.000Z",
-            id="seconds",
-        ),
-    ],
-)
-def test_record_timestamp_prefers_agent_milliseconds_then_record_seconds(
-    record: dict[str, Any], expected: str
-) -> None:
-    assert convert_module.record_timestamp(record) == expected
-
-
-def test_record_timestamp_without_a_time_is_now() -> None:
-    before = time.time()
-
-    timestamp = convert_module.record_timestamp({"params": "not a mapping"})
-
-    parsed = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
-    assert before - 0.001 <= parsed <= time.time()
-
-
 def test_blank_lines_and_torn_output_lines_are_skipped(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     input_path = tmp_path / "raw.jsonl"
     output_path = tmp_path / "out" / "events.jsonl"
-    input_path.write_text("".join(json.dumps(entry) + "\n\n" for entry in _raw_entries("plain")) + "   \n")
+    entries = [_line(0, _message("user", _text("review it")), _CHILD, _ROOT)]
+    input_path.write_text("".join(json.dumps(entry) + "\n\n" for entry in entries) + "   \n")
     first_count = convert_module.convert(str(input_path), str(output_path), True, "agent-1")
     with output_path.open("a") as output_file:
         output_file.write('\n{"event_id": "torn\n')
@@ -481,16 +799,16 @@ def test_blank_lines_and_torn_output_lines_are_skipped(tmp_path: Path, caplog: p
     with caplog.at_level(logging.WARNING, logger="grok_common_transcript_convert"):
         second_count = convert_module.convert(str(input_path), str(output_path), True, "agent-1")
 
-    assert (first_count, second_count) == (3, 0)
+    assert (first_count, second_count) == (2, 0)
     assert [record.getMessage().split(":")[0] for record in caplog.records] == [
-        "Ignored unparseable common transcript line 5"
+        "Ignored unparseable common transcript line 4"
     ]
 
 
 def test_records_appended_after_a_torn_last_output_line_start_on_their_own_line(tmp_path: Path) -> None:
     input_path = tmp_path / "raw.jsonl"
     output_path = tmp_path / "out" / "events.jsonl"
-    input_path.write_text(render_jsonl(_raw_entries("plain")))
+    input_path.write_text(render_jsonl([_line(0, _message("user", _text("review it")), _CHILD, _ROOT)]))
     output_path.parent.mkdir()
     output_path.write_text('{"event_id": "torn-by-a-kill')
 
@@ -498,7 +816,7 @@ def test_records_appended_after_a_torn_last_output_line_start_on_their_own_line(
 
     torn_line, *appended_lines = output_path.read_text().splitlines()
     assert torn_line == '{"event_id": "torn-by-a-kill'
-    assert [json.loads(line)["type"] for line in appended_lines] == ["header", "step", "step"]
+    assert [json.loads(line)["type"] for line in appended_lines] == ["header", "step"]
     assert appended_count == len(appended_lines)
 
 
@@ -519,8 +837,12 @@ def test_convert_from_environment_reads_the_files_flag_and_agent_id(
 ) -> None:
     input_path = tmp_path / "raw.jsonl"
     output_path = tmp_path / "out" / "events.jsonl"
-    before_turn_end = _raw_entries_before_first_turn_end("plain")
-    input_path.write_text(render_jsonl(before_turn_end))
+    entries = [
+        _event("user_prompt", prompt_id=_PROMPT),
+        _line(0, _message("user", _text("a prompt"))),
+        _line(1, _message("assistant", _text("a reply"))),
+    ]
+    input_path.write_text(render_jsonl(entries))
     environ = {
         "_INPUT_FILE": str(input_path),
         "_OUTPUT_FILE": str(output_path),

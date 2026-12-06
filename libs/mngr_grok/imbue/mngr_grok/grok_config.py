@@ -1,6 +1,5 @@
 import json
 import shlex
-import urllib.parse
 from collections.abc import Mapping
 from collections.abc import MutableMapping
 from collections.abc import Sequence
@@ -24,14 +23,12 @@ from imbue.mngr.config.external_settings import apply_settings_patch
 from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.primitives import CommandString
 from imbue.mngr.utils.file_utils import atomic_write
-from imbue.mngr_grok.resources.grok_hook import PENDING_WAKE_PROMPT_ID_PREFIX
 
 # Agent state layout, relative to $MNGR_AGENT_STATE_DIR; the launch script hardcodes the same paths.
 GROK_PLUGIN_STATE_RELATIVE_PATH: Final[Path] = Path("plugin", "grok")
 GROK_HOME_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "home"
 LAUNCH_ENV_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "launch.env"
 SESSION_ID_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "session_id"
-FORK_FROM_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "fork_from"
 ROLE_PROMPT_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "role_prompt.md"
 # The `[models]` values the agent type and its settings_overrides set at the last provision.
 RENDERED_MODEL_SETTINGS_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "rendered_model_settings.json"
@@ -47,7 +44,6 @@ LAUNCH_SCRIPT_NAME: Final[str] = "grok_launch.sh"
 LAUNCH_SCRIPT_INVOCATION: Final[str] = f'bash "$MNGR_AGENT_STATE_DIR/commands/{LAUNCH_SCRIPT_NAME}"'
 STATUS_LINE_SCRIPT_NAME: Final[str] = "grok_statusline.py"
 STATUS_LINE_SCRIPT_RELATIVE_PATH: Final[Path] = Path("commands", STATUS_LINE_SCRIPT_NAME)
-_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX: Final[str] = "launch_work_dir="
 
 # Grok resolves this against the hooks file's directory and execs it directly; a space would route it through sh.
 _HOOK_HANDLER_COMMAND: Final[str] = "./grok_hook.py"
@@ -63,6 +59,8 @@ GROK_HOOK_EVENT_NAMES: Final[tuple[str, ...]] = (
     "StopFailure",
     "StopCancelled",
     "Notification",
+    "PreCompact",
+    "PostCompact",
     "SubagentStart",
     "SessionEnd",
 )
@@ -70,9 +68,16 @@ GROK_HOOK_EVENT_NAMES: Final[tuple[str, ...]] = (
 # The per-surface cells of grok's `[compat.claude]` and `[compat.cursor]` tables.
 COMPAT_CELL_NAMES: Final[tuple[str, ...]] = ("skills", "rules", "agents", "mcps", "hooks", "sessions")
 
-# Removed from grok's environment on every launch: each can disable mngr's hooks, overlay config or switch trust off.
+# The `[features]` switches of what reaches past the agent's own grok.
+OUTWARD_FEATURE_NAMES: Final[tuple[str, ...]] = ("remote_control", "cloud_agents", "shared_daemon")
+
+# Removed from grok's environment on every launch: each can disable mngr's hooks, overlay config or switch trust off,
+# or names the grok tool call the launch came from.
 REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES: Final[tuple[str, ...]] = (
     "GROK_AGENT",
+    "CURSOR_AGENT",
+    "CURSOR_CONVERSATION_ID",
+    "CURSOR_REQUEST_ID",
     "GROK_CONFIG",
     "GROK_CONFIG_PATH",
     "GROK_FOLDER_TRUST",
@@ -93,17 +98,11 @@ _CARRIED_OVER_MODEL_KEYS: Final[tuple[str, ...]] = (_MODELS_DEFAULT_KEY, _MODELS
 # Keys of a `[model.<id>]` table that select a credential other than the session login.
 _CUSTOM_MODEL_CREDENTIAL_KEYS: Final[tuple[str, ...]] = ("base_url", "api_key", "env_key")
 
-_MAX_SESSION_BUCKET_NAME_BYTES: Final[int] = 255
-
 _RFC_3339_UTC_FORMAT: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class MalformedGrokConfigError(PluginMngrError, ValueError):
     """Raised when a file mngr reads to render a grok config.toml cannot be parsed or has an unexpected shape."""
-
-
-class SessionBucketNameError(PluginMngrError, ValueError):
-    """Raised when mngr cannot reproduce grok's session bucket name for a work dir."""
 
 
 class RenderedGrokConfig(FrozenModel):
@@ -119,10 +118,7 @@ class GrokRootTurn(FrozenModel):
     """A top-level grok turn in flight, as mngr's hook handler records it."""
 
     session_id: str = Field(description="The root session the turn runs in")
-    prompt_id: str = Field(description="The turn's promptId, or `pending-wake:<subagent id>` for a placeholder")
-    is_pending_wake: bool = Field(
-        description="Whether this is the placeholder for an auto-wake turn grok has not started yet"
-    )
+    prompt_id: str = Field(description="The turn's promptId")
 
 
 @pure
@@ -133,12 +129,7 @@ def get_grok_home(agent_state_dir: Path) -> Path:
 @pure
 def parse_root_turn(session_id: str, turn_text: str) -> GrokRootTurn:
     """The turn a `turns/<session id>` file records: `<promptId>\\n<tail>\\n`."""
-    prompt_id = turn_text.split("\n", 1)[0].strip()
-    return GrokRootTurn(
-        session_id=session_id,
-        prompt_id=prompt_id,
-        is_pending_wake=prompt_id.startswith(PENDING_WAKE_PROMPT_ID_PREFIX),
-    )
+    return GrokRootTurn(session_id=session_id, prompt_id=turn_text.split("\n", 1)[0].strip())
 
 
 @pure
@@ -385,8 +376,11 @@ def build_config_toml(
 
     cli_table: dict[str, Any] = {"auto_update": False} if is_self_update_disabled else {}
     config: dict[str, Any] = {
-        "cli": {**cli_table, "use_leader": False, "show_tips": False},
-        "features": {"remote_fetch": not is_session_login_bypassed},
+        "cli": {**cli_table, "show_tips": False},
+        "features": {
+            "remote_fetch": not is_session_login_bypassed,
+            **{feature_name: False for feature_name in OUTWARD_FEATURE_NAMES},
+        },
         "harness": {"disable_workspace_teleport": True, "disable_codebase_upload": True},
     }
     ui_table: dict[str, Any] = {
@@ -510,21 +504,6 @@ def build_hooks_json() -> dict[str, Any]:
 
 
 @pure
-def compute_session_bucket_name(canonical_path: str) -> str:
-    """The directory in the grok home's sessions/ that holds a work dir's sessions, e.g. `%2Fhome%2Fu%2Frepo`."""
-    if not canonical_path.startswith("/"):
-        raise SessionBucketNameError(f"The session bucket needs an absolute canonical path, got {canonical_path!r}")
-    bucket_name = urllib.parse.quote(canonical_path, safe="")
-    if len(bucket_name.encode("utf-8")) > _MAX_SESSION_BUCKET_NAME_BYTES:
-        raise SessionBucketNameError(
-            f"The work dir {canonical_path} is too long for mngr to place a grok session in it: its encoded form "
-            f"is {len(bucket_name)} bytes, over {_MAX_SESSION_BUCKET_NAME_BYTES}, where grok switches to a hashed "
-            "bucket name that mngr does not reproduce. Use a work dir with a shorter path."
-        )
-    return bucket_name
-
-
-@pure
 def build_pinned_grok_environment(
     *,
     grok_home: Path,
@@ -589,7 +568,7 @@ def build_launch_env(
     lines = [
         "# Rendered by mngr at provision; sourced by commands/grok_launch.sh.",
         f"launch_grok_home={shlex.quote(str(grok_home))}",
-        f"{_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX}{shlex.quote(str(work_dir))}",
+        f"launch_work_dir={shlex.quote(str(work_dir))}",
         f"launch_is_auth_shared={'true' if shared_user_auth_path is not None else 'false'}",
         f"launch_user_auth_path={shlex.quote(str(shared_user_auth_path) if shared_user_auth_path is not None else '')}",
         f"launch_model={shlex.quote(model or '')}",
@@ -600,13 +579,3 @@ def build_launch_env(
         _render_shell_array_assignment("launch_removed_environment", removed_environment_names),
     ]
     return "\n".join(lines) + "\n"
-
-
-@pure
-def parse_launch_env_work_dir(launch_env_text: str) -> Path | None:
-    """The work dir a launch.env rendered by `build_launch_env` names, or None when it names none."""
-    for line in launch_env_text.splitlines():
-        if line.startswith(_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX):
-            words = shlex.split(line.removeprefix(_LAUNCH_WORK_DIR_ASSIGNMENT_PREFIX))
-            return Path(words[0]) if len(words) == 1 and words[0] else None
-    return None

@@ -58,12 +58,19 @@ def is_pinned_version_present(version_output: str, pinned_version: str) -> bool:
     return False
 
 
+def _read_own_version(version_output: str, own_version_pattern: re.Pattern[str]) -> str:
+    """The pattern's first group in a ``--version`` banner; empty when the banner does not match."""
+    match = own_version_pattern.search(version_output)
+    return "" if match is None else match.group(1)
+
+
 def verify_pinned_cli_version(
     host: OnlineHostInterface,
     *,
     binary_name: str,
     pinned_version: str,
     mismatch_policy: VersionMismatchPolicy,
+    own_version_pattern: re.Pattern[str] | None = None,
 ) -> None:
     """Verify the installed CLI reports ``pinned_version``, acting on a mismatch per ``mismatch_policy``.
 
@@ -79,6 +86,11 @@ def verify_pinned_cli_version(
     yields no output (e.g. the CLI is absent or has no ``--version``), logs at
     debug and returns rather than aborting provisioning.
 
+    With ``own_version_pattern``, the pin is looked for only in that pattern's first
+    group, for a banner that names other versions beside the CLI's own (e.g.
+    ``grok 2.0.9 (a43f92cc35ed, public 1.0.100)``); a banner the pattern does not
+    match is a mismatch.
+
     Both stdout and stderr are inspected because not every CLI prints its version
     to stdout -- pi, for one, writes ``--version`` to stderr -- and the streams are
     combined in code rather than via a shell ``2>&1`` so the result does not depend
@@ -90,7 +102,8 @@ def verify_pinned_cli_version(
     if not output:
         logger.debug("Could not determine installed {} version; skipping version pin check.", binary_name)
         return
-    if is_pinned_version_present(output, pinned_version):
+    pin_checked_text = output if own_version_pattern is None else _read_own_version(output, own_version_pattern)
+    if is_pinned_version_present(pin_checked_text, pinned_version):
         logger.debug("{} reports pinned version {}", binary_name, pinned_version)
         return
     match mismatch_policy:

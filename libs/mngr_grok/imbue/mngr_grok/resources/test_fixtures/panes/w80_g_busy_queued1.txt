@@ -1,24 +1,24 @@
 
-  /p/t/c/-/9/s/p/i/work/w80                            31 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w80/work                      40k / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST e                                                    0:00 PM
 
 
-     STUB_REPLY: slow one two three                                  0:00 PM   █
-                                                                               █
-                                                                               █
-                                                                               █
+     STUB_SLOW_REPLY                                                 0:00 PM
 
-    #1 typed while busy one
 
-    ⠴ Responding… 4.3s                                         4.4s ⇣31 [stop]
 
-   Queued · Enter to send now
+
+
+   ⠹ Responding… 0.3s                                       0.4s ⇣40.1k [stop]
+
+   ▾ Queued 1
+     #1 typed while busy one
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                        │
   ╰─────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Enter:send now  │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+;:queue  │
+  Enter:send now  │  Shift+Tab:mode  │  Ctrl+c:cancel                [unified]
 

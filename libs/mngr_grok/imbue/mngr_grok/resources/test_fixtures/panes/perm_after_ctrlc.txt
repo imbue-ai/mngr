@@ -1,5 +1,5 @@
 
-  /p/t/c/-/9/s/p/i/work/perm                                                                                                                     30 / 131K │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/perm/work                                                                                                               40k / 131k │ [Dashboard]
  ┌                                                                                                                                                                      ┐
  │                                                                                                                                                                      │
  │   ❯ TOOLTEST perm                                                                                                                                           0:00 PM  │
@@ -7,7 +7,7 @@
  └                                                                                                                                                                      ┘
      ◆ Ran echo stub-tool-ran > tool_ran.txt && echo done
 
-     Turn cancelled by user in 3.6s.
+     Turn cancelled by user in 3.5s.
 
 
 
@@ -44,5 +44,5 @@
   │ ❯ Build anything                                                                                                                                                   │
   ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Stub ─╯
 
-  Ctrl+e:collapse thinking  │  Space:prompt  │  Ctrl+x:shortcuts
+  Ctrl+e:collapse thinking  │  Space:prompt  │  Ctrl+l:add to chat  │  Ctrl+x:shortcuts                                                                        [unified]
 

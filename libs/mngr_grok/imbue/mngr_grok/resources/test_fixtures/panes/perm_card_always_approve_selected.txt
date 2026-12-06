@@ -1,0 +1,48 @@
+
+  main /p/t/c/-/b/s/g/a/perm/work                                                                                                               40k / 131k │ [Dashboard]
+
+
+     ❯ TOOLTEST perm                                                                                                                                           0:00 PM
+
+
+     ◆ Running write marker file
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ◆ write marker file… 2.2s                                                                                                                       2.3s ⇣40.2k [↓][stop]
+
+  ┃
+  ┃  ›  write marker file
+  ┃  │ echo stub-tool-ran > tool_ran.txt && echo done
+  ┃  → narrow scope
+  ┃
+  ┃  2 (○) Yes, proceed
+  ┃  3 (○) No, reject (type to add feedback)
+  ┃  4 (○) Never allow: echo
+  ┃    (●) Yes, and don't ask again for anything (always-approve mode)
+  ┃
+
+  2/4:select  │  Tab:next option  │  →:scope  │  Ctrl+c:cancel  │  Esc:scrollback                                                                              [unified]
+
