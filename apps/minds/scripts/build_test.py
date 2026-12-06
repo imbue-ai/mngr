@@ -28,6 +28,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import zipfile
@@ -93,6 +94,8 @@ _DOORWAY_DEPENDENCIES_PATH: Final[Path] = APP_ROOT / "scripts" / "doorway-depend
 _DOORWAY_PROJECT_DIR: Final[Path] = MONOREPO_ROOT / "libs" / "doorway"
 _ENSURE_BINARIES_PATH: Final[Path] = APP_ROOT / "scripts" / "ensure-binaries.js"
 _INSTALL_LINUX_PATH: Final[Path] = APP_ROOT / "scripts" / "install-linux.sh"
+_ELECTRON_SANDBOX_PATH: Final[Path] = APP_ROOT / "scripts" / "electron-sandbox.sh"
+_START_DESKTOP_PATH: Final[Path] = APP_ROOT / "scripts" / "start-desktop.sh"
 _VERIFY_LINUX_ARTIFACTS_PATH: Final[Path] = APP_ROOT / "scripts" / "verify-linux-artifacts.sh"
 _GENERATE_TYPES_PATH: Final[Path] = APP_ROOT / "frontend" / "scripts" / "generate-types.mjs"
 _GENERATE_UI_SCHEMA_PATH: Final[Path] = APP_ROOT / "scripts" / "generate_ui_schema.py"
@@ -1415,6 +1418,138 @@ def test_linux_installer_pins_the_mngr_vps_gvisor_release() -> None:
         f"install-linux.sh pins gVisor {match.group(1)} but mngr_vps.host_setup pins "
         f"{PINNED_GVISOR_RELEASE}; bump both together."
     )
+
+
+def _run_electron_sandbox_tool(
+    checkout_app_dir: Path, restriction_file: Path, profile_dir: Path, subcommand: str
+) -> subprocess.CompletedProcess[str]:
+    """Run a copy of ``electron-sandbox.sh`` that sits in ``checkout_app_dir``, against stand-ins for the system's files."""
+    scripts_dir = checkout_app_dir / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    tool = scripts_dir / _ELECTRON_SANDBOX_PATH.name
+    shutil.copy2(_ELECTRON_SANDBOX_PATH, tool)
+    return subprocess.run(
+        ["bash", str(tool), subcommand],
+        env={
+            **os.environ,
+            "IMBUE_STUDIO_USERNS_RESTRICTION_FILE": str(restriction_file),
+            "IMBUE_STUDIO_APPARMOR_PROFILE_DIR": str(profile_dir),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def test_electron_sandbox_status_passes_only_once_the_checkouts_profile_is_installed(tmp_path: Path) -> None:
+    app_dir = tmp_path / "checkout one" / "apps" / "minds"
+    profile_dir = tmp_path / "apparmor.d"
+    profile_dir.mkdir()
+    restricted = tmp_path / "restricted"
+    restricted.write_text("1\n")
+
+    before = _run_electron_sandbox_tool(app_dir, restricted, profile_dir, "status")
+    profile_path = Path(_run_electron_sandbox_tool(app_dir, restricted, profile_dir, "profile-path").stdout.strip())
+    profile_text = _run_electron_sandbox_tool(app_dir, restricted, profile_dir, "profile-text").stdout
+    profile_path.write_text(profile_text)
+    after = _run_electron_sandbox_tool(app_dir, restricted, profile_dir, "status")
+    # A profile left by an older copy of the script is not this one's: the installer installs it again.
+    profile_path.write_text(profile_text.replace("userns,", ""))
+    stale = _run_electron_sandbox_tool(app_dir, restricted, profile_dir, "status")
+
+    assert before.returncode == 1
+    # The refusal ends with the one command that installs the profile, which runs as printed: the tool's path,
+    # with its space, is one word of it.
+    assert shlex.split(before.stderr.splitlines()[-1]) == [
+        str(app_dir / "scripts" / _ELECTRON_SANDBOX_PATH.name),
+        "profile-text",
+        "|",
+        "sudo",
+        "tee",
+        str(profile_path),
+        ">/dev/null",
+        "&&",
+        "sudo",
+        "apparmor_parser",
+        "-r",
+        str(profile_path),
+    ]
+    assert profile_path.parent == profile_dir
+    assert (after.returncode, after.stderr) == (0, "")
+    assert stale.returncode == 1
+
+
+def test_electron_sandbox_status_passes_where_the_system_denies_no_user_namespaces(tmp_path: Path) -> None:
+    app_dir = tmp_path / "checkout" / "apps" / "minds"
+    profile_dir = tmp_path / "apparmor.d"
+    profile_dir.mkdir()
+    unrestricted = tmp_path / "unrestricted"
+    unrestricted.write_text("0\n")
+
+    allowed = _run_electron_sandbox_tool(app_dir, unrestricted, profile_dir, "status")
+    # A kernel with no such switch (Debian, Raspberry Pi OS) denies nothing either.
+    absent = _run_electron_sandbox_tool(app_dir, tmp_path / "no-such-file", profile_dir, "status")
+
+    assert (allowed.returncode, allowed.stderr) == (0, "")
+    assert (absent.returncode, absent.stderr) == (0, "")
+
+
+def test_electron_sandbox_profile_allows_user_namespaces_to_the_checkouts_electron_alone(tmp_path: Path) -> None:
+    # A path with a space and with characters an AppArmor path pattern gives a meaning to.
+    app_dir = tmp_path / "check out [2]" / "apps" / "minds"
+    other_app_dir = tmp_path / "other" / "apps" / "minds"
+    profile_dir = tmp_path / "apparmor.d"
+    restricted = tmp_path / "restricted"
+    restricted.write_text("1\n")
+
+    profile_text = _run_electron_sandbox_tool(app_dir, restricted, profile_dir, "profile-text").stdout
+    profile_path = _run_electron_sandbox_tool(app_dir, restricted, profile_dir, "profile-path").stdout.strip()
+    other_profile_path = _run_electron_sandbox_tool(
+        other_app_dir, restricted, profile_dir, "profile-path"
+    ).stdout.strip()
+
+    profile_line = next(line for line in profile_text.splitlines() if line.startswith("profile "))
+    profile_name = Path(profile_path).name
+    escaped_app_dir = str(app_dir).replace("[", "\\[").replace("]", "\\]")
+    # The version in the binary's path is a pattern, so an Electron upgrade needs no new profile.
+    assert profile_line == (
+        f'profile {profile_name} "{escaped_app_dir}/node_modules/.pnpm/electron@*/node_modules/electron/dist/electron" '
+        "flags=(unconfined) {"
+    )
+    assert "  userns," in profile_text.splitlines()
+    assert re.fullmatch(r"imbue-studio-source-[A-Za-z0-9-]+-[0-9]+", profile_name)
+    # Each checkout has a profile of its own.
+    assert other_profile_path != profile_path
+
+
+def test_electron_sandbox_profile_names_a_symlinked_checkout_by_its_real_path(tmp_path: Path) -> None:
+    app_dir = tmp_path / "real" / "apps" / "minds"
+    app_dir.mkdir(parents=True)
+    linked_checkout = tmp_path / "linked"
+    linked_checkout.symlink_to(tmp_path / "real")
+    linked_app_dir = linked_checkout / "apps" / "minds"
+    profile_dir = tmp_path / "apparmor.d"
+    restricted = tmp_path / "restricted"
+    restricted.write_text("1\n")
+
+    linked_profile_text = _run_electron_sandbox_tool(linked_app_dir, restricted, profile_dir, "profile-text").stdout
+    linked_profile_path = _run_electron_sandbox_tool(
+        linked_app_dir, restricted, profile_dir, "profile-path"
+    ).stdout.strip()
+    profile_path = _run_electron_sandbox_tool(app_dir, restricted, profile_dir, "profile-path").stdout.strip()
+
+    # AppArmor attaches a profile by the executable's resolved path, so one that named the symlink would never attach.
+    assert f' "{app_dir}/node_modules/.pnpm/electron@*/node_modules/electron/dist/electron" ' in linked_profile_text
+    assert linked_profile_path == profile_path
+
+
+def test_the_launcher_and_the_installer_go_through_the_sandbox_tool() -> None:
+    """Drift guard: the launcher refuses a launch that would abort, and the installer installs what the tool prints."""
+    assert '"$script_dir/electron-sandbox.sh" status || exit 2' in _START_DESKTOP_PATH.read_text()
+    installer_text = _INSTALL_LINUX_PATH.read_text()
+    assert '"$ELECTRON_SANDBOX_TOOL" status' in installer_text
+    assert '"$ELECTRON_SANDBOX_TOOL" profile-text > "$sandbox_profile_staged"' in installer_text
 
 
 def test_verify_linux_artifacts_runs_every_linux_provisioned_binary() -> None:

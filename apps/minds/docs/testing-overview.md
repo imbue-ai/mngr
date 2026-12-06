@@ -138,8 +138,11 @@ is the only thing that runs them. It does not run the Playwright specs.
   the checkout on a stock `ubuntu-latest` runner, then asserts the pinned
   Node and pnpm, the Electron dependencies, the bundled git at its pinned
   version, the built UI bundle, the `~/.local/bin/studio-desktop` launcher,
-  and `uv run minds run --help`. Everything it touches is public, so the
-  same job runs in the public-mirror overlay workflow.
+  `uv run minds run --help`, and that the checkout's Electron starts
+  (`electron --version`, which aborts where Chromium could sandbox nothing:
+  the installer's AppArmor profile is what lets it on such a runner).
+  Everything it touches is public, so the same job runs in the public-mirror
+  overlay workflow.
 - **`build-minds-snapshot` + `test-minds-snapshot`** ("Minds Snapshot Resume
   Tests") -- the modal-snapshot stage (see below). All `minds_snapshot_resume`
   tests run here, including the Electron create+chat test (which reuses the
@@ -147,6 +150,11 @@ is the only thing that runs them. It does not run the Playwright specs.
   `test-docker-electron` job.
 - **`cleanup-modal-environments`** -- sweeps old Modal test envs + leaked
   snapshot images.
+- **`cleanup-minds-ci-envs`** (manual only, with `test-minds-release`) --
+  destroys every `ci-<timestamp>` env older than an hour that still has a
+  Modal environment, a Neon project or a SuperTokens app: the envs a failed
+  or cancelled run left behind. It fails when it cannot destroy one, since
+  nothing else will.
 - **`test-minds-release`** (manual only -- `workflow_dispatch` +
   `run_minds_release_tests`) -- the home for **all** Imbue Studio release tests. Runs
   the `minds_deployment` group via the deployment orchestrator (each mints +
@@ -252,6 +260,17 @@ actually run), but these tests do **not** require an imbue_cloud login.
   afterwards). The web client is driven through `imbue/minds/testing.py`. A test that
   uses these runs only on a `run_minds_release_tests` dispatch, which is what forwards the env
   into the sandboxes; add its file to `[framework].paths` in `offload-modal-minds-snapshot.toml`.
+- **The Settings pages** (`apps/minds/test_settings_e2e.py`): three journeys of that kind, each on a
+  workspace of its own, that change one setting after another and read where each is kept: the
+  desktop app on a local Docker workspace (read through its container), the desktop app on an Imbue
+  Cloud workspace leased from the run's pool (read through the app's own `mngr exec`), and the web
+  client on a web-created workspace (read from the workspace's own routes, through the page that
+  frames it, since such a workspace gives a test no shell). Every setting is a subtest, so a new
+  setting is one more step of the journey whose client and workspace it needs, not a new test with
+  a workspace of its own. The two Imbue Cloud journeys each lease a slice, which
+  `minds_pool_slice_count` counts. A fourth test in the file is about what the web leaves out: a
+  local Docker workspace created under an account, which the web client lists as one it can open
+  and offers no restart, resize or removal on.
 - **Deployment/services** (`deployment_tests/conftest.py`): `shared_env(role)`,
   `verified_user`, `ephemeral_env`, `signup_email` (mail.tm).
 - **General Imbue Studio helpers** (`imbue/minds/testing.py`): `make_git_repo`,

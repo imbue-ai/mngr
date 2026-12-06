@@ -170,3 +170,7 @@ export function parseServerMessage(raw: string): UiServerMessage | null {
       return null;
   }
 }
+
+/** A row's `remote_kind` for a workspace that runs on another install of the
+ * user's: that install alone starts, stops, restarts, resizes and removes it. */
+export const OTHER_DEVICE_REMOTE_KIND = "other_device";

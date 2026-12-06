@@ -40,12 +40,9 @@ git clone --branch <branch> /Users/<you>/path/to/worktree ~/mngr
 cd ~/mngr && apps/minds/scripts/install-linux.sh --yes --skip-docker --no-launch
 ```
 
-Dev-mode Electron ships its own sandbox helper unprivileged, so fix it once:
-
-```bash
-S=$(find ~/mngr/apps/minds/node_modules/.pnpm -name chrome-sandbox -path '*electron*' | head -1)
-sudo chown root:root "$S" && sudo chmod 4755 "$S"
-```
+The installer also gives the checkout's Electron the AppArmor profile its
+sandbox needs on Ubuntu 24.04 and later (see [dev-setup.md](./dev-setup.md)),
+so nothing is fixed by hand.
 
 ## Launching
 

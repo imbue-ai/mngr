@@ -24,8 +24,8 @@ It is idempotent (re-run it after pulling to re-sync the venv and
 `node_modules`, which it does on every run without asking). The toolchain
 under `$HOME` (uv, nvm, the pinned Node and pnpm) installs after one
 confirmation, and a fresh clone asks before it lands; anything that needs
-sudo (apt packages, Docker CE, docker group membership) shows its exact
-command and asks first. `--yes` runs every step unprompted;
+sudo (apt packages, Docker CE, docker group membership, the AppArmor profile
+described below) shows its exact command and asks first. `--yes` runs every step unprompted;
 `--non-interactive` never prompts and instead prints the command for any
 privileged step still needed. `--skip-docker` and `--no-launch` do what
 they say. It writes `~/.local/bin/studio-desktop`, which starts the app from
@@ -34,6 +34,19 @@ the checkout.
 The same script covers WSL2 ([wsl.md](./wsl.md), detected automatically)
 and, with `--raspberry-pi`, a Raspberry Pi 5 always-on host
 ([raspberry-pi.md](./raspberry-pi.md)).
+
+**Chromium's sandbox.** Ubuntu 24.04 and later deny unprivileged user
+namespaces to a program with no AppArmor profile that allows them, and
+Electron aborts as it starts when it can make none ("The SUID sandbox helper
+binary was found, but is not configured correctly"). On such a system the
+script installs a profile for the checkout's own Electron,
+`/etc/apparmor.d/imbue-studio-source-<checkout>`, which confines nothing and
+only allows those namespaces, as the packaged `.deb` does for its executable.
+The profile names the checkout's path, so a checkout that is moved, or a
+second one, needs the script run again. `apps/minds/scripts/start-desktop.sh`
+checks before every launch and, where Electron could sandbox nothing, stops
+with the one command that installs the profile; the app is never started with
+its sandbox off.
 
 ## Testing Linux behaviour from a Mac
 

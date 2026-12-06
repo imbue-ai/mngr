@@ -28,7 +28,6 @@ from uuid import uuid4
 import httpx2
 import pytest
 from loguru import logger
-from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 from pydantic import AnyUrl
 from pydantic import SecretStr
@@ -55,14 +54,12 @@ from imbue.minds.testing import SYNC_E2E_SUPERTOKENS_API_KEY_ENV
 from imbue.minds.testing import SYNC_E2E_SUPERTOKENS_URI_ENV
 from imbue.minds.testing import SyncE2EAccount
 from imbue.minds.testing import SyncE2EEnv
-from imbue.minds.testing import WebClientError
 from imbue.minds.testing import WebSession
 from imbue.minds.testing import WebWorkspace
 from imbue.minds.testing import create_workspace_from_web
-from imbue.minds.testing import destroy_workspace_from_web
-from imbue.minds.testing import list_web_workspace_ids
+from imbue.minds.testing import destroy_web_workspace_best_effort
 from imbue.minds.testing import resume_snapshot_workspace
-from imbue.minds.testing import sign_in_web_context
+from imbue.minds.testing import signed_in_web_session
 from imbue.minds.utils.snapshot_container_states_testing import DockerContainerState
 from imbue.minds.utils.snapshot_container_states_testing import read_snapshot_container_states
 from imbue.minds.utils.snapshot_container_states_testing import record_snapshot_container_states
@@ -446,21 +443,9 @@ def release_e2e_run() -> None:
 @pytest.fixture
 def web_session(sync_e2e_env: SyncE2EEnv, sync_e2e_account: SyncE2EAccount) -> Iterator[WebSession]:
     """A browser signed in to the env's hosted web client as the test's own account."""
-    connector_url = sync_e2e_env.connector_url.rstrip("/")
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        try:
-            context = browser.new_context()
-            sign_in_web_context(
-                context, connector_url, sync_e2e_account.email, sync_e2e_account.password.get_secret_value()
-            )
-            yield WebSession(
-                context=context,
-                connector_url=NonEmptyStr(connector_url),
-                web_url=NonEmptyStr(f"{connector_url}/web"),
-            )
-        finally:
-            browser.close()
+        with signed_in_web_session(playwright.chromium, sync_e2e_env.connector_url, sync_e2e_account) as session:
+            yield session
 
 
 @pytest.fixture
@@ -480,8 +465,4 @@ def web_workspace(web_session: WebSession, release_e2e_pool: ReleaseE2EPool) -> 
         SignInOnFirstRunProviderPage(api_key=SecretStr(api_key)),
     )
     yield workspace
-    try:
-        if list_web_workspace_ids(web_session):
-            destroy_workspace_from_web(workspace)
-    except (WebClientError, PlaywrightError) as e:
-        logger.warning("Could not destroy web workspace {}: {}", workspace.agent_id, e)
+    destroy_web_workspace_best_effort(workspace)

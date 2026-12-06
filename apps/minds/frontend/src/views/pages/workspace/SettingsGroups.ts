@@ -163,6 +163,8 @@ function renderGeneralGroup(
       if (isRenamed) local.nameDraft = null;
     });
   };
+  // A workspace whose machine is not this client's is restarted, resized and removed from the desktop app.
+  const otherDevice = data.run_on_other_device ?? null;
   const shownColor = model.pendingColor ?? data.color;
   const colorValue = local.colorDraft ?? shownColor;
   const normalizedDraft = normalizeWorkspaceColorHex(colorValue);
@@ -302,7 +304,16 @@ function renderGeneralGroup(
         : null,
     ]),
 
-    renderMachineSizeSection(model, local),
+    otherDevice === null
+      ? renderMachineSizeSection(model, local)
+      : [
+          m(SectionHeader, "Machine"),
+          m(
+            "p",
+            { id: "machine-on-other-device", class: "type-body text-secondary mb-8" },
+            `This workspace runs on ${otherDevice}. Restart, resize or remove it from the Imbue Studio desktop app.`,
+          ),
+        ],
 
     m(SectionHeader, "ID"),
     m(
@@ -328,6 +339,15 @@ function renderGeneralGroup(
 
     renderOwnerSection(model, local),
 
+    otherDevice === null ? renderDangerZone(model, local) : null,
+  ]);
+}
+
+function renderDangerZone(
+  model: WorkspaceOptionsModel,
+  local: SettingsGroupsLocalState,
+): m.Children {
+  return [
     m(SectionHeader, "Danger zone"),
     m(
       "p",
@@ -361,7 +381,7 @@ function renderGeneralGroup(
           }),
         })
       : null,
-  ]);
+  ];
 }
 
 const SIZE_NOT_REPORTED = "This machine does not report its size.";
@@ -419,9 +439,11 @@ function renderMachineSizeBody(
     }
   }
   return [
+    // Redrawn into the loading line's element, where an id that is only
+    // taken away is left as the text "null".
     m(
       "p",
-      { class: "type-body text-secondary" },
+      { id: "machine-size-current", class: "type-body text-secondary" },
       formatMachineSizeNumbers(size) || SIZE_NOT_REPORTED,
     ),
     renderMachineSizeStatus(model, size),
@@ -572,9 +594,11 @@ function machineResizeField(
     min: bounds.min,
     max: bounds.max,
     oninput: (text: string) => {
+      // Read when the field changes, not when the view drew: two fields can
+      // change before a redraw.
       local.sizeDraft = {
         agentId: model.agentId,
-        draft: { ...draft, [dimension]: text },
+        draft: { ...currentSizeDraft(model, local, size), [dimension]: text },
       };
     },
   });
@@ -681,7 +705,7 @@ function machineMemoryChoiceField(
           local.sizeDraft = {
             agentId: model.agentId,
             draft: {
-              ...draft,
+              ...currentSizeDraft(model, local, size),
               memory_gb: (event.target as HTMLSelectElement).value,
             },
           };
@@ -1032,7 +1056,8 @@ function renderDestroyDialog(
       m("p", { class: "type-body text-primary mb-4" }, [
         "This will permanently destroy ",
         m("strong", data.name),
-        " and all its data. This action cannot be undone. Backups are kept for 30 days after destruction, then deleted.",
+        " and all its data. This action cannot be undone. Backups in Imbue Cloud's storage are kept for 30 days " +
+          "after destruction, then deleted.",
       ]),
       m("div", { class: "flex justify-end gap-3" }, [
         m(

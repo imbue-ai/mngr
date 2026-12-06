@@ -33,6 +33,13 @@ export function backupDestinationSentence(state: BackupState): string {
   return "Backups are turned off for this workspace.";
 }
 
+/** Whether the workspace says its backups go to Imbue Cloud's storage: the
+ * one place the backups of a destroyed workspace are kept for a time and then
+ * deleted. A workspace that has not said where they go is not said to. */
+export function isBackedUpToImbueCloud(reading: BackupReading | null): boolean {
+  return reading !== null && reading.state.destination === "IMBUE_CLOUD";
+}
+
 /** Whether a workspace has no backups because none were asked for.
  * `isConfiguredHere` is whether this computer holds a copy of the
  * workspace's backup credentials, which follows the workspace's own a little

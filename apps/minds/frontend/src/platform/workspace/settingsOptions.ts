@@ -62,6 +62,12 @@ export interface WorkspaceSettingsOptions {
    * address's); "" when it may grant none: no account, or one at a public
    * email provider. */
   grantable_email_domain: string;
+  /** Where the workspace runs, as the words that follow "runs on", for a
+   * workspace this client reaches and whose machine is not its to act on: a
+   * computer, or a cloud account of the user's own. The desktop app alone
+   * restarts, resizes and removes it. Null or absent for a workspace whose
+   * machine this client acts on. */
+  run_on_other_device?: string | null;
 
   // What only the user's computer knows.
 

@@ -116,6 +116,31 @@ describe("the home tabs", () => {
 });
 
 describe("a live workspace card", () => {
+  it("offers no run control on a workspace another computer runs, names that computer as its host, and keeps the rest", () => {
+    const { view } = initPage([
+      {
+        ...workspacesMessage().workspaces[0],
+        provider_label: "",
+        supports_shutdown: false,
+        supports_restart: false,
+        liveness: "",
+        remote_kind: "other_device",
+        location: "Josh's laptop",
+      },
+    ]);
+
+    const rendered = view();
+    const card = required(withAttr(rendered, "data-row-kind").find((v) => attrsOf(v)["data-row-kind"] === "live"));
+    expect(withAttr(card, "data-run-control")).toEqual([]);
+    expect(withAttr(card, "data-card-action").map((v) => attrsOf(v)["data-card-action"])).toEqual(["new-window"]);
+    const menu = required(collectVnodes(card).find((v) => v.tag === CardMenu));
+    const menuAttrs = attrsOf(menu) as { facts: { label: string; value: string }[]; items: { label: string }[] };
+    expect(menuAttrs.facts).toEqual([{ label: "Host:", value: "Josh's laptop" }]);
+    const labels = menuAttrs.items.map((item) => item.label);
+    expect(labels).toContain("Workspace settings");
+    expect(labels.filter((label) => /Restart|Stop|Start/.test(label))).toEqual([]);
+  });
+
   it("carries its id, one run control, Open in new tab, and a menu with the host fact and the owner actions", () => {
     const { view } = initPage([
       { ...workspacesMessage().workspaces[0], provider_label: "Local" },

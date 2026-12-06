@@ -13,7 +13,9 @@
 // | A record and a machine stopping, stopped or starting | That state         |
 // | A record of a workspace with no web access           | Managed from the desktop app |
 // | A desktop's own workspace before it has been asked   | Being checked      |
-// | A record and no machine, or a destroyed record       | No row             |
+// | A destroyed record, or Imbue Cloud's with no machine | No row             |
+// | A record, no machine, its owner answered             | Running, with nothing offered on its machine |
+// | A record, no machine, and no answer                  | Not answering, with nothing offered on its machine |
 // | A workspace someone else shared with the account     | Shared             |
 //
 // A record that is not bare is a workspace like any other once its claim has
@@ -34,11 +36,13 @@ import {
   MACHINE_STOPPING,
 } from "../../connector/machines";
 import type { Machine } from "../../connector/machines";
+import { OTHER_DEVICE_REMOTE_KIND } from "../../feed/messages";
 import type {
   UiWorkspaceEntry,
   UiWorkspacesMessage,
 } from "../../feed/messages";
 import {
+  hostingDeviceLabelOf,
   isBareRecord,
   isImbueCloudRecord,
   ownCloudLabelOf,
@@ -51,7 +55,6 @@ const ACTIVE_STATE = "active";
 const IMBUE_CLOUD_LABEL = "Imbue Cloud";
 /** Where a row says a workspace the web cannot act on is managed. */
 export const MANAGED_FROM_DESKTOP_LOCATION = "Managed from the desktop app";
-const UNNAMED_DEVICE_LOCATION = "another computer";
 /** What a row says before its workspace has been asked where it is. */
 const CHECKING_LOCATION = "Checking…";
 
@@ -188,8 +191,8 @@ function remoteLocationOf(
   if (ownCloud !== null)
     return { remote_kind: "cloud", location: `on your ${ownCloud} account` };
   return {
-    remote_kind: "other_device",
-    location: record.device_label || UNNAMED_DEVICE_LOCATION,
+    remote_kind: OTHER_DEVICE_REMOTE_KIND,
+    location: hostingDeviceLabelOf(record),
   };
 }
 
@@ -283,10 +286,22 @@ export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
       ...(isAwaitingApps(reading, id, probe, isRunning)
         ? {}
         : { apps: [...apps] }),
-      provider_label: machine === undefined ? "" : IMBUE_CLOUD_LABEL,
+      // A workspace with no machine here is started, stopped, restarted,
+      // resized and removed from the desktop app. The row names the computer
+      // that runs it; one on a cloud account of the user's own is on none.
+      ...(machine === undefined
+        ? {
+            provider_label: "",
+            supports_restart: false,
+            ...(ownCloudLabelOf(record) === null
+              ? {
+                  remote_kind: OTHER_DEVICE_REMOTE_KIND,
+                  location: hostingDeviceLabelOf(record),
+                }
+              : {}),
+          }
+        : { provider_label: IMBUE_CLOUD_LABEL }),
       supports_shutdown: machine !== undefined,
-      // The desktop app runs a machine on a cloud account of the user's own.
-      ...(ownCloudLabelOf(record) === null ? {} : { supports_restart: false }),
       liveness:
         machine === undefined
           ? ""

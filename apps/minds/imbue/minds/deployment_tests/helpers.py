@@ -24,6 +24,11 @@ from loguru import logger
 from pydantic import AnyUrl
 from pydantic import Field
 from pydantic import SecretStr
+from tenacity import RetryCallState
+from tenacity import Retrying
+from tenacity import retry_if_result
+from tenacity import stop_after_attempt
+from tenacity import wait_fixed
 
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.primitives import NonEmptyStr
@@ -57,14 +62,21 @@ _ENV_READY_POLL_INTERVAL_SECONDS: Final[float] = 1.0
 _MODAL_ENV_LIST_TIMEOUT_SECONDS: Final[float] = 30.0
 _NEON_PROBE_TIMEOUT_SECONDS: Final[float] = 30.0
 _SUPERTOKENS_PROBE_TIMEOUT_SECONDS: Final[float] = 30.0
+# The core reloads its apps whenever any app on it is created or removed, and for a few milliseconds of that
+# it answers a request for every other app as it answers one for an app that does not exist. The dev tier's
+# core holds every dev and CI env's app, so another env's deploy or destroy is enough.
+_SUPERTOKENS_APP_NOT_LOADED_STATUS_CODE: Final[int] = 400
+_SUPERTOKENS_APP_NOT_LOADED_MARKER: Final[str] = "AppId or tenantId not found"
+_SUPERTOKENS_APP_NOT_LOADED_ATTEMPTS: Final[int] = 5
+_SUPERTOKENS_APP_NOT_LOADED_RETRY_WAIT_SECONDS: Final[float] = 0.5
 
 # Per-env dynamic-secret handoff. A freshly-deployed ci env mints its own
 # SuperTokens app + Neon project, so those secrets are not static Vault
 # values -- the env-build step writes them to a per-env Vault path that the
-# (possibly separate-machine) test runner + destroy/sweep jobs read back. The
-# path is keyed by the env name (not a run id) so that any job that knows the
-# env -- including the leaked-env sweep, which discovers envs by Modal
-# enumeration and never sees the original run -- can reconstruct the secrets.
+# (possibly separate-machine) test runner + pool bake read back. The path is
+# keyed by the env name (not a run id) so that a job that knows only the env's
+# name -- the destroy job, and the leaked-env sweep, which never sees the
+# original run -- can delete it.
 # It stays under ``.../runs/`` so the existing ``minds/ci/runs/*`` Vault policy
 # covers it without a terraform change.
 RUN_SECRETS_VAULT_ROOT: Final[str] = "secrets/minds/ci/runs"
@@ -252,6 +264,44 @@ def signin_and_mint_litellm_key(
     )
 
 
+def _is_answer_for_an_app_not_loaded(response: httpx2.Response) -> bool:
+    return (
+        response.status_code == _SUPERTOKENS_APP_NOT_LOADED_STATUS_CODE
+        and _SUPERTOKENS_APP_NOT_LOADED_MARKER in response.text
+    )
+
+
+def _last_answer(retry_state: RetryCallState) -> httpx2.Response:
+    outcome = retry_state.outcome
+    if outcome is None:
+        raise MindError("A request to the SuperTokens core gave up without having been sent")
+    return outcome.result()
+
+
+def _request_supertokens_app(
+    client: httpx2.Client,
+    method: str,
+    url: str,
+    *,
+    headers: Mapping[str, str],
+    json_body: Mapping[str, object] | None,
+    params: Mapping[str, str] | None,
+    retry_wait_seconds: float,
+) -> httpx2.Response:
+    """Send one request to an app on the SuperTokens core, and return the core's answer.
+
+    The request is sent again while the answer is that of a core that has not loaded the app. An app that
+    is really missing gets that answer every time, and the last one is returned for the caller to act on.
+    """
+    retrying = Retrying(
+        retry=retry_if_result(_is_answer_for_an_app_not_loaded),
+        stop=stop_after_attempt(_SUPERTOKENS_APP_NOT_LOADED_ATTEMPTS),
+        wait=wait_fixed(retry_wait_seconds),
+        retry_error_callback=_last_answer,
+    )
+    return retrying(client.request, method, url, headers=headers, json=json_body, params=params)
+
+
 def create_verified_user_via_admin_api(
     *,
     connection_uri: SecretStr,
@@ -277,22 +327,33 @@ def create_verified_user_via_admin_api(
     headers = {"api-key": api_key.get_secret_value(), "rid": "emailpassword"}
     base = str(connection_uri.get_secret_value()).rstrip("/")
     with httpx2.Client(timeout=_SUPERTOKENS_ADMIN_TIMEOUT_SECONDS) as client:
-        signup = client.post(
+        signup = _request_supertokens_app(
+            client,
+            "POST",
             f"{base}/{_SUPERTOKENS_TENANT_ID}/recipe/signup",
             headers=headers,
-            json={"email": str(email), "password": password.get_secret_value()},
+            json_body={"email": str(email), "password": password.get_secret_value()},
+            params=None,
+            retry_wait_seconds=_SUPERTOKENS_APP_NOT_LOADED_RETRY_WAIT_SECONDS,
         )
-        signup.raise_for_status()
+        if not signup.is_success:
+            raise MindError(
+                f"SuperTokens admin signup for {email!r} failed: status={signup.status_code} body={signup.text[:300]!r}"
+            )
         signup_json = signup.json()
         if signup_json.get("status") != "OK":
             raise MindError(f"SuperTokens admin signup for {email!r} returned non-OK: {signup_json!r}")
         user_id = NonEmptyStr(signup_json["recipeUserId"])
 
         verify_headers = {"api-key": api_key.get_secret_value(), "rid": "emailverification"}
-        token_resp = client.post(
+        token_resp = _request_supertokens_app(
+            client,
+            "POST",
             f"{base}/{_SUPERTOKENS_TENANT_ID}/recipe/user/email/verify/token",
             headers=verify_headers,
-            json={"userId": str(user_id), "email": str(email)},
+            json_body={"userId": str(user_id), "email": str(email)},
+            params=None,
+            retry_wait_seconds=_SUPERTOKENS_APP_NOT_LOADED_RETRY_WAIT_SECONDS,
         )
         token_resp.raise_for_status()
         token_json = token_resp.json()
@@ -300,10 +361,14 @@ def create_verified_user_via_admin_api(
             raise MindError(f"SuperTokens admin verify-token mint for {email!r} returned non-OK: {token_json!r}")
         verification_token = token_json["token"]
 
-        verify_resp = client.post(
+        verify_resp = _request_supertokens_app(
+            client,
+            "POST",
             f"{base}/{_SUPERTOKENS_TENANT_ID}/recipe/user/email/verify",
             headers=verify_headers,
-            json={"method": "token", "token": verification_token},
+            json_body={"method": "token", "token": verification_token},
+            params=None,
+            retry_wait_seconds=_SUPERTOKENS_APP_NOT_LOADED_RETRY_WAIT_SECONDS,
         )
         verify_resp.raise_for_status()
         verify_json = verify_resp.json()
@@ -424,7 +489,15 @@ def delete_user_via_admin_api(
     base = str(connection_uri.get_secret_value()).rstrip("/")
     headers = {"api-key": api_key.get_secret_value()}
     with httpx2.Client(timeout=_SUPERTOKENS_ADMIN_TIMEOUT_SECONDS) as client:
-        resp = client.post(f"{base}/user/remove", headers=headers, json={"userId": str(user_id)})
+        resp = _request_supertokens_app(
+            client,
+            "POST",
+            f"{base}/user/remove",
+            headers=headers,
+            json_body={"userId": str(user_id)},
+            params=None,
+            retry_wait_seconds=_SUPERTOKENS_APP_NOT_LOADED_RETRY_WAIT_SECONDS,
+        )
         resp.raise_for_status()
 
 
@@ -457,7 +530,15 @@ def iter_supertokens_users(*, connection_uri: SecretStr, api_key: SecretStr) -> 
             params: dict[str, str] = {"limit": str(_SUPERTOKENS_USER_PAGE_LIMIT)}
             if pagination_token:
                 params["paginationToken"] = pagination_token
-            resp = client.get(f"{base}/{_SUPERTOKENS_TENANT_ID}/users", headers=list_headers, params=params)
+            resp = _request_supertokens_app(
+                client,
+                "GET",
+                f"{base}/{_SUPERTOKENS_TENANT_ID}/users",
+                headers=list_headers,
+                json_body=None,
+                params=params,
+                retry_wait_seconds=_SUPERTOKENS_APP_NOT_LOADED_RETRY_WAIT_SECONDS,
+            )
             resp.raise_for_status()
             data = resp.json()
             for raw_user in data.get("users", []):
@@ -568,12 +649,21 @@ def supertokens_app_exists(*, name: DevEnvName, core_base_url: str, api_key: Sec
     SuperTokens has no native "GET app by id" endpoint; we probe via the
     multi-tenancy list-tenant call scoped to the app. If the app exists,
     we get 200. If not, we get 401 / 404 with an "app does not exist"
-    style error.
+    style error. An app is taken to be missing only when the core says so
+    on every try, since for a moment it says so of every app as it reloads them.
     """
     url = f"{core_base_url.rstrip('/')}/appid-{name}/recipe/multitenancy/tenant/list"
     headers = {"api-key": api_key.get_secret_value(), "cdi-version": "5.1", "Accept": "application/json"}
     with httpx2.Client(timeout=_SUPERTOKENS_PROBE_TIMEOUT_SECONDS) as client:
-        resp = client.get(url, headers=headers)
+        resp = _request_supertokens_app(
+            client,
+            "GET",
+            url,
+            headers=headers,
+            json_body=None,
+            params=None,
+            retry_wait_seconds=_SUPERTOKENS_APP_NOT_LOADED_RETRY_WAIT_SECONDS,
+        )
     if resp.status_code == 200:
         return True
     body = resp.text.lower()

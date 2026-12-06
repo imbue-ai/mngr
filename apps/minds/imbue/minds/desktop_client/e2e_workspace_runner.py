@@ -350,7 +350,7 @@ def _build_electron_env(
     than handing down its own (the smoke suite, whose app under test is a
     shipped build that must not see this process's pytest variables).
 
-    The workspace name is not prefilled: ``drive_create_flow`` types it into
+    The workspace name is not prefilled: ``submit_create_form`` types it into
     the create form's "Name" field directly, which is what pins the name the
     test later destroys by.
     """
@@ -1038,27 +1038,16 @@ def _page_listener(
         page.remove_listener(event, listener)
 
 
-def drive_create_flow(
-    browser: Browser,
+def submit_create_form(
     page: Page,
     default_workspace_template_path: Path,
     workspace_name: str,
     launch_mode: str = "DOCKER",
     region: str | None = None,
     *,
-    first_run_provider_choice: FirstRunProviderChoice,
     account_id: str | None = None,
-) -> Frame:
-    """Drive the create form to a ready workspace, past its first run; return the workspace frame.
-
-    ``page`` is the chrome page the form is driven on; the ready workspace
-    opens inside that page's sandboxed content iframe, whose frame this
-    returns (see ``wait_for_workspace_ready_or_failure``). The workspace opens
-    under the first run every create ends on, which this goes through the way
-    ``first_run_provider_choice`` says (see ``complete_first_run``).
-
-    Runs exactly once per successful Electron attach; any failure here is a real
-    test failure (not a wedged-launch flake) and propagates to fail the test.
+) -> None:
+    """Open the create form on ``page``, fill it and press its submit; what the press leads to is the caller's.
 
     ``launch_mode`` selects the compute provider in the create form (DOCKER,
     LIMA, AWS, ...). ``region`` selects the machine region for region-aware
@@ -1109,6 +1098,36 @@ def drive_create_flow(
 
     logger.info("Submitting create form")
     page.click("#create-submit")
+
+
+def drive_create_flow(
+    browser: Browser,
+    page: Page,
+    default_workspace_template_path: Path,
+    workspace_name: str,
+    launch_mode: str = "DOCKER",
+    region: str | None = None,
+    *,
+    first_run_provider_choice: FirstRunProviderChoice,
+    account_id: str | None = None,
+) -> Frame:
+    """Drive the create form to a ready workspace, past its first run; return the workspace frame.
+
+    ``page`` is the chrome page the form is driven on; the ready workspace
+    opens inside that page's sandboxed content iframe, whose frame this
+    returns (see ``wait_for_workspace_ready_or_failure``). The workspace opens
+    under the first run every create ends on, which this goes through the way
+    ``first_run_provider_choice`` says (see ``complete_first_run``).
+
+    Runs exactly once per successful Electron attach; any failure here is a real
+    test failure (not a wedged-launch flake) and propagates to fail the test.
+
+    ``launch_mode``, ``region`` and ``account_id`` are the form's, as
+    ``submit_create_form`` takes them.
+    """
+    submit_create_form(
+        page, default_workspace_template_path, workspace_name, launch_mode, region, account_id=account_id
+    )
 
     # Submitting starts create attempt in the background and lands on the
     # creating/loading page, which streams progress and redirects into

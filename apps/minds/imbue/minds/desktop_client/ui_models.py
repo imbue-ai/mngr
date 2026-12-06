@@ -221,12 +221,16 @@ class UiWorkspaceEntry(FrozenModel):
         default="",
         description=(
             "For remote rows: 'other_device' (hosted by another install) or 'cloud' (a cloud workspace this "
-            "device cannot currently see); empty for live rows"
+            "device cannot currently see); empty for live rows. The web client also names 'other_device' on a "
+            "live row of a workspace it reaches that another install runs, which it offers no lifecycle on"
         ),
     )
     location: str = Field(
         default="",
-        description="Human label for where a remote workspace lives: the device label, or the cloud provider name",
+        description=(
+            "Human label for where a remote workspace lives, or where a live row's workspace that another "
+            "install runs does: the device label, or the cloud provider name"
+        ),
     )
     backup_access: str = Field(
         default="",

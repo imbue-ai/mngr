@@ -21,7 +21,9 @@
 # dependencies from the lockfile, and execs `pnpm start`, whose prestart hook
 # provisions the bundled binaries and builds the UI. A missing Node or pnpm
 # is an error with the install hint, never an install: that is the job of
-# install-linux.sh on Linux and docs/dev-setup.md on macOS.
+# install-linux.sh on Linux and docs/dev-setup.md on macOS. The same goes for
+# a Linux system where Electron could not sandbox its processes
+# (electron-sandbox.sh): the launch stops with the command that fixes it.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,6 +40,11 @@ if [ "$current_pnpm" != "$required_pnpm" ]; then
     echo "       Install it into the selected Node, then re-run:" >&2
     echo "         npm install --global pnpm@${required_pnpm}" >&2
     exit 2
+fi
+
+# Chromium aborts at launch where it can sandbox nothing; say what to run instead.
+if [ "$(uname -s)" = "Linux" ]; then
+    "$script_dir/electron-sandbox.sh" status || exit 2
 fi
 
 if [ "${1:-}" = "--reopen" ]; then

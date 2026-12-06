@@ -9,6 +9,7 @@
 // offering actions computed from one -- an action taken on a frozen reading
 // is worse than no action offered.
 
+import { OTHER_DEVICE_REMOTE_KIND } from "../../platform/feed/messages";
 import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { BadgeTone } from "../components/HomeBadge";
 import type { RemoteTileState } from "../../generated/ui";
@@ -341,6 +342,15 @@ export function isOutageExplainedByDevice(
   isWorkspaceNetworkDependent: boolean,
 ): boolean {
   return isWorkspaceNetworkDependent && (environment === "OFFLINE" || environment === "SSH_BLOCKED");
+}
+
+/** Whether a row says its workspace runs on another install of the user's,
+ * whether or not this client can open the workspace: the row's `location`
+ * then names that computer, and is what its card gives as the host. */
+export function isRunOnAnotherDevice(
+  entry: Pick<UiWorkspaceEntry, "remote_kind">,
+): boolean {
+  return (entry.remote_kind ?? "") === OTHER_DEVICE_REMOTE_KIND;
 }
 
 /** The location badge of a remote row: a cloud workspace is named by its

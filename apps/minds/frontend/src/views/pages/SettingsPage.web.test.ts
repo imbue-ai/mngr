@@ -987,6 +987,22 @@ describe("the Account tab on the web", () => {
     expect(root.querySelector("#settings-add-account")).toBeNull();
   });
 
+  it("leaves no element with the id \"null\" when Settings goes from the Account tab to a workspace's page", async () => {
+    const { workspaceId } = await workspaceOnTheWeb();
+    const root = mountSettings(ACCOUNT_TAB);
+    await shown(root, "#settings-account");
+
+    vi.spyOn(m.route, "get").mockReturnValue(
+      `/settings?account=${OWNER_USER_ID}&workspace=${workspaceId}&tab=workspace&group=general`,
+    );
+    await shown(root, "#rename-section");
+
+    // Mithril redraws one pane into the other's element where both are the same tag, and an id it only takes
+    // away is left on the element as the text "null".
+    expect(root.querySelector("#settings-account")).toBeNull();
+    expect(root.querySelector('[id="null"]')).toBeNull();
+  });
+
   it("draws no Providers section, and nothing that points at this computer", async () => {
     const { browser } = await workspaceOnTheWeb();
     // The web's own providers frame names the account's Imbue Cloud, which is still no section of the tab.

@@ -620,15 +620,78 @@ describe("a record of a workspace with no web access", () => {
 
     expect(rows.message.workspaces[0]).toMatchObject({
       supports_shutdown: false,
+      // The web has no machine of it to restart either.
+      supports_restart: false,
       liveness: "",
     });
     expect(rows.message.workspaces[0].is_remote).toBeUndefined();
-    expect(rows.message.workspaces[0].supports_restart).toBeUndefined();
     expect(rows.ownerIds).toEqual([ID]);
   });
 
+  it("names the computer that runs such a row, which alone starts, stops, resizes and removes it", () => {
+    const named = onlyRow({
+      records: [record({ provider_kind: "docker", device_label: "laptop" })],
+      probes: new Map([[ID, probe("OWNER")]]),
+    });
+    expect(named).toMatchObject({
+      remote_kind: "other_device",
+      location: "laptop",
+      provider_label: "",
+      supports_restart: false,
+    });
+
+    const unnamed = onlyRow({
+      records: [
+        record({ provider_kind: "docker", device_label: "", revision: 2 }),
+      ],
+      probes: new Map([[ID, probe("OWNER")]]),
+    });
+    expect(unnamed.location).toBe("another computer");
+
+    // A machine of Imbue Cloud's is the web's own to act on, and names no other computer.
+    const cloud = onlyRow({
+      records: [record()],
+      machines: [machine("running")],
+      probes: new Map([[ID, probe("OWNER")]]),
+    });
+    expect(cloud.provider_label).toBe("Imbue Cloud");
+    expect(cloud.remote_kind).toBeUndefined();
+    expect(cloud.location).toBeUndefined();
+    expect(cloud.supports_restart).toBeUndefined();
+  });
+
+  it("stays a row the web opens, with no restart offered, while such a workspace does not answer", () => {
+    const rows = rowsOf({
+      records: [record({ provider_kind: "docker", device_label: "laptop" })],
+      probes: new Map([[ID, probe("NOT_ANSWERING", null)]]),
+    });
+
+    expect(rows.message.workspaces[0]).toMatchObject({
+      remote_kind: "other_device",
+      location: "laptop",
+      supports_restart: false,
+    });
+    expect(rows.message.workspaces[0].is_remote).toBeUndefined();
+    expect(rows.health.get(ID)).toBe("stuck");
+    expect(rows.actableIds).toEqual([ID]);
+  });
+
+  it("stays a row the web follows while such a workspace applies an update, which takes its services down", () => {
+    const rows = rowsOf({
+      records: [record({ provider_kind: "docker", device_label: "laptop" })],
+      probes: new Map([[ID, probe("NOT_ANSWERING", null)]]),
+      isUpdating: (id) => id === ID,
+    });
+
+    expect(rows.message.workspaces[0].is_remote).toBeUndefined();
+    expect(rows.message.remote_workspace_states).toEqual({});
+    expect(rows.health.get(ID)).toBe("healthy");
+    // The update facts are named from these, and keep the update in flight.
+    expect(rows.actableIds).toEqual([ID]);
+  });
+
   it.each(["OWNER", "NOT_ANSWERING"] as const)(
-    "is a row the web can open and cannot restart when it runs on a cloud account of the user's own and is %s",
+    "is a row the web can open and cannot restart, on no computer, when it runs on a cloud account of the user's own and is %s",
     (state) => {
       const rows = rowsOf({
         records: [record({ provider_kind: OWN_AWS, device_label: "laptop" })],
@@ -641,6 +704,8 @@ describe("a record of a workspace with no web access", () => {
         liveness: "",
       });
       expect(rows.message.workspaces[0].is_remote).toBeUndefined();
+      expect(rows.message.workspaces[0].remote_kind).toBeUndefined();
+      expect(rows.message.workspaces[0].location).toBeUndefined();
       expect(rows.actableIds).toEqual([ID]);
     },
   );

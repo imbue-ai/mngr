@@ -147,6 +147,47 @@ describe("a workspace's settings on the web", () => {
       expect(answered.body).not.toHaveProperty(field);
   });
 
+  it("says where a workspace with no machine of Imbue Cloud's runs, a computer or a cloud account of the user's own, and nothing for one that has", async () => {
+    const cloud = await settings().options(ID);
+    expect(cloud.ok && cloud.body.run_on_other_device).toBeNull();
+
+    const local = await settings({
+      records: {
+        ok: true,
+        value: [
+          record({ provider_kind: "docker", device_label: "Josh's laptop" }),
+        ],
+      },
+    }).options(ID);
+    expect(local.ok && local.body.run_on_other_device).toBe("Josh's laptop");
+
+    const unnamed = await settings({
+      records: {
+        ok: true,
+        value: [record({ provider_kind: "lima", device_label: "" })],
+      },
+    }).options(ID);
+    expect(unnamed.ok && unnamed.body.run_on_other_device).toBe(
+      "another computer",
+    );
+
+    // One on a cloud account of the user's own is on no computer, whichever made it.
+    const ownCloud = await settings({
+      records: {
+        ok: true,
+        value: [
+          record({
+            provider_kind: "aws_0123456789abcdef0123456789abcdef",
+            device_label: "Josh's laptop",
+          }),
+        ],
+      },
+    }).options(ID);
+    expect(ownCloud.ok && ownCloud.body.run_on_other_device).toBe(
+      "your AWS account",
+    );
+  });
+
   it("draws a workspace with no colour in the default, and names one with no name by its id", async () => {
     const answered = await settings({
       records: {

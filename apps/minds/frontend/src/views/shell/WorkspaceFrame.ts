@@ -50,6 +50,7 @@ import { isHostOfShare, isSharedEntry } from "../../models/sharedWithMe";
 import type { SharedEntry } from "../../models/sharedWithMe";
 import { requestWallpaperRefresh } from "../../models/workspaceAssets";
 import { writeHeldSettings } from "../../models/heldSettings";
+import { OpenedWorkspaceTracker } from "../../models/openedWorkspace";
 import type {
   PopoutOpenRequest,
   TearOutReport,
@@ -607,6 +608,9 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
   // load, and that event fires after the new page has already announced
   // itself -- which it does once.
   let isMountedPageReady = false;
+  // What the mounted workspace being opened asks of the shell, held while
+  // the list has no row for it; built at mount, with the shell.
+  let openedWorkspace: OpenedWorkspaceTracker | null = null;
 
   let armedSoloWindowId: string | null = null;
   let armedIsSoloReopened = false;
@@ -709,6 +713,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     if (isNavigating) {
       clearForwardPage();
       isMountedPageReady = false;
+      openedWorkspace?.pageLeft();
       immersive?.frameNavigated();
       shell.highlightedChromeAnchor = null;
       frameElement.src = expected;
@@ -731,6 +736,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     shell.stores.workspaces.forgetSharedLoadUrl(armedWorkspaceAnyId);
     clearForwardPage();
     isMountedPageReady = false;
+    openedWorkspace?.pageLeft();
     immersive?.frameNavigated();
     shell.highlightedChromeAnchor = null;
     frameElement.src = shell.stores.workspaces.workspaceFrameUrl(
@@ -862,10 +868,30 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
             armedIsSoloReopened,
           );
         }
+        openedWorkspace?.listChanged();
       });
 
       const mountedAnyId = (): string =>
         armedWorkspaceAnyId ?? workspaceAnyId;
+      openedWorkspace = new OpenedWorkspaceTracker({
+        entryOf: () => shell.stores.workspaces.entryByAnyId(mountedAnyId()),
+        onOwnedOpened: (mounted) => {
+          // The workspace is up and serving its shell: the one moment its
+          // wallpaper can be read for the home page's card
+          // (specs/home-screen-redesign, 4.12). Someone else's workspace
+          // cannot be read by the desktop.
+          void requestWallpaperRefresh(mounted.id);
+          // The same moment is the workspace being opened: it is given what it holds of its account's
+          // settings, which may have changed while no window was on it.
+          writeHeldSettings(getPlatform(), mounted.id);
+        },
+        onSharedOpened: (mounted) => {
+          // A shared workspace's page being up is its open succeeding: the
+          // connecting overlay comes down (specs/shared-with-me, 4.7).
+          shell.sharedFrameReady(mounted.share.share_key);
+          m.redraw();
+        },
+      });
       const handlers = buildEmbedHandlers({
         contract: embedContract,
         // An overlay floated over the frame carries the window's account,
@@ -920,23 +946,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
           // A message held while the page was not listening -- a fresh
           // mount, or a click from another workspace -- goes now.
           shell.flushPendingWorkspaceMessage();
-          // The workspace is up and serving its shell: the one moment its
-          // wallpaper can be read for the home page's card
-          // (specs/home-screen-redesign, 4.12). Someone else's workspace
-          // cannot be read by the desktop.
-          const mounted = shell.stores.workspaces.entryByAnyId(mountedAnyId());
-          if (mounted !== null && !isSharedEntry(mounted)) {
-            void requestWallpaperRefresh(mounted.id);
-            // The same moment is the workspace being opened: it is given what it holds of its account's
-            // settings, which may have changed while no window was on it.
-            writeHeldSettings(getPlatform(), mounted.id);
-          }
-          // A shared workspace's page being up is its open succeeding: the
-          // connecting overlay comes down (specs/shared-with-me, 4.7).
-          if (mounted !== null && isSharedEntry(mounted)) {
-            shell.sharedFrameReady(mounted.share.share_key);
-            m.redraw();
-          }
+          openedWorkspace?.pageReady();
         },
         onReportingKnown: (reporting) =>
           welcomeChatArrival.noteWorkspaceReady(reporting),
@@ -1163,6 +1173,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       endpoint = null;
       unsubscribeWorkspaces?.();
       unsubscribeWorkspaces = null;
+      openedWorkspace = null;
       if (sharedStallTimer !== null) {
         clearTimeout(sharedStallTimer);
         sharedStallTimer = null;

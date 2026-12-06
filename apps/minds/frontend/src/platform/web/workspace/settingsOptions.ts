@@ -16,6 +16,10 @@ import type {
 import { grantableEmailDomain } from "../../workspace/shareGrantRules";
 import type { WebSession } from "../account/session";
 import { sessionFailureSentence } from "../account/session";
+import {
+  hostingPlaceOf,
+  isImbueCloudRecord,
+} from "../account/workspaceRecords";
 import type { WebWorkspaceRecords } from "../account/workspaceRecords";
 import {
   DEFAULT_WORKSPACE_COLOR,
@@ -94,6 +98,11 @@ export function createWebWorkspaceSettings(
           account.email,
           publicEmailDomains,
         ),
+        // The web acts on the machines the connector holds for the account,
+        // which are Imbue Cloud's.
+        run_on_other_device: isImbueCloudRecord(record)
+          ? null
+          : hostingPlaceOf(record),
       },
     };
   }

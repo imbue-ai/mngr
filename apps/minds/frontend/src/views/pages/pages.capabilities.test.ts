@@ -954,9 +954,16 @@ describe("Settings with no computer, and with a capability missing", () => {
       capabilities: Partial<Capabilities>,
     ): Promise<{ text: string; requests: string[] }> => {
       const over = backend();
-      running.platform = withCapabilities(
-        platformOverFetchOf(over),
-        capabilities,
+      // What is kept of a destroyed workspace's backups is said of Imbue Cloud's storage alone.
+      running.platform = withBackupReadings(
+        withCapabilities(platformOverFetchOf(over), capabilities),
+        {
+          "agent-aa11": {
+            state: backupState(),
+            isCurrent: true,
+            storageSupplyFailure: null,
+          },
+        },
       );
       const shell = new ShellState(createEmptyStores());
       registerAppContext({ stores: shell.stores, shell });
@@ -1062,6 +1069,26 @@ describe("Settings with no computer, and with a capability missing", () => {
       ready.requests.some((request) => request.includes("/backup-check")),
     ).toBe(false);
 
+    // Imbue Cloud's storage keeps a destroyed workspace's backups for a time and then deletes them.
+    expect(allText(byId(ready.page, "backup-retention"))).toBe(
+      "If this workspace is destroyed, its backups are kept for 30 days, then deleted automatically.",
+    );
+
+    // Nothing of the kind is true of storage of the user's own, so nothing is said of it.
+    const ownStorage = await drawn({
+      state: backupState({
+        destination: "OWN_STORAGE",
+        repository: "s3:s3.example.com/bucket/workspace",
+      }),
+      isCurrent: true,
+      storageSupplyFailure: null,
+    });
+    expect(allText(byId(ownStorage.page, "backup-destination"))).toContain(
+      "kept in storage of your own",
+    );
+    expect(byId(ownStorage.page, "backup-retention")).toBeUndefined();
+    expect(ownStorage.text).not.toContain("kept for 30 days");
+
     const off = await drawn({
       state: backupState({
         destination: "NONE",
@@ -1072,6 +1099,7 @@ describe("Settings with no computer, and with a capability missing", () => {
       storageSupplyFailure: null,
     });
     expect(off.text).toContain("Backups are turned off for this workspace.");
+    expect(byId(off.page, "backup-retention")).toBeUndefined();
 
     const settingUp = await drawn({
       state: backupState({
@@ -1132,6 +1160,7 @@ describe("Settings with no computer, and with a capability missing", () => {
     // A workspace that gives no account of its backups draws none.
     const unread = await drawn(null);
     expect(byId(unread.page, "backup-state")).toBeUndefined();
+    expect(byId(unread.page, "backup-retention")).toBeUndefined();
     expect(unread.text).toContain("Where your backups are stored");
   });
 

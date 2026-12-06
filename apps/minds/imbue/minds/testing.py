@@ -7,8 +7,10 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import contextmanager
 from http import HTTPMethod
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -22,6 +24,7 @@ import pytest
 import tomlkit
 from loguru import logger
 from playwright.sync_api import BrowserContext
+from playwright.sync_api import BrowserType
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Frame
 from playwright.sync_api import Page
@@ -919,6 +922,25 @@ def sign_in_web_context(context: BrowserContext, connector_url: str, email: str,
         raise WebClientError(f"The hosted sign-in refused {email}: HTTP {response.status} {response.text()[:300]}")
 
 
+@contextmanager
+def signed_in_web_session(
+    browser_type: BrowserType, connector_url: str, account: SyncE2EAccount
+) -> Generator[WebSession, None, None]:
+    """A browser signed in to the hosted web client of the env at ``connector_url`` as ``account``.
+
+    ``browser_type`` is one of a Playwright that is already running. The sync API allows one driver per
+    thread, so a test that also drives the desktop app passes its session's (``Browser.browser_type``).
+    """
+    base_url = connector_url.rstrip("/")
+    browser = browser_type.launch()
+    try:
+        context = browser.new_context()
+        sign_in_web_context(context, base_url, account.email, account.password.get_secret_value())
+        yield WebSession(context=context, connector_url=NonEmptyStr(base_url), web_url=NonEmptyStr(f"{base_url}/web"))
+    finally:
+        browser.close()
+
+
 def find_web_workspace_frame(page: Page) -> Frame | None:
     """The frame of ``page`` on a workspace's shared shell, or None while the page frames none."""
     for frame in page.frames:
@@ -1015,6 +1037,19 @@ def destroy_workspace_from_web(workspace: WebWorkspace) -> None:
         f"The account still held pool hosts {remaining} {_WEB_DESTROY_TIMEOUT_SECONDS:.0f}s after the destroy of "
         f"{workspace.agent_id} was confirmed"
     )
+
+
+def destroy_web_workspace_best_effort(workspace: WebWorkspace) -> None:
+    """Teardown: destroy ``workspace`` from its settings, unless its account already holds no pool host.
+
+    A destroy that fails is logged and not raised, since teardown must not mask the test's result: the slice
+    is then left to the CI slice sweep.
+    """
+    try:
+        if list_web_workspace_ids(workspace.session):
+            destroy_workspace_from_web(workspace)
+    except (WebClientError, PlaywrightError) as e:
+        logger.warning("Could not destroy web workspace {}: {}", workspace.agent_id, e)
 
 
 # A workspace's Updates tab is one component for both clients (``frontend/src/views/pages/workspace/UpdatesGroup.ts``),

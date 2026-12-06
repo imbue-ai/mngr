@@ -74,6 +74,7 @@ import {
   lifecycleFailureError,
   livenessBadgeFor,
   mindControlsFor,
+  isRunOnAnotherDevice,
   remoteLocationBadgeFor,
   type RemoteStateChip,
   remoteStateChipFor,
@@ -939,7 +940,8 @@ export const LandingPage: m.ClosureComponent = () => {
             }
           : null;
     const backups = backupsMenuItem(entry, liveness);
-    const facts: CardMenuFact[] = entry.provider_label ? [{ label: "Host:", value: entry.provider_label }] : [];
+    const host = isRunOnAnotherDevice(entry) ? (entry.location ?? "") : (entry.provider_label ?? "");
+    const facts: CardMenuFact[] = host ? [{ label: "Host:", value: host }] : [];
     const menuItems: CardMenuItem[] = [];
     if (isOpenable)
       menuItems.push({ icon: "arrow-up-right", label: newWindowLabel(), onSelect: () => openInNewWindow(entry) });

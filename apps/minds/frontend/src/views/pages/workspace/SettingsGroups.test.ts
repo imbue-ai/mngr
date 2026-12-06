@@ -781,6 +781,34 @@ describe("the General settings group while its provider is erroring", () => {
   });
 });
 
+describe("the General settings group of a workspace another computer runs", () => {
+  it("offers neither the machine's size nor its removal, and says where both are done", () => {
+    const h = harness();
+
+    const elsewhere = collectVnodes(
+      h.draw(UNBACKED, "general", { run_on_other_device: "Josh's laptop" }),
+    );
+    const idsOf = (vnodes: AnyVnode[]): unknown[] =>
+      vnodes.map((vnode) => attrsOf(vnode).id);
+    expect(idsOf(elsewhere)).not.toContain("machine-size-section");
+    expect(idsOf(elsewhere)).not.toContain("destroy-btn");
+    const line = elsewhere.find(
+      (vnode) => attrsOf(vnode).id === "machine-on-other-device",
+    );
+    expect(allText(line)).toBe(
+      "This workspace runs on Josh's laptop. Restart, resize or remove it from the Imbue Studio desktop app.",
+    );
+    // Its name and colour are the record's, which this client changes.
+    expect(idsOf(elsewhere)).toContain("rename-section");
+    expect(idsOf(elsewhere)).toContain("color-section");
+
+    const here = collectVnodes(h.draw(BACKED, "general"));
+    expect(idsOf(here)).toContain("machine-size-section");
+    expect(idsOf(here)).toContain("destroy-btn");
+    expect(idsOf(here)).not.toContain("machine-on-other-device");
+  });
+});
+
 describe("the General settings group's Machine size section", () => {
   const RECORDED: WorkspaceMachineSizeData = {
     is_available: true,
@@ -1129,6 +1157,76 @@ describe("the General settings group's Machine size section", () => {
       ),
     ).toBeUndefined();
     expect(pressableWithLabel(after, "Restart now")).toBeDefined();
+  });
+
+  it("saves a RAM pick and a disk size made one after the other with no redraw in between", async () => {
+    const posted: unknown[] = [];
+    const h = harness((url, init) => {
+      if (url.startsWith("/api/v1/")) {
+        posted.push(JSON.parse(String(init?.body)));
+        return Promise.resolve(
+          jsonResponse({ is_restart_dispatched: false, operation_id: null }),
+        );
+      }
+      return Promise.resolve(jsonResponse(CLOUD));
+    });
+    const section = machineSizeSection(drawWithSize(h, UNBACKED, CLOUD));
+    if (section === undefined) throw new Error("the section was not drawn");
+
+    // Both handlers are the ones of the same drawing, as two changes a script makes in one tick find them.
+    const onchange = attrsOf(memorySelect(section)).onchange as (
+      event: Event,
+    ) => void;
+    onchange({ target: { value: "16" } } as unknown as Event);
+    typeSize(section, "disk_gb", "56");
+    const changed = machineSizeSection(h.draw(UNBACKED, "general"));
+    if (changed === undefined) throw new Error("the section was not redrawn");
+    press(changed, "Save size");
+    await settleDispatch();
+
+    expect(posted).toEqual([{ memory_gb: 16, disk_gb: 56 }]);
+  });
+
+  it("saves two typed fields of a docker machine changed with no redraw in between", async () => {
+    const docker = { ...RECORDED, is_resizable: true };
+    const posted: unknown[] = [];
+    const h = harness((url, init) => {
+      if (url.startsWith("/api/v1/")) {
+        posted.push(JSON.parse(String(init?.body)));
+        return Promise.resolve(
+          jsonResponse({ is_restart_dispatched: true, operation_id: UNBACKED }),
+        );
+      }
+      return Promise.resolve(jsonResponse(docker));
+    });
+    const section = machineSizeSection(drawWithSize(h, UNBACKED, docker));
+    if (section === undefined) throw new Error("the section was not drawn");
+
+    typeSize(section, "cpu_count", "6");
+    typeSize(section, "memory_gb", "16");
+    const changed = machineSizeSection(h.draw(UNBACKED, "general"));
+    if (changed === undefined) throw new Error("the section was not redrawn");
+    press(changed, "Apply and restart");
+    await settleDispatch();
+
+    expect(posted).toEqual([{ cpu_count: 6, memory_gb: 16 }]);
+  });
+
+  it("gives the size line an id of its own, so the loading line's id is replaced and not only taken away", () => {
+    const h = harness();
+    const loading = machineSizeSection(drawWithSize(h, UNBACKED, null));
+    if (loading === undefined) throw new Error("the section was not drawn");
+    const sized = machineSizeSection(drawWithSize(h, UNBACKED, CLOUD));
+    if (sized === undefined) throw new Error("the section was not drawn");
+
+    // Mithril redraws the size line into the loading line's element, and an
+    // id it only takes away is left on the element as the text "null".
+    const firstParagraphId = (section: AnyVnode): unknown =>
+      attrsOf(
+        collectVnodes(section).find((vnode) => vnode.tag === "p") as AnyVnode,
+      ).id;
+    expect(firstParagraphId(loading)).toBe("machine-size-loading");
+    expect(firstParagraphId(sized)).toBe("machine-size-current");
   });
 
   it("sends a resize refused for want of a linked account to General's Owner section, asking no bug report", async () => {

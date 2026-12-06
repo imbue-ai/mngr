@@ -657,9 +657,10 @@ export function SettingsPage(): m.Component {
             ),
           ),
         ),
-        // One account, so nothing to list beside it: the Account tab has no rail.
+        // One account, so nothing to list beside it: the Account tab has no rail. Not a div, which the
+        // other tabs' pane is: redrawn into this element, the pane would keep its id as the text "null".
         tab === "account"
-          ? m("div#settings-account", { class: ACCOUNT_COLUMN_CLASS }, content)
+          ? m("section#settings-account", { class: ACCOUNT_COLUMN_CLASS }, content)
           : splitPane({
               navLabel: "Settings",
               nav: m("div", { class: "flex flex-col gap-0.5" }, rail),

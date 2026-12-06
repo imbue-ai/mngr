@@ -518,6 +518,7 @@ On the web the tracker's reads are also what the mirror of a workspace's backup 
 It is `platform.workspace.settings.options`, and every platform answers it.
 The fields only the user's computer knows are optional in it (the SSH command, the accounts signed in on the computer, the state of the machine's provider), and a view offers what they are for behind `hasComputer`.
 The web answers it from the workspace's record, the account signed in to the browser and constants a backend test holds to the desktop's (`web/workspace/settingsOptions.ts`), and waits on no workspace: the apps a workspace can share come with the read of its sharing.
+For a workspace that is not on a machine of Imbue Cloud's the web also says where it runs (`run_on_other_device`: the computer, or a cloud account of the user's own), and General then offers neither the machine's size nor the workspace's removal and says both are done from the desktop app.
 Linking a workspace to another account stays on the computer client (`computer.workspaceSettings.linkAccount`).
 
 ## How a model takes its clients
@@ -1137,14 +1138,17 @@ A read of a workspace's sharing asks for the apps alone when they have never ans
 | A record and a machine that is stopping, stopped or starting | That state |
 | A record of a workspace with no web access | Managed from the desktop app |
 | A record of a workspace a desktop runs itself, before it has been asked | Being checked |
-| A record and no machine, or a destroyed record | No row |
+| A destroyed record, or an Imbue Cloud record with no machine | No row |
+| A record, no machine, and `/_health` answering the owner | Running, with nothing offered on its machine |
+| A record, no machine, and no answer | Not answering, with nothing offered on its machine |
 | A workspace someone else shared with the account | Shared |
 
 A machine whose claim is running is not asked at its share address, whatever else is true of it.
 A record that is not bare is a workspace like any other once its claim has ended, whoever created it: nothing is left for the window that lists it to finish.
 A running machine with no answer that this tab is starting or restarting (`lifecycle.bringingUp`) is being brought back and not unwell: its health reads as recovering, with which of the two it is, and the workspaces are read again when the operation ends.
+A workspace a desktop runs itself has no machine here, and the desktop app alone starts, stops, restarts, resizes and removes it: the row the web opens offers no restart (`supports_restart`, a member `platform/feed/messages.ts` adds to the row the backend's model describes), and one on a computer says which (`remote_kind` is `other_device`, and `location` names the computer).
 A workspace a desktop runs itself that does not answer reads as not answering too, and its recovery state says which computer it runs on, since the web has no machine of it to start.
-One whose record names a connection to a cloud account of the user's own (`ownCloudLabelOf`) is on no computer: its row with no web access reads "on your AWS account", its recovery state says it runs there and is started from the desktop app, and its card offers no restart, since its machine is started and stopped from the desktop app (the row says so with `supports_restart`, a member `platform/feed/messages.ts` adds to the row the backend's model describes).
+One whose record names a connection to a cloud account of the user's own (`ownCloudLabelOf`) is on no computer: its row with no web access reads "on your AWS account", its recovery state says it runs there and is started from the desktop app, and the row the web opens names no computer.
 A workspace a desktop runs itself is drawn once before it has been asked, as a row that reads "Checking…", says nothing of where it runs, and cannot be entered.
 The first poll gives the stores the account's rows before it probes any workspace, so that a list that is being read is never drawn as an account with no workspaces; a store that nothing has answered yet says so (`WorkspacesStore.isLoaded`), and the home page draws that as loading.
 A poll probes each workspace (`reach.probe`) and runs no sign-in handoff; the feed runs one (`reach.ensureOwner`) for a workspace whose probe says a handoff is due, once in five minutes.

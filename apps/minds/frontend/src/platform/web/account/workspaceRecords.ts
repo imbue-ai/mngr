@@ -65,6 +65,15 @@ export function isImbueCloudRecord(record: WorkspaceRecord): boolean {
   return isImbueCloudProviderKind(record.provider_kind);
 }
 
+const UNNAMED_DEVICE_LABEL = "another computer";
+
+/** What the device that runs a record's workspace is called, for a workspace
+ * that is not on a machine of Imbue Cloud's: the name the desktop that made
+ * it gave, or a plain one for a record that names none. */
+export function hostingDeviceLabelOf(record: WorkspaceRecord): string {
+  return record.device_label || UNNAMED_DEVICE_LABEL;
+}
+
 const OWN_CLOUD_LABELS: Readonly<Record<string, string>> = {
   aws: "AWS",
   gcp: "GCP",
@@ -81,6 +90,16 @@ const OWN_CLOUD_PROVIDER_KIND = new RegExp(
 export function ownCloudLabelOf(record: WorkspaceRecord): string | null {
   const named = OWN_CLOUD_PROVIDER_KIND.exec(record.provider_kind);
   return named === null ? null : OWN_CLOUD_LABELS[named[1]];
+}
+
+/** Where a record's workspace runs, as the words that follow "runs on", for
+ * a workspace that is not on a machine of Imbue Cloud's: a cloud account of
+ * the user's own, which is on no computer, or the computer that runs it. */
+export function hostingPlaceOf(record: WorkspaceRecord): string {
+  const ownCloud = ownCloudLabelOf(record);
+  return ownCloud === null
+    ? hostingDeviceLabelOf(record)
+    : `your ${ownCloud} account`;
 }
 
 const ACTIVE_STATE = "active";

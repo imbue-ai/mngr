@@ -38,7 +38,8 @@
 # lands in --install-dir (neither asks under --non-interactive); the
 # checkout's venv and node_modules are synced on every run. Anything needing
 # sudo (apt packages, Docker CE, docker group membership, systemd lingering,
-# the Pi boot/kernel/desktop changes) prompts with the exact command first.
+# the AppArmor profile Electron's sandbox needs on Ubuntu 24.04 and later, the
+# Pi boot/kernel/desktop changes) prompts with the exact command first.
 set -euo pipefail
 
 MNGR_REPO_URL="https://github.com/imbue-ai/mngr.git"
@@ -553,6 +554,28 @@ step "Electron app dependencies (pnpm install)"
 
 step "Bundled binaries and the UI bundle (what 'pnpm start' does before every launch)"
 (cd "$CHECKOUT/apps/minds" && node scripts/ensure-binaries.js && pnpm run build:ui)
+
+# sandbox
+step "Chromium's sandbox for the checkout's Electron"
+# Ubuntu 24.04 and later deny user namespaces to a program with no AppArmor
+# profile, and Electron aborts at launch when it can make none. The profile is
+# matched by the binary's path, so it is installed before the first launch
+# downloads the binary.
+ELECTRON_SANDBOX_TOOL="$CHECKOUT/apps/minds/scripts/electron-sandbox.sh"
+if [ ! -x "$ELECTRON_SANDBOX_TOOL" ]; then
+    skip "this checkout is from before the sandbox setup"
+elif "$ELECTRON_SANDBOX_TOOL" status 2>/dev/null; then
+    skip "Electron can sandbox its processes here"
+else
+    command -v apparmor_parser >/dev/null 2>&1 \
+        || die "this system denies user namespaces to unprofiled programs, and apparmor_parser is not installed to load a profile (sudo apt-get install apparmor)"
+    sandbox_profile_path="$("$ELECTRON_SANDBOX_TOOL" profile-path)"
+    sandbox_profile_staged="$(mktemp)"
+    "$ELECTRON_SANDBOX_TOOL" profile-text > "$sandbox_profile_staged"
+    run_privileged_shell "Installing the AppArmor profile that lets this checkout's Electron sandbox itself" \
+        "install -m 0644 $(printf '%q' "$sandbox_profile_staged") $(printf '%q' "$sandbox_profile_path") && apparmor_parser -r $(printf '%q' "$sandbox_profile_path")"
+    rm -f "$sandbox_profile_staged"
+fi
 
 # launcher
 step "Launcher: $LAUNCHER"

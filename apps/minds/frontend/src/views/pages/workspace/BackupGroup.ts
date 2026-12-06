@@ -54,6 +54,7 @@ import {
   backupRunsProblem,
   backupSetupProblem,
   backupTaskSentence,
+  isBackedUpToImbueCloud,
   isBackupSetupUnderWay,
 } from "../../../models/backupState";
 import { BACKUP_WORKSPACE_UNREACHED_CODE } from "../../../platform/workspace/backups";
@@ -242,14 +243,17 @@ export function BackupGroup(): m.Component<BackupGroupAttrs, BackupGroupState> {
                 capabilities.hasBackupServiceCheck,
               ),
               renderRestorableHereOnly(model),
-              m(
-                "p",
-                { class: "type-helper text-tertiary mb-4" },
-                capabilities.hasBackupServiceCheck
-                  ? "If this workspace is destroyed, its backups are kept for 30 days and can be downloaded from the " +
-                      "Recently destroyed workspaces page, then deleted automatically."
-                  : "If this workspace is destroyed, its backups are kept for 30 days, then deleted automatically.",
-              ),
+              // Imbue Cloud's storage alone keeps and then deletes them.
+              isBackedUpToImbueCloud(model.reading)
+                ? m(
+                    "p",
+                    { id: "backup-retention", class: "type-helper text-tertiary mb-4" },
+                    capabilities.hasBackupServiceCheck
+                      ? "If this workspace is destroyed, its backups are kept for 30 days and can be downloaded from the " +
+                          "Recently destroyed workspaces page, then deleted automatically."
+                      : "If this workspace is destroyed, its backups are kept for 30 days, then deleted automatically.",
+                  )
+                : null,
               renderBackupRun(model, isBusy),
               renderRecentBackups(
                 vnode,
