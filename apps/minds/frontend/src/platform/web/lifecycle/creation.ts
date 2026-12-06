@@ -82,6 +82,7 @@ import type { NamesInUse } from "./duplicateName";
 import { connectorRefusal, refused, sentenceOf } from "./failures";
 import type { FailedResult } from "./failures";
 import type { ClaimRequest } from "./machines";
+import { IMBUE_CLOUD_REGIONS, nearestImbueCloudRegion } from "./nearestRegion";
 import { runOperation, waitOn } from "./runningOperation";
 import type { StepPlan } from "./stepEstimate";
 
@@ -90,14 +91,6 @@ import type { StepPlan } from "./stepEstimate";
 export const IMBUE_CLOUD_LAUNCH_MODE = "IMBUE_CLOUD";
 /** The one place a web create's backups go. */
 export const IMBUE_CLOUD_BACKUP_PROVIDER = "IMBUE_CLOUD";
-
-/** The regions a machine can be asked for. No operation of the connector
- * lists them, so they are the labels its machines carry, as the desktop's
- * backend holds them too (imbue/minds/desktop_client/region_preference.py). */
-export const IMBUE_CLOUD_REGIONS: readonly string[] = [
-  "US-EAST-VA",
-  "US-WEST-OR",
-];
 
 /** A claim nothing answered: the connector may still be making the machine. */
 export const CLAIM_OUTCOME_UNKNOWN_KIND = "OUTCOME_UNKNOWN";
@@ -719,7 +712,9 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
             [IMBUE_CLOUD_LAUNCH_MODE]: IMBUE_CLOUD_REGIONS,
           },
           region_selected_by_launch_mode: {
-            [IMBUE_CLOUD_LAUNCH_MODE]: IMBUE_CLOUD_REGIONS[0],
+            [IMBUE_CLOUD_LAUNCH_MODE]: nearestImbueCloudRegion(
+              (deps.timezone ?? browserTimezone)(),
+            ),
           },
           // A machine's size is not chosen when it is made: the connector
           // gives every new one the size its tier is set to, and a resize

@@ -266,6 +266,8 @@ export class World {
   );
   /** Whether the account's settings document can be read. */
   isSettingsReadable = true;
+  /** The zone the browser of every tab names, or null for one that names none. */
+  browserTimezone: string | null = "Europe/Berlin";
   /** What the account's settings document answers. */
   accountSettings: ResolvedAccountSettings = ACCOUNT_SETTINGS;
   private createCount = 0;
@@ -318,7 +320,7 @@ export class World {
           tab.keyCheckCount += 1;
           return Promise.resolve();
         },
-        timezone: () => "Europe/Berlin",
+        timezone: () => this.browserTimezone,
         channel: () => "beta",
         generateSshKey: () => tab.generateSshKey(),
         onChanged: (workspaceId: string, change: LifecycleChange) => {

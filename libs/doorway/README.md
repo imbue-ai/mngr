@@ -517,6 +517,23 @@ The check is the package's own, so it holds for a first install, for an update, 
 It then removes the record of the version the doorway was last started under, so the `postinst` restarts the doorway over whatever was unpacked, and starts it without a restart only where nothing was.
 Its `postinst` downloads nothing: it copies each plugin from the package into the latchkey directory when the copy there is at another commit, restarts the doorway, waits for its owner socket, and enables the unit that takes up an update a boot cut short.
 
+### What a release may depend on
+
+The package declares, as Debian dependencies, only what the doorway needs in order to run and Debian's stable release offers: `curl`, `ca-certificates` and `nftables` today (`DEBIAN_DEPENDENCIES` in `package/build.mjs`).
+The installer and the updater have apt resolve those relations from the machine's own sources before the doorway is installed, so a release may add one, or need a newer version of one a machine holds.
+
+| What a release needs | Where it goes |
+|---|---|
+| Something the doorway needs to run, which Debian's stable release offers | A dependency of the package, resolved by apt on the machine |
+| Something the doorway needs to run, which Debian's stable release does not offer | Inside the package, as Node.js, latchkey and the curl programs are |
+| Anything else on the machine that is to change with a release: Docker, containerd, gVisor, a unit | That release's own maintenance step: a unit the package ships and its `postinst` starts, which runs the new release's code |
+
+The third row is not a dependency because the doorway runs on whatever a machine has of it.
+The updater that carries an update out is the one already on the machine, which cannot know a later release's needs, while a package's own scripts are that release's code.
+On an Imbue Cloud machine, Docker comes from a frozen snapshot of Docker's archive that holds one version, so a newer one can only come from such a step.
+
+A relation never has an upper bound (`<<`, `<=`, `=`), which a test of the package holds it to: the previous package is put back over whatever a newer one had apt upgrade.
+
 ### Building it
 
 ```sh
@@ -597,8 +614,12 @@ It carries both repositories' public keys, from `package/keys/`, and refuses any
    An index of another suite than the entry names, or one that was read with no `InRelease`, is an index that cannot be read, and the line before the outcome names both suites.
    A release the index does not list fails the same way, before anything is purged or installed, and prints `MNGR_LATCHKEY_OUTCOME=VERSION_NOT_LISTED`: the bake asks the repository whether it lists the version before it sends the installer, so a hand-run installer is what meets this.
    The entry stays on the suite it was written with, whatever version was installed from it: a bake writes `alpha`, which lists every version any channel serves, and the workspace's first update rewrites the suite to its channel.
-   apt takes the dependencies of an uploaded package from the sources the machine already has, and on a machine that lacks one of them the installer reads those sources' lists first.
-   The install from the repository resolves the doorway from the index that was read and nothing else, so before it the installer installs from those sources what the doorway depends on and the machine lacks.
+   What the doorway depends on comes from the sources the machine already has, whichever of the two the package comes from.
+   The installer reads the relations the package declares (from the uploaded package, or from the index for the version it installs), reads the machine's own sources again, and has apt plan what it would do to satisfy them (`apt-get satisfy -s`): install what the machine lacks, and upgrade what is too old.
+   A source of the machine that cannot be read does not stop the run, and apt resolves from the lists the machine holds.
+   A plan that changes anything is printed and then carried out, before the doorway is installed, with dpkg told to keep a configuration file the machine changed.
+   Where the machine's sources do not offer what the doorway depends on, or the plan would remove the machine's container runtime, its SSH server or its kernel, the run fails with nothing installed.
+   The install from the repository then resolves the doorway from the index that was read and nothing else.
    Before it asks apt to install anything it runs `dpkg --configure -a`, since apt installs nothing over the journal of a dpkg that was ended in the middle of its work, as an earlier run whose connection was lost leaves it.
    A package that such a run left half unpacked is installed again (`--reinstall`), and is never purged, which dpkg refuses.
 6. It prints `MNGR_LATCHKEY_OUTCOME=DONE`.
@@ -628,19 +649,30 @@ Nothing of the package runs by the clock: a machine reads its repository only wh
 | `/var/lib/imbue-doorway/update/unfinished` | The request of a run that has recorded no outcome |
 | `/var/lib/imbue-doorway/update/previous.deb` | The package that was installed before the last run |
 | `/var/lib/imbue-doorway/update/last.log` | What the last run printed |
+| `/var/lib/imbue-doorway/update/dependency-packages` | The packages a run had apt fetch for the doorway to depend on, until the run ends and removes their downloads |
 | `/var/lib/imbue-doorway/apt-lists/` | The doorway's own lists directory, readable by all as apt's own is, where apt reads the channel's index to and resolves the doorway's package from; the installer reads into it too |
 | `/run/imbue-doorway/health` | One line the doorway writes: its package's version, `SERVING` or `NOT_SERVING`, and the reason or `-` |
 
-**A run** has the sources entry name the channel it was given, reads that channel's index, and installs the version it was asked for, `apt-get install imbue-doorway=<version>`, after it has downloaded that package and fetched the package of the version installed to `previous.deb`.
+**A run** has the sources entry name the channel it was given, reads that channel's index, and installs the version it was asked for, `apt-get install imbue-doorway=<version>`, after it has fetched the package of the version installed to `previous.deb` and downloaded that package.
 The read gives apt the doorway's entry as its only source and the doorway's own lists directory, made where it is missing and left to apt to make its `partial` child in, so the read neither waits for nor fails on any other repository of the machine, touches none of its lists, and keeps apt's download sandbox.
 apt keeps that directory to what the read fetched, so after a read that succeeded the run compares the `Suite:` of the one `InRelease` there with the suite the entry names: another suite, or no `InRelease`, ends the run as `FAILED` with `REPOSITORY_REFUSED` before anything is downloaded, and the log names both suites.
-Every apt of the run that lists, downloads or installs the doorway's package is given the same entry and directory, with no cache kept of them, so it is resolved from the index that was checked; its dependencies are what the machine has installed, which the doorway it replaces brought.
+Every apt of the run that lists, downloads or installs the doorway's package is given the same entry and directory, with no cache kept of them, so it is resolved from the index that was checked.
+What the version depends on is seen to before that package is downloaded, from the machine's own sources: apt resolves what a package depends on before it downloads it, and the doorway's index offers nothing else.
+The run reads the relations the index names for the version, reads the machine's own sources again, and has apt plan what it would do to satisfy them (`apt-get satisfy -s`), which the log then holds: install what the machine lacks, and upgrade what is too old.
+A read of the machine's sources is ended after two minutes, and is made again, for as long as apt would wait for dpkg's lock, only while another apt holds the lock on the machine's lists.
+A source of the machine that cannot be read does not stop the run, and apt resolves from the lists the machine holds.
+A plan that changes nothing is the usual one, and asks nothing more of apt.
+One that changes something is downloaded, for at most two minutes, and carried out, and what it downloaded is removed when the run ends.
+dpkg has nobody to ask what to do with a configuration file the machine changed, so it is told to keep such a file and to take the package's own where the machine changed nothing.
 It then waits for at most sixty seconds for a health line that names the new version, and that says `SERVING` when the doorway was serving agents before.
 On that line it ends as `UPDATED`.
 When the install fails part of the way, or the line does not come, it installs `previous.deb` again and ends as `ROLLED_BACK`.
 That install is given no source but the file, so it reads no repository.
 apt also fails when another package of the machine cannot be configured, so what decides after an install apt reports as failed is the state dpkg holds the doorway's package in: one that is installed whole at the version asked for is waited for as any other.
-It ends as `FAILED`, having changed nothing, for a repository it cannot read (`REPOSITORY_NOT_REACHED`, or `REPOSITORY_REFUSED` for an index apt would not accept or one of another suite than the entry names), a version the index does not hold (`VERSION_NOT_FOUND`), one that is not newer than the one installed (`NOT_NEWER`), and an install that fails before it unpacks anything (`INSTALL_FAILED`).
+It ends as `FAILED`, having changed nothing, for a repository it cannot read (`REPOSITORY_NOT_REACHED`, or `REPOSITORY_REFUSED` for an index apt would not accept or one of another suite than the entry names), a version the index does not hold (`VERSION_NOT_FOUND`), and one that is not newer than the one installed (`NOT_NEWER`).
+It ends as `FAILED` with `INSTALL_FAILED`, with the doorway as it was, when the index does not say what the version depends on, when the machine's sources do not offer it, when apt's plan for it would remove the machine's container runtime, its SSH server or its kernel, when what it depends on cannot be downloaded or installed, when the doorway's package cannot be downloaded, and when the install of the doorway fails before it unpacks anything.
+The last three of those may leave a package the doorway depends on installed or upgraded, which is why no reason says anything of the machine's other packages.
+A package of the doorway that apt could not fetch, or would not accept, ends the run with `REPOSITORY_NOT_REACHED` or `REPOSITORY_REFUSED` in place of `INSTALL_FAILED`, as an index does.
 A version dpkg holds in part, whose install it could not finish, is not one the machine runs: a run that is asked for that version or an earlier one ends with `INSTALL_FAILED`, since a workspace's update goes on past `NOT_NEWER`.
 So it does when the package of the version installed is one the index lists and it could not be fetched to `previous.deb`: only a version the index does not list, as a developer's build is, is updated from with no way back.
 It ends as `FAILED` with `NO_WAY_BACK` when there is no previous package, when the previous package refuses the policy the new doorway left, and when the previous doorway does not come up either.

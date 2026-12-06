@@ -6,12 +6,22 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { UPDATE_VERSION_PATTERN } from '../src/operations/types.js';
-import { POSIX_SHELL, UPDATER_PATH, isProgramAvailable, readUsualPackage, textOf } from './packageSupport.js';
+import {
+  PACKAGES_NO_PLAN_MAY_REMOVE,
+  PLAN_THAT_INSTALLS,
+  POSIX_SHELL,
+  UPDATER_PATH,
+  USUAL_DEPENDENCIES,
+  isProgramAvailable,
+  readUsualPackage,
+  textOf,
+} from './packageSupport.js';
 import { makeTemporaryDirectory, readRecordedCalls, type UpdaterStateFile } from './support.js';
 
 const STAND_INS_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'updater_stand_ins');
-// The updater takes its lock with flock, and the stand-in for dpkg has the real one order versions.
-const CAN_RUN_UPDATER = isProgramAvailable('flock') && isProgramAvailable('dpkg');
+// The updater takes its lock with flock and bounds a read of the machine's sources with timeout, and the
+// stand-in for dpkg has the real one order versions.
+const CAN_RUN_UPDATER = isProgramAvailable('flock') && isProgramAvailable('dpkg') && isProgramAvailable('timeout');
 const TIME_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 const POLL_MILLISECONDS = 20;
 const WAIT_MILLISECONDS = 15_000;
@@ -275,8 +285,21 @@ function stepsOf(calls: readonly string[]): readonly string[] {
     if (/^apt-cache .* madison /.test(call)) {
       return 'list';
     }
+    if (/^apt-cache .* show /.test(call)) {
+      return 'dependencies';
+    }
     if (/^apt-get .* update /.test(call)) {
-      return 'read';
+      // A read that is given no lists directory of its own is one of the machine's own sources.
+      return call.includes('Dir::State::lists=') ? 'read' : 'refresh';
+    }
+    if (/^apt-get .* satisfy -s /.test(call)) {
+      return 'plan dependencies';
+    }
+    if (/^apt-get .* satisfy -y --download-only /.test(call)) {
+      return 'fetch dependencies';
+    }
+    if (/^apt-get .* satisfy -y /.test(call)) {
+      return 'install dependencies';
     }
     if (/^apt-get .* install -y --download-only imbue-doorway=/.test(call)) {
       return `fetch ${call.slice(call.lastIndexOf('=') + 1)}`;
@@ -294,7 +317,12 @@ function stepsOf(calls: readonly string[]): readonly string[] {
   });
 }
 
-const UPDATED_STEPS = ['configure', 'read', 'list', 'fetch 0.3.0', 'keep 0.2.0', 'install 0.3.0'] as const;
+/** What a run does up to keeping its way back, before anything on the machine is changed. */
+const STEPS_TO_THE_WAY_BACK = ['configure', 'read', 'list', 'keep 0.2.0'] as const;
+/** What a run does up to apt's plan for what the doorway depends on, which changes nothing either. */
+const STEPS_TO_THE_PLAN = [...STEPS_TO_THE_WAY_BACK, 'dependencies', 'refresh', 'plan dependencies'] as const;
+/** What a run does on a machine that holds everything the doorway depends on. */
+const UPDATED_STEPS = [...STEPS_TO_THE_PLAN, 'fetch 0.3.0', 'install 0.3.0'] as const;
 
 function isRunUnfinished(machine: Machine): boolean {
   return existsSync(join(machine.stateDirectory, 'unfinished'));
@@ -441,8 +469,8 @@ describe.skipIf(!CAN_RUN_UPDATER)('the updater of a machine', () => {
 
       const installs = readCalls(machine).filter((call) => call.includes(' install ') || call.includes(' download '));
       expect(installs).toEqual([
-        `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} install -y --download-only imbue-doorway=0.3.0`,
         `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} download imbue-doorway=0.2.0`,
+        `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} install -y --download-only imbue-doorway=0.3.0`,
         `apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0 ${scopeOf(machine)} install -y imbue-doorway=0.3.0`,
       ]);
     });
@@ -700,7 +728,7 @@ describe.skipIf(!CAN_RUN_UPDATER)('the updater of a machine', () => {
       const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
 
       expect(exit.status).toBe(1);
-      expect(stepsOf(readCalls(machine))).toEqual(['configure', 'read', 'list', 'fetch 0.3.0']);
+      expect(stepsOf(readCalls(machine))).toEqual([...STEPS_TO_THE_PLAN, 'fetch 0.3.0']);
       expect(readHealth(machine)).toBe('0.2.0 SERVING -\n');
       expect(readState(machine)).toMatchObject({
         installed_version: '0.2.0',
@@ -918,7 +946,7 @@ describe.skipIf(!CAN_RUN_UPDATER)('the updater of a machine', () => {
         const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
 
         expect(exit.status).toBe(1);
-        expect(stepsOf(readCalls(machine))).toEqual(UPDATED_STEPS.slice(0, -1));
+        expect(stepsOf(readCalls(machine))).toEqual(STEPS_TO_THE_WAY_BACK);
         expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
         expect(readState(machine)).toMatchObject({
           installed_version: '0.2.0',
@@ -1033,8 +1061,314 @@ describe.skipIf(!CAN_RUN_UPDATER)('the updater of a machine', () => {
     });
   });
 
+  describe('giving the doorway what it depends on', () => {
+    const BASE = 'apt-get -o DPkg::Lock::Timeout=5 -o Dpkg::Use-Pty=0';
+
+    it("reads the machine's own sources and has apt plan what the version depends on, from the index that was read, before it downloads the doorway's package and installs it", async () => {
+      const machine = makeMachine();
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(exit.status).toBe(0);
+      const calls = readCalls(machine);
+      const shown = calls.findIndex((call) => / show /.test(call));
+      expect(calls.slice(shown, shown + 5)).toEqual([
+        `apt-cache ${scopeOf(machine)} show imbue-doorway=0.3.0`,
+        // The machine's own sources and lists: no entry and no lists directory is named.
+        `${BASE} update -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20`,
+        `${BASE} satisfy -s --no-install-recommends -- ${USUAL_DEPENDENCIES}`,
+        `${BASE} ${scopeOf(machine)} install -y --download-only imbue-doorway=0.3.0`,
+        `${BASE} ${scopeOf(machine)} install -y imbue-doorway=0.3.0`,
+      ]);
+    });
+
+    // apt resolves what the doorway depends on before it downloads its package, from the doorway's index alone.
+    it('installs what the machine lacks and upgrades what is too old, and only then downloads and installs the doorway', async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies', 'Pre-Depends: dpkg (>= 1.19)\nDepends: curl, nftables (>= 1.1)\n');
+      tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(exit.status).toBe(0);
+      expect(stepsOf(readCalls(machine))).toEqual([
+        ...STEPS_TO_THE_PLAN,
+        'fetch dependencies',
+        'install dependencies',
+        'fetch 0.3.0',
+        'install 0.3.0',
+      ]);
+      // Both of the package's lists of relations, as one, which apt holds to their versions.
+      const relations = 'dpkg (>= 1.19),curl, nftables (>= 1.1)';
+      expect(readCalls(machine).filter((call) => call.includes(' satisfy '))).toEqual([
+        `${BASE} satisfy -s --no-install-recommends -- ${relations}`,
+        `${BASE} satisfy -y --download-only --no-install-recommends -- ${relations}`,
+        // dpkg has nobody to ask about a configuration file the machine changed, and is told what to do.
+        `${BASE} -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ` +
+          `satisfy -y --no-install-recommends -- ${relations}`,
+      ]);
+      expect(readFileSync(join(machine.root, 'dependencies-installed'), 'utf-8')).toBe(`${relations}\n`);
+      expect(readInstalled(machine)).toBe('ii \n0.3.0\n');
+      expect(readState(machine)).toMatchObject({ installed_version: '0.3.0', last_run: { outcome: 'UPDATED' } });
+      // What apt would do is in the log before it does it.
+      const log = readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8');
+      expect(log).toContain('Inst nftables [1.0.6-2] (1.1.3-1 Debian:13.8/stable [amd64])');
+      expect(log.indexOf('Inst nftables')).toBeLessThan(log.indexOf('installing what 0.3.0 depends on'));
+    });
+
+    it('leaves nothing of what it fetched for the doorway to depend on among the packages apt keeps', async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+      mkdirSync(machine.archivesDirectory);
+      writeFileSync(join(machine.archivesDirectory, 'another-package_1.0_amd64.deb'), '');
+      // A package whose name begins as one of the fetched ones does, which is none of them.
+      writeFileSync(join(machine.archivesDirectory, 'nftables-doc_1.0_all.deb'), '');
+      tell(machine, 'hold-at-install');
+      const started = startUpdater(machine, 'run', UPDATE_TO_NEXT);
+      await waitUntil(() => existsSync(join(machine.scenarioDirectory, 'holding-at-install')), 'the run to install');
+      expect(readdirSync(machine.archivesDirectory).sort()).toEqual([
+        'another-package_1.0_amd64.deb',
+        'imbue-doorway_0.3.0_amd64.deb',
+        'libnftables1_1.0_amd64.deb',
+        'nftables-doc_1.0_all.deb',
+        'nftables_1.0_amd64.deb',
+      ]);
+      untell(machine, 'hold-at-install');
+
+      await started.exited;
+
+      expect(readdirSync(machine.archivesDirectory).sort()).toEqual([
+        'another-package_1.0_amd64.deb',
+        'nftables-doc_1.0_all.deb',
+      ]);
+      expect(readdirSync(machine.stateDirectory).sort()).toEqual(['last.log', 'lock', 'previous.deb', 'state.json']);
+    });
+
+    it('asks apt for nothing more on behalf of a version that depends on nothing', async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies', '');
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(exit.status).toBe(0);
+      expect(stepsOf(readCalls(machine))).toEqual([
+        ...STEPS_TO_THE_WAY_BACK,
+        'dependencies',
+        'fetch 0.3.0',
+        'install 0.3.0',
+      ]);
+    });
+
+    it.each([
+      { why: 'cannot be read', said: "E: Failed to fetch https://example.com/debian/dists/stable/InRelease  Could not resolve 'example.com'\n" },
+      { why: 'takes longer than it is given', said: null },
+    ])("goes on with the lists the machine holds when one of its own sources $why", async ({ said }) => {
+      const machine = makeMachine();
+      if (said === null) {
+        tell(machine, 'hold-at-refresh');
+      } else {
+        tell(machine, 'refresh-says', said);
+      }
+      // Only the read that is held is given a short time, and one long enough for the stand-in to have started.
+      const environment: Readonly<Record<string, string>> = said === null ? { DW_UPDATE_NETWORK_SECONDS: '1' } : {};
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT, environment);
+
+      expect(exit.status).toBe(0);
+      expect(stepsOf(readCalls(machine))).toEqual(UPDATED_STEPS);
+      expect(readState(machine)).toMatchObject({ installed_version: '0.3.0', last_run: { outcome: 'UPDATED' } });
+      expect(readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8')).toContain(
+        "the machine's own package lists could not all be read"
+      );
+    });
+
+    it("reads the machine's own sources again when another apt holds the lock on its lists", async () => {
+      const machine = makeMachine();
+      tell(machine, 'refresh-locked-once');
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(exit.status).toBe(0);
+      expect(stepsOf(readCalls(machine))).toEqual([
+        ...STEPS_TO_THE_WAY_BACK,
+        'dependencies',
+        'refresh',
+        'refresh',
+        'plan dependencies',
+        'fetch 0.3.0',
+        'install 0.3.0',
+      ]);
+      expect(readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8')).not.toContain(
+        "the machine's own package lists could not all be read"
+      );
+    });
+
+    it.each([
+      {
+        why: "the machine's sources do not offer it",
+        step: 'dependencies-plan',
+        said: 'The following packages have unmet dependencies:\n satisfy:command-line : Depends: nftables (>= 9) but 1.1.3-1 is to be installed\nE: Unable to correct problems, you have held broken packages.\n',
+        steps: STEPS_TO_THE_PLAN,
+        logged: `the machine's sources do not offer what 0.3.0 depends on (${USUAL_DEPENDENCIES})`,
+      },
+      {
+        why: 'it cannot be downloaded',
+        step: 'dependencies-download',
+        // Words that would name the doorway's own repository as the reason, were this a read of it.
+        said: 'E: Failed to fetch https://deb.debian.org/debian/pool/main/n/nftables/nftables_1.1.3-1_amd64.deb  Could not connect\n',
+        steps: [...STEPS_TO_THE_PLAN, 'fetch dependencies'],
+        logged: 'what 0.3.0 depends on could not be downloaded',
+      },
+      {
+        why: 'it cannot be installed',
+        step: 'dependencies-install',
+        said: 'E: Sub-process /usr/bin/dpkg returned an error code (1)\n',
+        steps: [...STEPS_TO_THE_PLAN, 'fetch dependencies', 'install dependencies'],
+        logged: 'what 0.3.0 depends on could not be installed, and the doorway is as it was',
+      },
+    ])(
+      'fails as an install does, with the doorway it had still running, when $why',
+      async ({ step, said, steps, logged }) => {
+        const machine = makeMachine();
+        tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+        tell(machine, `${step}-says`, said);
+
+        const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+        expect(exit.status).toBe(1);
+        expect(stepsOf(readCalls(machine))).toEqual(steps);
+        expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
+        expect(readHealth(machine)).toBe('0.2.0 SERVING -\n');
+        expect(readState(machine)).toMatchObject({
+          installed_version: '0.2.0',
+          activity: 'IDLE',
+          last_run: { outcome: 'FAILED', reason: 'INSTALL_FAILED', is_way_back_kept: true },
+        });
+        const log = readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8');
+        expect(log).toContain(logged);
+        expect(log).toContain(said.trimEnd().split('\n').at(-1));
+        expect(isRunUnfinished(machine)).toBe(false);
+        expect(readdirSync(machine.stateDirectory).sort()).toEqual(['last.log', 'lock', 'previous.deb', 'state.json']);
+      }
+    );
+
+    it("fails with the doorway it had still running when the doorway's package cannot be downloaded, once what it depends on was installed", async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+      tell(machine, 'download-only-says', 'E: Failed to fetch https://apt.imbuepackages.com/doorway/release/pool/x.deb  Could not connect\n');
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(exit.status).toBe(1);
+      expect(stepsOf(readCalls(machine))).toEqual([
+        ...STEPS_TO_THE_PLAN,
+        'fetch dependencies',
+        'install dependencies',
+        'fetch 0.3.0',
+      ]);
+      expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
+      expect(readHealth(machine)).toBe('0.2.0 SERVING -\n');
+      expect(readState(machine)).toMatchObject({
+        installed_version: '0.2.0',
+        last_run: { outcome: 'FAILED', reason: 'REPOSITORY_NOT_REACHED', is_way_back_kept: true },
+      });
+      expect(readdirSync(machine.archivesDirectory)).toEqual([]);
+    });
+
+    it('fails as an install does when the index does not say what the version depends on', async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies-says', 'E: No packages found\n');
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(exit.status).toBe(1);
+      expect(stepsOf(readCalls(machine))).toEqual([...STEPS_TO_THE_WAY_BACK, 'dependencies']);
+      expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
+      expect(readState(machine)).toMatchObject({ last_run: { outcome: 'FAILED', reason: 'INSTALL_FAILED' } });
+    });
+
+    it.each(PACKAGES_NO_PLAN_MAY_REMOVE)(
+      'refuses a plan that would remove %s, which the machine cannot lose, and changes nothing',
+      async (name) => {
+        const machine = makeMachine();
+        tell(machine, 'dependencies-plan', `Remv ${name} [1.0]\n${PLAN_THAT_INSTALLS}`);
+
+        const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+        expect(exit.status).toBe(1);
+        expect(stepsOf(readCalls(machine))).toEqual(STEPS_TO_THE_PLAN);
+        expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
+        expect(readState(machine)).toMatchObject({
+          installed_version: '0.2.0',
+          last_run: { outcome: 'FAILED', reason: 'INSTALL_FAILED' },
+        });
+        expect(readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8')).toContain(
+          `giving 0.3.0 what it depends on would remove ${name}, which the machine cannot lose`
+        );
+      }
+    );
+
+    it.each([
+      { what: 'with what it installs', plan: `Remv iptables [1.8.9-2]\n${PLAN_THAT_INSTALLS}` },
+      { what: 'and installs nothing', plan: 'Remv iptables [1.8.9-2]\n' },
+      // A package whose name only begins as that of one the machine cannot lose does.
+      { what: 'whose name begins as a kept one does', plan: 'Remv docker-ce-rootless-extras [5:29.6.2-1]\n' },
+    ])('carries out a plan that removes another package $what', async ({ plan }) => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies-plan', plan);
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT);
+
+      expect(exit.status).toBe(0);
+      expect(stepsOf(readCalls(machine))).toContain('install dependencies');
+      expect(readState(machine)).toMatchObject({ installed_version: '0.3.0', last_run: { outcome: 'UPDATED' } });
+    });
+
+    it.each(['dependencies-download', 'dependencies-install'])(
+      'leaves, after a cut at %s that a boot takes up, what a run that was never cut short leaves',
+      async (step) => {
+        const leftByUncut = await leftByAnUncutRun();
+        const machine = makeMachine();
+        tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+        await runCutShortAt(machine, step);
+        expect(readState(machine)).toMatchObject({ activity: 'INSTALLING', last_run: { outcome: null } });
+
+        const exit = await runUpdater(machine, 'resume', readUnfinishedRequest(machine));
+
+        expect(exit.status).toBe(0);
+        expect(readFileSync(join(machine.root, 'dependencies-installed'), 'utf-8')).toBe(`${USUAL_DEPENDENCIES}\n`);
+        expect(leftBy(machine)).toEqual(leftByUncut);
+      }
+    );
+
+    it('removes, at the end of a run that was taken up, what the run that was cut short had fetched too', async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+      await runCutShortAt(machine, 'dependencies-install');
+      // The install that was cut short had got as far as one of the two packages, so what is left to plan is the other.
+      tell(machine, 'dependencies-plan', 'Inst nftables [1.0.6-2] (1.1.3-1 Debian:13.8/stable [amd64])\n');
+
+      const exit = await runUpdater(machine, 'resume', readUnfinishedRequest(machine));
+
+      expect(exit.status).toBe(0);
+      expect(readState(machine)).toMatchObject({ installed_version: '0.3.0', last_run: { outcome: 'UPDATED' } });
+      expect(readdirSync(machine.archivesDirectory)).toEqual([]);
+      expect(readdirSync(machine.stateDirectory).sort()).toEqual(['last.log', 'lock', 'previous.deb', 'state.json']);
+    });
+  });
+
   describe('taking up a run that was cut short', () => {
-    it.each(['configure', 'update', 'download-only', 'download', 'install', 'install-done'])(
+    it.each([
+      'configure',
+      'update',
+      'download-only',
+      'download',
+      'dependencies',
+      'refresh',
+      'dependencies-plan',
+      'install',
+      'install-done',
+    ])(
       'leaves, after a cut at %s that a boot takes up, what a run that was never cut short leaves',
       async (step) => {
         const leftByUncut = await leftByAnUncutRun();

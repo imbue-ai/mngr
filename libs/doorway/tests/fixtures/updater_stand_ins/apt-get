@@ -8,6 +8,7 @@ target=""
 sources_file=""
 lists_dir=""
 is_download_only=0
+is_simulated=0
 is_reinstall=0
 is_without_sources=0
 is_option_value=0
@@ -24,6 +25,7 @@ for argument in "$@"; do
   case "$argument" in
     -o) is_option_value=1 ;;
     --download-only) is_download_only=1 ;;
+    -s) is_simulated=1 ;;
     --reinstall) is_reinstall=1 ;;
     -*) ;;
     *)
@@ -69,8 +71,38 @@ write_index() {
     > "$lists_dir/apt.imbuepackages.com_doorway_release_dists_${entry_suite}_InRelease" || exit 70
 }
 
+# The packages the scenario has apt's plan for what the doorway depends on install or upgrade.
+planned_installs() {
+  if [ -e "$scenario/dependencies-plan" ]; then
+    sed -n 's/^Inst \([^ ]*\).*$/\1/p' "$scenario/dependencies-plan"
+  fi
+}
+
+# apt resolves what a package depends on before it downloads or installs it, and is given the doorway's index
+# alone for the doorway, which offers nothing else: it fails while the machine lacks something the plan installs.
+fail_over_unmet_dependencies() {
+  if [ -n "$(planned_installs)" ] && [ ! -e "$root/dependencies-installed" ]; then
+    printf '%s\n' 'The following packages have unmet dependencies:' \
+      ' imbue-doorway : Depends: nftables (>= 1.1) but it is not installable' \
+      'E: Unable to correct problems, you have held broken packages.'
+    exit 100
+  fi
+}
+
 case "$verb" in
   update)
+    # A read that is given no lists directory of its own is one of the machine's own sources.
+    if [ -z "$lists_dir" ]; then
+      reach refresh
+      if [ -e "$scenario/refresh-locked-once" ]; then
+        rm -f "$scenario/refresh-locked-once"
+        printf '%s\n' 'E: Could not get lock /var/lib/apt/lists/lock. It is held by process 4242 (apt-get)' \
+          'E: Unable to lock directory /var/lib/apt/lists/'
+        exit 100
+      fi
+      fail_if_told refresh 100
+      exit 0
+    fi
     reach update
     # Another apt holds the lock on the lists, which apt does not wait for.
     if [ -e "$scenario/update-locked-once" ]; then
@@ -81,6 +113,30 @@ case "$verb" in
     fi
     fail_if_told update 100
     write_index
+    ;;
+  satisfy)
+    # What the doorway depends on, from the machine's own sources. The plan is what the scenario has apt say it
+    # would do, and nothing once that was done.
+    if [ "$is_simulated" = 1 ]; then
+      reach dependencies-plan
+      fail_if_told dependencies-plan 100
+      if [ -e "$scenario/dependencies-plan" ] && [ ! -e "$root/dependencies-installed" ]; then
+        cat "$scenario/dependencies-plan"
+      fi
+      exit 0
+    fi
+    if [ "$is_download_only" = 1 ]; then
+      reach dependencies-download
+      fail_if_told dependencies-download 100
+      mkdir -p "$DW_UPDATE_APT_ARCHIVES_DIR"
+      planned_installs | while read -r name; do
+        : > "$DW_UPDATE_APT_ARCHIVES_DIR/${name}_1.0_amd64.deb"
+      done
+      exit 0
+    fi
+    reach dependencies-install
+    fail_if_told dependencies-install 100
+    printf '%s\n' "$target" > "$root/dependencies-installed"
     ;;
   download)
     reach download
@@ -118,6 +174,7 @@ case "$verb" in
         if [ "$is_download_only" = 1 ]; then
           reach download-only
           fail_if_told download-only 100
+          fail_over_unmet_dependencies
           # apt keeps what it downloads, for the install that follows and for good.
           mkdir -p "$DW_UPDATE_APT_ARCHIVES_DIR"
           printf 'package %s\n' "$version" > "$DW_UPDATE_APT_ARCHIVES_DIR/imbue-doorway_${version}_amd64.deb"
@@ -125,6 +182,7 @@ case "$verb" in
         fi
         reach install
         fail_if_told install 100
+        fail_over_unmet_dependencies
         # An unpack that is cut short leaves dpkg holding the version from before, as one to install again.
         if [ -e "$scenario/unpack-is-cut-short" ]; then
           set_installed iHR "$(sed -n 2p "$root/installed")"

@@ -64,13 +64,26 @@ const MEMORY_MAX_MEBIBYTES = 384;
 // which this can be raised.
 const MAX_BODY_SIZE_MEBIBYTES = 16;
 
-// What the package depends on, which apt installs with it.
-// A dependency added here reaches a machine at its first install of the doorway alone: the installer installs
-// what the machine lacks from its own sources before it, but does nothing more on a machine that already runs
-// a self-updating doorway, and the updater installs a release from the doorway's own index alone. So an update
-// to a release that depends on something the machine does not hold fails as INSTALL_FAILED, and adding a
-// dependency needs the updater to install it from the machine's sources first.
+// What the package depends on: only what the doorway needs to run and Debian's stable release offers. The
+// installer and the updater have apt resolve these relations from the machine's own sources before the
+// doorway is installed, so a later release may add one or raise a version. What Debian does not offer goes
+// inside the package, and anything else a release wants changed on a machine is that release's own
+// maintenance step (README.md, "What a release may depend on"). A relation never has an upper bound: the
+// previous package is put back over whatever a newer one had upgraded.
 const DEBIAN_DEPENDENCIES = ['curl', 'ca-certificates', 'nftables'];
+
+// The packages no plan of apt's may remove for the doorway's sake, as the patterns of a shell `case`: the
+// container runtime, the SSH server and the kernel, without which a machine runs no workspace or cannot be
+// reached.
+const PACKAGES_A_MACHINE_CANNOT_LOSE = [
+  'docker-ce',
+  'docker-ce-cli',
+  'docker.io',
+  'containerd.io',
+  'containerd',
+  'openssh-server',
+  'linux-image-*',
+];
 
 const STATIC_CONTEXT = {
   package_name: PACKAGE_NAME,
@@ -110,8 +123,8 @@ const STATIC_CONTEXT = {
   device_announcement_interval_seconds: '30',
   max_body_size_bytes: String(MAX_BODY_SIZE_MEBIBYTES * 1024 * 1024),
   memory_max_mebibytes: String(MEMORY_MAX_MEBIBYTES),
-  debian_dependencies: DEBIAN_DEPENDENCIES.join(' '),
   debian_depends: DEBIAN_DEPENDENCIES.join(', '),
+  packages_a_machine_cannot_lose: PACKAGES_A_MACHINE_CANNOT_LOSE.join('|'),
   outcome_done: 'MNGR_LATCHKEY_OUTCOME=DONE',
   outcome_machine_newer: 'MNGR_LATCHKEY_OUTCOME=MACHINE_NEWER',
   outcome_repository_not_read: 'MNGR_LATCHKEY_OUTCOME=REPOSITORY_NOT_READ',

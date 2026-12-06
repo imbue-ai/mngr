@@ -11,7 +11,10 @@ import {
   MACHINE_POLICY_FORMAT_FILE,
   MALFORMED_POLICY_FORMAT_STAMPS,
   PACKAGE_DIRECTORY,
+  PACKAGES_NO_PLAN_MAY_REMOVE,
+  PLAN_THAT_INSTALLS,
   UNKNOWN_POLICY_FORMAT_STAMPS,
+  USUAL_DEPENDENCIES,
   installerOf,
   isProgramAvailable,
   readUsualPackage,
@@ -57,12 +60,27 @@ const REAL_DPKG = HAS_DPKG ? execFileSync('sh', ['-c', 'command -v dpkg']).toStr
  * holds the lock on the machine's lists, which apt does not wait for, and says so in English only under the C
  * locale. A read it is given a lists directory of its own for leaves there what apt leaves of a read over the
  * entry alone: one InRelease, of the suite the entry names, which names the suite a file says the index is of,
- * and that of the entry where no file says. apt-cache
- * lists the versions a file names, as the index of the repository would. flock finds the updater's lock held
+ * and that of the entry where no file says. A read that is given no lists directory is one of the machine's own
+ * sources, which fails only where a file says those cannot be read. apt-get plans what a file says it would do
+ * to give the doorway what it depends on, and nothing where no file says or once that was done. apt-cache
+ * lists the versions a file names, as the index of the repository would, and shows what the package of one of
+ * them depends on, as dpkg-deb shows it of a package that was uploaded. flock finds the updater's lock held
  * while a file says an update is under way.
  */
 const STAND_INS: Readonly<Record<string, string>> = {
   'apt-cache': `
+case " $* " in
+  *" show "*)
+    for shown; do :; done
+    printf 'Package: imbue-doorway\\nVersion: %s\\n' "\${shown#*=}"
+    if [ -e "$root/declared-relations" ]; then
+      cat "$root/declared-relations"
+    else
+      printf '%s\\n' 'Depends: ${USUAL_DEPENDENCIES}'
+    fi
+    exit 0
+    ;;
+esac
 if [ -e "$root/listed-versions" ]; then
   while read -r version; do
     printf ' imbue-doorway | %s | https://apt.imbuepackages.com/doorway/release stable/main amd64 Packages\\n' "$version"
@@ -83,8 +101,48 @@ keep_download() {
   mkdir -p "$root${APT_ARCHIVES_DIRECTORY}"
   : > "$root${APT_ARCHIVES_DIRECTORY}/imbue-doorway_${LISTED_VERSION}_amd64.deb"
 }
+planned_installs() {
+  if [ -e "$root/dependency-plan" ]; then
+    sed -n 's/^Inst \\([^ ]*\\).*$/\\1/p' "$root/dependency-plan"
+  fi
+}
 case " $* " in
+  *" satisfy "*)
+    refuse_over_unfinished_journal
+    case " $* " in
+      *" -s "*)
+        if [ -e "$root/dependencies-are-not-offered" ]; then
+          printf '%s\\n' 'E: Unable to correct problems, you have held broken packages.'
+          exit 100
+        fi
+        if [ -e "$root/dependency-plan" ] && [ ! -e "$root/dependencies-installed" ]; then
+          cat "$root/dependency-plan"
+        fi
+        exit 0
+        ;;
+    esac
+    if [ -e "$root/dependencies-cannot-be-installed" ]; then
+      printf '%s\\n' 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2
+      exit 100
+    fi
+    : > "$root/dependencies-installed"
+    mkdir -p "$root${APT_ARCHIVES_DIRECTORY}"
+    planned_installs | while read -r name; do
+      : > "$root${APT_ARCHIVES_DIRECTORY}/\${name}_1.0_amd64.deb"
+    done
+    ;;
   *" update "*)
+    case " $* " in
+      *" -o Dir::State::lists="*) ;;
+      *)
+        # A read of the machine's own sources.
+        if [ -e "$root/machine-lists-cannot-be-read" ]; then
+          printf '%s\\n' 'E: Failed to fetch the lists of a source of the machine' >&2
+          exit 100
+        fi
+        exit 0
+        ;;
+    esac
     if [ -e "$root/lists-are-locked-once" ]; then
       rm -f "$root/lists-are-locked-once"
       if [ "\${LC_ALL:-}" = C ]; then
@@ -154,8 +212,6 @@ case " $* " in
     case "$argument" in
       /*) ;;
       imbue-doorway|imbue-doorway=*) keep_download ;;
-      # A dependency of the doorway, from the machine's own sources.
-      *) exit 0 ;;
     esac
     printf 'ii ' > "$root/package-state"
     mkdir -p "$root${dirname(UPDATER_FILE)}"
@@ -183,16 +239,15 @@ if [ "$1" = --configure ]; then
   rm -f "$root/dpkg-journal-is-unfinished"
 fi
 `,
-  'dpkg-query': `
-for package; do :; done
-if [ "$package" != imbue-doorway ]; then
-  # One of the packages the doorway's depends on.
-  if [ -e "$root/dependency-missing" ]; then
-    exit 1
-  fi
-  printf 'ii '
-  exit 0
+  'dpkg-deb': `
+printf '%s\\n' 'Package: imbue-doorway' 'Version: ${UPLOADED_VERSION}'
+if [ -e "$root/declared-relations" ]; then
+  cat "$root/declared-relations"
+else
+  printf '%s\\n' 'Depends: ${USUAL_DEPENDENCIES}'
 fi
+`,
+  'dpkg-query': `
 if [ ! -e "$root/package-state" ]; then
   exit 1
 fi
@@ -289,7 +344,9 @@ function readCalls(machine: Machine): readonly string[] {
 
 /** What the installer ran that changes the machine, in order. */
 function readChanges(machine: Machine): readonly string[] {
-  return readCalls(machine).filter((call) => !/^(dpkg-query|apt-cache|dpkg --compare-versions|flock) /.test(call));
+  return readCalls(machine).filter(
+    (call) => !/^(dpkg-query|dpkg-deb|apt-cache|dpkg --compare-versions|flock) /.test(call)
+  );
 }
 
 /** Which of the entry and the two keys the machine holds. */
@@ -327,9 +384,16 @@ const REINSTALL_FROM_REPOSITORY = (machine: Machine): string =>
 const FETCH_LISTED = (machine: Machine, version: string): string =>
   `apt-get -o DPkg::Lock::Timeout=120 ${SCOPE(machine)} install -y --download-only --allow-downgrades imbue-doorway=${version}`;
 const INSTALL_LISTED = (machine: Machine, version: string): string => `${INSTALL_FROM_REPOSITORY(machine)}=${version}`;
-/** The read of the machine's own lists, and the install from them of what the doorway depends on and the machine lacks. */
-const READ_MACHINE_LISTS = 'apt-get -o DPkg::Lock::Timeout=120 update';
-const INSTALL_DEPENDENCIES = 'apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates nftables';
+/** The read of the machine's own lists, and apt's plan, from them, of what it would do to give the doorway what it depends on. */
+const READ_MACHINE_LISTS =
+  'apt-get -o DPkg::Lock::Timeout=120 update -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20';
+const PLAN_DEPENDENCIES = `apt-get -o DPkg::Lock::Timeout=120 satisfy -s --no-install-recommends -- ${USUAL_DEPENDENCIES}`;
+/** The install of that plan, with dpkg told what to do about a configuration file the machine changed, since it has nobody to ask. */
+const INSTALL_DEPENDENCIES =
+  'apt-get -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ' +
+  `satisfy -y --no-install-recommends -- ${USUAL_DEPENDENCIES}`;
+/** What every run that installs does first, on a machine that holds everything the doorway depends on. */
+const BEFORE_AN_INSTALL = [FINISH_PENDING, READ_MACHINE_LISTS, PLAN_DEPENDENCIES] as const;
 
 /** Have the index the stand-in for apt-get leaves name the suite given, whatever the entry names. */
 function serveIndexOfSuite(machine: Machine, suite: string): void {
@@ -362,7 +426,7 @@ describe('the installer of a machine', () => {
       );
       expect(existsSync(join(machine.root, DEV_KEYRING_FILE))).toBe(false);
       // Every read of an index names the doorway's entry as apt's only source.
-      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_FROM_REPOSITORY(machine)]);
     });
 
     it('leaves nothing of the doorway among the packages apt keeps once it has downloaded and installed one', () => {
@@ -421,7 +485,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         ENTRY_READ(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades ${localPackage}`,
       ]);
       expect(existsSync(localPackage)).toBe(false);
@@ -452,7 +516,7 @@ describe('the installer of a machine', () => {
 
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades ${localPackage}`,
       ]);
     });
@@ -499,46 +563,173 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([
         ENTRY_READ(machine),
         ENTRY_READ(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades ${localPackage}`,
       ]);
       expect(readTrusted(machine)).toEqual([APT_SOURCES_FILE, RELEASE_KEYRING_FILE]);
     });
 
-    it('reads the lists of every source first when a package the uploaded one depends on is missing', () => {
-      const machine = makeMachine();
-      writeFileSync(join(machine.root, 'dependency-missing'), '');
-      const localPackage = uploadPackage(machine);
+    it.each([
+      { from: 'a package that was uploaded', isUploaded: true },
+      { from: 'the repository', isUploaded: false },
+    ])(
+      "has apt install from the machine's own sources what the doorway depends on and the machine lacks, before it installs the doorway from $from",
+      ({ isUploaded }) => {
+        const machine = makeMachine();
+        writeFileSync(join(machine.root, 'dependency-plan'), PLAN_THAT_INSTALLS);
+        writeFileAt(join(machine.root, APT_ARCHIVES_DIRECTORY, 'another-package_1.0_amd64.deb'), '');
+        const localPackage = isUploaded ? uploadPackage(machine) : undefined;
 
-      const result = runInstaller(machine, { localPackage });
+        const result = runInstaller(machine, localPackage === undefined ? {} : { localPackage });
 
-      expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
-      expect(readChanges(machine)).toEqual([
-        ENTRY_READ(machine),
-        FINISH_PENDING,
-        READ_MACHINE_LISTS,
-        `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades ${localPackage}`,
+        expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
+        // What apt would do is said before it does it.
+        expect(result.stderr).toBe(
+          'what apt does to give the doorway what it depends on:\n' +
+            'Inst libnftables1 (1.1.3-1 Debian:13.8/stable [amd64])\n' +
+            'Inst nftables [1.0.6-2] (1.1.3-1 Debian:13.8/stable [amd64])\n'
+        );
+        expect(readChanges(machine)).toEqual([
+          localPackage === undefined ? SCOPED_UPDATE(machine) : ENTRY_READ(machine),
+          ...BEFORE_AN_INSTALL,
+          INSTALL_DEPENDENCIES,
+          localPackage === undefined
+            ? INSTALL_FROM_REPOSITORY(machine)
+            : `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades ${localPackage}`,
+        ]);
+        // Nothing of what was fetched for the doorway to depend on is left among the packages apt keeps.
+        expect(readdirSync(join(machine.root, APT_ARCHIVES_DIRECTORY))).toEqual(['another-package_1.0_amd64.deb']);
+      }
+    );
+
+    it('reads what the doorway depends on from the package that was uploaded, and from the index for the release it is given', () => {
+      const uploadedTo = makeMachine();
+      const localPackage = uploadPackage(uploadedTo);
+      const fromNamed = makeMachine();
+      writeFileSync(join(fromNamed.root, 'listed-versions'), `${LISTED_RELEASES.join('\n')}\n`);
+
+      runInstaller(uploadedTo, { localPackage });
+      runInstaller(fromNamed, { version: '0.1.0' });
+
+      expect(readCalls(uploadedTo).filter((call) => /^dpkg-deb | show /.test(call))).toEqual([
+        `dpkg-deb -f ${localPackage}`,
+      ]);
+      expect(readCalls(fromNamed).filter((call) => / show /.test(call))).toEqual([
+        `apt-cache ${SCOPE(fromNamed)} show imbue-doorway=0.1.0`,
       ]);
     });
 
-    it("reads the lists of every source too, after the repository's own, and installs from them what the doorway depends on and the machine lacks", () => {
+    it.skipIf(!HAS_DPKG)('reads what the doorway depends on from the index for the newest version it lists, where it is given no release', () => {
       const machine = makeMachine();
-      writeFileSync(join(machine.root, 'dependency-missing'), '');
+      writeFileSync(join(machine.root, 'listed-versions'), `${LISTED_RELEASES.join('\n')}\n`);
+
+      runInstaller(machine);
+
+      expect(readCalls(machine).filter((call) => / show /.test(call))).toEqual([
+        `apt-cache ${SCOPE(machine)} show imbue-doorway=0.2.0`,
+      ]);
+    });
+
+    it('gives apt both of the lists of relations a package declares, as one, with their versions', () => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'declared-relations'), 'Pre-Depends: dpkg (>= 1.19)\nDepends: curl, nftables (>= 1.1)\n');
 
       const result = runInstaller(machine);
 
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
-      // The install of the doorway reads its own index alone, which holds none of its dependencies.
+      expect(readChanges(machine)).toContain(
+        'apt-get -o DPkg::Lock::Timeout=120 satisfy -s --no-install-recommends -- dpkg (>= 1.19),curl, nftables (>= 1.1)'
+      );
+    });
+
+    it("asks apt for nothing of the machine's own sources for a package that depends on nothing", () => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'declared-relations'), '');
+
+      const result = runInstaller(machine);
+
+      expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
+    });
+
+    it("goes on with the lists the machine holds when one of its own sources cannot be read", () => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'machine-lists-cannot-be-read'), '');
+
+      const result = runInstaller(machine);
+
+      expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
+      expect(result.stderr).toContain("the machine's own package lists could not all be read");
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_FROM_REPOSITORY(machine)]);
+    });
+
+    it("installs nothing, and removes what was uploaded, when the machine's sources do not offer what the doorway depends on", () => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'dependencies-are-not-offered'), '');
+      const localPackage = uploadPackage(machine);
+
+      const result = runInstaller(machine, { localPackage });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('E: Unable to correct problems, you have held broken packages.');
+      expect(result.stderr).toContain(
+        `the machine's sources do not offer what the doorway depends on (${USUAL_DEPENDENCIES}), so nothing was installed`
+      );
+      expect(readChanges(machine)).toEqual([ENTRY_READ(machine), ...BEFORE_AN_INSTALL]);
+      expect(existsSync(localPackage)).toBe(false);
+    });
+
+    it('installs nothing when what the doorway depends on cannot be installed', () => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'dependency-plan'), PLAN_THAT_INSTALLS);
+      writeFileSync(join(machine.root, 'dependencies-cannot-be-installed'), '');
+
+      const result = runInstaller(machine);
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_DEPENDENCIES]);
+      expect(existsSync(join(machine.root, 'package-state'))).toBe(false);
+    });
+
+    it.each(PACKAGES_NO_PLAN_MAY_REMOVE)(
+      'refuses a plan that would remove %s, which the machine cannot lose, and installs nothing',
+      (name) => {
+        const machine = makeMachine();
+        writeFileSync(join(machine.root, 'dependency-plan'), `Remv ${name} [1.0]\n${PLAN_THAT_INSTALLS}`);
+
+        const result = runInstaller(machine);
+
+        expect(result.status).toBe(1);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toBe(
+          `giving the doorway what it depends on would remove ${name}, which the machine cannot lose, so nothing was installed\n`
+        );
+        expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL]);
+      }
+    );
+
+    it.each([
+      { what: 'another package', plan: 'Remv iptables [1.8.9-2]\n' },
+      // A package whose name only begins as that of one the machine cannot lose does.
+      { what: 'a package whose name begins as a kept one does', plan: 'Remv docker-ce-rootless-extras [5:29.6.2-1]\n' },
+    ])('carries out a plan that removes $what', ({ plan }) => {
+      const machine = makeMachine();
+      writeFileSync(join(machine.root, 'dependency-plan'), plan);
+
+      const result = runInstaller(machine);
+
+      expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
-        FINISH_PENDING,
-        READ_MACHINE_LISTS,
+        ...BEFORE_AN_INSTALL,
         INSTALL_DEPENDENCIES,
         INSTALL_FROM_REPOSITORY(machine),
       ]);
     });
 
-    it("reads the index into a lists directory of the doorway's own, which it makes for all to read, and none of the machine's", () => {
+    it("reads the index into a lists directory of the doorway's own, which it makes for all to read, and resolves the doorway from there alone", () => {
       const machine = makeMachine();
 
       const result = runInstaller(machine);
@@ -549,10 +740,11 @@ describe('the installer of a machine', () => {
       // The child apt downloads into is apt's to make and give to its download user.
       expect(existsSync(join(listsDirectory, 'partial'))).toBe(false);
       expect(readIndexFiles(machine)).toEqual(['apt.imbuepackages.com_doorway_release_dists_stable_InRelease']);
-      // Every apt that reads or resolves the doorway's package is given that directory.
-      for (const call of readCalls(machine).filter((line) => /^apt-(get|cache) .*(update|madison|imbue-doorway)/.test(line))) {
-        expect(call).toContain(`-o Dir::State::lists=${listsDirectory}`);
-      }
+      // Every apt that reads or resolves the doorway's package is given that directory. The one read that is not
+      // is of the machine's own sources, which is where what the doorway depends on comes from.
+      const calls = readCalls(machine).filter((line) => /^apt-(get|cache) .*(update|madison|imbue-doorway)/.test(line));
+      expect(calls.filter((call) => !call.includes(`-o Dir::State::lists=${listsDirectory}`))).toEqual([READ_MACHINE_LISTS]);
+      expect(calls).toContain(INSTALL_FROM_REPOSITORY(machine));
     });
 
     it('installs from an index of the suite the entry names, whichever that is', () => {
@@ -562,7 +754,7 @@ describe('the installer of a machine', () => {
 
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readIndexFiles(machine)).toEqual(['apt.imbuepackages.com_doorway_release_dists_alpha_InRelease']);
-      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_FROM_REPOSITORY(machine)]);
     });
 
     it.each([
@@ -597,7 +789,7 @@ describe('the installer of a machine', () => {
       const result = runInstaller(machine, { channel: 'alpha', version: '0.2.0' });
 
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
-      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_LISTED(machine, '0.2.0')]);
+      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_LISTED(machine, '0.2.0')]);
       expect(readCalls(machine)).toContain(LIST_INDEX(machine));
       // The entry stays on the suite it was written with: its workspace's first update rewrites it.
       expect(readFileSync(join(machine.root, APT_SOURCES_FILE), 'utf-8')).toContain('Suites: alpha\n');
@@ -612,7 +804,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         `${REINSTALL_FROM_REPOSITORY(machine)}=0.2.0`,
       ]);
     });
@@ -843,13 +1035,13 @@ describe('the installer of a machine', () => {
         expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
         expect(readChanges(machine)).toEqual([
           SCOPED_UPDATE(machine),
-          FINISH_PENDING,
+          ...BEFORE_AN_INSTALL,
           REINSTALL_FROM_REPOSITORY(machine),
         ]);
         expect(uploadedResult).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
         expect(readChanges(uploadedTo)).toEqual([
           ENTRY_READ(uploadedTo),
-          FINISH_PENDING,
+          ...BEFORE_AN_INSTALL,
           `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades --reinstall ${localPackage}`,
         ]);
       }
@@ -880,7 +1072,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         REINSTALL_FROM_REPOSITORY(machine),
       ]);
     });
@@ -896,7 +1088,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         ENTRY_READ(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades --reinstall ${localPackage}`,
       ]);
     });
@@ -911,7 +1103,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         FETCH_LISTED(machine, LISTED_VERSION),
         'dpkg --purge imbue-doorway',
         INSTALL_LISTED(machine, LISTED_VERSION),
@@ -932,7 +1124,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         FETCH_LISTED(machine, '0.2.0'),
         'dpkg --purge imbue-doorway',
         INSTALL_LISTED(machine, '0.2.0'),
@@ -962,7 +1154,7 @@ describe('the installer of a machine', () => {
 
       expect(readChanges(machine)).toEqual([
         ENTRY_READ(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         'dpkg --purge imbue-doorway',
         `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades ${localPackage}`,
       ]);
@@ -999,7 +1191,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         FETCH_LISTED(machine, LISTED_VERSION),
         'dpkg --purge imbue-doorway',
         INSTALL_LISTED(machine, LISTED_VERSION),
@@ -1019,13 +1211,13 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(machine)).toEqual([
         SCOPED_UPDATE(machine),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         REINSTALL_FROM_REPOSITORY(machine),
       ]);
       expect(uploadedResult).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readChanges(uploadedTo)).toEqual([
         ENTRY_READ(uploadedTo),
-        FINISH_PENDING,
+        ...BEFORE_AN_INSTALL,
         `apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades --reinstall ${localPackage}`,
       ]);
     });
@@ -1038,7 +1230,7 @@ describe('the installer of a machine', () => {
         const result = runInstaller(machine, { repository: 'dev' });
 
         expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
-        expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
+        expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_FROM_REPOSITORY(machine)]);
         expect(existsSync(join(machine.root, APT_SOURCES_FILE))).toBe(true);
         expect(existsSync(join(machine.root, DEV_KEYRING_FILE))).toBe(true);
       }

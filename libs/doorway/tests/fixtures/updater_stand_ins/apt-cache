@@ -1,16 +1,33 @@
 #!/bin/sh
-# Stands in for apt-cache under the updater's tests: lists the versions the scenario's index holds.
+# Stands in for apt-cache under the updater's tests: lists the versions the scenario's index holds, and shows
+# what the package of one of them depends on, which is what the scenario says and three packages where it says
+# nothing.
 . "$(dirname "$0")/stand_in_lib.sh"
 record "apt-cache $*"
 
-# What follows the options is the one thing it is asked: to list a package's versions.
+# What follows the options is the one thing it is asked.
 while [ "$1" = -o ]; do
   shift 2
 done
-if [ "$1" != madison ]; then
-  printf '%s\n' "the stand-in for apt-cache knows no $1" >&2
-  exit 64
-fi
-while read -r version; do
-  printf '%s\n' " $2 | $version | https://apt.imbuepackages.com/doorway/release stable/main amd64 Packages"
-done < "$scenario/index"
+case "$1" in
+  madison)
+    while read -r version; do
+      printf '%s\n' " $2 | $version | https://apt.imbuepackages.com/doorway/release stable/main amd64 Packages"
+    done < "$scenario/index"
+    ;;
+  show)
+    reach dependencies
+    fail_if_told dependencies 100
+    printf 'Package: %s\nVersion: %s\nArchitecture: amd64\n' "${2%%=*}" "${2#*=}"
+    if [ -e "$scenario/dependencies" ]; then
+      cat "$scenario/dependencies"
+    else
+      printf '%s\n' 'Depends: curl, ca-certificates, nftables'
+    fi
+    printf '%s\n' 'Description: the doorway'
+    ;;
+  *)
+    printf '%s\n' "the stand-in for apt-cache knows no $1" >&2
+    exit 64
+    ;;
+esac

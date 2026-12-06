@@ -441,6 +441,22 @@ describe('the package of a machine', () => {
     }
   });
 
+  it('depends on nothing by an upper bound, since the previous package is put back over whatever a newer one upgraded', () => {
+    const control = textOf(readUsualPackage().controlFiles, './control');
+
+    const relations = control
+      .split('\n')
+      .filter((line) => /^(Pre-Depends|Depends):/.test(line))
+      .flatMap((line) => line.slice(line.indexOf(':') + 1).split(/[,|]/))
+      .map((relation) => relation.trim());
+
+    expect(relations).not.toEqual([]);
+    for (const relation of relations) {
+      // A bare name, or a name with a lower bound: never `<<`, `<=` or `=`.
+      expect(relation).toMatch(/^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?( \((>=|>>) [^()\s]+\))?$/);
+    }
+  });
+
   it('is installed over no policy in a format its doorway does not know', () => {
     const { built, controlFiles } = readUsualPackage();
 

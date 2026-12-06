@@ -273,11 +273,30 @@ _dw_apt_get_scoped() {
     -o "Dir::State::lists=$_dw_lists_dir" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "$@"
 }
 
+_dw_apt_cache_scoped() {
+  apt-cache -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
+    -o "Dir::State::lists=$_dw_lists_dir" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "$@"
+}
+
 # The versions of the doorway the index that was read lists, one to a line.
 _dw_listed_versions() {
-  apt-cache -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
-    -o "Dir::State::lists=$_dw_lists_dir" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
-    madison '{{ package_name }}' 2>/dev/null | cut -d'|' -f2 | tr -d ' '
+  _dw_apt_cache_scoped madison '{{ package_name }}' 2>/dev/null | cut -d'|' -f2 | tr -d ' '
+}
+
+_dw_newest_listed_version() {
+  _dw_newest=''
+  for _dw_listed in $(_dw_listed_versions); do
+    if [ -z "$_dw_newest" ] || dpkg --compare-versions "$_dw_listed" gt "$_dw_newest"; then
+      _dw_newest="$_dw_listed"
+    fi
+  done
+  printf '%s' "$_dw_newest"
+}
+
+# The relations a package declares, from what is printed of it: its
+# Pre-Depends and its Depends as one list.
+_dw_declared_relations() {
+  sed -n 's/^\(Pre-\)\{0,1\}Depends:[[:space:]]*//p' | paste -s -d , -
 }
 
 # Whether the read left an index of the suite given in the doorway's lists.
@@ -407,24 +426,68 @@ fi
 # way of the doorway's own.
 dpkg --configure -a || printf '%s\n' 'dpkg could not finish what it was left in the middle of' >&2
 
-# The package's dependencies come from the sources the machine already has,
-# whether the package was uploaded or comes from the repository. A machine
-# that lacks one may hold no list of what those sources offer, as an image
-# whose lists were removed does, so its lists are read first. apt takes the
-# dependencies of an uploaded package from them itself; the install from the
-# repository reads the doorway's own index alone, so a dependency the machine
-# lacks is installed from them before it.
-_dw_missing_dependencies=''
-for _dw_dependency in {{ debian_dependencies }}; do
-  if [ "$(dpkg-query -W -f '${db:Status-Abbrev}' "$_dw_dependency" 2>/dev/null | cut -c1-2)" != ii ]; then
-    _dw_missing_dependencies="$_dw_missing_dependencies $_dw_dependency"
+# What the doorway depends on comes from the sources the machine already has,
+# whether the package was uploaded or comes from the repository: the install
+# from the repository reads the doorway's own index alone, which lists nothing
+# else. So apt is given the relations the package declares, and works out from
+# the machine's own sources what is missing and what is too old, before the
+# doorway is installed. Those sources' lists are read first, since a machine
+# may hold none, as an image whose lists were removed does, or old ones. A
+# source that cannot be read does not stop the run: apt resolves from the
+# lists the machine holds.
+_dw_dependencies=''
+if [ -n "$_dw_local_package" ]; then
+  _dw_declared="$(dpkg-deb -f "$_dw_local_package")" || _dw_stop 1
+  _dw_dependencies="$(printf '%s\n' "$_dw_declared" | _dw_declared_relations)"
+else
+  _dw_version_to_install="$_dw_version"
+  if [ -z "$_dw_version_to_install" ]; then
+    _dw_version_to_install="$(_dw_newest_listed_version)"
   fi
-done
-if [ -n "$_dw_missing_dependencies" ]; then
-  _dw_apt_get_update || _dw_stop 1
-  if [ -z "$_dw_local_package" ]; then
-    # shellcheck disable=SC2086
-    _dw_apt_get install -y $_dw_missing_dependencies || _dw_stop 1
+  # An index that lists no version has nothing to read them from, and the
+  # install below says so.
+  if [ -n "$_dw_version_to_install" ]; then
+    _dw_declared="$(_dw_apt_cache_scoped show "{{ package_name }}=$_dw_version_to_install")"
+    _dw_dependencies="$(printf '%s\n' "$_dw_declared" | _dw_declared_relations)"
+  fi
+fi
+if [ -n "$_dw_dependencies" ]; then
+  _dw_apt_get_update -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
+    || printf '%s\n' "the machine's own package lists could not all be read, so what the doorway depends on is looked for in the lists it holds" >&2
+  _dw_plan_status=0
+  _dw_plan="$(_dw_apt_get satisfy -s --no-install-recommends -- "$_dw_dependencies" 2>&1)" || _dw_plan_status=$?
+  if [ "$_dw_plan_status" != 0 ]; then
+    printf '%s\n' "$_dw_plan" >&2
+    printf '%s\n' "the machine's sources do not offer what the doorway depends on ($_dw_dependencies), so nothing was installed" >&2
+    _dw_stop 1
+  fi
+  _dw_planned_changes="$(printf '%s\n' "$_dw_plan" | grep -e '^Inst ' -e '^Remv ' || true)"
+  if [ -n "$_dw_planned_changes" ]; then
+    # A machine that lost its container runtime, its SSH server or its kernel
+    # runs no workspace or cannot be reached, so no plan removes one of them.
+    _dw_refused="$(printf '%s\n' "$_dw_planned_changes" | sed -n 's/^Remv \([^ :]*\).*$/\1/p' \
+      | while IFS= read -r _dw_removed; do
+        case "$_dw_removed" in
+          {{ packages_a_machine_cannot_lose }}) printf '%s\n' "$_dw_removed" ;;
+        esac
+      done | paste -s -d ' ' -)"
+    if [ -n "$_dw_refused" ]; then
+      printf '%s\n' "giving the doorway what it depends on would remove $_dw_refused, which the machine cannot lose, so nothing was installed" >&2
+      _dw_stop 1
+    fi
+    printf '%s\n' 'what apt does to give the doorway what it depends on:' "$_dw_planned_changes" >&2
+    # dpkg has no terminal to ask at, and fails an upgrade at the question of
+    # a configuration file the machine changed. It is told to keep such a
+    # file, and to take the package's own where the machine changed nothing.
+    _dw_apt_get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+      satisfy -y --no-install-recommends -- "$_dw_dependencies" || _dw_stop 1
+    # apt never removes a package it downloaded.
+    for _dw_fetched in $(printf '%s\n' "$_dw_planned_changes" | sed -n 's/^Inst \([^ :]*\).*$/\1/p'); do
+      case "$_dw_fetched" in
+        *[!a-z0-9+.-]*) ;;
+        *) rm -f /var/cache/apt/archives/"$_dw_fetched"_*.deb ;;
+      esac
+    done
   fi
 fi
 
@@ -449,15 +512,6 @@ fi
 # run here, with the doorway the machine has still running. apt is told which
 # version, since that package's own sorts after every build of this one, and
 # apt would take the machine for up to date and fetch nothing.
-_dw_newest_listed_version() {
-  _dw_newest=''
-  for _dw_listed in $(_dw_listed_versions); do
-    if [ -z "$_dw_newest" ] || dpkg --compare-versions "$_dw_listed" gt "$_dw_newest"; then
-      _dw_newest="$_dw_listed"
-    fi
-  done
-  printf '%s' "$_dw_newest"
-}
 _dw_package_to_install='{{ package_name }}'
 if [ -n "$_dw_version" ]; then
   _dw_package_to_install="{{ package_name }}=$_dw_version"

@@ -36,7 +36,7 @@ from imbue.minds.desktop_client.workspace_color import WORKSPACE_PALETTE
 _LIFECYCLE_DIR: Final[Path] = (
     Path(__file__).resolve().parents[2] / "frontend" / "src" / "platform" / "web" / "lifecycle"
 )
-_CREATION_PATH: Final[Path] = _LIFECYCLE_DIR / "creation.ts"
+_NEAREST_REGION_PATH: Final[Path] = _LIFECYCLE_DIR / "nearestRegion.ts"
 _CREATE_COLOR_PATH: Final[Path] = _LIFECYCLE_DIR / "createColor.ts"
 _DUPLICATE_NAME_PATH: Final[Path] = _LIFECYCLE_DIR / "duplicateName.ts"
 _WORKSPACE_ROUTES_PATH: Final[Path] = _LIFECYCLE_DIR.parents[1] / "workspace" / "routes.ts"
@@ -71,7 +71,14 @@ def _only_capture(path: Path, pattern: str) -> str:
 
 
 def test_the_web_create_form_offers_the_regions_the_desktop_offers_for_imbue_cloud() -> None:
-    front_end_regions = _string_array(_CREATION_PATH, "IMBUE_CLOUD_REGIONS")
+    # The front end writes each region once, as a named constant, and lists the constants.
+    region_by_constant = dict(
+        re.findall(r'^export const (\w+_REGION) = "([^"]+)";$', _NEAREST_REGION_PATH.read_text(), re.MULTILINE)
+    )
+    listed_constants = _items_of(
+        _only_capture(_NEAREST_REGION_PATH, r"^export const IMBUE_CLOUD_REGIONS: readonly string\[\] = \[([^\]]*)\];$")
+    )
+    front_end_regions = [region_by_constant[constant] for constant in listed_constants]
 
     assert front_end_regions == list(known_regions_for_provider(IMBUE_CLOUD_PROVIDER_KEY))
 

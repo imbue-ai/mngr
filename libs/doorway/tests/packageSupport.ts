@@ -45,6 +45,25 @@ export const UNKNOWN_POLICY_FORMAT_STAMPS: readonly string[] = [
 /** Stamps that are no whole number. */
 export const MALFORMED_POLICY_FORMAT_STAMPS: readonly string[] = ['two\n', '1.5\n', '-1\n', '1 2\n', ' \n'];
 
+/** What the stand-ins for apt say the doorway's package depends on, where a test says nothing else. */
+export const USUAL_DEPENDENCIES = 'curl, ca-certificates, nftables';
+/** A plan of apt's that installs one package the doorway depends on and upgrades another. */
+export const PLAN_THAT_INSTALLS =
+  'Inst libnftables1 (1.1.3-1 Debian:13.8/stable [amd64])\n' +
+  'Inst nftables [1.0.6-2] (1.1.3-1 Debian:13.8/stable [amd64])\n' +
+  'Conf libnftables1 (1.1.3-1 Debian:13.8/stable [amd64])\n' +
+  'Conf nftables (1.1.3-1 Debian:13.8/stable [amd64])\n';
+/** A package of each name the installer and the updater let no plan of apt's remove. */
+export const PACKAGES_NO_PLAN_MAY_REMOVE: readonly string[] = [
+  'docker-ce',
+  'docker-ce-cli',
+  'docker.io',
+  'containerd.io',
+  'containerd',
+  'openssh-server',
+  'linux-image-cloud-amd64',
+];
+
 export interface Pins {
   readonly node: { readonly version: string; readonly builds: readonly { platform: string; sha256: string }[] };
   readonly curl_shims: {

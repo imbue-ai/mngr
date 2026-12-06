@@ -39,12 +39,17 @@ DW_PACKAGE='{{ package_name }}'
 : "${DW_UPDATE_DPKG_QUERY:=dpkg-query}"
 : "${DW_UPDATE_FLOCK:=flock}"
 : "${DW_UPDATE_SYNC:=sync}"
+: "${DW_UPDATE_TIMEOUT:=timeout}"
 : "${DW_UPDATE_SH:=/bin/sh}"
 # How long a doorway that was just installed is given to say it is up.
 : "${DW_UPDATE_VERIFY_SECONDS:=60}"
 # How long dpkg's lock and the one on apt's lists are waited for, so that a run
 # that meets the machine's own unattended upgrade waits for it.
 : "${DW_UPDATE_DPKG_LOCK_SECONDS:=120}"
+# How long the read of the machine's own sources, and the download of what the
+# doorway depends on, are each given. The workspace's update waits ten minutes
+# for a run, and neither is the doorway's own to wait longer for.
+: "${DW_UPDATE_NETWORK_SECONDS:=120}"
 : "${DW_UPDATE_POLL_SECONDS:=1}"
 
 DW_STATE_FILE="$DW_UPDATE_STATE_DIR/state.json"
@@ -56,6 +61,9 @@ DW_LOG_FILE="$DW_UPDATE_STATE_DIR/last.log"
 # run that is taken up again after that install can no longer read.
 DW_HEALTH_BEFORE_FILE="$DW_UPDATE_STATE_DIR/health-before"
 DW_COMMAND_OUTPUT_FILE="$DW_UPDATE_STATE_DIR/command-output"
+# The packages the run had apt fetch for what the doorway depends on, one to a
+# line, whose downloads are removed when the run ends.
+DW_DEPENDENCY_PACKAGES_FILE="$DW_UPDATE_STATE_DIR/dependency-packages"
 DW_LOCK_FILE="$DW_UPDATE_STATE_DIR/lock"
 
 case "${1:-}" in
@@ -251,12 +259,28 @@ dw_apt_get() {
   "$DW_UPDATE_APT_GET" -o "DPkg::Lock::Timeout=$DW_UPDATE_DPKG_LOCK_SECONDS" -o Dpkg::Use-Pty=0 "$@" 9>&-
 }
 
+# apt, ended after $1 seconds. Only for what reads or downloads and changes no
+# package, which an end part of the way leaves nothing of. timeout runs a
+# program, and no function of this one.
+dw_apt_get_for() {
+  _dw_seconds="$1"
+  shift
+  "$DW_UPDATE_TIMEOUT" "$_dw_seconds" "$DW_UPDATE_APT_GET" \
+    -o "DPkg::Lock::Timeout=$DW_UPDATE_DPKG_LOCK_SECONDS" -o Dpkg::Use-Pty=0 "$@" 9>&-
+}
+
 # apt over the doorway's entry as its only source and the doorway's own lists
 # directory, which is where the entry's index is read to and the one place the
 # doorway's package is resolved from. No cache is kept of it, which would be a
 # cache of the machine's packages without the rest of them.
 dw_apt_get_scoped() {
   dw_apt_get -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
+    -o "Dir::State::lists=$DW_UPDATE_APT_LISTS_DIR" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "$@"
+}
+
+dw_apt_cache_scoped() {
+  "$DW_UPDATE_APT_CACHE" \
+    -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
     -o "Dir::State::lists=$DW_UPDATE_APT_LISTS_DIR" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "$@"
 }
 
@@ -302,10 +326,7 @@ dw_set_suite() {
 
 # The versions of the doorway the channel's index lists, one to a line.
 dw_index_versions() {
-  "$DW_UPDATE_APT_CACHE" \
-    -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
-    -o "Dir::State::lists=$DW_UPDATE_APT_LISTS_DIR" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
-    madison "$DW_PACKAGE" 2>/dev/null | while IFS='|' read -r _dw_name _dw_listed _dw_rest; do
+  dw_apt_cache_scoped madison "$DW_PACKAGE" 2>/dev/null | while IFS='|' read -r _dw_name _dw_listed _dw_rest; do
     _dw_listed="$(printf '%s' "$_dw_listed" | tr -d ' ')"
     if dw_is_version "$_dw_listed"; then
       printf '%s\n' "$_dw_listed"
@@ -313,22 +334,27 @@ dw_index_versions() {
   done
 }
 
-# Read the index of the doorway's entry into the doorway's own lists directory.
-# apt removes from that directory what the read did not fetch, so it holds the
-# entry's index alone, of the suite the entry names now. apt waits for dpkg's
-# lock and for no other: a read that meets another over the lists is made
-# again for as long as apt would wait for dpkg's.
-dw_read_index() {
+# Run the read of apt's lists that the arguments are, with its output kept.
+# apt waits for dpkg's lock and for no other: a read that meets another over
+# the lists is made again for as long as apt would wait for dpkg's.
+dw_read_lists() {
   _dw_deadline=$(( $(date +%s) + DW_UPDATE_DPKG_LOCK_SECONDS ))
   while :; do
-    if dw_run_kept dw_apt_get_scoped update -o APT::Update::Error-Mode=any \
-      -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20; then
+    if dw_run_kept "$@"; then
       return 0
     fi
     grep -q -e 'Could not get lock' -e 'Unable to lock directory' "$DW_COMMAND_OUTPUT_FILE" || return 1
     [ "$(date +%s)" -lt "$_dw_deadline" ] || return 1
     sleep "$DW_UPDATE_POLL_SECONDS"
   done
+}
+
+# Read the index of the doorway's entry into the doorway's own lists directory.
+# apt removes from that directory what the read did not fetch, so it holds the
+# entry's index alone, of the suite the entry names now.
+dw_read_index() {
+  dw_read_lists dw_apt_get_scoped update -o APT::Update::Error-Mode=any \
+    -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
 }
 
 # The suite the index that was read names, from the one InRelease file of the
@@ -407,8 +433,18 @@ dw_finish() {
   dw_read_installed
   dw_save_state
   rm -f "$DW_UNFINISHED_FILE" "$DW_HEALTH_BEFORE_FILE" "$DW_COMMAND_OUTPUT_FILE"
-  # apt never removes a package it downloaded, and each is tens of megabytes.
+  # apt never removes a package it downloaded, and the doorway's is tens of
+  # megabytes. What it fetched for the doorway to depend on goes with it.
   rm -f "$DW_UPDATE_APT_ARCHIVES_DIR/${DW_PACKAGE}_"*.deb
+  if [ -f "$DW_DEPENDENCY_PACKAGES_FILE" ]; then
+    while IFS= read -r _dw_fetched; do
+      case "$_dw_fetched" in
+        ''|*[!a-z0-9+.-]*) ;;
+        *) rm -f "$DW_UPDATE_APT_ARCHIVES_DIR/${_dw_fetched}_"*.deb ;;
+      esac
+    done < "$DW_DEPENDENCY_PACKAGES_FILE"
+    rm -f "$DW_DEPENDENCY_PACKAGES_FILE"
+  fi
   dw_note "the update to $R_TARGET ended as $R_OUTCOME${R_REASON:+ ($R_REASON)}"
   dw_note "the update to $R_TARGET ended as $R_OUTCOME${R_REASON:+ ($R_REASON)}" >&3
   [ "$R_OUTCOME" = UPDATED ] || exit 1
@@ -474,6 +510,85 @@ dw_record_health_before() {
 
 dw_health_before() {
   cat "$DW_HEALTH_BEFORE_FILE" 2>/dev/null || true
+}
+
+# What the package of the version $1 depends on, as the index that was read
+# says: its Pre-Depends and its Depends as one list of relations, and nothing
+# for a package that depends on nothing.
+dw_index_dependencies() {
+  _dw_shown="$(dw_apt_cache_scoped show "$DW_PACKAGE=$1" 2>/dev/null)" || return 1
+  printf '%s\n' "$_dw_shown" | grep -q "^Package: $DW_PACKAGE\$" || return 1
+  printf '%s\n' "$_dw_shown" | sed -n 's/^\(Pre-\)\{0,1\}Depends:[[:space:]]*//p' | paste -s -d , -
+}
+
+# Read the machine's own sources again, which is where what the doorway
+# depends on comes from. A source that cannot be read, as one the machine's
+# owner added and that is gone, does not stop the run: apt resolves from the
+# lists the machine holds.
+dw_refresh_machine_lists() {
+  if ! dw_read_lists dw_apt_get_for "$DW_UPDATE_NETWORK_SECONDS" update \
+    -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20; then
+    dw_note "the machine's own package lists could not all be read, so what the doorway depends on is looked for in the lists it holds"
+  fi
+}
+
+# The packages the plan apt last printed would install or upgrade, one to a line.
+dw_planned_installs() {
+  sed -n 's/^Inst \([^ :]*\).*$/\1/p' "$DW_COMMAND_OUTPUT_FILE"
+}
+
+# The packages the plan apt last printed would remove that a machine cannot
+# lose and still run its workspace or be reached: the container runtime, the
+# SSH server and the kernel.
+dw_planned_removals_the_machine_cannot_lose() {
+  sed -n 's/^Remv \([^ :]*\).*$/\1/p' "$DW_COMMAND_OUTPUT_FILE" | while IFS= read -r _dw_removed; do
+    case "$_dw_removed" in
+      {{ packages_a_machine_cannot_lose }}) printf '%s\n' "$_dw_removed" ;;
+    esac
+  done
+}
+
+# Have the machine hold what the version asked for depends on, before that
+# version's package is downloaded: apt resolves what a package depends on
+# before it downloads it, and resolves the doorway from its own index alone,
+# which lists nothing else. apt works out from the machine's own sources what
+# is missing and what is too old, and what it would do is printed to the log
+# before it does it. A plan that cannot be made, or that would remove what the
+# machine cannot lose, ends the run with the doorway as it was.
+dw_install_dependencies() {
+  if ! _dw_dependencies="$(dw_index_dependencies "$R_TARGET")"; then
+    dw_note "what $R_TARGET depends on could not be read from the index, so nothing is installed"
+    dw_finish FAILED INSTALL_FAILED
+  fi
+  [ -n "$_dw_dependencies" ] || return 0
+  dw_refresh_machine_lists
+  if ! dw_run_kept dw_apt_get satisfy -s --no-install-recommends -- "$_dw_dependencies"; then
+    dw_note "the machine's sources do not offer what $R_TARGET depends on ($_dw_dependencies), so nothing is installed"
+    dw_finish FAILED INSTALL_FAILED
+  fi
+  _dw_refused="$(dw_planned_removals_the_machine_cannot_lose | paste -s -d ' ' -)"
+  if [ -n "$_dw_refused" ]; then
+    dw_note "giving $R_TARGET what it depends on would remove $_dw_refused, which the machine cannot lose, so nothing is installed"
+    dw_finish FAILED INSTALL_FAILED
+  fi
+  grep -q -e '^Inst ' -e '^Remv ' "$DW_COMMAND_OUTPUT_FILE" || return 0
+  dw_note "installing what $R_TARGET depends on"
+  # Added to what a run that was cut short had planned: a run that is taken up
+  # plans only what is left, and the downloads of both are removed at its end.
+  dw_planned_installs >> "$DW_DEPENDENCY_PACKAGES_FILE" || dw_note "$DW_DEPENDENCY_PACKAGES_FILE could not be written"
+  if ! dw_run_kept dw_apt_get_for "$DW_UPDATE_NETWORK_SECONDS" satisfy -y --download-only --no-install-recommends \
+    -- "$_dw_dependencies"; then
+    dw_note "what $R_TARGET depends on could not be downloaded, so nothing is installed"
+    dw_finish FAILED INSTALL_FAILED
+  fi
+  # dpkg has no terminal to ask at, and fails an upgrade at the question of a
+  # configuration file the machine changed. It is told to keep such a file,
+  # and to take the package's own where the machine changed nothing.
+  if ! dw_run_kept dw_apt_get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+    satisfy -y --no-install-recommends -- "$_dw_dependencies"; then
+    dw_note "what $R_TARGET depends on could not be installed, and the doorway is as it was"
+    dw_finish FAILED INSTALL_FAILED
+  fi
 }
 
 # Install the copy that was kept of the previous package, and no other: apt
@@ -614,21 +729,22 @@ DOORWAY_UPDATE_VERSION=$_dw_version"
     dw_finish FAILED NOT_NEWER
   fi
 
-  if ! dw_run_kept dw_apt_get_scoped install -y --download-only "$DW_PACKAGE=$R_TARGET"; then
-    dw_finish FAILED "$(dw_failure_reason INSTALL_FAILED)"
-  fi
   dw_keep_way_back
   dw_record_health_before
 
   S_ACTIVITY=INSTALLING
   dw_save_state
-  # The install resolves the doorway from the index that was read, and its
-  # dependencies from what the machine has installed: the doorway it replaces
-  # brought them.
+  dw_install_dependencies
+  # apt resolves the doorway from the index that was read, before it downloads
+  # the package as before it installs it, and finds what it depends on
+  # installed.
+  if ! dw_run_kept dw_apt_get_scoped install -y --download-only "$DW_PACKAGE=$R_TARGET"; then
+    dw_finish FAILED "$(dw_failure_reason INSTALL_FAILED)"
+  fi
   if ! dw_apt_get_scoped install -y "$DW_PACKAGE=$R_TARGET"; then
     dw_read_installed
     if dw_is_installed_whole "$R_FROM"; then
-      dw_note "the install failed before it changed anything, and $R_FROM is still installed"
+      dw_note "the install of $R_TARGET failed before it unpacked anything, and $R_FROM is still installed"
       dw_finish FAILED INSTALL_FAILED
     fi
     # apt fails for any package of the machine that dpkg could not configure,

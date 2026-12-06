@@ -991,7 +991,7 @@ The tab runs each operation itself (`runningOperation.ts`), so an operation goes
 | `duplicateName.ts` | The host name a name makes, and the check of a new name against the account's other workspaces and machines, before a create and a rename |
 | `workspaces.ts` | Start, stop, restart (a stop, then a start once the connector says the machine has stopped) and destroy, and what is recorded about a workspace |
 | `recovery.ts` | What is wrong with a workspace that does not answer, in the shape the recovery page reads, and the start or restart that fixes it |
-| `machines.ts`, `createColor.ts`, `failures.ts` | The connector's machine routes the web alone calls (beside the connector client's `machines` group), the colour a create suggests, and a failure in the shape the pages read, a refused resize among them |
+| `machines.ts`, `createColor.ts`, `nearestRegion.ts`, `failures.ts` | The connector's machine routes the web alone calls (beside the connector client's `machines` group), the colour a create suggests, the regions the create form offers and the one it suggests, which is the nearest to the browser's timezone, and a failure in the shape the pages read, a refused resize among them |
 
 **A create.**
 The tab checks that the data key it holds is still the account's, since what is sealed under any other is lost: a master password set elsewhere makes a new data key, and the create then ends as failed with nothing claimed.

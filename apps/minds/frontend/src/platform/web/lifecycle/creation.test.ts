@@ -1182,6 +1182,29 @@ describe("claimFailureOf", () => {
 });
 
 describe("what the create form may offer", () => {
+  it.each([
+    { timezone: "America/Los_Angeles", region: "US-WEST-OR" },
+    { timezone: "America/New_York", region: "US-EAST-VA" },
+    { timezone: null, region: "US-EAST-VA" },
+  ])(
+    "suggests the region nearest a browser in $timezone",
+    async ({ timezone, region }) => {
+      const world = new World();
+      world.browserTimezone = timezone;
+      const tab = world.openTab();
+
+      const options = await tab.lifecycle.creation.formOptions(
+        OWNER_USER_ID,
+        true,
+      );
+
+      expect(options).toMatchObject({
+        ok: true,
+        body: { region_selected_by_launch_mode: { IMBUE_CLOUD: region } },
+      });
+    },
+  );
+
   it("is a name and a region on Imbue Cloud, with Imbue Cloud backups", async () => {
     const world = new World();
     const tab = world.openTab();
