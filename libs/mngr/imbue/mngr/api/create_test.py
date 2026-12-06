@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -9,6 +10,10 @@ from pydantic import Field
 
 from imbue.mngr import hookimpl
 from imbue.mngr.agents.base_agent import SendKeysAgent
+from imbue.mngr.agents.default_plugins.headless_command_agent import HeadlessCommand
+from imbue.mngr.agents.default_plugins.headless_command_agent import HeadlessCommandConfig
+from imbue.mngr.api.activity_events import AGENT_STARTED_EVENT_TYPE
+from imbue.mngr.api.activity_events import get_activity_events_path
 from imbue.mngr.api.create import _create_new_host
 from imbue.mngr.api.create import _generate_unique_host_name
 from imbue.mngr.api.create import _run_post_host_create_commands
@@ -594,6 +599,89 @@ def test_validate_session_adoption_allows_adopt_with_clone_source(
     )
 
 
+def _read_started_agent_ids(host: OnlineHostInterface) -> list[str]:
+    """The agent ids named by the host's ``agent_started`` activity events, in order."""
+    events_path = get_activity_events_path(host.host_dir)
+    if not events_path.exists():
+        return []
+    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    return [event["agent_id"] for event in events if event["type"] == AGENT_STARTED_EVENT_TYPE]
+
+
+class _StartedAgentsAtSendAgent(SendKeysAgent[AgentTypeConfig]):
+    """Agent that takes its initial message by noting which agents the host's activity events had named as started."""
+
+    started_agent_ids_at_send: list[str] = Field(default_factory=list)
+
+    def send_message(self, message: str) -> None:
+        self.started_agent_ids_at_send.extend(_read_started_agent_ids(self.host))
+
+
+@pytest.mark.tmux
+def test_create_records_the_agent_started_once_up_and_before_the_initial_message(
+    local_provider: LocalProviderInstance,
+    temp_mngr_ctx: MngrContext,
+    temp_work_dir: Path,
+) -> None:
+    """A running observe re-reads the host on this event, replacing any read taken while the agent was starting."""
+    register_agent_class("started-at-send", _StartedAgentsAtSendAgent)
+    register_agent_config("started-at-send", AgentTypeConfig)
+    host = local_provider.create_host(HostName(LOCAL_HOST_NAME))
+    assert isinstance(host, Host)
+    agent_name = AgentName("started-agent")
+
+    with tmux_session_cleanup(f"{temp_mngr_ctx.config.prefix}{agent_name}"):
+        result = create(
+            source_location=HostLocation(host=host, path=temp_work_dir),
+            target_host=host,
+            agent_options=CreateAgentOptions(
+                name=agent_name,
+                agent_type=AgentTypeName("started-at-send"),
+                command=CommandString("sleep 60"),
+                transfer_mode=TransferMode.NONE,
+                label_options=AgentLabelOptions(),
+                initial_message="hello",
+            ),
+            mngr_ctx=temp_mngr_ctx,
+            create_work_dir=False,
+        )
+
+    assert isinstance(result.agent, _StartedAgentsAtSendAgent)
+    assert result.agent.started_agent_ids_at_send == [str(result.agent.id)]
+    assert _read_started_agent_ids(host) == [str(result.agent.id)]
+
+
+@pytest.mark.tmux
+def test_create_records_a_headless_agent_started_once_up(
+    local_provider: LocalProviderInstance,
+    temp_mngr_ctx: MngrContext,
+    temp_work_dir: Path,
+) -> None:
+    register_agent_class("headless-started", HeadlessCommand)
+    register_agent_config("headless-started", HeadlessCommandConfig)
+    host = local_provider.create_host(HostName(LOCAL_HOST_NAME))
+    assert isinstance(host, Host)
+    agent_name = AgentName("headless-started-agent")
+
+    with tmux_session_cleanup(f"{temp_mngr_ctx.config.prefix}{agent_name}"):
+        result = create(
+            source_location=HostLocation(host=host, path=temp_work_dir),
+            target_host=host,
+            agent_options=CreateAgentOptions(
+                name=agent_name,
+                agent_type=AgentTypeName("headless-started"),
+                command=CommandString("sleep 60"),
+                transfer_mode=TransferMode.NONE,
+                label_options=AgentLabelOptions(),
+            ),
+            mngr_ctx=temp_mngr_ctx,
+            create_work_dir=False,
+        )
+
+    assert isinstance(result.agent, HeadlessCommand)
+    assert _read_started_agent_ids(host) == [str(result.agent.id)]
+
+
 class _NeverReadyAgent(SendKeysAgent[AgentTypeConfig]):
     """Agent whose readiness wait starts the process and then always times out."""
 
@@ -657,6 +745,7 @@ def test_create_on_existing_host_tears_down_agent_when_readiness_wait_fails(
             )
 
     assert host.get_agents() == []
+    assert _read_started_agent_ids(host) == []
 
 
 @pytest.mark.tmux

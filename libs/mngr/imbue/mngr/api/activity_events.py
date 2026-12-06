@@ -1,7 +1,6 @@
 """The ``mngr/activity`` event source, whose events make ``mngr observe`` re-read their host's agents at once.
 
-Agent hooks (claude's, grok's) append to it from shell, and agents whose hooks report nothing at launch (codex)
-append to it from their start waits, through ``record_agent_started``.
+Agent hooks append to it from shell, and mngr itself through ``record_agent_started``.
 """
 
 import json
@@ -46,10 +45,11 @@ def get_activity_events_path(host_dir: Path) -> Path:
 def record_agent_started(host: OnlineHostInterface, agent_id: AgentId) -> None:
     """Append an activity event saying ``agent_id`` was just started, so a running observer re-reads the host now.
 
-    Observe watches an agent's process only from a read of its host, and a start of an agent it already
-    knows gives it no other reason for one, so until its periodic full read it would miss the restarted
-    agent exiting again. Call it once the agent's process is up, and only on a local host: observe watches
-    local agents' processes alone. Failures are logged and swallowed: the start itself has succeeded.
+    Observe reads a new agent when it first discovers it, which can be before the agent's process is up, so
+    that read says the agent is stopped. It watches a local agent's process only from a read of its host, so
+    after a restart of an agent it already knows it would miss the agent exiting again. Without this event,
+    both readings stand until some other activity on the host or the periodic full read. Call it once the
+    agent's process is up. Failures are logged and swallowed: the start itself has succeeded.
     """
     event = AgentStartedActivityEvent(
         timestamp=IsoTimestamp(format_nanosecond_iso_timestamp(datetime.now(timezone.utc))),

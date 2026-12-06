@@ -12,6 +12,7 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyExceptionGroup
 from imbue.concurrency_group.errors import ProcessError
 from imbue.imbue_common.logging import log_call
 from imbue.imbue_common.logging import log_span
+from imbue.mngr.api.activity_events import record_agent_started
 from imbue.mngr.api.data_types import CreateAgentResult
 from imbue.mngr.api.discovery_events import emit_discovery_events_for_host
 from imbue.mngr.api.message import send_message_with_resend_guidance
@@ -428,12 +429,19 @@ def create(
                     # pipes, so wait_for_ready_signal / send_message both raise. For
                     # those we stage the message on disk first (the agent's command
                     # cats the file at startup) and then just start the process.
+                    #
+                    # Both paths record that the agent started once it is up: a running
+                    # observe may have read the agent while its process was still starting
+                    # and taken it for stopped, and not every agent type's hooks prompt a re-read.
+                    # The interactive path records it before the initial message, so the
+                    # corrected state is published as early as possible, send failure or not.
                     initial_message = agent.get_initial_message()
                     if isinstance(agent, StreamingHeadlessAgentMixin):
                         if initial_message is not None:
                             agent.stage_initial_message(initial_message)
                         logger.info("Starting agent {} ...", agent.name)
                         host.start_agents([agent.id])
+                        record_agent_started(host, agent.id)
                     else:
                         # Start the agent and wait for its readiness signal BEFORE returning,
                         # whether or not there is an initial message to send. Waiting even in
@@ -485,6 +493,7 @@ def create(
                                 logger.warning("Agent {} could not start; tearing it down", agent.name)
                                 host.destroy_agent(agent)
                             raise AgentStartError(str(agent.name), e.reason) from e
+                        record_agent_started(host, agent.id)
                         if initial_message is not None:
                             logger.info("Sending initial message...")
                             send_message_with_resend_guidance(agent, initial_message, "created and started")

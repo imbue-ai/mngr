@@ -140,7 +140,8 @@ Only the most recent rotated file is kept.
 The observer:
 1. Loads base state from event history (if available) to detect state changes since last run
 2. Runs host discovery to track which hosts are online
-3. Streams activity events from each online host
+3. Streams activity events from each online host (agent hooks write them, and
+   mngr create writes one once the agent it made is up)
 4. When activity is detected, fetches and emits agent state for the affected host
 5. Periodically (every 5 minutes) emits a full state snapshot of all agents
 
