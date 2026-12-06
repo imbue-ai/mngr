@@ -4,6 +4,64 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05
+
+Web workspace creation on the CI tier, and the first release test that creates a workspace from the web client.
+
+- The CI tier's `deploy.toml` has a `[web_workspaces]` block, so a CI env's connector serves `POST /hosts/claim`. No ref is committed: a release run states the template commit its pool is baked from, and an env deployed with none takes the app's pinned release tag. The tier keeps no sign-in sandbox pool.
+
+- `apps/minds/test_web_workspace_e2e.py` creates a workspace from `<connector>/web` on a slice of the run's pool, checks its shell answers through the page, and destroys it from its settings. It runs in the snapshot stage on a `run_minds_release_tests` dispatch and skips on every other run.
+
+- New fixtures for release tests in the snapshot stage: `release_e2e_pool`, `web_session` and `web_workspace`, with the web client's driving in `imbue/minds/testing.py`.
+
+- `paired_default_workspace_template_ref` names the rule the snapshot build pairs a template branch by, and takes a preferred branch, which `materialize_paired_default_workspace_template_worktree` passes through.
+
+An Imbue Cloud sign-in that has expired (the connector refuses to refresh the session) is now treated as "sign in again", not as a raw `mngr` error.
+
+- A create that fails because the session expired says "Couldn't create <name>. Your Imbue sign-in has expired. Sign in again, and it will be created as you asked." It offers "Sign in and retry" in place of Retry, which retries the same create once the sign-in lands, and it is no longer reported as an error.
+
+- The sync pass and the share handler recognize the expired session by the plugin's error class instead of matching its message, and backup setup no longer retries it. The share panel reads a rejected access token as "sign in again", as the settings page already does.
+
+The next-deployment checklist names the new end of the 0.10.1 wire-compat snapshot, 2026-12-31, and says to read production's client versions before pruning it.
+
+The web client's sign-in layer, the one that shows a service's login in a streamed browser, is simpler and fits a phone.
+
+- Its header is the title, "Sign in to <service> via remote desktop", with an info button that explains the remote desktop and a close button in the corner in place of Cancel; the countdown with "Open in new tab" after it; and a "Save login" checkbox with its own info button. On a phone the countdown and the checkbox are rows of their own; on a wide window they share one line, the checkbox at its right end. The sentence about the browser running on Modal and the sentence under the checkbox are gone, said instead in the two help dialogs. The remote desktop's help names the text field as the way to type or paste credentials, the streamed browser's phone bar having no Paste button.
+
+- On a phone the browser's picture takes the rest of the screen under the header instead of a short landscape box. On a wide window the card is the picture's width.
+
+- A finished sign-in closes at once. The sentence that said the browser was not remembered, or was too large, or could not be forgotten, is no longer shown; the failure is logged in the browser's console instead.
+
+Escape no longer cancels a sign-in, so a stray Escape meant for the remote browser never ends it; with one of the help dialogs open, it closes that dialog alone.
+
+Release tests of a workspace's update, run end to end by the workspace's own agent.
+
+- `apps/minds/test_workspace_update_e2e.py` updates a workspace from its Updates tab and waits for the workspace's own verdict, on a local Docker workspace, on an Imbue Cloud workspace driven from the desktop app (started from the tab once the AI account the tab asks for is connected, and scheduled then left to run with the app closed), and on a workspace created from the web client. They run in the snapshot stage on a `run_minds_release_tests` dispatch and skip on every other run.
+
+- Each updates to a release that exists only inside the workspace, tagged `ci-update-target`, so nothing is pushed anywhere.
+
+- The desktop app's end-to-end runtime, sign-in and Electron setup helpers moved out of `test_sync_e2e.py` and `test_snapshot_resume.py` into `imbue/minds/testing.py`, which also holds the Updates tab's driving. The `release_e2e_run` fixture skips a test outside a release run. The create driver opens the form as a signed-in account when given one (`drive_create_flow(account_id=...)`), which Imbue Cloud compute needs, and `sign_in_from_provider_chooser_list` signs in through a chooser opened on its list of providers.
+
+- The doorway is on by default on every tier: this computer's gateway runs as the doorway, and a new workspace's machine runs it, unless an install's `use_local_doorway` or a create's `use_doorway` says otherwise. The create form's "Run this workspace's machine on the doorway" switch is gone; the API keeps `use_doorway`.
+
+- Imbue Studio moves each existing remote machine it provisions onto the doorway. A machine whose container still reaches its gateway over the reverse tunnel keeps its software, and its workspace shows "Recreate to update" with a card that explains why and a "Copy the prompt" button whose text, `/migrate-workspace from <name>`, the owner pastes to the agent of a new workspace.
+
+- On the web, an account whose desktop seen in the last fourteen days is older than 0.11.0 is refused with a notice naming the version and the date, until that computer updates. The minimum is `[web_workspaces] minimum_desktop_version` in a tier's `deploy.toml` (`"0"` turns the gate off), which the deploy pushes to the connector.
+
+- Fixed: a doorway answer padded to the doubled size is no longer accepted; only the one size `paddedSizeOf` gives is.
+
+- A change to an account's settings made on one desktop no longer undoes a setting another device or the web client changed in the minute before. A desktop used to send its whole copy of the settings document, and on a conflict sent that copy again. It now keeps which settings were changed on it, and a save Imbue Cloud refuses because the document moved is built again on the document as stored, with those settings alone, up to three times. Cloud connections are saved the same way: an update or a removal of one that Imbue Cloud refuses because the connection moved is built again on the connection as stored, and keeps what another device stored in every field the change does not set.
+
+- Saving who a workspace is shared with no longer undoes a change made meanwhile from another device, the web client, or the workspace itself (an invited address becoming the account that arrived with it). The share panel says which grants its change was built on; when they have changed, nothing is written, the panel reads them again and sends its change on top of them. On a workspace whose template names a revision of its grants the workspace itself refuses such a save; on an older template the check is made just before the write.
+
+- Turning notification email on or off sends that one switch, so it cannot reset another notification setting changed elsewhere.
+
+- The loop by which a client rewrites a refused save is one function in the backend (`rebuilt_write.py`) and one in the front end (`platform/rebuiltWrite.ts`), used for workspace records, the settings document, connections and the shared-with-me entries. `frontend/document-rewrite-cases.json` holds the exchanges with Imbue Cloud that the desktop's and the web's writers of the settings document are both tested against.
+
+In the desktop app, each workspace of the user's own has a Timezone page in Settings' Workspace & apps tab. It shows the zone the workspace's clock runs on, beside this computer's, and lets the user pick a zone for the workspace or have it follow this computer's. The list has one entry per clock, by name and UTC offset ("(UTC-08:00) Pacific Time — Los Angeles, Seattle"), and zones are shown by those names throughout. A workspace still inherits the creating computer's zone. When an inherited zone keeps a different clock from this computer's, the titlebar shows a quiet "Timezone" pill and the page offers "Switch to <this computer's zone>" or "Keep <the workspace's zone>". The app never switches a zone by itself. Once the user has picked a zone, or kept one when offered a switch, the app stops offering; the page still notes when this computer differs. A change applies to the running workspace at once, on every provider: programs it starts from then on, scheduled routines included, use the new zone, and apps and agents already running pick it up when the workspace restarts. The change rides `PATCH /api/v1/workspaces/<id>` (`timezone`: a zone, or `null` to follow this computer).
+
+The app now re-reads this computer's timezone on each use instead of keeping the one it started in, so a computer that changes zones while the app stays open gives new workspaces, and `GET /api/v1/timezone`, its current zone.
+
 ## 2026-12-04
 
 - The dialog of a permission request for a predefined service has a third answer beside Deny and Approve: **Allow once**. It lets one request through that the workspace's permissions would have refused, and leaves those permissions as they are, so the agent has to ask again for the next one. The agent is told that the grant holds for one request, and that a failed request or a dry run uses it up.

@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05
+
+A slice host whose create fails reports the error that failed it. Slice hosts (and containers rebuilt on a leased pool host) were recorded with an empty cloud SSH key id, so the rollback's destroy asked the slice client to delete a key, and its refusal ("QemuSliceVpsClient does not support 'delete_ssh_key'") replaced the create's own error. They are now recorded with no key id, and the destroy asks for no deletion.
+
+A session the connector will no longer refresh (a refused refresh token, no refresh token, or no session) now raises `ImbueCloudSessionExpiredError`, a subclass of `ImbueCloudAuthError`. The CLI reports it with `error_class: ImbueCloudSessionExpiredError`, `code: session_expired`, and the account, so callers can ask for a fresh sign-in without reading the message. An access token the connector rejects is still a plain `ImbueCloudAuthError`.
+
+Fixed a test module that used `ImbueCloudAuthError` without importing it, which failed the lint, the type check and two tests of `auth_helper_test.py` on every run.
+
 ## 2026-12-04
 
 `mngr imbue_cloud auth refresh-identity` brings a saved session's display name and profile picture up to date with the account's identity record at the connector. It saves the session again only when either differs, and reports that as `is_changed`; the tokens, the email and the active account are left as they are.

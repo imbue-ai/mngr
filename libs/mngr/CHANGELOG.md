@@ -27,6 +27,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `mngr_common_transcript_lib.sh` helpers (`mngr_common_transcript_mark_pass`, `mngr_common_transcript_changed_since`, `mngr_common_transcript_poll_wait`) let agent poll loops skip unchanged cycles without spawning processes.
 - Added: `imbue.mngr.api.activity_events.record_agent_started`, which makes a running `mngr observe` re-read the host and watch an agent's new process; `ACTIVITY_EVENT_SOURCE` moved there from `imbue.mngr.api.observe`.
 - Added: `imbue.mngr.api.find.start_agent_for_delivery`, which relaunches a DONE agent or starts any other one so a message can be delivered; `mngr message` uses it.
+- Added: `--format jsonl` error events carry `cause_error_classes`, the class names along the error's cause chain (outermost first).
 
 ### Changed
 

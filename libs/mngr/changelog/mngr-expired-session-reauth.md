@@ -1,1 +1,0 @@
-`--format jsonl` error events for an error raised from another now carry `cause_error_classes`: the class names along its cause chain, outermost first. A wrapper such as `ProviderDiscoveryError` names where a failure happened, and the cause names what it was, so callers can branch on it without parsing the message.

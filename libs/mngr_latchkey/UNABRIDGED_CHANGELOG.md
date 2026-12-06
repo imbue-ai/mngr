@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05
+
+- `mngr latchkey forward` moves each generation 1 machine it provisions to generation 2 when it holds the doorway's installer: it marks the machine and installs the doorway from the repository in the same pass. A machine whose container still needs the reverse tunnel is left on generation 1 and recorded as one that keeps its gateway (`machine_keeps_gateway`, beside `machine_newer`), once per host in the log; a pass whose package directory cannot be read, or holds no package for the machine's architecture, warns and leaves it on generation 1. `set-machine-generation` shares that path, and its help says a forward moves a machine moved back again.
+
+- `DoorwayVersion` and the reader of a template's `system/config/doorway.toml`; `install_doorway_on_new_machine` takes a version, which the install command passes to the installer as `_dw_version`, and a version the index does not list raises `DoorwayVersionNotListedError`.
+
+The `minds-workspaces-update` permission's description now lists the workspace's timezone, which `PATCH /api/v1/workspaces/<id>` can now change, beside its color and account association.
+
 ## 2026-12-02
 
 - The latchkey version installed on remote hosts, and the minimum version a local CLI must have (`LATCHKEY_MIN_VERSION`), both move to 3.30.1. The minimum only keeps the pins in lockstep with the doorway, which loads that release as a library: nothing here runs a command that needs 3.30.1.

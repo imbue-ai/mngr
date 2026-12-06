@@ -25,6 +25,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Master-password verbs for `mngr imbue_cloud sync`: `default-key`, `sealed-blobs` and `rekey`; `sync bundle push` gains `--if-absent` and `--if-wrapped-dek`, and record, document and rekey pushes carry `sealing_key_check`.
 - Added: Typed data-key refusals (`ImbueCloudDataKeyError` subclasses, incl. `ImbueCloudKeyNotCurrentError`) with codes and offending rows in the JSON error; `ImbueCloudConnectorClient.admin_run_default_key_rotation_sweep`.
 - Added: `mngr imbue_cloud auth refresh-identity` updates a saved session's display name and profile picture from the connector, reporting `is_changed`.
+- Added: `ImbueCloudSessionExpiredError` (a subclass of `ImbueCloudAuthError`, `code: session_expired`) for a session the connector will no longer refresh.
 
 ### Changed
 
@@ -51,6 +52,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Slices on a rebooted box no longer stay down: the gen-2 slice helper's `setup` waits up to 90 s for the box's default route and runs under a box-wide lock, and slice units get a 600 s `TimeoutStartSec`.
 - Fixed: A gen-2 workspace's earlyoom no longer sheds chats and backups while most of its memory cap is reclaimable file cache; the slice VM's published headroom counts file cache on both LRU lists and reclaimable slab, less a 400 MiB reserve. Existing slice VMs need `minds-admin install-vm-guest-units --apply`.
 - Fixed: `mngr imbue_cloud sync records push` sends only the fields its document gives, so omitted optional fields (e.g. `color`, `backup_bucket`) are no longer cleared.
+- Fixed: A failed slice host create reports its own error instead of the rollback's `delete_ssh_key` refusal; slice hosts are recorded with no cloud SSH key id.
 
 ## [v0.3.1] - 2026-10-28
 

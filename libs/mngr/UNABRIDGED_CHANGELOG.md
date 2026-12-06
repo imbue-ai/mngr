@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05
+
+`--format jsonl` error events for an error raised from another now carry `cause_error_classes`: the class names along its cause chain, outermost first. A wrapper such as `ProviderDiscoveryError` names where a failure happened, and the cause names what it was, so callers can branch on it without parsing the message.
+
+- The generated command reference for `mngr latchkey set-machine-generation` says that a forward holding the doorway's installer moves a machine moved back to generation 1 onto the doorway again on its next pass.
+
 ## 2026-12-04
 
 The generated `mngr pair` command reference now says that a pairing with a remote host starts unison again once the host answers after a lost connection. The behaviour itself is in `libs/mngr_pair`.

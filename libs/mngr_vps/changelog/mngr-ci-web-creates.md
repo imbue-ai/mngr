@@ -1,1 +1,0 @@
-`create_host_on_existing_vps` takes `None` as the cloud SSH key id of a VPS the provider's client registered no key for, and no longer accepts an empty string. A host recorded with an empty id had its destroy ask the client to delete that key, which a client with no key API refuses with an error the destroy does not absorb.

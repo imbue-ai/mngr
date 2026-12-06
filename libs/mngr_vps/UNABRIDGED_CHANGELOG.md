@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05
+
+`create_host_on_existing_vps` takes `None` as the cloud SSH key id of a VPS the provider's client registered no key for, and no longer accepts an empty string. A host recorded with an empty id had its destroy ask the client to delete that key, which a client with no key API refuses with an error the destroy does not absorb.
+
 ## 2026-12-02
 
 `mngr list` finds an agent's process on a VPS host under the alternate names its agent class declares, so a grok agent whose npm-installed grok re-executed itself, which Linux lists as `grok-native`, reads RUNNING or WAITING instead of DONE.

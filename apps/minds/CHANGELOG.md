@@ -22,6 +22,7 @@ Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's m
 - Added: The doorway, one program on a workspace's machine that serves the workspace's connections in place of the latchkey gateway and the commands the desktop ran there. Every new workspace's machine runs it, Imbue Studio runs it on your computer too, and a 0.11.0 desktop moves the machines of your existing workspaces to it; it is installed from Imbue's signed package repository and updated by the workspace's own update. A machine set up before Imbue Studio could update a machine in place keeps the software it has, and its workspace shows "Recreate to update" with a prompt that moves your work to a new workspace.
 - Added: **Allow once** in a predefined service's permission request dialog lets a single refused request through without changing the workspace's permissions (only where the machine's doorway supports `requests.grant-limited`); the Permissions tab shows an "Allowed once" badge on a permission an unused grant still covers.
 - Added: Display name and profile picture are editable from Settings' Account tab on desktop and web (images cropped to a square before upload, "Remove photo"); changes made elsewhere reach a signed-in desktop within about ten minutes.
+- Added: A Timezone page per workspace (Settings > Workspace & apps) shows its zone beside this computer's and lets the user pick one or follow this computer's; when an inherited zone differs, a titlebar "Timezone" pill and the page offer to switch or keep it, never switching unasked. Changes apply to the running workspace at once (`PATCH /api/v1/workspaces/<id>` `timezone`).
 
 ### Changed
 
@@ -43,6 +44,8 @@ Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's m
 - Changed: Settings' Accounts tab is now **Account**, showing only the window's account (switch accounts with the account switcher); old `/settings?tab=accounts` links still open it. The local profile is called "Local account", and the account menu ends with "Account settings".
 - Changed: Providers moved from the home page into Settings: an account's Imbue Cloud and cloud connections under its Account tab, and this computer's providers (Docker, Lima, Vultr) and local-only connections under Studio > This computer.
 - Changed: "Add connection" is always offered for a signed-in account, first helping set or enter the master password when needed; editing such an account's connections works the same way.
+- Changed: An expired Imbue Cloud sign-in is treated as "sign in again" instead of a raw `mngr` error: a create that fails on it offers "Sign in and retry" and is not reported as an error, and sync, sharing and backup setup recognize it by error class.
+- Changed: The web sign-in layer is simpler and fits a phone: a title header with a close button and two help dialogs, the streamed browser filling the rest of a phone's screen, a finished sign-in closing at once, and Escape no longer cancelling a sign-in.
 
 ### Removed
 
@@ -56,6 +59,8 @@ Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's m
 - Fixed: Quitting no longer ends with the backend being killed: shutdown is faster (parallel forward stops, no in-flight sync or poll waits, no restarts of unresponsive workspaces) and the shell waits 10 s instead of 5.
 - Fixed: The backend no longer hangs forever on a repeated exit signal, which made the next launch refuse to start.
 - Fixed: A synced folder no longer fails with `Unison exited with code 3 ... Operation timed out` when the computer sleeps or changes network; it shows **Reconnecting** until `mngr pair` reconnects, and is restarted afresh when its workspace comes back.
+- Fixed: Saving account settings, a cloud connection, a workspace's sharing grants or the notification-email switch no longer undoes a change made meanwhile on another device, the web client or the workspace itself; a refused save is rebuilt on the stored copy with only this device's changes.
+- Fixed: The app re-reads this computer's timezone on each use, so new workspaces and `GET /api/v1/timezone` follow a zone change made while the app is open.
 
 ## [minds-v0.10.8] - 2026-11-30
 

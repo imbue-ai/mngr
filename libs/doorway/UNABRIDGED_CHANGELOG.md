@@ -4,6 +4,16 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-05
+
+- The updater and the installer read the doorway's apt indexes into a lists directory of their own, `/var/lib/imbue-doorway/apt-lists`, and refuse an index whose `Suite:` is not the suite the sources entry names, as `REPOSITORY_REFUSED` in the updater and as the repository-not-read outcome in the installer, before anything is downloaded.
+
+- The installer takes `_dw_version`: with a release version it installs exactly `imbue-doorway=<version>` from the entry's suite, and prints `MNGR_LATCHKEY_OUTCOME=VERSION_NOT_LISTED` without installing when the index does not list it. A version together with a local package is refused.
+
+- `scripts/build-package.mjs --no-packages` builds the installer alone, without the doorway's own build, and such a build counts as current until the installer's inputs change.
+
+The doorway's copy of the `minds-workspaces-update` permission's description lists the workspace's timezone beside its color and account association, as the plugin's catalog does.
+
 ## 2026-12-04
 
 - A new owner operation, `requests/grant-limited`, grants a permission request for a third-party service for a number of requests. It takes `{"request_id", "grant", "use_limit"}`, gives the request the verdict `GRANTED`, and keeps the grant beside the policy (`limited_grants.json`) without changing the policy's rules. The signed listener carries it, and a doorway names it in its status as `requests.grant-limited`.

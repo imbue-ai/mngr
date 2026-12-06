@@ -20,6 +20,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `can_edit_host_policy_without_reading(data_dir, host_id)` says whether a writer can skip the read before a policy edit.
 - Added: `mngr latchkey forward` gains `--gateway-port`, `--signed-listener-port`, `--doorway-package-directory`, `--doorway-repository` and `--doorway-channel`. Provisioning installs the doorway on a machine from Imbue's signed apt repository, on the channel the app follows, or a locally built package when the directory holds one, and moves every machine it holds the installer for onto the doorway; a machine whose container still needs the reverse tunnel is left as it is and recorded as keeping its gateway (`machine_keeps_gateway` marker, read as `is_machine_recreation_required`). `doorway_source.py` reads the doorway version a template names in `system/config/doorway.toml`, shared with the bake and the channel publish.
 - Added: `remote.doorway_owner` (`send_doorway_owner_request`, `set_web_access_by_operation`), `remote/sign_in_store.py`, `computer_policy.py` (per-computer grants for machines whose doorway names `policy.route`), `Latchkey.read_auth_list`, cancellable `latchkey auth`, and the `catalog_registrations` module moved from minds.
+- Added: `DoorwayVersion`; `install_doorway_on_new_machine` takes a version and raises `DoorwayVersionNotListedError` when the repository does not list it.
 
 ### Changed
 
@@ -35,6 +36,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Pushes to a machine that owns the relevant operation raise `MachineOperationOwnedError`, and a machine policy in a newer format than this build reads is no longer copied locally.
 - Changed: `custom_services` refuses sign-in URLs with credentials, backslashes, whitespace or control characters, and `mcp` endpoints with `.`/`..` segments; `mcp_metadata` reads at most five authorization servers and ignores non-URL entries.
 - Changed: The permission dialog describes `minds-workspaces-backups-manage` as updating a workspace's backup service and cancelling a waiting update or restore; configuring, disabling and verifying backups are done in Imbue Studio's window.
+- Changed: The `minds-workspaces-update` permission's description lists the workspace's timezone.
 
 ### Removed
 
