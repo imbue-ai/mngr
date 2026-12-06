@@ -13,6 +13,9 @@ export const NEWER_WORKSPACE_CODE = "NEWER_WORKSPACE";
 /** The code of the refusal a platform with no older path gives for an
  * operation a workspace's template is too old to serve. */
 export const NEEDS_DESKTOP_UPDATE_CODE = "NEEDS_DESKTOP_UPDATE";
+/** The code of the refusal a platform gives for something only the desktop
+ * app does, whose sentence says so. */
+export const MANAGED_FROM_DESKTOP_CODE = "MANAGED_FROM_DESKTOP";
 
 const REFUSAL_STATUS = 409;
 const UNREACHED_STATUS = 502;

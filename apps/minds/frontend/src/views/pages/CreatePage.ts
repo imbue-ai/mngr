@@ -28,7 +28,6 @@ import { shortRepository } from "../../models/createFailureCopy";
 import type { ErrorAction } from "../../models/errors";
 import { BackupsQuestionModel, OWN_STORAGE_HELD_ON_CREATE_SENTENCE } from "../../models/masterPassword";
 import type { ConnectionOwnerOption } from "../../models/providers";
-import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { computerFor } from "../../platform/adapter";
 import { getPlatform } from "../../platform/current";
 import { BackupsQuestionDialog } from "../components/BackupsQuestionDialog";
@@ -53,6 +52,7 @@ import {
   CreateFormModel,
   SIGNED_IN_ACCOUNT_NOT_READY,
   createSubmitRefusal,
+  isImbueCloudOfferedInWindow,
   isMasterPasswordRequiredRefusal,
   presetOpensAdvanced,
   regionChoiceLabel,
@@ -165,9 +165,9 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
     scheduleHostNameValidation();
   }
 
-  /** Whether this window is the device's: its form offers no Imbue Cloud card, its workspaces being the device's own. */
-  function isDeviceWindow(): boolean {
-    return getAppContext().shell.accountId === LOCAL_PROFILE_USER_ID;
+  /** Whether this window's form offers Imbue Cloud: the card and the compute select's row go by this one answer. */
+  function isImbueCloudOffered(): boolean {
+    return isImbueCloudOfferedInWindow(getAppContext().shell.accountId);
   }
 
   function scheduleHostNameValidation(): void {
@@ -493,7 +493,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                   },
                 },
                 [
-                  model.launchOptions().map((option) =>
+                  model.launchOptions(isImbueCloudOffered()).map((option) =>
                     m(
                       "option",
                       {
@@ -862,10 +862,12 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
           // sets only where the workspace runs.
           if (attrs.initialPreset !== undefined) selectPreset(attrs.initialPreset);
           if (attrs.isImbueCloudRefused === true) model.turnOffImbueCloudServices();
-          // The device's window offers no Imbue Cloud card, so the form
-          // cannot open on the selection it does not show.
-          if (isDeviceWindow() && model.selectedPreset === "remote") {
-            selectPreset("local");
+          // The device's window offers no Imbue Cloud, so the form cannot
+          // open on the selection it does not show. A deep link opens on no
+          // card, and stays on none.
+          if (!isImbueCloudOffered() && model.launchValue === "IMBUE_CLOUD") {
+            if (model.selectedPreset === "remote") selectPreset("local");
+            else model.launchValue = model.localLaunchMode();
           }
           if (attrs.isCreatedOnOpen === true && defaults.prefill !== null && model.retryUnavailableReason === "") {
             createNow(true);
@@ -970,7 +972,7 @@ export const CreatePage: m.ClosureComponent<CreatePageAttrs> = (initialVnode) =>
                         { role: "radiogroup", "aria-label": "Where to run your workspace" },
                         m(PresetCards, {
                           selectedPreset: model.selectedPreset,
-                          isRemoteOffered: !isDeviceWindow(),
+                          isRemoteOffered: isImbueCloudOffered(),
                           onSelect: selectPreset,
                         }),
                       )

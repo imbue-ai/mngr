@@ -475,9 +475,8 @@ export function connectionFailureMessage(
         "or add it to your local account."
       );
     case "credentials_rejected":
-      return [serverMessage, "Nothing was saved; fix the keys or permissions and try again."]
-        .filter((part) => part !== "")
-        .join("\n\n");
+      // The backend words this one whole: what the cloud refused, and that nothing was saved.
+      return serverMessage !== "" ? serverMessage : fallback;
     case "sync_failed":
       return (
         "The credentials work, but the connection could not be saved to your account. Check your network and " +

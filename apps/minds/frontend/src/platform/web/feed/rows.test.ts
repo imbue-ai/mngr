@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { UiWorkspaceEntry } from "../../feed/messages";
+import { remoteLocationBadgeFor } from "../../../views/pages/landing-controls";
 import type { WorkspaceRecord } from "../account/workspaceRecords";
 import type { Machine } from "../../connector/machines";
 import type {
@@ -19,6 +20,9 @@ import type { WorkspaceReading } from "./rows";
 const ACCOUNT = { userId: "user-1", email: "owner@example.com" };
 const ID = "agent-1";
 const HOST = "host-1";
+const CONNECTION_HEX = "0123456789abcdef0123456789abcdef";
+/** The provider a record names for a workspace on an AWS account of the user's own. */
+const OWN_AWS = `aws_${CONNECTION_HEX}`;
 
 function record(overrides: Partial<WorkspaceRecord> = {}): WorkspaceRecord {
   return {
@@ -535,6 +539,56 @@ describe("a record of a workspace with no web access", () => {
       remote_kind: "other_device",
       location: "Josh's laptop",
     });
+    expect(
+      remoteLocationBadgeFor(deriveWorkspaceRows(found).message.workspaces[0]),
+    ).toBe("on Josh's laptop");
+  });
+
+  it.each([
+    ["aws", "AWS"],
+    ["gcp", "GCP"],
+    ["azure", "Azure"],
+    ["modal", "Modal"],
+  ])(
+    "is named by the cloud account it runs on, and by no computer, when its record names a connection to %s",
+    (backend, label) => {
+      const row = onlyRow({
+        records: [
+          record({
+            provider_kind: `${backend}_${CONNECTION_HEX}`,
+            device_label: "ip-172-31-13-53",
+          }),
+        ],
+        probes: new Map([[ID, probe("NO_WEB_ACCESS", null)]]),
+      });
+
+      expect(row.is_remote).toBe(true);
+      expect(remoteLocationBadgeFor(row)).toBe(`on your ${label} account`);
+    },
+  );
+
+  it.each(["aws", "aws-us-east-1", `lima_${CONNECTION_HEX}`, "aws_0123"])(
+    "is named by its computer when its record names %s, which is no connection to a cloud account",
+    (providerKind) => {
+      const row = onlyRow({
+        records: [
+          record({ provider_kind: providerKind, device_label: "laptop" }),
+        ],
+        probes: new Map([[ID, probe("NO_WEB_ACCESS", null)]]),
+      });
+
+      expect(remoteLocationBadgeFor(row)).toBe("on laptop");
+    },
+  );
+
+  it("is named by the cloud account it runs on through a poll in which the connector could not say where it is", () => {
+    const row = onlyRow({
+      records: [record({ provider_kind: OWN_AWS, device_label: "laptop" })],
+      probes: new Map([[ID, probe("UNKNOWN", null)]]),
+      wasRemote: (id) => id === ID,
+    });
+
+    expect(remoteLocationBadgeFor(row)).toBe("on your AWS account");
   });
 
   it("stays so through a poll in which the connector could not say where it is", () => {
@@ -569,8 +623,56 @@ describe("a record of a workspace with no web access", () => {
       liveness: "",
     });
     expect(rows.message.workspaces[0].is_remote).toBeUndefined();
+    expect(rows.message.workspaces[0].supports_restart).toBeUndefined();
     expect(rows.ownerIds).toEqual([ID]);
   });
+
+  it.each(["OWNER", "NOT_ANSWERING"] as const)(
+    "is a row the web can open and cannot restart when it runs on a cloud account of the user's own and is %s",
+    (state) => {
+      const rows = rowsOf({
+        records: [record({ provider_kind: OWN_AWS, device_label: "laptop" })],
+        probes: new Map([[ID, probe(state)]]),
+      });
+
+      expect(rows.message.workspaces[0]).toMatchObject({
+        supports_shutdown: false,
+        supports_restart: false,
+        liveness: "",
+      });
+      expect(rows.message.workspaces[0].is_remote).toBeUndefined();
+      expect(rows.actableIds).toEqual([ID]);
+    },
+  );
+});
+
+describe("a record of a workspace a desktop runs itself, before it has been asked", () => {
+  it.each([
+    ["a desktop's own", "docker"],
+    ["on a cloud account of the user's own", OWN_AWS],
+  ])(
+    "says only that it is being checked when it is %s, and is a row the web cannot enter",
+    (_name, providerKind) => {
+      const found = reading({
+        records: [
+          record({ provider_kind: providerKind, device_label: "laptop" }),
+        ],
+      });
+
+      expect(workspacesToProbe(found)).toEqual([ID]);
+      const rows = deriveWorkspaceRows(found);
+      expect(rows.message.workspaces).toHaveLength(1);
+      expect(rows.message.workspaces[0].is_remote).toBe(true);
+      expect(remoteLocationBadgeFor(rows.message.workspaces[0])).toBe(
+        "Checking…",
+      );
+      expect(rows.message.remote_workspace_states).toEqual({
+        [ID]: { state: "" },
+      });
+      expect(rows.actableIds).toEqual([]);
+      expect(rows.message.restorable_workspace_ids).toEqual([]);
+    },
+  );
 });
 
 describe("a record with nothing left to show", () => {

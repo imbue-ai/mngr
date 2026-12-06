@@ -1136,6 +1136,7 @@ A read of a workspace's sharing asks for the apps alone when they have never ans
 | A record, a running machine, and no answer | Not answering |
 | A record and a machine that is stopping, stopped or starting | That state |
 | A record of a workspace with no web access | Managed from the desktop app |
+| A record of a workspace a desktop runs itself, before it has been asked | Being checked |
 | A record and no machine, or a destroyed record | No row |
 | A workspace someone else shared with the account | Shared |
 
@@ -1143,6 +1144,8 @@ A machine whose claim is running is not asked at its share address, whatever els
 A record that is not bare is a workspace like any other once its claim has ended, whoever created it: nothing is left for the window that lists it to finish.
 A running machine with no answer that this tab is starting or restarting (`lifecycle.bringingUp`) is being brought back and not unwell: its health reads as recovering, with which of the two it is, and the workspaces are read again when the operation ends.
 A workspace a desktop runs itself that does not answer reads as not answering too, and its recovery state says which computer it runs on, since the web has no machine of it to start.
+One whose record names a connection to a cloud account of the user's own (`ownCloudLabelOf`) is on no computer: its row with no web access reads "on your AWS account", its recovery state says it runs there and is started from the desktop app, and its card offers no restart, since its machine is started and stopped from the desktop app (the row says so with `supports_restart`, a member `platform/feed/messages.ts` adds to the row the backend's model describes).
+A workspace a desktop runs itself is drawn once before it has been asked, as a row that reads "Checking…", says nothing of where it runs, and cannot be entered.
 The first poll gives the stores the account's rows before it probes any workspace, so that a list that is being read is never drawn as an account with no workspaces; a store that nothing has answered yet says so (`WorkspacesStore.isLoaded`), and the home page draws that as loading.
 A poll probes each workspace (`reach.probe`) and runs no sign-in handoff; the feed runs one (`reach.ensureOwner`) for a workspace whose probe says a handoff is due, once in five minutes.
 The update facts name the workspaces this browser is the owner at, and keep one whose update is under way while it does not answer: the tracker drops what it holds of a workspace the facts no longer name, and an update takes a workspace's services down.

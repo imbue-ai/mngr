@@ -65,6 +65,24 @@ export function isImbueCloudRecord(record: WorkspaceRecord): boolean {
   return isImbueCloudProviderKind(record.provider_kind);
 }
 
+const OWN_CLOUD_LABELS: Readonly<Record<string, string>> = {
+  aws: "AWS",
+  gcp: "GCP",
+  azure: "Azure",
+  modal: "Modal",
+};
+const OWN_CLOUD_PROVIDER_KIND = new RegExp(
+  `^(${Object.keys(OWN_CLOUD_LABELS).join("|")})_[0-9a-f]{32}$`,
+);
+
+/** What the cloud a record's workspace runs on is called, where that is a
+ * cloud account of the user's own: its record names the connection to the
+ * account, as the cloud and 32 hex digits. Null for any other record. */
+export function ownCloudLabelOf(record: WorkspaceRecord): string | null {
+  const named = OWN_CLOUD_PROVIDER_KIND.exec(record.provider_kind);
+  return named === null ? null : OWN_CLOUD_LABELS[named[1]];
+}
+
 const ACTIVE_STATE = "active";
 
 /** Whether a record is the bare one the connector writes for a lease: active,

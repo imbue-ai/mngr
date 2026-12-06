@@ -190,7 +190,11 @@ the window's account, 409 ``account_not_signed_in`` otherwise):
     ``code`` naming the failure where the status alone is ambiguous: ``master_password_required`` (409),
     ``connection_in_use`` (409), ``connection_removed_elsewhere`` (409, PUT), ``connection_too_new`` (409: a
     newer app wrote the connection, so this one cannot change or remove it), ``credentials_rejected``
-    (502), ``sync_failed`` (502), ``account_listing_failed`` (503).
+    (502), ``sync_failed`` (502), ``account_listing_failed`` (503). The ``error`` of a
+    ``credentials_rejected`` failure is the whole message the dialog shows: a sentence saying what to do
+    for a refusal the app recognizes (AWS not accepting pasted keys, credentials lacking a permission
+    the cloud names), else the validation command's own output without its warning lines, and in either
+    case that nothing was saved. The command's full output is in the app's log.
 
     Instead of pasted keys, a connection may name a login installed on each device that uses it
     (``credential_source: "local_profile"``): an AWS profile (``aws_profile``), the tenant and

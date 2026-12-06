@@ -24,7 +24,10 @@ import type {
   MachineRunEnd,
   MachineRunStep,
 } from "./context";
-import { isImbueCloudRecord } from "../account/workspaceRecords";
+import {
+  isImbueCloudRecord,
+  ownCloudLabelOf,
+} from "../account/workspaceRecords";
 import type { WorkspaceRecord } from "../account/workspaceRecords";
 import { connectorRefusal, recordRefusal, refused } from "./failures";
 import { mappedOperation, runOperation } from "./runningOperation";
@@ -42,8 +45,12 @@ const NO_RECOVERY_SENTENCE = "No recovery is running on this workspace.";
 const UNNAMED_COMPUTER = "another computer";
 
 /** What is said of a workspace a desktop runs itself that does not answer:
- * the web has no machine of it to start. */
+ * the web has no machine of it to start. One on a cloud account of the
+ * user's own is on no computer, and the desktop app is what starts it. */
 export function runsElsewhereSentence(record: WorkspaceRecord): string {
+  const ownCloud = ownCloudLabelOf(record);
+  if (ownCloud !== null)
+    return `This workspace runs on your ${ownCloud} account and is not answering. If it is stopped, start it from the Imbue Studio desktop app.`;
   return `This workspace runs on ${record.device_label || UNNAMED_COMPUTER}, which is not answering. Make sure that computer is on and Imbue Studio is running on it.`;
 }
 

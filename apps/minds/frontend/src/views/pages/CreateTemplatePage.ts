@@ -40,7 +40,6 @@ import {
 import type { LocalBackendPrerequisite } from "../../models/create";
 import type { ErrorAction, UserFacingError } from "../../models/errors";
 import { BackupsQuestionModel } from "../../models/masterPassword";
-import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
 import { ownedWorkspaceEntries } from "../../models/sharedWithMe";
 import { getPlatform } from "../../platform/current";
 import type { UiWorkspaceEntry } from "../../platform/feed/messages";
@@ -67,6 +66,7 @@ import {
   CreateFormModel,
   SIGNED_IN_ACCOUNT_NOT_READY,
   createSubmitRefusal,
+  isImbueCloudOfferedInWindow,
   isMasterPasswordRequiredRefusal,
   presetOpensAdvanced,
   regionChoiceLabel,
@@ -501,6 +501,11 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
     ]);
   }
 
+  /** Whether this window's stepper offers Imbue Cloud: the card and the compute select's row go by this one answer. */
+  function isImbueCloudOffered(): boolean {
+    return isImbueCloudOfferedInWindow(getAppContext().shell.accountId);
+  }
+
   function createPresetBody(): m.Children {
     return [
       // The radio group owns only the cards: the notice below it carries its
@@ -510,8 +515,7 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
         { role: "radiogroup", "aria-label": "Where to run your workspace" },
         m(PresetCards, {
           selectedPreset: model.selectedPreset,
-          isRemoteOffered:
-            getAppContext().shell.accountId !== LOCAL_PROFILE_USER_ID,
+          isRemoteOffered: isImbueCloudOffered(),
           onSelect: (name: PresetName) => {
             model.applyPreset(name);
             const opensAdvanced = presetOpensAdvanced(name);
@@ -548,19 +552,17 @@ export function repositoryLinkStepper(kind: RepositoryLinkKind): m.Component {
               model.launchValue = (event.target as HTMLSelectElement).value;
             },
           },
-          model
-            .launchOptions()
-            .map((option) =>
-              m(
-                "option",
-                {
-                  value: option.value,
-                  selected: model.launchValue === option.value,
-                  disabled: option.isDisabled,
-                },
-                option.label,
-              ),
+          model.launchOptions(isImbueCloudOffered()).map((option) =>
+            m(
+              "option",
+              {
+                value: option.value,
+                selected: model.launchValue === option.value,
+                disabled: option.isDisabled,
+              },
+              option.label,
             ),
+          ),
         ),
       ]),
       m("div", { class: "flex items-center justify-between gap-4" }, [

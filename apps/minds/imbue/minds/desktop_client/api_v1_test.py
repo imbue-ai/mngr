@@ -51,6 +51,7 @@ from imbue.minds.desktop_client.api_v1 import CREATE_IN_FLIGHT_ON_CONNECTION_MES
 from imbue.minds.desktop_client.api_v1 import REGISTRATION_IN_FLIGHT_ON_CONNECTION_MESSAGE
 from imbue.minds.desktop_client.api_v1 import UPDATE_IN_FLIGHT_ON_CONNECTION_MESSAGE
 from imbue.minds.desktop_client.api_v1 import _SSH_GRANT_WRITE_ATTEMPTS
+from imbue.minds.desktop_client.api_v1 import _credentials_rejected_message
 from imbue.minds.desktop_client.api_v1 import _describe_mngr_exec_failure
 from imbue.minds.desktop_client.api_v1 import _drain_backup_summary_rows
 from imbue.minds.desktop_client.api_v1 import _list_previous_repositories_safely
@@ -97,6 +98,7 @@ from imbue.minds.desktop_client.conftest import seed_shared_with_me_listing
 from imbue.minds.desktop_client.conftest import session_store_account_source
 from imbue.minds.desktop_client.conftest import unlock_account_with_master_password_for_test
 from imbue.minds.desktop_client.connections.connection_store import ConnectionStore
+from imbue.minds.desktop_client.connections.data_types import ConnectionCredentialSource
 from imbue.minds.desktop_client.connections.data_types import ConnectionCredentials
 from imbue.minds.desktop_client.connections.primitives import ConnectionBackend
 from imbue.minds.desktop_client.connections.primitives import ConnectionId
@@ -7062,6 +7064,160 @@ def test_recheck_route_bounces_discovery_for_a_known_connection_only(
         "/api/v1/desktop/cloud-accounts/modal_" + "0" * 32 + "/recheck", headers=_auth_header()
     )
     assert missing.status_code == 404
+
+
+_AWS_SSH_RANGE_WARNING: Final[str] = (
+    "WARNING: AWS allowed_ssh_cidrs includes 0.0.0.0/0; auto-created security group 'mngr-aws' will permit SSH "
+    "from the public internet."
+)
+_AWS_WRONG_SECRET_KEY_FAILURE: Final[str] = (
+    "mngr aws prepare for region us-west-2 failed (exit code 1):\n"
+    f"{_AWS_SSH_RANGE_WARNING}\n"
+    "Error: VPS API error 401: AuthFailure: AWS was not able to validate the provided access credentials"
+)
+_GCP_MISSING_FIREWALL_PERMISSION_FAILURE: Final[str] = (
+    "mngr gcp prepare for provider gcp_61841d60eb37466580bc125c17e6332b failed (exit code 1):\n"
+    "WARNING: GCP allowed_ssh_cidrs includes 0.0.0.0/0; firewall rule 'mngr-gcp-ssh' will permit SSH from the "
+    "public internet.\n"
+    "Error: VPS API error 403: POST https://compute.googleapis.com/compute/v1/projects/imbue-mngr-ci/global/firewalls: "
+    "Required 'compute.firewalls.create' permission for "
+    "'projects/imbue-mngr-ci/global/firewalls/mngr-gcp-ssh-published'"
+)
+
+
+def test_credentials_rejected_message_says_aws_did_not_accept_pasted_keys() -> None:
+    message = _credentials_rejected_message(
+        ConnectionBackend.AWS, ConnectionCredentialSource.PASTED, _AWS_WRONG_SECRET_KEY_FAILURE
+    )
+
+    assert message == (
+        "AWS didn't accept these keys. Check the access key ID and the secret access key, then try again."
+        "\n\nNothing was saved."
+    )
+
+
+def test_credentials_rejected_message_names_the_permission_the_credentials_lack() -> None:
+    message = _credentials_rejected_message(
+        ConnectionBackend.GCP, ConnectionCredentialSource.PASTED, _GCP_MISSING_FIREWALL_PERMISSION_FAILURE
+    )
+
+    assert message == (
+        "These credentials can't set up GCP for Imbue Studio: they lack the compute.firewalls.create permission. "
+        "Grant it, or ask an administrator to run `mngr gcp prepare` once, then try again."
+        "\n\nNothing was saved."
+    )
+
+
+@pytest.mark.parametrize(
+    ("backend", "credential_source", "error_line"),
+    [
+        # Neither a refused key pair nor a missing permission.
+        (
+            ConnectionBackend.AZURE,
+            ConnectionCredentialSource.PASTED,
+            "Error: VPS API error 500: The server encountered an internal error",
+        ),
+        # Refusals with the same statuses, but without the cloud's own words for the two this app knows.
+        (
+            ConnectionBackend.AWS,
+            ConnectionCredentialSource.PASTED,
+            "Error: VPS API error 401: SignatureDoesNotMatch: The request signature does not match",
+        ),
+        (
+            ConnectionBackend.AWS,
+            ConnectionCredentialSource.PASTED,
+            "Error: VPS API error 403: UnauthorizedOperation: You are not authorized to perform this operation",
+        ),
+        # A login on this device has no pasted keys to check.
+        (
+            ConnectionBackend.AWS,
+            ConnectionCredentialSource.LOCAL_PROFILE,
+            "Error: VPS API error 401: AuthFailure: AWS was not able to validate the provided access credentials",
+        ),
+    ],
+)
+def test_credentials_rejected_message_keeps_the_commands_own_words_for_any_other_failure(
+    backend: ConnectionBackend, credential_source: ConnectionCredentialSource, error_line: str
+) -> None:
+    header = "mngr prepare for provider instance_77012 failed (exit code 1):"
+
+    message = _credentials_rejected_message(
+        backend, credential_source, f"{header}\n{_AWS_SSH_RANGE_WARNING}\n{error_line}"
+    )
+
+    assert message == (
+        f"Account setup failed: {header}\n{error_line}"
+        "\n\nNothing was saved; fix the keys or permissions and try again."
+    )
+
+
+def test_credentials_rejected_message_leaves_out_every_warning_line() -> None:
+    command_failure = (
+        "mngr azure prepare for provider azure_52907 failed (exit code 1):\n"
+        "WARNING: Azure allowed_ssh_cidrs includes 0.0.0.0/0; NSG 'mngr-azure' will permit SSH from the public "
+        "internet.\n"
+        "Registering resource providers\n"
+        "WARNING: Resource provider Microsoft.Network is still registering\n"
+        "WARNING: Resource provider Microsoft.Compute is still registering\n"
+        "Error: Timed out waiting for the resource group"
+    )
+
+    message = _credentials_rejected_message(
+        ConnectionBackend.AZURE, ConnectionCredentialSource.PASTED, command_failure
+    )
+
+    assert "WARNING" not in message
+    assert message == (
+        "Account setup failed: mngr azure prepare for provider azure_52907 failed (exit code 1):\n"
+        "Registering resource providers\n"
+        "Error: Timed out waiting for the resource group"
+        "\n\nNothing was saved; fix the keys or permissions and try again."
+    )
+
+
+def test_credentials_rejected_message_recognizes_a_refusal_behind_several_warnings() -> None:
+    command_failure = _AWS_WRONG_SECRET_KEY_FAILURE.replace(
+        _AWS_SSH_RANGE_WARNING, f"{_AWS_SSH_RANGE_WARNING}\nWARNING: Could not read the region preference"
+    )
+
+    message = _credentials_rejected_message(ConnectionBackend.AWS, ConnectionCredentialSource.PASTED, command_failure)
+
+    assert message.startswith("AWS didn't accept these keys.")
+    assert "WARNING" not in message
+
+
+def test_create_connection_says_what_to_do_when_aws_does_not_accept_the_pasted_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    parts = _connection_client(
+        tmp_path, monkeypatch, root_concurrency_group, StaticBackendResolver(url_by_agent_and_service={}), 1
+    )
+    # What the prepare writes to stderr for a wrong secret key: its warning about the SSH range, then the refusal.
+    stderr_lines = _AWS_WRONG_SECRET_KEY_FAILURE.splitlines()[1:]
+    install_stub_mngr_on_path(
+        tmp_path / "bin", monkeypatch, "\n".join(f"echo {shlex.quote(line)} >&2" for line in stderr_lines) + "\nexit 1"
+    )
+
+    response = _post_connection(
+        parts,
+        {
+            "backend": "aws",
+            "alias": "team aws",
+            "owner": "local",
+            "region": "us-west-2",
+            "aws_access_key_id": "AKIA1234EXAMPLE9",
+            "aws_secret_access_key": "wrong-secret-41877",
+        },
+    )
+
+    assert response.status_code == 502, response.data
+    failure = json.loads(response.data)
+    assert failure["code"] == "credentials_rejected"
+    assert failure["error"] == (
+        "AWS didn't accept these keys. Check the access key ID and the secret access key, then try again."
+        "\n\nNothing was saved."
+    )
+    assert parts.connection_store.list_all_views() == []
 
 
 def test_create_connection_rolls_back_when_the_credentials_fail_validation(

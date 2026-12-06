@@ -14,9 +14,10 @@ import type {
 } from "../../workspace/backupBrowser";
 import { TextResponseBody } from "../../result";
 import type { RequestResult } from "../../result";
+import { MANAGED_FROM_DESKTOP_CODE } from "../../workspace/refusals";
 import type { WorkspaceRoutes } from "../../workspace/routes";
 import type { WorkspaceReach } from "./reach";
-import { MANAGED_FROM_DESKTOP_CODE, needsDesktopUpdate } from "./routeOnly";
+import { needsDesktopUpdate } from "./routeOnly";
 import type { RouteOnly } from "./routeOnly";
 
 export const BACKUPS_LISTED_AFTER_UPDATE_SENTENCE =

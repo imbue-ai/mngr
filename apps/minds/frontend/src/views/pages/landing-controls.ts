@@ -613,6 +613,7 @@ const SPINNING_LABELS: ReadonlySet<string> = new Set([
   "Reconnecting...",
   "Connecting…",
   "Syncing access…",
+  "Checking…",
 ]);
 
 export function isSpinningBadgeLabel(label: string): boolean {

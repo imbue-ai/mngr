@@ -10,6 +10,7 @@ import type { Operation, Schedule } from "../../lifecycle/operation";
 import type { DestroyEnd, DestroyStep } from "../../lifecycle/workspaces";
 import type { Machine } from "../../connector/machines";
 import type { RequestOutcome } from "../../result";
+import { MANAGED_FROM_DESKTOP_CODE } from "../../workspace/refusals";
 import type { ReleaseChannelName } from "../../workspace/releaseChannel";
 import type { WorkspaceRoutes } from "../../workspace/routes";
 import type { SealingKey } from "../account/dataKey";
@@ -19,11 +20,16 @@ import {
   opensshPrivateKeyPem,
   opensshPublicKeyLine,
 } from "../account/sshKey";
-import { isImbueCloudRecord } from "../account/workspaceRecords";
+import {
+  isImbueCloudRecord,
+  ownCloudLabelOf,
+} from "../account/workspaceRecords";
 import type { WebSettingsDocument } from "../account/settingsDocument";
-import type { WebWorkspaceRecords } from "../account/workspaceRecords";
+import type {
+  WebWorkspaceRecords,
+  WorkspaceRecord,
+} from "../account/workspaceRecords";
 import type { OwnerReach, WorkspaceReach } from "../workspace/reach";
-import { MANAGED_FROM_DESKTOP_CODE } from "../workspace/routeOnly";
 import { recordRefusal, refused } from "./failures";
 import type { FailedResult } from "./failures";
 import type { MachineRoutes } from "./machines";
@@ -150,6 +156,15 @@ const ACTIVE_STATE = "active";
 export const RUNS_ELSEWHERE_SENTENCE =
   "This workspace does not run on Imbue Cloud, so it is destroyed from the Imbue Studio desktop app on the computer that runs it.";
 
+/** What the removal of a workspace a desktop runs itself is refused with. One
+ * on a cloud account of the user's own is on no computer. */
+function removedFromDesktopSentence(record: WorkspaceRecord): string {
+  const ownCloud = ownCloudLabelOf(record);
+  return ownCloud === null
+    ? RUNS_ELSEWHERE_SENTENCE
+    : `This workspace runs on your ${ownCloud} account, so it is destroyed from the Imbue Studio desktop app.`;
+}
+
 /** The reach states that asking again can change: nothing answers yet, or
  * the connector could not be asked. */
 function isWorthWaitingOn(reach: OwnerReach): boolean {
@@ -275,7 +290,7 @@ export function createLifecycleContext(
         (each) => each.agent_id === workspaceId && each.state === ACTIVE_STATE,
       );
       return record !== undefined && !isImbueCloudRecord(record)
-        ? refused(HTTP_CONFLICT, RUNS_ELSEWHERE_SENTENCE, {
+        ? refused(HTTP_CONFLICT, removedFromDesktopSentence(record), {
             code: MANAGED_FROM_DESKTOP_CODE,
           })
         : null;

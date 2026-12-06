@@ -62,6 +62,15 @@ interface LaunchOption {
 export type PresetName = "remote" | "local" | "own-cloud";
 
 /**
+ * Whether a window offers Imbue Cloud, as a preset card and as a compute
+ * provider: every window but the device's, whose workspaces are the device's
+ * own. A cloud workspace is made from an account's window.
+ */
+export function isImbueCloudOfferedInWindow(windowAccountId: string): boolean {
+  return windowAccountId !== LOCAL_PROFILE_USER_ID;
+}
+
+/**
  * The local backend a compute mode depends on, or null for the cloud modes.
  * The container runtime's own requirement (runsc) is annotated separately,
  * under the runtime selector.
@@ -462,18 +471,27 @@ export class CreateFormModel {
   }
 
   /**
-   * The compute select's rows: the device providers, Imbue Cloud, the selected
-   * account's own connections, then this device's connections (suffixed, under
-   * an account, so they read apart from the account's own).
+   * The compute select's rows: the device providers, Imbue Cloud where the
+   * window offers it (`isImbueCloudOfferedInWindow`), the selected account's
+   * own connections, then this device's connections (suffixed, under an
+   * account, so they read apart from the account's own).
    */
-  launchOptions(): LaunchOption[] {
+  launchOptions(isImbueCloudOffered: boolean): LaunchOption[] {
     const options: LaunchOption[] = [];
     for (const mode of this.defaults?.launch_modes ?? []) {
-      // Imbue Cloud is the window's account's own provider: without one it stays visible but unusable.
-      // Every other mode the backend offers belongs to no account (the connection-only modes are never sent).
+      if (mode === "IMBUE_CLOUD" && !isImbueCloudOffered) continue;
+      // Imbue Cloud is the window's account's own provider: while that account is signed out it stays visible
+      // but unusable. Every other mode the backend offers belongs to no account (the connection-only modes are
+      // never sent).
       const isDisabled = mode === "IMBUE_CLOUD" && this.accountId === "";
       options.push({ value: mode, label: launchModeLabel(mode), isDisabled });
     }
+    return [...options, ...this.connectionLaunchOptions()];
+  }
+
+  /** The compute select's connection rows: the selected account's own, then this device's. */
+  private connectionLaunchOptions(): LaunchOption[] {
+    const options: LaunchOption[] = [];
     const connectionOption = (
       account: CloudAccountOption,
       suffix: string,
@@ -550,9 +568,7 @@ export class CreateFormModel {
       case "local":
         return this.localLaunchMode();
       case "own-cloud": {
-        const connection = this.launchOptions().find((option) =>
-          option.value.startsWith(CONNECTION_LAUNCH_PREFIX),
-        );
+        const connection = this.connectionLaunchOptions()[0];
         return connection === undefined ? "VULTR" : connection.value;
       }
     }

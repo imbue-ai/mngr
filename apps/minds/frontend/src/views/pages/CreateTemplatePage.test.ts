@@ -80,6 +80,13 @@ function computeSelect(nodes: AnyVnode[]): AnyVnode | undefined {
   return nodes.find((node) => attrsOf(node).id === "insp-launch-mode");
 }
 
+/** The values of the compute select's rows, as drawn. */
+function computeOptionValues(select: AnyVnode): unknown[] {
+  return collectVnodes(select)
+    .filter((node) => node.tag === "option")
+    .map((node) => attrsOf(node).value);
+}
+
 function trustCheckbox(nodes: AnyVnode[]): AnyVnode {
   return nodes.find((node) => attrsOf(node).type === "checkbox") as AnyVnode;
 }
@@ -105,6 +112,7 @@ describe("CreateTemplatePage", () => {
     const select = computeSelect(nodes) as AnyVnode;
     expect(attrsOf(select).value).toBe("CONNECTION:aws_acct");
     expect(allText(select)).toContain("team aws (AWS)");
+    expect(computeOptionValues(select)).toContain("IMBUE_CLOUD");
     expect(allText(nodes)).toContain("Your own cloud");
   });
 
@@ -145,6 +153,8 @@ describe("CreateTemplatePage", () => {
     // An account's connection is not on offer on the device: the own-cloud preset falls to Vultr.
     expect(attrsOf(select).value).toBe("VULTR");
     expect(allText(select)).not.toContain("team aws");
+    // Nor is Imbue Cloud, whose card the device's window does not show either.
+    expect(computeOptionValues(select)).toEqual(["LIMA", "DOCKER"]);
   });
 
   it("keeps the advanced panel closed when Imbue Cloud is picked", async () => {

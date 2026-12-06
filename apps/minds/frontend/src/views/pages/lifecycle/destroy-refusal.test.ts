@@ -23,6 +23,23 @@ describe("destroyRefusalActions", () => {
     });
   });
 
+  it("tells a removal only the desktop app does in the refusal's own words, with no retry", async () => {
+    const sentence =
+      "This workspace does not run on Imbue Cloud, so it is destroyed from the Imbue Studio desktop app on the computer that runs it.";
+    const refusal = destroyDispatchFailureFor({
+      status: 409,
+      body: { error: sentence, code: "MANAGED_FROM_DESKTOP" },
+    });
+
+    expect(refusal.error.message).toBe(sentence);
+    expect(refusal.isBugReportOffered).toBe(false);
+    await withMindsNative({}, async () => {
+      expect(
+        destroyRefusalActions(refusal, surface).map((action) => action.label),
+      ).toEqual(["Back to workspaces"]);
+    });
+  });
+
   it("restarts the app for a refusal whose fix is a restart", async () => {
     const refusal = destroyDispatchFailureFor({
       status: 501,

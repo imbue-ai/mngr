@@ -4,10 +4,10 @@
 // where a model is referenced from several parents; this module re-exports
 // the canonical names once and defines the discriminated server-message
 // union the channel dispatches on and the frame it sends. The generated file
-// remains the source of truth for shapes. The one thing added here is the
-// part of a workspace's update row that no backend composes: what the
-// workspace's machine says of its own software, which this front end reads
-// from the machine.
+// remains the source of truth for shapes. Two things are added here that no
+// backend composes: what a workspace's machine says of its own software in
+// the workspace's update row, which this front end reads from the machine,
+// and a workspace row's word that its card offers no restart.
 
 import type {
   NotificationDestination,
@@ -31,7 +31,7 @@ import type {
   UiSnapshot,
   UiSwitchAccountRequest,
   UiSwitchAccountResponse,
-  UiWorkspaceEntry,
+  UiWorkspaceEntry as BackendWorkspaceEntry,
   UiWorkspaceRefreshMessage,
   UiWorkspaceStoppedMessage,
   UiWorkspaceAutoUpdateOverride,
@@ -39,7 +39,7 @@ import type {
   UiWorkspaceUpdateFacts,
   UiWorkspaceUpdateFactsMessage,
   UiWorkspaceUpdatesMessage as BackendWorkspaceUpdatesMessage,
-  UiWorkspacesMessage,
+  UiWorkspacesMessage as BackendWorkspacesMessage,
   UpdateActivity,
   UpdateAvailability,
   UpdateUnknownReason,
@@ -47,6 +47,17 @@ import type {
   WorkspaceAutoUpdateMode,
 } from "../../generated/ui";
 import type { MachineUpdateRow } from "../workspace/machineUpdateRow";
+
+/** One row of the workspace list. `supports_restart` is false on the row of
+ * a workspace whose machine this client cannot restart, so that its card
+ * offers no restart; a row that leaves it out says nothing of it. */
+type UiWorkspaceEntry = BackendWorkspaceEntry & {
+  supports_restart?: boolean;
+};
+
+type UiWorkspacesMessage = Omit<BackendWorkspacesMessage, "workspaces"> & {
+  workspaces: UiWorkspaceEntry[];
+};
 
 /** One workspace's update row. `machine` is what the workspace's machine
  * said of its own software, beside `kernel`: null or absent for a machine

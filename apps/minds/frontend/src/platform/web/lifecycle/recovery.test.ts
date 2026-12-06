@@ -124,6 +124,24 @@ describe("the state of a workspace that may not answer", () => {
     });
   });
 
+  it("says a workspace on a cloud account of the user's own that does not answer runs there, and where it is started", async () => {
+    const { world, tab, id } = worldWith();
+    world.connector.machines.length = 0;
+    world.connector.writeRecord(id, {
+      provider_kind: "aws_0123456789abcdef0123456789abcdef",
+      device_label: "ip-172-31-13-53",
+    });
+    tab.reach.states.set(id, "NOT_ANSWERING");
+
+    expect(await stateOf(tab, id)).toMatchObject({
+      health: "stuck",
+      is_backend_unreachable: true,
+      is_access_rejected: false,
+      unreachable_reason:
+        "This workspace runs on your AWS account and is not answering. If it is stopped, start it from the Imbue Studio desktop app.",
+    });
+  });
+
   it("is healthy for a workspace a desktop runs itself that answers its owner", async () => {
     const { world, tab, id } = worldWith();
     world.connector.machines.length = 0;

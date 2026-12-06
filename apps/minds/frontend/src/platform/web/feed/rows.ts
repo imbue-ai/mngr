@@ -12,6 +12,7 @@
 // | A record, a running machine, and no answer           | Not answering      |
 // | A record and a machine stopping, stopped or starting | That state         |
 // | A record of a workspace with no web access           | Managed from the desktop app |
+// | A desktop's own workspace before it has been asked   | Being checked      |
 // | A record and no machine, or a destroyed record       | No row             |
 // | A workspace someone else shared with the account     | Shared             |
 //
@@ -37,7 +38,11 @@ import type {
   UiWorkspaceEntry,
   UiWorkspacesMessage,
 } from "../../feed/messages";
-import { isBareRecord, isImbueCloudRecord } from "../account/workspaceRecords";
+import {
+  isBareRecord,
+  isImbueCloudRecord,
+  ownCloudLabelOf,
+} from "../account/workspaceRecords";
 import type { WorkspaceRecord } from "../account/workspaceRecords";
 import { DEFAULT_WORKSPACE_COLOR } from "../lifecycle/createColor";
 import type { WorkspaceReachProbe } from "../workspace/reach";
@@ -47,6 +52,8 @@ const IMBUE_CLOUD_LABEL = "Imbue Cloud";
 /** Where a row says a workspace the web cannot act on is managed. */
 export const MANAGED_FROM_DESKTOP_LOCATION = "Managed from the desktop app";
 const UNNAMED_DEVICE_LOCATION = "another computer";
+/** What a row says before its workspace has been asked where it is. */
+const CHECKING_LOCATION = "Checking…";
 
 const LIVENESS_BY_MACHINE_STATUS: Readonly<Record<string, string>> = {
   [MACHINE_RUNNING]: "RUNNING",
@@ -162,6 +169,30 @@ function isAwaitingApps(
   return probe.isHandoffDue && !reading.hasFailedHandoff(workspaceId);
 }
 
+/** Where the row of a workspace the web cannot act on says it is. The home
+ * page shows a `cloud` row's location as it stands, and an `other_device`
+ * row's after "on". */
+function remoteLocationOf(
+  record: WorkspaceRecord,
+  machine: Machine | undefined,
+  isProbed: boolean,
+): Pick<UiWorkspaceEntry, "remote_kind" | "location" | "provider_label"> {
+  if (machine !== undefined)
+    return {
+      remote_kind: "cloud",
+      provider_label: IMBUE_CLOUD_LABEL,
+      location: MANAGED_FROM_DESKTOP_LOCATION,
+    };
+  if (!isProbed) return { remote_kind: "cloud", location: CHECKING_LOCATION };
+  const ownCloud = ownCloudLabelOf(record);
+  if (ownCloud !== null)
+    return { remote_kind: "cloud", location: `on your ${ownCloud} account` };
+  return {
+    remote_kind: "other_device",
+    location: record.device_label || UNNAMED_DEVICE_LOCATION,
+  };
+}
+
 export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
   const { account } = reading;
   const machineById = new Map(
@@ -239,16 +270,7 @@ export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
         ...base,
         apps: [...apps],
         is_remote: true,
-        ...(machine === undefined
-          ? {
-              remote_kind: "other_device",
-              location: record.device_label || UNNAMED_DEVICE_LOCATION,
-            }
-          : {
-              remote_kind: "cloud",
-              provider_label: IMBUE_CLOUD_LABEL,
-              location: MANAGED_FROM_DESKTOP_LOCATION,
-            }),
+        ...remoteLocationOf(record, machine, probe !== undefined),
       });
       continue;
     }
@@ -263,6 +285,8 @@ export function deriveWorkspaceRows(reading: WorkspaceReading): WorkspaceRows {
         : { apps: [...apps] }),
       provider_label: machine === undefined ? "" : IMBUE_CLOUD_LABEL,
       supports_shutdown: machine !== undefined,
+      // The desktop app runs a machine on a cloud account of the user's own.
+      ...(ownCloudLabelOf(record) === null ? {} : { supports_restart: false }),
       liveness:
         machine === undefined
           ? ""

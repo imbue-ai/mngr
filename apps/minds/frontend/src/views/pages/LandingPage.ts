@@ -925,7 +925,8 @@ export const LandingPage: m.ClosureComponent = () => {
     const isMoving = liveness === "STARTING" || liveness === "STOPPING";
     const supportsShutdown = entry.supports_shutdown ?? false;
     // One run control (specs/home-screen-redesign, 4.7): Start, Stop, or Restart.
-    const runControl: { label: string; icon: IconName; run: () => void; isDisabled: boolean } | null = !supportsShutdown
+    const isRestartOffered = !supportsShutdown && (entry.supports_restart ?? true);
+    const runControl: { label: string; icon: IconName; run: () => void; isDisabled: boolean } | null = isRestartOffered
       ? { label: "Restart workspace", icon: "restart", run: () => restartMind(entry), isDisabled: false }
       : controls.isStopShown
         ? { label: "Stop workspace", icon: "pause", run: () => stopMind(entry), isDisabled: false }

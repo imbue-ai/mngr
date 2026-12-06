@@ -7,7 +7,10 @@ import m from "mithril";
 import type { ErrorRemedy } from "../generated/ui";
 import { askComputer } from "../platform/adapter";
 import type { PlatformAdapter } from "../platform/adapter";
-import { NEWER_WORKSPACE_CODE } from "../platform/workspace/refusals";
+import {
+  MANAGED_FROM_DESKTOP_CODE,
+  NEWER_WORKSPACE_CODE,
+} from "../platform/workspace/refusals";
 import type { WorkspaceSettingsOptions } from "../platform/workspace/settingsOptions";
 import { getPlatform } from "../platform/current";
 import {
@@ -21,6 +24,7 @@ import {
   isRequestFailureReportable,
   reasonFromBody,
   responseDetails,
+  routeSentenceFromBody,
 } from "./errors";
 import { isReconnectNeeded, reconnectError } from "./reconnect";
 import type {
@@ -459,6 +463,15 @@ export function destroyDispatchFailureFor(
         "This workspace was set up by a newer version of Imbue Studio. *Update Imbue Studio to remove it.*",
         false,
         "UPDATE_APP",
+      );
+    case MANAGED_FROM_DESKTOP_CODE:
+      return told(
+        routeSentenceFromBody(
+          outcome.body,
+          "This workspace is removed from the Imbue Studio desktop app.",
+        ),
+        false,
+        "back-to-workspaces",
       );
     default:
       return told(

@@ -566,6 +566,7 @@ describe("badgeToneFor", () => {
     expect(isSpinningBadgeLabel("Creating…")).toBe(true);
     expect(isSpinningBadgeLabel("Confirming removal…")).toBe(true);
     expect(isSpinningBadgeLabel("Connecting…")).toBe(true);
+    expect(isSpinningBadgeLabel("Checking…")).toBe(true);
     expect(isSpinningBadgeLabel("Reconnecting...")).toBe(true);
     expect(isSpinningBadgeLabel("Stopped")).toBe(false);
     expect(isSpinningBadgeLabel("Not responding")).toBe(false);

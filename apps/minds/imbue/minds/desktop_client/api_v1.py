@@ -31,6 +31,7 @@ import itertools
 import json
 import os
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -251,6 +252,7 @@ from imbue.minds.desktop_client.machine_size import narrow_machine_size_to_launc
 from imbue.minds.desktop_client.mngr_command import extract_exec_failure_detail
 from imbue.minds.desktop_client.mngr_command import mngr_failure_verdict
 from imbue.minds.desktop_client.pending_create_attempts import PendingCreateAttemptState
+from imbue.minds.desktop_client.provider_display import connection_backend_label
 from imbue.minds.desktop_client.remote_command_runner import REMOTE_EXECUTION_EVENTS_RELATIVE_PATH
 from imbue.minds.desktop_client.remote_command_runner import RemoteCommandAttribution
 from imbue.minds.desktop_client.remote_command_runner import RemoteCommandExecution
@@ -5498,6 +5500,66 @@ def _validate_connection_credentials(
             assert_never(unreachable)
 
 
+# mngr's prefix for a warning on stderr. A validation command's warnings are about how the provider is
+# configured (the SSH range it opens), never about why the cloud refused the credentials.
+_MNGR_WARNING_LINE_PREFIX: Final[str] = "WARNING:"
+# AWS answering that the access key pair is not one it knows.
+_AWS_KEYS_NOT_ACCEPTED_PATTERN: Final[re.Pattern[str]] = re.compile(r"VPS API error 401: AuthFailure:")
+# A cloud answering that the credentials lack a permission the setup needs, as GCP words it.
+_MISSING_PERMISSION_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"VPS API error 403: .*Required '(?P<permission>[^']+)' permission"
+)
+
+
+@pure
+def _credentials_rejected_message(
+    backend: ConnectionBackend,
+    credential_source: ConnectionCredentialSource,
+    # What the failed validation command reported: its description, then what it printed.
+    command_failure: str,
+) -> str:
+    """What the dialog says when the cloud refused a connection's credentials, closing on nothing having been saved.
+
+    A refusal this app recognizes gets a sentence that says what to do about it;
+    any other keeps the command's own words. Neither carries the command's
+    warnings, which the app's log keeps with the rest of what it printed.
+    """
+    failure = "\n".join(
+        line for line in command_failure.splitlines() if not line.startswith(_MNGR_WARNING_LINE_PREFIX)
+    )
+    missing_permission = _MISSING_PERMISSION_PATTERN.search(failure)
+    if (
+        backend is ConnectionBackend.AWS
+        and credential_source is ConnectionCredentialSource.PASTED
+        and _AWS_KEYS_NOT_ACCEPTED_PATTERN.search(failure) is not None
+    ):
+        return (
+            "AWS didn't accept these keys. Check the access key ID and the secret access key, then try again."
+            "\n\nNothing was saved."
+        )
+    elif missing_permission is not None:
+        return (
+            f"These credentials can't set up {connection_backend_label(backend)} for Imbue Studio: they lack the "
+            f"{missing_permission['permission']} permission. Grant it, or ask an administrator to run "
+            f"`mngr {mngr_backend_name(backend)} prepare` once, then try again."
+            "\n\nNothing was saved."
+        )
+    else:
+        return f"Account setup failed: {failure}\n\nNothing was saved; fix the keys or permissions and try again."
+
+
+@pure
+def _credentials_rejected_failure(
+    parsed: _ParsedConnectionRequest, exc: MngrCommandError
+) -> ConnectionOperationFailure:
+    """The outcome of a registration or update whose validation command failed."""
+    return ConnectionOperationFailure(
+        status_code=502,
+        error=_credentials_rejected_message(parsed.backend, parsed.credential_source, str(exc)),
+        code=CONNECTION_ERROR_CODE_CREDENTIALS_REJECTED,
+    )
+
+
 class _StderrOnlyOutput(MutableModel):
     """An output callback that forwards stderr lines only: the subprocess's stdout is machine output, not narrative."""
 
@@ -5618,11 +5680,7 @@ def _run_connection_registration(
             )
         except MngrCommandError as exc:
             logger.warning("Rejected a connection's credentials: {}", exc)
-            failure = ConnectionOperationFailure(
-                status_code=502,
-                error=f"Account setup failed: {exc}",
-                code=CONNECTION_ERROR_CODE_CREDENTIALS_REJECTED,
-            )
+            failure = _credentials_rejected_failure(parsed, exc)
             return
         if account_email is not None:
             # Adding a synced connection requires connectivity, like associate.
@@ -5684,7 +5742,7 @@ def _handle_create_cloud_account() -> tuple[OperationHandleResponse, int] | Resp
     against the pasted keys, streamed through the operation's log) and the push
     finish on a worker. A failure there removes the connection again, so a bad
     key never leaves a half-registered connection behind; the status route
-    carries the provider's own message.
+    says what the cloud refused.
     """
     connection_store = _configured_connection_store()
     if isinstance(connection_store, Response):
@@ -5846,11 +5904,7 @@ def _run_connection_update(
             )
         except MngrCommandError as exc:
             logger.warning("Rejected a connection's credentials: {}", exc)
-            failure = ConnectionOperationFailure(
-                status_code=502,
-                error=f"Account setup failed: {exc}",
-                code=CONNECTION_ERROR_CODE_CREDENTIALS_REJECTED,
-            )
+            failure = _credentials_rejected_failure(parsed, exc)
             return
         if account_email is not None:
             try:

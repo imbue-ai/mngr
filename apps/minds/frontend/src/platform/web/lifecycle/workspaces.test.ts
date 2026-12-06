@@ -479,6 +479,27 @@ describe("a destroy", () => {
     expect(tab.changes).toEqual([]);
   });
 
+  it("is refused for a workspace on a cloud account of the user's own in the words of that account, and of no computer", async () => {
+    const { world, tab, id } = worldWith();
+    world.connector.machines.length = 0;
+    world.connector.writeRecord(id, {
+      provider_kind: "aws_0123456789abcdef0123456789abcdef",
+      device_label: "ip-172-31-13-53",
+    });
+
+    const refused = refusalOf(await tab.lifecycle.workspaces.destroy(id));
+
+    expect(refused).toMatchObject({
+      status: 409,
+      body: {
+        error:
+          "This workspace runs on your AWS account, so it is destroyed from the Imbue Studio desktop app.",
+        code: "MANAGED_FROM_DESKTOP",
+      },
+    });
+    expect(world.connector.records.get(id)?.["state"]).toBe("active");
+  });
+
   it("is not confirmed, from a page that did not start it, for a workspace a desktop runs itself", async () => {
     const { world, tab, id } = worldWith();
     world.connector.machines.length = 0;

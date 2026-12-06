@@ -21,6 +21,7 @@ import {
   appIcons,
   initPageOnAlicesHub,
   menuItem,
+  menuItems,
   panelOf,
   selectTab,
   SETTLED_LANDING_EXTRAS,
@@ -208,6 +209,26 @@ describe("a live workspace card", () => {
     expect(space.preventDefault).toHaveBeenCalledTimes(1);
     onKeyDown({ key: "Tab", target: cardElement, currentTarget: cardElement, preventDefault: vi.fn() });
     expect(enter).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Restart as the one control of a machine with no stop and start, and none where the row says this client cannot restart it", () => {
+    const unstoppable = { ...workspacesMessage().workspaces[0], supports_shutdown: false, liveness: "" };
+    const bounced = required(withAttr(initPage([unstoppable]).view(), "data-row-kind")[0]);
+    expect(attrsOf(required(withAttr(bounced, "data-run-control")[0]))["data-run-control"]).toBe("restart");
+    expect(menuItems(bounced).map((item) => item.label)).toEqual([
+      "Open in new tab",
+      "Restart workspace",
+      "Workspace settings",
+    ]);
+    clearAppContextForTests();
+
+    const elsewhere = required(
+      withAttr(initPage([{ ...unstoppable, supports_restart: false }]).view(), "data-row-kind")[0],
+    );
+    expect(withAttr(elsewhere, "data-run-control")).toEqual([]);
+    expect(menuItems(elsewhere).map((item) => item.label)).toEqual(["Open in new tab", "Workspace settings"]);
+    // The card still opens its workspace.
+    expect(attrsOf(elsewhere).role).toBe("button");
   });
 
   it("shows a stopped machine's state as a neutral badge with Start as its one control, and a key chip in the warn tone", () => {

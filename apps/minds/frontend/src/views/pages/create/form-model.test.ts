@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { launchModeLabel } from "../../../models/create";
 import type { CreateFormDefaults } from "../../../models/create";
+import { LOCAL_PROFILE_USER_ID } from "../../../models/providers";
 import { CONNECTION_BACKEND_OPTIONS, retryPrefill } from "../../../testing";
 import {
   CONNECTION_LAUNCH_PREFIX,
   CreateFormModel,
   DEFAULT_RESTIC_ENV,
   LOCAL_CONNECTION_SUFFIX,
+  isImbueCloudOfferedInWindow,
   isMasterPasswordRequiredRefusal,
   normalizeCreateApiError,
   regionChoiceLabel,
@@ -381,7 +383,7 @@ describe("CreateFormModel", () => {
     expect(model.accountId).toBe("user-new");
     expect(
       model
-        .launchOptions()
+        .launchOptions(true)
         .some(
           (option) => option.value === `${CONNECTION_LAUNCH_PREFIX}aws_synced`,
         ),
@@ -429,7 +431,7 @@ describe("CreateFormModel", () => {
     expect(model.selectedPreset).toBeNull();
     expect(
       model
-        .launchOptions()
+        .launchOptions(true)
         .find((option) => option.value === model.launchValue)?.label,
     ).toBe(`new gcp (GCP)${LOCAL_CONNECTION_SUFFIX}`);
     expect(model.hostName).toBe("my-machine");
@@ -454,7 +456,11 @@ describe("CreateFormModel", () => {
     expect(model.launchValue).toBe("LIMA");
     model.accountId = "user-9";
     expect(
-      model.launchOptions().some((option) => option.value === `${CONNECTION_LAUNCH_PREFIX}aws_new`),
+      model
+        .launchOptions(true)
+        .some(
+          (option) => option.value === `${CONNECTION_LAUNCH_PREFIX}aws_new`,
+        ),
     ).toBe(true);
   });
 
@@ -523,7 +529,7 @@ describe("CreateFormModel", () => {
   it("offers the account's own connections, then this device's, after the device providers and Imbue Cloud", () => {
     const model = new CreateFormModel();
     model.applyDefaults(buildDefaults());
-    expect(model.launchOptions().map((option) => option.value)).toEqual([
+    expect(model.launchOptions(true).map((option) => option.value)).toEqual([
       "IMBUE_CLOUD",
       "LIMA",
       "DOCKER",
@@ -532,14 +538,14 @@ describe("CreateFormModel", () => {
       `${CONNECTION_LAUNCH_PREFIX}modal_acct`,
     ]);
     const labelOf = (value: string): string | undefined =>
-      model.launchOptions().find((option) => option.value === value)?.label;
+      model.launchOptions(true).find((option) => option.value === value)?.label;
     expect(labelOf(`${CONNECTION_LAUNCH_PREFIX}aws_acct`)).toBe("team aws (AWS)");
     // A this-device-only connection under an account reads apart from the account's own.
     expect(labelOf(`${CONNECTION_LAUNCH_PREFIX}modal_acct`)).toBe(`my modal (Modal)${LOCAL_CONNECTION_SUFFIX}`);
     expect(labelOf("IMBUE_CLOUD")).toBe(launchModeLabel("IMBUE_CLOUD"));
-    // No account: only this device's connections, unsuffixed, and Imbue Cloud unusable.
+    // A signed-out account's window: only this device's connections, unsuffixed, and Imbue Cloud unusable.
     model.accountId = "";
-    const localOptions = model.launchOptions();
+    const localOptions = model.launchOptions(true);
     expect(localOptions.map((option) => option.value)).toEqual([
       "IMBUE_CLOUD",
       "LIMA",
@@ -549,6 +555,30 @@ describe("CreateFormModel", () => {
     ]);
     expect(localOptions[0].isDisabled).toBe(true);
     expect(localOptions[4].label).toBe("my modal (Modal)");
+  });
+
+  it("offers Imbue Cloud in every window but the device's", () => {
+    expect(isImbueCloudOfferedInWindow(LOCAL_PROFILE_USER_ID)).toBe(false);
+    expect(isImbueCloudOfferedInWindow("user-1")).toBe(true);
+  });
+
+  it("leaves Imbue Cloud out of the compute select where the window does not offer it", () => {
+    const model = new CreateFormModel();
+    model.applyDefaults(buildDefaults({ account: null }));
+
+    expect(model.launchOptions(false).map((option) => option.value)).toEqual([
+      "LIMA",
+      "DOCKER",
+      "VULTR",
+      `${CONNECTION_LAUNCH_PREFIX}modal_acct`,
+    ]);
+    expect(model.launchOptions(false).some((option) => option.isDisabled)).toBe(
+      false,
+    );
+    // The own-cloud card still opens on the first connection on offer.
+    expect(model.presetLaunchValue("own-cloud")).toBe(
+      `${CONNECTION_LAUNCH_PREFIX}modal_acct`,
+    );
   });
 
   it("drops a selected account-owned connection when its account is no longer picked, and keeps a this-device-only one", () => {
@@ -943,7 +973,7 @@ describe("CreateFormModel", () => {
     expect(model.launchValue).toBe("IMBUE_CLOUD");
     expect(
       model
-        .launchOptions()
+        .launchOptions(true)
         .some((option) => option.value === model.launchValue),
     ).toBe(true);
   });

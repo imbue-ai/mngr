@@ -495,13 +495,18 @@ describe("connectionFailureMessage", () => {
     );
   });
 
-  it("keeps the provider's message above the fix-the-keys line for credentials_rejected", () => {
+  it("shows the backend's own sentence, and nothing around it, for credentials_rejected", () => {
+    const sentence =
+      "The cloud refused the keys, and said why.\n\nNothing was saved.";
     expect(
-      connectionFailureMessage({ error: "Account setup failed: AccessDenied", code: "credentials_rejected" }, FALLBACK),
-    ).toBe("Account setup failed: AccessDenied\n\nNothing was saved; fix the keys or permissions and try again.");
-    expect(connectionFailureMessage({ code: "credentials_rejected" }, FALLBACK)).toBe(
-      "Nothing was saved; fix the keys or permissions and try again.",
-    );
+      connectionFailureMessage(
+        { error: sentence, code: "credentials_rejected" },
+        FALLBACK,
+      ),
+    ).toBe(sentence);
+    expect(
+      connectionFailureMessage({ code: "credentials_rejected" }, FALLBACK),
+    ).toBe(FALLBACK);
   });
 
   it("blames the network, not the keys, for sync_failed", () => {
@@ -658,12 +663,14 @@ describe("CloudAccountsModalState operation outcome", () => {
     state.isPrepareInFlight = true;
     state.view = "progress";
 
-    state.finishWithFailure({ error: "Account setup failed: bad token", code: "credentials_rejected" });
+    const reason =
+      "Account setup failed: bad token\n\nNothing was saved; fix the keys or permissions and try again.";
+    state.finishWithFailure({ error: reason, code: "credentials_rejected" });
 
     expect(state.view).toBe("result");
     expect(state.isPrepareInFlight).toBe(false);
     expect(state.resultHeading).toBe("Connection setup failed");
-    expect(state.resultMessage).toContain("Account setup failed: bad token");
+    expect(state.resultMessage).toBe(reason);
     expect(state.isBackShownOnResult).toBe(true);
     expect(state.modalTokenSecret).toBe("as-secret");
   });

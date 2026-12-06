@@ -74,11 +74,20 @@ function byId(root: unknown, id: string): AnyVnode | undefined {
   return collectVnodes(root).find((node) => attrsOf(node).id === id);
 }
 
+/** The window a page is loaded in, where it is not the one the defaults imply. */
+interface WindowForPage {
+  /** The window's account; by default the defaults' account, else the device. */
+  accountId?: string;
+  /** The route's query parameters, as a deep link carries them. */
+  routeParams?: Record<string, string>;
+}
+
 /** The page (routed unless `attrs` say otherwise) with its defaults loaded. */
 async function loadedPage(
   attrs: CreatePageAttrs = {},
   defaults: CreateFormDefaults = createFormDefaults(),
   accounts: AccountsForPage = noAccounts(),
+  pageWindow: WindowForPage = {},
 ): Promise<{
   page: m.Component<CreatePageAttrs>;
   vnode: m.Vnode<CreatePageAttrs>;
@@ -92,7 +101,7 @@ async function loadedPage(
   // list; the shell stub takes an account up the way the real one does.
   const adoptedAccountIds: string[] = [];
   const shell = {
-    accountId: defaults.account?.user_id ?? "local",
+    accountId: pageWindow.accountId ?? defaults.account?.user_id ?? "local",
     adoptAccount: (accountId: string) => {
       adoptedAccountIds.push(accountId);
       shell.accountId = accountId;
@@ -108,9 +117,9 @@ async function loadedPage(
     shell,
   } as unknown as AppContext);
   vi.spyOn(m, "redraw").mockImplementation(() => undefined);
-  vi.spyOn(m.route, "param").mockImplementation(
-    (() => undefined) as typeof m.route.param,
-  );
+  const routeParams = pageWindow.routeParams ?? {};
+  vi.spyOn(m.route, "param").mockImplementation(((key?: string) =>
+    key === undefined ? undefined : routeParams[key]) as typeof m.route.param);
   const requests: string[] = [];
   vi.stubGlobal("fetch", (url: string) => {
     requests.push(url);
@@ -203,6 +212,19 @@ describe("CreatePage", () => {
     expect(allText(byId(thrown, "web-access-word"))).toBe("No");
   });
 });
+
+/** The compute select's own rows (the "add a connection" rows aside), as drawn. */
+function computeOptions(
+  view: unknown,
+): { value: string; isDisabled: boolean }[] {
+  return collectVnodes(byId(view, "launch_mode"))
+    .filter((node) => node.tag === "option")
+    .map((node) => ({
+      value: String(attrsOf(node).value),
+      isDisabled: attrsOf(node).disabled === true,
+    }))
+    .filter((option) => !option.value.startsWith("ADD:"));
+}
 
 /** Press Create: the form's submit, as Enter or the button sends it. */
 function submit(
@@ -340,9 +362,91 @@ describe("CreatePage's sign-in for Imbue Cloud", () => {
     expect(webLogin.start).not.toHaveBeenCalled();
   });
 
+  it("offers no Imbue Cloud in the compute select on the device either", async () => {
+    const { page, vnode } = await loadedPage(
+      {},
+      createFormDefaults({ account: null }),
+      noAccounts(),
+    );
+
+    const view = page.view.call(page, vnode);
+
+    expect(computeOptions(view).map((option) => option.value)).not.toContain(
+      "IMBUE_CLOUD",
+    );
+    expect(attrsOf(byId(view, "launch_mode") as AnyVnode).value).toBe(
+      createFormDefaults().local_launch_mode,
+    );
+    expect(byId(view, "launch-mode-account-error")).toBeUndefined();
+  });
+
+  it("opens a deep link in the device's window on this computer, on no card", async () => {
+    const { page, vnode } = await loadedPage(
+      {},
+      createFormDefaults({ account: null }),
+      noAccounts(),
+      {
+        routeParams: { branch: "v1.4.0-77315" },
+      },
+    );
+
+    const view = page.view.call(page, vnode);
+
+    expect(attrsOf(byId(view, "launch_mode") as AnyVnode).value).toBe(
+      createFormDefaults().local_launch_mode,
+    );
+    const cards = collectVnodes(view).find(
+      (node) => node.tag === PresetCards,
+    ) as AnyVnode;
+    expect(attrsOf(cards).selectedPreset).toBeNull();
+    expect(
+      classTokensOf(byId(view, "advanced-view") as AnyVnode),
+    ).not.toContain("hidden");
+  });
+
+  it("keeps Imbue Cloud on offer in a signed-out account's window, where Create asks for the sign-in", async () => {
+    const { page, vnode, requests } = await loadedPage(
+      {},
+      createFormDefaults({ account: null }),
+      noAccounts(),
+      {
+        accountId: BOB.user_id,
+      },
+    );
+    expect(requests).toEqual([
+      `/ui/api/create/form-defaults?account=${BOB.user_id}`,
+    ]);
+
+    const view = page.view.call(page, vnode);
+
+    const cards = collectVnodes(view).find(
+      (node) => node.tag === PresetCards,
+    ) as AnyVnode;
+    expect(attrsOf(cards).isRemoteOffered).toBe(true);
+    expect(attrsOf(cards).selectedPreset).toBe("remote");
+    // Unusable until the account signs in, but shown, with what Create will do about it.
+    expect(
+      computeOptions(view).find((option) => option.value === "IMBUE_CLOUD"),
+    ).toEqual({
+      value: "IMBUE_CLOUD",
+      isDisabled: true,
+    });
+    expect(attrsOf(byId(view, "launch_mode") as AnyVnode).value).toBe(
+      "IMBUE_CLOUD",
+    );
+    expect(allText(byId(view, "launch-mode-account-error"))).toBe(
+      "Imbue Cloud needs a signed-in account; Create will ask you to sign in.",
+    );
+
+    submit(page, vnode);
+
+    expect(webLogin.start).toHaveBeenCalledTimes(1);
+  });
+
   it("asks for a sign-in when Imbue Cloud is submitted without an account, then takes up the one that lands", async () => {
-    // The sign-in gate's remaining entry points select Imbue Cloud outside the
-    // device's simple view (the template stepper, the advanced view), so the
+    // The device's window offers no Imbue Cloud to select, and the sign-in
+    // gate's entry points there are outside this form's own controls (the
+    // template stepper, the create's refusal for want of an account), so the
     // gate is exercised with the selection restored by hand.
     const accounts = noAccounts();
     const { page, vnode, adoptedAccountIds, requests } = await loadedPage(

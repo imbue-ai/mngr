@@ -4,6 +4,7 @@
 
 import type { ClientResult } from "../../result";
 import {
+  MANAGED_FROM_DESKTOP_CODE,
   NEEDS_DESKTOP_UPDATE_CODE,
   loginLapsedFailure,
   newerWorkspaceFailure,
@@ -12,8 +13,6 @@ import type {
   WorkspaceOperation,
   WorkspaceRoutes,
 } from "../../workspace/routes";
-
-export const MANAGED_FROM_DESKTOP_CODE = "MANAGED_FROM_DESKTOP";
 
 export const NEEDS_DESKTOP_UPDATE_SENTENCE =
   "This workspace is on a version from before it could be changed from the web. Update it from the Imbue Studio desktop app, then try again.";
