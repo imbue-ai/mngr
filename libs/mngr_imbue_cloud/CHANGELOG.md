@@ -40,7 +40,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `auth login` JSON output includes `active_workspace_count`, the account's active workspace count as reported by the hosted page (null when not reported).
 - Changed: The fast path of `mngr create` writes `--upload-file` uploads with their modes, which it used to skip.
 - Changed: `mngr imbue_cloud machines resize` leaves size validation to the connector and prints its refusal.
-- Changed: `mngr list` recognizes an agent's process under its class's alternate names on Imbue Cloud hosts (e.g. grok's `grok-native`).
+- Changed: `mngr list` recognizes an agent on Imbue Cloud hosts whose process name starts with one of its class's `alternate_process_name_prefixes` (e.g. grok's `agent-host-`).
 
 ### Removed
 

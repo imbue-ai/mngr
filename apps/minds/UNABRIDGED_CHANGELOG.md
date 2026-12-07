@@ -4,6 +4,78 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+`docs/deploy/next_deploy.md` gains an analytics item: once production collects the new datalib feeds, record their data-start floor in the analytics reports README.
+
+Edits the `[Unreleased]` section of `apps/minds/CHANGELOG.md` ahead of the 0.11.0 release: bullets that described the same change are merged, a bullet about a change to the web sign-in layer, which is new in this release, is folded into the bullet for Imbue Studio on the web, and each category is ordered with related changes together. Nothing in the app changes.
+
+- The deployment tests' per-test env (`ephemeral_env`) is destroyed when its deploy fails, where the destroy ran only after a deploy that succeeded. A deploy creates the env's Modal environment, Neon project and SuperTokens app first and rolls nothing back, so each failed deploy left an env behind.
+
+- The environments reference says that a dev or ci env is destroyed from its name alone, and the testing overview lists the `cleanup-minds-ci-envs` job, which now fails when it cannot destroy a stale ci env.
+
+The doorway repository's setup says that both repositories are in service since 2026-12-07 and that `release` serves 0.1.0 on all three suites, and its read-back of a Debian pool file finds the file's path (the earlier command read too few lines of the package's stanza and asked for no file). The next-deployment queue's item for the repository is now the record the 0.11.0 history entry takes: the Worker's version, the release run, the promotion pull request, and what was verified.
+
+The doorway's first release, 0.1.0, is promoted to the stable, beta and alpha channels: `release-channels.toml` declares the three `[doorway_channels]` tables at that version and the digests of its two packages. No workspace's machine installs it for that: a machine takes a doorway version when its workspace is updated to a template release that names it, which Imbue Studio 0.11.0 is the first to do.
+
+- The doorway repository's setup has the `dev` repository whole in the dev tier's Cloudflare account: its bucket, its token and the instance that serves it, deployed with `just deploy-doorway-dev-repository`. The production Worker's deploy needs no bucket made first, and the page no longer has a preview Worker to remove.
+
+- The next-deployment queue, the Vault layout and the release and pool runbooks name the dev repository's own address and bucket.
+
+- The doorway's apt repositories are signed and published from a person's machine, and no workflow holds a credential of either. A release operator adds a release's packages to the pool with `just doorway-release-add <run id>` and, once the promotion pull request has merged, signs and publishes with `just doorway-release-publish`, from a clean checkout at the tip of `main`; a developer publishes a development build with `just doorway-dev-publish`. Merging an edit of `[doorway_channels]` in `release-channels.toml` publishes nothing by itself.
+
+- A web pin moves to a template that names a doorway only once its channel's suite serves that doorway, so a channel's doorway is promoted and published before the pull request that moves its web pin is opened.
+
+- The doorway repository's setup, the release runbook's step 9c, the Vault layout and the next-deployment queue describe that flow: the one-time setup is the `apt-mirror-dev` bucket and its token alone, the key ceremony puts the subkey in use at `secrets/minds/production/doorway-apt/SIGNING_KEY`, and the `minds-release` environment needs no branch rule for the doorway.
+
+- The doorway repository's setup has the key ceremony as one command, `scripts/doorway_apt_keys/create.sh release <directory>`, and says what the operator does with the file it leaves.
+
+The doorway repository's setup records the release key in service: the date it was made, who holds its primary key and standby subkey offline, and the three fingerprints the release's cut checks the committed keyring against. The next-deployment queue says which steps of putting the repository into service are done and which remain.
+
+The next-deployment queue gains two checks for the 0.11.0 staging rehearsal: a new workspace's first GitHub sync, which goes through its machine's doorway and that doorway's 16 MiB limit on a request body, and the pages that cross a tier's two origins (a shared workspace opened from the web, and the two links that lead from the accounts pages to the web app), which no development tier can show. Its snapshot item now names one date for all six wire-compat snapshots. The item on backing up the staging and production `sync` secrets leaves the queue: both copies were taken on 2026-12-07, which the tier bring-up doc records.
+
+Fixes found while testing workspaces on AWS, GCP and Azure connections end to end.
+
+- On the web, a workspace that runs on one of your cloud connections is no longer described as running on a computer. Its card reads "on your AWS account" (or GCP, Azure, Modal) where it read "on" the name of the computer that created it. When it is not answering, its page says "This workspace runs on your AWS account and is not answering. If it is stopped, start it from the Imbue Studio desktop app." Its card no longer offers Restart workspace, which the web cannot do for it.
+
+- On the web, a workspace the page has not checked yet reads "Checking…". It used to read as running on another computer for a few seconds on every load, even when it was shared and reachable.
+
+- On the web, removing a workspace that does not run on Imbue Cloud now says where it is removed: "This workspace runs on your AWS account, so it is destroyed from the Imbue Studio desktop app." for one on a cloud connection, and "This workspace does not run on Imbue Cloud, so it is destroyed from the Imbue Studio desktop app on the computer that runs it." for one a computer runs. It used to say "Couldn't start removing this workspace. Try again. If this persists, report a bug." with a Try again button, which could never work.
+
+- When adding a cloud connection fails, the message no longer starts with an unrelated warning about SSH access. Two failures have sentences of their own: keys AWS rejects ("AWS didn't accept these keys. Check the access key ID and the secret access key, then try again.") and credentials that lack a permission the setup needs, which names the permission and says to grant it or have an administrator run the one-time setup.
+
+- In a window on the local account, the create form's compute provider list no longer offers Imbue Cloud, as its Imbue Cloud card already was not offered there. The Create from Template stepper follows the same rule.
+
+Imbue Studio now tells you when a workspace's backups have kept failing, with no window open.
+
+- A workspace whose backups have been failing, out of storage, or not running for an hour raises one notification that opens its Backup page ("Backups are failing", or "Backups are out of storage" when your plan has no room for them). No second one follows until a backup has succeeded. Until now only its card and its Backup page said so.
+
+- The hour is counted from the first time the running app reads the workspace's backups as failing, so backups that were already failing when the app started are reported an hour later. A stopped workspace, and one on a template from before workspaces reported their backup runs, raise none.
+
+- Imbue Studio on the web suggests the region nearest the browser's timezone when it creates a workspace: US-WEST-OR for North America from the Mountain zone westward and for Asia and the Pacific, US-EAST-VA otherwise. It always suggested US-EAST-VA before. The region can still be changed in the form.
+
+- The doorway repository's setup has the signing subkeys made with no expiry, with a standby subkey in the keyring from the first release, so the subkey in use can be replaced without a release first.
+
+- The next-deployment checklist gains a check that the commit being cut holds the key ceremony's keyring, and a rehearsal check of a share's grants edited from two clients. The pool hosts runbook says that a browser create sends its form's region, so a tag is baked in both regions.
+
+Fixes found by testing every Settings page on the desktop app and the web client, and release tests that keep testing them.
+
+- On the web, a workspace opened by its own address or reloaded is now given what it holds of its account's settings (the profile, the timezone when it has none, the account's update settings), as one opened from its home-page card is. A workspace shared with the account and opened the same way no longer keeps its "connecting" cover.
+
+- The web offers no restart, resize or removal on a workspace that has no machine of Imbue Cloud's (one a computer of the user's runs, or one on a cloud account of the user's own): the home card has no run control and names the computer as the host, and Settings > General says where the workspace runs and that it is restarted, resized and removed from the desktop app.
+
+- The machine-size form keeps both of two changes made in quick succession; the second no longer undoes the first.
+
+- The Backup page says a destroyed workspace's backups are kept for 30 days and then deleted only when the workspace backs up to Imbue Cloud's storage, and the Remove dialog says whose storage it speaks of.
+
+- No element of Settings carries the id `null` any more: the machine's size line has an id of its own, and the Account tab's pane is no longer redrawn into the other tabs'.
+
+- Run from source on Ubuntu 24.04 or later, the app no longer aborts as it starts. `install-linux.sh` installs an AppArmor profile that lets the checkout's own Electron sandbox its processes, and `start-desktop.sh` stops with the command that installs it where Electron could sandbox nothing (`apps/minds/docs/dev-setup.md`).
+
+- New release tests, `apps/minds/test_settings_e2e.py`, change the settings of a workspace on this computer and of an Imbue Cloud workspace through the desktop app, and of a web-created workspace through the web client, and check where each landed: the workspace's own files or routes, the machine's container, the connector, or the app's state directory. A fourth test there creates a workspace on this computer under an account and checks that the web client lists it as one it can open and offers no restart, resize or removal on it. They run in the snapshot stage on release dispatches.
+
+- The test helpers that create, list and delete accounts on the SuperTokens core, and the one that asks whether an env's app is there, ask again when the core answers that the env's app is not found. The dev tier's core holds every dev and CI env's app, and for a few milliseconds while any of them is created or removed it answers so for all the others, which failed a test's account setup now and then.
+
 ## 2026-12-05
 
 Web workspace creation on the CI tier, and the first release test that creates a workspace from the web client.

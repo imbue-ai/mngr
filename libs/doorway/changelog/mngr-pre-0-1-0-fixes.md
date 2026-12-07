@@ -1,5 +1,0 @@
-- A machine's update of its doorway now holds its waits to less than the ten minutes the workspace's update waits for it. A run has five minutes from its start to have everything ready for the doorway's own install, and each read and download is ended when that time is up, the three that had no limit included: the read of the doorway's index and the downloads of the doorway's package and of the one to go back to. Such a run ends as `FAILED` with the doorway as it was, with `REPOSITORY_NOT_REACHED` where the doorway's index or one of its packages was being fetched and `INSTALL_FAILED` otherwise.
-
-- The doorway's install waits for dpkg's lock until seven minutes after the run's start, where each install of a run waited two minutes whenever it came, and the install that puts the previous package back always waits at least thirty seconds.
-
-- The installer ends each read of a machine's package lists after two minutes. A read of the doorway's repository that was ended is taken as one that did not reach it: an install from the repository fails with `REPOSITORY_NOT_READ`, and any other run keeps the entry it wrote.

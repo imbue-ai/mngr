@@ -1,1 +1,0 @@
-Edits the `[Unreleased]` section of `apps/minds/CHANGELOG.md` ahead of the 0.11.0 release: bullets that described the same change are merged, a bullet about a change to the web sign-in layer, which is new in this release, is folded into the bullet for Imbue Studio on the web, and each category is ordered with related changes together. Nothing in the app changes.

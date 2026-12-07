@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+The README names the doorway's two repositories and where each is served, where it gave one address for both.
+
+The machine's desktop-forwarding gateway extension no longer reads a body of any size into memory. A request it sends to several of the user's desktops at once (`X-Latchkey-Device: *`, or a list that names more than one), a permission request it files, and each desktop's response to either may be at most 1 MiB: a longer request is answered a 413 and reaches no desktop, and a desktop that answers more is reported as an entry with an `error`. A request for one desktop is streamed as before and has no limit. The `mngr-latchkey` machine package carries the extension, so its version changes and a machine that still runs it takes the new build on its next provisioning pass.
+
 ## 2026-12-05
 
 - `mngr latchkey forward` moves each generation 1 machine it provisions to generation 2 when it holds the doorway's installer: it marks the machine and installs the doorway from the repository in the same pass. A machine whose container still needs the reverse tunnel is left on generation 1 and recorded as one that keeps its gateway (`machine_keeps_gateway`, beside `machine_newer`), once per host in the log; a pass whose package directory cannot be read, or holds no package for the machine's architecture, warns and leaves it on generation 1. `set-machine-generation` shares that path, and its help says a forward moves a machine moved back again.

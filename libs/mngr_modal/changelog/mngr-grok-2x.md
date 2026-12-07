@@ -1,1 +1,0 @@
-- `mngr list` recognizes an agent on Modal hosts whose process name starts with one of its class's alternate name prefixes (e.g. grok's `agent-host-2.0.`).

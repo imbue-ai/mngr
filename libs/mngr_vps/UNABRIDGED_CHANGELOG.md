@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+- `mngr list` recognizes an agent on VPS hosts whose process name starts with one of its class's alternate name prefixes (e.g. grok's `agent-host-2.0.`).
+
 ## 2026-12-05
 
 `create_host_on_existing_vps` takes `None` as the cloud SSH key id of a VPS the provider's client registered no key for, and no longer accepts an empty string. A host recorded with an empty id had its destroy ask the client to delete that key, which a client with no key API refuses with an error the destroy does not absorb.

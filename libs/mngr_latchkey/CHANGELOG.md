@@ -37,6 +37,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `custom_services` refuses sign-in URLs with credentials, backslashes, whitespace or control characters, and `mcp` endpoints with `.`/`..` segments; `mcp_metadata` reads at most five authorization servers and ignores non-URL entries.
 - Changed: The permission dialog describes `minds-workspaces-backups-manage` as updating a workspace's backup service and cancelling a waiting update or restore; configuring, disabling and verifying backups are done in Imbue Studio's window.
 - Changed: The `minds-workspaces-update` permission's description lists the workspace's timezone.
+- Changed: The machine's desktop-forwarding gateway extension no longer reads bodies of any size into memory: a request fanned out to several desktops, a filed permission request, and each desktop's response to either are capped at 1 MiB (413 for a longer request; an `error` entry for a longer response). Single-desktop requests still stream unbounded. The `mngr-latchkey` machine package's version changes accordingly.
 
 ### Removed
 

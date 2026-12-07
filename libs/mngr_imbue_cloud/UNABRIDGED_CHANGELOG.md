@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+- `mngr list` recognizes an agent on Imbue Cloud hosts whose process name starts with one of its class's alternate name prefixes (e.g. grok's `agent-host-2.0.`).
+
 ## 2026-12-05
 
 A slice host whose create fails reports the error that failed it. Slice hosts (and containers rebuilt on a leased pool host) were recorded with an empty cloud SSH key id, so the rollback's destroy asked the slice client to delete a key, and its refusal ("QemuSliceVpsClient does not support 'delete_ssh_key'") replaced the create's own error. They are now recorded with no key id, and the destroy asks for no deletion.

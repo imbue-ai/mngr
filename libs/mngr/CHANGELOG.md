@@ -9,7 +9,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: `mngr create --publish <port>[/<protocol>]` declares ports to publish on a new host (create-template key `publish`), reported as `published_endpoints` by `mngr create`/`mngr list --format json` and the discovery stream.
-- Added: Support for the `grok` agent type via the separately installed `imbue-mngr-grok` plugin, listed in the plugin catalog and offered unchecked by the install wizard.
+- Added: Support for the `grok` agent type via the separately installed `imbue-mngr-grok` plugin, listed in the plugin catalog (detected by Grok Build 2.x's `grok --version` line) and offered unchecked by the install wizard.
 - Added: `imbue.mngr.agents.tui_utils.is_shell_command_message` (moved from `imbue.mngr_claude.dialogs`).
 - Added: `RUNNING_BACKGROUND` agent state, reported exactly when an agent has no open turn and at least one background task record under its `background_tasks/` directory (`resources/mngr_background_task_lib.sh` writes them; records never expire, and `HOOK_BACKGROUND_TASK_KEEPALIVE_SECONDS`, default 24 hours, only bounds how long a record keeps the activity clock fresh); `--running` selects it too. `AgentDetails`, `mngr list` JSON/`--fields`, CEL filters and `mngr observe` events carry `background_tasks`, each with `name`, `kind` (`SHELL`, `SUBAGENT`, `MONITOR`, `SCHEDULE`, `OTHER`), `native_type`, `started_at` and `last_seen_at`. Agents created before this change write under `leases/`, which mngr does not read, so they never report `RUNNING_BACKGROUND`.
 - Added: `ssh_utils.load_ssh_private_key_file`, loading any paramiko key type, with `SSHPrivateKeyError` subclasses `SSHPrivateKeyEncryptedError` and `SSHPrivateKeyUnparseableError`.
@@ -23,11 +23,12 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `imbue.mngr.utils.cel_utils.sort_by_cel_keys` (the sorting behind `mngr list --sort`) and `is_tolerant_miss` are public.
 - Added: The exit-time close of cached provider instances logs each instance it closes and a final count, including how many paramiko SSH transports (and `ProxyCommand` ones) remain, at info when a `ProxyCommand` transport is still running; new `outer_host.take_ssh_transport_census()` counts them.
 - Added: `mngr create --upload-file LOCAL:REMOTE:MODE` sets an uploaded file's octal mode from creation; any `write_file` given a mode creates the file owner-only before its chmod, and invalid modes are refused.
-- Added: Agent classes can declare `alternate_process_names`, other exact `ps` names the lifecycle probe accepts as the agent's process.
+- Added: Agent classes can declare `alternate_process_name_prefixes`; the lifecycle probe accepts a process whose `ps` name starts with one of them as the agent's (e.g. grok's versioned `agent-host-`).
 - Added: `mngr_common_transcript_lib.sh` helpers (`mngr_common_transcript_mark_pass`, `mngr_common_transcript_changed_since`, `mngr_common_transcript_poll_wait`) let agent poll loops skip unchanged cycles without spawning processes.
 - Added: `imbue.mngr.api.activity_events.record_agent_started`, which makes a running `mngr observe` re-read the host and watch an agent's new process; `ACTIVITY_EVENT_SOURCE` moved there from `imbue.mngr.api.observe`.
 - Added: `imbue.mngr.api.find.start_agent_for_delivery`, which relaunches a DONE agent or starts any other one so a message can be delivered; `mngr message` uses it.
 - Added: `--format jsonl` error events carry `cause_error_classes`, the class names along the error's cause chain (outermost first).
+- Added: `verify_pinned_cli_version` takes an optional `own_version_pattern` for `--version` lines that name several versions.
 
 ### Changed
 
@@ -47,6 +48,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `mngr event ... --follow` delivers a named source that appears shortly after the follow starts within about a second instead of waiting for the 10-second scan, so `mngr forward` routes to a just-started workspace sooner.
 - Changed: Processes that watch a parent or named process (`mngr forward`, `mngr latchkey forward`, `mngr observe`, `mngr event`, `mngr wait`) exit promptly instead of taking up to three seconds.
 - Changed: Files uploaded by a remote create travel in one transfer per destination directory, so uploads to unrelated directories no longer leave `/` with a staging directory's permissions.
+- Changed: `mngr create` records an `agent_started` activity event once a new agent is up (before an interactive agent's initial message), so a running `mngr observe` replaces a stale `STOPPED`, `DONE` or `REPLACED` state within moments instead of at the next five-minute snapshot.
 
 ### Fixed
 

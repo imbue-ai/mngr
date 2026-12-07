@@ -18,7 +18,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `mngr create` raises `ModalDeployedAppLimitMngrError` when the Modal workspace is out of deployed-app slots, naming the cap and how to free slots.
 - Changed: New `-b volume=` volumes are v2 Modal Volumes, without v1's 500,000-file limit.
 - Changed: The batched listing collects background task records, so agents can report `RUNNING_BACKGROUND` and listings publish `background_tasks`.
-- Changed: `mngr list` recognizes an agent's process under its class's alternate names on Modal hosts (e.g. grok's `grok-native`).
+- Changed: `mngr list` recognizes an agent on Modal hosts whose process name starts with one of its class's `alternate_process_name_prefixes` (e.g. grok's `agent-host-`).
 
 ### Fixed
 

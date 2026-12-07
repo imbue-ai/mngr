@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+`mngr create` records an `agent_started` activity event on the agent's host once the new agent is up (for an interactive agent, before it sends the initial message), for every agent type and on local and remote hosts. A running `mngr observe` re-reads the host on that event, so a state it read while the agent's process was still starting (`STOPPED`, `DONE` or `REPLACED`) is replaced within moments of the agent coming up instead of standing until other activity on the host or the next five-minute full snapshot.
+
+- The plugin catalog's grok signal accepts Grok Build 2.x's version line, `grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]`.
+
+- `verify_pinned_cli_version` takes an optional `own_version_pattern`: the pin is then compared with that pattern's first group, for a `--version` line that names other versions beside the CLI's own.
+
+- Agent classes declare `alternate_process_name_prefixes` in place of `alternate_process_names`: the lifecycle probe takes a process for the agent when its `ps` name starts with a declared prefix, for a name that carries a version (grok's `agent-host-2.0.`).
+
 ## 2026-12-05
 
 `--format jsonl` error events for an error raised from another now carry `cause_error_classes`: the class names along its cause chain, outermost first. A wrapper such as `ProviderDiscoveryError` names where a failure happened, and the cause names what it was, so callers can branch on it without parsing the message.

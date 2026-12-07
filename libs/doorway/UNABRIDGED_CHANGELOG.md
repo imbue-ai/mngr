@@ -4,6 +4,32 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+The installer writes a machine the address of the repository it follows, and the two are no longer one host: `release` stays at `https://apt.imbuepackages.com/doorway/release`, and `dev` is at `https://doorway-dev-repository.imbue-backups-dev.workers.dev/doorway/dev`, in the dev tier's Cloudflare account. A development machine that already holds a sources entry keeps the address in it.
+
+The release repository's keyring, which the doorway's package and its installer carry, is the one the key ceremony made on 2026-12-07: a primary key that only certifies and two signing subkeys with no expiry, the one in use and a standby. It takes the place of the provisional key's, so the doorway's first release is built and signed under the key machines of staging and production are to trust.
+
+- A machine's update of its doorway now holds its waits to less than the ten minutes the workspace's update waits for it. A run has five minutes from its start to have everything ready for the doorway's own install, and each read and download is ended when that time is up, the three that had no limit included: the read of the doorway's index and the downloads of the doorway's package and of the one to go back to. Such a run ends as `FAILED` with the doorway as it was, with `REPOSITORY_NOT_REACHED` where the doorway's index or one of its packages was being fetched and `INSTALL_FAILED` otherwise.
+
+- The doorway's install waits for dpkg's lock until seven minutes after the run's start, where each install of a run waited two minutes whenever it came, and the install that puts the previous package back always waits at least thirty seconds.
+
+- The installer ends each read of a machine's package lists after two minutes. A read of the doorway's repository that was ended is taken as one that did not reach it: an install from the repository fails with `REPOSITORY_NOT_READ`, and any other run keeps the entry it wrote.
+
+A machine's doorway is held to a share of the memory the machine keeps outside its workspace's container, so one large transfer through its gateway can no longer starve the rest of the machine.
+
+- The package's unit sets `MemoryMax=384M` (with no swap): past it the kernel kills the doorway alone and systemd starts it again within seconds. It also sets `OOMScoreAdjust=1000`, so that if the machine runs out of memory anyway the doorway is killed ahead of the workspace's sandbox.
+
+- A machine's gateway reads request bodies of at most 16 MiB, down from 512 MiB, and answers a larger one a 413, so a git push through the gateway whose packfile is larger fails on a machine. The gateway uses 10 to 12 times a request body's size while it handles it, so a larger one would have the doorway killed at the limit. A response costs twice its size and has no limit of its own: a download of more than about 150 MiB through the gateway ends with the doorway restarted. The doorway of the user's computer keeps 512 MiB.
+
+- A request the machine sends to several of the user's desktops at once (`X-Latchkey-Device: *`, or a list that names more than one) may carry at most 1 MiB, and so may each desktop's response: a longer request is answered a 413 and reaches no desktop, and a desktop that answers more is an entry with an `error`. A request for one desktop is streamed as before and has no limit.
+
+- A machine's update of its doorway, and the installer's first install of one, now give the doorway what it depends on from the machine's own sources before the doorway is installed: apt installs what the machine lacks and upgrades what is too old (`apt-get satisfy`). The update does so before it downloads the doorway's package, which it now downloads after it has kept the package to go back to: apt resolves what a package depends on before it downloads it. A release may therefore add a dependency or need a newer version of one, where such an update failed as `INSTALL_FAILED` before.
+
+- A plan that would remove the machine's container runtime, its SSH server or its kernel is refused. That, sources that do not offer what the doorway depends on, and a dependency that cannot be downloaded or installed end an update as `FAILED` with `INSTALL_FAILED`, with the doorway as it was.
+
+- The README says what a release may depend on, and a test holds the package's relations to no upper bound.
+
 ## 2026-12-05
 
 - The updater and the installer read the doorway's apt indexes into a lists directory of their own, `/var/lib/imbue-doorway/apt-lists`, and refuse an index whose `Suite:` is not the suite the sources entry names, as `REPOSITORY_REFUSED` in the updater and as the repository-not-read outcome in the installer, before anything is downloaded.

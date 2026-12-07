@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+- `mngr list` recognizes an agent on Modal hosts whose process name starts with one of its class's alternate name prefixes (e.g. grok's `agent-host-2.0.`).
+
 ## 2026-12-02
 
 Test-only (MIND-841): when Modal holds a request to the `snapshot_and_shutdown` endpoint in its acceptance tests without answering, the failure now records what Modal reports about the endpoint at that moment. The record has the function's counts of queued inputs, containers and running inputs, its function ID, and the app's recent logs. Before, the failure said only `httpx2.ReadTimeout`, and the app was deleted at the end of the run, taking the evidence with it. The next occurrence can then tell whether Modal never queued the request, queued it but started no container, or handed it to a container that did not answer.
