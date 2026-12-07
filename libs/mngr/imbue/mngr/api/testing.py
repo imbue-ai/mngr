@@ -280,6 +280,10 @@ UPGRADABLE_COMMAND_AGENT_TYPE: Final[str] = "upgradable-command"
 
 UPGRADE_FAILING_COMMAND_AGENT_TYPE: Final[str] = "upgrade-failing-command"
 
+MARKER_READY_COMMAND_AGENT_TYPE: Final[str] = "marker-ready-command"
+
+NEVER_READY_COMMAND_AGENT_TYPE: Final[str] = "never-ready-command"
+
 UPGRADE_FAILURE_MESSAGE: Final[str] = "cannot build the hooks"
 
 UPGRADE_CRASHING_COMMAND_AGENT_TYPE: Final[str] = "upgrade-crashing-command"
@@ -352,16 +356,20 @@ class ScriptedStateCommandAgent(UpgradableCommandAgent):
         return self.lifecycle_states.pop(0) if len(self.lifecycle_states) > 1 else self.lifecycle_states[0]
 
 
-class NeverReadyCommandAgent(UpgradableCommandAgent):
-    """An upgradable command agent that is ready once ``READY_MARKER_NAME`` exists in its state dir, which nothing writes."""
-
-    def get_ready_timeout_seconds(self) -> float:
-        return NEVER_READY_TIMEOUT_SECONDS
+class MarkerReadyCommandAgent(UpgradableCommandAgent):
+    """An upgradable command agent that is ready once ``READY_MARKER_NAME`` exists in its state dir."""
 
     def wait_for_ready_after_restart(self, timeout: float) -> None:
         ready_marker_path = self._get_agent_dir() / READY_MARKER_NAME
         if not poll_until(lambda: self._check_file_exists(ready_marker_path), timeout=timeout, poll_interval=0.05):
             raise AgentStartError(str(self.name), f"{READY_MARKER_NAME} did not appear within {timeout}s")
+
+
+class NeverReadyCommandAgent(MarkerReadyCommandAgent):
+    """A marker-ready command agent, with a short ready timeout, whose ``READY_MARKER_NAME`` nothing writes."""
+
+    def get_ready_timeout_seconds(self) -> float:
+        return NEVER_READY_TIMEOUT_SECONDS
 
 
 class UpgradeFailingCommandAgent(UpgradableCommandAgent):
@@ -404,6 +412,10 @@ def register_upgradable_command_agent_types() -> None:
     register_agent_config(UPGRADE_FAILING_COMMAND_AGENT_TYPE, AgentTypeConfig)
     register_agent_class(UPGRADE_CRASHING_COMMAND_AGENT_TYPE, UpgradeCrashingCommandAgent)
     register_agent_config(UPGRADE_CRASHING_COMMAND_AGENT_TYPE, AgentTypeConfig)
+    register_agent_class(MARKER_READY_COMMAND_AGENT_TYPE, MarkerReadyCommandAgent)
+    register_agent_config(MARKER_READY_COMMAND_AGENT_TYPE, AgentTypeConfig)
+    register_agent_class(NEVER_READY_COMMAND_AGENT_TYPE, NeverReadyCommandAgent)
+    register_agent_config(NEVER_READY_COMMAND_AGENT_TYPE, AgentTypeConfig)
 
 
 class LockRecordingHost(Host):

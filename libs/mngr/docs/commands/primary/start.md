@@ -18,6 +18,10 @@ session.
 If multiple agents share a host, they will all be started together when
 the host starts.
 
+Each started agent is then waited for until it is ready, as its agent type
+defines readiness. An agent that is not ready in time is reported as failed
+and left as it is, and the command exits non-zero.
+
 Use --restart to stop any running agents first, ensuring a clean start.
 Use --no-resume to skip sending the resume message after starting.
 Use --resume-message to send a specific message after starting, overriding
@@ -27,8 +31,9 @@ Use '-' in place of agent names to read them from stdin, one per line.
 
 Supports custom format templates via --format. Available fields: name.
 
-With --format json or --format jsonl the result also carries was_host_started,
-which says whether a host was actually brought up rather than found already
+With --format json or --format jsonl the result also carries failed_agents,
+each agent that was not ready with the reason, and was_host_started, which
+says whether a host was actually brought up rather than found already
 running.
 
 **Usage:**

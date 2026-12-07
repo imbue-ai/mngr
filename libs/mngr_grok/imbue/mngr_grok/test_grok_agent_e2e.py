@@ -711,7 +711,7 @@ def test_grok_upgrade_moves_an_agent_onto_new_files_and_keeps_its_conversation(
 @pytest.mark.tmux
 @pytest.mark.rsync
 @pytest.mark.timeout(600)
-def test_grok_start_whose_resume_fails_leaves_the_agent_done_on_its_session(
+def test_grok_start_whose_resume_fails_exits_non_zero_and_leaves_the_agent_done_on_its_session(
     build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
 ) -> None:
     secret = f"SECRET-{get_short_random_string()}"
@@ -738,9 +738,7 @@ def test_grok_start_whose_resume_fails_leaves_the_agent_done_on_its_session(
             roots_before = (state_dir / ROOTS_RELATIVE_PATH).read_text()
             _run_mngr_expecting_success(profile, ctx, "stop", agent_name, timeout=_LIFECYCLE_TIMEOUT_SECONDS)
             resume_failure_flag.touch()
-            _run_mngr_expecting_success(
-                profile, ctx, "start", agent_name, "--no-connect", timeout=_CREATE_TIMEOUT_SECONDS
-            )
+            failed_start = profile.run_mngr(ctx, "start", agent_name, "--no-connect", timeout=_CREATE_TIMEOUT_SECONDS)
             wait_for(
                 lambda: len(read_launch_log_messages(state_dir)) >= 2
                 and not _list_pids_running(state_dir / "commands" / LAUNCH_SCRIPT_NAME),
@@ -767,6 +765,8 @@ def test_grok_start_whose_resume_fails_leaves_the_agent_done_on_its_session(
                 if record.get("source") == "agent" and "STUB_RECALL" in str(record.get("message"))
             ]
 
+    assert failed_start.returncode == 1, failed_start.stdout + failed_start.stderr
+    assert f"Agent {agent_name} is not ready: grok's SessionStart hook did not run" in failed_start.stderr
     assert launch_messages == [
         f"Launching grok (new) with session {session_id}",
         f"Launching grok (resume) with session {session_id}",

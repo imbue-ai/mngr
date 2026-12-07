@@ -22,6 +22,7 @@ from imbue.mngr.cli.exit_codes import EXIT_CODE_ERROR
 from imbue.mngr.cli.exit_codes import EXIT_CODE_SUCCESS
 from imbue.mngr.cli.testing import create_agent_with_events_dir
 from imbue.mngr.cli.testing import create_test_agent_state
+from imbue.mngr.cli.testing import get_state_dir_of_agent_named
 from imbue.mngr.cli.upgrade import upgrade
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.host import Host
@@ -66,11 +67,6 @@ def _get_host_data(host: Host) -> dict[str, str]:
     return {"id": str(host.id), "name": str(host.get_name()), "provider_name": str(host.get_provider_name())}
 
 
-def _get_state_dir(host: Host, agent_name: str) -> Path:
-    (agent,) = [agent for agent in host.get_agents() if agent.name == agent_name]
-    return get_agent_state_dir_path(host.host_dir, agent.id)
-
-
 def _create_agents_with_one_outcome_each(
     cli_runner: CliRunner, plugin_manager: pluggy.PluginManager, host: Host, work_dir: Path
 ) -> tuple[AgentInterface, AgentInterface, AgentInterface, AgentInterface]:
@@ -101,7 +97,7 @@ def test_upgrade_dry_run_lists_the_files_it_would_rewrite_and_changes_nothing(
         cli_runner, temp_work_dir, mngr_test_prefix, plugin_manager, agent_name, "sleep 958214"
     )
     with tmux_session_cleanup(session_name):
-        state_dir = _get_state_dir(local_host, agent_name)
+        state_dir = get_state_dir_of_agent_named(local_host, agent_name)
         pane_pid_before = read_tmux_pane_pid(session_name)
 
         result = cli_runner.invoke(upgrade, [agent_name, "--dry-run"], obj=plugin_manager, catch_exceptions=False)
@@ -128,7 +124,7 @@ def test_upgrade_restarts_an_idle_agent_and_then_finds_it_current(
         cli_runner, temp_work_dir, mngr_test_prefix, plugin_manager, agent_name, "sleep 958215"
     )
     with tmux_session_cleanup(session_name):
-        state_dir = _get_state_dir(local_host, agent_name)
+        state_dir = get_state_dir_of_agent_named(local_host, agent_name)
         pane_pid_before = read_tmux_pane_pid(session_name)
 
         result = cli_runner.invoke(upgrade, [agent_name], obj=plugin_manager, catch_exceptions=False)
@@ -187,7 +183,7 @@ def test_upgrade_leaves_a_busy_agent_out_of_date_with_its_own_exit_code_unless_f
         cli_runner, temp_work_dir, mngr_test_prefix, plugin_manager, agent_name, "sleep 958216"
     )
     with tmux_session_cleanup(session_name):
-        state_dir = _get_state_dir(local_host, agent_name)
+        state_dir = get_state_dir_of_agent_named(local_host, agent_name)
         (state_dir / "active").touch()
         pane_pid_before = read_tmux_pane_pid(session_name)
 

@@ -5,17 +5,21 @@ from typing import assert_never
 import click
 from click_option_group import optgroup
 from loguru import logger
+from pydantic import Field
 
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import log_span
 from imbue.mngr.api.connect import connect_to_agent
 from imbue.mngr.api.connect import resolve_connect_command
 from imbue.mngr.api.connect import run_connect_command
 from imbue.mngr.api.data_types import ConnectionOptions
 from imbue.mngr.api.discovery_events import emit_discovery_events_for_host
+from imbue.mngr.api.find import AgentMatch
 from imbue.mngr.api.find import ensure_host_started
 from imbue.mngr.api.find import find_all_agents
 from imbue.mngr.api.find import group_agents_by_host
-from imbue.mngr.api.find import start_agents_locked
+from imbue.mngr.api.find import start_agents_locked_for_readiness_wait
+from imbue.mngr.api.find import wait_for_started_agent_ready
 from imbue.mngr.api.message import send_message_with_resend_guidance
 from imbue.mngr.api.providers import get_provider_instance
 from imbue.mngr.cli.address_params import AGENT_ADDRESS
@@ -23,6 +27,7 @@ from imbue.mngr.cli.address_params import HOST_ADDRESS
 from imbue.mngr.cli.address_params import parse_agent_addresses_or_raise
 from imbue.mngr.cli.common_opts import add_common_options
 from imbue.mngr.cli.common_opts import setup_command_context
+from imbue.mngr.cli.exit_codes import EXIT_CODE_ERROR
 from imbue.mngr.cli.help_formatter import CommandHelpMetadata
 from imbue.mngr.cli.help_formatter import add_pager_help_option
 from imbue.mngr.cli.output_helpers import emit_event
@@ -34,10 +39,14 @@ from imbue.mngr.cli.stdin_utils import expand_stdin_placeholder
 from imbue.mngr.config.data_types import CommonCliOptions
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import OutputOptions
+from imbue.mngr.errors import AgentNotFoundOnHostError
+from imbue.mngr.errors import AgentStartError
+from imbue.mngr.errors import SendMessageError
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentLifecycleState
+from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import OutputFormat
@@ -59,6 +68,13 @@ class StartCliOptions(CommonCliOptions):
     host: tuple[HostAddress, ...]
 
 
+class AgentNotReady(FrozenModel):
+    """An agent ``mngr start`` started that did not become ready in time."""
+
+    agent_name: AgentName = Field(description="The agent's name")
+    reason: str = Field(description="Why the agent is not ready, in its harness's words")
+
+
 def _output(message: str, output_opts: OutputOptions) -> None:
     """Output a message according to the format."""
     if output_opts.output_format == OutputFormat.HUMAN:
@@ -69,6 +85,7 @@ def _output_result(
     started_agents: Sequence[str],
     output_opts: OutputOptions,
     *,
+    not_ready_agents: Sequence[AgentNotReady],
     is_restart: bool = False,
     was_host_started: bool = False,
 ) -> None:
@@ -89,6 +106,10 @@ def _output_result(
     result_data = {
         "started_agents": started_agents,
         "count": len(started_agents),
+        "failed_agents": [
+            {"agent": str(not_ready_agent.agent_name), "error": not_ready_agent.reason}
+            for not_ready_agent in not_ready_agents
+        ],
         "was_host_started": was_host_started,
     }
     match output_opts.output_format:
@@ -213,7 +234,8 @@ def start(ctx: click.Context, **kwargs: Any) -> None:
     if opts.resume_message is not None and opts.no_resume:
         raise click.UsageError("--resume-message cannot be combined with --no-resume")
 
-    _start_agents(agent_addresses, mngr_ctx, output_opts, opts)
+    if _start_agents(agent_addresses, mngr_ctx, output_opts, opts):
+        ctx.exit(EXIT_CODE_ERROR)
 
 
 def _start_agents(
@@ -221,7 +243,7 @@ def _start_agents(
     mngr_ctx: MngrContext,
     output_opts: OutputOptions,
     opts: StartCliOptions,
-) -> None:
+) -> list[AgentNotReady]:
     is_restart = opts.restart
     send_resume = not opts.no_resume
 
@@ -239,7 +261,7 @@ def _start_agents(
             _output("No agents found matching the given addresses", output_opts)
         else:
             _output("No stopped agents found to start", output_opts)
-        return
+        return []
 
     # Handle dry-run mode: report what would be started without touching any hosts.
     if opts.dry_run:
@@ -247,9 +269,10 @@ def _start_agents(
         _output(f"Would be {verb}:", output_opts)
         for match in matched_agents:
             _output(f"  - {match.agent_name} (on host {match.host_id})", output_opts)
-        return
+        return []
 
     started_agents: list[str] = []
+    not_ready_agents: list[AgentNotReady] = []
     last_started_agent = None
     last_started_host = None
     was_host_started = False
@@ -271,35 +294,60 @@ def _start_agents(
         online_host, was_this_host_started = ensure_host_started(host, is_start_desired=True, provider=provider)
         was_host_started = was_host_started or was_this_host_started
 
-        agent_ids = [match.agent_id for match in agent_list]
+        agents = _get_matched_agents_on_host(online_host, agent_list)
 
-        start_agents_locked(online_host, agent_ids, is_restart=is_restart)
+        start_agents_locked_for_readiness_wait(online_host, agents, is_restart=is_restart)
 
         # Emit discovery events for agents and host
         emit_discovery_events_for_host(mngr_ctx.config, online_host)
 
-        for match in agent_list:
+        for agent in agents:
+            not_ready_reason = _wait_for_ready(agent)
+            if not_ready_reason is not None:
+                not_ready_agents.append(AgentNotReady(agent_name=agent.name, reason=not_ready_reason))
+                if output_opts.output_format == OutputFormat.HUMAN:
+                    logger.error("Agent {} is not ready: {}", agent.name, not_ready_reason)
+                continue
+
             verb = "Restarted" if is_restart else "Started"
-            started_agents.append(str(match.agent_name))
-            _output(f"{verb} agent: {match.agent_name}", output_opts)
+            started_agents.append(str(agent.name))
+            _output(f"{verb} agent: {agent.name}", output_opts)
+            if send_resume:
+                _send_resume_message_if_configured(agent, output_opts, opts.resume_message)
 
-            # Get the agent object for potential connect and resume message
-            for agent in online_host.get_agents():
-                if agent.id == match.agent_id:
-                    if send_resume:
-                        _send_resume_message_if_configured(agent, output_opts, opts.resume_message)
-
-                    # Track for potential connect
-                    if opts.connect:
-                        last_started_agent = agent
-                        last_started_host = online_host
-                    break
+            if opts.connect:
+                last_started_agent = agent
+                last_started_host = online_host
 
     # Output final result
-    _output_result(started_agents, output_opts, is_restart=is_restart, was_host_started=was_host_started)
+    _output_result(
+        started_agents,
+        output_opts,
+        not_ready_agents=not_ready_agents,
+        is_restart=is_restart,
+        was_host_started=was_host_started,
+    )
 
     # Connect if requested and we started exactly one agent
     _maybe_connect(opts, last_started_agent, last_started_host, mngr_ctx)
+    return not_ready_agents
+
+
+def _get_matched_agents_on_host(host: OnlineHostInterface, matches: Sequence[AgentMatch]) -> list[AgentInterface]:
+    agent_by_id = {agent.id: agent for agent in host.get_agents()}
+    missing_matches = [match for match in matches if match.agent_id not in agent_by_id]
+    if missing_matches:
+        raise AgentNotFoundOnHostError(missing_matches[0].agent_id, host.id)
+    return [agent_by_id[match.agent_id] for match in matches]
+
+
+def _wait_for_ready(agent: AgentInterface) -> str | None:
+    """None once ``agent`` is ready, or at once for a type with no readiness signal; otherwise its harness's reason."""
+    try:
+        wait_for_started_agent_ready(agent)
+    except (AgentStartError, SendMessageError) as e:
+        return e.reason
+    return None
 
 
 def _maybe_connect(
@@ -344,6 +392,10 @@ session.
 If multiple agents share a host, they will all be started together when
 the host starts.
 
+Each started agent is then waited for until it is ready, as its agent type
+defines readiness. An agent that is not ready in time is reported as failed
+and left as it is, and the command exits non-zero.
+
 Use --restart to stop any running agents first, ensuring a clean start.
 Use --no-resume to skip sending the resume message after starting.
 Use --resume-message to send a specific message after starting, overriding
@@ -353,8 +405,9 @@ Use '-' in place of agent names to read them from stdin, one per line.
 
 Supports custom format templates via --format. Available fields: name.
 
-With --format json or --format jsonl the result also carries was_host_started,
-which says whether a host was actually brought up rather than found already
+With --format json or --format jsonl the result also carries failed_agents,
+each agent that was not ready with the reason, and was_host_started, which
+says whether a host was actually brought up rather than found already
 running.""",
     aliases=(),
     examples=(

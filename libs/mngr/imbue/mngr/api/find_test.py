@@ -2,6 +2,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from inline_snapshot import snapshot
 from pydantic import Field
 
 from imbue.imbue_common.model_update import to_update
@@ -12,6 +13,7 @@ from imbue.mngr.api.find import START_HOST_LOCK_TIMEOUT_SECONDS
 from imbue.mngr.api.find import _filter_all_agents
 from imbue.mngr.api.find import _find_agents_by_identifiers_or_state
 from imbue.mngr.api.find import _post_filter_matches_by_addresses
+from imbue.mngr.api.find import build_ready_signal_removal_command
 from imbue.mngr.api.find import determine_resolved_path
 from imbue.mngr.api.find import ensure_agent_started
 from imbue.mngr.api.find import filter_all_hosts
@@ -23,7 +25,10 @@ from imbue.mngr.api.find import group_agents_by_host
 from imbue.mngr.api.find import order_agent_matches_as_named
 from imbue.mngr.api.find import revive_done_agent
 from imbue.mngr.api.find import start_agents_locked
+from imbue.mngr.api.find import start_agents_locked_for_readiness_wait
 from imbue.mngr.api.testing import LockRecordingHost
+from imbue.mngr.api.testing import MarkerReadyCommandAgent
+from imbue.mngr.api.testing import READY_MARKER_NAME
 from imbue.mngr.cli.exit_codes import EXIT_CODE_ERROR
 from imbue.mngr.cli.testing import create_test_agent
 from imbue.mngr.config.data_types import AgentTypeConfig
@@ -34,6 +39,7 @@ from imbue.mngr.errors import EXIT_CODE_TARGET_NOT_FOUND
 from imbue.mngr.errors import LockNotHeldError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.host import Host
 from imbue.mngr.hosts.host import _START_AGENT_LAUNCH_TIMEOUT_SECONDS
 from imbue.mngr.hosts.outer_host import SSH_TRANSIENT_RETRY_BACKOFFS_SECONDS
@@ -1201,6 +1207,83 @@ def test_start_agents_locked_bounds_the_lock_wait_and_names_the_host_on_timeout(
     assert str(agent_id) in message
     assert f"{START_HOST_LOCK_TIMEOUT_SECONDS:.0f}s" in message
     assert host.is_lock_held_at_start == []
+
+
+def test_build_ready_signal_removal_command_removes_each_agents_markers_unless_its_session_is_up() -> None:
+    command = build_ready_signal_removal_command(
+        {
+            "mngr-first": (Path("/host/agents/agent-1/session_started"), Path("/host/agents/agent-1/main pid")),
+            "mngr-no-markers": (),
+            "mngr-second": (Path("/host/agents/agent-2/ready"),),
+        }
+    )
+
+    assert command == snapshot(
+        "{ tmux has-session -t =mngr-first 2>/dev/null || rm -f /host/agents/agent-1/session_started '/host/agents/agent-1/main pid'; } && { tmux has-session -t =mngr-second 2>/dev/null || rm -f /host/agents/agent-2/ready; }"
+    )
+
+
+def test_build_ready_signal_removal_command_is_none_when_no_agent_has_markers() -> None:
+    assert build_ready_signal_removal_command({"mngr-first": ()}) is None
+
+
+def _create_marker_ready_agent(
+    local_provider: LocalProviderInstance, temp_work_dir: Path, command: str
+) -> tuple[BaseAgent[AgentTypeConfig], Path]:
+    """A stopped ``MarkerReadyCommandAgent`` running ``command``, and the path of its readiness marker."""
+    agent = create_test_agent(
+        local_provider,
+        temp_work_dir,
+        agent_config=AgentTypeConfig(command=CommandString(command)),
+        agent_type=None,
+        extra_data=None,
+        agent_class=MarkerReadyCommandAgent,
+    )
+    return agent, get_agent_state_dir_path(local_provider.host_dir, agent.id) / READY_MARKER_NAME
+
+
+@pytest.mark.tmux
+def test_start_for_readiness_wait_removes_a_stopped_agents_marker_and_keeps_a_running_ones(
+    local_provider: LocalProviderInstance,
+    temp_work_dir: Path,
+) -> None:
+    """A running agent's start no-ops, so its marker is its live one; only the stopped agent's is from a previous launch."""
+    running_agent, running_marker = _create_marker_ready_agent(local_provider, temp_work_dir, "sleep 572914")
+    stopped_agent, stopped_marker = _create_marker_ready_agent(local_provider, temp_work_dir, "sleep 572915")
+    host = running_agent.host
+    host.start_agents([running_agent.id])
+    running_marker.touch()
+    stopped_marker.touch()
+
+    start_agents_locked_for_readiness_wait(host, [running_agent, stopped_agent], is_restart=False)
+    is_running_marker_kept = running_marker.exists()
+    is_stopped_marker_kept = stopped_marker.exists()
+    stopped_agent_state = stopped_agent.get_lifecycle_state()
+
+    host.destroy_agent(running_agent)
+    host.destroy_agent(stopped_agent)
+    assert is_running_marker_kept
+    assert not is_stopped_marker_kept
+    assert stopped_agent_state in (AgentLifecycleState.RUNNING, AgentLifecycleState.WAITING)
+
+
+@pytest.mark.tmux
+def test_restart_for_readiness_wait_removes_a_running_agents_marker(
+    local_provider: LocalProviderInstance,
+    temp_work_dir: Path,
+) -> None:
+    agent, marker = _create_marker_ready_agent(local_provider, temp_work_dir, "sleep 572916")
+    host = agent.host
+    host.start_agents([agent.id])
+    marker.touch()
+
+    start_agents_locked_for_readiness_wait(host, [agent], is_restart=True)
+    is_marker_kept = marker.exists()
+    agent_state = agent.get_lifecycle_state()
+
+    host.destroy_agent(agent)
+    assert not is_marker_kept
+    assert agent_state in (AgentLifecycleState.RUNNING, AgentLifecycleState.WAITING)
 
 
 def test_start_lock_wait_outlasts_the_launch_bound_ssh_worst_case() -> None:

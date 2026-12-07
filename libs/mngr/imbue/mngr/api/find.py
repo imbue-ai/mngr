@@ -1,3 +1,4 @@
+import shlex
 from collections.abc import Collection
 from collections.abc import Generator
 from collections.abc import Mapping
@@ -29,6 +30,7 @@ from imbue.mngr.errors import AgentNameNotFoundError
 from imbue.mngr.errors import AgentNotFoundError
 from imbue.mngr.errors import AgentNotFoundOnHostError
 from imbue.mngr.errors import AgentStateInconsistencyError
+from imbue.mngr.errors import HostError
 from imbue.mngr.errors import HostNameNotFoundError
 from imbue.mngr.errors import LockNotHeldError
 from imbue.mngr.errors import NoMatchingHostsError
@@ -37,7 +39,9 @@ from imbue.mngr.errors import UserInputError
 from imbue.mngr.errors import parse_provider_unavailable_reason
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.host import Host
+from imbue.mngr.hosts.tmux import TmuxSessionTarget
 from imbue.mngr.interfaces.agent import AgentInterface
+from imbue.mngr.interfaces.agent import UpgradableAgentMixin
 from imbue.mngr.interfaces.host import HostInterface
 from imbue.mngr.interfaces.host import HostLocation
 from imbue.mngr.interfaces.host import OnlineHostInterface
@@ -65,6 +69,8 @@ from imbue.mngr.providers.local.instance import LOCAL_HOST_NAME
 # is wedged, and a loud failure beats queueing behind it forever. Boot-time callers are
 # re-run by their systemd unit and interactive callers can simply retry.
 START_HOST_LOCK_TIMEOUT_SECONDS: Final[float] = 600.0
+
+_READY_SIGNAL_REMOVAL_TIMEOUT_SECONDS: Final[float] = 30.0
 
 
 @pure
@@ -455,12 +461,70 @@ def start_agents_locked(host: OnlineHostInterface, agent_ids: Sequence[AgentId],
     killed.
     """
     with _start_lock(host, agent_ids):
-        if is_restart:
-            with log_span("Stopping {} agent(s) for restart", len(agent_ids)):
-                host.stop_agents(agent_ids)
+        _launch_agents_holding_start_lock(host, agent_ids, is_restart, ready_signal_agents=())
 
-        with log_span("Starting {} agent(s)", len(agent_ids)):
-            host.start_agents(agent_ids)
+
+def start_agents_locked_for_readiness_wait(
+    host: OnlineHostInterface, agents: Sequence[AgentInterface], is_restart: bool
+) -> None:
+    """``start_agents_locked`` for ``agents``, first removing the readiness markers the previous launch left for each one whose session is not up."""
+    agent_ids = [agent.id for agent in agents]
+    with _start_lock(host, agent_ids):
+        _launch_agents_holding_start_lock(host, agent_ids, is_restart, ready_signal_agents=agents)
+
+
+def wait_for_started_agent_ready(agent: AgentInterface) -> None:
+    """Block until ``agent``, just started, can take input as its type defines it, raising the harness's start error when it cannot; returns at once for a type with no readiness signal."""
+    if isinstance(agent, UpgradableAgentMixin):
+        agent.wait_for_ready_after_restart(timeout=agent.get_ready_timeout_seconds())
+
+
+def _launch_agents_holding_start_lock(
+    host: OnlineHostInterface,
+    agent_ids: Sequence[AgentId],
+    is_restart: bool,
+    # Agents whose readiness markers are removed before the launch when their session is not up.
+    ready_signal_agents: Sequence[AgentInterface],
+) -> None:
+    if is_restart:
+        with log_span("Stopping {} agent(s) for restart", len(agent_ids)):
+            host.stop_agents(agent_ids)
+
+    removal_command = build_ready_signal_removal_command(
+        {agent.session_name: _get_ready_signal_paths_on_host(host, agent) for agent in ready_signal_agents}
+    )
+    if removal_command is not None:
+        with log_span("Removing the readiness markers left by the previous launch"):
+            result = host.execute_idempotent_command(
+                removal_command, timeout_seconds=_READY_SIGNAL_REMOVAL_TIMEOUT_SECONDS
+            )
+        if not result.success:
+            raise HostError(
+                f"Could not remove the readiness markers of agent(s) on host {host.id} before starting them: "
+                f"{result.stderr.strip() or 'the command failed without output'}"
+            )
+
+    with log_span("Starting {} agent(s)", len(agent_ids)):
+        host.start_agents(agent_ids)
+
+
+def _get_ready_signal_paths_on_host(host: OnlineHostInterface, agent: AgentInterface) -> tuple[Path, ...]:
+    if not isinstance(agent, UpgradableAgentMixin):
+        return ()
+    state_dir = get_agent_state_dir_path(host.host_dir, agent.id)
+    return tuple(state_dir / relative_path for relative_path in agent.get_ready_signal_paths())
+
+
+@pure
+def build_ready_signal_removal_command(marker_paths_by_session_name: Mapping[str, Sequence[Path]]) -> str | None:
+    """The host command that removes each agent's readiness markers unless its tmux session is up; None when no agent has any."""
+    removals = [
+        f"{{ tmux has-session -t {TmuxSessionTarget(session_name=session_name).as_shell_arg()} 2>/dev/null"
+        f" || rm -f {' '.join(shlex.quote(str(path)) for path in marker_paths)}; }}"
+        for session_name, marker_paths in marker_paths_by_session_name.items()
+        if marker_paths
+    ]
+    return " && ".join(removals) if removals else None
 
 
 def restart_done_agent_locked(host: OnlineHostInterface, agent: AgentInterface) -> None:

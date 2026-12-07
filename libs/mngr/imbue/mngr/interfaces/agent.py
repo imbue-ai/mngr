@@ -736,7 +736,7 @@ class UpgradableAgentMixin(ABC):
 
     @abstractmethod
     def get_ready_signal_paths(self) -> tuple[Path, ...]:
-        """Markers, relative to the state dir, that the agent's launch clears before its harness starts (readiness markers and similar), which ``mngr upgrade`` removes while the agent is stopped."""
+        """Markers, relative to the state dir, that the agent's launch clears before its harness starts (readiness markers and similar); mngr removes them before a launch whose readiness it awaits with ``wait_for_ready_after_restart``."""
         ...
 
     @abstractmethod

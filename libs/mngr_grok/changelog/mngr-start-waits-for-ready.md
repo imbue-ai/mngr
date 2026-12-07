@@ -1,0 +1,1 @@
+`mngr start` waits for a grok agent's SessionStart hook, so a grok that exits at launch, which leaves its pane dead, makes `mngr start` exit 1 and list the agent under `failed_agents` instead of reporting it started.

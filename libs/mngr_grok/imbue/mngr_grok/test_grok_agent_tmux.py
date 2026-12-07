@@ -1,10 +1,13 @@
+import json
 import shutil
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
+import pluggy
 import pytest
+from click.testing import CliRunner
 
 from imbue.imbue_common.model_update import to_update
 from imbue.mngr.api.create import create
@@ -12,6 +15,7 @@ from imbue.mngr.api.providers import get_local_host
 from imbue.mngr.api.testing import upgrade_agent
 from imbue.mngr.api.upgrade import AgentUpgraded
 from imbue.mngr.api.upgrade import UpgradePlan
+from imbue.mngr.cli.start import start
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.interfaces.host import HostLocation
@@ -23,6 +27,7 @@ from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import tmux_session_cleanup
+from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok.grok_config import GROK_HOME_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import ROOT_TURNS_RELATIVE_PATH
@@ -187,6 +192,9 @@ finally:
     termios.tcsetattr(terminal_fd, termios.TCSADRAIN, saved_terminal_attributes)
 """
 
+_GROK_FAILING_AT_LAUNCH_SCRIPT: Final[str] = "#!/bin/sh\necho 'grok: cannot start 4407' >&2\nexit 1\n"
+_STANDIN_BIN_DIR_NAME: Final[str] = "standin-bin"
+
 _MESSAGE: Final[str] = "hello from the grok stand-in 7731"
 _HOOK_HANDLER_RELATIVE_PATH: Final[Path] = GROK_HOME_RELATIVE_PATH / "hooks" / "grok_hook.py"
 
@@ -196,7 +204,7 @@ def _created_standin_grok_agent(
     temp_mngr_ctx: MngrContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[GrokAgent, None, None]:
     """A grok agent created as `mngr create` creates one, running the stand-in grok; its tmux session goes on exit."""
-    put_executable_first_on_path(tmp_path / "standin-bin", monkeypatch, "grok", _STANDIN_GROK_SCRIPT)
+    put_executable_first_on_path(tmp_path / _STANDIN_BIN_DIR_NAME, monkeypatch, "grok", _STANDIN_GROK_SCRIPT)
     bash_path = shutil.which("bash")
     assert bash_path is not None
     monkeypatch.setenv("SHELL", bash_path)
@@ -289,3 +297,31 @@ def test_upgrade_restarts_a_grok_agent_onto_the_new_hook_handler_and_waits_for_i
             agent.send_message(_MESSAGE)
 
         assert "Message submitted successfully (confirmed by submissions-log)" in log_output.getvalue()
+
+
+@pytest.mark.tmux
+def test_start_exits_non_zero_for_a_grok_agent_whose_grok_exits_at_launch(
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+) -> None:
+    with _created_standin_grok_agent(temp_mngr_ctx, tmp_path, monkeypatch) as agent:
+        agent.host.stop_agents([agent.id])
+        write_executable_script(tmp_path / _STANDIN_BIN_DIR_NAME / "grok", _GROK_FAILING_AT_LAUNCH_SCRIPT)
+
+        result = cli_runner.invoke(
+            start, [str(agent.name), "--format", "json"], obj=plugin_manager, catch_exceptions=False
+        )
+
+        assert result.exit_code == 1, result.output
+        data = json.loads(result.stdout.strip())
+        assert data["started_agents"] == []
+        assert data["failed_agents"] == [
+            {
+                "agent": str(agent.name),
+                "error": f"grok's SessionStart hook did not run within {temp_mngr_ctx.config.agent_ready_timeout}s "
+                "(the pane content is in the log)",
+            }
+        ]

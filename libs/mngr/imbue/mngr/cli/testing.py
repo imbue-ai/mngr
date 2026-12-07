@@ -110,6 +110,12 @@ def create_test_agent_state(
     return host.create_agent_state(work_dir, options)
 
 
+def get_state_dir_of_agent_named(host: Host, agent_name: str) -> Path:
+    """The state dir on ``host`` of its one agent named ``agent_name``."""
+    (agent,) = [agent for agent in host.get_agents() if agent.name == agent_name]
+    return get_agent_state_dir_path(host.host_dir, agent.id)
+
+
 def create_agent_with_events_dir(
     per_host_dir: Path,
     agent_name: str,
