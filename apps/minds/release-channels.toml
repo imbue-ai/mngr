@@ -110,24 +110,9 @@ template_ref = "minds-v0.10.8"
 # operator runs `just doorway-release-publish` from a clean checkout at the tip
 # of main, which signs and publishes what this file declares there.
 #
-# NOT DECLARED YET: no release of the doorway has been published. While this
-# file holds no `[doorway_channels.*]` table, the publish has nothing to do
-# and says so. The first promotion adds all three channel tables at once (a
-# file that declares some and not all is refused) and the release's packages
-# table, in this form:
-#
-#   [doorway_channels.stable]
-#   version = "0.2.0"
-#
-#   [doorway_channels.beta]
-#   version = "0.2.0"
-#
-#   [doorway_channels.alpha]
-#   version = "0.2.0"
-#
-#   [doorway_packages."0.2.0"]
-#   amd64 = "<sha256 of imbue-doorway_0.2.0_amd64.deb, 64 lowercase hex digits>"
-#   arm64 = "<sha256 of imbue-doorway_0.2.0_arm64.deb, 64 lowercase hex digits>"
+# The three channel tables are declared together: a file that declares some
+# and not all is refused. A promotion moves one channel's `version`, and adds
+# the packages table of a release no channel has named before.
 #
 # A `[doorway_packages."X.Y.Z"]` table is what makes a release publishable. A
 # suite lists exactly the versions that have a table and are not newer than its
@@ -150,3 +135,16 @@ template_ref = "minds-v0.10.8"
 # default-workspace-template). A channel therefore reaches a doorway version
 # BEFORE its `[web_channels]` entry above names a template tag that names that
 # version: the publish refuses the other order.
+
+[doorway_channels.stable]
+version = "0.1.0"
+
+[doorway_channels.beta]
+version = "0.1.0"
+
+[doorway_channels.alpha]
+version = "0.1.0"
+
+[doorway_packages."0.1.0"]
+amd64 = "f9193e1d2c6848309e1adf868e0d2e09a93b8a54fc13e24301d44cd03410a8c6"
+arm64 = "3f89268e799bacdd928a2e647140cfb9658cbc72c04fdeea9bc7c0c9b8d00b00"
