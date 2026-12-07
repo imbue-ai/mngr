@@ -1,0 +1,1 @@
+The doorway repository's setup records the release key in service: the date it was made, who holds its primary key and standby subkey offline, and the three fingerprints the release's cut checks the committed keyring against. The next-deployment queue says which steps of putting the repository into service are done and which remain.
