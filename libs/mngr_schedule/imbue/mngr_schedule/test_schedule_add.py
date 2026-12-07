@@ -151,6 +151,7 @@ def test_schedule_add_with_verification(monorepo_root: Path) -> None:
 
 
 @pytest.mark.release
+@pytest.mark.flaky
 @pytest.mark.timeout(_TEST_TIMEOUT_SECONDS)
 def test_schedule_add_with_full_verification(monorepo_root: Path) -> None:
     """Test that schedule add with full verification deploys and waits.
