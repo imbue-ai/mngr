@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
-from typing import Any
 from typing import Final
 
 import pytest
@@ -16,19 +15,21 @@ from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import read_background_task_records_in
 from imbue.mngr_claude.claude_config import HOOK_BACKGROUND_TASK_NAME_PREFIX
+from imbue.mngr_claude.testing import ACTIVITY_EVENTS_RELPATH
 from imbue.mngr_claude.testing import AGENT_CREATE_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import AGENT_DESTROY_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import BACKGROUND_SLEEP_PROMPT
 from imbue.mngr_claude.testing import BACKGROUND_SLEEP_SECONDS
 from imbue.mngr_claude.testing import ClaudeReleaseProfile
+from imbue.mngr_claude.testing import INTERRUPT_HEAL_ACTIVITY_REASON
 from imbue.mngr_claude.testing import NOTIFICATION_HOOK_EVENT
 from imbue.mngr_claude.testing import SESSION_RECORD_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import TURN_PROGRESS_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import commit_hook_payload_saver
 from imbue.mngr_claude.testing import created_agent
 from imbue.mngr_claude.testing import drift_note
+from imbue.mngr_claude.testing import read_activity_events
 from imbue.mngr_claude.testing import read_saved_payloads
-from imbue.mngr_claude.testing import read_session_records
 from imbue.mngr_claude.testing import start_held_tool_call
 from imbue.mngr_claude.testing import wait_for_agent_to_stop_running_before_idle_notification
 from imbue.mngr_claude.testing import wait_for_turn_to_end
@@ -41,13 +42,6 @@ _SESSION_START_CONSUMER: Final[str] = (
     "claude_config's SessionStart hook, which for a startup or resume source clears the active marker and removes "
     f"the {HOOK_BACKGROUND_TASK_NAME_PREFIX}* background task records"
 )
-_ACTIVITY_EVENTS_RELPATH: Final[str] = "events/mngr/activity/events.jsonl"
-_INTERRUPT_HEAL_REASON: Final[str] = "interrupt_heal"
-
-
-def _activity_events(ctx: AgentReleaseContext) -> list[dict[str, Any]]:
-    events_file = ctx.host_dir / _ACTIVITY_EVENTS_RELPATH
-    return read_session_records(events_file) if events_file.exists() else []
 
 
 def _saved_session_start_sources(dump_dir: Path) -> Counter[str]:
@@ -115,7 +109,7 @@ def test_claude_resumed_after_a_stop_mid_turn_reports_waiting(tmp_path: Path) ->
         assert profile.is_reporting_running(ctx.host_dir), (
             "stopping mid-turn did not leave the active marker behind, so nothing is tested"
         )
-        events_before_start = len(_activity_events(ctx))
+        events_before_start = len(read_activity_events(ctx))
         _start_and_wait_for_a_clearing_session_start(profile, ctx, agent_name, dump_dir, drift=drift)
 
         wait_for_agent_to_stop_running_before_idle_notification(
@@ -127,15 +121,15 @@ def test_claude_resumed_after_a_stop_mid_turn_reports_waiting(tmp_path: Path) ->
             consumer=_SESSION_START_CONSUMER,
         )
         assert poll_until(
-            lambda: len(_activity_events(ctx)) > events_before_start,
+            lambda: len(read_activity_events(ctx)) > events_before_start,
             timeout=SESSION_RECORD_TIMEOUT_SECONDS,
             poll_interval=0.2,
         ), (
-            f"the restarted agent stopped reporting RUNNING but {_ACTIVITY_EVENTS_RELPATH} gained no activity event, "
+            f"the restarted agent stopped reporting RUNNING but {ACTIVITY_EVENTS_RELPATH} gained no activity event, "
             f"so what cleared the marker is unknown {drift}; consumer: {_SESSION_START_CONSUMER}"
         )
-        restart_events = _activity_events(ctx)[events_before_start:]
-        assert not any(event.get("reason") == _INTERRUPT_HEAL_REASON for event in restart_events), (
+        restart_events = read_activity_events(ctx)[events_before_start:]
+        assert not any(event.get("reason") == INTERRUPT_HEAL_ACTIVITY_REASON for event in restart_events), (
             "stream_transcript.sh's interrupt heal cleared RUNNING, so the SessionStart hook may not have; "
             f"nothing is tested {drift_note(ctx, 'how claude ends a session resumed after a stop mid-turn')}"
         )
