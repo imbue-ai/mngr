@@ -1,0 +1,1 @@
+The doorway's stable, beta and alpha channels serve version 0.1.1, which carries latchkey-curl-shims v0.8.1 to machines that run the doorway. A machine takes it when its workspace updates to a template release that names it.
