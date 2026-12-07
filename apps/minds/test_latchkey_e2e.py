@@ -117,6 +117,7 @@ from loguru import logger
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.desktop_client.latchkey.machine_access import _load_provider_context
 from imbue.mngr.api.providers import get_provider_instance
+from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.main import reset_plugin_manager
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import OUTER_HOST_HOSTNAME_IN_CONTAINER
@@ -154,6 +155,7 @@ from imbue.mngr_latchkey.remote.doorway_owner import send_doorway_owner_request
 from imbue.mngr_latchkey.remote.doorway_package import DOORWAY_PACKAGE_MANIFEST_FILENAME
 from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
 from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
+from imbue.mngr_latchkey.remote.errors import DoorwayOwnerRequestError
 from imbue.mngr_latchkey.remote.errors import MachineNewerError
 from imbue.mngr_latchkey.remote.errors import MachineOperationOwnedError
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
@@ -267,6 +269,9 @@ _PERMISSIONS_SEED_TIMEOUT_SECONDS: Final[float] = 180.0
 # A forward's own pass uploads the doorway's package and has apt install it, after the forward has started
 # its gateway and discovered the agent.
 _MACHINE_MOVE_TIMEOUT_SECONDS: Final[float] = 600.0
+# What is left of that pass once the doorway's unit is up: a read of the machine, and the update that hands the
+# doorway the address its listeners bind.
+_DOORWAY_SERVING_TIMEOUT_SECONDS: Final[float] = 180.0
 _FORWARD_STOP_TIMEOUT_SECONDS: Final[float] = 30.0
 _POLL_INTERVAL_SECONDS: Final[float] = 3.0
 
@@ -840,10 +845,17 @@ def _stop_forward(forward_process: subprocess.Popen[bytes]) -> None:
         forward_process.wait()
 
 
-def _is_doorway_serving_agents(status_body: bytes) -> bool:
-    """Whether a doorway's answer to a status request says its agent listener is serving."""
+def _is_doorway_serving_agents(host: OuterHostInterface, status_request: DoorwayOwnerRequest) -> bool:
+    """Whether the doorway on ``host`` answers a status request by saying that its agent listener is serving."""
     try:
-        status = json.loads(status_body)
+        answer = send_doorway_owner_request(host, status_request)
+    except DoorwayOwnerRequestError as e:
+        # systemd calls the doorway's unit active once its process is started, which is before the doorway has
+        # opened the socket it answers its owner on.
+        logger.debug("The doorway did not answer a status request: {}", e)
+        return False
+    try:
+        status = json.loads(answer.body)
     except json.JSONDecodeError:
         return False
     return isinstance(status, dict) and status.get("agent_listener") == {"state": "SERVING", "reason": None}
@@ -1381,10 +1393,8 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
                 # The forward's pass goes on once the doorway's unit is up: it hands the doorway where its
                 # listeners bind, so the doorway serves agents a little after it is installed.
                 poll_until(
-                    lambda: _is_doorway_serving_agents(
-                        send_doorway_owner_request(machine.host, doorway_status_request).body
-                    ),
-                    timeout=_PERMISSIONS_SEED_TIMEOUT_SECONDS,
+                    lambda: _is_doorway_serving_agents(machine.host, doorway_status_request),
+                    timeout=_DOORWAY_SERVING_TIMEOUT_SECONDS,
                     poll_interval=_POLL_INTERVAL_SECONDS,
                 )
                 doorway_status_answer = send_doorway_owner_request(machine.host, doorway_status_request)
