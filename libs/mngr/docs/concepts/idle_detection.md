@@ -13,7 +13,7 @@ What counts as "activity" is highly configurable. Run `mngr limit --help` [futur
 Any of the following can be considered activity:
 
 - user input [future] like keystrokes (terminal and web) and mouse movement (web). Requires accessing the agent via `mngr connect` (terminal) or using the `user_activity_tracking_via_web` plugin [future]. See [User Input Tracking](#user-input-tracking) below for details.
-- agent output (supported by most agents)
+- agent activity: claude and grok agents (except `headless_claude`) refresh it while a turn is open or a recent background task is recorded; other agent types do not write it
 - active SSH connections
 - agent process being alive
 - host creation
@@ -21,17 +21,17 @@ Any of the following can be considered activity:
 
 For convenience, there are several **idle modes** that bundle common configurations together. This table shows what activity counts for each mode:
 
-| Mode           | User Input | Agent Output | SSH | Agent Creation | Agent Startup | Boot | Agent Process |
-|----------------|:----------:|:------------:|:---:|:--------------:|:-------------:|:----:|:-------------:|
-| `io` (default) |     ✓      |      ✓       |  ✓  |       ✓        |       ✓       |   ✓  |               |
-| `user`         |     ✓      |              |  ✓  |       ✓        |       ✓       |   ✓  |               |
-| `agent`        |            |      ✓       |  ✓  |       ✓        |       ✓       |   ✓  |               |
-| `ssh`          |            |              |  ✓  |       ✓        |       ✓       |   ✓  |               |
-| `create`       |            |              |     |       ✓        |               |      |               |
-| `boot`         |            |              |     |                |               |   ✓  |               |
-| `start`        |            |              |     |                |       ✓       |   ✓  |               |
-| `run`          |            |              |     |       ✓        |       ✓       |   ✓  |       ✓       |
-| `disabled`     |            |              |     |                |               |      |               |
+| Mode           | User Input | Agent Activity | SSH | Agent Creation | Agent Startup | Boot | Agent Process |
+|----------------|:----------:|:--------------:|:---:|:--------------:|:-------------:|:----:|:-------------:|
+| `io` (default) |     ✓      |       ✓        |  ✓  |       ✓        |       ✓       |   ✓  |               |
+| `user`         |     ✓      |                |  ✓  |       ✓        |       ✓       |   ✓  |               |
+| `agent`        |            |       ✓        |  ✓  |       ✓        |       ✓       |   ✓  |               |
+| `ssh`          |            |                |  ✓  |       ✓        |       ✓       |   ✓  |               |
+| `create`       |            |                |     |       ✓        |               |      |               |
+| `boot`         |            |                |     |                |               |   ✓  |               |
+| `start`        |            |                |     |                |       ✓       |   ✓  |               |
+| `run`          |            |                |     |       ✓        |       ✓       |   ✓  |       ✓       |
+| `disabled`     |            |                |     |                |               |      |               |
 
 The "create", "boot" and "run" modes are most useful for scripting (which correspond to "time since the agent was created", "time since the host came online" and "time since the agent exited" respectively). The "start" mode is "time since the agent started" and is useful for limiting agent lifetime when scripting.
 
@@ -56,11 +56,11 @@ For web interfaces, the ideas is that [user_activity_tracking_via_web plugin](..
 Note that the only "tracking" happening is the most recent timestamp--there is no logging of actual keystrokes or mouse movements, and nothing except the most recent time is stored.
 This mechanism is necessary in practice because you really don't want an agent to stop while you're actively using it.
 
-## Agent Output Tracking
+## Agent Activity Tracking
 
-Most agents should be configured to write to the special file `$MNGR_HOST_DIR/agents/{agent_id}/activity/agent` whenever they produce output or are thinking.
+Claude and grok agents, except `headless_claude`, refresh `$MNGR_HOST_DIR/agents/{agent_id}/activity/agent` while the agent has a turn open or a background task recorded and last seen within the past day; `HOOK_BACKGROUND_TASK_KEEPALIVE_SECONDS` in the agent's environment sets that window in seconds. Other agent types do not write it.
 
-You can modify this file yourself in scripts if you want to signal agent activity. The simplest way is to just `touch` the file.
+You can `touch` the file yourself in a script to signal agent activity.
 
 ## Activity File Format
 
