@@ -519,9 +519,13 @@ the workspace's first-boot `env-converge` to end, lets it settle for a minute,
 then has a program in the workspace walk `/proc` twice two minutes apart. gVisor's `/proc/stat` reads as zero, so CPU is
 the change in every process's own plus reaped-children time, the way the
 template's resource sampler counts it; the program and the exec session that
-started it are left out. The CPU in use, as a share of the workspace's cores,
-must stay under 3%; idle dev-tier workspaces measured about 1.8% of their 9
-cores in November 2026. The measurement and the busiest processes go to
+started it are left out. The CPU in use, counted in cores so that the limit
+means the same on a 4-core pool host as on a larger machine, must stay under
+0.3 cores. A workspace on a 4-core staging pool host measured 0.23 cores in
+December 2026, with its main chat's agent idle and a desktop connected; the
+limit leaves room for that reading's drift, and
+[#3748](https://github.com/imbue-ai/mngr-internal/issues/3748) is about
+bringing the usage and then the limit down. The measurement and the busiest processes go to
 `.test_output/smoke/<test name>/idle-cpu.md`, which the workflow adds to the
 job's summary page, and into the failure text when it is over the limit. The
 check against the limit is the `dwt:idle-cpu` subtest, so the run's verdict

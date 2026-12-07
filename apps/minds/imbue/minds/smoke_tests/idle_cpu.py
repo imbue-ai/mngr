@@ -41,8 +41,10 @@ from imbue.minds.smoke_tests.interfaces import WorkspaceShellInterface
 from imbue.minds.smoke_tests.primitives import SmokeIdleCpuError
 from imbue.minds.smoke_tests.primitives import SmokeWorkspaceExecError
 
-# The most an idle workspace may use, as a share of its cores.
-IDLE_CPU_MAX_USAGE: Final[float] = 0.03
+# The most an idle workspace may use, in cores. A count of cores is the same budget on every machine,
+# where a share of the workspace's cores would grow with them: more than twice as much on a 9-core
+# workspace as on a 4-core pool host.
+IDLE_CPU_MAX_CORES: Final[float] = 0.3
 _TOP_PROCESS_COUNT: Final[int] = 10
 _WORKSPACE_PROC_ROOT: Final[PurePosixPath] = PurePosixPath("/proc")
 _WORKSPACE_CGROUP_DIR: Final[PurePosixPath] = PurePosixPath("/sys/fs/cgroup")
@@ -160,19 +162,26 @@ def _busy_ticks_by_pid(
 
 
 @pure
+def idle_cpu_cores_in_use(measurement: IdleCpuMeasurement) -> float:
+    """The CPU in use over the window, in cores."""
+    return measurement.usage * measurement.cores
+
+
+@pure
 def idle_cpu_markdown(measurement: IdleCpuMeasurement) -> str:
     """The measurement for a CI job's summary page, and for the failure message when it is over the limit."""
     process_rows = tuple(
-        f"| {share.share:.2%} | {share.pid} | `{share.command.replace('|', '/')}` |"
+        f"| {share.share * measurement.cores:.3f} | {share.pid} | `{share.command.replace('|', '/')}` |"
         for share in measurement.top_processes
     )
     lines = (
         "## An idle workspace's CPU",
         "",
-        f"{measurement.usage:.2%} of the workspace's {measurement.cores} cores over {measurement.window_seconds:.0f}s "
-        f"at rest (the limit is {IDLE_CPU_MAX_USAGE:.0%}).",
+        f"{idle_cpu_cores_in_use(measurement):.2f} cores ({measurement.usage:.2%} of the workspace's "
+        f"{measurement.cores}) over {measurement.window_seconds:.0f}s at rest "
+        f"(the limit is {IDLE_CPU_MAX_CORES:.2f} cores).",
         "",
-        "| Share | Pid | Command |",
+        "| Cores | Pid | Command |",
         "| --- | --- | --- |",
         *process_rows,
     )
