@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/a/w170/work                                                                                                               40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/p/a/w170/work                                                                                                             135 / 131k │ [Dashboard]
 
 
      ❯ second queued message two                                                                                                                               0:00 PM
 
 
-     STUB_REPLY k=35: OK                                                                                                                                       0:00 PM
+     STUB_REPLY k=7: OK                                                                                                                                        0:00 PM
 
      Worked for 0.3s
 

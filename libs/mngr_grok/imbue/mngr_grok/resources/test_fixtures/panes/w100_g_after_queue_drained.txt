@@ -1,25 +1,25 @@
 
-  main /p/t/c/-/b/s/g/a/w100/work                                         40k / 131k │ [Dashboard]
-
-
-     ❯ SLOWTEST e                                                                        0:00 PM
-
-
-
-     ❯ typed while busy one                                                              0:00 PM
-
-
-     STUB_REPLY k=42: OK                                                                 0:00 PM
-
-     Worked for 0.3s
+  main /p/t/c/-/b/s/g/p/a/w100/work                                       32k / 131k │ [Dashboard]
 
 
      ❯ second queued message two                                                         0:00 PM
 
 
-     STUB_REPLY k=43: OK                                                                 0:00 PM
+     STUB_REPLY k=15: OK                                                                 0:00 PM
 
      Worked for 0.3s
+
+
+
+
+
+
+
+
+
+
+
+
 
 
   ╭──────────────────────────────────────────────────────────────────────────────────────────────╮

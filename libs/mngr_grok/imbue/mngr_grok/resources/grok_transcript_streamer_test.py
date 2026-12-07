@@ -347,8 +347,8 @@ def test_a_subagent_s_lines_carry_its_parent_and_its_ending_line_the_usage_grok_
         "R turn_end p1 COMPLETED end_turn @467 usage=p1",
         "R #3 user " + repr(f"<user_query>{BACKGROUND_SUBAGENT_FOLLOW_UP_TEXT}</user_query>"),
         "R #4 assistant 'STUB_WAKE_REPLY k=6: acknowledged background completion'",
-        "R turn_end wake1 COMPLETED end_turn @1353 usage=wake1",
-        "R session_end @1353",
+        "R turn_end wake1 COMPLETED end_turn @1351 usage=wake1",
+        "R session_end @1351",
     ]
     assert root_descriptions[3] == "R #1 assistant tool_use:Task"
 
@@ -357,11 +357,12 @@ def test_compaction_hooks_are_streamed_between_the_turns_they_ran_between(tmp_pa
     descriptions = _replay(tmp_path, "compact_resume", 1)
 
     compaction_index = descriptions.index("R compaction pre manual compact1 @643")
-    assert descriptions[compaction_index - 1 : compaction_index + 3] == [
+    assert descriptions[compaction_index - 1 : compaction_index + 4] == [
         "R turn_end p2 COMPLETED end_turn @643 usage=p2",
         "R compaction pre manual compact1 @643",
         "R compaction post manual compact1 @643",
-        "R user_prompt p3 @643",
+        "R #5 user '<user_query>\\nTOOLTEST tool before the compaction\\n</user_query>'",
+        "R user_prompt p3 @773",
     ]
 
 

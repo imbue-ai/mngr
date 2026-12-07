@@ -321,7 +321,7 @@ def put_executable_first_on_path(bin_dir: Path, monkeypatch: pytest.MonkeyPatch,
 
 
 def read_pinned_grok_version() -> str:
-    """The grok version in GROK_VERSION_PIN_PATH, e.g. `2.0.9`."""
+    """The grok version in GROK_VERSION_PIN_PATH, e.g. `2.0.13`."""
     version = GROK_VERSION_PIN_PATH.read_text().strip()
     if _GROK_VERSION_PIN_RE.fullmatch(version) is None:
         raise MalformedGrokVersionPinError(

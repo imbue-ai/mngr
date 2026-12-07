@@ -1,6 +1,6 @@
 # grok session fixtures
 
-What the real `grok 2.0.9` binary (pinned build, stub model server) wrote and ran over a session: every version of each transcript file under `$GROK_HOME/agent-host/projects/<work dir name>/agent-transcripts/`, every version of each session's `usage.json`, the changes of each session's run marker, and every hook payload, in the order observed.
+What the real `grok 2.0.13` binary (pinned build, stub model server) wrote and ran over a session: every version of each transcript file under `$GROK_HOME/agent-host/projects/<work dir name>/agent-transcripts/`, every version of each session's `usage.json`, the changes of each session's run marker, and every hook payload, in the order observed.
 The tests replay a file through mngr's hook handler, transcript streamer and common-transcript converter (`resources/testing.py`: `replay_session_fixture`).
 
 ## Format
@@ -20,7 +20,7 @@ Ids, prompts, transcript lines, usage entries and all other fields are verbatim.
 What the files show about grok's transcript:
 
 - a line is one finished message, `{"role": "user" | "assistant", "message": {"content": [...]}}`, with `text` and `tool_use` parts; there is no tool result, no time and no id but a tool call's;
-- grok writes a whole new file on every change. A turn's lines are all there when its `Stop`, `StopCancelled` or `StopFailure` hook starts, and the next prompt's `UserPromptSubmit` sees the file as that turn left it;
+- grok writes a whole new file on every change. A turn's lines are all there when its `Stop`, `StopCancelled` or `StopFailure` hook starts, and the next prompt's `UserPromptSubmit` sees the file as that turn left it, plus, after a `/compact`, the prompt before the compaction written again;
 - during a turn the file can lose its last line and get it back: the `tool_use` line goes when a quick tool finishes and returns with the turn's last message;
 - a subagent's file gets its prompt when the subagent starts, its messages as they finish, and `{"type": "turn_ended", "status": ...}` as its last line.
 
@@ -28,7 +28,7 @@ What the files show about grok's transcript:
 
 | File | Shows |
 |---|---|
-| `plain.jsonl` | Two plain turns: both lines of a turn land 25 ms before its `Stop`. |
+| `plain.jsonl` | Two plain turns: both lines of a turn land about 20 ms before its `Stop`. |
 | `tool.jsonl` | A quick foreground tool: the file holds the prompt and the `tool_use` line (322 bytes), then the prompt alone (120), then all three lines (422). |
 | `slow_tool.jsonl` | A slow streamed reply, then an 8 s foreground tool: the `tool_use` line stays through the tool. |
 | `fg_subagent.jsonl` | Plain, two tool turns, a foreground subagent turn (the `Task` line goes and returns; the child's files), quit, `--resume` (`SessionStart{load}` sees the file whole) and one more turn. |
@@ -36,7 +36,7 @@ What the files show about grok's transcript:
 | `bgsubagent_busy_root.jsonl` | The same child ends while the parent runs a second user turn. |
 | `bgshell.jsonl` | A background shell outlives its turn; the run after it ends adds only an assistant line. |
 | `interrupt.jsonl` | Two turns cancelled with Ctrl+C (mid-stream: the partial reply is kept; mid-tool: the `tool_use` line is kept), then a normal turn. Each cancelled turn's `usage.json` entry counts no tokens. |
-| `send_now.jsonl` | A queued message sent with "send now": the cut turn's lines land 3 ms before the queued message's run marker and 17 ms before its `UserPromptSubmit`; the cut turn gets no end hook. |
+| `send_now.jsonl` | A queued message sent with "send now": the cut turn's lines land 2 ms before the queued message's run marker and 23 ms before its `UserPromptSubmit`; the cut turn gets no end hook. |
 | `queued.jsonl` | A message queued behind a slow turn. |
 | `stop_block.jsonl` | A `Stop` hook that blocks once per run: each continuation starts with a user line grok wrote itself (`Stop hook feedback: …`) and gets its own `usage:<prompt id>:…` entry. |
 | `failed_turn.jsonl` | A turn whose model request fails with HTTP 400: only its user line, and a `failed:<prompt id>` usage entry; then a normal turn. |
@@ -45,6 +45,6 @@ What the files show about grok's transcript:
 | `new_session.jsonl` | A turn, `/new` (a second top-level session with its own file) and a turn there, quit, `--resume` of the first session and a turn. |
 | `cancel_before_reply.jsonl` | Ctrl+C before the model's first reply writes the prompt's user line (137 bytes); the second Ctrl+C, which clears the prompt grok put back in its composer, empties the file; the next prompt's lines start at byte 0. |
 | `subagent_cancel.jsonl` | Ctrl+C while a foreground subagent runs: the subagent goes on and ends `aborted` when grok quits. |
-| `compact_resume.jsonl` | Turns, `/compact` (`PreCompact`, `PostCompact`; the file is unchanged), a turn, quit, `--resume` and a turn. |
+| `compact_resume.jsonl` | Turns, `/compact` (`PreCompact`, `PostCompact`; the file is unchanged), a turn, quit, `--resume` and a turn. As the next prompt is submitted, grok writes the prompt before the compaction again, as a user line ahead of the new prompt's. |
 | `kill_resume.jsonl` | grok killed mid-reply (SIGKILL): the partial reply is written and `SessionEnd` runs; `--resume` and a turn. |
 | `clone.jsonl` | A session copied into another grok home as `mngr create --from` copies it, then `--resume`: grok writes the whole source history (1119 bytes) into the new home's file before `SessionStart{load}`; a turn, quit, `--resume` and a turn. |

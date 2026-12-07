@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/a/int/work                                                                                                                40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/p/a/int/work                                                                                                              40k / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST 5a                                                                                                                                             0:00 PM
 
 
-     STUB_SLOW_REPLY k=57: w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17                                                                          0:00 PM
+     STUB_SLOW_REPLY k=29: w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17                                                                          0:00 PM
 
      Worked for 20s
 

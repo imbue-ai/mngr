@@ -1,13 +1,13 @@
 
-  main /p/t/c/-/b/s/g/a/int/work                                                                                                                40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/p/a/int/work                                                                                                              40k / 131k │ [Dashboard]
 
 
      ❯ queued during 5d                                                                                                                                        0:00 PM
 
 
-     STUB_REPLY k=60: OK                                                                                                                                       0:00 PM
+     STUB_REPLY k=32: OK                                                                                                                                       0:00 PM
 
-     Worked for 0.3s
+     Worked for 0.6s
 
 
 

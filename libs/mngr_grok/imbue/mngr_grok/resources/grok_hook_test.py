@@ -77,7 +77,7 @@ class _HookTarget(FrozenModel):
 def _load_fixture(name: str) -> _HookFixture:
     records = read_complete_jsonl_records(HOOK_FIXTURES_DIR / f"{name}.jsonl")
     header = records[0]
-    assert (header["kind"], header["binary"]) == ("labels", "grok 2.0.9")
+    assert (header["kind"], header["binary"]) == ("labels", "grok 2.0.13")
     assert {record["kind"] for record in records[1:]} <= {"hook", "run_marker"}
     return _HookFixture(label_by_id={**header["sessions"], **header["prompts"]}, steps=tuple(records[1:]))
 
@@ -314,8 +314,8 @@ _PLAIN_EXPECTED: Final = (
     ("R run-marker -", "active turns=R:p1"),
     ("R --sync-run", "idle"),
     ("R notification idle_prompt", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _TOOL_EXPECTED: Final = (
@@ -377,8 +377,8 @@ _FG_SUBAGENT_EXPECTED: Final = (
     ("R stop end_turn p5", "active turns=R:p5"),
     ("R run-marker -", "active turns=R:p5"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _BGSUBAGENT_EXPECTED: Final = (
@@ -387,16 +387,16 @@ _BGSUBAGENT_EXPECTED: Final = (
     ("R --sync-run", "active turns=R:p1"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "idle subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "idle subagents=C1(bg) records=task-C1"),
-    ("R run-marker wake-C1", "idle subagents=C1(bg) records=task-C1"),
-    ("R --sync-run", "active turns=R:wake-C1 subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "active turns=R:wake-C1"),
+    ("C1 session_end shutdown", "idle"),
+    ("R run-marker wake-C1", "idle"),
+    ("R --sync-run", "active turns=R:wake-C1"),
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
     ("R --sync-run", "idle"),
@@ -410,15 +410,15 @@ _BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R --sync-run", "active turns=R:p1"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "idle subagents=C1(bg) records=task-C1"),
+    ("R user_prompt_submit p2", "idle subagents=C1(bg) records=task-C1"),
     ("R run-marker p2", "idle subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
-    ("R user_prompt_submit p2", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
     ("C1 session_end shutdown", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
@@ -429,8 +429,8 @@ _BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _BGSHELL_EXPECTED: Final = (
@@ -440,12 +440,12 @@ _BGSHELL_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-985384"),
-    ("R run-marker -", "active turns=R:p1 records=task-985384"),
-    ("R --sync-run", "idle records=task-985384"),
-    ("R run-marker wake-T1", "idle records=task-985384"),
-    ("R --sync-run", "active turns=R:wake-T1 records=task-985384"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-985384"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-469933"),
+    ("R run-marker -", "active turns=R:p1 records=task-469933"),
+    ("R --sync-run", "idle records=task-469933"),
+    ("R run-marker wake-T1", "idle records=task-469933"),
+    ("R --sync-run", "active turns=R:wake-T1 records=task-469933"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-469933"),
     ("R stop end_turn wake-T1", "active turns=R:wake-T1"),
     ("R run-marker -", "active turns=R:wake-T1"),
     ("R --sync-run", "idle"),
@@ -474,8 +474,8 @@ _INTERRUPT_EXPECTED: Final = (
     ("R stop end_turn p3", "active turns=R:p3"),
     ("R run-marker -", "active turns=R:p3"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _SEND_NOW_EXPECTED: Final = (
@@ -491,8 +491,8 @@ _SEND_NOW_EXPECTED: Final = (
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _QUEUED_EXPECTED: Final = (
@@ -527,19 +527,19 @@ _STOP_BLOCK_EXPECTED: Final = (
     ("R user_prompt_submit p2", "active turns=R:p2"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p2"),
     ("R post_tool_use run_terminal_command", "active turns=R:p2"),
-    ("R stop end_turn p2", "active turns=R:p2 records=task-916112"),
-    ("R stop end_turn p2 again", "active turns=R:p2 records=task-916112"),
-    ("R run-marker -", "active turns=R:p2 records=task-916112"),
-    ("R --sync-run", "idle records=task-916112"),
-    ("R run-marker wake-T1", "idle records=task-916112"),
-    ("R --sync-run", "active turns=R:wake-T1 records=task-916112"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-916112"),
+    ("R stop end_turn p2", "active turns=R:p2 records=task-585165"),
+    ("R stop end_turn p2 again", "active turns=R:p2 records=task-585165"),
+    ("R run-marker -", "active turns=R:p2 records=task-585165"),
+    ("R --sync-run", "idle records=task-585165"),
+    ("R run-marker wake-T1", "idle records=task-585165"),
+    ("R --sync-run", "active turns=R:wake-T1 records=task-585165"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-585165"),
     ("R stop end_turn wake-T1", "active turns=R:wake-T1"),
     ("R stop end_turn wake-T1 again", "active turns=R:wake-T1"),
     ("R run-marker -", "active turns=R:wake-T1"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _IDLE_PROMPT_EXPECTED: Final = (
@@ -571,8 +571,8 @@ _IDLE_PROMPT_EXPECTED: Final = (
     ("R --sync-run", "idle"),
     ("R stop_cancelled p4", "idle"),
     ("R notification idle_prompt", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _CANCEL_BEFORE_REPLY_EXPECTED: Final = (
@@ -619,17 +619,17 @@ _FAILED_WAKE_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-626206"),
-    ("R run-marker -", "active turns=R:p1 records=task-626206"),
-    ("R --sync-run", "idle records=task-626206"),
-    ("R run-marker wake-T1", "idle records=task-626206"),
-    ("R --sync-run", "active turns=R:wake-T1 records=task-626206"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-626206"),
-    ("R run-marker -", "active turns=R:wake-T1 records=task-626206"),
-    ("R --sync-run", "idle records=task-626206"),
-    ("R notification agent_error wake-T1", "idle records=task-626206"),
-    ("R stop_failure wake-T1", "idle records=task-626206"),
-    ("R stop shutdown", "idle records=task-626206"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-533558"),
+    ("R run-marker -", "active turns=R:p1 records=task-533558"),
+    ("R --sync-run", "idle records=task-533558"),
+    ("R run-marker wake-T1", "idle records=task-533558"),
+    ("R --sync-run", "active turns=R:wake-T1 records=task-533558"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-533558"),
+    ("R run-marker -", "active turns=R:wake-T1 records=task-533558"),
+    ("R --sync-run", "idle records=task-533558"),
+    ("R notification agent_error wake-T1", "idle records=task-533558"),
+    ("R stop_failure wake-T1", "idle records=task-533558"),
+    ("R stop shutdown", "idle records=task-533558"),
     ("R session_end shutdown", "idle"),
 )
 
@@ -653,8 +653,8 @@ _COMPACT_EXPECTED: Final = (
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _NEW_SESSION_EXPECTED: Final = (
@@ -673,9 +673,9 @@ _NEW_SESSION_EXPECTED: Final = (
     ("R2 run-marker -", "active turns=R2:p2"),
     ("R2 --sync-run", "idle"),
     ("R stop shutdown", "idle"),
-    ("R2 session_end shutdown", "idle"),
-    ("R2 stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R2 stop shutdown", "idle"),
+    ("R2 session_end shutdown", "idle"),
     ("R session_start load", "idle"),
     ("R run-marker p3", "idle"),
     ("R --sync-run", "active turns=R:p3"),
@@ -683,8 +683,8 @@ _NEW_SESSION_EXPECTED: Final = (
     ("R stop end_turn p3", "active turns=R:p3"),
     ("R run-marker -", "active turns=R:p3"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _STOP_GATE_CANCEL_EXPECTED: Final = (
@@ -702,8 +702,8 @@ _STOP_GATE_CANCEL_EXPECTED: Final = (
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 
@@ -752,8 +752,8 @@ _HOOKS_ONLY_PLAIN_EXPECTED: Final = (
     ("R stop end_turn p1", "active turns=R:p1"),
     ("R run-marker -", "active turns=R:p1"),
     ("R notification idle_prompt", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _HOOKS_ONLY_BGSUBAGENT_EXPECTED: Final = (
@@ -761,14 +761,14 @@ _HOOKS_ONLY_BGSUBAGENT_EXPECTED: Final = (
     ("R run-marker p1", "idle"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
-    ("R run-marker wake-C1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "active turns=R:wake-C1"),
+    ("C1 session_end shutdown", "idle"),
+    ("R run-marker wake-C1", "idle"),
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
     ("R session_end shutdown", "idle"),
@@ -780,22 +780,22 @@ _HOOKS_ONLY_BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R run-marker p1", "idle"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
-    ("R run-marker p2", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
-    ("R user_prompt_submit p2", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
-    ("C1 subagent_stop C1.p1", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
+    ("R user_prompt_submit p2", "idle subagents=C1(bg) records=task-C1"),
+    ("R run-marker p2", "idle subagents=C1(bg) records=task-C1"),
+    ("C1 subagent_stop C1.p1", "idle subagents=C1(bg) records=task-C1"),
     ("C1 session_end shutdown", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R run-marker wake-C1", "active turns=R:p2"),
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _HOOKS_ONLY_BGSHELL_EXPECTED: Final = (
@@ -804,10 +804,10 @@ _HOOKS_ONLY_BGSHELL_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-985384"),
-    ("R run-marker -", "active turns=R:p1 records=task-985384"),
-    ("R run-marker wake-T1", "active turns=R:p1 records=task-985384"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-985384"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-469933"),
+    ("R run-marker -", "active turns=R:p1 records=task-469933"),
+    ("R run-marker wake-T1", "active turns=R:p1 records=task-469933"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-469933"),
     ("R stop end_turn wake-T1", "active turns=R:wake-T1"),
     ("R run-marker -", "active turns=R:wake-T1"),
     ("R stop shutdown", "idle"),
@@ -829,8 +829,8 @@ _HOOKS_ONLY_INTERRUPT_EXPECTED: Final = (
     ("R user_prompt_submit p3", "active turns=R:p3"),
     ("R stop end_turn p3", "active turns=R:p3"),
     ("R run-marker -", "active turns=R:p3"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _HOOKS_ONLY_SEND_NOW_EXPECTED: Final = (
@@ -842,8 +842,8 @@ _HOOKS_ONLY_SEND_NOW_EXPECTED: Final = (
     ("R user_prompt_submit p2", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _HOOKS_ONLY_QUEUED_EXPECTED: Final = (
@@ -881,14 +881,14 @@ _HOOKS_ONLY_FAILED_WAKE_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-626206"),
-    ("R run-marker -", "active turns=R:p1 records=task-626206"),
-    ("R run-marker wake-T1", "active turns=R:p1 records=task-626206"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-626206"),
-    ("R run-marker -", "active turns=R:wake-T1 records=task-626206"),
-    ("R notification agent_error wake-T1", "idle records=task-626206"),
-    ("R stop_failure wake-T1", "idle records=task-626206"),
-    ("R stop shutdown", "idle records=task-626206"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-533558"),
+    ("R run-marker -", "active turns=R:p1 records=task-533558"),
+    ("R run-marker wake-T1", "active turns=R:p1 records=task-533558"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-533558"),
+    ("R run-marker -", "active turns=R:wake-T1 records=task-533558"),
+    ("R notification agent_error wake-T1", "idle records=task-533558"),
+    ("R stop_failure wake-T1", "idle records=task-533558"),
+    ("R stop shutdown", "idle records=task-533558"),
     ("R session_end shutdown", "idle"),
 )
 
@@ -906,8 +906,8 @@ _HOOKS_ONLY_COMPACT_EXPECTED: Final = (
     ("R user_prompt_submit p2", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 
@@ -2261,8 +2261,8 @@ _PLAIN_TURN_ENDS: Final = (
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
     ("R notification idle_prompt", "COMPLETED/end_turn"),
-    ("R stop shutdown", "COMPLETED/end_turn"),
     ("R session_end shutdown", "COMPLETED/end_turn"),
+    ("R stop shutdown", "COMPLETED/end_turn"),
 )
 
 _INTERRUPT_TURN_ENDS: Final = (
@@ -2286,8 +2286,8 @@ _INTERRUPT_TURN_ENDS: Final = (
     ("R stop end_turn p3", "COMPLETED/end_turn"),
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
-    ("R session_end shutdown", "COMPLETED/end_turn"),
     ("R stop shutdown", "COMPLETED/end_turn"),
+    ("R session_end shutdown", "COMPLETED/end_turn"),
 )
 
 _STOP_GATE_CANCEL_TURN_ENDS: Final = (
@@ -2305,8 +2305,8 @@ _STOP_GATE_CANCEL_TURN_ENDS: Final = (
     ("R stop end_turn p2", "COMPLETED/end_turn"),
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
-    ("R stop shutdown", "COMPLETED/end_turn"),
     ("R session_end shutdown", "COMPLETED/end_turn"),
+    ("R stop shutdown", "COMPLETED/end_turn"),
 )
 
 _FAILED_TURN_TURN_ENDS: Final = (
@@ -2389,8 +2389,8 @@ _COMPACT_TURN_ENDS: Final = (
     ("R stop end_turn p2", "COMPLETED/end_turn"),
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
-    ("R stop shutdown", "COMPLETED/end_turn"),
     ("R session_end shutdown", "COMPLETED/end_turn"),
+    ("R stop shutdown", "COMPLETED/end_turn"),
 )
 
 

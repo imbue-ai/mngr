@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/a/g170_welcome/work                                                                                                       40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/p/a/g170_welcome/work                                                                                                     40k / 131k │ [Dashboard]
 
 
      ❯ hello from the welcome screen                                                                                                                           0:00 PM
 
 
-     STUB_REPLY k=54: OK                                                                                                                                       0:00 PM
+     STUB_REPLY k=26: OK                                                                                                                                       0:00 PM
 
      Worked for 0.4s
 

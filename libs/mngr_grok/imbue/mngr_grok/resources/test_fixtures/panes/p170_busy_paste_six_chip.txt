@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/a/p170/work                                                                                                                 0 / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/p/a/p170/work                                                                                                               0 / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST paste                                                                                                                                          0:00 PM
 
 
-     STUB_SLOW_REPLY k=91:                                                                                                                                     0:00 PM
+     STUB_SLOW_REPLY k=63:                                                                                                                                     0:00 PM
 
 
 
@@ -34,7 +34,7 @@
                        │PASTE6 line 6 marker666 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick br…│
                        ╰─ paste again or double-click to expand ──────────────────────────────────────────────────────────────────────────────────╯
 
-   ⠙ Responding… 1.2s                                                                                                                                        1.3s [stop]
+   ⠋ Responding… 1.1s                                                                                                                                        1.3s [stop]
 
    ▾ Queued 2
      #1 LONGQUEUED start word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word…

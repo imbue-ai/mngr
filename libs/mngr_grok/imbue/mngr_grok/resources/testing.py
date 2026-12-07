@@ -43,14 +43,14 @@ RAW_TRANSCRIPT_RELATIVE_PATH: Final[Path] = Path("logs", "grok_transcript", "eve
 _COMMON_TRANSCRIPT_RELATIVE_PATH: Final[Path] = Path("events", "grok", "common_transcript", "events.jsonl")
 _LAUNCH_LOG_RELATIVE_PATH: Final[Path] = Path("events", "logs", "grok_launch", "events.jsonl")
 _AGENT_SCRIPT_TIMEOUT_SECONDS: Final[float] = 60.0
-# What grok 2.0.9 puts in the `<user_query>` block of the user line it writes for its follow-up turn after a
+# What the pinned grok puts in the `<user_query>` block of the user line it writes for its follow-up turn after a
 # background subagent ends.
 BACKGROUND_SUBAGENT_FOLLOW_UP_TEXT: Final[str] = (
     "Perform any necessary follow-up actions in response to the subagent completion above. If no follow-up work is"
     " needed, no further action is required. If you mention an agent or subagent in your response, link it with the"
     " `[Name](id)` Don't use generic label such as `[agent]`, `[worker]`, or `[subagent]`. For cloud subagents, when"
     " the agent has edited code, link to `[Review](bc-id#changes)`, or, if you know the exact added and deleted line"
-    " counts, `[Review +A −D](bc-id#changes)`, replacing A and D with those counts. Never write A or D literally. Use"
+    " counts, `[Review +A -D](bc-id#changes)`, replacing A and D with those counts. Never write A or D literally. Use"
     " `[Try Live](bc-id#desktop)` only when the agent used computer use. Don't repeat the same confirmation every"
     " time."
 )
@@ -91,7 +91,7 @@ def read_session_fixture(scenario: str) -> tuple[dict[str, str], list[dict[str, 
     """A captured scenario's labels by session and prompt id, and its steps in the order observed."""
     records = read_complete_jsonl_records(SESSION_FIXTURES_DIR / f"{scenario}.jsonl")
     header = records[0]
-    assert (header["kind"], header["binary"], header["capture"]) == ("labels", "grok 2.0.9", scenario)
+    assert (header["kind"], header["binary"], header["capture"]) == ("labels", "grok 2.0.13", scenario)
     return {**header["sessions"], **header["prompts"]}, records[1:]
 
 

@@ -2714,7 +2714,7 @@ def test_a_tool_approved_on_its_permission_card_runs_as_running_and_takes_a_queu
         grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
         grok_config = grok_config.model_copy_update(
             to_update(grok_config.field_ref().auto_allow_permissions, False),
-            # grok runs a plain `sleep` without asking.
+            # Without the ask rule grok runs the slow tool's `sleep` command without asking.
             to_update(
                 grok_config.field_ref().settings_overrides,
                 {**grok_config.settings_overrides, "permission": {"ask": ["Bash(sleep *)"]}},
@@ -3077,7 +3077,10 @@ def test_a_compact_sent_mid_turn_queues_and_runs_after_the_turn_under_its_own_ru
     steps = [(record["source"], record["message"]) for record in common_records[1:]]
     compaction_step_index = steps.index(("system", "Context compaction performed"))
     assert steps[compaction_step_index - 2][1] == busy_message, steps
-    assert steps[compaction_step_index + 1] == ("user", after_message), steps
+    assert steps[compaction_step_index + 1 : compaction_step_index + 3] == [
+        ("system", busy_message),
+        ("user", after_message),
+    ], steps
     assert common_records[compaction_step_index + 1]["extra"]["trigger"] == "manual"
 
 

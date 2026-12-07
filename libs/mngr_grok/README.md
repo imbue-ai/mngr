@@ -9,10 +9,10 @@ It runs Grok Build's own agent, with its tools and subagents. To use Grok models
 ```bash
 uv tool install imbue-mngr --with imbue-mngr-grok   # or, on an existing install: mngr plugin add imbue-mngr-grok
 curl -fsSL https://x.ai/cli/unified/install.sh | bash
-grok --version    # grok 2.0.9 (<build hash>, public <version>) [unified]
+grok --version    # grok 2.0.13 (<build hash>, public <version>) [unified]
 ```
 
-- **Supported.** Grok Build 2.x (xAI's `unified` channel), tested with 2.0.9. Nothing is pinned by default; `version = "2.0.9"` installs and enforces that version.
+- **Supported.** Grok Build 2.x (xAI's `unified` channel), tested with 2.0.13. Nothing is pinned by default; `version = "2.0.13"` installs and enforces that version.
 - **`mngr create` refuses Grok Build 1.x** with one line: ``mngr needs Grok Build 2.x, but `grok --version` reports 1.0.100; install 2.x with `curl -fsSL https://x.ai/cli/unified/install.sh | bash`.``
   - The installer replaces a grok that xAI's 1.x installer put in place. It leaves one that npm installed, which can stay first on `PATH`: remove it with `npm uninstall -g @xai-official/grok`.
   - The agent the create had begun stays listed, stopped: run `mngr destroy <name>`, install 2.x, and create again.
@@ -30,7 +30,7 @@ grok --version    # grok 2.0.9 (<build hash>, public <version>) [unified]
 - **`share_auth = false`.** No stored login reaches the agent, neither your credential file nor a `GROK_AUTH_PATH` in its environment. Without `XAI_API_KEY`, grok starts on its login screen and the create fails.
 - **No credential.** Grok calls your browser with a sign-in page as it starts and waits for the sign-in. The create fails on that login screen and says how to sign in.
 - **Remote hosts.** The shared credential is the remote user's `~/.grok/auth.json`, not your local one: run `grok login --device-auth` there once, or pass `XAI_API_KEY`.
-- **Subscription.** A login needs an xAI subscription that includes Grok Build; without one grok shows a paywall. API keys are not subject to it.
+- **Accounts.** Grok Build 2.x signs in through Cursor (`Sign in with Cursor`). The one free account tried showed no paywall and offered one model; once its usage limit was reached, each turn failed with `rate_limit` (`You've hit your usage limit Get Cursor Pro for more Agent usage, …`). The paywall mngr recognises is the one Grok Build 1.0.62 showed.
 
 ## Use
 
@@ -102,7 +102,7 @@ Timing:
 - Grok writes a prompt's marker at about the time it starts the prompt's `UserPromptSubmit` hooks, in no fixed order. Where mngr's hook runs before the marker is there, as can happen on a loaded host, the agent reads RUNNING from mngr's next reading of the marker, within about a second.
 - Grok runs no hook for a `!` shell command, so mngr sees its run only at the once-a-second reading of the marker. A command that ends within a second usually goes unseen: the state and `turn_end` stay as they were.
 - mngr flushes the transcript before it reports a turn's end, except where one of grok's hooks ends the turn first, as after a Ctrl+C.
-- A background subagent's end leads straight into grok's follow-up turn. A background shell's end leaves the agent RUNNING_BACKGROUND until that turn starts.
+- A background subagent's end leads into grok's follow-up turn. Grok marks that turn's run within a few milliseconds of the subagent's `SessionEnd`, before or after it; where mngr's hook for that `SessionEnd` runs before the marker is there, the agent reads WAITING until mngr's next reading of the marker, within about a second. A background shell's end leaves the agent RUNNING_BACKGROUND until that turn starts.
 - A permission card that a background subagent shows leaves the agent RUNNING_BACKGROUND.
 - A background task last seen within the past day (or within `HOOK_BACKGROUND_TASK_KEEPALIVE_SECONDS`, where the agent's environment sets it) keeps the agent active, and so its host from idling out.
 
@@ -161,7 +161,7 @@ Enter on an empty composer under a queued message is grok's send-now:
   - A turn that ends with no message of the model, failed or cancelled before its first reply, gets an empty agent step.
   - A turn grok ends with none of its end-of-turn hooks (see `turn_end` under [States](#states)) has no `finish_reason`.
 - **Subagent**: its messages are sidechain steps (`extra.is_sidechain`, `extra.parent_session_id`), and the `Task` call that started it names its session as `extra.subagent_session_id`.
-- **Compaction**: a system step, "Context compaction performed".
+- **Compaction**: a system step, "Context compaction performed". When the next prompt is submitted, grok writes the prompt before the compaction into its transcript again, which appears as a system step holding that prompt, ahead of the new one.
 - **`!` shell command**: a system step, `Run the following command: <command>`, and an agent step with its `Shell` call. Grok writes both when the next prompt is submitted, so they appear then.
 - **A prompt cancelled while grok still ran its `UserPromptSubmit` hooks**: a user step. Grok writes it when the next prompt is submitted, so it appears then, ahead of that prompt.
 
@@ -307,7 +307,7 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - The screens grok shows in place of a session:
   - the trust dialog (`Do you trust the contents of this directory?`);
   - login: the footer `esc  continue signed out … quit` while grok waits for a sign-in in the browser, and a `Sign in with …` row once a sign-in failed;
-  - the consent notice (`Quit  q`) and the paywall (`Tier: … [Refresh]`, `Logout  ctrl+l`), read as Grok Build 1.0.62 drew them: 2.0.9 has shown neither without an account.
+  - the consent notice (`Quit  q`) and the paywall (`Tier: … [Refresh]`, `Logout  ctrl+l`), read as Grok Build 1.0.62 drew them: Grok Build 2.x has shown neither, without an account or with the one account tried.
 
   All but the wait for a sign-in end in the version badge `Grok Build  X.Y.Z`.
 

@@ -1,17 +1,17 @@
 
-  main /p/t/c/-/b/s/g/a/w80/work                      40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/p/a/w80/work                    40k / 131k │ [Dashboard]
 
 
      ❯ typed while busy one                                          0:00 PM
 
 
-     STUB_REPLY k=50: OK                                             0:00 PM
+     STUB_REPLY k=22: OK                                             0:00 PM
 
 
      ❯ second queued message two                                     0:00 PM
 
 
-     STUB_REPLY k=51: OK                                             0:00 PM
+     STUB_REPLY k=23: OK                                             0:00 PM
 
 
                                             Tight on space? Try /compact-mode
