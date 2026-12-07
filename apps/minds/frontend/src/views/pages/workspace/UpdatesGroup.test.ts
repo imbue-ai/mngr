@@ -6,6 +6,7 @@ import {
   registerAppContext,
 } from "../../../app-context";
 import type { PlatformAdapter } from "../../../platform/adapter";
+import { getPlatform } from "../../../platform/current";
 import type { UiWorkspaceUpdate } from "../../../platform/feed/messages";
 import type { MachineUpdateRow } from "../../../platform/workspace/machineUpdateRow";
 import type { GettingCurrent } from "../../../platform/workspace/routes";
@@ -1925,6 +1926,9 @@ describe("the Updates tab's automatic updates", () => {
       templateRef = "minds-v0.3.9",
     ) {
       let failingWriteCount = 0;
+      /** What the workspace's reads answer in place of what it holds, while a
+       * test has them lag behind its writes. */
+      let laggingSettings: Record<string, unknown> | null = null;
       let stored: Record<string, unknown> = {
         ...ACCOUNT_SETTINGS,
         is_auto_update_enabled_here: null,
@@ -1935,20 +1939,21 @@ describe("the Updates tab's automatic updates", () => {
       let asOf = 1_800_000_000;
       /** The workspace's account of its updates. As its dispatcher decides
        * it, the workspace arms its own update where auto-update is on for it. */
-      const state = () => {
+      const stateOf = (settings: Record<string, unknown>) => {
         asOf += 1;
         return updateStateDocument({
           as_of: asOf,
           installed_version: templateRef,
-          settings: stored,
+          settings,
           // As the route does: the version the workspace kept is the stable
           // channel's, and is answered for no other.
-          ...(stored["channel"] === "stable" ? {} : { channel_version: null }),
+          ...(settings["channel"] === "stable" ? {} : { channel_version: null }),
           will_self_arm:
-            (stored.is_auto_update_enabled_here ??
-              stored.is_auto_update_enabled) === true,
+            (settings.is_auto_update_enabled_here ??
+              settings.is_auto_update_enabled) === true,
         });
       };
+      const state = () => stateOf(stored);
       const built = await harness({
         promptDecision: "declined",
         respond: (url) => {
@@ -1986,7 +1991,9 @@ describe("the Updates tab's automatic updates", () => {
             stored = { ...stored, ...(built.bodies[url] as object) };
             return Promise.resolve(forwardedResponse({ state: state() }));
           }
-          return Promise.resolve(forwardedResponse(state()));
+          return Promise.resolve(
+            forwardedResponse(stateOf(laggingSettings ?? stored)),
+          );
         },
       });
       const facts = (byWorkspace: Record<string, { row_state: null }>) =>
@@ -2007,6 +2014,24 @@ describe("the Updates tab's automatic updates", () => {
         failNextWrite: () => {
           failingWriteCount += 1;
         },
+        /** Have every read of the workspace's update state answer what it
+         * holds now, whatever is written to it, until the function this
+         * returns is called: what a page reads while the row that follows a
+         * write is still on its way. */
+        lagReads: (): (() => void) => {
+          laggingSettings = stored;
+          return () => {
+            laggingSettings = null;
+          };
+        },
+        /** Have the workspace hold `channel` by no write of this page's, as
+         * after a change made from elsewhere. */
+        moveChannel: (channel: string) => {
+          stored = { ...stored, channel };
+        },
+        /** Have the page read the workspace's row again at once, as it does
+         * after acting on the workspace. */
+        readAgain: () => getPlatform().workspace.readings.refresh(HOLDING),
         // The window's adapter outlives the test: the workspace is let go of.
         letGo: () => facts({}),
       };
@@ -2135,6 +2160,58 @@ describe("the Updates tab's automatic updates", () => {
         await settleAll();
 
         expect(isSelectDisabled()).toBe(false);
+      } finally {
+        letGo();
+      }
+    });
+
+    it("shows the channel just chosen, and sends a choice of the one before it, while the row read after the write is on its way", async () => {
+      const { draw, written, lagReads, readAgain, letGo } = await holding({
+        channel: "beta",
+      });
+      try {
+        const catchUp = lagReads();
+        chooseChannel(draw(HOLDING), "stable");
+        await settleAll();
+
+        // The store still holds the channel from before the write.
+        expect(written()).toEqual({ ...ACCOUNT_SETTINGS, channel: "stable" });
+        expect(channelShown(draw(HOLDING))).toBe("stable");
+
+        chooseChannel(draw(HOLDING), "beta");
+        await settleAll();
+
+        expect(written()).toEqual({ ...ACCOUNT_SETTINGS, channel: "beta" });
+        expect(channelShown(draw(HOLDING))).toBe("beta");
+
+        catchUp();
+        readAgain();
+        await settleAll();
+
+        expect(channelShown(draw(HOLDING))).toBe("beta");
+        expect(byId(draw(HOLDING), "ws-release-channel-error")).toBeUndefined();
+      } finally {
+        letGo();
+      }
+    });
+
+    it("shows the channel the workspace was moved to from elsewhere, in place of the one chosen here before the row was read again", async () => {
+      const { draw, lagReads, moveChannel, readAgain, letGo } = await holding({
+        channel: "beta",
+      });
+      try {
+        const catchUp = lagReads();
+        chooseChannel(draw(HOLDING), "stable");
+        await settleAll();
+
+        expect(channelShown(draw(HOLDING))).toBe("stable");
+
+        moveChannel("alpha");
+        catchUp();
+        readAgain();
+        await settleAll();
+
+        expect(channelShown(draw(HOLDING))).toBe("alpha");
       } finally {
         letGo();
       }
