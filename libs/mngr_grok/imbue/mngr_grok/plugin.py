@@ -125,7 +125,6 @@ from imbue.mngr_grok.grok_screen import GrokGateScreen
 from imbue.mngr_grok.grok_screen import build_queued_message_count_command
 from imbue.mngr_grok.grok_screen import composer_holds_text
 from imbue.mngr_grok.grok_screen import detect_gate_screen
-from imbue.mngr_grok.grok_screen import has_cancel_hint
 from imbue.mngr_grok.grok_screen import has_press_again_hint
 from imbue.mngr_grok.grok_screen import is_always_approve_option_selected
 from imbue.mngr_grok.grok_screen import is_idle_and_empty
@@ -539,12 +538,12 @@ def _find_gate_screen_key_refusal(gate_screen: GrokGateScreen, key: str, pane_co
 
 @pure
 def _find_interrupt_refusal(pane_content: str, is_cancellable_turn_in_flight: bool) -> str | None:
+    if pane_content.strip() == "":
+        return "mngr could not read grok's pane, so it cannot tell whether Ctrl+C would quit grok"
     if has_press_again_hint(pane_content):
         return "grok is waiting for a second Ctrl+C to quit"
     if not is_cancellable_turn_in_flight:
         return "grok is idle (no top-level turn is running), where Ctrl+C arms quit instead of cancelling a turn"
-    if not has_cancel_hint(pane_content):
-        return "grok's footer shows no Ctrl+c:cancel hint, so the turn may have ended and Ctrl+C would arm quit"
     if composer_holds_text(pane_content):
         return "grok's composer holds text, which Ctrl+C clears instead of cancelling the turn"
     return None
@@ -937,9 +936,8 @@ class GrokAgent(
     def press_key_chord(self, key: str) -> None:
         """Press one tmux key into grok, refusing keys that change settings or quit grok.
 
-        Ctrl+C is pressed only into a top-level turn that a fresh capture shows cancellable with an empty composer. When
-        it is the only top-level turn mngr records, mngr waits for it to end and clears the prompt grok puts back in its
-        composer.
+        When a Ctrl+C cancels the only top-level turn mngr records, mngr waits for it to end and clears the prompt grok
+        puts back in its composer.
         """
         with self._message_lock(), log_span("Pressing key chord {} to agent {}", key, self.name):
             is_interrupt = is_grok_interrupt_key(key)
@@ -947,7 +945,6 @@ class GrokAgent(
                 self._wait_out_interrupt_spacing(self._read_last_interrupt_time())
             target_arg = self._send_target_arg(self.tmux_target)
             cancellable_turns = tuple(self._read_root_turns()) if is_interrupt else ()
-            # The turn files lag grok's own turn end, so the pane, captured last, decides.
             refusal_reason = find_grok_key_refusal(
                 key, self._capture_pane_content(target_arg) or "", len(cancellable_turns) > 0
             )

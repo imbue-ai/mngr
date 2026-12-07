@@ -176,6 +176,7 @@ _CONSENT_PANE: Final[str] = "gates_consent_notice_default_title_and_label.txt"
 _QUIT_ARMED_PANE: Final[str] = "int_5c_idle_ctrlc_01.txt"
 _BUSY_TYPED_PANE: Final[str] = "w170_f_busy_typed.txt"
 _SEND_NOW_PANE: Final[str] = "w170_g_busy_queued1.txt"
+_TASK_OUTPUT_WAIT_PANE: Final[str] = "wait_task_output_empty.txt"
 _TASK_OUTPUT_WAIT_QUEUED_PANE: Final[str] = "wait_task_output_queued.txt"
 _TASK_OUTPUT_WAIT_TYPED_PANE: Final[str] = "wait_task_output_typed.txt"
 _ROOT_SESSION_ID: Final[str] = "01a156e0-c018-7ea0-8286-09c3b145c63a"
@@ -1860,11 +1861,14 @@ def test_build_submission_evidence_probes_reads_the_pane_the_send_resolved_witho
         ("l", _LOGIN_PANE, False, "login screen"),
         ("Escape", _SIGN_IN_WAIT_PANE, False, "login screen"),
         ("C-c", _IDLE_PANE, False, "grok is idle"),
-        ("C-c", _IDLE_PANE, True, "no Ctrl+c:cancel hint"),
+        ("C-c", _IDLE_PANE, True, None),
         ("C-c", _BUSY_PANE, False, "grok is idle"),
         ("C-c", _BUSY_PANE, True, None),
         ("^C", _BUSY_PANE, True, None),
         ("C-c", _BUSY_TYPED_PANE, True, "composer holds text"),
+        ("C-c", _TASK_OUTPUT_WAIT_PANE, True, None),
+        ("C-c", _TASK_OUTPUT_WAIT_QUEUED_PANE, True, None),
+        ("C-c", _TASK_OUTPUT_WAIT_TYPED_PANE, True, "composer holds text"),
         ("C-c", _PERMISSION_CARD_PANE, True, None),
         ("C-c", _QUIT_ARMED_PANE, True, "second Ctrl+C"),
         ("Enter", _TYPED_PANE, False, None),
@@ -1896,6 +1900,12 @@ def test_find_grok_key_refusal_on_a_card_with_always_approve_selected(key: str, 
         assert refusal is None
 
 
+def test_find_grok_key_refusal_refuses_an_interrupt_into_a_pane_it_could_not_read() -> None:
+    refusal = find_grok_key_refusal("C-c", "", is_cancellable_turn_in_flight=True)
+
+    assert refusal is not None and "could not read grok's pane" in refusal
+
+
 @pytest.mark.parametrize(
     ("key", "is_interrupt"), [("C-c", True), ("c-C", True), ("^c", True), ("c", False), ("M-c", False)]
 )
@@ -1920,7 +1930,6 @@ def test_press_key_chord_refuses_a_key_and_sends_nothing(temp_mngr_ctx: MngrCont
     ("pane_file_name", "prompt_id", "refusal_fragment"),
     [
         pytest.param(_BUSY_PANE, None, "grok is idle", id="subagents_only"),
-        pytest.param(_IDLE_PANE, "p-1", "no Ctrl+c:cancel hint", id="turn_ended_on_screen"),
         pytest.param(_BUSY_TYPED_PANE, "p-1", "composer holds text", id="composer_text"),
         pytest.param(_QUIT_ARMED_PANE, "p-1", "second Ctrl+C", id="quit_armed"),
     ],
@@ -1956,12 +1965,12 @@ def test_press_key_chord_refuses_an_interrupt_while_the_hook_is_still_writing_a_
 
 
 def test_press_key_chord_checks_the_interrupt_after_waiting_out_the_spacing(temp_mngr_ctx: MngrContext) -> None:
-    agent, host = _make_pane_agent(temp_mngr_ctx, _IDLE_PANE)
+    agent, host = _make_pane_agent(temp_mngr_ctx, _QUIT_ARMED_PANE)
     _record_root_turn(agent, host, "p-1")
     host.files[_agent_file_key(agent, _LAST_INTERRUPT_RELATIVE_PATH)] = f"{time.time() - 1.0}\n"
 
     started_at = time.monotonic()
-    with pytest.raises(GrokKeyRefusedError, match="no Ctrl"):
+    with pytest.raises(GrokKeyRefusedError, match="second Ctrl"):
         agent.press_key_chord("C-c")
 
     assert len(host.capture_monotonic_times) == 1
@@ -2156,8 +2165,15 @@ def _is_active(agent: GrokAgent) -> bool:
     return (agent._get_agent_dir() / ACTIVE_MARKER_FILENAME).exists()
 
 
+@pytest.mark.parametrize(
+    "pane_at_the_press",
+    [
+        pytest.param(_BUSY_PANE, id="streaming"),
+        pytest.param(_TASK_OUTPUT_WAIT_PANE, id="waiting_on_task_output"),
+    ],
+)
 def test_press_key_chord_returns_once_the_cancelled_turn_has_ended_after_grok_went_idle(
-    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pane_at_the_press: str
 ) -> None:
     """grok shows an idle, empty composer before its StopCancelled hook runs."""
     agent = _make_agent_with_a_turn_in_flight(local_provider, tmp_path)
@@ -2167,7 +2183,7 @@ def test_press_key_chord_returns_once_the_cancelled_turn_has_ended_after_grok_we
     pane_dir = _put_scripted_grok_pane_on_path(
         monkeypatch,
         tmp_path,
-        (_BUSY_PANE, _IDLE_PANE),
+        (pane_at_the_press, _IDLE_PANE),
         on_press_scripts=(
             f"( sleep {hook_delay_seconds}; {cancelled_turn_end}; "
             f"touch {shlex.quote(str(hook_exited_path))} ) >/dev/null 2>&1 &\n",
@@ -2260,8 +2276,15 @@ def test_press_key_chord_returns_without_clearing_when_the_cancelled_turn_is_sti
     assert "Left the turn cancelled in agent" in log_output.getvalue()
 
 
+@pytest.mark.parametrize(
+    "pane_at_the_press",
+    [
+        pytest.param(_BUSY_PANE, id="streaming"),
+        pytest.param(_TASK_OUTPUT_WAIT_QUEUED_PANE, id="waiting_on_task_output"),
+    ],
+)
 def test_press_key_chord_returns_once_grok_runs_the_turn_it_starts_at_the_cancel(
-    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pane_at_the_press: str
 ) -> None:
     """With a message queued, grok starts its turn as it cancels the running one."""
     agent = _make_agent_with_a_turn_in_flight(local_provider, tmp_path)
@@ -2271,7 +2294,7 @@ def test_press_key_chord_returns_once_grok_runs_the_turn_it_starts_at_the_cancel
     pane_dir = _put_scripted_grok_pane_on_path(
         monkeypatch,
         tmp_path,
-        (_BUSY_PANE, _BUSY_PANE),
+        (pane_at_the_press, _BUSY_PANE),
         on_press_scripts=(_build_cancelled_turn_end(agent) + start_of_the_queued_turn + _build_sync_run(agent),),
     )
 

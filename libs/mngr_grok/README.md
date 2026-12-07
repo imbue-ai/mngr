@@ -133,12 +133,13 @@ mngr refuses to press:
 - **Ctrl+Q**: it quits grok. `mngr stop` stops the agent.
 - **Enter on a permission card** while its always-approve option is selected.
 - **Any key on the login, folder-trust, consent or paywall screen.**
-- **Ctrl+C**, unless it cancels a running top-level turn: a turn is in flight (a background subagent does not count), a fresh look at the pane shows the `Ctrl+c:cancel` hint, and the composer is empty.
+- **Ctrl+C**, unless it cancels a running top-level turn: a turn is in flight (a background subagent does not count), and a fresh look at the pane shows an empty composer and no `press again to quit`.
 
 Every other key is pressed as given. Ctrl+O, for one, makes grok copy its latest reply to the clipboard.
 
 A cancelling Ctrl+C:
 
+- It also cancels a turn waiting on a background task's output. The task keeps running, and a message queued there runs at once.
 - Presses are at least 1.5 seconds apart.
 - mngr waits up to 5 seconds for the turn to end, and leaves a turn still running for grok to end.
 - Grok puts the prompt of a turn cancelled before its first reply back in the input box. mngr clears it, or its `[Pasted: N lines]` chip, with one more Ctrl+C; the press fails when that does not take.

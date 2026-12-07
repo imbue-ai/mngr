@@ -2862,6 +2862,77 @@ def test_a_message_sent_while_the_turn_waits_on_task_output_queues_and_runs_afte
     assert user_prompt_tails == [normalized_prompt_tail(awaiting_message), normalized_prompt_tail(queued_message)]
 
 
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+@pytest.mark.parametrize(
+    ("is_message_queued", "expected_turn_end"),
+    [
+        pytest.param(False, (TurnEndKind.INTERRUPTED, "user_interrupt"), id="alone"),
+        pytest.param(True, (TurnEndKind.COMPLETED, "end_turn"), id="queued"),
+    ],
+)
+def test_ctrl_c_pressed_through_mngr_cancels_a_turn_waiting_on_task_output_and_the_task_keeps_running(
+    is_message_queued: bool,
+    expected_turn_end: tuple[TurnEndKind, str],
+    pinned_grok_binary: Path,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    run_id = get_short_random_string()
+    awaiting_message = f"{AWAITED_TASK_TRIGGER} wait for the background task {run_id}"
+    queued_message = f"queued while the turn waits on task output {run_id}"
+
+    with running_grok_stub_model_server(GrokStubServerConfig(background_shell_seconds=PositiveInt(20))) as stub:
+        grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
+        with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+            agent.send_message(awaiting_message)
+            awaiting_prompt_id = _find_submitted_prompt_id(agent, awaiting_message)
+            wait_for(
+                lambda: _is_waiting_on_task_output(agent, stub)
+                and not has_cancel_hint(capture_tmux_pane_contents(agent.tmux_target)),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="grok never showed the turn waiting on the background task's output without Ctrl+c:cancel",
+            )
+            if is_message_queued:
+                agent.send_message(queued_message)
+            agent.press_key_chord("C-c")
+            session_id = _agent_session_id(agent)
+            _wait_for_hook_log_containing(
+                agent, f"event=stop_cancelled session={session_id} prompt={awaiting_prompt_id} "
+            )
+            last_prompt_id = _wait_for_submission(agent, queued_message) if is_message_queued else awaiting_prompt_id
+            is_command_running_after_the_cancel = not _is_background_shell_done(agent)
+            _wait_for_idle_after_turn(agent, last_prompt_id)
+            wait_for(
+                lambda: is_idle_and_empty(capture_tmux_pane_contents(agent.tmux_target)),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="grok did not return to an idle, empty composer after the Ctrl+C",
+            )
+            published_turn_end = agent.probe_lifecycle().turn_end
+            wait_for(
+                lambda: _is_background_shell_done(agent),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="the background command never finished after the Ctrl+C",
+            )
+            hook_log = _read_hook_log(agent)
+
+    failure_context = f"pinned grok {read_pinned_grok_version()}. Hook log:\n{hook_log}"
+    assert _hook_events_of_turn(hook_log, session_id, awaiting_prompt_id) == [
+        "user_prompt_submit",
+        "stop_cancelled",
+    ], failure_context
+    assert is_command_running_after_the_cancel
+    assert published_turn_end is not None and (published_turn_end.kind, published_turn_end.native_type) == (
+        expected_turn_end
+    ), failure_context
+    if is_message_queued:
+        assert _hook_events_of_turn(hook_log, session_id, last_prompt_id) == ["user_prompt_submit", "stop"], (
+            failure_context
+        )
+
+
 def _is_reply_after_the_background_command_streaming(agent: GrokAgent, stub: GrokStubModelServer) -> bool:
     return len(_stub_requests_with_reply_kind(stub, GrokStubReplyKind.SLOW)) > 0
 
