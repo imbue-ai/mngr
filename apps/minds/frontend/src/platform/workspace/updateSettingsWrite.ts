@@ -43,10 +43,15 @@ export function unwrittenFailure(
 /** What a page is given for a write of a workspace's update settings, or
  * OLDER_TEMPLATE for a workspace that was asked and whose template is from
  * before it held its own update settings, which each platform answers its
- * own way. The workspace's row is read again after a write it took. */
+ * own way. A write the workspace took moves its row at once, to what the
+ * route answered, so a page that hears of the write reads the settings it
+ * left; the row is read again after it for the rest. */
 export function resultOfUpdateSettingsWrite(
   written: HeldSettingsWrite,
-  tracker: Pick<WorkspaceUpdateTracker, "gettingCurrent" | "refresh">,
+  tracker: Pick<
+    WorkspaceUpdateTracker,
+    "gettingCurrent" | "refresh" | "takeWritten"
+  >,
   workspaceId: string,
   words: UpdateSettingsWriteWords,
 ): RequestResult | "OLDER_TEMPLATE" {
@@ -55,6 +60,8 @@ export function resultOfUpdateSettingsWrite(
   if (written.reach === "LOGIN_LAPSED") return loginLapsedFailure();
   const outcome = written.updateSettings.outcome;
   if (outcome === "WRITTEN" || outcome === "UNCHANGED") {
+    if (written.updateSettingsAnswer !== undefined)
+      tracker.takeWritten(workspaceId, written.updateSettingsAnswer);
     tracker.refresh(workspaceId);
     return OK;
   }

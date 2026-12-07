@@ -44,7 +44,10 @@ export function releaseChannelUnwritten(detail = ""): RequestResult {
  * which each platform answers its own way. */
 export async function writeReleaseChannel(
   heldSettings: Pick<WorkspaceHeldSettings, "setChannel">,
-  tracker: Pick<WorkspaceUpdateTracker, "gettingCurrent" | "refresh">,
+  tracker: Pick<
+    WorkspaceUpdateTracker,
+    "gettingCurrent" | "refresh" | "takeWritten"
+  >,
   workspaceId: string,
   channel: ReleaseChannelName,
 ): Promise<RequestResult | "OLDER_TEMPLATE"> {

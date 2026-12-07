@@ -60,7 +60,7 @@ function backend(source: () => Response): RecordingBackend {
       case "/api/workspace/update":
         return forwardedResponse({ settings: null });
       case "/api/workspace/update/settings":
-        return forwardedResponse(SETTINGS);
+        return forwardedResponse({ state: { settings: SETTINGS } });
       default:
         return jsonResponse({ error: "Not found" }, 404);
     }
@@ -80,6 +80,7 @@ describe("the desktop's held settings", () => {
       profile: { outcome: "WRITTEN", detail: "" },
       timezone: { outcome: "UNCHANGED", detail: "" },
       updateSettings: { outcome: "WRITTEN", detail: "" },
+      updateSettingsAnswer: { state: { settings: SETTINGS } },
       failureDetail: "",
     });
     expect(recording.lines()).toEqual([

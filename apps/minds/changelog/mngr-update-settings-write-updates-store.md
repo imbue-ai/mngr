@@ -1,0 +1,1 @@
+A change of a workspace's release channel or of its own automatic-updates answer shows on its Updates page as soon as the workspace has taken it, on desktop and web: the workspace's answer to the write moves the page's row at once, where the row moved only when the workspace was read again afterwards.

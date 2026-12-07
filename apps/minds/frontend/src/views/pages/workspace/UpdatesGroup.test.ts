@@ -1926,9 +1926,12 @@ describe("the Updates tab's automatic updates", () => {
       templateRef = "minds-v0.3.9",
     ) {
       let failingWriteCount = 0;
-      /** What the workspace's reads answer in place of what it holds, while a
-       * test has them lag behind its writes. */
-      let laggingSettings: Record<string, unknown> | null = null;
+      /** What the workspace's reads answer, and as of when, while a test has
+       * them answer as reads that its writes overtook. */
+      let overtaken: {
+        settings: Record<string, unknown>;
+        asOf: number;
+      } | null = null;
       let stored: Record<string, unknown> = {
         ...ACCOUNT_SETTINGS,
         is_auto_update_enabled_here: null,
@@ -1939,10 +1942,13 @@ describe("the Updates tab's automatic updates", () => {
       let asOf = 1_800_000_000;
       /** The workspace's account of its updates. As its dispatcher decides
        * it, the workspace arms its own update where auto-update is on for it. */
-      const stateOf = (settings: Record<string, unknown>) => {
-        asOf += 1;
+      const stateOf = (
+        settings: Record<string, unknown>,
+        asOfOfAnswer?: number,
+      ) => {
+        if (asOfOfAnswer === undefined) asOf += 1;
         return updateStateDocument({
-          as_of: asOf,
+          as_of: asOfOfAnswer ?? asOf,
           installed_version: templateRef,
           settings,
           // As the route does: the version the workspace kept is the stable
@@ -1992,7 +1998,11 @@ describe("the Updates tab's automatic updates", () => {
             return Promise.resolve(forwardedResponse({ state: state() }));
           }
           return Promise.resolve(
-            forwardedResponse(stateOf(laggingSettings ?? stored)),
+            forwardedResponse(
+              overtaken === null
+                ? state()
+                : stateOf(overtaken.settings, overtaken.asOf),
+            ),
           );
         },
       });
@@ -2015,13 +2025,13 @@ describe("the Updates tab's automatic updates", () => {
           failingWriteCount += 1;
         },
         /** Have every read of the workspace's update state answer what it
-         * holds now, whatever is written to it, until the function this
-         * returns is called: what a page reads while the row that follows a
-         * write is still on its way. */
-        lagReads: (): (() => void) => {
-          laggingSettings = stored;
+         * holds now, as of now, whatever is written to it, until the
+         * function this returns is called: the answer of a read that began
+         * before a write and ended after it. */
+        overtakeReads: (): (() => void) => {
+          overtaken = { settings: stored, asOf };
           return () => {
-            laggingSettings = null;
+            overtaken = null;
           };
         },
         /** Have the workspace hold `channel` by no write of this page's, as
@@ -2165,16 +2175,15 @@ describe("the Updates tab's automatic updates", () => {
       }
     });
 
-    it("shows the channel just chosen, and sends a choice of the one before it, while the row read after the write is on its way", async () => {
-      const { draw, written, lagReads, readAgain, letGo } = await holding({
+    it("shows the channel a change moved the workspace to as soon as the change ends, and sends a choice of the one before it, though every read answers from before the change", async () => {
+      const { draw, written, overtakeReads, readAgain, letGo } = await holding({
         channel: "beta",
       });
       try {
-        const catchUp = lagReads();
+        const catchUp = overtakeReads();
         chooseChannel(draw(HOLDING), "stable");
         await settleAll();
 
-        // The store still holds the channel from before the write.
         expect(written()).toEqual({ ...ACCOUNT_SETTINGS, channel: "stable" });
         expect(channelShown(draw(HOLDING))).toBe("stable");
 
@@ -2195,12 +2204,11 @@ describe("the Updates tab's automatic updates", () => {
       }
     });
 
-    it("shows the channel the workspace was moved to from elsewhere, in place of the one chosen here before the row was read again", async () => {
-      const { draw, lagReads, moveChannel, readAgain, letGo } = await holding({
-        channel: "beta",
-      });
+    it("shows the channel the workspace was moved to from elsewhere, in place of the one chosen here before", async () => {
+      const { draw, overtakeReads, moveChannel, readAgain, letGo } =
+        await holding({ channel: "beta" });
       try {
-        const catchUp = lagReads();
+        const catchUp = overtakeReads();
         chooseChannel(draw(HOLDING), "stable");
         await settleAll();
 

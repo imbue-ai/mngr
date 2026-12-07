@@ -126,6 +126,10 @@ export interface HeldSettingsWrite {
   readonly profile: HeldSettingsPart;
   readonly timezone: HeldSettingsPart;
   readonly updateSettings: HeldSettingsPart;
+  /** What the workspace answered a write of its update settings that it
+   * took, whose `state` is its account of its updates as the write left
+   * them; absent when no such write was taken. */
+  readonly updateSettingsAnswer?: JsonObject;
   /** Why the write did not do all it was asked to: why the workspace was
    * sent nothing, else the detail of the first part that was refused or
    * failed. "" when every part was written, unchanged or skipped. */
@@ -277,19 +281,34 @@ function sourceFailureDetail(outcome: RequestOutcome): string {
   return `the account's settings could not be read: ${why}`;
 }
 
+/** The update settings' part of a write, with what the route answered a
+ * write it took. */
+interface UpdateSettingsWritten {
+  readonly part: HeldSettingsPart;
+  readonly answer: JsonObject | null;
+}
+
+const UPDATE_SETTINGS_SKIPPED: UpdateSettingsWritten = {
+  part: SKIPPED,
+  answer: null,
+};
+
 function writeOf(
   profile: HeldSettingsPart,
   timezone: HeldSettingsPart,
-  updateSettings: HeldSettingsPart,
+  updateSettings: UpdateSettingsWritten,
 ): HeldSettingsWrite {
-  const unmet = [profile, timezone, updateSettings].find(
+  const unmet = [profile, timezone, updateSettings.part].find(
     (part) => part.outcome === "REFUSED" || part.outcome === "FAILED",
   );
   return {
     reach: "ASKED",
     profile,
     timezone,
-    updateSettings,
+    updateSettings: updateSettings.part,
+    ...(updateSettings.answer === null
+      ? {}
+      : { updateSettingsAnswer: updateSettings.answer }),
     failureDetail: unmet?.detail ?? "",
   };
 }
@@ -424,15 +443,17 @@ export function createHeldSettings(
     workspaceId: string,
     from: HeldSettingsSource,
     change: UpdateSettingsChange,
-  ): Promise<HeldSettingsPart> => {
+  ): Promise<UpdateSettingsWritten> => {
     const read = await routes.call<{ settings?: unknown }>(workspaceId, {
       operation: "update.read",
       method: "GET",
       path: UPDATE_PATH,
     });
-    if (read.answer === null) return partOfCall(read, () => null);
+    if (read.answer === null)
+      return { part: partOfCall(read, () => null), answer: null };
     const stored = storedSettingsOf(read.answer.settings);
-    if (stored === undefined) return failed(UNREADABLE_ANSWER);
+    if (stored === undefined)
+      return { part: failed(UNREADABLE_ANSWER), answer: null };
     const request: UpdateSettingsRequest = {
       // The channel is the workspace's once it holds one: a client that
       // opens it does not move it to its own, and so does not undo a move
@@ -452,15 +473,17 @@ export function createHeldSettings(
     // ships an update dispatcher of its own. Such a desktop points the
     // workspace's cron line at the one it ships, which arms nothing by
     // itself, and the workspace's route puts its own back with each write.
-    return partOfCall(
-      await routes.call(workspaceId, {
-        operation: "update.settings.write",
-        method: "PUT",
-        path: UPDATE_SETTINGS_PATH,
-        body: { ...request },
-      }),
-      () => (isLeftAsStored ? "UNCHANGED" : "WRITTEN"),
+    const call = await routes.call(workspaceId, {
+      operation: "update.settings.write",
+      method: "PUT",
+      path: UPDATE_SETTINGS_PATH,
+      body: { ...request },
+    });
+    const part = partOfCall(call, () =>
+      isLeftAsStored ? "UNCHANGED" : "WRITTEN",
     );
+    const isTaken = part.outcome === "WRITTEN" || part.outcome === "UNCHANGED";
+    return { part, answer: isTaken ? call.answer : null };
   };
 
   const writeAll = async (
@@ -475,7 +498,8 @@ export function createHeldSettings(
     closeToJoiners();
     if (!Array.isArray(ways)) return ways;
     const [profileWay, timezoneWay, settingsWay] = ways;
-    if (!ways.includes("ROUTE")) return writeOf(SKIPPED, SKIPPED, SKIPPED);
+    if (!ways.includes("ROUTE"))
+      return writeOf(SKIPPED, SKIPPED, UPDATE_SETTINGS_SKIPPED);
     const asked = await source(workspaceId);
     if (!asked.ok && isLoginLapsed(asked))
       return nothingSent("LOGIN_LAPSED", sourceFailureDetail(asked));
@@ -485,7 +509,10 @@ export function createHeldSettings(
         profileWay === "ROUTE" ? unread : SKIPPED,
         // The zone is the client's own, so it is written all the same.
         timezoneWay === "ROUTE" ? await writeTimezone(workspaceId) : SKIPPED,
-        settingsWay === "ROUTE" ? unread : SKIPPED,
+        {
+          part: settingsWay === "ROUTE" ? unread : SKIPPED,
+          answer: null,
+        },
       );
     }
     const from = asked.body;
@@ -496,7 +523,7 @@ export function createHeldSettings(
       timezoneWay === "ROUTE" ? writeTimezone(workspaceId) : SKIPPED,
       settingsWay === "ROUTE"
         ? writeUpdateSettings(workspaceId, from, NO_CHANGE)
-        : SKIPPED,
+        : UPDATE_SETTINGS_SKIPPED,
     ]);
     return writeOf(profile, timezone, updateSettings);
   };
@@ -507,7 +534,8 @@ export function createHeldSettings(
   ): Promise<HeldSettingsWrite> => {
     const ways = await waysOf(workspaceId, ["update.settings.write"]);
     if (!Array.isArray(ways)) return ways;
-    if (ways[0] !== "ROUTE") return writeOf(SKIPPED, SKIPPED, SKIPPED);
+    if (ways[0] !== "ROUTE")
+      return writeOf(SKIPPED, SKIPPED, UPDATE_SETTINGS_SKIPPED);
     const asked = await source(workspaceId);
     // A status kept from before the login lapsed still names the route: the
     // account's settings are then the first thing the lapse refuses.
@@ -515,7 +543,7 @@ export function createHeldSettings(
       return nothingSent("LOGIN_LAPSED", sourceFailureDetail(asked));
     const updateSettings = asked.ok
       ? await writeUpdateSettings(workspaceId, asked.body, change)
-      : failed(sourceFailureDetail(asked));
+      : { part: failed(sourceFailureDetail(asked)), answer: null };
     return writeOf(SKIPPED, SKIPPED, updateSettings);
   };
 

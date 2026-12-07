@@ -833,6 +833,13 @@ export class WorkspaceUpdateTracker
     this.sweepSoon(workspaceId);
   }
 
+  /** Keep the account of its updates a workspace answered a write of its
+   * update settings with, for a write made by another way than this
+   * tracker's own. */
+  takeWritten(workspaceId: string, answer: JsonObject): void {
+    this.takeAnswered(workspaceId, answer);
+  }
+
   refreshAll(): void {
     if (!this.isVisible() || this.listeners.size === 0) return;
     const nowMs = this.now().getTime();

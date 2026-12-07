@@ -649,6 +649,7 @@ The release channel is the workspace's own too, once it holds one.
 A write of the account's settings sends back the channel the workspace holds, and gives a workspace that holds no settings the channel the client is on.
 The owner moves a workspace to another channel on its Updates page (`heldSettings.setChannel`, through `workspace/releaseChannel.ts`, which both adapters call), and the row names the channel the workspace follows (`release_channel`, null for a workspace that holds no update settings).
 What a page is told of either write, of the channel or of the workspace's own auto-update setting (`workspace/ownAutoUpdate.ts`), is one rule, `resultOfUpdateSettingsWrite` in `workspace/updateSettingsWrite.ts`.
+Before it answers the page, that rule hands the tracker the account the workspace answered the write with (`takeWritten`), so the row names what the write left by the time the page hears that it ended.
 A workspace moved to a channel whose version is older than its own stays where it is: it arms an update only to a version it is behind.
 A write that changed the update settings a workspace held is followed by a read of its row, whoever asked for the write: the tracker reads after the write it makes when the account's settings move, and a platform hands its pages `tracker.readingAfterWrites(heldSettings)`.
 A workspace the tracker reads as holding none is written them and read once more a minute and a half later, when it has had time to read its channel's version.

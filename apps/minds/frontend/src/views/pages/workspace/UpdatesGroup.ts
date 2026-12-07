@@ -92,16 +92,12 @@ interface UpdatesGroupState {
   /** Why the last automatic-updates write failed, said beside the choices
    * rather than the update, and the write its Try again sends again. */
   autoUpdateError: { error: UpdateDispatchError; retry: () => void } | null;
-  /** A change of release channel is out. */
-  isChannelWriting: boolean;
+  /** The release channel a change that is out moves the workspace to, which
+   * the select shows until the change ends; null while none is out. */
+  channelBeingWritten: ReleaseChannelName | null;
   /** Why the last change of release channel failed. The select is back on
    * the channel the workspace follows, and choosing again sends it again. */
   channelError: UpdateDispatchError | null;
-  /** The channel last chosen here, and the one the store held when it was
-   * chosen. A write's result reaches the store in the row read after it, so
-   * until the store moves the select shows the choice, and a choice of the
-   * channel from before is one to send. */
-  channelChoice: { chosen: ReleaseChannelName; storedWhenChosen: string } | null;
   isSecurityDetailsOpen: boolean;
   isSpecificVersionOpen: boolean;
   specificVersion: string;
@@ -127,9 +123,8 @@ function freshState(): UpdatesGroupState {
     error: null,
     isAutoUpdateWriting: false,
     autoUpdateError: null,
-    isChannelWriting: false,
+    channelBeingWritten: null,
     channelError: null,
-    channelChoice: null,
     isSecurityDetailsOpen: false,
     isSpecificVersionOpen: false,
     specificVersion: "",
@@ -1368,25 +1363,16 @@ function releaseChannelSection(
 ): m.Children {
   const { stores, shell } = getAppContext();
   const updates = stores.updates;
-  const storedChannel = updates.releaseChannelFor(agentId);
-  if (storedChannel === null) return null;
-  // The store has moved since the choice: what it holds now is the truth.
-  if (
-    local.channelChoice !== null &&
-    local.channelChoice.storedWhenChosen !== storedChannel
-  )
-    local.channelChoice = null;
-  const channel = local.channelChoice?.chosen ?? storedChannel;
+  const channel = updates.releaseChannelFor(agentId);
+  if (channel === null) return null;
+  const isWriting = local.channelBeingWritten !== null;
   const write = (next: ReleaseChannelName): void => {
-    local.isChannelWriting = true;
+    local.channelBeingWritten = next;
     local.channelError = null;
-    local.channelChoice = { chosen: next, storedWhenChosen: storedChannel };
     void updates.setReleaseChannel(agentId, next).then((result) => {
-      local.isChannelWriting = false;
-      if (!result.isOk) {
+      local.channelBeingWritten = null;
+      if (!result.isOk)
         local.channelError = updateActionError(result, RELEASE_CHANNEL_FAILURE);
-        local.channelChoice = null;
-      }
       m.redraw();
     });
   };
@@ -1396,11 +1382,11 @@ function releaseChannelSection(
       renderReleaseChannelSelect({
         id: "ws-release-channel",
         label: "Release channel",
-        value: channel,
-        isDisabled: local.isChannelWriting,
+        value: local.channelBeingWritten ?? channel,
+        isDisabled: isWriting,
         onChange: write,
       }),
-      local.isChannelWriting ? m(Spinner, { size: "sm" }) : null,
+      isWriting ? m(Spinner, { size: "sm" }) : null,
     ]),
     m(
       "p",

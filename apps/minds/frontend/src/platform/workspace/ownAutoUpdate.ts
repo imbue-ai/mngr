@@ -60,7 +60,10 @@ function ownUpdateSettingsOf(
  * own way. */
 export async function writeOwnAutoUpdate(
   heldSettings: Pick<WorkspaceHeldSettings, "setOwnUpdateSettings">,
-  tracker: Pick<WorkspaceUpdateTracker, "gettingCurrent" | "refresh">,
+  tracker: Pick<
+    WorkspaceUpdateTracker,
+    "gettingCurrent" | "refresh" | "takeWritten"
+  >,
   workspaceId: string,
   override: UiWorkspaceAutoUpdateOverride | null,
 ): Promise<RequestResult | "OLDER_TEMPLATE"> {

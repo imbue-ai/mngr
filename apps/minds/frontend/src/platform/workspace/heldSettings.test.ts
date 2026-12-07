@@ -65,6 +65,12 @@ const FIRST_SETTINGS: HeldUpdateSettings = {
   window_end_hour_here: null,
 };
 
+/** What a workspace answers a write of its update settings it took with:
+ * its updates as the write left them. */
+const WRITTEN_ANSWER = {
+  state: { as_of: 1_800_000_000, settings: { ...FIRST_SETTINGS } },
+};
+
 const WRITTEN = { outcome: "WRITTEN", detail: "" };
 const UNCHANGED = { outcome: "UNCHANGED", detail: "" };
 const SKIPPED = { outcome: "SKIPPED", detail: "" };
@@ -81,7 +87,7 @@ function workspace(
     [PUT_TIMEZONE]: () =>
       forwardedResponse({ zone: "Europe/Berlin", is_written: true }),
     [GET_UPDATE]: () => forwardedResponse({ settings, schedule: null }),
-    [PUT_SETTINGS]: () => forwardedResponse({ ...FIRST_SETTINGS }),
+    [PUT_SETTINGS]: () => forwardedResponse(WRITTEN_ANSWER),
     ...overrides,
   };
 }
@@ -133,6 +139,7 @@ describe("writing what a workspace holds of its account's settings", () => {
       profile: WRITTEN,
       timezone: WRITTEN,
       updateSettings: WRITTEN,
+      updateSettingsAnswer: WRITTEN_ANSWER,
       failureDetail: "",
     });
     expect(sent).toEqual([
@@ -212,6 +219,7 @@ describe("writing what a workspace holds of its account's settings", () => {
       profile: UNCHANGED,
       timezone: UNCHANGED,
       updateSettings: UNCHANGED,
+      updateSettingsAnswer: WRITTEN_ANSWER,
       failureDetail: "",
     });
     // The workspace's route puts its own update dispatcher back on the cron
@@ -508,6 +516,7 @@ describe("writing what a workspace holds of its account's settings", () => {
         profile: SKIPPED,
         timezone: SKIPPED,
         updateSettings: UNCHANGED,
+        updateSettingsAnswer: WRITTEN_ANSWER,
         failureDetail: "",
       });
       expect(sent).toEqual([
@@ -602,6 +611,7 @@ describe("setting what is a workspace's own of its update settings", () => {
       profile: SKIPPED,
       timezone: SKIPPED,
       updateSettings: WRITTEN,
+      updateSettingsAnswer: WRITTEN_ANSWER,
       failureDetail: "",
     });
     expect(sent).toEqual([STATUS, `source ${AGENT}`, GET_UPDATE, PUT_SETTINGS]);
@@ -736,6 +746,7 @@ describe("moving a workspace to another release channel", () => {
       profile: SKIPPED,
       timezone: SKIPPED,
       updateSettings: WRITTEN,
+      updateSettingsAnswer: WRITTEN_ANSWER,
       failureDetail: "",
     });
     expect(sent).toEqual([STATUS, `source ${AGENT}`, GET_UPDATE, PUT_SETTINGS]);
