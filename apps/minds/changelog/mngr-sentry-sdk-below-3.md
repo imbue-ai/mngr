@@ -1,1 +1,0 @@
-The desktop app requires `sentry-sdk` below 3. A build resolves its shipped Python environment afresh, and `sentry-sdk` 3.0.0, which that resolution began to accept on 2026-12-07, removed a name the error reporter's log handler imports, so the backend of a build made from then on failed at import and the app never started. No released build is affected.
