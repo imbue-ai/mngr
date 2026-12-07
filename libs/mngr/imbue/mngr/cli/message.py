@@ -325,12 +325,12 @@ If no message is specified with --message or --message-file, reads from stdin
 
 Use '-' in place of agent names to read them from stdin, one per line.
 
-Delivery guarantee: for interactive TUI agents (claude, codex, antigravity,
+Delivery guarantee: for interactive TUI agents (claude, antigravity,
 grok) the command succeeds only after evidence shows the agent accepted the
 message (for claude, the message's own content appearing in its transcript, or
 its screen showing the message submitted with the input box empty, since claude
-records it only once its SessionStart hooks finish; for codex/antigravity,
-their turn marker advancing; for grok, mngr's hook recording the submitted
+records it only once its SessionStart hooks finish; for antigravity,
+its turn marker advancing; for grok, mngr's hook recording the submitted
 prompt, or grok's queued row showing the message). If no evidence appears
 within the confirmation window -- with the Enter keystroke re-sent a bounded
 number of times along the way -- the agent's screen decides: for claude, a

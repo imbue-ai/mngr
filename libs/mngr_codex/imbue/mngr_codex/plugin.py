@@ -54,12 +54,13 @@ consent-gated together with workspace trust (see ``_ensure_source_repo_trusted``
 mngr never runs an agent on untrusted code, or bypasses codex's hook review, without
 the user's say-so.
 
-Resume: ``mngr stop``/``start`` resumes the prior conversation over the daemon
-(the client's ``thread/resume`` on the persisted app-server thread id; codex's
-rollout JSONL survives the hard kill ``mngr stop`` performs). The
-``UserPromptSubmit`` hook (``record_session_pointers.sh``) records the root
-rollout ``session_id`` for the adopt/preserve machinery and the rollout
-``transcript_path`` for transcript scoping.
+Resume: on start the TUI runs ``codex resume <root_session_id> --remote``,
+loading the prior conversation into the daemon; a send or status read that
+finds it unloaded resumes it with ``thread/resume`` (codex's rollout JSONL
+survives the hard kill ``mngr stop`` performs). The ``UserPromptSubmit`` hook
+(``record_session_pointers.sh``) records the root rollout ``session_id`` for
+the adopt/preserve machinery and the rollout ``transcript_path`` for
+transcript scoping.
 """
 
 from __future__ import annotations
@@ -495,10 +496,8 @@ class CodexAgentConfig(AgentTypeConfig):
     )
     cli_args: tuple[str, ...] = Field(
         default=(),
-        description="Additional CLI arguments to pass to codex (rarely needed; most settings "
-        "flow through the per-agent config.toml). Note: with conversation resume, these are "
-        "appended after the `resume <id>` subcommand, so prefer config_overrides for anything "
-        "the `resume` subcommand would reject.",
+        description="Additional top-level codex flags for the daemon, placed before its `app-server` "
+        "subcommand (rarely needed; most settings flow through the per-agent config.toml).",
     )
     # model is intentionally not defaulted: codex picks the account's default,
     # and a ChatGPT-account login rejects some ``*-codex`` model slugs, so
@@ -562,16 +561,6 @@ class CodexAgentConfig(AgentTypeConfig):
         "without prompting. When False (default), the user is prompted interactively.",
     )
 
-    # update_policy governs how mngr handles an outdated codex CLI at provision. mngr
-    # always runs a network-free check (comparing ``codex --version`` to the latest
-    # version codex itself recorded in ~/.codex/version.json) -- it is the well-behaved
-    # replacement for codex's own ``check_for_update_on_startup``, which mngr disables
-    # because its blocking "Update available!" prompt would intercept the first pasted
-    # message. The check is best-effort: any probe/parse failure is swallowed and never
-    # blocks provisioning. Only the *action* taken when codex is outdated is governed by
-    # this policy: ``auto`` upgrades, ``ask`` prompts (attended) or notifies, ``never``
-    # only notifies. ``codex update`` self-detects the install method (brew/npm/
-    # standalone), so mngr needs no per-method logic.
     update_policy: CodexUpdatePolicy = Field(
         default=CodexUpdatePolicy.ASK,
         description="How mngr handles an outdated codex CLI at provision (it always runs a "
@@ -1664,8 +1653,7 @@ class CodexAgent(
     ) -> None:
         """Surface (and optionally apply) a codex CLI update at provision.
 
-        mngr disables codex's own ``check_for_update_on_startup`` (its blocking
-        "Update available!" prompt would intercept the first pasted message), so this
+        mngr disables codex's own ``check_for_update_on_startup``, so this
         is the well-behaved replacement: a network-free check (codex's own
         ``version.json`` vs ``codex --version``) that always runs, plus -- when
         outdated -- the action chosen by ``update_policy``: an automatic ``codex

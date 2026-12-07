@@ -53,8 +53,8 @@ _PASTE_VISIBLE_POLL_INTERVAL_SECONDS: Final[float] = 0.1
 TUI_READY_TIMEOUT_SECONDS: Final[float] = 30.0
 # Default confirmation window: how long to poll for evidence that the
 # agent accepted the message. Needs to be fairly long: a message sent to a busy
-# codex/antigravity agent leaves no evidence until the prompt is dequeued at
-# the end of the running turn.
+# antigravity agent leaves no evidence until the prompt is dequeued at the end
+# of the running turn.
 DEFAULT_CONFIRMATION_TIMEOUT_SECONDS: Final[float] = 90.0
 # Relaxed sends (slash commands) only poll briefly: they never hard-fail, so a
 # long window would just delay the caller for commands that leave no evidence.
