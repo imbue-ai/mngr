@@ -6,6 +6,7 @@ to register the standard set of fixtures.
 """
 
 import importlib.resources
+import sys
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +17,7 @@ from uuid import uuid4
 import pluggy
 import pytest
 from click.testing import CliRunner
+from loguru import logger
 
 import imbue.mngr.main
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
@@ -139,6 +141,14 @@ def plugin_manager() -> Generator[pluggy.PluginManager, None, None]:
     imbue.mngr.main.reset_plugin_manager()
     reset_backend_registry()
     reset_agent_registry()
+
+
+@pytest.fixture(autouse=True)
+def restore_default_loguru_handler() -> Generator[None, None, None]:
+    """Leave loguru with only its default stderr handler after each test."""
+    yield
+    logger.remove()
+    logger.add(sys.stderr)
 
 
 @pytest.fixture
@@ -411,6 +421,7 @@ def register_plugin_test_fixtures(namespace: dict[str, Any]) -> None:
     namespace["per_host_dir"] = per_host_dir
     namespace["plugin_manager"] = plugin_manager
     namespace["project_config_dir"] = project_config_dir
+    namespace["restore_default_loguru_handler"] = restore_default_loguru_handler
     namespace["setup_git_config"] = setup_git_config
     namespace["setup_test_mngr_env"] = setup_test_mngr_env
     namespace["stub_mngr_log_sh"] = stub_mngr_log_sh

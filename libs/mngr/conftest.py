@@ -154,10 +154,8 @@ def fail_on_unexpected_loguru_warnings(
         sink_id = logger.add(_unexpected_warning_sink, level="WARNING", format="{message}")
         yield
     finally:
-        # Some tests call setup_logging() which invokes logger.remove() (no arg)
-        # and removes all handlers including ours. In that case our sink is
-        # already gone, so the resulting ValueError is expected; we still log
-        # at trace level so it is observable when debugging.
+        # A bare logger.remove() in the test or in a fixture torn down before
+        # this one may already have removed our sink.
         if sink_id is not None:
             try:
                 logger.remove(sink_id)
