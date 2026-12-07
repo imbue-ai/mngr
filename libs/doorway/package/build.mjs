@@ -48,7 +48,11 @@ const PLUGIN_COMMIT_STAMP_FILENAME = '.mngr-latchkey-commit';
 const RELEASE_KEYRING_FILENAME = 'imbue-doorway-archive-keyring.asc';
 const DEV_KEYRING_FILENAME = 'imbue-doorway-dev-archive-keyring.asc';
 const RELEASE_KEYRING_PATH = `/usr/share/keyrings/${RELEASE_KEYRING_FILENAME}`;
-const REPOSITORY_URL_PREFIX = 'https://apt.imbuepackages.com/doorway';
+// The two repositories are served from two Cloudflare accounts: the release one by the apt mirror, in
+// production's, and the dev one by an instance of the same Worker in the dev tier's, so that nothing which
+// publishes a development build holds a credential of production.
+const RELEASE_REPOSITORY_URL = 'https://apt.imbuepackages.com/doorway/release';
+const DEV_REPOSITORY_URL = 'https://doorway-dev-repository.imbue-backups-dev.workers.dev/doorway/dev';
 
 // The most memory the doorway and the programs it starts may use on a machine,
 // past which the kernel kills it and systemd starts it again. A machine keeps
@@ -102,9 +106,9 @@ const STATIC_CONTEXT = {
   apt_sources_file: '/etc/apt/sources.list.d/imbue-doorway.sources',
   // Where apt keeps the doorway's own index, apart from the machine's lists.
   apt_lists_dir: `${STATE_DIR}/apt-lists`,
-  release_repository_url: `${REPOSITORY_URL_PREFIX}/release`,
+  release_repository_url: RELEASE_REPOSITORY_URL,
   release_keyring_path: RELEASE_KEYRING_PATH,
-  dev_repository_url: `${REPOSITORY_URL_PREFIX}/dev`,
+  dev_repository_url: DEV_REPOSITORY_URL,
   dev_keyring_path: '/etc/apt/keyrings/imbue-doorway-dev.asc',
   agent_port: '1989',
   signed_port: '1990',

@@ -467,7 +467,7 @@ describe('the installer of a machine', () => {
       expect(result).toEqual({ status: 0, stdout: OUTCOME_DONE, stderr: '' });
       expect(readFileSync(join(machine.root, APT_SOURCES_FILE), 'utf-8')).toBe(
         'Types: deb\n' +
-          'URIs: https://apt.imbuepackages.com/doorway/dev\n' +
+          'URIs: https://doorway-dev-repository.imbue-backups-dev.workers.dev/doorway/dev\n' +
           'Suites: alpha\n' +
           'Components: main\n' +
           `Signed-By: ${machine.root}${DEV_KEYRING_FILE}\n`

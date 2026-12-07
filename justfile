@@ -89,26 +89,26 @@ test-sdk-live args="":
 deploy-apt-mirror:
   cd apps/apt_mirror/worker && pnpm install --frozen-lockfile && pnpm exec wrangler deploy --env=""
 
-# Deploy this checkout's apt mirror Worker as `apt-mirror-preview`: a second
-# Worker with buckets of its own (`apt-mirror-preview`, `apt-mirror-preview-dev`)
-# and no custom domain, served at its workers.dev address alone. It changes
-# nothing that serves production: not the `apt-mirror` Worker, not its buckets,
-# not apt.imbuepackages.com. Run it against a development tier's Cloudflare
-# account, with that account's CLOUDFLARE_API_TOKEN (Workers Scripts: Edit and
-# Workers R2 Storage: Read) and CLOUDFLARE_ACCOUNT_ID in the environment, and
-# after both buckets exist there (see apps/apt_mirror/README.md, "The preview
-# Worker").
+# Deploy this checkout's apt mirror Worker as `doorway-dev-repository`: the
+# instance that serves the doorway's dev repository, in the dev tier's
+# Cloudflare account, at its workers.dev address. It is given the bucket
+# `doorway-dev-repository` and nothing else, so it serves /doorway/dev alone and
+# is no mirror, and it changes nothing that serves production. Run it with the
+# dev tier's CLOUDFLARE_API_TOKEN (Workers Scripts: Edit and Workers R2 Storage:
+# Read) and CLOUDFLARE_ACCOUNT_ID in the environment, after the bucket exists
+# there, and again whenever the Worker's code changes (see
+# apps/apt_mirror/README.md, "The dev repository's instance").
 [group("apt-mirror ops")]
-deploy-apt-mirror-preview:
+deploy-doorway-dev-repository:
   #!/usr/bin/env bash
   set -euo pipefail
   # Refused when either is unset: wrangler would otherwise deploy as whoever
   # last ran `wrangler login` here, into whichever account that was.
-  : "${CLOUDFLARE_API_TOKEN:?set it to the Cloudflare API token of a development tier}"
-  : "${CLOUDFLARE_ACCOUNT_ID:?set it to the id of the Cloudflare account of that development tier}"
+  : "${CLOUDFLARE_API_TOKEN:?set it to the Cloudflare API token of the dev tier}"
+  : "${CLOUDFLARE_ACCOUNT_ID:?set it to the id of the Cloudflare account of the dev tier}"
   cd apps/apt_mirror/worker
   pnpm install --frozen-lockfile
-  pnpm exec wrangler deploy --env preview
+  pnpm exec wrangler deploy --env dev
 
 # Run the apt mirror Worker's vitest suite (workerd runtime, mocked upstreams).
 [group("apt-mirror test")]

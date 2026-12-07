@@ -789,11 +789,13 @@ names the remedy: update mngr, or the app that runs it, on this computer.
 #### How generation 2 is installed
 
 The doorway is a Debian package, `imbue-doorway`, that carries everything it
-runs. Imbue publishes it in an apt repository it signs, at
-`https://apt.imbuepackages.com/doorway/<repository>/`, and a machine that runs
-the doorway updates it from there when its workspace's update asks (see the
-[doorway's README](../doorway/README.md)). This plugin's part is the first
-install.
+runs. Imbue publishes it in two apt repositories it signs: `release`, at
+`https://apt.imbuepackages.com/doorway/release/`, which the machines of staging
+and production follow, and `dev`, at an address of its own in the dev tier's
+Cloudflare account, which those of development and CI tiers follow. A machine
+that runs the doorway updates it from the one it follows when its workspace's
+update asks (see the [doorway's README](../doorway/README.md)). This plugin's
+part is the first install.
 
 What installs the doorway is a directory the doorway's own build writes
 (`libs/doorway/dist-package`, which a packaged app ships as
