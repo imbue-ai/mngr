@@ -384,7 +384,10 @@ rewritten as routes by the first route change made for its host.
 
 This needs latchkey 3.15.0 or later, which added `LATCHKEY_DIAGNOSTIC_HEADERS`,
 and latchkey-curl-shims v0.6.0 or later, the first release whose router reads
-routes. The router tries a route's hops in order and sends the request to the
+routes. Latchkey 3.28.0 and later hand curl its arguments in a config file
+(`curl --config /dev/fd/3`), which the router reads from v0.8.0 on; an older
+router sees no URL or header in such a call and sends every request to the
+system curl. The router tries a route's hops in order and sends the request to the
 first one that is satisfied. A desktop satisfies its hop when its
 [device record](#desktops) was touched in the last three minutes, and `self`
 always does. The request is sent once: a failure at the desktop it went to is

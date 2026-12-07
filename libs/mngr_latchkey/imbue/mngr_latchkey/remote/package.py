@@ -123,13 +123,13 @@ LATCHKEY_VERSION: Final[str] = "3.30.1"
 # through to the system curl. The statically linked musl build is fetched, so it
 # runs on any VPS image regardless of how old its glibc is.
 CURL_SHIMS_REPO: Final[str] = "imbue-ai/latchkey-curl-shims"
-CURL_SHIMS_VERSION: Final[str] = "v0.7.1"
+CURL_SHIMS_VERSION: Final[str] = "v0.8.1"
 # sha256 of each tarball a machine can fetch, from the release's ``SHA256SUMS``.
 # Pinned here rather than downloaded beside the tarball, so a tarball replaced
 # on the release fails the install instead of verifying against its own sum.
 CURL_SHIMS_SHA256_BY_TRIPLE: Final[Mapping[str, str]] = {
-    "x86_64-unknown-linux-musl": "4fe0d4d5efe8984823433210cfaa41d2a1174c6631a82391f2f8fc3a7e8a659f",
-    "aarch64-unknown-linux-musl": "2c80c34094a23fff8c0460cfe24faabe098fb2dfe6f54fe5e206feece1d50080",
+    "x86_64-unknown-linux-musl": "c487d1b4ad278b4f1487e28ea29d1f9a5624b70910d23f64511ec74ae137fa49",
+    "aarch64-unknown-linux-musl": "fc8a6aead35e6f2d2fa65493adc4593ddd49848b885693ee6ffb45303f3b5cdd",
 }
 # ``uname -m`` patterns, as ``case`` alternatives, and the build each selects.
 CURL_SHIMS_TRIPLE_BY_UNAME_PATTERN: Final[tuple[tuple[str, str], ...]] = (

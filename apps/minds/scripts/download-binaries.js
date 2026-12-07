@@ -70,7 +70,7 @@ const UNISON_FSMONITOR_VERSION = '0.3.9';
 // in EXPECTED_SHA256 to match (the tarball filename is version-less, so the
 // old hash would otherwise be checked against the new bytes and fail).
 const CURL_SHIMS_REPO = 'imbue-ai/latchkey-curl-shims';
-const CURL_SHIMS_VERSION = 'v0.7.1';
+const CURL_SHIMS_VERSION = 'v0.8.1';
 
 /**
  * SHA256 hashes for each downloaded archive, pinned by filename.
@@ -115,10 +115,10 @@ const EXPECTED_SHA256 = {
   'unison-fsmonitor-macos-amd64.tar.gz':   '79197d15f3a39c25a76f2188e24c8d4163e4e2b1442ffd98b04ff3761bc76dcd',
   // From the `SHA256SUMS` of the latchkey-curl-shims release named by
   // CURL_SHIMS_VERSION.
-  'latchkey-curl-shims-aarch64-apple-darwin.tar.gz':      '81070820a558ee352a309dc3251609da00dbd07bcad32925bf0e825c98b5d302',
-  'latchkey-curl-shims-x86_64-apple-darwin.tar.gz':       'd54b4d1c3ab04bed47e18259059133bd89ea58c2440159ea56e4ff89e57221e4',
-  'latchkey-curl-shims-x86_64-unknown-linux-musl.tar.gz': '4fe0d4d5efe8984823433210cfaa41d2a1174c6631a82391f2f8fc3a7e8a659f',
-  'latchkey-curl-shims-aarch64-unknown-linux-musl.tar.gz': '2c80c34094a23fff8c0460cfe24faabe098fb2dfe6f54fe5e206feece1d50080',
+  'latchkey-curl-shims-aarch64-apple-darwin.tar.gz':      'bb7b3b916e7d194c9f9e5f7cdbb6d9e0dff05c6eab445234e596b315fff462ab',
+  'latchkey-curl-shims-x86_64-apple-darwin.tar.gz':       '6e86bcc34451be2e1c34dc90fffa31fe915f831a43c70f6b269a28c73afea9d6',
+  'latchkey-curl-shims-x86_64-unknown-linux-musl.tar.gz': 'c487d1b4ad278b4f1487e28ea29d1f9a5624b70910d23f64511ec74ae137fa49',
+  'latchkey-curl-shims-aarch64-unknown-linux-musl.tar.gz': 'fc8a6aead35e6f2d2fa65493adc4593ddd49848b885693ee6ffb45303f3b5cdd',
 };
 
 const MAX_REDIRECTS = 5;
