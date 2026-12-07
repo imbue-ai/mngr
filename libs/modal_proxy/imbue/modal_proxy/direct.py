@@ -59,6 +59,8 @@ from tenacity import stop_after_delay
 from tenacity import wait_exponential
 from tenacity import wait_random
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyExceptionGroup
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.modal_proxy.data_types import FileEntry
 from imbue.modal_proxy.data_types import FileEntryType
@@ -441,6 +443,9 @@ def _await_attempt(
 # ModalProxyDeployRetryableError and left at that; `mngr_modal.routes.deployment`
 # owns the retry, and states why there.
 DEPLOY_ATTEMPT_TIMEOUT_SECONDS: Final[int] = 180
+
+# How long `modal app list` may run before it is cut off as hung.
+_APP_LIST_TIMEOUT_SECONDS: Final[float] = 30.0
 
 
 # Looking up a function immediately after deploying it can lose a
@@ -887,6 +892,31 @@ class DirectModalInterface(ModalInterface):
         )
         return DirectApp.model_construct(app=app, client=self._resolve_client())
 
+    def app_list_json(self, *, environment_name: str) -> str:
+        try:
+            with ConcurrencyGroup(name="modal-app-list") as concurrency_group:
+                result = concurrency_group.run_process_to_completion(
+                    ["modal", "app", "list", "--env", environment_name, "--json"],
+                    timeout=_APP_LIST_TIMEOUT_SECONDS,
+                    is_checked_after=False,
+                    env=self._cli_env(),
+                )
+        except ConcurrencyExceptionGroup as e:
+            # A group re-raises whatever left it wrapped in one of these, a CLI that could not be started included.
+            failures = "; ".join(str(failure) for failure in e.exceptions)
+            raise ModalProxyError(
+                f"Failed to run `modal app list` for Modal environment '{environment_name}': {failures}"
+            ) from e
+        if result.is_timed_out:
+            raise ModalProxyError(
+                f"Listing the apps of Modal environment '{environment_name}' outran {_APP_LIST_TIMEOUT_SECONDS}s"
+            )
+        if result.returncode != 0:
+            raise ModalProxyError(
+                f"Failed to list the apps of Modal environment '{environment_name}': {result.stderr or result.stdout}"
+            )
+        return result.stdout
+
     # Image
 
     def image_debian_slim(self) -> ImageInterface:
@@ -1046,7 +1076,7 @@ class DirectModalInterface(ModalInterface):
         app_name: str,
         environment_name: str | None = None,
         extra_env: Mapping[str, str] = {},
-    ) -> None:
+    ) -> str:
         cmd = ["modal", "deploy"]
         if environment_name is not None:
             cmd.extend(["--env", environment_name])
@@ -1073,8 +1103,8 @@ class DirectModalInterface(ModalInterface):
                 raise ModalProxyDeployTimeoutError(
                     f"Deploying {script_path} outran the {self.deploy_attempt_timeout_seconds}s one attempt is given"
                 ) from e
+        output = (result.stdout + "\n" + result.stderr).strip()
         if result.returncode != 0:
-            output = (result.stdout + "\n" + result.stderr).strip()
             # A concurrent modification to the same app is transient: the lock
             # clears once the other operation finishes, so raise the type the
             # caller's retry rides through. The race has two wire shapes -- the
@@ -1092,6 +1122,7 @@ class DirectModalInterface(ModalInterface):
                     f"Failed to deploy {script_path} (modal-workspace deployed-app limit reached): {output}"
                 )
             raise ModalProxyError(f"Failed to deploy {script_path}: {output}")
+        return output
 
     def enable_output_capture(
         self, is_logging_to_loguru: bool = True

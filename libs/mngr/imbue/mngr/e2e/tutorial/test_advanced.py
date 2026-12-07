@@ -413,11 +413,12 @@ def test_tips_exec_filtered_hosts(e2e: E2eSession) -> None:
     expect(result.stdout).to_contain(f"MNGR_AGENT_ID={agent_id}")
 
 
-# Flaky: Modal's control plane can keep answering not-found for the snapshot
-# endpoint it just deployed for longer than the post-deploy lookup retries, so
-# the create this test starts with fails before there is a host to fan out
-# across. A transient on Modal's side, not in this test's logic, so let offload
-# retry rather than fail the run.
+# Flaky: the create this test starts with has failed with Modal answering
+# not-found, for over a minute, for the snapshot endpoint it had just reported
+# deploying, so there was no host to fan out across. The cause is not
+# established: mngr deploys again once those lookups run out and logs what the
+# deploy printed, but that this is enough is unproven, so let offload retry
+# rather than fail the run.
 @pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.modal

@@ -576,9 +576,9 @@ class _DeployCountingModalInterface(DirectModalInterface):
         app_name: str,
         environment_name: str | None = None,
         extra_env: Mapping[str, str] = {},
-    ) -> None:
+    ) -> str:
         self.deploy_count = self.deploy_count + 1
-        super().deploy(script_path, app_name=app_name, environment_name=environment_name, extra_env=extra_env)
+        return super().deploy(script_path, app_name=app_name, environment_name=environment_name, extra_env=extra_env)
 
 
 @pytest.mark.acceptance

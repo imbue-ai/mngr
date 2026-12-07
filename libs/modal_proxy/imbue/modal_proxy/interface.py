@@ -280,6 +280,11 @@ class ModalInterface(MutableModel, ABC):
         """Look up a persistent Modal app (mirrors modal.App.lookup)."""
         ...
 
+    @abstractmethod
+    def app_list_json(self, *, environment_name: str) -> str:
+        """The JSON `modal app list --json` prints for an environment: every app in it, stopped ones included."""
+        ...
+
     # Image (modal.Image class methods)
 
     @abstractmethod
@@ -399,8 +404,8 @@ class ModalInterface(MutableModel, ABC):
         app_name: str,
         environment_name: str | None = None,
         extra_env: Mapping[str, str] = {},
-    ) -> None:
-        """Deploy a script to Modal (mirrors `modal deploy` CLI).
+    ) -> str:
+        """Deploy a script to Modal (mirrors `modal deploy` CLI), returning what the deploy printed.
 
         ``extra_env`` is added to the environment the script is deployed
         under, for scripts that read their configuration from the environment.

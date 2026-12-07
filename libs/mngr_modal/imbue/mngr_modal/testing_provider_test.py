@@ -2777,7 +2777,7 @@ class _DeployedAppLimitModalInterface(FakeModalInterface):
         app_name: str,
         environment_name: str | None = None,
         extra_env: Mapping[str, str] = {},
-    ) -> None:
+    ) -> str:
         self.deploy_attempts = self.deploy_attempts + 1
         raise ModalProxyDeployedAppLimitError(
             f"Failed to deploy {script_path} (modal-workspace deployed-app limit reached): "

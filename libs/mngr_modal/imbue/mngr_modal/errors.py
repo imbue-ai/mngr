@@ -33,6 +33,16 @@ class ModalDeployedAppLimitMngrError(ModalMngrError):
     )
 
 
+class ModalDeployedFunctionNotFoundMngrError(ModalMngrError):
+    """Raised when a function cannot be looked up after a deploy that reported publishing it.
+
+    Why Modal does this is not established: the function may be published and
+    Modal slow to say so, or the deploy may have reported a success it did not
+    have. So the message carries what would tell the two apart -- what the
+    deploy printed, and which apps hold the name.
+    """
+
+
 class ModalCliOutputError(ModalMngrError, ValueError):
     """Raised when a `modal ... list --json` payload does not carry the keys we read.
 

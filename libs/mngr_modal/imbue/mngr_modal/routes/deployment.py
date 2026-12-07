@@ -1,11 +1,11 @@
 import hashlib
+import json
 from pathlib import Path
 from typing import Final
 
 from loguru import logger
 from tenacity import RetryCallState
 from tenacity import Retrying
-from tenacity import retry
 from tenacity import retry_if_exception_type
 from tenacity import stop_after_attempt
 from tenacity import stop_after_delay
@@ -13,7 +13,10 @@ from tenacity import wait_exponential
 
 from imbue.imbue_common.logging import log_span
 from imbue.mngr.errors import MngrError
+from imbue.mngr_modal.errors import ModalCliOutputError
 from imbue.mngr_modal.errors import ModalDeployedAppLimitMngrError
+from imbue.mngr_modal.errors import ModalDeployedFunctionNotFoundMngrError
+from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 from imbue.modal_proxy.direct import DEPLOY_ATTEMPT_TIMEOUT_SECONDS
 from imbue.modal_proxy.errors import ModalProxyDeployRetryableError
 from imbue.modal_proxy.errors import ModalProxyDeployedAppLimitError
@@ -44,13 +47,25 @@ DEPLOY_RETRY_BUDGET_SECONDS: Final[float] = 300.0
 # the rest of the queue.
 DEPLOY_RETRY_MIN_BACKOFF_SECONDS: Final[float] = 2.0
 DEPLOY_RETRY_MAX_BACKOFF_SECONDS: Final[float] = 15.0
-# Upper bound on how long ensure_function_deployed can block. The budget only
-# gates whether another attempt starts, so the last attempt can begin just
-# under it (after a full backoff) and still run to the deploy subprocess's own
-# timeout.
+# How long a create waits on ensure_function_deployed. The budget only gates
+# whether another attempt starts, so the last attempt can begin just under it
+# (after a full backoff) and still run to the deploy subprocess's own timeout.
+# The lookups that follow that last deploy are not in the sum, so a create can
+# stop waiting while they are still being made.
 DEPLOY_MAX_DURATION_SECONDS: Final[float] = (
     DEPLOY_RETRY_BUDGET_SECONDS + DEPLOY_RETRY_MAX_BACKOFF_SECONDS + DEPLOY_ATTEMPT_TIMEOUT_SECONDS
 )
+
+# How many times the function a deploy reported publishing is looked up, and
+# how far apart, before the deploy is treated as not having established it.
+_POST_DEPLOY_LOOKUP_ATTEMPT_COUNT: Final[int] = 5
+_POST_DEPLOY_LOOKUP_MIN_BACKOFF_SECONDS: Final[float] = 1.0
+_POST_DEPLOY_LOOKUP_MAX_BACKOFF_SECONDS: Final[float] = 8.0
+
+# How much of what a deploy printed is kept to explain a function that could
+# not be found afterwards. The end is kept: it is where `modal deploy` names
+# the functions it created and says whether it deployed or skipped.
+_DEPLOY_OUTPUT_TAIL_LENGTH: Final[int] = 2000
 
 
 def _log_deploy_retry(retry_state: RetryCallState) -> None:
@@ -62,10 +77,10 @@ def _log_deploy_retry(retry_state: RetryCallState) -> None:
     """
     outcome = retry_state.outcome
     logger.warning(
-        "Modal failed the deploy ({}); re-attempting (attempt {}, {:.0f}s spent)",
-        outcome.exception() if outcome is not None else "unknown",
+        "Re-attempting the deploy after attempt {} ({:.0f}s spent) did not establish the function: {}",
         retry_state.attempt_number,
         retry_state.seconds_since_start or 0.0,
+        outcome.exception() if outcome is not None else "unknown",
     )
 
 
@@ -120,12 +135,16 @@ def ensure_function_deployed(
     *,
     retry_budget_seconds: float = DEPLOY_RETRY_BUDGET_SECONDS,
     max_backoff_seconds: float = DEPLOY_RETRY_MAX_BACKOFF_SECONDS,
+    lookup_max_backoff_seconds: float = _POST_DEPLOY_LOOKUP_MAX_BACKOFF_SECONDS,
 ) -> str:
     """Make sure an app publishes the current version of a route function, and return its URL.
 
     Owns the one retry over deploying: every failure Modal produced without
     judging the script -- see ``ModalProxyDeployRetryableError`` -- is
-    re-attempted here under one budget.
+    re-attempted here under one budget. So is a deploy that reported success
+    but whose function then cannot be looked up: the next attempt's source
+    check adopts the function if Modal has started answering for it, and
+    deploys again if it has not.
 
     The endpoint belongs to the app, not to whatever is being created, so
     deploying it unconditionally takes Modal's per-app deploy lock for no
@@ -141,7 +160,7 @@ def ensure_function_deployed(
     source and making every caller still queued behind it wait for that too.
     """
     retrying = Retrying(
-        retry=retry_if_exception_type(ModalProxyDeployRetryableError),
+        retry=retry_if_exception_type((ModalProxyDeployRetryableError, ModalDeployedFunctionNotFoundMngrError)),
         stop=stop_after_delay(retry_budget_seconds),
         wait=wait_exponential(
             multiplier=1,
@@ -158,6 +177,7 @@ def ensure_function_deployed(
             app_name,
             environment_name,
             modal_interface,
+            lookup_max_backoff_seconds,
         )
     except ModalProxyDeployRetryableError as e:
         raise MngrError(
@@ -171,12 +191,19 @@ def _deploy_unless_a_concurrent_deploy_got_there_first(
     app_name: str,
     environment_name: str,
     modal_interface: ModalInterface,
+    lookup_max_backoff_seconds: float,
 ) -> str:
     """One attempt at ``ensure_function_deployed``: adopt this source if present, else deploy it."""
     url = _url_if_app_already_carries_source(function, app_name, environment_name, modal_interface)
     if url is not None:
         return url
-    return deploy_function(function, app_name, environment_name, modal_interface)
+    return deploy_function(
+        function,
+        app_name,
+        environment_name,
+        modal_interface,
+        lookup_max_backoff_seconds=lookup_max_backoff_seconds,
+    )
 
 
 def deploy_function(
@@ -184,6 +211,8 @@ def deploy_function(
     app_name: str,
     environment_name: str,
     modal_interface: ModalInterface,
+    *,
+    lookup_max_backoff_seconds: float = _POST_DEPLOY_LOOKUP_MAX_BACKOFF_SECONDS,
 ) -> str:
     """Deploy a Function to Modal with the given app name and return the URL.
 
@@ -195,14 +224,16 @@ def deploy_function(
     Raises MngrError if deployment fails, except when Modal failed the deploy
     in a way another attempt could clear: that propagates as a
     ``ModalProxyDeployRetryableError`` so ``ensure_function_deployed``'s retry
-    can see it.
+    can see it. A function that cannot be looked up after a deploy that
+    reported success raises ``ModalDeployedFunctionNotFoundMngrError``, which
+    that retry re-attempts too.
     """
     script_path = get_route_script_path(function)
 
     with log_span("Deploying {} function for app: {}", function, app_name):
         try:
-            modal_interface.app_lookup(app_name, create_if_missing=True, environment_name=environment_name)
-            modal_interface.deploy(
+            app = modal_interface.app_lookup(app_name, create_if_missing=True, environment_name=environment_name)
+            deploy_output = modal_interface.deploy(
                 script_path,
                 app_name=app_name,
                 environment_name=environment_name,
@@ -222,32 +253,86 @@ def deploy_function(
             raise MngrError(f"Failed to deploy {function} function: {e}") from e
 
     try:
-        return _get_function_url_after_deploy(function, app_name, environment_name, modal_interface)
+        return _get_function_url_after_deploy(
+            function, app_name, environment_name, modal_interface, lookup_max_backoff_seconds
+        )
     except ModalProxyNotFoundError as e:
-        # The retry below needs to see the raw not-found type, but at this
-        # boundary we keep the documented MngrError contract for callers.
-        raise MngrError(f"Failed to look up deployed {function} function after deploy: {e}") from e
+        raise ModalDeployedFunctionNotFoundMngrError(
+            _describe_function_missing_after_deploy(
+                function, app_name, app.get_app_id(), environment_name, deploy_output, modal_interface, e
+            )
+        ) from e
 
 
-# Modal's control plane is not immediately read-consistent after a deploy: a
-# function lookup right after `deploy` returns can transiently answer
-# not-found, and concurrent deploys of the same app widen that window. Since
-# the deploy just succeeded, a not-found here is transient by construction, so
-# retry briefly before giving up. Lookups that did NOT just deploy (bare
-# get_function_url) stay fail-fast.
-@retry(
-    retry=retry_if_exception_type(ModalProxyNotFoundError),
-    stop=stop_after_attempt(5),
-    wait=wait_exponential(multiplier=1, min=1, max=8),
-    reraise=True,
-)
+def _describe_function_missing_after_deploy(
+    function: str,
+    app_name: str,
+    # The id the app was resolved to just before the deploy went into it.
+    app_id: str,
+    environment_name: str,
+    deploy_output: str,
+    modal_interface: ModalInterface,
+    lookup_error: ModalProxyNotFoundError,
+) -> str:
+    """What a deploy left behind that bears on why its function cannot be found, ending with Modal's own answer."""
+    return (
+        f"Modal reported a successful deploy of {function} into app {app_name!r} (id {app_id}) in "
+        f"environment {environment_name!r}, yet every lookup of the function afterwards answered not-found.\n"
+        f"Apps named {app_name!r} in that environment: "
+        f"{_describe_apps_carrying_name(app_name, environment_name, modal_interface)}\n"
+        f"The deploy printed (its last {_DEPLOY_OUTPUT_TAIL_LENGTH} characters at most):\n"
+        f"{deploy_output[-_DEPLOY_OUTPUT_TAIL_LENGTH:] or '(nothing)'}\n"
+        f"Failed to look up deployed {function} function after deploy: {lookup_error}"
+    )
+
+
+def _describe_apps_carrying_name(app_name: str, environment_name: str, modal_interface: ModalInterface) -> str:
+    """The id and state of every app in an environment that carries a name, or why they could not be told.
+
+    Annotates a failure that is already being reported, so nothing that goes
+    wrong here may take its place.
+    """
+    try:
+        listing_json = modal_interface.app_list_json(environment_name=environment_name)
+    except ModalProxyError as e:
+        logger.debug("Failed to list the apps of Modal environment {}: {}", environment_name, e)
+        return f"could not be listed ({e})"
+    try:
+        listings = parse_modal_app_listings(json.loads(listing_json))
+    except (json.JSONDecodeError, ModalCliOutputError) as e:
+        logger.warning("Failed to read the app listing of Modal environment {}: {}", environment_name, e)
+        return f"could not be read from the listing ({e})"
+    apps_carrying_name = [
+        f"{listing.app_id} ({listing.state})" for listing in listings if listing.description == app_name
+    ]
+    return ", ".join(apps_carrying_name) or "none"
+
+
 def _get_function_url_after_deploy(
     function: str,
     app_name: str,
     environment_name: str,
     modal_interface: ModalInterface,
+    max_backoff_seconds: float,
 ) -> str:
-    return get_function_url(function, app_name, environment_name, modal_interface)
+    """Look up the function a deploy just reported publishing, riding out a not-found for a few attempts.
+
+    A lookup right after a deploy can answer not-found. How long Modal can keep
+    that up, and whether the function is there at all while it does, is not
+    established, so a not-found that outlasts these attempts is the caller's
+    to act on.
+    """
+    retrying = Retrying(
+        retry=retry_if_exception_type(ModalProxyNotFoundError),
+        stop=stop_after_attempt(_POST_DEPLOY_LOOKUP_ATTEMPT_COUNT),
+        wait=wait_exponential(
+            multiplier=1,
+            min=min(_POST_DEPLOY_LOOKUP_MIN_BACKOFF_SECONDS, max_backoff_seconds),
+            max=max_backoff_seconds,
+        ),
+        reraise=True,
+    )
+    return retrying(get_function_url, function, app_name, environment_name, modal_interface)
 
 
 def get_function_url(

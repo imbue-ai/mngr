@@ -5,6 +5,7 @@
 # Images are lightweight no-ops. Apps and environments are thin metadata.
 
 import contextlib
+import json
 import shutil
 import uuid
 from collections.abc import Generator
@@ -449,6 +450,16 @@ class FakeModalInterface(ModalInterface):
             return app
         raise ModalProxyNotFoundError(f"App not found: {name}")
 
+    def app_list_json(self, *, environment_name: str) -> str:
+        prefix = f"{environment_name}/"
+        return json.dumps(
+            [
+                {"app_id": app.app_id, "description": app.app_name, "state": "deployed"}
+                for key, app in self._apps.items()
+                if key.startswith(prefix)
+            ]
+        )
+
     # Image
 
     def image_debian_slim(self) -> ImageInterface:
@@ -581,7 +592,7 @@ class FakeModalInterface(ModalInterface):
         app_name: str,
         environment_name: str | None = None,
         extra_env: Mapping[str, str] = {},
-    ) -> None:
+    ) -> str:
         self._deployments.append(FakeDeployment(script_path=script_path, app_name=app_name, extra_env=dict(extra_env)))
         # Register a testing function for each deployment so function_from_name works
         # Use a predictable URL pattern
@@ -596,6 +607,7 @@ class FakeModalInterface(ModalInterface):
                     self._functions[key] = FakeFunction(url=f"https://testing.modal.run/{app_name}/{func_name}")
         except (OSError, ValueError) as e:
             logger.trace("Failed to scan script for function names: {}", e)
+        return f"App {app_name} deployed from {script_path.name}"
 
     def get_deployments(self) -> Sequence[FakeDeployment]:
         """Every deploy performed against this interface, oldest first."""

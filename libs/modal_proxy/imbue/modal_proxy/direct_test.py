@@ -1266,6 +1266,8 @@ _IS_RETRIED_BY_BOUNDARY_CALL: Final[Mapping[FunctionType, bool]] = {
     DirectImage.fetch_build_logs: False,
     # Classifies its own failures and leaves retrying to its caller.
     DirectModalInterface.deploy: False,
+    # A CLI read, which fails as a plain error and never as one of the SDK's transient types.
+    DirectModalInterface.app_list_json: False,
 }
 
 _BOUNDARY_CLASSES: Final[Sequence[type]] = (
@@ -1413,6 +1415,66 @@ def test_deploy_runs_the_cli_with_the_instance_tokens(tmp_path: Path, monkeypatc
 
     assert seen_env.read_text().strip() == "ak-instance:as-instance:marker-fn"
     assert os.environ["MODAL_TOKEN_ID"] == "ak-ambient", "the instance tokens never leak into this process"
+
+
+def test_deploy_returns_what_the_cli_printed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deploy that reported success is the one whose output nothing else keeps."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "modal"
+    script.write_text(
+        '#!/bin/sh\necho "Created web function snapshot_and_shutdown"\necho "a deprecation warning" >&2\nexit 0\n'
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    output = DirectModalInterface().deploy(tmp_path / "snapshot.py", app_name="my-app")
+
+    assert output == "Created web function snapshot_and_shutdown\n\na deprecation warning"
+
+
+def test_app_list_json_asks_the_cli_for_the_named_environment_with_the_instance_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen_call = tmp_path / "seen_call"
+    script = bin_dir / "modal"
+    script.write_text(
+        f'#!/bin/sh\necho "$MODAL_TOKEN_ID $*" > "{seen_call}"\necho \'[{{"app_id": "ap-listed"}}]\'\nexit 0\n'
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    listing = DirectModalInterface(token_id="ak-instance", token_secret=SecretStr("as-instance")).app_list_json(
+        environment_name="mngr_test-listed-env"
+    )
+
+    assert seen_call.read_text().strip() == "ak-instance app list --env mngr_test-listed-env --json"
+    assert listing.strip() == '[{"app_id": "ap-listed"}]'
+
+
+def test_app_list_json_reports_a_listing_the_cli_refused_as_a_proxy_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    _write_fake_modal(bin_dir, tmp_path / "count", fail_times=1, error_message="Environment 'gone' not found")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    with pytest.raises(ModalProxyError, match="Environment 'gone' not found"):
+        DirectModalInterface().app_list_json(environment_name="gone")
+
+
+def test_app_list_json_reports_a_cli_that_cannot_be_started_as_a_proxy_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its one caller annotates a failure with the listing and catches nothing but a proxy error."""
+    bin_dir_without_modal = tmp_path / "bin"
+    bin_dir_without_modal.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir_without_modal))
+
+    with pytest.raises(ModalProxyError, match="Failed to run `modal app list` for Modal environment 'listed-env'"):
+        DirectModalInterface().app_list_json(environment_name="listed-env")
 
 
 # The real Modal refusal when the modal-workspace has no deployed-app slots left.

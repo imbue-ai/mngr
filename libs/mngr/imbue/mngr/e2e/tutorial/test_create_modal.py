@@ -1281,10 +1281,11 @@ def test_destroy_all_modal_agents(e2e: E2eSession) -> None:
     expect(after.stdout).not_to_contain("doomed-agent")
 
 
-# Flaky: Modal's control plane can keep answering not-found for the snapshot
-# endpoint it just deployed for longer than the post-deploy lookup retries, so
-# the create fails before the host is listed. A transient on Modal's side, not
-# in this test's logic, so let offload retry rather than fail the run.
+# Flaky: the create has failed with Modal answering not-found, for over a
+# minute, for the snapshot endpoint it had just reported deploying, so there
+# was no host to list. The cause is not established: mngr deploys again once
+# those lookups run out and logs what the deploy printed, but that this is
+# enough is unproven, so let offload retry rather than fail the run.
 @pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.modal
