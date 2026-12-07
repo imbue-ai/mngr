@@ -3908,7 +3908,7 @@
     },
     "/account/web-access": {
       "get": {
-        "description": "Whether the web is open to the caller's account, and which of its desktops stand in the way.\n\nThe web refuses an account while a desktop of the account seen within the\nwindow is older than the tier's minimum, since such a desktop would undo\nwhat the web does to a workspace they both manage\n(``specs/web-desktop-consolidation/phase_13_release.md``, section 4.6).\nThe desktops are read from the client sightings the middleware records;\na client that names no desktop release never blocks.",
+        "description": "Whether the web is open to the caller's account, and which of its desktops stand in the way.\n\nThe web refuses an account while a sign-in session of the account seen\nwithin the window is a desktop older than the tier's minimum, since such\na desktop would undo what the web does to a workspace they both manage\n(``specs/web-desktop-consolidation/phase_13_release.md``, section 4.6).\nThe desktops are read from the client sightings the middleware records,\none per session with the client it was last seen as, so a desktop that\nupdated does not block and another computer of the account, on its own\nsession, does. A session SuperTokens no longer holds never blocks, and\nits sighting is deleted here; a client that names no desktop release\nnever blocks. A SuperTokens outage answers the retryable 503, which\nneither allows nor refuses.",
         "operationId": "get_account_web_access",
         "responses": {
           "200": {
