@@ -249,19 +249,6 @@ def test_base_agent_record_activity(
     assert isinstance(activity_time, datetime)
 
 
-def test_base_agent_get_reported_activity_record_none(
-    local_provider: LocalProviderInstance,
-    temp_mngr_ctx: MngrContext,
-    temp_work_dir: Path,
-) -> None:
-    """Test get_reported_activity_record returns None when no activity file exists."""
-    agent = _create_test_agent(local_provider, temp_mngr_ctx, "test-no-activity-record", temp_work_dir)
-
-    record = agent.get_reported_activity_record(ActivitySource.AGENT)
-
-    assert record is None
-
-
 def test_base_agent_get_plugin_data_empty(
     local_provider: LocalProviderInstance,
     temp_mngr_ctx: MngrContext,

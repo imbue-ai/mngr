@@ -712,13 +712,6 @@ class BaseAgent(AgentInterface[AgentConfigT]):
                 "Failed to record message delivery event {}: {}", event_type, result.stderr or result.stdout
             )
 
-    def get_reported_activity_record(self, activity_type: ActivitySource) -> str | None:
-        activity_path = self._get_agent_dir() / "activity" / activity_type.value.lower()
-        try:
-            return self.host.read_text_file(activity_path)
-        except FileNotFoundError:
-            return None
-
     # Plugin Data (Certified)
 
     def get_plugin_data(self, plugin_name: str) -> dict[str, Any]:

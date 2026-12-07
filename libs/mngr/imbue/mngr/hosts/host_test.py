@@ -3771,26 +3771,15 @@ def test_host_record_activity_rejects_non_boot(
         host.record_activity(ActivitySource.USER)
 
 
-def test_host_get_reported_activity_content_returns_json(
+def test_host_record_activity_writes_json_with_expected_fields(
     local_host: Host,
 ) -> None:
-    """get_reported_activity_content should return JSON string with expected fields."""
-    host = local_host
-    host.record_activity(ActivitySource.BOOT)
-    content = host.get_reported_activity_content(ActivitySource.BOOT)
-    assert content is not None
-    data = json.loads(content)
-    assert "time" in data
-    assert "host_id" in data
+    """record_activity should write JSON containing an integer millisecond time and the host id."""
+    local_host.record_activity(ActivitySource.BOOT)
 
-
-def test_host_get_reported_activity_content_returns_none_for_non_boot_type(
-    local_host: Host,
-) -> None:
-    """get_reported_activity_content should return None for activity types not yet recorded."""
-    host = local_host
-    # SSH activity is not recorded by create_host, so it should be None
-    assert host.get_reported_activity_content(ActivitySource.SSH) is None
+    content = json.loads((local_host.host_dir / "activity" / "boot").read_text())
+    assert isinstance(content["time"], int)
+    assert content["host_id"] == str(local_host.id)
 
 
 # Tests for Host.get_name()
