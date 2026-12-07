@@ -83,9 +83,10 @@ mac_minimum_system_version = "22.0.0"
 # `system/config/doorway.toml`. A workspace's update asks its machine for
 # exactly that version before it changes anything, so the publish refuses a
 # tag that names a doorway version unless this file declares that version's
-# `[doorway_packages]` table and the channel's `[doorway_channels]` version is
-# not older than it. Promote the doorway to a channel first (below), and then
-# the template that names it.
+# `[doorway_packages]` table, the channel's `[doorway_channels]` version is
+# not older than it, and the channel's suite of the doorway's repository
+# already serves it. Promote the doorway to a channel and publish it first
+# (below), and then, in a pull request of its own, the template that names it.
 
 [web_channels.stable]
 template_ref = "minds-v0.10.8"
@@ -103,6 +104,11 @@ template_ref = "minds-v0.10.8"
 # https://apt.imbuepackages.com/doorway/release/ (apps/apt_mirror/README.md,
 # "The doorway's repository"); the procedure is the "Release and promote the
 # doorway" step of apps/minds/docs/deploy/ops/app-release.md.
+#
+# MERGING AN EDIT OF THESE TABLES PUBLISHES NOTHING. No workflow holds the key
+# the repository is signed with: once the pull request has merged, a release
+# operator runs `just doorway-release-publish` from a clean checkout at the tip
+# of main, which signs and publishes what this file declares there.
 #
 # NOT DECLARED YET: no release of the doorway has been published. While this
 # file holds no `[doorway_channels.*]` table, the publish has nothing to do
@@ -128,7 +134,8 @@ template_ref = "minds-v0.10.8"
 # channel's `version`, and the publish signs a package only when the bytes in
 # the bucket have the digest declared here. A package nobody declared is never
 # listed, so this file, and not the bucket, says what a machine can install.
-# The `doorway-release` workflow prints the table of the release it adds to the
+# The `doorway-release` workflow prints the table of the release it builds, and
+# so does `just doorway-release-add` once it has added that release to the
 # pool: paste it as printed, in the pull request that first names the version.
 #
 # Keep the table of every earlier release. A suite goes on listing them, which
