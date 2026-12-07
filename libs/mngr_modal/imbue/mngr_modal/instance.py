@@ -50,7 +50,6 @@ from imbue.mngr.errors import ModalAuthError
 from imbue.mngr.errors import SnapshotNotFoundError
 from imbue.mngr.hosts.background_tasks import determine_agent_probe_result
 from imbue.mngr.hosts.common import check_agent_type_known
-from imbue.mngr.hosts.common import compute_idle_seconds
 from imbue.mngr.hosts.common import resolve_alternate_process_name_prefixes
 from imbue.mngr.hosts.common import resolve_expected_process_name
 from imbue.mngr.hosts.common import timestamp_to_datetime
@@ -123,6 +122,7 @@ from imbue.mngr.providers.ssh_host_setup import build_start_volume_sync_command
 from imbue.mngr.providers.ssh_host_setup import log_client_key_configuration
 from imbue.mngr.providers.ssh_host_setup import parse_warnings_from_output
 from imbue.mngr.providers.ssh_host_setup import resolve_host_log_dir
+from imbue.mngr.utils.activity_time import compute_idle_seconds
 from imbue.mngr.utils.docker_build_progress import count_dockerfile_instructions
 from imbue.mngr.utils.ssh import build_ssh_connect_command
 from imbue.mngr.utils.thread_cleanup import mngr_executor

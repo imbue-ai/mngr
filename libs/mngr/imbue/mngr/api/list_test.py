@@ -621,6 +621,13 @@ def test_agent_details_to_cel_context_idle_uses_most_recent_activity() -> None:
     assert 580 < context["idle"] < 620
 
 
+def test_agent_details_to_cel_context_omits_idle_without_activity() -> None:
+    """With no user, agent or host SSH activity time, `idle` is absent rather than null."""
+    agent = _make_agent_details("never-active-agent", _make_host_details())
+
+    assert "idle" not in agent_details_to_cel_context(agent)
+
+
 @pytest.mark.parametrize(
     "exclude_expr",
     [

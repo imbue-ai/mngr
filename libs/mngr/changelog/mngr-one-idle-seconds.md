@@ -1,0 +1,1 @@
+An agent's idle seconds (the `idle_seconds` field and the CEL `idle` field) come from one function, `compute_idle_seconds`, instead of three copies; the values are unchanged. `compute_idle_seconds` and `seconds_since` move from `imbue.mngr.hosts.common` to `imbue.mngr.utils.activity_time`, so a plugin importing them must use the new module.

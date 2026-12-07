@@ -64,30 +64,11 @@ from imbue.mngr.primitives import SSHInfo
 from imbue.mngr.primitives import SnapshotId
 from imbue.mngr.primitives import SnapshotName
 from imbue.mngr.primitives import VolumeId
+from imbue.mngr.utils.activity_time import compute_idle_seconds
 from imbue.mngr.utils.name_generator import generate_host_name
 from imbue.mngr.utils.ssh import build_ssh_connect_command
 from imbue.mngr.utils.thread_cleanup import mngr_executor
 from imbue.mngr.utils.thread_cleanup import start_mngr_thread
-
-
-def _compute_idle_seconds(
-    user_activity: datetime | None,
-    agent_activity: datetime | None,
-    ssh_activity: datetime | None,
-) -> float | None:
-    """Compute idle seconds from the most recent activity time.
-
-    Duplicated from imbue.mngr.hosts.common.compute_idle_seconds so this
-    module (in the interfaces layer) doesn't violate the import layer
-    contract by depending on hosts/.
-    """
-    latest_activity = max(
-        (t for t in (user_activity, agent_activity, ssh_activity) if t is not None),
-        default=None,
-    )
-    if latest_activity is None:
-        return None
-    return (datetime.now(timezone.utc) - latest_activity).total_seconds()
 
 
 def _ssh_info_from_host(host: HostInterface) -> SSHInfo | None:
@@ -247,7 +228,7 @@ def _build_agent_details_from_online_agent(
 
     # idle_seconds: include host-level ssh_activity; None if no activity was ever recorded
     # (distinct from 0s which would incorrectly imply fresh activity).
-    idle_seconds = _compute_idle_seconds(user_activity, agent_activity, ssh_activity)
+    idle_seconds = compute_idle_seconds(user_activity, agent_activity, ssh_activity)
 
     # Compute plugin-specific fields from field generators
     plugin_data = _compute_plugin_fields(field_generators, agent, host)

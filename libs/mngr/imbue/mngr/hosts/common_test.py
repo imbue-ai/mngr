@@ -3,8 +3,6 @@ import shlex
 import shutil
 import subprocess
 import types
-from datetime import datetime
-from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 from typing import ClassVar
@@ -25,7 +23,6 @@ from imbue.mngr.hosts.common import build_orphaned_agent_helper_pids_command
 from imbue.mngr.hosts.common import build_ssh_transport_command
 from imbue.mngr.hosts.common import check_agent_type_known
 from imbue.mngr.hosts.common import classify_waiting_reason
-from imbue.mngr.hosts.common import compute_idle_seconds
 from imbue.mngr.hosts.common import copy_on_host
 from imbue.mngr.hosts.common import determine_lifecycle_probe_result
 from imbue.mngr.hosts.common import find_agent_session_name
@@ -67,26 +64,6 @@ def test_timestamp_to_datetime_returns_none_for_invalid() -> None:
 def test_timestamp_to_datetime_returns_none_past_the_end_of_time() -> None:
     """A timestamp too large for the platform's time_t raises OverflowError, not ValueError."""
     assert timestamp_to_datetime(99999999999999999999) is None
-
-
-def test_compute_idle_seconds_returns_none_when_all_none() -> None:
-    assert compute_idle_seconds(None, None, None) is None
-
-
-def test_compute_idle_seconds_uses_most_recent() -> None:
-    now = datetime.now(timezone.utc)
-    old = now - timedelta(hours=1)
-    recent = now - timedelta(seconds=10)
-    result = compute_idle_seconds(old, recent, None)
-    assert result is not None
-    assert 9 < result < 15
-
-
-def test_compute_idle_seconds_with_single_activity() -> None:
-    recent = datetime.now(timezone.utc) - timedelta(seconds=5)
-    result = compute_idle_seconds(None, recent, None)
-    assert result is not None
-    assert 4 < result < 10
 
 
 def test_lifecycle_stopped_when_no_tmux_info() -> None:
