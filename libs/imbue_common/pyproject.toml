@@ -28,7 +28,9 @@ dev = ["inline-snapshot>=0.13"]
 # What imbue.imbue_common.sentry imports. A project that imports that package declares this extra.
 sentry = [
     "boto3>=1.34",
-    "sentry-sdk>=2.63.0",
+    # <3: sentry-sdk 3.0.0 removed `sentry_sdk.integrations.logging._IGNORED_LOGGERS`,
+    # which `sentry/loguru_handler.py` imports.
+    "sentry-sdk>=2.63.0,<3",
     "traceback-with-variables>=2.0",
     "urllib3>=2.0",
 ]

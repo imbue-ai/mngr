@@ -1,0 +1,1 @@
+The `sentry` extra requires `sentry-sdk` below 3. Version 3.0.0 removed `sentry_sdk.integrations.logging._IGNORED_LOGGERS`, which the loguru handler imports, so importing `imbue.imbue_common.sentry` failed wherever a fresh resolution installed it.

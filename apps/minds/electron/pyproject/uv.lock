@@ -1102,7 +1102,6 @@ dependencies = [
 crypto = [
     { name = "argon2-cffi" },
     { name = "cryptography" },
-    { name = "httpx2" },
 ]
 sentry = [
     { name = "boto3" },
@@ -1118,14 +1117,13 @@ requires-dist = [
     { name = "click", specifier = ">=8.0" },
     { name = "cowsay-python", specifier = ">=1.0.2" },
     { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=42.0" },
-    { name = "httpx2", marker = "extra == 'crypto'", specifier = ">=2.13.1" },
     { name = "import-linter", marker = "extra == 'testing'", specifier = ">=2.0" },
     { name = "inline-snapshot", marker = "extra == 'dev'", specifier = ">=0.13" },
     { name = "inline-snapshot", marker = "extra == 'testing'", specifier = ">=0.13" },
     { name = "loguru", specifier = ">=0.7" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'testing'", specifier = ">=9.0" },
-    { name = "sentry-sdk", marker = "extra == 'sentry'", specifier = ">=2.63.0" },
+    { name = "sentry-sdk", marker = "extra == 'sentry'", specifier = ">=2.63.0,<3" },
     { name = "tenacity", specifier = ">=8.0" },
     { name = "traceback-with-variables", marker = "extra == 'sentry'", specifier = ">=2.0" },
     { name = "urllib3", marker = "extra == 'sentry'", specifier = ">=2.0" },
@@ -1874,7 +1872,7 @@ requires-dist = [
     { name = "playwright", specifier = ">=1.40.0" },
     { name = "psycopg2-binary", specifier = ">=2.9" },
     { name = "pydantic", specifier = ">=2.0" },
-    { name = "sentry-sdk", specifier = ">=2.63.0" },
+    { name = "sentry-sdk", specifier = ">=2.63.0,<3" },
     { name = "simple-websocket", specifier = ">=1.0" },
     { name = "spectree", specifier = ">=1.4,<3" },
     { name = "telethon", specifier = ">=1.40.0" },
