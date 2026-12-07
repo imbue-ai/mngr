@@ -1,6 +1,6 @@
 {
   "name": "imbue-doorway",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "The one service on a workspace's machine: the latchkey gateway and the machine's owner side in one process",
   "type": "module",
