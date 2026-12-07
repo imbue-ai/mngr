@@ -6,6 +6,10 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-06
 
+The latchkey end-to-end release test waits for the doorway's owner socket where it asks for the doorway's status after a forward has moved the machine: a request that lands between the unit starting and the socket opening is read as "not serving yet" and asked again, where it failed the test before.
+
+## 2026-12-06
+
 `docs/deploy/next_deploy.md` gains an analytics item: once production collects the new datalib feeds, record their data-start floor in the analytics reports README.
 
 Edits the `[Unreleased]` section of `apps/minds/CHANGELOG.md` ahead of the 0.11.0 release: bullets that described the same change are merged, a bullet about a change to the web sign-in layer, which is new in this release, is folded into the bullet for Imbue Studio on the web, and each category is ordered with related changes together. Nothing in the app changes.

@@ -1,1 +1,0 @@
-The latchkey end-to-end release test waits for the doorway's owner socket where it asks for the doorway's status after a forward has moved the machine: a request that lands between the unit starting and the socket opening is read as "not serving yet" and asked again, where it failed the test before.

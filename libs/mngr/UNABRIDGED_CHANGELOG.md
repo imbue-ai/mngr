@@ -6,6 +6,12 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-06
 
+The release test `test_tips_xargs_parallel_exec` carries the flaky mark: its first step creates a Modal host, and that create fails now and then when Modal answers not-found for the snapshot endpoint it has just deployed, past the post-deploy lookup's retries (seen on the Imbue Studio 0.11.0 cut, and in sibling tests on the 0.10.6 and 0.10.7 cuts).
+
+The test helper `isolate_home` also clears `MNGR_AGY_USER_HOME`, so tests run from inside an Antigravity agent resolve agy's settings under the temporary home, not the user's real one.
+
+## 2026-12-06
+
 `mngr create` records an `agent_started` activity event on the agent's host once the new agent is up (for an interactive agent, before it sends the initial message), for every agent type and on local and remote hosts. A running `mngr observe` re-reads the host on that event, so a state it read while the agent's process was still starting (`STOPPED`, `DONE` or `REPLACED`) is replaced within moments of the agent coming up instead of standing until other activity on the host or the next five-minute full snapshot.
 
 - The plugin catalog's grok signal accepts Grok Build 2.x's version line, `grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]`.

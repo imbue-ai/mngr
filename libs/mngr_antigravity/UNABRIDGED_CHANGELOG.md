@@ -4,6 +4,18 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-06
+
+An Antigravity agent's `statusline.sh` no longer starts an endless chain of copies of itself. The chain filled a Studio box's memory and CPU until Studio was killed, and came back each time Studio revived the agent.
+
+- mngr's own `statusLine` command is never recorded as the user's statusLine to compose, whichever settings carry it.
+
+- `statusline.sh` exits at once when a user statusLine it runs starts it again, so an agent that already recorded mngr's command stops looping once `mngr upgrade` rewrites its scripts.
+
+- An agent created from a shell inside another agy agent (as Studio's task launcher does) reads the user's own `~/.gemini` settings, oauth token and `--adopt` conversation store, not the parent agent's per-agent home, so it no longer inherits the parent's permissions and model or loses its sign-in when the parent is destroyed. agy is launched with the user's home in `MNGR_AGY_USER_HOME`; a parent agent an earlier mngr created does not pass it.
+
+- agy launches when the `PATH` it starts from contains a space, such as `/Applications/Sublime Text.app/Contents/SharedSupport/bin`.
+
 ## 2026-12-02
 
 An idle antigravity agent's transcript streamer no longer starts `python3` every second. It runs the decoder only when the agent's conversation-ids file or one of its conversations' `.db` or `.db-wal` files was written since the decoder's last run (agy commits through its WAL, so a new step may not touch the `.db`), retries a decode that failed, and waits between cycles without starting a process. The common-transcript converter likewise skips a cycle whose input has not been written and waits without starting a process. Measured idle under gVisor against a synthetic 400-step conversation database held open in WAL mode (not a live agy chat), the streamer went from about 9% of a core to about 0.1%. Existing agents pick this up when `mngr upgrade` rewrites their scripts.

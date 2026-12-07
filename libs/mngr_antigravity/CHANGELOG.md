@@ -19,6 +19,9 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Fixed
 
 - Fixed: A message starting with `?` is pasted, so agy no longer opens its help screen and swallows the message.
+- Fixed: An agent's `statusline.sh` no longer re-invokes itself endlessly (exhausting a box's memory and CPU); existing agents stop looping after `mngr upgrade`.
+- Fixed: An agent created from a shell inside another agy agent reads the user's own `~/.gemini` settings, oauth token and conversation store, not the parent agent's per-agent home.
+- Fixed: agy launches when its `PATH` contains a space.
 
 ## [v0.2.1] - 2026-10-28
 
