@@ -18,7 +18,8 @@ credentials at all:
 2. A workspace (Docker host + agent) is created through the same CLI flow
    minds' agent creator uses: ``mngr latchkey create-agent-env`` ->
    ``mngr create --host-env ...`` -> ``mngr latchkey link-permissions``.
-3. ``mngr latchkey forward`` (the supervisor minds spawns) discovers the
+3. ``mngr latchkey forward`` (the supervisor minds spawns), started without
+   the doorway's installer so that it moves no machine, discovers the
    agent, provisions the VPS-resident gateway on the VPS's docker bridge
    address (the workspace's one fixed gateway URL names it), tunnels the
    desktop gateway onto the VPS for extension forwarding, and seeds the
@@ -53,9 +54,11 @@ d. The installed package recorded its generation on the VPS. With that file
    machine both stop at it: the installed package is the same build
    afterwards and the gateway is still running. With the file put back, a
    pass provisions the machine as before and nothing it held is lost.
-e. Moved to generation 2, the machine runs the doorway (``libs/doorway``) in
-   the gateway's place: the ``mngr-latchkey`` package is gone, supervisord is
-   masked, and the doorway's unit is active. The doorway answers its status on
+e. A forward that holds the doorway's installer moves the machine to
+   generation 2 by itself, on its own pass. The machine then runs the doorway
+   (``libs/doorway``) in the gateway's place: the ``mngr-latchkey`` package is
+   gone, supervisord is masked, and the doorway's unit is active. The doorway
+   answers its status on
    its owner socket and the workspace's requests on the port the gateway
    served. It keeps the machine's policy as the machine's own, in a format the
    old package does not read: a policy a desktop pushes is refused where the
@@ -261,6 +264,10 @@ _QUICK_MNGR_TIMEOUT_SECONDS: Final[int] = 120
 _DESKTOP_GATEWAY_REACHABLE_TIMEOUT_SECONDS: Final[float] = 300.0
 _VPS_GATEWAY_REACHABLE_TIMEOUT_SECONDS: Final[float] = 480.0
 _PERMISSIONS_SEED_TIMEOUT_SECONDS: Final[float] = 180.0
+# A forward's own pass uploads the doorway's package and has apt install it, after the forward has started
+# its gateway and discovered the agent.
+_MACHINE_MOVE_TIMEOUT_SECONDS: Final[float] = 600.0
+_FORWARD_STOP_TIMEOUT_SECONDS: Final[float] = 30.0
 _POLL_INTERVAL_SECONDS: Final[float] = 3.0
 
 # Marker prefixing the HTTP status code in the secondary-gateway probes, so
@@ -788,6 +795,60 @@ def _environment(env: dict[str, str]) -> Generator[None, None, None]:
         os.environ.update(saved)
 
 
+def _start_forward(
+    repo: Path,
+    env: dict[str, str],
+    latchkey_flags: tuple[str, ...],
+    forward_log_path: Path,
+    events_log_path: Path,
+    # A forward that holds the installer moves every generation 1 machine it provisions to the doorway.
+    is_doorway_installer_held: bool,
+) -> subprocess.Popen[bytes]:
+    """Start ``mngr latchkey forward``, the supervisor minds spawns, with its console appended to the log."""
+    doorway_installer_flags = (
+        ("--doorway-package-directory", str(_DOORWAY_PACKAGE_DIRECTORY)) if is_doorway_installer_held else ()
+    )
+    with forward_log_path.open("ab") as forward_log:
+        return subprocess.Popen(
+            [
+                "mngr",
+                "latchkey",
+                "forward",
+                *latchkey_flags,
+                *doorway_installer_flags,
+                "--doorway-repository",
+                doorway_repository_word(_DOORWAY_SOURCE.repository),
+                "--doorway-channel",
+                doorway_channel_word(_DOORWAY_SOURCE.channel),
+                "--log-file",
+                str(events_log_path),
+            ],
+            stdout=forward_log,
+            stderr=subprocess.STDOUT,
+            cwd=str(repo),
+            env=env,
+        )
+
+
+def _stop_forward(forward_process: subprocess.Popen[bytes]) -> None:
+    """Stop a forward and wait for it: its SIGTERM handler shuts its gateway down with it."""
+    forward_process.terminate()
+    try:
+        forward_process.wait(timeout=_FORWARD_STOP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        forward_process.kill()
+        forward_process.wait()
+
+
+def _is_doorway_serving_agents(status_body: bytes) -> bool:
+    """Whether a doorway's answer to a status request says its agent listener is serving."""
+    try:
+        status = json.loads(status_body)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(status, dict) and status.get("agent_listener") == {"state": "SERVING", "reason": None}
+
+
 def _forward_diagnostics(latchkey_directory: Path, forward_log_path: Path) -> str:
     """Assemble the forward supervisor's console log plus its structured error records.
 
@@ -1083,29 +1144,11 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
             # failure. Without it the structured log lands in the host-dir
             # default location instead.
             events_log_path = forward_events_log_path(plugin_data_dir(latchkey_directory))
-            with forward_log_path.open("wb") as forward_log:
-                forward_process = subprocess.Popen(
-                    [
-                        "mngr",
-                        "latchkey",
-                        "forward",
-                        *latchkey_flags,
-                        # So a pass of the forward's that meets the machine on the doorway in (e) installs the
-                        # doorway again; without the flag such a pass leaves the machine alone.
-                        "--doorway-package-directory",
-                        str(_DOORWAY_PACKAGE_DIRECTORY),
-                        "--doorway-repository",
-                        doorway_repository_word(_DOORWAY_SOURCE.repository),
-                        "--doorway-channel",
-                        doorway_channel_word(_DOORWAY_SOURCE.channel),
-                        "--log-file",
-                        str(events_log_path),
-                    ],
-                    stdout=forward_log,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(repo),
-                    env=env,
-                )
+            # Without the doorway's installer, so this forward provisions the machine on generation 1 and leaves
+            # it there for (a) to (d). A forward that holds the installer moves the machine, which (e) checks.
+            forward_process = _start_forward(
+                repo, env, latchkey_flags, forward_log_path, events_log_path, is_doorway_installer_held=False
+            )
 
             password = latchkey_env[ENV_LATCHKEY_GATEWAY_PASSWORD]
 
@@ -1312,12 +1355,39 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
                 f"the pass after the machine was taken back lost the granted policy: {refetched.permissions_json!r}"
             )
 
-            # (e) the machine moved to the doorway, which is not moved back
+            # (e) a forward that holds the doorway's installer moves the machine to the doorway by itself, and
+            # the machine is not moved back
+            _stop_forward(forward_process)
+            forward_process = _start_forward(
+                repo, env, latchkey_flags, forward_log_path, events_log_path, is_doorway_installer_held=True
+            )
+            is_moved_by_the_forward = poll_until(
+                lambda: (
+                    _run_on_vps(ssh_config_path, f"cat {generation_file}").stdout == f"{DOORWAY_MACHINE_GENERATION}\n"
+                    and _run_on_vps(ssh_config_path, f"systemctl is-active {_VPS_DOORWAY_UNIT_NAME}").stdout.strip()
+                    == "active"
+                ),
+                timeout=_MACHINE_MOVE_TIMEOUT_SECONDS,
+                poll_interval=_POLL_INTERVAL_SECONDS,
+            )
+            assert is_moved_by_the_forward, (
+                "a forward that holds the doorway's installer did not move the generation 1 machine to the "
+                f"doorway within {_MACHINE_MOVE_TIMEOUT_SECONDS:.0f}s:\n"
+                f"generation file: {_run_on_vps(ssh_config_path, f'cat {generation_file}').stdout!r}\n"
+                f"{_forward_diagnostics(latchkey_directory, forward_log_path)}"
+            )
+            doorway_status_request = DoorwayOwnerRequest(method="GET", path=f"{DOORWAY_OWNER_PATH_PREFIX}status")
             with _machine_of(env, latchkey_directory, latchkey_binary, host_id) as machine:
-                _move_machine(machine, DOORWAY_MACHINE_GENERATION, doorway_package)
-                doorway_status_answer = send_doorway_owner_request(
-                    machine.host, DoorwayOwnerRequest(method="GET", path=f"{DOORWAY_OWNER_PATH_PREFIX}status")
+                # The forward's pass goes on once the doorway's unit is up: it hands the doorway where its
+                # listeners bind, so the doorway serves agents a little after it is installed.
+                poll_until(
+                    lambda: _is_doorway_serving_agents(
+                        send_doorway_owner_request(machine.host, doorway_status_request).body
+                    ),
+                    timeout=_PERMISSIONS_SEED_TIMEOUT_SECONDS,
+                    poll_interval=_POLL_INTERVAL_SECONDS,
                 )
+                doorway_status_answer = send_doorway_owner_request(machine.host, doorway_status_request)
                 held_by_doorway = machine.refresh(MIGRATION_CONTEXT)
             assert _run_on_vps(ssh_config_path, f"cat {generation_file}").stdout == f"{DOORWAY_MACHINE_GENERATION}\n"
             doorway_unit = _run_on_vps(ssh_config_path, f"systemctl is-active {_VPS_DOORWAY_UNIT_NAME}")
@@ -1427,12 +1497,7 @@ def test_latchkey_remote_workspace_gateways_and_state_sync_end_to_end(tmp_path: 
             if agent_address is not None:
                 _run_mngr(env, repo, "destroy", agent_address, "--force", timeout=_QUICK_MNGR_TIMEOUT_SECONDS)
             if forward_process is not None:
-                forward_process.terminate()
-                try:
-                    forward_process.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    forward_process.kill()
-                    forward_process.wait()
+                _stop_forward(forward_process)
             # Purging the package stops and unregisters its supervisord
             # programs, unloads its nftables table and drops the connected
             # desktops' records and the logs; the latchkey directory (the
