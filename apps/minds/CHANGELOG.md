@@ -6,12 +6,12 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
-## [minds-v0.11.0] - 2026-12-06
+## [minds-v0.11.1] - 2026-12-07
 
-Imbue Studio 0.11.0 brings Imbue Studio to the browser, on the same front end as the desktop app. A workspace now holds its own settings, backups and update schedule, and its machine runs one program, the doorway, which is updated by the workspace's own update, so every computer and the web act on a workspace the same way. It also carries an optional master password per account, Allow once for permission requests, a Timezone page per workspace and app install links. Update Imbue Studio on every computer you run it on: an older desktop cannot manage the permissions of a workspace whose machine has moved to the doorway, and Imbue Studio on the web refuses an account while a desktop it was used from in the last fourteen days is older than 0.11.0.
-Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.0/CHANGELOG.md
+Imbue Studio 0.11.1 brings Imbue Studio to the browser, on the same front end as the desktop app. A workspace now holds its own settings, backups and update schedule, and its machine runs one program, the doorway, which is updated by the workspace's own update, so every computer and the web act on a workspace the same way. It also carries an optional master password per account, Allow once for permission requests, a Timezone page per workspace and app install links. Update Imbue Studio on every computer you run it on: an older desktop cannot manage the permissions of a workspace whose machine has moved to the doorway, and Imbue Studio on the web refuses an account while a computer signed in to it in the last fourteen days still runs a desktop older than 0.11. 0.11.0 was not released.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.1/CHANGELOG.md
 
-Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's machine moves to the doorway the first time a 0.11.0 desktop connects to it, and an older desktop does not understand such a machine: a desktop from before 0.10.6 can no longer manage its permissions and says nothing, and one from 0.10.6 to 0.10.8 asks for a master password that cannot be entered and may put an old name back over a rename made elsewhere. Imbue Studio on the web therefore refuses an account while any desktop it was used from in the last fourteen days is older than 0.11.0, and names the version and the date. Open Imbue Studio on each computer you use it from, let it update, and the web opens.
+Every computer that runs Imbue Studio must be updated to 0.11.1. A workspace's machine moves to the doorway the first time a 0.11.1 desktop connects to it, and an older desktop does not understand such a machine: a desktop from before 0.10.6 can no longer manage its permissions and says nothing, and one from 0.10.6 to 0.10.8 asks for a master password that cannot be entered and may put an old name back over a rename made elsewhere. Imbue Studio on the web therefore refuses an account while a computer signed in to it and seen in the last fourteen days still runs a desktop older than 0.11, and names the version and the date. Open Imbue Studio on each computer you use it from, let it update, and the web opens; a computer you no longer use stops counting once it is signed out.
 
 ### Added
 
@@ -47,6 +47,9 @@ Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's m
 - Changed: The front end builds with Vite 8 (Rolldown/Oxc; browser target Chrome 111, Safari 16.4).
 - Changed: The workspace docs describe user apps: their self-contained directory, record under `system/config/apps/`, generated program files and skill links, the app SDK, and dev and published repositories.
 - Changed: When stopping a warm mngr process times out, the error report carries a `live_thread_stacks` extra naming each live thread's code-name stack and any loguru handler it is inside, identifying the holder of a stuck logging lock; backend shutdown also logs how many paramiko SSH transports (and `ProxyCommand` ones) are still running.
+- Changed: The desktop app logs each quit-time question it asks and the answer it was given, so a quit that waits on "A workspace could not be stopped" or "Could not check for running workspaces" can be told from the log.
+- Changed: The smoke journey's idle CPU check holds a workspace at rest to 0.3 cores, a count that means the same on a 4-core pool host as on a larger machine, and reports the reading and each busy process in cores.
+- Changed: The memory headroom write-up (`memory-headroom-formula.md`) records the rollout of the all-cache publisher (488 of 490 production slice VMs, all 19 on staging) and lists the VMs still on the old script; its deploy checklist item is removed.
 
 ### Removed
 
@@ -66,6 +69,7 @@ Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's m
 - Fixed: The machine-size form keeps both of two changes made in quick succession.
 - Fixed: Running from source on Ubuntu 24.04+ no longer aborts at start: `install-linux.sh` installs an AppArmor profile for the checkout's Electron, and `start-desktop.sh` says how to install it.
 - Fixed: The latchkey end-to-end release test checks that a forward holding the doorway's installer moves a machine to the doorway by itself, where it had failed every release run since forwards began doing so.
+- Fixed: Requests an agent marks for Chrome impersonation get it again through the desktop's gateway: the app bundles latchkey-curl-shims v0.8.1, whose curl router reads the config file latchkey 3.28 and later hand curl, and whose `curl-impersonate` (upstream v2.3.3) fixes published vulnerabilities in its bundled libraries.
 
 ## [minds-v0.10.8] - 2026-11-30
 

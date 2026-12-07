@@ -1,1 +1,0 @@
-The desktop app logs each quit-time question it asks and the answer it was given. "A workspace could not be stopped" and "Could not check for running workspaces" wrote nothing, so a quit that waited on one of them could not be told from the log.

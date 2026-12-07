@@ -1,1 +1,0 @@
-A workspace's Updates page keeps showing the release channel just chosen until the workspace's row is read again, and a change straight back to the channel from before is sent. The select showed the stored channel, which lags a write by one read, so for a moment after a change it showed the old channel again and took a choice of it for no change.
