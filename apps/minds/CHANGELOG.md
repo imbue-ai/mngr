@@ -6,7 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
-Imbue Studio 0.11.0 brings Imbue Studio to the browser, and with it the pieces that make an account's workspaces behave the same wherever they are opened. A workspace now holds its own settings, backups and update schedule, so every computer and the web see the same thing. Each workspace's machine runs one program, the doorway, which serves the workspace's connections, keeps its permission requests and is updated by the workspace's own update, so a workspace can be kept current from the web alone. An optional master password protects the secrets of workspaces outside Imbue Cloud, and an account without one opens on every device with no question.
+## [minds-v0.11.0] - 2026-12-06
+
+Imbue Studio 0.11.0 brings Imbue Studio to the browser, on the same front end as the desktop app. A workspace now holds its own settings, backups and update schedule, and its machine runs one program, the doorway, which is updated by the workspace's own update, so every computer and the web act on a workspace the same way. It also carries an optional master password per account, Allow once for permission requests, a Timezone page per workspace and app install links. Update Imbue Studio on every computer you run it on: an older desktop cannot manage the permissions of a workspace whose machine has moved to the doorway, and Imbue Studio on the web refuses an account while a desktop it was used from in the last fourteen days is older than 0.11.0.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.0/CHANGELOG.md
 
 Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's machine moves to the doorway the first time a 0.11.0 desktop connects to it, and an older desktop does not understand such a machine: a desktop from before 0.10.6 can no longer manage its permissions and says nothing, and one from 0.10.6 to 0.10.8 asks for a master password that cannot be entered and may put an old name back over a rename made elsewhere. Imbue Studio on the web therefore refuses an account while any desktop it was used from in the last fourteen days is older than 0.11.0, and names the version and the date. Open Imbue Studio on each computer you use it from, let it update, and the web opens.
 
@@ -62,6 +65,7 @@ Every computer that runs Imbue Studio must be updated to 0.11.0. A workspace's m
 - Fixed: The create form and Create from Template no longer offer Imbue Cloud in a local-account window.
 - Fixed: The machine-size form keeps both of two changes made in quick succession.
 - Fixed: Running from source on Ubuntu 24.04+ no longer aborts at start: `install-linux.sh` installs an AppArmor profile for the checkout's Electron, and `start-desktop.sh` says how to install it.
+- Fixed: The latchkey end-to-end release test checks that a forward holding the doorway's installer moves a machine to the doorway by itself, where it had failed every release run since forwards began doing so.
 
 ## [minds-v0.10.8] - 2026-11-30
 
