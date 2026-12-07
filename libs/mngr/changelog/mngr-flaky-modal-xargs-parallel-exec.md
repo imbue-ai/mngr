@@ -1,0 +1,1 @@
+The release test `test_tips_xargs_parallel_exec` carries the flaky mark: its first step creates a Modal host, and that create fails now and then when Modal answers not-found for the snapshot endpoint it has just deployed, past the post-deploy lookup's retries (seen on the Imbue Studio 0.11.0 cut, and in sibling tests on the 0.10.6 and 0.10.7 cuts).
