@@ -39,6 +39,11 @@
 # Marker / root-file names are kept in sync with antigravity_config.py. Avoids
 # `set -e` so a malformed payload can't disrupt agy's loop.
 
+# A user statusLine that runs this script again gets nothing from it.
+if [ -n "${MNGR_AGY_IN_USER_STATUSLINE:-}" ]; then
+    exit 0
+fi
+
 if [ -z "${MNGR_AGENT_STATE_DIR:-}" ]; then
     echo "statusline.sh: MNGR_AGENT_STATE_DIR is not set" >&2
     exit 1
@@ -240,5 +245,5 @@ esac
 # the side-effects above.
 user_cmd_file="$MNGR_AGENT_STATE_DIR/user_statusline_command"
 if [ -s "$user_cmd_file" ]; then
-    printf '%s' "$payload" | bash -c "$(cat "$user_cmd_file")" 2>/dev/null || true
+    printf '%s' "$payload" | MNGR_AGY_IN_USER_STATUSLINE=1 bash -c "$(cat "$user_cmd_file")" 2>/dev/null || true
 fi

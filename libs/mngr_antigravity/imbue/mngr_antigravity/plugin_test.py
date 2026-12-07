@@ -478,32 +478,54 @@ def test_assemble_command_invokes_agy_with_log_file(antigravity_agent: Antigravi
     assert "logs/agy_cli.log" in command
 
 
-def test_assemble_command_launches_agy_under_per_agent_home(antigravity_agent: AntigravityAgent) -> None:
-    """agy is launched with HOME relocated to the per-agent home -- the core isolation mechanism.
-
-    ``env HOME=<home>`` is injected only on the agy process (not the whole
-    chain), so the backgrounded supervisor subshell and tmux keep the real HOME.
-    """
-    agent = antigravity_agent
-    command = str(agent.assemble_command(agent.host, (), command_override=None))
-    home = str(agent._get_agy_home_dir())
-    # Asserted as "on the same env prefix as agy", not as adjacency: the prefix also carries
-    # the policy-shim PATH entry, and pinning the exact spacing makes an unrelated addition to
-    # that prefix look like a broken HOME relocation.
-    assert f"env HOME={home} " in command
-    # HOME relocation comes after the cd into the workspace symlink, and before agy.
-    assert command.index(f"env HOME={home}") < command.index(" agy ")
+def _env_seen_by_agy(agent: AntigravityAgent, launching_shell_env: Mapping[str, str]) -> dict[str, str]:
+    """``HOME``, ``MNGR_AGY_USER_HOME`` and ``PATH`` as agy gets them when ``agent`` launches from a shell with ``launching_shell_env``."""
+    names = ("HOME", "MNGR_AGY_USER_HOME", "PATH")
+    print_names = "printf '%s\\n' " + " ".join(f'"${name}"' for name in names)
+    result = subprocess.run(
+        ["bash", "-c", f"{agent._build_agy_env_prefix()} /bin/sh -c {shlex.quote(print_names)}"],
+        env=dict(launching_shell_env),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return dict(zip(names, result.stdout.splitlines(), strict=True))
 
 
-def test_assemble_command_puts_the_policy_shim_ahead_of_bash(antigravity_agent: AntigravityAgent) -> None:
+def test_agy_launches_under_its_own_home_with_the_users_home_alongside(
+    antigravity_agent: AntigravityAgent, tmp_path: Path
+) -> None:
+    shell_env = {k: v for k, v in os.environ.items() if k != "MNGR_AGY_USER_HOME"} | {"HOME": str(tmp_path)}
+
+    agy_env = _env_seen_by_agy(antigravity_agent, shell_env)
+
+    assert agy_env["HOME"] == str(antigravity_agent._get_agy_home_dir())
+    assert agy_env["MNGR_AGY_USER_HOME"] == str(tmp_path)
+
+
+def test_agy_launched_from_inside_another_agy_agent_keeps_the_users_home(
+    antigravity_agent: AntigravityAgent, tmp_path: Path
+) -> None:
+    shell_env = {**os.environ, "HOME": str(tmp_path / "other-agent-home-52917"), "MNGR_AGY_USER_HOME": str(tmp_path)}
+
+    assert _env_seen_by_agy(antigravity_agent, shell_env)["MNGR_AGY_USER_HOME"] == str(tmp_path)
+
+
+def test_assemble_command_puts_the_policy_shim_ahead_of_bash(
+    antigravity_agent: AntigravityAgent, tmp_path: Path
+) -> None:
     """agy resolves `bash` from PATH for every tool call, which is where the work dir's own
     command guards run -- it has no usable PreToolUse hook. The entry must be on the agy
     process only: setting it through the agent env file would follow the user into every
     terminal they open in this agent's tmux session."""
     agent = antigravity_agent
+    launching_path = f"{tmp_path}/dir with a space-52917:{os.environ['PATH']}"
+
+    agy_env = _env_seen_by_agy(agent, {**os.environ, "PATH": launching_path})
+
+    assert agy_env["PATH"] == f"{agent.work_dir}/system/scripts/agy_shim:{launching_path}"
     command = str(agent.assemble_command(agent.host, (), command_override=None))
-    assert "/system/scripts/agy_shim:$PATH" in command
-    assert command.index("agy_shim") < command.index(" agy ")
+    assert command.index(agent._build_agy_env_prefix()) < command.index(" agy ")
 
 
 def test_assemble_command_does_not_add_hooks_via_add_dir(antigravity_agent: AntigravityAgent) -> None:
@@ -1309,6 +1331,91 @@ def test_provision_records_no_user_statusline_when_none(
     assert not any("statusLine" in msg for msg in log_warnings)
 
 
+def test_provision_composes_user_statusline_from_synced_home_settings(
+    antigravity_agent_auto_dismiss: AntigravityAgent, isolated_home: Path
+) -> None:
+    get_antigravity_settings_path(isolated_home).write_text(
+        json.dumps({"statusLine": {"type": "command", "command": "echo home-owned"}})
+    )
+
+    _provision(antigravity_agent_auto_dismiss)
+
+    assert antigravity_agent_auto_dismiss._get_user_statusline_command_file_path().read_text() == "echo home-owned", (
+        "a user's own statusLine in ~/.gemini/settings.json should be recorded for statusline.sh to compose"
+    )
+
+
+def test_provision_records_no_user_statusline_when_settings_overrides_carry_mngrs_own(
+    local_provider: LocalProviderInstance, tmp_path: Path, isolated_home: Path, log_warnings: list[str]
+) -> None:
+    agent = make_antigravity_agent(
+        local_provider,
+        tmp_path,
+        AntigravityAgentConfig(
+            auto_dismiss_dialogs_at_startup=True, settings_overrides=build_antigravity_statusline_settings()
+        ),
+    )
+
+    _provision(agent)
+
+    assert not agent._get_user_statusline_command_file_path().exists(), (
+        "mngr's own statusLine in settings_overrides was recorded as the user's, "
+        "so statusline.sh would run itself on every tick without end"
+    )
+    assert not any("statusLine" in msg for msg in log_warnings)
+
+
+def _make_provisioned_parent_and_child(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> tuple[AntigravityAgent, AntigravityAgent]:
+    """A provisioned parent agent and a not-yet-provisioned child agent, each with its own work dir."""
+    config = AntigravityAgentConfig(auto_dismiss_dialogs_at_startup=True)
+    (tmp_path / "parent").mkdir()
+    (tmp_path / "child").mkdir()
+    parent = make_antigravity_agent(local_provider, tmp_path / "parent", config)
+    _provision(parent)
+    return parent, make_antigravity_agent(local_provider, tmp_path / "child", config)
+
+
+def test_provision_of_an_agent_created_under_another_agents_home_records_no_user_statusline(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    log_warnings: list[str],
+) -> None:
+    parent, child = _make_provisioned_parent_and_child(local_provider, tmp_path)
+    monkeypatch.setenv("HOME", str(parent._get_agy_home_dir()))
+
+    _provision(child)
+
+    assert not child._get_user_statusline_command_file_path().exists(), (
+        "an agy agent created from a shell inside another agy agent (HOME is the parent's per-agent home) "
+        "recorded mngr's own statusLine as the user's, so its statusline.sh would run itself without end"
+    )
+    assert not any("statusLine" in msg for msg in log_warnings)
+
+
+def test_agent_created_from_inside_another_agy_agent_provisions_from_the_users_home(
+    local_provider: LocalProviderInstance, tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    get_antigravity_settings_path(isolated_home).write_text(
+        json.dumps({"statusLine": {"type": "command", "command": "echo user-status-52917"}})
+    )
+    parent, child = _make_provisioned_parent_and_child(local_provider, tmp_path)
+    parent_agy_env = _env_seen_by_agy(parent, os.environ)
+    monkeypatch.setenv("HOME", parent_agy_env["HOME"])
+    monkeypatch.setenv("MNGR_AGY_USER_HOME", parent_agy_env["MNGR_AGY_USER_HOME"])
+
+    _provision(child)
+
+    assert child._get_user_statusline_command_file_path().read_text() == "echo user-status-52917"
+    child_token = get_antigravity_oauth_token_path(child._get_agy_home_dir())
+    assert Path(os.readlink(child_token)) == get_antigravity_oauth_token_path(isolated_home), (
+        "a child linked its oauth token through the parent agent's home, so it dangles once the parent is destroyed"
+    )
+
+
 def test_provision_installs_statusline_script(
     auto_approve_ctx: AntigravityAgent,
     isolated_home: Path,
@@ -1554,6 +1661,19 @@ def test_resolve_adopt_session_finds_id_in_user_native_store(
     conversation_id, source_dir = _resolve_adopt_session("user-conv", local_provider.mngr_ctx)
     assert conversation_id == "user-conv"
     assert source_dir.resolve() == user_store_dir.resolve()
+
+
+def test_resolve_adopt_session_inside_an_agy_agent_finds_id_in_the_users_store(
+    local_provider: LocalProviderInstance, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_store_dir = get_antigravity_conversations_dir(Path.home())
+    _seed_conversation_store(user_store_dir, "user-conv-52917")
+    monkeypatch.setenv("MNGR_AGY_USER_HOME", str(Path.home()))
+    monkeypatch.setenv("HOME", str(tmp_path / "agent-home-52917"))
+
+    conversation_id, source_dir = _resolve_adopt_session("user-conv-52917", local_provider.mngr_ctx)
+
+    assert (conversation_id, source_dir.resolve()) == ("user-conv-52917", user_store_dir.resolve())
 
 
 def test_resolve_adopt_session_finds_id_in_live_agent_store(

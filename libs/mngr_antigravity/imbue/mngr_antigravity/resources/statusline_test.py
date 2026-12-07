@@ -204,6 +204,38 @@ def test_failing_user_statusline_does_not_break_side_effects(tmp_path: Path) -> 
     assert result.stdout == ""
 
 
+_NESTED_RUN_CAP: Final[int] = 5
+
+
+def _install_capped_statusline_at_its_provisioned_path(state_dir: Path) -> Path:
+    """Put statusline.sh where mngr's statusLine command points, behind a counter file that stops a chain at the cap."""
+    commands = state_dir / "commands"
+    commands.mkdir(parents=True, exist_ok=True)
+    counter = state_dir / "nested_statusline_runs"
+    wrapper = commands / "statusline.sh"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo run >> "{counter}"\n'
+        f'[ "$(wc -l < "{counter}")" -gt {_NESTED_RUN_CAP} ] && exit 0\n'
+        f'exec bash "{_SCRIPT_PATH}"\n'
+    )
+    wrapper.chmod(0o755)
+    return counter
+
+
+def test_mngrs_own_command_recorded_as_the_user_statusline_starts_one_nested_copy(tmp_path: Path) -> None:
+    counter = _install_capped_statusline_at_its_provisioned_path(tmp_path)
+    _user_cmd_file(tmp_path).write_text('bash "$MNGR_AGENT_STATE_DIR/commands/statusline.sh"')
+
+    _run(tmp_path, _payload(agent_state="working"))
+
+    nested_runs = len(counter.read_text().splitlines())
+    assert nested_runs == 1, (
+        f"statusline.sh started {nested_runs} nested copies of itself (stopped at the test's cap of "
+        f"{_NESTED_RUN_CAP + 1}); with no recursion guard each copy starts the next without end"
+    )
+
+
 def _install_flush_stubs(state_dir: Path) -> Path:
     """Install the real shared common-transcript lib (so statusline.sh's source
     succeeds and mngr_common_transcript_flush is defined) plus stub stream/common

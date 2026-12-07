@@ -24,6 +24,7 @@ from imbue.mngr_antigravity.antigravity_config import get_antigravity_hooks_conf
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_oauth_token_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_onboarding_cache_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_settings_path
+from imbue.mngr_antigravity.antigravity_config import is_mngr_statusline_command
 from imbue.mngr_antigravity.antigravity_config import merge_trusted_workspace
 from imbue.mngr_antigravity.antigravity_config import read_antigravity_settings
 from imbue.mngr_antigravity.antigravity_config import rebuild_antigravity_hooks_config
@@ -291,6 +292,19 @@ _NON_RUNNABLE_STATUSLINES = [
 def test_extract_statusline_command_returns_none_for_non_runnable(statusline: Any) -> None:
     """Anything but a {"type":"command","command":<non-blank str>} block is not composable."""
     assert extract_statusline_command(statusline) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "is_mngrs"),
+    [
+        pytest.param(f'bash "$MNGR_AGENT_STATE_DIR/commands/{STATUSLINE_SCRIPT_NAME}"', True, id="mngrs"),
+        pytest.param(f'  bash "$MNGR_AGENT_STATE_DIR/commands/{STATUSLINE_SCRIPT_NAME}"\n', True, id="mngrs_padded"),
+        pytest.param("echo user-status-61842", False, id="users"),
+        pytest.param(f'bash "$HOME/commands/{STATUSLINE_SCRIPT_NAME}"', False, id="another_script_of_that_name"),
+    ],
+)
+def test_is_mngr_statusline_command_matches_only_mngrs_own_command(command: str, is_mngrs: bool) -> None:
+    assert is_mngr_statusline_command(command) is is_mngrs
 
 
 def test_hooks_config_captures_conversation_ids_and_records_the_turn_end() -> None:

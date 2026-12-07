@@ -270,10 +270,11 @@ def isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    # Clear Claude config dir env vars so tests resolve config paths relative
-    # to the temp HOME, not an inherited agent config dir.
+    # Clear agent config and home env vars so tests resolve config paths relative
+    # to the temp HOME, not an inherited agent config dir or the real home.
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("ORIGINAL_CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("MNGR_AGY_USER_HOME", raising=False)
 
     # Write a minimal .gitconfig with safe.directory='*' so subprocess git
     # calls from this HOME don't trip git's ownership check. isolate_git()

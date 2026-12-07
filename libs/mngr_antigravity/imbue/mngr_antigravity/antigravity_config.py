@@ -430,6 +430,12 @@ def extract_statusline_command(statusline: Any) -> str | None:
 
 
 @pure
+def is_mngr_statusline_command(command: str) -> bool:
+    """Whether ``command`` is mngr's own lifecycle ``statusLine`` command."""
+    return command.strip() == _STATUSLINE_COMMAND
+
+
+@pure
 def rebuild_antigravity_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     """``settings`` with mngr's statusLine in place of any other and every other key kept."""
     return {**settings, **build_antigravity_statusline_settings()}

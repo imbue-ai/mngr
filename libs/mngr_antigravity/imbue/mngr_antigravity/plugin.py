@@ -91,6 +91,7 @@ transcript`` reads.
 from __future__ import annotations
 
 import importlib.resources
+import os
 import re
 import shlex
 from collections.abc import Callable
@@ -192,6 +193,7 @@ from imbue.mngr_antigravity.antigravity_config import get_antigravity_oauth_toke
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_onboarding_cache_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_output_styles_dir
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_settings_path
+from imbue.mngr_antigravity.antigravity_config import is_mngr_statusline_command
 from imbue.mngr_antigravity.antigravity_config import merge_trusted_workspace
 from imbue.mngr_antigravity.antigravity_config import read_antigravity_settings
 from imbue.mngr_antigravity.antigravity_config import rebuild_antigravity_hooks_config
@@ -255,6 +257,12 @@ _ANTIGRAVITY_APP_DATA_DIR_ENV_VAR: Final[str] = "ANTIGRAVITY_APP_DATA_DIR"
 # runs"; setting this to "true" stops that so the installed binary stays put. The
 # name is confirmed present in the agy binary's strings.
 _ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV_VAR: Final[str] = "AGY_CLI_DISABLE_AUTO_UPDATE"
+
+# Env var carrying the host user's own home into agy, whose HOME is the agent's per-agent home.
+_USER_HOME_ENV_VAR: Final[str] = "MNGR_AGY_USER_HOME"
+
+# The host user's own home, as a shell expression valid inside or outside an agy agent.
+_USER_HOME_SHELL_EXPRESSION: Final[str] = f'"${{{_USER_HOME_ENV_VAR}:-$HOME}}"'
 
 # Relative path under $MNGR_AGENT_STATE_DIR for the agy --log-file. Keeping
 # it under logs/ groups it with the other per-agent log artifacts. This is a
@@ -443,7 +451,8 @@ def _resolve_adopt_session(adopt_arg: str, mngr_ctx: MngrContext) -> tuple[str, 
 
     # Treat as a conversation id: search the user-native store and every live
     # local mngr agent and preserved agent. A match in multiple dirs is ambiguous.
-    candidate_dirs = [get_antigravity_conversations_dir(Path.home())]
+    user_home = os.environ.get(_USER_HOME_ENV_VAR)
+    candidate_dirs = [get_antigravity_conversations_dir(Path(user_home) if user_home else Path.home())]
     candidate_dirs.extend(_mngr_agent_conversations_dirs(mngr_ctx))
     search_dirs = dedupe_by_resolved_path(candidate_dirs)
 
@@ -753,7 +762,9 @@ class AntigravityAgent(
 
         Read from the host shell (not local ``Path.home()`` / ``platform.system()``)
         so the user's real ``~/.gemini`` (settings/token source) and the OS-specific
-        playwright cache subpath are correct on remote hosts too.
+        playwright cache subpath are correct on remote hosts too. Inside an agy
+        agent's shell ``$HOME`` is that agent's per-agent home, so the user's own
+        home comes from ``_USER_HOME_ENV_VAR`` there.
 
         On the (essentially never) chance the query fails, exit cleanly via
         ``SystemExit`` rather than a plain ``Exception``: provision runs inside
@@ -762,7 +773,9 @@ class AntigravityAgent(
         re-raises ``BaseException`` (``SystemExit``) unwrapped (same reason
         ``_ensure_source_repo_trusted`` uses ``SystemExit``).
         """
-        result = host.execute_idempotent_command('printf \'%s\\n%s\' "$HOME" "$(uname -s)"', timeout_seconds=10.0)
+        result = host.execute_idempotent_command(
+            f"printf '%s\\n%s' {_USER_HOME_SHELL_EXPRESSION} \"$(uname -s)\"", timeout_seconds=10.0
+        )
         lines = result.stdout.splitlines()
         home = lines[0].strip() if lines else ""
         host_uname = lines[1].strip() if len(lines) > 1 else ""
@@ -1228,16 +1241,17 @@ class AntigravityAgent(
         as the status row, so the user's rendering survives verbatim (mngr's own use
         is lifecycle-only and renders nothing). A statusLine present but not runnable
         as a command is dropped with a warning (mngr's statusLine must be the agy one
-        regardless).
+        regardless). mngr's own statusLine is never recorded: statusline.sh would
+        run itself.
         Any stale file from a prior provision is removed so a config that no longer
         has a user statusLine stops composing one.
         """
         command_file = self._get_user_statusline_command_file_path()
         composable_command = extract_statusline_command(user_statusline)
-        if composable_command is not None:
+        if composable_command is not None and not is_mngr_statusline_command(composable_command):
             host.write_text_file(command_file, composable_command)
             return
-        if user_statusline is not None:
+        if composable_command is None and user_statusline is not None:
             logger.warning(
                 "Antigravity agent {} has a user-provided statusLine ({!r}) that mngr cannot compose "
                 "with its lifecycle statusLine: only a {{'type': 'command', 'command': <str>}} block is "
@@ -1532,6 +1546,17 @@ class AntigravityAgent(
         """The part of the launch command that runs agy with the agent's own home, e.g. ``env HOME=<state>/plugin/antigravity/home``."""
         return f"env HOME={shlex.quote(str(self._get_agy_home_dir()))}"
 
+    def _build_agy_env_prefix(self) -> str:
+        """The ``env`` prefix agy runs under: the agent's own home, the user's own home, and the policy-guard shim."""
+        # The work dir's policy-guard `bash` shim goes ahead of the real bash on PATH: agy runs tool
+        # commands as `bash -c "..."` resolved from PATH. The prefix is on the agy process only, so
+        # terminals the user opens in the agent's session keep their own PATH.
+        shim_dir = shlex.quote(f"{self.work_dir}/system/scripts/agy_shim")
+        return (
+            f"{self._build_agy_home_assignment()} {_USER_HOME_ENV_VAR}={_USER_HOME_SHELL_EXPRESSION} "
+            f'PATH={shim_dir}:"$PATH"'
+        )
+
     def _get_agy_workspace_symlink_path(self) -> str:
         """Per-agent symlink target that agy will treat as its project folder.
 
@@ -1566,11 +1591,11 @@ class AntigravityAgent(
         4. ``cd <ws_symlink>`` -- launches agy with cwd set to the project folder
            symlink, so agy's "project: using project ..." log line names the
            symlink path (not the resolved dotted target).
-        5. ``{ <resume-prelude>; env HOME=<home> agy <user_args>
+        5. ``{ <resume-prelude>; <env prefix> agy <user_args>
            --log-file <state>/logs/agy_cli.log [--dangerously-skip-permissions]
-           "$@"; }`` -- foreground process under the per-agent ``$HOME``.
-           ``HOME`` is injected only on the agy process (the unambiguous ``env``
-           prefix), so the backgrounded supervisor subshell and tmux keep the
+           "$@"; }`` -- foreground process under the per-agent ``$HOME``, set by
+           the ``env`` prefix from ``_build_agy_env_prefix`` on the agy process
+           only, so the backgrounded supervisor subshell and tmux keep the
            real HOME. agy loads and executes the per-agent ``hooks.json`` (see
            ``build_antigravity_hooks_config``) directly from ``$HOME/.gemini/config/hooks.json`` under the relocated
            home -- no ``--add-dir`` needed, and the lifecycle ``statusLine`` runs
@@ -1629,20 +1654,6 @@ class AntigravityAgent(
         touch_cmd = f"rm -f {cleared_marker_paths} 2>/dev/null || true; touch {shlex.quote(str(marker_path))}"
         ln_cmd = f"ln -sfn {shlex.quote(str(self.work_dir))} {shlex.quote(symlink_path)}"
         cd_cmd = f"cd {shlex.quote(symlink_path)}"
-        # The policy-guard shim, ahead of the real bash on PATH. agy declares PreToolUse but
-        # never fires it, and no hook payload carries a command, so a `bash` shim is the only
-        # place the work dir's guards can see one; agy runs tool commands as `bash -c "..."`,
-        # resolving bash from PATH. The shim itself lives in the WORK DIR (it enforces that
-        # project's own policy and must be editable without a mngr release), so this
-        # contributes only the PATH entry -- a work dir without one just gets a PATH element
-        # that does not exist.
-        #
-        # Set here on the launch command rather than through ``modify_env_vars``: that writes
-        # the agent env file, which the tmux session sources as its default-command, so the
-        # shim would also be inherited by every terminal the USER opens in the agent's session.
-        # ``$PATH`` stays unquoted deliberately -- quoting it would make it a literal.
-        shim_dir = shlex.quote(f"{self.work_dir}/system/scripts/agy_shim")
-        home_prefix = f"{self._build_agy_home_assignment()} PATH={shim_dir}:$PATH"
 
         # Resume the agent's main conversation via `agy --conversation`,
         # evaluated here in the shell because the stored command is replayed on
@@ -1665,7 +1676,7 @@ class AntigravityAgent(
 
         return CommandString(
             f"{background_cmd} {mkdir_cmd} && {touch_cmd} && {ln_cmd} && {cd_cmd} "
-            f'&& {{ {resume_prelude}; {home_prefix} {agy_invocation} "$@" ; }}'
+            f'&& {{ {resume_prelude}; {self._build_agy_env_prefix()} {agy_invocation} "$@" ; }}'
         )
 
 
