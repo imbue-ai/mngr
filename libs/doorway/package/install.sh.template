@@ -111,11 +111,15 @@ _dw_apt_get() {
 # a read that meets another one of the machine's lists, as its own daily one
 # or a new machine's first, is made again for as long as apt would wait for
 # dpkg's. What apt says of a failure is read for that, and shown afterwards.
+# A read is ended after two minutes, so that a source that does not answer
+# costs the install that long and not all the time its sender waits for it.
+# timeout runs a program, and no function of this one.
 _dw_apt_get_update() {
   _dw_update_deadline=$(( $(date +%s) + 120 ))
   while :; do
     _dw_update_status=0
-    { _dw_update_said="$(_dw_apt_get update "$@" 2>&1 >&3)" || _dw_update_status=$?; } 3>&1
+    { _dw_update_said="$(timeout 120 apt-get -o DPkg::Lock::Timeout=120 update "$@" 2>&1 >&3)" \
+      || _dw_update_status=$?; } 3>&1
     if [ -n "$_dw_update_said" ]; then
       printf '%s\n' "$_dw_update_said" >&2
     fi
@@ -330,13 +334,24 @@ _dw_index_suite() {
 # another suite than the entry names is refused as the repository's answer,
 # before anything is downloaded from it. A read that fetched nothing, which is
 # what apt leaves of a repository it could not reach when it was not told to
-# fail on that, says nothing against the entry and is no refusal.
+# fail on that, says nothing against the entry and is no refusal. A read that
+# was ended did not reach the repository either, and apt was not there to say
+# so: it fails with 124, timeout's own status, where every other failure is 1.
 _dw_read_repository() {
   (umask 022 && mkdir -p "$_dw_lists_dir") || return 1
+  _dw_read_status=0
   _dw_apt_get_update \
     -o "Dir::Etc::sourcelist=$_dw_sources_file" -o Dir::Etc::sourceparts=- \
     -o "Dir::State::lists=$_dw_lists_dir" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
-    -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 "$@" || return 1
+    -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 "$@" || _dw_read_status=$?
+  case "$_dw_read_status" in
+    0) ;;
+    124)
+      printf '%s\n' "the read of $_dw_repository_url was ended before the repository answered" >&2
+      return 124
+      ;;
+    *) return 1 ;;
+  esac
   _dw_entry_suite="$(sed -n 's/^Suites:[[:space:]]*\([a-z]*\)[[:space:]]*$/\1/p' "$_dw_sources_file" | sed -n 1p)"
   if [ -z "$_dw_entry_suite" ]; then
     printf '%s\n' "the entry at $_dw_sources_file names no suite to hold the index that was read to" >&2
@@ -407,12 +422,21 @@ if [ "$_dw_is_install_wanted" = 1 ] && [ -z "$_dw_local_package" ]; then
     printf '%s\n' '{{ outcome_version_not_listed }}'
     exit 1
   fi
-elif [ "$_dw_is_entry_written" = 1 ] && ! _dw_read_repository; then
-  _dw_distrust_repository
-  printf '%s\n' "the doorway's repository at $_dw_repository_url holds no index apt accepts, so apt was not given it" >&2
-  # Says to whatever sent this script that the machine follows no repository,
-  # and so installs no update of its doorway.
-  printf '%s\n' '{{ note_repository_not_followed }}'
+elif [ "$_dw_is_entry_written" = 1 ]; then
+  _dw_entry_read_status=0
+  _dw_read_repository || _dw_entry_read_status=$?
+  # A read that was ended says no more against the entry than a repository
+  # apt passed over.
+  case "$_dw_entry_read_status" in
+    0|124) ;;
+    *)
+      _dw_distrust_repository
+      printf '%s\n' "the doorway's repository at $_dw_repository_url holds no index apt accepts, so apt was not given it" >&2
+      # Says to whatever sent this script that the machine follows no
+      # repository, and so installs no update of its doorway.
+      printf '%s\n' '{{ note_repository_not_followed }}'
+      ;;
+  esac
 fi
 if [ "$_dw_is_install_wanted" = 0 ]; then
   printf '%s\n' '{{ outcome_done }}'

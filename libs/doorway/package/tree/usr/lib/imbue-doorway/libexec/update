@@ -46,10 +46,27 @@ DW_PACKAGE='{{ package_name }}'
 # How long dpkg's lock and the one on apt's lists are waited for, so that a run
 # that meets the machine's own unattended upgrade waits for it.
 : "${DW_UPDATE_DPKG_LOCK_SECONDS:=120}"
-# How long the read of the machine's own sources, and the download of what the
-# doorway depends on, are each given. The workspace's update waits ten minutes
-# for a run, and neither is the doorway's own to wait longer for.
+# How long the read of the doorway's index, the read of the machine's own
+# sources and the download of what the doorway depends on are each given.
 : "${DW_UPDATE_NETWORK_SECONDS:=120}"
+# The workspace's update waits ten minutes for a run, and the doorway calls a
+# run stalled after as long. So a run's waits come to less in all: the time
+# it has to start the doorway's install by, the wait for a doorway to come up,
+# which a run that goes back makes twice, and the wait of the install that
+# goes back. What dpkg itself takes to install is held to nothing, since an
+# install that is ended part of the way leaves a package half installed.
+#
+# How long a run has, from its start, to have everything ready for the
+# doorway's own install: its index read, the previous package kept, what it
+# depends on installed and its package downloaded. What reads or downloads is
+# ended when that time is up.
+: "${DW_UPDATE_PREPARE_SECONDS:=300}"
+# How long after its start a run still waits for dpkg's lock to install the
+# doorway.
+: "${DW_UPDATE_INSTALL_BY_SECONDS:=420}"
+# How long the install that puts the previous package back waits for dpkg's
+# lock at the least, however late in the run it comes.
+: "${DW_UPDATE_ROLLBACK_LOCK_SECONDS:=30}"
 : "${DW_UPDATE_POLL_SECONDS:=1}"
 
 DW_STATE_FILE="$DW_UPDATE_STATE_DIR/state.json"
@@ -252,29 +269,82 @@ dw_is_newer() {
   "$DW_UPDATE_DPKG" --compare-versions "$1" gt "$2"
 }
 
-# apt and dpkg are run without this program's lock, which anything an install
-# starts would hold on to. apt gives dpkg no terminal: on one, dpkg draws its
-# progress over and over into the log a failure's reason is read from.
-dw_apt_get() {
-  "$DW_UPDATE_APT_GET" -o "DPkg::Lock::Timeout=$DW_UPDATE_DPKG_LOCK_SECONDS" -o Dpkg::Use-Pty=0 "$@" 9>&-
+# The seconds left of the $1 a run has from its start, and none once they are up.
+dw_seconds_left_of() {
+  _dw_left=$(( DW_STARTED_SECONDS + $1 - $(date +%s) ))
+  [ "$_dw_left" -gt 0 ] || _dw_left=0
+  printf '%s' "$_dw_left"
 }
 
-# apt, ended after $1 seconds. Only for what reads or downloads and changes no
-# package, which an end part of the way leaves nothing of. timeout runs a
-# program, and no function of this one.
-dw_apt_get_for() {
-  _dw_seconds="$1"
+dw_smaller_of() {
+  if [ "$1" -lt "$2" ]; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$2"
+  fi
+}
+
+# How long dpkg's lock is waited for by what gets a run ready for the doorway's
+# own install, by that install, and by the one that puts the previous package
+# back.
+dw_prepare_lock_seconds() {
+  dw_smaller_of "$DW_UPDATE_DPKG_LOCK_SECONDS" "$(dw_seconds_left_of "$DW_UPDATE_PREPARE_SECONDS")"
+}
+
+dw_install_lock_seconds() {
+  dw_smaller_of "$DW_UPDATE_DPKG_LOCK_SECONDS" "$(dw_seconds_left_of "$DW_UPDATE_INSTALL_BY_SECONDS")"
+}
+
+dw_rollback_lock_seconds() {
+  _dw_rollback_lock="$(dw_install_lock_seconds)"
+  [ "$_dw_rollback_lock" -ge "$DW_UPDATE_ROLLBACK_LOCK_SECONDS" ] || _dw_rollback_lock="$DW_UPDATE_ROLLBACK_LOCK_SECONDS"
+  printf '%s' "$_dw_rollback_lock"
+}
+
+# apt, waiting $1 seconds for dpkg's lock. apt and dpkg are run without this
+# program's lock, which anything an install starts would hold on to. apt gives
+# dpkg no terminal: on one, dpkg draws its progress over and over into the log
+# a failure's reason is read from.
+dw_apt_get_waiting() {
+  _dw_lock_seconds="$1"
   shift
+  "$DW_UPDATE_APT_GET" -o "DPkg::Lock::Timeout=$_dw_lock_seconds" -o Dpkg::Use-Pty=0 "$@" 9>&-
+}
+
+# apt, ended after $1 seconds, or sooner when the run's time to get ready is
+# up, and not run at all once it is. Only for what reads or downloads and
+# changes no package, which an end part of the way leaves nothing of. timeout
+# runs a program, and no function of this one, and reads a time of zero as no
+# limit.
+dw_apt_get_for() {
+  _dw_seconds="$(dw_smaller_of "$1" "$(dw_seconds_left_of "$DW_UPDATE_PREPARE_SECONDS")")"
+  shift
+  if [ "$_dw_seconds" -le 0 ]; then
+    printf '%s\n' "apt was not run: the run's time to get ready for the install was up"
+    return 124
+  fi
   "$DW_UPDATE_TIMEOUT" "$_dw_seconds" "$DW_UPDATE_APT_GET" \
     -o "DPkg::Lock::Timeout=$DW_UPDATE_DPKG_LOCK_SECONDS" -o Dpkg::Use-Pty=0 "$@" 9>&-
+  _dw_for_status=$?
+  if [ "$_dw_for_status" = 124 ]; then
+    printf '%s\n' "apt was ended after $_dw_seconds seconds, which is the time it had"
+  fi
+  return "$_dw_for_status"
 }
 
 # apt over the doorway's entry as its only source and the doorway's own lists
 # directory, which is where the entry's index is read to and the one place the
 # doorway's package is resolved from. No cache is kept of it, which would be a
-# cache of the machine's packages without the rest of them.
+# cache of the machine's packages without the rest of them. $1 is what runs
+# apt, and $2 the seconds it is given: dw_apt_get_for, which reads or downloads
+# for that long at most, or dw_apt_get_waiting, which installs and waits that
+# long for dpkg's lock.
 dw_apt_get_scoped() {
-  dw_apt_get -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
+  _dw_scoped_apt_get="$1"
+  _dw_scoped_seconds="$2"
+  shift 2
+  "$_dw_scoped_apt_get" "$_dw_scoped_seconds" \
+    -o "Dir::Etc::sourcelist=$DW_UPDATE_SOURCES_FILE" -o Dir::Etc::sourceparts=- \
     -o "Dir::State::lists=$DW_UPDATE_APT_LISTS_DIR" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= "$@"
 }
 
@@ -304,7 +374,7 @@ dw_failure_reason() {
     -e 'unexpected size' "$DW_COMMAND_OUTPUT_FILE"; then
     printf '%s' REPOSITORY_REFUSED
   elif grep -q -e 'Failed to fetch' -e 'Could not resolve' -e 'Could not connect' -e 'Temporary failure' \
-    -e 'timed out' -e 'does not have a Release file' "$DW_COMMAND_OUTPUT_FILE"; then
+    -e 'timed out' -e 'does not have a Release file' -e '^apt was ended after ' "$DW_COMMAND_OUTPUT_FILE"; then
     printf '%s' REPOSITORY_NOT_REACHED
   else
     printf '%s' "$1"
@@ -336,9 +406,10 @@ dw_index_versions() {
 
 # Run the read of apt's lists that the arguments are, with its output kept.
 # apt waits for dpkg's lock and for no other: a read that meets another over
-# the lists is made again for as long as apt would wait for dpkg's.
+# the lists is made again for as long as apt would wait for dpkg's, and no
+# longer than the run has to get ready.
 dw_read_lists() {
-  _dw_deadline=$(( $(date +%s) + DW_UPDATE_DPKG_LOCK_SECONDS ))
+  _dw_deadline=$(( $(date +%s) + $(dw_prepare_lock_seconds) ))
   while :; do
     if dw_run_kept "$@"; then
       return 0
@@ -353,8 +424,8 @@ dw_read_lists() {
 # apt removes from that directory what the read did not fetch, so it holds the
 # entry's index alone, of the suite the entry names now.
 dw_read_index() {
-  dw_read_lists dw_apt_get_scoped update -o APT::Update::Error-Mode=any \
-    -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+  dw_read_lists dw_apt_get_scoped dw_apt_get_for "$DW_UPDATE_NETWORK_SECONDS" update \
+    -o APT::Update::Error-Mode=any -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
 }
 
 # The suite the index that was read names, from the one InRelease file of the
@@ -452,10 +523,11 @@ dw_finish() {
 }
 
 # Finish whatever dpkg was left in the middle of. dpkg waits for no lock
-# itself, so it is asked again for as long as apt would wait for one. It names
-# whatever holds the lock, in words that changed between its versions.
+# itself, so it is asked again for as long as apt would wait for one, and no
+# longer than the run has to get ready. It names whatever holds the lock, in
+# words that changed between its versions.
 dw_configure_pending() {
-  _dw_deadline=$(( $(date +%s) + DW_UPDATE_DPKG_LOCK_SECONDS ))
+  _dw_deadline=$(( $(date +%s) + $(dw_prepare_lock_seconds) ))
   while :; do
     if dw_run_kept dw_dpkg_configure; then
       return 0
@@ -467,7 +539,8 @@ dw_configure_pending() {
 }
 
 dw_download_installed() {
-  (cd "$DW_PREVIOUS_FETCH_DIR" && dw_apt_get_scoped download "$DW_PACKAGE=$R_FROM")
+  (cd "$DW_PREVIOUS_FETCH_DIR" \
+    && dw_apt_get_scoped dw_apt_get_for "$DW_UPDATE_PREPARE_SECONDS" download "$DW_PACKAGE=$R_FROM")
 }
 
 # Keep the package that is installed now as previous.deb, fetched from the
@@ -562,7 +635,8 @@ dw_install_dependencies() {
   fi
   [ -n "$_dw_dependencies" ] || return 0
   dw_refresh_machine_lists
-  if ! dw_run_kept dw_apt_get satisfy -s --no-install-recommends -- "$_dw_dependencies"; then
+  if ! dw_run_kept dw_apt_get_waiting "$(dw_prepare_lock_seconds)" satisfy -s --no-install-recommends \
+    -- "$_dw_dependencies"; then
     dw_note "the machine's sources do not offer what $R_TARGET depends on ($_dw_dependencies), so nothing is installed"
     dw_finish FAILED INSTALL_FAILED
   fi
@@ -584,7 +658,8 @@ dw_install_dependencies() {
   # dpkg has no terminal to ask at, and fails an upgrade at the question of a
   # configuration file the machine changed. It is told to keep such a file,
   # and to take the package's own where the machine changed nothing.
-  if ! dw_run_kept dw_apt_get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+  if ! dw_run_kept dw_apt_get_waiting "$(dw_prepare_lock_seconds)" \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
     satisfy -y --no-install-recommends -- "$_dw_dependencies"; then
     dw_note "what $R_TARGET depends on could not be installed, and the doorway is as it was"
     dw_finish FAILED INSTALL_FAILED
@@ -600,7 +675,7 @@ dw_install_dependencies() {
 # what an unpack of the newer one leaves when it is cut short: without it apt
 # takes the version for installed and does nothing.
 dw_install_previous() {
-  dw_apt_get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+  dw_apt_get_waiting "$(dw_rollback_lock_seconds)" -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
     -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
     install -y --allow-downgrades --reinstall "$DW_PREVIOUS_PACKAGE"
 }
@@ -654,6 +729,7 @@ dw_run() {
     dw_note 'an update is under way, so this start does nothing'
     exit 0
   fi
+  DW_STARTED_SECONDS="$(date +%s)"
 
   dw_load_state
   _dw_request="DOORWAY_UPDATE_CHANNEL=$_dw_channel
@@ -738,10 +814,11 @@ DOORWAY_UPDATE_VERSION=$_dw_version"
   # apt resolves the doorway from the index that was read, before it downloads
   # the package as before it installs it, and finds what it depends on
   # installed.
-  if ! dw_run_kept dw_apt_get_scoped install -y --download-only "$DW_PACKAGE=$R_TARGET"; then
+  if ! dw_run_kept dw_apt_get_scoped dw_apt_get_for "$DW_UPDATE_PREPARE_SECONDS" install -y --download-only \
+    "$DW_PACKAGE=$R_TARGET"; then
     dw_finish FAILED "$(dw_failure_reason INSTALL_FAILED)"
   fi
-  if ! dw_apt_get_scoped install -y "$DW_PACKAGE=$R_TARGET"; then
+  if ! dw_apt_get_scoped dw_apt_get_waiting "$(dw_install_lock_seconds)" install -y "$DW_PACKAGE=$R_TARGET"; then
     dw_read_installed
     if dw_is_installed_whole "$R_FROM"; then
       dw_note "the install of $R_TARGET failed before it unpacked anything, and $R_FROM is still installed"

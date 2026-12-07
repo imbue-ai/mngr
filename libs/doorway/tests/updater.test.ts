@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { UPDATE_VERSION_PATTERN } from '../src/operations/types.js';
+import { RUN_STALL_MILLISECONDS } from '../src/operations/update.js';
 import {
   PACKAGES_NO_PLAN_MAY_REMOVE,
   PLAN_THAT_INSTALLS,
@@ -19,9 +20,10 @@ import {
 import { makeTemporaryDirectory, readRecordedCalls, type UpdaterStateFile } from './support.js';
 
 const STAND_INS_DIRECTORY = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'updater_stand_ins');
-// The updater takes its lock with flock and bounds a read of the machine's sources with timeout, and the
-// stand-in for dpkg has the real one order versions.
+// The updater takes its lock with flock and bounds each read and download with timeout, and the stand-in for
+// dpkg has the real one order versions.
 const CAN_RUN_UPDATER = isProgramAvailable('flock') && isProgramAvailable('dpkg') && isProgramAvailable('timeout');
+const REAL_DATE = execFileSync('sh', ['-c', 'command -v date']).toString('utf-8').trim();
 const TIME_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 const POLL_MILLISECONDS = 20;
 const WAIT_MILLISECONDS = 15_000;
@@ -115,6 +117,15 @@ function untell(machine: Machine, name: string): void {
   rmSync(join(machine.scenarioDirectory, name), { force: true });
 }
 
+/**
+ * Have the updater's clock stand at the second given, so that the time a run has left at a step does not
+ * depend on how fast it got there. A clock that stands never reaches the end of a wait, so only for a run
+ * that ends without one. Moved only while the run is held at a step, when nothing reads it.
+ */
+function stopClockAt(machine: Machine, second: number): void {
+  tell(machine, 'clock-seconds', `${String(second)}\n`);
+}
+
 interface Request {
   readonly channel?: string;
   readonly version?: string;
@@ -182,6 +193,7 @@ function startUpdater(
         PATH: `${join(machine.root, 'bin')}:${process.env['PATH'] ?? ''}`,
         DW_TEST_ROOT: machine.root,
         DW_TEST_REAL_DPKG: execFileSync('sh', ['-c', 'command -v dpkg']).toString('utf-8').trim(),
+        DW_TEST_REAL_DATE: REAL_DATE,
         DW_UPDATE_STATE_DIR: machine.stateDirectory,
         DW_UPDATE_REQUEST_DIR: machine.requestDirectory,
         DW_UPDATE_HEALTH_FILE: machine.healthFile,
@@ -192,6 +204,7 @@ function startUpdater(
         DW_UPDATE_VERIFY_SECONDS: '1',
         DW_UPDATE_POLL_SECONDS: '0.05',
         DW_UPDATE_DPKG_LOCK_SECONDS: '5',
+        DW_UPDATE_ROLLBACK_LOCK_SECONDS: '5',
         ...(request.channel === undefined ? {} : { DOORWAY_UPDATE_CHANNEL: request.channel }),
         ...(request.version === undefined ? {} : { DOORWAY_UPDATE_VERSION: request.version }),
         ...environment,
@@ -397,6 +410,36 @@ async function runCutShortAt(machine: Machine, step: string, request: Request = 
   expect(cut.signal).toBe('SIGKILL');
   expect(isRunUnfinished(machine)).toBe(true);
 }
+
+describe("the time the updater gives a run's waits", () => {
+  const updater = textOf(readUsualPackage().dataFiles, UPDATER_PATH);
+
+  function secondsOf(name: string): number {
+    const found = new RegExp(`^: "\\$\\{${name}:=([0-9]+)\\}"$`, 'm').exec(updater);
+    if (found === null) {
+      throw new Error(`The updater sets no ${name}.`);
+    }
+    return Number(found[1]);
+  }
+
+  // The workspace's update waits as long for a run as the doorway takes to call one stalled.
+  it('comes to less than the doorway takes to call a run stalled, for a run that goes back too', () => {
+    const untilTheInstall = secondsOf('DW_UPDATE_INSTALL_BY_SECONDS');
+    const forADoorwayToComeUp = secondsOf('DW_UPDATE_VERIFY_SECONDS');
+    const toPutThePreviousPackageBack = secondsOf('DW_UPDATE_ROLLBACK_LOCK_SECONDS');
+
+    expect(untilTheInstall + forADoorwayToComeUp + toPutThePreviousPackageBack + forADoorwayToComeUp).toBeLessThan(
+      RUN_STALL_MILLISECONDS / 1000
+    );
+  });
+
+  it("leaves a run that was ready in time the whole wait for dpkg's lock to install the doorway", () => {
+    expect(secondsOf('DW_UPDATE_PREPARE_SECONDS') + secondsOf('DW_UPDATE_DPKG_LOCK_SECONDS')).toBeLessThanOrEqual(
+      secondsOf('DW_UPDATE_INSTALL_BY_SECONDS')
+    );
+    expect(secondsOf('DW_UPDATE_ROLLBACK_LOCK_SECONDS')).toBeLessThanOrEqual(secondsOf('DW_UPDATE_DPKG_LOCK_SECONDS'));
+  });
+});
 
 describe.skipIf(!CAN_RUN_UPDATER)('the updater of a machine', () => {
   describe('running an update', () => {
@@ -1354,6 +1397,102 @@ describe.skipIf(!CAN_RUN_UPDATER)('the updater of a machine', () => {
       expect(readState(machine)).toMatchObject({ installed_version: '0.3.0', last_run: { outcome: 'UPDATED' } });
       expect(readdirSync(machine.archivesDirectory)).toEqual([]);
       expect(readdirSync(machine.stateDirectory).sort()).toEqual(['last.log', 'lock', 'previous.deb', 'state.json']);
+    });
+  });
+
+  describe('holding a run to the time it has', () => {
+    const THE_START = 1_000_000;
+
+    it.each([
+      { what: 'the read of the index', step: 'update', steps: ['configure', 'read'] },
+      { what: 'the download of the package to go back to', step: 'download', steps: STEPS_TO_THE_WAY_BACK },
+      { what: "the download of the doorway's package", step: 'download-only', steps: [...STEPS_TO_THE_PLAN, 'fetch 0.3.0'] },
+    ])('ends $what once the time to get ready is up, and fails with the doorway as it was', async ({ step, steps }) => {
+      const machine = makeMachine();
+      tell(machine, `hold-at-${step}`);
+      // The step that is held is reached with the whole of the two seconds the run has.
+      stopClockAt(machine, THE_START);
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT, { DW_UPDATE_PREPARE_SECONDS: '2' });
+
+      expect(exit.status).toBe(1);
+      expect(stepsOf(readCalls(machine))).toEqual(steps);
+      expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
+      expect(readHealth(machine)).toBe('0.2.0 SERVING -\n');
+      expect(readState(machine)).toMatchObject({
+        installed_version: '0.2.0',
+        activity: 'IDLE',
+        last_run: { target_version: '0.3.0', outcome: 'FAILED', reason: 'REPOSITORY_NOT_REACHED' },
+      });
+      expect(isRunUnfinished(machine)).toBe(false);
+      expect(readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8')).toContain('apt was ended after 2 seconds');
+    });
+
+    it('downloads and installs nothing for the doorway to depend on once the time to get ready is up', async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+      tell(machine, 'hold-at-dependencies-plan');
+      stopClockAt(machine, THE_START);
+
+      const updater = startUpdater(machine, 'run', UPDATE_TO_NEXT, { DW_UPDATE_PREPARE_SECONDS: '60' });
+      await waitUntil(
+        () => existsSync(join(machine.scenarioDirectory, 'holding-at-dependencies-plan')),
+        'the run to plan what the doorway depends on'
+      );
+      // The time is up while apt makes its plan, which reads nothing.
+      stopClockAt(machine, THE_START + 60);
+      untell(machine, 'hold-at-dependencies-plan');
+      const exit = await updater.exited;
+
+      expect(exit.status).toBe(1);
+      expect(stepsOf(readCalls(machine))).toEqual(STEPS_TO_THE_PLAN);
+      expect(existsSync(join(machine.root, 'dependencies-installed'))).toBe(false);
+      expect(readInstalled(machine)).toBe('ii \n0.2.0\n');
+      expect(readState(machine)).toMatchObject({
+        installed_version: '0.2.0',
+        last_run: { outcome: 'FAILED', reason: 'INSTALL_FAILED', is_way_back_kept: true },
+      });
+      expect(readFileSync(join(machine.stateDirectory, 'last.log'), 'utf-8')).toContain('apt was not run');
+    });
+
+    it("waits for dpkg's lock no longer than the run has left to get ready, to install what the doorway depends on", async () => {
+      const machine = makeMachine();
+      tell(machine, 'dependencies-plan', PLAN_THAT_INSTALLS);
+      // Each step is reached with the whole of the thirty seconds the run has.
+      stopClockAt(machine, THE_START);
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT, {
+        DW_UPDATE_DPKG_LOCK_SECONDS: '60',
+        DW_UPDATE_PREPARE_SECONDS: '30',
+      });
+
+      expect(exit.status).toBe(0);
+      const calls = readCalls(machine);
+      const steps = stepsOf(calls);
+      expect(calls[steps.indexOf('install dependencies')]).toMatch(/^apt-get -o DPkg::Lock::Timeout=30 /);
+      // The install of the doorway has longer, and waits for as long as apt waits for the lock.
+      expect(calls[steps.indexOf('install 0.3.0')]).toMatch(/^apt-get -o DPkg::Lock::Timeout=60 /);
+      expect(readState(machine)).toMatchObject({ installed_version: '0.3.0', last_run: { outcome: 'UPDATED' } });
+    });
+
+    it("waits for dpkg's lock no longer than the run has left to install the doorway by, and still waits for it to put the previous package back", async () => {
+      // The doorway of 0.3.0 never says it is up, so the run goes back.
+      const machine = makeMachine({ healthAfter: { '0.2.0': '0.2.0 SERVING -' } });
+
+      const exit = await runUpdater(machine, 'run', UPDATE_TO_NEXT, {
+        DW_UPDATE_INSTALL_BY_SECONDS: '0',
+        DW_UPDATE_ROLLBACK_LOCK_SECONDS: '3',
+      });
+
+      expect(exit.status).toBe(1);
+      const calls = readCalls(machine);
+      expect(stepsOf(calls)).toEqual([...UPDATED_STEPS, 'put back']);
+      expect(calls.at(-2)).toMatch(/^apt-get -o DPkg::Lock::Timeout=0 .* install -y imbue-doorway=0\.3\.0$/);
+      expect(calls.at(-1)).toMatch(/^apt-get -o DPkg::Lock::Timeout=3 .* install -y --allow-downgrades --reinstall \//);
+      expect(readState(machine)).toMatchObject({
+        installed_version: '0.2.0',
+        last_run: { outcome: 'ROLLED_BACK', reason: 'NOT_SERVING_AFTER_INSTALL' },
+      });
     });
   });
 

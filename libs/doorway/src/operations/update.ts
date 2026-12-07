@@ -39,7 +39,7 @@ const RUN_REQUEST_FILENAME = 'request.env';
 const LOG_TAIL_LIMIT_BYTES = 8 * 1024;
 const MILLISECONDS_PER_MINUTE = 60_000;
 /** How long after it was started, or last taken up, a run that is still unfinished reads as stalled. */
-const RUN_STALL_MILLISECONDS = 10 * MILLISECONDS_PER_MINUTE;
+export const RUN_STALL_MILLISECONDS = 10 * MILLISECONDS_PER_MINUTE;
 /** How long a run whose unit was started is shown as under way before the updater's state names it. */
 const START_SHOWN_MILLISECONDS = 2 * MILLISECONDS_PER_MINUTE;
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stands in for date under the updater's tests. A scenario may say what second it is, which is what the
+# updater counts a run's time by, so that a test of that time does not depend on how fast the run gets
+# to a step. The real date answers anything else.
+root="${DW_TEST_ROOT:?}"
+if [ "$*" = '+%s' ] && [ -e "$root/scenario/clock-seconds" ]; then
+  cat "$root/scenario/clock-seconds"
+  exit 0
+fi
+exec "${DW_TEST_REAL_DATE:?}" "$@"

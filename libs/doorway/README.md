@@ -603,6 +603,7 @@ It carries both repositories' public keys, from `package/keys/`, and refuses any
 3. It keeps an entry it has just written only once apt has read the repository through it, and the index that was read is of the suite the entry names.
    An entry whose repository is not there, or whose index the key does not verify, fails every `apt-get update` of the machine, and one whose repository answers another suite's index is not one to update from, so the installer takes such an entry back, with the key when it wrote that too.
    A repository that could not be reached says nothing against the entry, which apt passes over in that state, and the entry stays.
+   So it does where the read was ended before the repository answered.
    A machine left without an entry ends every update it is asked for as `FAILED` with `REPOSITORY_NOT_REACHED`, and is given the entry by the next run of the installer that can read the repository.
    The installer prints `MNGR_LATCHKEY_NOTE=REPOSITORY_NOT_FOLLOWED` when it takes an entry back, so that whatever sent it can say that the machine updates its doorway from nowhere.
 4. With no uploaded package, it does nothing more on a machine that holds a doorway able to update itself, whatever version it was given: that doorway's version is its workspace's update to change.
@@ -628,6 +629,7 @@ Each read of the repository names the doorway's entry as apt's only source, and 
 So it neither waits for nor fails on any other repository of the machine, and touches none of the machine's lists; apt keeps that directory to what the read fetched, so it holds the one `InRelease` the suite check reads `Suite:` from.
 Every apt that lists or installs the doorway's package is given the same entry and directory, with no cache kept of them, which would be a cache of the machine's packages without the rest of them.
 apt waits for no lock on its lists, so the installer makes a read again, for at most two minutes, while another `apt-get update` holds the lock on the lists it reads, and does not take such a read for a repository that is not there.
+Each read is ended after two minutes, so a source that does not answer costs the install that long and not all the time its sender waits for it.
 
 ### The updater
 
@@ -686,6 +688,18 @@ The updater takes one lock, so a second start of a run does nothing while one is
 apt waits for dpkg's lock for two minutes, so a run that meets the machine's own unattended upgrade waits for it.
 apt waits for no lock on its lists, so a run reads the index again, for as long, while another `apt-get update` holds the lock on the lists it reads.
 A run that ends removes the doorway's packages from apt's archive directory (`/var/cache/apt/archives`), where apt would otherwise keep each one it downloaded for good, and the installer does the same after its install.
+
+A run's waits come to less in all than ten minutes, which is how long the workspace's update waits for a run and when the doorway calls one stalled.
+The times below count from when the updater starts, for a run that is taken up again as for a new one.
+
+- A run has five minutes to have everything ready for the doorway's own install: its index read, the previous package kept, what the doorway depends on installed, and the doorway's package downloaded.
+  Each read and download is ended when that time is up, a wait for a lock ends with it, and a read or download that would start after it is not made.
+  The run then ends as `FAILED` with the doorway as it was: with `REPOSITORY_NOT_REACHED` where the doorway's index or one of its packages was being fetched, and with `INSTALL_FAILED` otherwise.
+- The install of the doorway waits for dpkg's lock until seven minutes after the start at the latest.
+- A doorway is given sixty seconds to come up, and the install that puts the previous package back waits for the lock for thirty seconds at the least, however late it comes.
+
+What dpkg itself takes to install a package is held to nothing, since an install that is ended part of the way leaves a package half installed.
+The updater's unit ends a run that hangs after thirty minutes.
 
 ## Latchkey
 

@@ -65,7 +65,8 @@ const REAL_DPKG = HAS_DPKG ? execFileSync('sh', ['-c', 'command -v dpkg']).toStr
  * to give the doorway what it depends on, and nothing where no file says or once that was done. apt-cache
  * lists the versions a file names, as the index of the repository would, and shows what the package of one of
  * them depends on, as dpkg-deb shows it of a package that was uploaded. flock finds the updater's lock held
- * while a file says an update is under way.
+ * while a file says an update is under way. timeout runs the program it is given, and ends a read, as the real
+ * one does when the time it was given is up, where a file says the source that is read does not answer.
  */
 const STAND_INS: Readonly<Record<string, string>> = {
   'apt-cache': `
@@ -270,6 +271,19 @@ if [ "$1" = is-active ]; then
   exit
 fi
 `,
+  timeout: `
+shift
+case " $* " in
+  *" -o Dir::State::lists="*) unanswered="$root/repository-does-not-answer" ;;
+  *) unanswered="$root/machine-lists-do-not-answer" ;;
+esac
+if [ -e "$unanswered" ]; then
+  # The read was under way when its time was up.
+  printf '%s\\n' "$*" >> "$root/calls"
+  exit 124
+fi
+exec "$@"
+`,
 };
 
 interface Machine {
@@ -345,7 +359,7 @@ function readCalls(machine: Machine): readonly string[] {
 /** What the installer ran that changes the machine, in order. */
 function readChanges(machine: Machine): readonly string[] {
   return readCalls(machine).filter(
-    (call) => !/^(dpkg-query|dpkg-deb|apt-cache|dpkg --compare-versions|flock) /.test(call)
+    (call) => !/^(dpkg-query|dpkg-deb|apt-cache|dpkg --compare-versions|flock|timeout) /.test(call)
   );
 }
 
@@ -538,18 +552,24 @@ describe('the installer of a machine', () => {
       expect(readTrusted(machine)).toEqual([]);
     });
 
-    it('keeps the entry it wrote beside an uploaded package where the repository could not be reached, which apt passes over', () => {
-      const machine = makeMachine();
-      writeFileSync(join(machine.root, 'repository-is-unreachable'), '');
-      const localPackage = uploadPackage(machine);
-
-      const result = runInstaller(machine, { localPackage });
-
-      expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
+    it.each([
       // A read that fetched nothing has no index to hold to the entry's suite.
-      expect(result.stderr).toContain('fetched no index');
-      expect(readTrusted(machine)).toEqual([APT_SOURCES_FILE, RELEASE_KEYRING_FILE]);
-    });
+      { failure: 'repository-is-unreachable', said: 'fetched no index' },
+      { failure: 'repository-does-not-answer', said: 'was ended before the repository answered' },
+    ])(
+      'keeps the entry it wrote beside an uploaded package where the repository could not be reached, which apt passes over ($failure)',
+      ({ failure, said }) => {
+        const machine = makeMachine();
+        writeFileSync(join(machine.root, failure), '');
+        const localPackage = uploadPackage(machine);
+
+        const result = runInstaller(machine, { localPackage });
+
+        expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
+        expect(result.stderr).toContain(said);
+        expect(readTrusted(machine)).toEqual([APT_SOURCES_FILE, RELEASE_KEYRING_FILE]);
+      }
+    );
 
     it("reads the repository again, and keeps the entry it wrote, when another apt holds the lock on the machine's lists", () => {
       const machine = makeMachine();
@@ -652,16 +672,19 @@ describe('the installer of a machine', () => {
       expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), FINISH_PENDING, INSTALL_FROM_REPOSITORY(machine)]);
     });
 
-    it("goes on with the lists the machine holds when one of its own sources cannot be read", () => {
-      const machine = makeMachine();
-      writeFileSync(join(machine.root, 'machine-lists-cannot-be-read'), '');
+    it.each(['machine-lists-cannot-be-read', 'machine-lists-do-not-answer'])(
+      'goes on with the lists the machine holds when one of its own sources cannot be read (%s)',
+      (failure) => {
+        const machine = makeMachine();
+        writeFileSync(join(machine.root, failure), '');
 
-      const result = runInstaller(machine);
+        const result = runInstaller(machine);
 
-      expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
-      expect(result.stderr).toContain("the machine's own package lists could not all be read");
-      expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_FROM_REPOSITORY(machine)]);
-    });
+        expect(result).toMatchObject({ status: 0, stdout: OUTCOME_DONE });
+        expect(result.stderr).toContain("the machine's own package lists could not all be read");
+        expect(readChanges(machine)).toEqual([SCOPED_UPDATE(machine), ...BEFORE_AN_INSTALL, INSTALL_FROM_REPOSITORY(machine)]);
+      }
+    );
 
     it("installs nothing, and removes what was uploaded, when the machine's sources do not offer what the doorway depends on", () => {
       const machine = makeMachine();
@@ -853,7 +876,18 @@ describe('the installer of a machine', () => {
       expect(readFileSync(join(machine.root, RELEASE_KEYRING_FILE), 'utf-8')).toBe(keyOfALaterPackage);
     });
 
-    it.each(['repository-is-missing', 'repository-is-unreachable'])(
+    it("gives each read of apt's lists two minutes", () => {
+      const machine = makeMachine();
+
+      runInstaller(machine);
+
+      expect(readCalls(machine).filter((call) => call.startsWith('timeout '))).toEqual([
+        `timeout 120 ${SCOPED_UPDATE(machine)}`,
+        `timeout 120 ${READ_MACHINE_LISTS}`,
+      ]);
+    });
+
+    it.each(['repository-is-missing', 'repository-is-unreachable', 'repository-does-not-answer'])(
       'fails, with nothing installed and neither the entry nor the key it wrote left behind, when the repository cannot be read (%s)',
       (failure) => {
         const machine = makeMachine();
