@@ -4,6 +4,24 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07
+
+The agent capability table in the agent capabilities docs lists antigravity's `waiting_reason_field` as supported. An antigravity agent reports `PERMISSIONS` while its confirmation dialog is open, and `END_OF_TURN` once its turn ends.
+
+`mngr message --help` and its doc no longer list codex among the TUI agents whose delivery a turn marker confirms.
+
+Removed three unused read methods from the plugin interfaces: `OnlineHostInterface.get_idle_seconds`, `OnlineHostInterface.get_reported_activity_content` and `AgentInterface.get_reported_activity_record`. Nothing in mngr or its plugins called them; idle time is read from activity file mtimes (`get_reported_activity_time`), which stays.
+
+The idle-detection doc now says that only claude and grok agents (except `headless_claude`) write the `agent` activity clock, while a turn is open or a recent background task is recorded, rather than most agents whenever they produce output. Its idle-mode table column and section heading say "Agent Activity" instead of "Agent Output".
+
+The flaky-mark comments on the release tests `test_tips_xargs_parallel_exec` and `test_create_modal_idle_timeout_60` no longer call Modal's not-found for a just-deployed snapshot endpoint a transient: its cause is not established. They say what mngr does about it (deploys again and logs what the deploy printed). The marks stay.
+
+An agent's idle seconds (the `idle_seconds` field and the CEL `idle` field) come from one function, `compute_idle_seconds`, instead of three copies; the values are unchanged. `compute_idle_seconds` and `seconds_since` move from `imbue.mngr.hosts.common` to `imbue.mngr.utils.activity_time`, so a plugin importing them must use the new module.
+
+The shared mngr test fixtures now reset loguru to its default handler after each test. A test that ran an mngr command in-process used to leave mngr's console log handler installed for the rest of the pytest process, so a later test that read a `CliRunner` result could find a stray log line (for example the imbue_cloud token-refresh line) ahead of the JSON it expected.
+
+`mngr start` (and `mngr start --restart`) now waits for each agent it started to be ready, the same readiness wait `mngr upgrade` makes after a restart, so an agent whose program dies at launch is no longer reported as started. An agent that is not ready in time is left as it is, reported on its own line with its harness's reason and under `failed_agents` in `--format json`/`jsonl`, and the command exits 1; the other agents are still started and waited for. Agent types with no readiness signal, such as `command`, start as before.
+
 ## 2026-12-06
 
 The release test `test_tips_xargs_parallel_exec` carries the flaky mark: its first step creates a Modal host, and that create fails now and then when Modal answers not-found for the snapshot endpoint it has just deployed, past the post-deploy lookup's retries (seen on the Imbue Studio 0.11.0 cut, and in sibling tests on the 0.10.6 and 0.10.7 cuts).

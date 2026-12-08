@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07
+
+Imports `compute_idle_seconds` from its new home, `imbue.mngr.utils.activity_time`.
+
 ## 2026-12-06
 
 - `mngr list` recognizes an agent on Imbue Cloud hosts whose process name starts with one of its class's alternate name prefixes (e.g. grok's `agent-host-2.0.`).

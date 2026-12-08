@@ -17,6 +17,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The `STATE` column shows mngr's published state as `<state> [<age>] [· <reason>]` (e.g. `WAITING 6h · FAILED rate_limit`), configurable via `state_cell_parts`, `[plugins.kanpan.state_colors]` and `[plugins.kanpan.state_age_colors]` (256-color values like `h40` supported). Defaults ship as a packaged TOML file printed by `mngr kanpan --print-default-settings`; `--format json` gains `turn_end`, `waiting_reason`, `background_tasks`, `host_state` and `cells.state`.
 - Changed: `enter` on a running local agent runs `tmux attach` directly, attaching in tens of milliseconds instead of one to two seconds; stopped and remote agents, and any custom connect configuration, still go through `mngr connect`.
 - Changed: The `mngr connect`, `transcript` and `message` commands the board runs address the agent as `<agent_id>@<host_id>.<provider>`, looking it up on that one host.
+- Changed: An antigravity agent held on a tool confirmation dialog shows `WAITING · PERMISSIONS` on the board.
 
 ### Fixed
 

@@ -49,6 +49,12 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Processes that watch a parent or named process (`mngr forward`, `mngr latchkey forward`, `mngr observe`, `mngr event`, `mngr wait`) exit promptly instead of taking up to three seconds.
 - Changed: Files uploaded by a remote create travel in one transfer per destination directory, so uploads to unrelated directories no longer leave `/` with a staging directory's permissions.
 - Changed: `mngr create` records an `agent_started` activity event once a new agent is up (before an interactive agent's initial message), so a running `mngr observe` replaces a stale `STOPPED`, `DONE` or `REPLACED` state within moments instead of at the next five-minute snapshot.
+- Changed: `mngr start` (and `--restart`) waits for each started agent to be ready; an agent not ready in time is reported with its harness's reason (and under `failed_agents` in JSON/JSONL output) and the command exits 1, while other agents still start. Agent types without a readiness signal (e.g. `command`) are unaffected.
+- Changed: `compute_idle_seconds` and `seconds_since` move from `imbue.mngr.hosts.common` to `imbue.mngr.utils.activity_time`; idle seconds (`idle_seconds`, CEL `idle`) now come from this one function, with unchanged values.
+
+### Removed
+
+- Removed: Unused plugin-interface methods `OnlineHostInterface.get_idle_seconds`, `OnlineHostInterface.get_reported_activity_content` and `AgentInterface.get_reported_activity_record`; `get_reported_activity_time` remains.
 
 ### Fixed
 

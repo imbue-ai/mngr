@@ -39,6 +39,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Hooks recognize the main Claude Code process when `ps` lists it by path (macOS), so a second claude started in the work dir can no longer overwrite the agent's session and activity markers; existing agents need `mngr upgrade`.
 - Fixed: The response stream (`streaming_snapshot_interval_seconds`) no longer re-sends the previous turn's reply at the start of a new turn.
 - Fixed: Streamed reply text is closer to what Claude wrote: bare URLs are not turned into `[url](url)`, wrapped table cells stay whole, and leading `●` lines, the spinner and queued tool calls such as `Skill(name)` are no longer misread.
+- Fixed: Pressing Esc during a turn the agent started itself (e.g. a background task's completion notice), before its first reply, no longer leaves the agent `RUNNING` until its next message; existing agents pick up the fix with `mngr upgrade`.
 
 ## [v0.3.1] - 2026-10-28
 

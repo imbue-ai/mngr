@@ -1,1 +1,0 @@
-Removed three unused read methods from the plugin interfaces: `OnlineHostInterface.get_idle_seconds`, `OnlineHostInterface.get_reported_activity_content` and `AgentInterface.get_reported_activity_record`. Nothing in mngr or its plugins called them; idle time is read from activity file mtimes (`get_reported_activity_time`), which stays.

@@ -23,6 +23,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Fixed
 
 - Fixed: Commands no longer hang when Modal stops answering a state-volume read, listing, removal or write; stalled attempts are cancelled and retried. Modal SDK pinned at 1.6.1.
+- Fixed: `mngr create` on Modal no longer fails immediately when a just-deployed snapshot endpoint answers not-found; it retries within the existing 300-second deploy budget, and the final `ModalDeployedFunctionNotFoundMngrError` includes the deploy output, app id and same-named apps.
 
 ## [v0.3.1] - 2026-10-28
 

@@ -1,3 +1,0 @@
-A grok agent's transcript now has the result of each tool call grok runs in its top-level session: an observation record right after the step that made the call, from grok's `PostToolUse` and `PostToolUseFailure` hooks. Its `content` is the result's text, such as a `Shell` command's output and exit code, and its `extra` holds `is_error`, `is_truncated`, `duration_ms` and a command's `exit_code`. A user step is timed when its prompt was submitted, not when mngr read it.
-
-The `Task` call that starts a subagent links to it by the session id grok reports in that call's result, so two subagents started together are told apart, and a call made through `CallDynamicTool` appears as the tool it names, as grok's own models call `Task` and `AwaitShell`.

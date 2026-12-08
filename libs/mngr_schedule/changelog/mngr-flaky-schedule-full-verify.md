@@ -1,1 +1,0 @@
-The release test `test_schedule_add_with_full_verification` is marked flaky. Its `mngr schedule add --verify full` against Modal ran past the test's 600-second limit once in the release tests of 2026-12-07 and passed when the same commit was run again; the cause is not established, since a timed-out run keeps none of the command's output.

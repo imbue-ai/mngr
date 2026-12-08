@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07
+
+`mngr create` on Modal no longer fails as soon as the snapshot endpoint it just deployed cannot be looked up. When Modal reports a successful deploy and then keeps answering not-found for the function, the deploy is attempted again inside the existing 300 second deploy budget: the function is adopted if Modal has started answering for it, and deployed again if not.
+
+Why Modal does this is not established, so each such attempt logs a warning, and the error raised once the budget is spent (a `ModalDeployedFunctionNotFoundMngrError`) carries what would explain it: the end of what the deploy printed, the app's id, and which apps in the environment carry the app's name. It still ends with `Failed to look up deployed <function> function after deploy: ...`.
+
+Imports `compute_idle_seconds` from its new home, `imbue.mngr.utils.activity_time`.
+
 ## 2026-12-06
 
 - `mngr list` recognizes an agent on Modal hosts whose process name starts with one of its class's alternate name prefixes (e.g. grok's `agent-host-2.0.`).

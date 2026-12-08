@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07
+
+Pressing Esc in a claude agent's terminal 2 seconds or more into a turn the agent started by itself, such as one delivering a background task's completion notice, and before that turn's first reply, no longer leaves the agent reporting RUNNING until its next message. The interrupt heal in `stream_transcript.sh` read the dequeue that started such a turn as a queued prompt the interrupt was flushing. An existing agent picks up the fix with `mngr upgrade`.
+
 ## 2026-12-03
 
 The approximate response stream (`streaming_snapshot_interval_seconds`) no longer reports an earlier turn's reply: until Claude wrote something in a turn, the stream buffer held the previous turn's reply, and a reader of its deltas got it again. The buffer now holds only the running turn's last reply.

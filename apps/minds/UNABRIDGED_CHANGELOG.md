@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07
+
+The pool-hosts runbook (`docs/deploy/ops/pool-hosts.md`) says the pool-stock Slack card ends with a `cc` line mentioning the Slack members `_POOL_ALERTING_BY_TIER` records for the tier, if any. The box-telemetry reference names `just provision-observability-alerts <instance-ip>` for provisioning the alerting with an activated env.
+
+Alpha moves to Imbue Studio 0.11.2 on mac and Linux: `[channels.alpha]` points at build `261207348a0qg93` (version 0.11.2, `fallback_branch` `minds-v0.11.2`, 100%, mac gated at `minimumSystemVersion` 22.0.0). 0.11.2 is the first release with Imbue Studio on the web and the doorway on every workspace's machine. Beta and stable stay on 0.10.8; the web pins of all three channels are already at `minds-v0.11.2`.
+
+The deployment record of Imbue Studio 0.11.2: `docs/deploy/history/minds-v0.11.2.md` is written, `docs/deploy/next_deploy.md` is reset to the state after the release (its shipped items discharged, with two new items for the beta and stable promotion), and `docs/deploy/ops/app-release.md` gains two corrections: the bundle-lock check is made before the gates are dispatched, with the commands for it, and the template's stamp is made on the release branch when template `main` gained code while the gates ran, so the tag holds the code the gates ran.
+
+The web moves to workspace template `minds-v0.11.2` on every channel: `[web_channels.stable]`, `[web_channels.beta]` and `[web_channels.alpha]` point at `minds-v0.11.2`, so a workspace created from the web leases a pool host baked at that tag, whose machine runs the doorway (14 baked in US-WEST-OR and 14 in US-EAST-VA). All three move together because the connector deployed with this release leases a web create only a host whose bake installed the doorway, which no host at an earlier tag has. The desktop channels are unchanged.
+
 ## 2026-12-06
 
 The latchkey end-to-end release test waits for the doorway's owner socket where it asks for the doorway's status after a forward has moved the machine: a request that lands between the unit starting and the socket opening is read as "not serving yet" and asked again, where it failed the test before.

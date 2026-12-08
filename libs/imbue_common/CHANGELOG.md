@@ -38,6 +38,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Fixed: Error-report log uploads no longer raise `FileNotFoundError` (and file a spurious `Sentry callback raised` event) when a size-rotated log file is renamed away before the upload runs; the missing file is logged and skipped.
 - Fixed: Sentry now treats frames under `imbue` as in-app and stdlib frames as not, so desktop-side Python issues are filed under our code instead of the stdlib; existing issues may regroup.
+- Fixed: The `sentry` extra caps `sentry-sdk` below 3; 3.0.0 removed `_IGNORED_LOGGERS`, so importing `imbue.imbue_common.sentry` failed on fresh resolutions.
 
 ## [v0.1.22] - 2026-10-28
 

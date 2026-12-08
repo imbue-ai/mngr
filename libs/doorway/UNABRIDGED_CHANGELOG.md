@@ -4,6 +4,12 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-07
+
+The doorway's package carries latchkey-curl-shims v0.8.1 (was v0.7.1). Its curl router reads the config file latchkey hands curl (`curl --config /dev/fd/3`), so a request marked `X-Imbue-Impersonate` gets Chrome impersonation and a desktop route is followed, where v0.7.1 sent every request to the system curl. Its `curl-impersonate` is built from upstream v2.3.3 (curl 8.23.0, brotli 1.2.1), which fixes published vulnerabilities in the bundled libraries.
+
+The doorway's version is 0.1.1, the release that carries latchkey-curl-shims v0.8.1 to machines that run the doorway.
+
 ## 2026-12-06
 
 The installer writes a machine the address of the repository it follows, and the two are no longer one host: `release` stays at `https://apt.imbuepackages.com/doorway/release`, and `dev` is at `https://doorway-dev-repository.imbue-backups-dev.workers.dev/doorway/dev`, in the dev tier's Cloudflare account. A development machine that already holds a sources entry keeps the address in it.
