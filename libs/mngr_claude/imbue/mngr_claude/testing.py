@@ -20,10 +20,8 @@ from urllib.parse import urlsplit
 
 import httpx2
 from pydantic import Field
-from pydantic import PrivateAttr
 
 from imbue.imbue_common.frozen_model import FrozenModel
-from imbue.imbue_common.mutable_model import MutableModel
 from imbue.mngr.agents.agent_release_testing import AgentReleaseContext
 from imbue.mngr.agents.agent_release_testing import AgentReleaseProfile
 from imbue.mngr.agents.agent_release_testing import agent_state_dir
@@ -278,35 +276,8 @@ class _RecordedApiRequest(FrozenModel):
     body: bytes = Field(description="The raw request body")
 
 
-def _is_last_message_carrying(body: bytes, token: str) -> bool:
-    """Whether a ``/v1/messages`` request body's last message carries ``token``."""
-    return token in json.dumps(json.loads(body)["messages"][-1])
-
-
-class ApiRequestHold(MutableModel):
-    """Holds each ``/v1/messages`` request whose last message carries ``token`` until the test releases it."""
-
-    token: str = Field(frozen=True, description="The text a request's last message carries to be held")
-    _held: threading.Event = PrivateAttr(default_factory=threading.Event)
-    _released: threading.Event = PrivateAttr(default_factory=threading.Event)
-
-    def hold_if_carrying_token(self, body: bytes) -> None:
-        if _is_last_message_carrying(body, self.token):
-            self._held.set()
-            self._released.wait()
-
-    def wait_until_held(self, timeout: float) -> bool:
-        return self._held.wait(timeout)
-
-    def release(self) -> None:
-        self._released.set()
-
-
 @contextmanager
-def _recording_anthropic_proxy(
-    *,
-    hold: ApiRequestHold | None,
-) -> Generator[tuple[str, list[_RecordedApiRequest]], None, None]:
+def _recording_anthropic_proxy() -> Generator[tuple[str, list[_RecordedApiRequest]], None, None]:
     """Run a local proxy to the Anthropic API that records each request; yield its base URL and the requests."""
     recorded: list[_RecordedApiRequest] = []
 
@@ -316,8 +287,6 @@ def _recording_anthropic_proxy(
         def _relay(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             recorded.append(_RecordedApiRequest(path=self.path, body=body))
-            if hold is not None and urlsplit(self.path).path == _MESSAGES_API_PATH:
-                hold.hold_if_carrying_token(body)
             headers = {k: v for k, v in self.headers.items() if k.lower() not in _UNRELAYED_HEADERS}
             with httpx2.stream(
                 self.command,
@@ -347,17 +316,8 @@ def _recording_anthropic_proxy(
     try:
         yield f"http://127.0.0.1:{server.server_port}", recorded
     finally:
-        if hold is not None:
-            hold.release()
         server.shutdown()
         server.server_close()
-
-
-@contextmanager
-def claude_release_profile_with_request_hold(hold: ApiRequestHold) -> Generator[ClaudeReleaseProfile, None, None]:
-    """Yield a claude release profile whose agent calls the API through a proxy that applies ``hold``."""
-    with _recording_anthropic_proxy(hold=hold) as (base_url, _):
-        yield _ProxiedClaudeReleaseProfile(base_url)
 
 
 def _recorded_messages_request_bodies(recorded: Sequence[_RecordedApiRequest]) -> list[dict[str, Any]]:
@@ -427,16 +387,6 @@ def wait_for_agent_to_stop_running(
         timeout=timeout,
         poll_interval=_TURN_END_POLL_INTERVAL_SECONDS,
     ), failure
-
-
-ACTIVITY_EVENTS_RELPATH: Final[str] = "events/mngr/activity/events.jsonl"
-INTERRUPT_HEAL_ACTIVITY_REASON: Final[str] = "interrupt_heal"
-
-
-def read_activity_events(ctx: AgentReleaseContext) -> list[dict[str, Any]]:
-    """The host's mngr activity events."""
-    events_file = ctx.host_dir / ACTIVITY_EVENTS_RELPATH
-    return read_session_records(events_file) if events_file.exists() else []
 
 
 NOTIFICATION_HOOK_EVENT: Final[str] = "Notification"
@@ -595,7 +545,7 @@ def record_one_proxied_turn(
     The agent runs with ``settings_toml`` appended to its project settings. Returns the turn's
     ``/v1/messages`` request bodies and a ``drift_note`` for ``drift_subject``.
     """
-    with _recording_anthropic_proxy(hold=None) as (base_url, recorded):
+    with _recording_anthropic_proxy() as (base_url, recorded):
         profile = _ProxiedClaudeReleaseProfile(base_url)
         ctx = profile.setup(tmp_path)
         append_project_settings(ctx, settings_toml)

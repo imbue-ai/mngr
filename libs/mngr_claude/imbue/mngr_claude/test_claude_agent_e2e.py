@@ -344,18 +344,6 @@ def test_claude_stop_hook_block_keeps_agent_running_through_its_continuation(tmp
             f"no stop_hook_summary follows the block's feedback record {drift}; "
             "consumer: wait_for_stop_hook.sh has_blocked_stop_hook, which reads the later summary as the turn end"
         )
-        records = read_session_records(session_file)
-        block_summary_index = next(
-            i for i in range(records.index(feedback_record) + 1, len(records)) if is_stop_hook_summary(records[i])
-        )
-        record_before_block_summary = [
-            r for r in records[:block_summary_index] if r.get("type") in ("user", "assistant")
-        ][-1]
-        assert record_before_block_summary.get("type") != "assistant", (
-            f"a reply directly precedes the stop_hook_summary of a blocked turn end {drift}; consumer: "
-            "stream_transcript.sh _is_interrupt_flushing_queued_prompt, which reads a summary right after a reply as "
-            "a turn end"
-        )
         assert is_running_as_continuation_starts and profile.is_reporting_running(ctx.host_dir), (
             "the agent reported WAITING while the continuation of a blocked turn end was running; "
             "consumer: wait_for_stop_hook.sh has_blocked_stop_hook"

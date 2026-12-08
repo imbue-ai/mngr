@@ -1,6 +1,6 @@
 # Config and launch fixtures
 
-Files a grok 2.0.13 agent of mngr ran with, used by `grok_config_test.py` and `resources/grok_launch_test.py`.
+Files a grok 2.0.9 agent of mngr ran with, used by `grok_config_test.py` and `resources/grok_launch_test.py`.
 Every one was checked against the pinned binary with a local stub model server; none comes from a real account.
 
 | File | What it shows |

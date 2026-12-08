@@ -41,14 +41,8 @@ Files under ``$MNGR_AGENT_STATE_DIR/plugin/grok``:
 - ``transcript_events.jsonl``: one JSON line per hook of a session in ``roots`` that the transcript streamer places,
   e.g. ``{"type":"turn_end","session_id":"<id>","timestamp":"<UTC>","transcript_size":422,"prompt_id":"<id>",
   "kind":"COMPLETED","native_type":"end_turn"}``. ``type`` is ``session_start``, ``user_prompt``, ``turn_end``,
-  ``compaction``, ``subagent_start``, ``tool_start``, ``tool_result`` or ``session_end``, and ``transcript_size`` is
-  the size in bytes of the session's transcript file when the hook ran. A ``user_prompt`` carries the payload's
-  ``promptId`` and ``prompt``. A ``tool_start`` is the session's ``PreToolUse`` of a ``SPAWN_SUBAGENT_TOOL_NAME``
-  call: ``tool_use_id``, ``tool_name`` and ``tool_input`` (grok's ``toolInput``). A ``tool_result`` is a
-  ``PostToolUse``, ``PostToolUseFailure`` or ``PermissionDenied`` of the session or of one of its subagents
-  (``subagent_session_id``): ``tool_use_id``, ``tool_name``, ``result`` (grok's ``toolResult``, the failure's
-  ``error``, or null for a denied call), ``is_truncated``, or ``is_error`` with ``is_permission_denied`` for a denied
-  call, and ``duration_ms``.
+  ``compaction``, ``subagent_start`` or ``session_end``, and ``transcript_size`` is the size in bytes of the
+  session's transcript file when the hook ran.
 
 ``<tail>`` is the normalized tail of a user prompt (its lowercased ASCII letters and digits, the last
 ``NORMALIZED_PROBE_MAX_LENGTH`` of them, possibly none), and ``AUTO_WAKE_TAIL_MARKER`` for a run with no
@@ -117,8 +111,6 @@ _STANDARD_STREAM_DESCRIPTORS: Final[tuple[int, ...]] = (1, 2)
 
 _PERMISSION_NOTIFICATION_TYPES: Final[frozenset[str]] = frozenset({"permission_prompt", "elicitation_dialog"})
 _END_TURN_REASON: Final[str] = "end_turn"
-# The hook's name for the tool that starts a subagent.
-SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "spawn_subagent"
 _SUBAGENT_TASK_TYPE: Final[str] = "subagent"
 
 # One record file per in-flight background task, under the agent's own state dir, in the format mngr reads.
@@ -390,7 +382,7 @@ def _read_transcript_size(state_dir: Path, session_id: str) -> int:
 
 
 def _append_transcript_event(
-    state_dir: Path, session_id: str, event_type: str, fields: Mapping[str, Any], now: datetime
+    state_dir: Path, session_id: str, event_type: str, fields: Mapping[str, str], now: datetime
 ) -> None:
     """Append one record of a known root session's hook to the file the transcript streamer reads."""
     if not _is_known_root(state_dir, session_id):
@@ -648,13 +640,12 @@ def _handle_user_prompt_submit(state_dir: Path, host_dir: str, payload: Mapping[
         return "ignored:no-session-or-prompt-id"
     if _is_subagent_payload(payload):
         return "ignored:subagent-prompt"
-    prompt = _payload_field_text(payload, "prompt")
-    tail = normalized_prompt_tail(prompt)
+    tail = normalized_prompt_tail(_payload_field_text(payload, "prompt"))
     turn_path = _turn_path(state_dir, session_id)
     is_turn_in_flight = _read_first_line(turn_path) == prompt_id
     if is_turn_in_flight:
         _write_text_atomically(turn_path, f"{prompt_id}\n{tail}\n")
-    _append_transcript_event(state_dir, session_id, "user_prompt", {"prompt_id": prompt_id, "prompt": prompt}, now)
+    _append_transcript_event(state_dir, session_id, "user_prompt", {"prompt_id": prompt_id}, now)
     # Appended last, so a probe that sees this line also sees the turn's marker whenever the run marker named it.
     _append_line(_plugin_dir(state_dir) / SUBMISSIONS_LOG_FILENAME, f"{prompt_id} {tail}")
     return "prompt:submitted" if is_turn_in_flight else "prompt:submitted-without-a-run"
@@ -729,6 +720,7 @@ def _handle_subagent_start(state_dir: Path, host_dir: str, payload: Mapping[str,
     subagent_fields = {
         "subagent_id": subagent_id,
         "subagent_type": _payload_text(payload, "subagentType", "subagent_type"),
+        "description": _payload_field_text(payload, "description"),
     }
     _append_transcript_event(state_dir, parent_id, "subagent_start", subagent_fields, now)
     _write_text_atomically(subagent_path, parent_id + "\n")
@@ -765,59 +757,6 @@ def _handle_notification(state_dir: Path, host_dir: str, payload: Mapping[str, A
 
 def _handle_permission_resolved(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
     return _clear_session_permission_waiting(state_dir, _payload_session_id(payload))
-
-
-def _record_tool_result(
-    state_dir: Path, payload: Mapping[str, Any], result_fields: Mapping[str, Any], now: datetime
-) -> None:
-    """Record a tool call's result for the transcript, under the root session it or its subagent session ran in."""
-    session_id = _payload_session_id(payload)
-    tool_use_id = _payload_text(payload, "toolUseId", "tool_use_id")
-    if session_id is None or tool_use_id == "":
-        return
-    fields: dict[str, Any] = {
-        "tool_use_id": tool_use_id,
-        "tool_name": _payload_text(payload, "toolName", "tool_name"),
-        **result_fields,
-    }
-    duration_ms = payload.get("durationMs")
-    if isinstance(duration_ms, int) and not isinstance(duration_ms, bool):
-        fields["duration_ms"] = duration_ms
-    root_session_id = session_id
-    if _is_subagent_payload(payload):
-        root_session_id = _read_first_line(_subagent_path(state_dir, session_id)) or ""
-        fields["subagent_session_id"] = session_id
-    _append_transcript_event(state_dir, root_session_id, "tool_result", fields, now)
-
-
-def _handle_pre_tool_use(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
-    """Record a subagent spawn's start for the transcript: grok takes the spawn's line out of its transcript as the
-    subagent starts, and writes it again as a foreground subagent ends."""
-    session_id = _payload_session_id(payload)
-    tool_use_id = _payload_text(payload, "toolUseId", "tool_use_id")
-    tool_name = _payload_text(payload, "toolName", "tool_name")
-    is_root_spawn = tool_name == SPAWN_SUBAGENT_TOOL_NAME and not _is_subagent_payload(payload)
-    if session_id is None or tool_use_id == "" or not is_root_spawn:
-        return "tool:starting"
-    fields = {"tool_use_id": tool_use_id, "tool_name": tool_name, "tool_input": payload.get("toolInput")}
-    _append_transcript_event(state_dir, session_id, "tool_start", fields, now)
-    return "tool:spawn-starting"
-
-
-def _handle_post_tool_use(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
-    result_fields = {"result": payload.get("toolResult"), "is_truncated": payload.get("toolResultTruncated") is True}
-    _record_tool_result(state_dir, payload, result_fields, now)
-    return _handle_permission_resolved(state_dir, host_dir, payload, now)
-
-
-def _handle_post_tool_use_failure(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
-    _record_tool_result(state_dir, payload, {"result": payload.get("error"), "is_error": True}, now)
-    return _handle_permission_resolved(state_dir, host_dir, payload, now)
-
-
-def _handle_permission_denied(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
-    _record_tool_result(state_dir, payload, {"result": None, "is_error": True, "is_permission_denied": True}, now)
-    return _handle_permission_resolved(state_dir, host_dir, payload, now)
 
 
 def _clear_session_permission_waiting(state_dir: Path, session_id: Optional[str]) -> str:
@@ -869,10 +808,9 @@ HOOK_EVENT_HANDLERS: Final[Mapping[str, _EventHandler]] = {
     "notification": _handle_notification,
     "pre_compact": _handle_pre_compact,
     "post_compact": _handle_post_compact,
-    "pre_tool_use": _handle_pre_tool_use,
-    "post_tool_use": _handle_post_tool_use,
-    "post_tool_use_failure": _handle_post_tool_use_failure,
-    "permission_denied": _handle_permission_denied,
+    "post_tool_use": _handle_permission_resolved,
+    "post_tool_use_failure": _handle_permission_resolved,
+    "permission_denied": _handle_permission_resolved,
 }
 
 

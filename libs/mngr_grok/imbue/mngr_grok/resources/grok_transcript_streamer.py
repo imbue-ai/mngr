@@ -3,10 +3,10 @@
 
 Grok keeps one transcript file per session under ``plugin/grok/home/agent-host/projects/<work dir name>/``:
 ``agent-transcripts/<session id>/<session id>.jsonl`` for a top-level session and
-``agent-transcripts/<session id>/subagents/<child id>.jsonl`` for each of its subagents. Each line is one message; a
-line carries no time and no id. Grok rewrites the whole file on every change, and a version can be shorter than the
-one before it: the last lines of a running turn come and go, the line of a message that calls a tool gains the
-message's text as the tool ends, and a prompt cancelled before its first reply is taken out again.
+``agent-transcripts/<session id>/subagents/<child id>.jsonl`` for each of its subagents. Each line is one finished
+message; a line carries no time and no id. Grok rewrites the whole file on every change, and a version can be shorter
+than the one before it: the last lines of a running turn come and go, and a prompt cancelled before its first reply
+is taken out again.
 
 The hook handler records the hooks that bound a top-level session's turns in ``plugin/grok/transcript_events.jsonl``,
 each with the size of the session's transcript file when the hook ran (see ``grok_hook.py``).
@@ -42,7 +42,7 @@ Every pass also reads each root session's run marker,
 ``plugin/grok/home/agent-host/sessions/<session id>/grok-started-run``, and the turn the hook handler records for it
 in ``plugin/grok/turns/<session id>``. After streaming, it calls ``grok_hook.py --sync-run <session id>`` for each
 session whose marker and recorded turn name different runs, once per such pair. Before those calls, when a recorded
-turn is about to end or the pass appended a record, it runs
+turn is about to end or the pass streamed a ``turn_end``, it runs
 ``commands/common_transcript.sh --single-pass --hold-open-steps``.
 
 Usage: grok_transcript_streamer.py [--single-pass]
@@ -491,6 +491,7 @@ def _new_stream_pass(state_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
         "content_by_session_id": {},
         # The raw-transcript lines to append.
         "appended_lines": [],
+        "is_turn_end_appended": False,
     }
 
 
@@ -637,6 +638,7 @@ def _apply_events(stream_pass: dict[str, Any], events: Sequence[Mapping[str, Any
         if event.get("type") == _TURN_END_EVENT_TYPE:
             usage = _read_usage_entries(stream_pass["state_dir"], session_id, str(event.get("prompt_id", "")))
             body += b',"usage":' + json.dumps(usage, separators=(",", ":")).encode("utf-8")
+            stream_pass["is_turn_end_appended"] = True
         _append_record(stream_pass, session_id, None, body)
 
 
@@ -655,7 +657,7 @@ def _append_bytes_on_a_fresh_line(output_path: Path, data: bytes) -> None:
 def stream_new_records_locked(state_dir: Path) -> bool:
     """Append every new transcript line and recorded hook to the raw transcript; the caller holds the convert lock.
 
-    Returns whether there was one.
+    Returns whether a ``turn_end`` was among them.
     """
     state = load_streamer_state(streamer_state_path(state_dir))
     stream_pass = _new_stream_pass(state_dir, state)
@@ -668,7 +670,7 @@ def stream_new_records_locked(state_dir: Path) -> bool:
     if stream_pass["appended_lines"]:
         _append_bytes_on_a_fresh_line(_raw_transcript_path(state_dir), b"".join(stream_pass["appended_lines"]))
     _save_streamer_state(streamer_state_path(state_dir), state)
-    return bool(stream_pass["appended_lines"])
+    return stream_pass["is_turn_end_appended"]
 
 
 def run_follow_up_command(arguments: Sequence[str], environ: Mapping[str, str]) -> None:
@@ -718,7 +720,7 @@ def _sync_run_markers(
     state_dir: Path,
     run_state_by_session_id: Mapping[str, tuple[str, str]],
     synced_run_state_by_session_id: dict[str, tuple[str, str]],
-    is_record_streamed: bool,
+    is_turn_end_streamed: bool,
     environ: Mapping[str, str],
 ) -> None:
     """Have the hook handler sync each session whose marker and recorded turn differ, once per such pair."""
@@ -732,7 +734,7 @@ def _sync_run_markers(
             pass
     common_transcript_script = state_dir / "commands" / "common_transcript.sh"
     is_turn_ending = any(run_state_by_session_id[session_id][1] for session_id in unsynced_session_ids)
-    if (is_turn_ending or is_record_streamed) and common_transcript_script.is_file():
+    if (is_turn_ending or is_turn_end_streamed) and common_transcript_script.is_file():
         run_follow_up_command(["bash", str(common_transcript_script), "--single-pass", "--hold-open-steps"], environ)
     for session_id in unsynced_session_ids:
         run_follow_up_command([str(_hook_handler_path(state_dir)), SYNC_RUN_FLAG, session_id], environ)
@@ -759,10 +761,12 @@ def run_stream_pass(
     """Stream every new record once, then sync the hook handler with the run markers read before the streaming."""
     root_session_ids = read_root_session_ids(_grok_plugin_dir(state_dir) / "roots")
     run_state_by_session_id = {session_id: read_run_state(state_dir, session_id) for session_id in root_session_ids}
-    is_record_streamed = False
+    is_turn_end_streamed = False
     if has_unread_records(state_dir, load_streamer_state(streamer_state_path(state_dir))):
-        is_record_streamed = _stream_new_records(state_dir, environ)
-    _sync_run_markers(state_dir, run_state_by_session_id, synced_run_state_by_session_id, is_record_streamed, environ)
+        is_turn_end_streamed = _stream_new_records(state_dir, environ)
+    _sync_run_markers(
+        state_dir, run_state_by_session_id, synced_run_state_by_session_id, is_turn_end_streamed, environ
+    )
 
 
 def run_streamer(state_dir: Path, is_single_pass: bool, environ: Mapping[str, str]) -> None:

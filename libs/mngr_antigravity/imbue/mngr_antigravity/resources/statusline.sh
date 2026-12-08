@@ -4,28 +4,24 @@
 # agy invokes the configured statusLine command on every agent-state change,
 # piping a JSON payload on stdin (verified live against agy 1.0.6/1.0.7). The
 # payload carries `agent_state` (observed vocabulary: initializing,
-# authenticating, idle, working, tool_use), `conversation_id` (always the ROOT
+# authenticating, idle, working), `conversation_id` (always the ROOT
 # conversation, even while a subagent runs), plus model/context_window/vcs/etc.
 # It also carries `task_count`, agy's count of background tasks, left out at
 # zero, and `subagents`, each with a `status` of `running` or `completed`; agy
-# can end the root's turn while a subagent still runs. While a tool confirmation
-# dialog is open it carries `tool_confirmation_pending` (true); agy omits the key
-# once the dialog is answered.
+# can end the root's turn while a subagent still runs.
 #
 # On each invocation this script:
 #   1. Parses `agent_state` and `conversation_id` (POSIX grep/sed only -- no jq;
 #      jq may be absent on remote hosts).
 #   2. Records the (root) `conversation_id` in `root_conversation` when present,
 #      and touches `antigravity_ready` once `agent_state` is past startup.
-#   3. Maintains the `permissions_waiting` marker, present iff the payload
-#      sets `tool_confirmation_pending` to true.
-#   4. Maintains the `active` marker BaseAgent reads for RUNNING/WAITING: active
+#   3. Maintains the `active` marker BaseAgent reads for RUNNING/WAITING: active
 #      iff `agent_state` is NOT in {idle, initializing, authenticating, ""}
 #      (a denylist, so any present/future busy state counts as RUNNING; `idle`
 #      is the canonical done state). Around it, rewrites the background task
 #      records, one `agy-task-<n>` per counted task and one `agy-subagent-<n>`
 #      per running subagent: before removing `active`, after creating it.
-#   5. When busy, fires the tmux wait-for submission signal that OLDER mngr
+#   4. When busy, fires the tmux wait-for submission signal that OLDER mngr
 #      versions wait on. FIXME: remove the signal once released senders no
 #      longer wait on it. Current mngr confirms sends by polling the `active`
 #      marker itself and never listens on the channel -- tmux LATCHES a signal
@@ -33,7 +29,7 @@
 #      woken instantly), which is exactly why the channel stopped being
 #      trusted. Kept only so old senders messaging a newly created agent still
 #      confirm.
-#   6. Renders the status row (stdout IS the rendered statusline, unlike the hook
+#   5. Renders the status row (stdout IS the rendered statusline, unlike the hook
 #      scripts whose stdout agy treats as injected steps). mngr is lifecycle-only
 #      and prints NOTHING of its own -- agy already shows working/idle -- so the
 #      row stays exactly as it would be without mngr. When the user configured
@@ -54,7 +50,6 @@ if [ -z "${MNGR_AGENT_STATE_DIR:-}" ]; then
 fi
 
 marker_file="$MNGR_AGENT_STATE_DIR/active"
-permissions_marker_file="$MNGR_AGENT_STATE_DIR/permissions_waiting"
 ready_file="$MNGR_AGENT_STATE_DIR/antigravity_ready"
 root_file="$MNGR_AGENT_STATE_DIR/root_conversation"
 model_state_file="$MNGR_AGENT_STATE_DIR/model_state.json"
@@ -206,13 +201,6 @@ case "$agent_state" in
     initializing | authenticating | "") ;;
     *) touch "$ready_file" ;;
 esac
-
-# Updated ahead of the turn-end flush below, which runs with `active` still present.
-if printf '%s' "$payload" | grep -qE '"tool_confirmation_pending"[[:space:]]*:[[:space:]]*true'; then
-    touch "$permissions_marker_file"
-else
-    rm -f "$permissions_marker_file"
-fi
 
 # Busy = any state that is not a known not-working state. Denylist so any
 # current/future busy state (working, ...) keeps the agent RUNNING.

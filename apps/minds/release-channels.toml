@@ -57,9 +57,9 @@ platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
 
 [channels.alpha]
-build_id = "261207348a0qg93"
-version = "0.11.2"
-fallback_branch = "minds-v0.11.2"
+build_id = "261201ke6sjatgd"
+version = "0.10.8"
+fallback_branch = "minds-v0.10.8"
 rollout_percentage = 100
 platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
@@ -89,13 +89,13 @@ mac_minimum_system_version = "22.0.0"
 # (below), and then, in a pull request of its own, the template that names it.
 
 [web_channels.stable]
-template_ref = "minds-v0.11.2"
+template_ref = "minds-v0.10.8"
 
 [web_channels.beta]
-template_ref = "minds-v0.11.2"
+template_ref = "minds-v0.10.8"
 
 [web_channels.alpha]
-template_ref = "minds-v0.11.2"
+template_ref = "minds-v0.10.8"
 
 # Which release of the doorway (libs/doorway, the `imbue-doorway` package a
 # workspace's machine runs) each channel serves, and the digests of each
@@ -137,18 +137,14 @@ template_ref = "minds-v0.11.2"
 # version: the publish refuses the other order.
 
 [doorway_channels.stable]
-version = "0.1.1"
+version = "0.1.0"
 
 [doorway_channels.beta]
-version = "0.1.1"
+version = "0.1.0"
 
 [doorway_channels.alpha]
-version = "0.1.1"
+version = "0.1.0"
 
 [doorway_packages."0.1.0"]
 amd64 = "f9193e1d2c6848309e1adf868e0d2e09a93b8a54fc13e24301d44cd03410a8c6"
 arm64 = "3f89268e799bacdd928a2e647140cfb9658cbc72c04fdeea9bc7c0c9b8d00b00"
-
-[doorway_packages."0.1.1"]
-amd64 = "f62e6411f95cf0a0f43ab3f911481be59349694a7dd3f5ecd070bd3c66c80d6b"
-arm64 = "487fba94c1299e1e995745b13bcfb74dd5512330fad9fe74980cb25a7ed2ee61"

@@ -77,7 +77,7 @@ class _HookTarget(FrozenModel):
 def _load_fixture(name: str) -> _HookFixture:
     records = read_complete_jsonl_records(HOOK_FIXTURES_DIR / f"{name}.jsonl")
     header = records[0]
-    assert (header["kind"], header["binary"]) == ("labels", "grok 2.0.13")
+    assert (header["kind"], header["binary"]) == ("labels", "grok 2.0.9")
     assert {record["kind"] for record in records[1:]} <= {"hook", "run_marker"}
     return _HookFixture(label_by_id={**header["sessions"], **header["prompts"]}, steps=tuple(records[1:]))
 
@@ -314,8 +314,8 @@ _PLAIN_EXPECTED: Final = (
     ("R run-marker -", "active turns=R:p1"),
     ("R --sync-run", "idle"),
     ("R notification idle_prompt", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _TOOL_EXPECTED: Final = (
@@ -377,8 +377,8 @@ _FG_SUBAGENT_EXPECTED: Final = (
     ("R stop end_turn p5", "active turns=R:p5"),
     ("R run-marker -", "active turns=R:p5"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _BGSUBAGENT_EXPECTED: Final = (
@@ -387,16 +387,16 @@ _BGSUBAGENT_EXPECTED: Final = (
     ("R --sync-run", "active turns=R:p1"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "idle subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "idle subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "idle"),
-    ("R run-marker wake-C1", "idle"),
-    ("R --sync-run", "active turns=R:wake-C1"),
+    ("R run-marker wake-C1", "idle subagents=C1(bg) records=task-C1"),
+    ("R --sync-run", "active turns=R:wake-C1 subagents=C1(bg) records=task-C1"),
+    ("C1 session_end shutdown", "active turns=R:wake-C1"),
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
     ("R --sync-run", "idle"),
@@ -410,15 +410,15 @@ _BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R --sync-run", "active turns=R:p1"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "idle subagents=C1(bg) records=task-C1"),
-    ("R user_prompt_submit p2", "idle subagents=C1(bg) records=task-C1"),
     ("R run-marker p2", "idle subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
+    ("R user_prompt_submit p2", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
     ("C1 session_end shutdown", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
@@ -429,8 +429,8 @@ _BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _BGSHELL_EXPECTED: Final = (
@@ -440,12 +440,12 @@ _BGSHELL_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-469933"),
-    ("R run-marker -", "active turns=R:p1 records=task-469933"),
-    ("R --sync-run", "idle records=task-469933"),
-    ("R run-marker wake-T1", "idle records=task-469933"),
-    ("R --sync-run", "active turns=R:wake-T1 records=task-469933"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-469933"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-985384"),
+    ("R run-marker -", "active turns=R:p1 records=task-985384"),
+    ("R --sync-run", "idle records=task-985384"),
+    ("R run-marker wake-T1", "idle records=task-985384"),
+    ("R --sync-run", "active turns=R:wake-T1 records=task-985384"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-985384"),
     ("R stop end_turn wake-T1", "active turns=R:wake-T1"),
     ("R run-marker -", "active turns=R:wake-T1"),
     ("R --sync-run", "idle"),
@@ -474,8 +474,8 @@ _INTERRUPT_EXPECTED: Final = (
     ("R stop end_turn p3", "active turns=R:p3"),
     ("R run-marker -", "active turns=R:p3"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _SEND_NOW_EXPECTED: Final = (
@@ -491,8 +491,8 @@ _SEND_NOW_EXPECTED: Final = (
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _QUEUED_EXPECTED: Final = (
@@ -527,19 +527,19 @@ _STOP_BLOCK_EXPECTED: Final = (
     ("R user_prompt_submit p2", "active turns=R:p2"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p2"),
     ("R post_tool_use run_terminal_command", "active turns=R:p2"),
-    ("R stop end_turn p2", "active turns=R:p2 records=task-585165"),
-    ("R stop end_turn p2 again", "active turns=R:p2 records=task-585165"),
-    ("R run-marker -", "active turns=R:p2 records=task-585165"),
-    ("R --sync-run", "idle records=task-585165"),
-    ("R run-marker wake-T1", "idle records=task-585165"),
-    ("R --sync-run", "active turns=R:wake-T1 records=task-585165"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-585165"),
+    ("R stop end_turn p2", "active turns=R:p2 records=task-916112"),
+    ("R stop end_turn p2 again", "active turns=R:p2 records=task-916112"),
+    ("R run-marker -", "active turns=R:p2 records=task-916112"),
+    ("R --sync-run", "idle records=task-916112"),
+    ("R run-marker wake-T1", "idle records=task-916112"),
+    ("R --sync-run", "active turns=R:wake-T1 records=task-916112"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-916112"),
     ("R stop end_turn wake-T1", "active turns=R:wake-T1"),
     ("R stop end_turn wake-T1 again", "active turns=R:wake-T1"),
     ("R run-marker -", "active turns=R:wake-T1"),
     ("R --sync-run", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _IDLE_PROMPT_EXPECTED: Final = (
@@ -571,8 +571,8 @@ _IDLE_PROMPT_EXPECTED: Final = (
     ("R --sync-run", "idle"),
     ("R stop_cancelled p4", "idle"),
     ("R notification idle_prompt", "idle"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _CANCEL_BEFORE_REPLY_EXPECTED: Final = (
@@ -619,17 +619,17 @@ _FAILED_WAKE_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-533558"),
-    ("R run-marker -", "active turns=R:p1 records=task-533558"),
-    ("R --sync-run", "idle records=task-533558"),
-    ("R run-marker wake-T1", "idle records=task-533558"),
-    ("R --sync-run", "active turns=R:wake-T1 records=task-533558"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-533558"),
-    ("R run-marker -", "active turns=R:wake-T1 records=task-533558"),
-    ("R --sync-run", "idle records=task-533558"),
-    ("R notification agent_error wake-T1", "idle records=task-533558"),
-    ("R stop_failure wake-T1", "idle records=task-533558"),
-    ("R stop shutdown", "idle records=task-533558"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-626206"),
+    ("R run-marker -", "active turns=R:p1 records=task-626206"),
+    ("R --sync-run", "idle records=task-626206"),
+    ("R run-marker wake-T1", "idle records=task-626206"),
+    ("R --sync-run", "active turns=R:wake-T1 records=task-626206"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-626206"),
+    ("R run-marker -", "active turns=R:wake-T1 records=task-626206"),
+    ("R --sync-run", "idle records=task-626206"),
+    ("R notification agent_error wake-T1", "idle records=task-626206"),
+    ("R stop_failure wake-T1", "idle records=task-626206"),
+    ("R stop shutdown", "idle records=task-626206"),
     ("R session_end shutdown", "idle"),
 )
 
@@ -653,8 +653,8 @@ _COMPACT_EXPECTED: Final = (
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _NEW_SESSION_EXPECTED: Final = (
@@ -673,9 +673,9 @@ _NEW_SESSION_EXPECTED: Final = (
     ("R2 run-marker -", "active turns=R2:p2"),
     ("R2 --sync-run", "idle"),
     ("R stop shutdown", "idle"),
-    ("R session_end shutdown", "idle"),
-    ("R2 stop shutdown", "idle"),
     ("R2 session_end shutdown", "idle"),
+    ("R2 stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
     ("R session_start load", "idle"),
     ("R run-marker p3", "idle"),
     ("R --sync-run", "active turns=R:p3"),
@@ -683,8 +683,8 @@ _NEW_SESSION_EXPECTED: Final = (
     ("R stop end_turn p3", "active turns=R:p3"),
     ("R run-marker -", "active turns=R:p3"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _STOP_GATE_CANCEL_EXPECTED: Final = (
@@ -702,8 +702,8 @@ _STOP_GATE_CANCEL_EXPECTED: Final = (
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R --sync-run", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 
@@ -752,8 +752,8 @@ _HOOKS_ONLY_PLAIN_EXPECTED: Final = (
     ("R stop end_turn p1", "active turns=R:p1"),
     ("R run-marker -", "active turns=R:p1"),
     ("R notification idle_prompt", "idle"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _HOOKS_ONLY_BGSUBAGENT_EXPECTED: Final = (
@@ -761,14 +761,14 @@ _HOOKS_ONLY_BGSUBAGENT_EXPECTED: Final = (
     ("R run-marker p1", "idle"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "idle"),
-    ("R run-marker wake-C1", "idle"),
+    ("R run-marker wake-C1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
+    ("C1 session_end shutdown", "active turns=R:wake-C1"),
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
     ("R session_end shutdown", "idle"),
@@ -780,22 +780,22 @@ _HOOKS_ONLY_BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R run-marker p1", "idle"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use spawn_subagent", "active turns=R:p1"),
-    ("R post_tool_use spawn_subagent", "active turns=R:p1"),
+    ("C1 user_prompt_submit C1.p1", "active turns=R:p1"),
     ("R subagent_start C1", "active turns=R:p1 subagents=C1"),
-    ("C1 user_prompt_submit C1.p1", "active turns=R:p1 subagents=C1"),
+    ("R post_tool_use spawn_subagent", "active turns=R:p1 subagents=C1"),
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
-    ("R user_prompt_submit p2", "idle subagents=C1(bg) records=task-C1"),
-    ("R run-marker p2", "idle subagents=C1(bg) records=task-C1"),
-    ("C1 subagent_stop C1.p1", "idle subagents=C1(bg) records=task-C1"),
+    ("R run-marker p2", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
+    ("R user_prompt_submit p2", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
+    ("C1 subagent_stop C1.p1", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
     ("C1 session_end shutdown", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
     ("R run-marker wake-C1", "active turns=R:p2"),
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _HOOKS_ONLY_BGSHELL_EXPECTED: Final = (
@@ -804,10 +804,10 @@ _HOOKS_ONLY_BGSHELL_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-469933"),
-    ("R run-marker -", "active turns=R:p1 records=task-469933"),
-    ("R run-marker wake-T1", "active turns=R:p1 records=task-469933"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-469933"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-985384"),
+    ("R run-marker -", "active turns=R:p1 records=task-985384"),
+    ("R run-marker wake-T1", "active turns=R:p1 records=task-985384"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-985384"),
     ("R stop end_turn wake-T1", "active turns=R:wake-T1"),
     ("R run-marker -", "active turns=R:wake-T1"),
     ("R stop shutdown", "idle"),
@@ -829,8 +829,8 @@ _HOOKS_ONLY_INTERRUPT_EXPECTED: Final = (
     ("R user_prompt_submit p3", "active turns=R:p3"),
     ("R stop end_turn p3", "active turns=R:p3"),
     ("R run-marker -", "active turns=R:p3"),
-    ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _HOOKS_ONLY_SEND_NOW_EXPECTED: Final = (
@@ -842,8 +842,8 @@ _HOOKS_ONLY_SEND_NOW_EXPECTED: Final = (
     ("R user_prompt_submit p2", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 _HOOKS_ONLY_QUEUED_EXPECTED: Final = (
@@ -881,14 +881,14 @@ _HOOKS_ONLY_FAILED_WAKE_EXPECTED: Final = (
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
     ("R post_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R stop end_turn p1", "active turns=R:p1 records=task-533558"),
-    ("R run-marker -", "active turns=R:p1 records=task-533558"),
-    ("R run-marker wake-T1", "active turns=R:p1 records=task-533558"),
-    ("R notification task_complete", "active turns=R:wake-T1 records=task-533558"),
-    ("R run-marker -", "active turns=R:wake-T1 records=task-533558"),
-    ("R notification agent_error wake-T1", "idle records=task-533558"),
-    ("R stop_failure wake-T1", "idle records=task-533558"),
-    ("R stop shutdown", "idle records=task-533558"),
+    ("R stop end_turn p1", "active turns=R:p1 records=task-626206"),
+    ("R run-marker -", "active turns=R:p1 records=task-626206"),
+    ("R run-marker wake-T1", "active turns=R:p1 records=task-626206"),
+    ("R notification task_complete", "active turns=R:wake-T1 records=task-626206"),
+    ("R run-marker -", "active turns=R:wake-T1 records=task-626206"),
+    ("R notification agent_error wake-T1", "idle records=task-626206"),
+    ("R stop_failure wake-T1", "idle records=task-626206"),
+    ("R stop shutdown", "idle records=task-626206"),
     ("R session_end shutdown", "idle"),
 )
 
@@ -906,8 +906,8 @@ _HOOKS_ONLY_COMPACT_EXPECTED: Final = (
     ("R user_prompt_submit p2", "active turns=R:p2"),
     ("R stop end_turn p2", "active turns=R:p2"),
     ("R run-marker -", "active turns=R:p2"),
-    ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
+    ("R session_end shutdown", "idle"),
 )
 
 
@@ -1855,7 +1855,7 @@ def test_event_name_falls_back_to_the_pascal_case_alias_and_the_environment(temp
     assert _hook_log_outcomes(environment_target)[-1].endswith(" prompt:submitted")
 
 
-@pytest.mark.parametrize("event_name", ["subagent_stop", "a_future_event"])
+@pytest.mark.parametrize("event_name", ["subagent_stop", "pre_tool_use", "a_future_event"])
 def test_events_the_handler_has_no_rule_for_are_logged_no_ops(event_name: str, temp_host_dir: Path) -> None:
     fixture = _load_fixture("plain")
     target = _make_target(temp_host_dir)
@@ -2261,8 +2261,8 @@ _PLAIN_TURN_ENDS: Final = (
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
     ("R notification idle_prompt", "COMPLETED/end_turn"),
-    ("R session_end shutdown", "COMPLETED/end_turn"),
     ("R stop shutdown", "COMPLETED/end_turn"),
+    ("R session_end shutdown", "COMPLETED/end_turn"),
 )
 
 _INTERRUPT_TURN_ENDS: Final = (
@@ -2286,8 +2286,8 @@ _INTERRUPT_TURN_ENDS: Final = (
     ("R stop end_turn p3", "COMPLETED/end_turn"),
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
-    ("R stop shutdown", "COMPLETED/end_turn"),
     ("R session_end shutdown", "COMPLETED/end_turn"),
+    ("R stop shutdown", "COMPLETED/end_turn"),
 )
 
 _STOP_GATE_CANCEL_TURN_ENDS: Final = (
@@ -2305,8 +2305,8 @@ _STOP_GATE_CANCEL_TURN_ENDS: Final = (
     ("R stop end_turn p2", "COMPLETED/end_turn"),
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
-    ("R session_end shutdown", "COMPLETED/end_turn"),
     ("R stop shutdown", "COMPLETED/end_turn"),
+    ("R session_end shutdown", "COMPLETED/end_turn"),
 )
 
 _FAILED_TURN_TURN_ENDS: Final = (
@@ -2389,8 +2389,8 @@ _COMPACT_TURN_ENDS: Final = (
     ("R stop end_turn p2", "COMPLETED/end_turn"),
     ("R run-marker -", "COMPLETED/end_turn"),
     ("R --sync-run", "COMPLETED/end_turn"),
-    ("R session_end shutdown", "COMPLETED/end_turn"),
     ("R stop shutdown", "COMPLETED/end_turn"),
+    ("R session_end shutdown", "COMPLETED/end_turn"),
 )
 
 
@@ -2718,7 +2718,7 @@ def test_a_prompt_submitted_after_a_cut_last_line_is_logged_on_a_line_of_its_own
 
 def _describe_transcript_event(event: Mapping[str, Any], label_by_id: Mapping[str, str]) -> str:
     """One recorded hook in a line: its session, type and fields, then the transcript size it saw."""
-    detail_names = ("phase", "source", "prompt_id", "subagent_id", "subagent_type", "tool_name", "kind", "native_type")
+    detail_names = ("phase", "source", "prompt_id", "subagent_id", "subagent_type", "kind", "native_type")
     words = [label_by_id.get(event["session_id"], event["session_id"]), event["type"]]
     words.extend(label_by_id.get(event[name], event[name]) for name in detail_names if event.get(name))
     return " ".join([*words, f"@{event['transcript_size']}"])
@@ -2739,29 +2739,11 @@ def test_the_hooks_that_bound_a_root_session_s_turns_are_recorded_with_the_size_
         "R user_prompt p1 @0",
         "R turn_end p1 COMPLETED end_turn @217",
         "R user_prompt p2 @217",
-        "R tool_result run_terminal_command @551",
         "R turn_end p2 COMPLETED end_turn @659",
         "R session_end @659",
     ]
     assert all(_TIMESTAMP_PATTERN.match(event["timestamp"]) for event in events)
     assert set(events[2]) == {"type", "session_id", "timestamp", "transcript_size", "prompt_id", "kind", "native_type"}
-
-
-def test_a_prompt_s_submission_is_recorded_with_its_id_and_text(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("plain")
-    target = _make_target(temp_host_dir)
-    user_prompt_submit = _payload_of(fixture, "R user_prompt_submit p1")
-
-    _replay(target, fixture, _steps_through(fixture, "R user_prompt_submit p1"))
-
-    (user_prompt,) = [event for event in _transcript_events(target) if event["type"] == "user_prompt"]
-    assert {name: value for name, value in user_prompt.items() if name not in ("timestamp", "transcript_size")} == {
-        "type": "user_prompt",
-        "session_id": _id_of(fixture, "R"),
-        "prompt_id": _id_of(fixture, "p1"),
-        "prompt": user_prompt_submit["prompt"],
-    }
-    assert user_prompt["prompt"] != ""
 
 
 def test_a_failed_turn_is_recorded_with_grok_s_error_and_its_details(temp_host_dir: Path) -> None:
@@ -2791,147 +2773,12 @@ def test_a_subagent_s_start_is_recorded_for_its_parent_and_the_subagent_s_own_ho
     assert [_describe_transcript_event(event, fixture.label_by_id) for event in events] == [
         "R session_start new @0",
         "R user_prompt p1 @0",
-        "R tool_start spawn_subagent @0",
-        "R tool_result spawn_subagent @0",
         "R subagent_start C1 general-purpose @0",
         "R turn_end p1 COMPLETED end_turn @0",
         "R turn_end wake-C1 COMPLETED end_turn @0",
         "R session_end @0",
     ]
-
-
-def test_a_tool_s_result_is_recorded_with_its_call_id_and_how_long_it_took(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("tool")
-    target = _make_target(temp_host_dir)
-    post_tool_use = _payload_of(fixture, "R post_tool_use run_terminal_command")
-
-    _replay(target, fixture, fixture.steps)
-
-    (tool_result,) = [event for event in _transcript_events(target) if event["type"] == "tool_result"]
-    assert {name: value for name, value in tool_result.items() if name not in ("timestamp", "transcript_size")} == {
-        "type": "tool_result",
-        "session_id": _id_of(fixture, "R"),
-        "tool_use_id": "call_stub_2",
-        "tool_name": "run_terminal_command",
-        "result": post_tool_use["toolResult"],
-        "is_truncated": False,
-        "duration_ms": post_tool_use["durationMs"],
-    }
-    assert _TIMESTAMP_PATTERN.match(tool_result["timestamp"])
-
-
-def test_a_subagent_spawn_s_start_is_recorded_with_its_call_id_and_input(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("fg_subagent")
-    target = _make_target(temp_host_dir)
-    pre_tool_use = _payload_of(fixture, "R pre_tool_use spawn_subagent")
-
-    _replay(target, fixture, _steps_through(fixture, "R pre_tool_use spawn_subagent"))
-
-    (tool_start,) = [event for event in _transcript_events(target) if event["type"] == "tool_start"]
-    assert {name: value for name, value in tool_start.items() if name not in ("timestamp", "transcript_size")} == {
-        "type": "tool_start",
-        "session_id": _id_of(fixture, "R"),
-        "tool_use_id": pre_tool_use["toolUseId"],
-        "tool_name": "spawn_subagent",
-        "tool_input": pre_tool_use["toolInput"],
-    }
-    assert _hook_log_outcomes(target)[-1] == "tool:spawn-starting"
-
-
-def test_a_tool_s_start_changes_no_state_and_records_nothing_for_the_transcript(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("tool")
-    target = _make_target(temp_host_dir)
-    _replay(target, fixture, _steps_through(fixture, "R user_prompt_submit p1"))
-    plugin_files = read_files_under(_plugin_dir(target))
-
-    _replay(target, fixture, [_hook_step(_payload_of(fixture, "R pre_tool_use run_terminal_command"))])
-
-    assert read_files_under(_plugin_dir(target)) == plugin_files
-    assert _hook_log_outcomes(target)[-1] == "tool:starting"
-
-
-def test_a_failed_tool_is_recorded_with_grok_s_error(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("tool")
-    target = _make_target(temp_host_dir)
-    post_tool_use = _payload_of(fixture, "R post_tool_use run_terminal_command")
-    error = "Invalid arguments:\ncommand: Invalid input: expected string, received undefined"
-    post_tool_use_failure = {
-        **_without_keys(post_tool_use, ("toolResult", "tool_response", "toolResultTruncated", "isBackgrounded")),
-        "hookEventName": "post_tool_use_failure",
-        "hook_event_name": "PostToolUseFailure",
-        "error": error,
-        "isInterrupt": False,
-        "is_interrupt": False,
-        "durationMs": 1,
-        "duration_ms": 1,
-    }
-
-    _replay(target, fixture, [*_steps_through(fixture, "R user_prompt_submit p1"), _hook_step(post_tool_use_failure)])
-
-    (tool_result,) = [event for event in _transcript_events(target) if event["type"] == "tool_result"]
-    assert (tool_result["result"], tool_result["is_error"], tool_result["duration_ms"]) == (error, True, 1)
-    assert "is_truncated" not in tool_result
-
-
-def test_a_call_grok_s_permission_rules_denied_is_recorded_as_a_result_and_one_a_hook_refused_is_not(
-    temp_host_dir: Path,
-) -> None:
-    target = _make_target(temp_host_dir)
-    _, steps = read_session_fixture("refused_tools")
-
-    for step in steps:
-        apply_session_fixture_step(target.state_dir, "refused_tools", step)
-
-    refused_call, denied_call, allowed_call = [
-        step["payload"]
-        for step in steps
-        if step["kind"] == "hook" and step["payload"]["hookEventName"] == "pre_tool_use"
-    ]
-    denied_result, allowed_result = [event for event in _transcript_events(target) if event["type"] == "tool_result"]
-    assert refused_call["toolUseId"] not in (denied_result["tool_use_id"], allowed_result["tool_use_id"])
-    assert {name: value for name, value in denied_result.items() if name not in ("timestamp", "transcript_size")} == {
-        "type": "tool_result",
-        "session_id": denied_call["sessionId"],
-        "tool_use_id": denied_call["toolUseId"],
-        "tool_name": "read_file",
-        "result": None,
-        "is_error": True,
-        "is_permission_denied": True,
-    }
-    assert (allowed_result["tool_use_id"], "is_error" in allowed_result) == (allowed_call["toolUseId"], False)
-
-
-def test_a_subagent_s_tool_result_is_recorded_for_its_parent_and_names_the_subagent(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("bgsubagent")
-    target = _make_target(temp_host_dir)
-    child_id = _id_of(fixture, "C1")
-    child_tool_result = {
-        **_as_subagent_payload(_payload_of(fixture, "R post_tool_use spawn_subagent"), child_id),
-        "toolName": "run_terminal_command",
-        "toolUseId": "call_stub_9",
-        "toolResult": "exit: 0\nhi\n",
-    }
-
-    _replay(target, fixture, [*_steps_through(fixture, "R subagent_start C1"), _hook_step(child_tool_result)])
-
-    (tool_result,) = [event for event in _transcript_events(target) if "subagent_session_id" in event]
-    assert (tool_result["session_id"], tool_result["subagent_session_id"], tool_result["tool_use_id"]) == (
-        _id_of(fixture, "R"),
-        child_id,
-        "call_stub_9",
-    )
-
-
-def test_a_tool_result_that_names_no_call_is_not_recorded(temp_host_dir: Path) -> None:
-    fixture = _load_fixture("tool")
-    target = _make_target(temp_host_dir)
-    post_tool_use = _without_keys(
-        _payload_of(fixture, "R post_tool_use run_terminal_command"), ("toolUseId", "tool_use_id")
-    )
-
-    _replay(target, fixture, [*_steps_through(fixture, "R user_prompt_submit p1"), _hook_step(post_tool_use)])
-
-    assert [event["type"] for event in _transcript_events(target)] == ["session_start", "user_prompt"]
+    assert events[2]["description"] == "stub subagent bg"
 
 
 def test_compaction_hooks_are_recorded_with_their_phase_and_what_started_the_compaction(

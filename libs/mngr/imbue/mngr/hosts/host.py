@@ -1032,6 +1032,14 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         self.write_text_file(activity_path, json.dumps(data, indent=2))
         logger.trace("Recorded {} activity on host {}", activity_type, self.id)
 
+    def get_reported_activity_content(self, activity_type: ActivitySource) -> str | None:
+        """Get the content of the activity file."""
+        activity_path = self.host_dir / "activity" / activity_type.value.lower()
+        try:
+            return self.read_text_file(activity_path)
+        except FileNotFoundError:
+            return None
+
     # Cooperative Locking
 
     @contextmanager
@@ -4029,6 +4037,38 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
             return AgentTmuxOptions()
         data = json.loads(content)
         return AgentTmuxOptions.from_data_dict(data.get("tmux"))
+
+    # Agent-Derived Information
+
+    def get_idle_seconds(self) -> float:
+        """Get the number of seconds since last activity.
+
+        Checks both host-level activity files (like BOOT) and agent-level
+        activity files (like CREATE, START, AGENT). Returns the time since
+        the most recent activity from any source.
+        """
+        latest_activity: datetime | None = None
+
+        # Check host-level activity files
+        for activity_type in ActivitySource:
+            activity_time = self.get_reported_activity_time(activity_type)
+            if activity_time is not None:
+                if latest_activity is None or activity_time > latest_activity:
+                    latest_activity = activity_time
+
+        # Check agent-level activity files for all agents on this host
+        for agent in self.get_agents():
+            for activity_type in ActivitySource:
+                activity_time = agent.get_reported_activity_time(activity_type)
+                if activity_time is not None:
+                    if latest_activity is None or activity_time > latest_activity:
+                        latest_activity = activity_time
+
+        if latest_activity is None:
+            return float("inf")
+
+        now = datetime.now(timezone.utc)
+        return (now - latest_activity).total_seconds()
 
     def get_state(self) -> HostState:
         """Get the current state of the host."""

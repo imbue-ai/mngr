@@ -283,6 +283,11 @@ class AgentInterface(MutableModel, ABC, Generic[AgentConfigT]):
         """Record activity of a given type for this agent at the current time."""
         ...
 
+    @abstractmethod
+    def get_reported_activity_record(self, activity_type: ActivitySource) -> str | None:
+        """Return the raw activity record for a given type, or None if not found."""
+        ...
+
     # Plugin Data (Certified)
 
     @abstractmethod

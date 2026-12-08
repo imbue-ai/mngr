@@ -4,10 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-07
-
-The machine package installs latchkey-curl-shims v0.8.1 (was v0.7.1). Its curl router reads the config file latchkey 3.28 and later hand curl (`curl --config /dev/fd/3`), so the gateway's requests marked `X-Imbue-Impersonate` get Chrome impersonation again and desktop routes are followed again; with v0.7.1 every such request went to the system curl. Its `curl-impersonate` is built from upstream v2.3.3 (curl 8.23.0, brotli 1.2.1), which fixes published vulnerabilities in the bundled libraries. The package's version changes, so a machine takes the new shims on its next provisioning pass. The README says which router release latchkey 3.28 and later need.
-
 ## 2026-12-06
 
 The README names the doorway's two repositories and where each is served, where it gave one address for both.

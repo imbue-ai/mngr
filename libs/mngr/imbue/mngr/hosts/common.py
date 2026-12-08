@@ -29,7 +29,6 @@ from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import LifecycleProbeResult
 from imbue.mngr.primitives import WaitingReason
-from imbue.mngr.utils.activity_time import seconds_since
 from imbue.mngr.utils.ssh import quote_ssh_option_value_for_shell
 
 LOCAL_CONNECTOR_NAME: Final[str] = "LocalConnector"
@@ -270,6 +269,26 @@ def check_agent_type_known(
     """
     effective_type = _resolve_effective_agent_type(agent_type, config)
     return is_known_agent_type(effective_type, config)
+
+
+def seconds_since(activity_time: datetime | None) -> float | None:
+    """Seconds elapsed since a UTC timestamp; None if input is None."""
+    if activity_time is None:
+        return None
+    return (datetime.now(timezone.utc) - activity_time).total_seconds()
+
+
+def compute_idle_seconds(
+    user_activity: datetime | None,
+    agent_activity: datetime | None,
+    ssh_activity: datetime | None,
+) -> float | None:
+    """Compute idle seconds from the most recent activity time."""
+    latest_activity = max(
+        (t for t in (user_activity, agent_activity, ssh_activity) if t is not None),
+        default=None,
+    )
+    return seconds_since(latest_activity)
 
 
 def get_seconds_since_last_activity(host: OnlineHostInterface) -> float | None:

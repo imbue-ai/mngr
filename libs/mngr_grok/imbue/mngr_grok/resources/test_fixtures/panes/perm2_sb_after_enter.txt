@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/p/a/perm/work                                                                                                             40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/perm/work                                                                                                               40k / 131k │ [Dashboard]
 
 
      ❯ pasted from scrollback focus                                                                                                                            0:00 PM
 
 
-     STUB_REPLY k=55: OK                                                                                                                                       0:00 PM
+     STUB_REPLY k=83: OK                                                                                                                                       0:00 PM
 
      Worked for 0.4s
 

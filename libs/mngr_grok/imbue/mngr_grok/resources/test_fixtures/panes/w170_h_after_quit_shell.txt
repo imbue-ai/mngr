@@ -1,10 +1,10 @@
 
-STUB_SIDE_REPLY k=5
+STUB_SIDE_REPLY k=33
 > second queued message two
-  STUB_REPLY k=7: OK
+  STUB_REPLY k=35: OK
 
 Resume this session with:
-  grok --resume 2578d037-4c04-4f49-8d85-40ace2b69818
+  grok --resume d3868641-dfc0-460e-a29a-5b4bba18b241
 GROK_EXITED=0
 
 

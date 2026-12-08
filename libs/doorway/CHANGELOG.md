@@ -21,8 +21,3 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: A machine's doorway update bounds its waits below the workspace update's ten minutes: five minutes to prepare the install (index read and package downloads included), dpkg's lock until seven minutes after the start (at least 30 s for a rollback install), ending as `FAILED` with `REPOSITORY_NOT_REACHED` or `INSTALL_FAILED`. The installer ends each package-list read after two minutes (`REPOSITORY_NOT_READ`).
 - Changed: Updates and first installs satisfy the doorway's dependencies from the machine's own sources first (`apt-get satisfy`), so a release may add or raise a dependency; a plan that would remove the container runtime, SSH server or kernel is refused as `INSTALL_FAILED`.
 - Changed: The machine unit sets `MemoryMax=384M` (no swap) and `OOMScoreAdjust=1000`. The machine gateway accepts request bodies of at most 16 MiB (413 above, so a larger git push through it fails; the desktop doorway keeps 512 MiB), and a request fanned out to several desktops, and each desktop's response, is capped at 1 MiB.
-- Changed: Version 0.1.1 bundles latchkey-curl-shims v0.8.1, whose curl router reads the `curl --config` file latchkey passes, so `X-Imbue-Impersonate` requests get Chrome impersonation and desktop routes are followed (v0.7.1 sent every request to the system curl).
-
-### Security
-
-- Security: The bundled `curl-impersonate` is built from upstream v2.3.3 (curl 8.23.0, brotli 1.2.1), fixing published vulnerabilities in its bundled libraries.

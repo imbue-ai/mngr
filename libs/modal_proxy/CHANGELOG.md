@@ -9,14 +9,12 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: `VolumeInterface.get_created_at()` returns a volume's creation time (known for `volume_list` results, `None` for `volume_from_name` handles).
-- Added: `ModalInterface.app_list_json` returns `modal app list --json` output for an environment.
 
 ### Changed
 
 - Changed: `modal_proxy` distinguishes the Modal deployed-app-limit refusal from the ephemeral-app cap, raising a non-retryable `ModalProxyDeployedAppLimitError` instead of retrying a condition that cannot clear.
 - Changed: Modal SDK 1.5.4 to 1.6.1 (synchronicity 0.12.6).
 - Changed: A `DirectVolume.write_files` timeout's `ModalProxyCallTimeoutError` names the Modal upload step the stalled attempt was waiting in.
-- Changed: `ModalInterface.deploy` returns what `modal deploy` printed instead of `None`.
 
 ### Fixed
 

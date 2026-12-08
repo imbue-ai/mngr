@@ -385,23 +385,16 @@ _INTERRUPT_QUEUE_WINDOW_LINES=500
 # enqueue (UserPromptSubmit fires then), so it is older than the sentinel, and
 # the sentinel stays the session's tail until the new turn's first reply. The
 # dequeue is the tell: one after the interrupted turn's last assistant record is
-# the next turn's. A dequeue before every user and assistant record since the
-# last turn end (a stop_hook_summary right after a reply) started the interrupted
-# turn. A session that cannot be read also succeeds, so the heal it guards is
-# skipped rather than let through.
+# the next turn's. A dequeue that started the interrupted turn precedes that
+# turn's replies. A session that cannot be read also succeeds, so the heal it
+# guards is skipped rather than let through.
 _is_interrupt_flushing_queued_prompt() {
     local verdict
     verdict=$(tail -n "$_INTERRUPT_QUEUE_WINDOW_LINES" "$1" 2>/dev/null | jq -R -s -r '
         [split("\n")[] | fromjson? | objects] as $records
         | ([$records[] | select(.type == "queue-operation" and .operation == "dequeue") | .timestamp // empty] | max) as $dequeued_at
         | ([$records[] | select(.type == "assistant") | .timestamp // empty] | max) as $replied_at
-        | [$records[] | select(.type == "assistant" or .type == "user" or .subtype == "stop_hook_summary")] as $turn_records
-        | ([range(1; $turn_records | length) as $i
-            | select($turn_records[$i].subtype == "stop_hook_summary" and $turn_records[$i - 1].type == "assistant")
-            | $turn_records[$i].timestamp // empty] | max) as $ended_at
-        | ([$turn_records[] | select(.type != "system") | .timestamp // empty | select($ended_at == null or . > $ended_at)] | min) as $started_at
-        | if $dequeued_at != null and ($replied_at == null or $dequeued_at > $replied_at)
-            and ($started_at == null or $started_at <= $dequeued_at) then "flushing" else "" end
+        | if $dequeued_at != null and ($replied_at == null or $dequeued_at > $replied_at) then "flushing" else "" end
     ' 2>/dev/null) || return 0
     [ "$verdict" = "flushing" ]
 }

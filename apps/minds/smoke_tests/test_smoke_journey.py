@@ -93,8 +93,7 @@ from imbue.minds.smoke_tests.dwt_suites import dwt_attempts_phrase
 from imbue.minds.smoke_tests.dwt_suites import dwt_results_markdown
 from imbue.minds.smoke_tests.dwt_suites import dwt_subtest_label
 from imbue.minds.smoke_tests.dwt_suites import run_dwt_ci_suites_in_workspace
-from imbue.minds.smoke_tests.idle_cpu import IDLE_CPU_MAX_CORES
-from imbue.minds.smoke_tests.idle_cpu import idle_cpu_cores_in_use
+from imbue.minds.smoke_tests.idle_cpu import IDLE_CPU_MAX_USAGE
 from imbue.minds.smoke_tests.idle_cpu import idle_cpu_markdown
 from imbue.minds.smoke_tests.idle_cpu import measure_idle_cpu
 from imbue.minds.smoke_tests.idle_cpu import wait_for_workspace_at_rest
@@ -433,15 +432,9 @@ def _check_idle_cpu(
         summary = idle_cpu_markdown(measurement)
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / _IDLE_CPU_SUMMARY_FILE_NAME).write_text(summary)
-        cores_in_use = idle_cpu_cores_in_use(measurement)
-        logger.info(
-            "Step 3a2: the idle workspace used {:.2f} cores ({:.2%} of its {})",
-            cores_in_use,
-            measurement.usage,
-            measurement.cores,
-        )
+        logger.info("Step 3a2: the idle workspace used {:.2%} of its {} cores", measurement.usage, measurement.cores)
         with subtests.test(msg=_IDLE_CPU_SUBTEST_LABEL):
-            assert cores_in_use < IDLE_CPU_MAX_CORES, f"The idle workspace's CPU is over the limit:\n{summary}"
+            assert measurement.usage < IDLE_CPU_MAX_USAGE, f"The idle workspace's CPU is over the limit:\n{summary}"
 
 
 def _run_dwt_ci_suites_reporting_each_test(

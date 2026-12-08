@@ -4,12 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-07
-
-An antigravity agent held on a tool confirmation dialog now shows `WAITING · PERMISSIONS` on the board, since antigravity publishes `plugin.antigravity.waiting_reason`.
-
-The README no longer lists codex among the agent types whose reply confirms only once the queued prompt opens a turn.
-
 ## 2026-12-03
 
 Changed: `enter` on a running local agent attaches with `tmux attach` straight to its session instead of starting `mngr connect`, so the session appears in tens of milliseconds rather than after one to two seconds. Stopped and remote agents still go through `mngr connect`, which can start them, and so does every agent when `connect_command`, a `connect` pre-command script or a `[commands.connect]` table is set.

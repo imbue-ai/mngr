@@ -1,5 +1,5 @@
 
-   main /p/t/c/-/b/s/g/p/a/g100_trust/work
+   main /p/t/c/-/b/s/g/a/g100_trust/work
 
                                            ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀
                                            ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀
@@ -26,5 +26,5 @@
 
 
 
-                                                                      Grok Build  2.0.13 [unified]
+                                                                       Grok Build  2.0.9 [unified]
 

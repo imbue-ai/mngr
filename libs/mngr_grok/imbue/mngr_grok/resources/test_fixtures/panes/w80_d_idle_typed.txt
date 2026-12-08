@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/p/a/w80/work                    40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w80/work                      40k / 131k │ [Dashboard]
 
 
      ❯ hello typed text                                              0:00 PM
 
 
-     STUB_REPLY k=18: OK                                             0:00 PM
+     STUB_REPLY k=46: OK                                             0:00 PM
 
      Worked for 0.4s
 

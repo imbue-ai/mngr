@@ -22,9 +22,11 @@ Since agy 1.0.4 (2026-06-01) the interactive conversation store is a protobuf SQ
 ``.db`` per conversation (``$ANTIGRAVITY_APP_DATA_DIR/conversations/<conv_id>.db``); earlier
 versions wrote a per-conversation JSONL transcript that ``stream_transcript.sh`` tailed.
 This module replaces that source: it reads new ``steps`` rows from each of this agent's
-conversation ``.db`` files and emits one JSON record per step -- in the **same shape the old
-JSONL had** (``step_index``/``source``/``type``/``status``/``created_at``/``content`` plus
-``_mngr_conv_id``) -- so ``common_transcript.sh`` converts them unchanged.
+conversation ``.db`` files and emits one JSON record per step. Each record keeps the old
+JSONL's keys (``step_index``/``source``/``type``/``status``/``created_at``/``content`` plus
+``_mngr_conv_id``) and adds what only the protobuf store carries (tool-call ids, a tool
+step's ``tool_call``/``exit_code``/``timed_out``, and a planner step's ``model_name``/
+``reasoning_effort``/``usage``), which ``common_transcript_convert.py`` maps into ATIF.
 
 ``steps.step_payload`` is a serialized ``gemini_coder.Step`` protobuf. agy publishes no
 schema; the field/enum map below was recovered from the binary's embedded descriptors (see
@@ -44,10 +46,12 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from collections.abc import Iterator
+from collections.abc import Sequence
 from pathlib import Path
 
-# --- gemini_coder.Step field numbers (recovered; see regenerating_protobuf_schema.md) ----
+# gemini_coder.Step field numbers (recovered; see regenerating_protobuf_schema.md).
 _STEP_TYPE = 1
 _STEP_STATUS = 4
 _STEP_METADATA = 5
@@ -55,9 +59,16 @@ _STEP_CODE_ACTION = 10
 _STEP_USER_INPUT = 19
 _STEP_PLANNER_RESPONSE = 20
 _STEP_ERROR_MESSAGE = 24
+# CortexErrorDetails populated directly on Step when a tool invocation fails at the harness layer.
+_STEP_ERROR = 31
+_STEP_GENERIC = 140
 # CortexStepMetadata. created_at is a google.protobuf.Timestamp { f1 seconds; f2 nanos }.
 _METADATA_CREATED_AT = 1
 _METADATA_SOURCE = 3
+_METADATA_TOOL_CALL = 4
+_METADATA_MODEL_USAGE = 9
+_METADATA_SOURCE_TRAJECTORY_STEP_INFO = 20
+_METADATA_MODEL_INFO = 24
 _TIMESTAMP_SECONDS = 1
 # CortexStepUserInput: the typed message lands in query (f1) or user_response (f2).
 _USER_INPUT_QUERY = 1
@@ -66,18 +77,48 @@ _USER_INPUT_RESPONSE = 2
 _PLANNER_RESPONSE_TEXT = 1
 _PLANNER_THINKING = 3
 _PLANNER_TOOL_CALLS = 7
-# ChatToolCall (exa.codeium_common_pb): f1 call id, f2 name, f3 args (a JSON string).
+# ChatToolCall (exa.codeium_common_pb): f1 id, f2 name, f3 arguments_json.
+_TOOL_CALL_ID = 1
 _TOOL_CALL_NAME = 2
 _TOOL_CALL_ARGS = 3
-# CortexStepErrorMessage carries no text directly: its f3 (error) is a CortexErrorDetails
-# sub-message, whose f1 (user_error_message) is the user-facing text; f2 (short_error) and
-# f3 (full_error) are fallbacks when the user message is empty.
+# CortexStepErrorMessage.error (f3) and Step.error (f31) both hold a CortexErrorDetails
+# sub-message: f1 user_error_message, with f2 short_error and f3 full_error as fallbacks.
 _ERROR_MESSAGE_DETAILS = 3
 _ERROR_DETAILS_USER_MESSAGE = 1
 _ERROR_DETAILS_SHORT_ERROR = 2
 _ERROR_DETAILS_FULL_ERROR = 3
+# CortexStepGeneric (f140) -> GenericStepResult (f2): f1 result text, f6 google.protobuf.Any payload.
+_GENERIC_RESULT = 2
+_GENERIC_RESULT_TEXT = 1
+_GENERIC_RESULT_PAYLOAD = 6
+_ANY_TYPE_URL = 1
+_ANY_VALUE = 2
+_RUN_COMMAND_TYPE_URL = "type.googleapis.com/exa.cortex.core.tools.RunCommand"
+_RUN_COMMAND_EXIT_CODE = 1
+_RUN_COMMAND_TIMED_OUT = 2
+_RUN_COMMAND_EXIT_CODE_UNKNOWN = 8
+# ModelUsageStats (exa.codeium_common_pb): input_tokens is cache-exclusive; output_tokens includes thinking.
+_USAGE_INPUT_TOKENS = 2
+_USAGE_OUTPUT_TOKENS = 3
+_USAGE_CACHE_WRITE_TOKENS = 4
+_USAGE_CACHE_READ_TOKENS = 5
+_USAGE_MESSAGE_ID = 7
+_USAGE_THINKING_OUTPUT_TOKENS = 9
+_USAGE_RESPONSE_OUTPUT_TOKENS = 10
+# ModelInfo (exa.codeium_common_pb), carried on CortexStepMetadata.model_info when populated.
+_MODEL_INFO_MODEL_NAME = 8
+# SourceTrajectoryStepInfo (exa.cortex_pb): metadata_index references gen_metadata.idx.
+_SOURCE_STEP_METADATA_INDEX = 3
+# CortexStepGeneratorMetadata (stored in the sibling gen_metadata SQLite table) -> ChatModelMetadata.
+_GEN_METADATA_CHAT_MODEL = 1
+_GEN_METADATA_STEP_INDICES = 2
+_CHAT_MODEL_USAGE = 4
+_CHAT_MODEL_COMPLETION_CONFIG = 15
+_CHAT_MODEL_RESPONSE_MODEL = 19
+_CHAT_MODEL_DISPLAY_NAME = 21
+_COMPLETION_CONFIG_THINKING_LEVEL = 19
 
-# --- enum value -> the unprefixed name agy used in its JSONL records ----------------------
+# Enum value -> unprefixed CortexStepType / CortexStepSource / CortexStepStatus name.
 # Only the names ``common_transcript.sh`` keys off need to be exact; others are informational
 # (it drops every type it does not recognise). Unknown values fall back to ``STEP_TYPE_<n>``.
 _STEP_TYPE_NAMES = {
@@ -87,6 +128,7 @@ _STEP_TYPE_NAMES = {
     17: "ERROR_MESSAGE",
     98: "CONVERSATION_HISTORY",
     101: "SYSTEM_MESSAGE",
+    132: "GENERIC",
 }
 _STEP_SOURCE_NAMES = {
     2: "MODEL",
@@ -121,6 +163,26 @@ _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 _TYPE_USER_INPUT = 14
 _TYPE_PLANNER_RESPONSE = 15
 _TYPE_ERROR_MESSAGE = 17
+_TYPE_GENERIC = 132
+
+# genai.ThinkingLevel values carried on CompletionConfiguration.thinking_level.
+_THINKING_LEVEL_EFFORTS = {
+    1: "low",
+    2: "high",
+    3: "minimal",
+    4: "medium",
+    5: "xhigh",
+}
+# Parenthesised effort suffixes agy appends to ChatModelMetadata.model_display_name (e.g. "Gemini 4 Carbon (High)").
+_DISPLAY_NAME_EFFORTS = frozenset({"minimal", "low", "medium", "high", "max", "xhigh"})
+_DISPLAY_EFFORT_RE = re.compile(r"^(?P<base>.+?)\s+\((?P<effort>[A-Za-z]+)\)$")
+
+# agy commits a settled step and its gen_metadata row in separate transactions, so a pass can
+# see a DONE planner step before the row naming its model. An unresolved planner step waits out
+# these delays (about 2 s), re-reading gen_metadata after each, before it is emitted without a
+# model. The schedule is one budget per pass, shared by every step, so a db whose steps really
+# lack gen_metadata costs at most one schedule per pass.
+_METADATA_SETTLE_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.5, 0.75)
 
 _WIRE_VARINT = 0
 _WIRE_64BIT = 1
@@ -217,6 +279,193 @@ def _first_varint(blob: bytes, field_number: int) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def _signed_varint(value: int) -> int:
+    """Interpret a protobuf unsigned 64-bit varint as a signed two's-complement integer."""
+    return value - (1 << 64) if value >= (1 << 63) else value
+
+
+def _all_varints(blob: bytes, field_number: int) -> list[int]:
+    """Return every varint for a repeated numeric field, supporting both packed and unpacked encodings."""
+    values: list[int] = []
+    for field, wire, value in _iter_fields(blob):
+        if field != field_number:
+            continue
+        if wire == _WIRE_VARINT and isinstance(value, int):
+            values.append(value)
+        elif wire == _WIRE_LEN and isinstance(value, (bytes, bytearray)):
+            packed = bytes(value)
+            index = 0
+            while index < len(packed):
+                item, index = _read_varint(packed, index)
+                values.append(item)
+        else:
+            # Fixed-width wire types cannot carry varints, so other encodings are skipped.
+            pass
+    return values
+
+
+def _error_details_text(details: bytes | None) -> str:
+    if details is None:
+        return ""
+    return (
+        _first_str(details, _ERROR_DETAILS_USER_MESSAGE)
+        or _first_str(details, _ERROR_DETAILS_SHORT_ERROR)
+        or _first_str(details, _ERROR_DETAILS_FULL_ERROR)
+    )
+
+
+def _decode_tool_call(call: bytes) -> dict[str, str]:
+    entry: dict[str, str] = {
+        "name": _first_str(call, _TOOL_CALL_NAME),
+        "args": _first_str(call, _TOOL_CALL_ARGS),
+    }
+    call_id = _first_str(call, _TOOL_CALL_ID)
+    if call_id:
+        entry["id"] = call_id
+    return entry
+
+
+def _decode_model_usage(usage_blob: bytes | None) -> dict[str, object] | None:
+    """Decode a ``ModelUsageStats`` sub-message, or return ``None`` when no token counters are present.
+
+    In proto3 a zero counter is omitted on the wire, so an inference that reported usage has at
+    least one non-zero token field while any omitted sibling counter defaults to zero. Returning
+    ``None`` when no counter field is present avoids fabricating zero-token metrics for steps that
+    never recorded usage.
+    """
+    if usage_blob is None:
+        return None
+    input_tokens = _first_varint(usage_blob, _USAGE_INPUT_TOKENS)
+    output_tokens = _first_varint(usage_blob, _USAGE_OUTPUT_TOKENS)
+    cache_write_tokens = _first_varint(usage_blob, _USAGE_CACHE_WRITE_TOKENS)
+    cache_read_tokens = _first_varint(usage_blob, _USAGE_CACHE_READ_TOKENS)
+    thinking_output_tokens = _first_varint(usage_blob, _USAGE_THINKING_OUTPUT_TOKENS)
+    response_output_tokens = _first_varint(usage_blob, _USAGE_RESPONSE_OUTPUT_TOKENS)
+    if all(
+        counter is None
+        for counter in (
+            input_tokens,
+            output_tokens,
+            cache_write_tokens,
+            cache_read_tokens,
+            thinking_output_tokens,
+            response_output_tokens,
+        )
+    ):
+        return None
+    resolved_output = (
+        output_tokens if output_tokens is not None else (thinking_output_tokens or 0) + (response_output_tokens or 0)
+    )
+    usage: dict[str, object] = {
+        "input_tokens": input_tokens or 0,
+        "output_tokens": resolved_output,
+        "cache_read_tokens": cache_read_tokens or 0,
+    }
+    if cache_write_tokens is not None:
+        usage["cache_write_tokens"] = cache_write_tokens
+    if thinking_output_tokens is not None:
+        usage["thinking_output_tokens"] = thinking_output_tokens
+    message_id = _first_str(usage_blob, _USAGE_MESSAGE_ID)
+    if message_id:
+        usage["message_id"] = message_id
+    return usage
+
+
+def _parse_display_model_and_effort(display_name: str) -> tuple[str, str]:
+    """Split an agy display name like ``Gemini 4 Carbon (High)`` into ``("Gemini 4 Carbon", "high")``."""
+    match = _DISPLAY_EFFORT_RE.match(display_name.strip())
+    if match is not None:
+        effort = match.group("effort").lower()
+        if effort in _DISPLAY_NAME_EFFORTS:
+            return match.group("base").strip(), effort
+    return display_name.strip(), ""
+
+
+_GeneratorModelEntry = tuple[str, str]
+_GeneratorModelLookup = tuple[
+    dict[int, _GeneratorModelEntry],
+    dict[int, _GeneratorModelEntry],
+    dict[str, _GeneratorModelEntry],
+]
+
+
+def _resolve_generator_model(
+    lookup: _GeneratorModelLookup,
+    step_idx: int,
+    metadata: bytes | None,
+) -> _GeneratorModelEntry:
+    by_step_idx, by_gen_idx, by_message_id = lookup
+    direct = by_step_idx.get(step_idx)
+    if direct is not None:
+        return direct
+    if metadata is not None:
+        source_info = _first_message(metadata, _METADATA_SOURCE_TRAJECTORY_STEP_INFO)
+        if source_info is not None:
+            gen_idx = _first_varint(source_info, _SOURCE_STEP_METADATA_INDEX) or 0
+            by_gen = by_gen_idx.get(gen_idx)
+            if by_gen is not None:
+                return by_gen
+        usage = _first_message(metadata, _METADATA_MODEL_USAGE)
+        if usage is not None:
+            msg_id = _first_str(usage, _USAGE_MESSAGE_ID)
+            if msg_id and msg_id in by_message_id:
+                return by_message_id[msg_id]
+    return "", ""
+
+
+def _has_gen_metadata_table(connection: sqlite3.Connection) -> bool:
+    """Older agy dbs have no ``gen_metadata`` table; their planner steps carry no generator model."""
+    row = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata'").fetchone()
+    return row is not None
+
+
+def _load_generator_models(connection: sqlite3.Connection) -> _GeneratorModelLookup:
+    """Read model slugs and reasoning efforts from the sibling ``gen_metadata`` table when present."""
+    by_step_idx: dict[int, _GeneratorModelEntry] = {}
+    by_gen_idx: dict[int, _GeneratorModelEntry] = {}
+    by_message_id: dict[str, _GeneratorModelEntry] = {}
+    lookup: _GeneratorModelLookup = (by_step_idx, by_gen_idx, by_message_id)
+    # Any sqlite error propagates so run_once retries the conversation instead of emitting
+    # planner steps without their model.
+    if not _has_gen_metadata_table(connection):
+        return lookup
+    rows = connection.execute("SELECT idx, data FROM gen_metadata").fetchall()
+    for gen_idx, raw_data in rows:
+        if not isinstance(raw_data, (bytes, bytearray, memoryview)):
+            continue
+        blob = bytes(raw_data)
+        try:
+            chat_model = _first_message(blob, _GEN_METADATA_CHAT_MODEL)
+            if chat_model is None:
+                continue
+            response_model = _first_str(chat_model, _CHAT_MODEL_RESPONSE_MODEL).strip()
+            display_name = _first_str(chat_model, _CHAT_MODEL_DISPLAY_NAME)
+            base_display, display_effort = _parse_display_model_and_effort(display_name)
+            completion_config = _first_message(chat_model, _CHAT_MODEL_COMPLETION_CONFIG)
+            thinking_level = (
+                _first_varint(completion_config, _COMPLETION_CONFIG_THINKING_LEVEL)
+                if completion_config is not None
+                else None
+            )
+            effort = _THINKING_LEVEL_EFFORTS.get(thinking_level or 0, "") or display_effort
+            model_name = response_model or base_display
+            if not model_name and not effort:
+                continue
+            resolved: _GeneratorModelEntry = (model_name, effort)
+            if isinstance(gen_idx, int):
+                by_gen_idx[gen_idx] = resolved
+            for step_idx in _all_varints(blob, _GEN_METADATA_STEP_INDICES):
+                by_step_idx[step_idx] = resolved
+            usage = _first_message(chat_model, _CHAT_MODEL_USAGE)
+            if usage is not None:
+                msg_id = _first_str(usage, _USAGE_MESSAGE_ID)
+                if msg_id:
+                    by_message_id[msg_id] = resolved
+        except _TruncatedError:
+            continue
+    return lookup
+
+
 def _iso_timestamp(metadata: bytes | None) -> str:
     """Render ``metadata.created_at`` (a protobuf Timestamp) as ``YYYY-MM-DDTHH:MM:SSZ``."""
     if metadata is None:
@@ -238,7 +487,16 @@ def _iso_timestamp(metadata: bytes | None) -> str:
         return ""
 
 
-def decode_step(conv_id: str, idx: int, step_type: int, status: int, payload: bytes) -> dict[str, object]:
+def decode_step(
+    conv_id: str,
+    idx: int,
+    step_type: int,
+    status: int,
+    payload: bytes,
+    *,
+    model_name: str = "",
+    reasoning_effort: str = "",
+) -> dict[str, object]:
     """Decode one ``steps`` row into an old-JSONL-shaped record for ``common_transcript.sh``.
 
     Raises :class:`_TruncatedError` if the protobuf is incomplete (mid-write); the caller
@@ -270,28 +528,70 @@ def decode_step(conv_id: str, idx: int, step_type: int, status: int, payload: by
             thinking = _first_str(planner, _PLANNER_THINKING)
             if thinking:
                 record["thinking"] = thinking
-            # tool_calls is a repeated ChatToolCall; common_transcript.sh reads name + args
-            # (args is a JSON string, which its converter parses into the ATIF arguments object).
-            tool_calls = [
-                {"name": _first_str(call, _TOOL_CALL_NAME), "args": _first_str(call, _TOOL_CALL_ARGS)}
-                for call in _all_messages(planner, _PLANNER_TOOL_CALLS)
-            ]
+            # tool_calls is a repeated ChatToolCall carrying id (f1), name (f2), and arguments_json (f3).
+            tool_calls = [_decode_tool_call(call) for call in _all_messages(planner, _PLANNER_TOOL_CALLS)]
             if tool_calls:
                 record["tool_calls"] = tool_calls
+        resolved_model = model_name
+        if not resolved_model and metadata is not None:
+            model_info = _first_message(metadata, _METADATA_MODEL_INFO)
+            if model_info is not None:
+                resolved_model = _first_str(model_info, _MODEL_INFO_MODEL_NAME).strip()
+        if resolved_model:
+            record["model_name"] = resolved_model
+        if reasoning_effort:
+            record["reasoning_effort"] = reasoning_effort
+        usage = _decode_model_usage(_first_message(metadata, _METADATA_MODEL_USAGE)) if metadata is not None else None
+        if usage is not None:
+            record["usage"] = usage
     elif step_type == _TYPE_ERROR_MESSAGE:
         error = _first_message(payload, _STEP_ERROR_MESSAGE)
         details = _first_message(error, _ERROR_MESSAGE_DETAILS) if error is not None else None
         if details is not None:
-            record["content"] = (
-                _first_str(details, _ERROR_DETAILS_USER_MESSAGE)
-                or _first_str(details, _ERROR_DETAILS_SHORT_ERROR)
-                or _first_str(details, _ERROR_DETAILS_FULL_ERROR)
-            )
+            record["content"] = _error_details_text(details)
     else:
-        # Tool/browser/system steps carry no user-facing text in this decoder;
-        # common_transcript.sh drops every type it does not recognise.
-        pass
+        record.update(_decode_tool_result_fields(step_type, payload, metadata))
     return record
+
+
+def _decode_run_command_fields(generic_result: bytes) -> dict[str, object]:
+    """Read ``exit_code`` / ``timed_out`` from a ``RunCommand`` carried in ``GenericStepResult.payload``."""
+    fields: dict[str, object] = {}
+    any_payload = _first_message(generic_result, _GENERIC_RESULT_PAYLOAD)
+    if any_payload is None or _first_str(any_payload, _ANY_TYPE_URL) != _RUN_COMMAND_TYPE_URL:
+        return fields
+    run_cmd = _first_message(any_payload, _ANY_VALUE)
+    if run_cmd is None:
+        return fields
+    if not _first_varint(run_cmd, _RUN_COMMAND_EXIT_CODE_UNKNOWN):
+        raw_exit = _first_varint(run_cmd, _RUN_COMMAND_EXIT_CODE)
+        fields["exit_code"] = 0 if raw_exit is None else _signed_varint(raw_exit)
+    if _first_varint(run_cmd, _RUN_COMMAND_TIMED_OUT):
+        fields["timed_out"] = True
+    return fields
+
+
+def _decode_tool_result_fields(step_type: int, payload: bytes, metadata: bytes | None) -> dict[str, object]:
+    """Decode the tool attribution and output of a ``GENERIC`` (or other tool-call-carrying) step."""
+    fields: dict[str, object] = {}
+    tool_call = _first_message(metadata, _METADATA_TOOL_CALL) if metadata is not None else None
+    if tool_call is not None:
+        decoded_call = _decode_tool_call(tool_call)
+        if decoded_call.get("id") or decoded_call.get("name"):
+            fields["tool_call"] = decoded_call
+    if step_type != _TYPE_GENERIC and "tool_call" not in fields:
+        return fields
+    generic = _first_message(payload, _STEP_GENERIC)
+    generic_result = _first_message(generic, _GENERIC_RESULT) if generic is not None else None
+    output_text = _first_str(generic_result, _GENERIC_RESULT_TEXT) if generic_result is not None else ""
+    if not output_text:
+        # Failed tool calls leave GenericStepResult.result empty and store the error on Step.error.
+        output_text = _error_details_text(_first_message(payload, _STEP_ERROR))
+    if step_type == _TYPE_GENERIC or output_text:
+        fields["content"] = output_text
+    if generic_result is not None:
+        fields.update(_decode_run_command_fields(generic_result))
+    return fields
 
 
 def _conversation_ids(conversation_ids_file: Path) -> list[str]:
@@ -319,11 +619,20 @@ def _read_offset(offset_dir: Path, conv_id: str) -> int:
         return -1
 
 
-def stream_conversation(db_path: Path, conv_id: str, offset: int) -> tuple[list[str], int]:
+def stream_conversation(
+    db_path: Path,
+    conv_id: str,
+    offset: int,
+    *,
+    metadata_settle_delays: Sequence[float] = _METADATA_SETTLE_DELAYS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[list[str], int]:
     """Return ``(json_lines, new_offset)`` for steps after ``offset`` in ``db_path``.
 
     Stops at the first non-terminal (still-generating) step so emission stays in order and
-    nothing partial is written; that step is picked up once it settles.
+    nothing partial is written; that step is picked up once it settles. A settled planner step
+    whose ``gen_metadata`` row is not yet committed waits on ``metadata_settle_delays`` (see
+    ``_METADATA_SETTLE_DELAYS``) before it is emitted without a model.
 
     Opened ``mode=ro`` (read-only) -- deliberately NOT ``immutable=1``: agy is concurrently
     writing this db (typically WAL), so it is *not* immutable, and ``immutable=1`` would skip
@@ -332,19 +641,49 @@ def stream_conversation(db_path: Path, conv_id: str, offset: int) -> tuple[list[
     just retries that conversation next pass. (Static-snapshot tooling that reads a completed,
     no-longer-written db could use ``immutable=1``; a live streamer must not.)
     """
-    connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    # Autocommit: every SELECT starts a fresh read transaction, so a gen_metadata re-read sees
+    # rows agy committed to the WAL after the steps were read.
+    connection = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, isolation_level=None)
     lines: list[str] = []
     new_offset = offset
     try:
         rows = connection.execute(
             "SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? ORDER BY idx",
             (offset,),
+        ).fetchall()
+        # Read gen_metadata after fetching steps so its rows are at least as fresh as any
+        # settled step row read above, and only when a planner step needs a model resolved.
+        has_planner_step = any(step_type == _TYPE_PLANNER_RESPONSE for _, step_type, _, _ in rows)
+        gen_models: _GeneratorModelLookup = _load_generator_models(connection) if has_planner_step else ({}, {}, {})
+        settle_delays = iter(
+            metadata_settle_delays if has_planner_step and _has_gen_metadata_table(connection) else ()
         )
         for idx, step_type, status, payload in rows:
             if status not in _TERMINAL_STATUSES:
                 break
+            payload_bytes = bytes(payload)
             try:
-                record = decode_step(conv_id, idx, step_type, status, bytes(payload))
+                model_name = ""
+                reasoning_effort = ""
+                if step_type == _TYPE_PLANNER_RESPONSE:
+                    metadata = _first_message(payload_bytes, _STEP_METADATA)
+                    model_name, reasoning_effort = _resolve_generator_model(gen_models, idx, metadata)
+                    if not model_name:
+                        for delay in settle_delays:
+                            sleep(delay)
+                            gen_models = _load_generator_models(connection)
+                            model_name, reasoning_effort = _resolve_generator_model(gen_models, idx, metadata)
+                            if model_name:
+                                break
+                record = decode_step(
+                    conv_id,
+                    idx,
+                    step_type,
+                    status,
+                    payload_bytes,
+                    model_name=model_name,
+                    reasoning_effort=reasoning_effort,
+                )
             except _TruncatedError:
                 # The step's protobuf is still being written (read mid-flush); stop here without
                 # advancing the offset so it is re-read in full on the next pass.

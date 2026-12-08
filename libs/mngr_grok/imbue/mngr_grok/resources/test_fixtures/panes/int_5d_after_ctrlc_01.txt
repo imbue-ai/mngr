@@ -1,10 +1,11 @@
 
-  main /p/t/c/-/b/s/g/p/a/int/work                                                                                                              40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/int/work                                                                                                                40k / 131k │ [Dashboard]
 
 
      ❯ queued during 5d                                                                                                                                        0:00 PM
 
 
+     STUB_REPLY k=60: OK                                                                                                                                       0:00 PM
 
 
 
@@ -37,8 +38,7 @@
 
 
 
-
-   ⠹ Waiting for response… 0.3s                                                                                                                       0.3s ⇣40.1k [stop]
+   ⠦ Responding… 0.2s                                                                                                                                 0.2s ⇣40.1k [stop]
 
   ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
   │ ❯                                                                                                                                                                  │

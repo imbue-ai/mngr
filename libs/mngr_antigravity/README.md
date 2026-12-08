@@ -80,13 +80,10 @@ mngr create my-agent readonly_agy
 
 When a turn ends while agy still holds a background task (a command it left running, a timer, a workflow) or a running subagent, the agent reads `RUNNING_BACKGROUND`, and `mngr list` shows one `agy-task-<n>` (kind `SHELL`) per task and one `agy-subagent-<n>` (kind `SUBAGENT`) per running subagent. agy reports how many tasks it holds, not which, so the names are numbers.
 
-## Waiting reason
-
-`mngr list` reports `plugin.antigravity.waiting_reason` for each antigravity agent. While agy holds a tool confirmation dialog open (for example `Run this command?`), the agent reads `WAITING` with reason `PERMISSIONS`. agy reports the open dialog as `tool_confirmation_pending` in the statusLine payload, and mngr's statusLine script raises a `permissions_waiting` marker from it for as long as the dialog is open. Once the turn ends the reason is `END_OF_TURN`; while the turn runs it is empty. With `auto_allow_permissions = true` agy starts with `--dangerously-skip-permissions`, which should keep a confirmation dialog from opening, so the reason should not be `PERMISSIONS`.
-
 ## Caveats
 
 - **`agy` PATH shadowing**: if the Antigravity 2.0 desktop app is installed, its bundled `agy` shim can shadow the standalone CLI in `PATH`. Remove the desktop app's `bin/agy` or override `command` with an absolute path to the Go binary.
 - **Trust**: agy prompts to trust a folder on first launch. mngr seeds the workspace path into the agent's `settings.json` so it isn't re-prompted. Granting trust is gated: `mngr create --yes` or `auto_dismiss_dialogs_at_startup = true` trust silently; an interactive shell prompts before writing; a non-interactive shell without either opt-in exits cleanly (re-run with `--yes` or set `auto_dismiss_dialogs_at_startup = true`).
+- **No permission-specific WAITING reason**: agy exposes no permission-dialog hook event, so in supervised mode mngr cannot currently flag *why* an agent is waiting. With `auto_allow_permissions = true` there are no dialogs anyway.
 
 See the [mngr agent types documentation](https://github.com/imbue-ai/mngr/blob/main/libs/mngr/docs/concepts/agent_types.md) for more details.

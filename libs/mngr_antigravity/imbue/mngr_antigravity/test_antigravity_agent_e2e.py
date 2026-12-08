@@ -59,7 +59,6 @@ from imbue.mngr.utils.testing import get_subprocess_test_env
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import mngr_agent_cleanup
 from imbue.mngr.utils.testing import run_mngr_subprocess
-from imbue.mngr_antigravity.antigravity_config import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_hooks_config_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_oauth_token_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_settings_path
@@ -112,18 +111,16 @@ class _AntigravityReleaseProfile(AgentReleaseProfile):
     agent_type = "antigravity"
     common_transcript_subdir = "antigravity"
     # agy observes the RUNNING marker (it sets the marker on PreInvocation and its Enter path
-    # waits on the busy-signal, so the marker is present once `message` returns). It does not
-    # report token usage, so that assertion is off.
+    # waits on the busy-signal, so the marker is present once `message` returns). The decoder
+    # maps agy's per-step ModelUsageStats onto agent-step metrics, but the usage assertion stays
+    # off until a live agy run confirms the seed turn's planner steps carry it.
     # FIXME(agy-forces-tool-call): forces_tool_call stays False because a single forced-tool
     # turn never carries a tool_result. agy DOES make the call (the converter surfaces the
-    # nested assistant tool_call), but no tool_result lands, for two compounding reasons:
-    # agy runs the command async (WaitMsBeforeAsync) and ends the turn before the result step
-    # settles, and decode_agy_transcript.py never decodes CODE_ACTION/tool-output content (it
-    # fills `content` only for USER_INPUT/PLANNER_RESPONSE/ERROR_MESSAGE), so the converter
-    # drops it. Capture is a live ~1s SQLite poll plus a turn-end flush, not a turn snapshot.
+    # nested assistant tool_call), but agy runs the command async (WaitMsBeforeAsync) and ends
+    # the turn before the GENERIC result step settles, so the result lands only after the
+    # turn. Capture is a live ~1s SQLite poll plus a turn-end flush, not a turn snapshot.
     # Confirmed independent of quota (reproduced on a quota-healthy Gemini model) and prompt.
-    # Enabling this needs the decoder to surface the real tool-output step type AND agy to
-    # persist a settled result in-turn; see the investigation noted in the PR.
+    # Enabling this needs agy to persist a settled result in-turn.
     forces_tool_call = False
     asserts_usage = False
     # This is the store the adopt-from-preserved arc adopts: after destroy, the harness
@@ -449,87 +446,3 @@ def test_antigravity_upgrade_moves_an_agent_onto_new_files_and_keeps_its_convers
     assert is_turn_end_recorded, "the turn-end hook recorded no completed turn after the upgrade"
     assert second_upgrade.returncode == 0, f"upgrade failed:\n{second_upgrade.stdout}\n{second_upgrade.stderr}"
     assert f"current {agent_name}" in second_upgrade.stdout, second_upgrade.stdout
-
-
-# Blocks on a confirmation dialog under _AntigravityPermissionReleaseProfile's ask policy.
-_PERMISSION_PROMPT: Final[str] = (
-    "Use your command tool to run exactly `echo probe-permission`, then reply with just the command's output."
-)
-_PERMISSION_DIALOG_TIMEOUT_SECONDS: Final[float] = 180.0
-
-
-class _AntigravityPermissionReleaseProfile(_AntigravityReleaseProfile):
-    """The base profile with an ``ask`` policy on ``echo``, so an echo tool call blocks on a confirmation dialog."""
-
-    def setup(self, tmp_path: Path) -> AgentReleaseContext:
-        ctx = super().setup(tmp_path)
-        settings_path = get_antigravity_settings_path(Path(ctx.env["HOME"]))
-        settings = json.loads(settings_path.read_text())
-        settings["permissions"] = {"ask": ["command(echo)"]}
-        settings_path.write_text(json.dumps(settings))
-        return ctx
-
-
-def _read_state_and_antigravity_waiting_reason(
-    profile: AgentReleaseProfile, ctx: AgentReleaseContext, agent_name: str
-) -> tuple[str, str | None]:
-    """The agent's ``state`` and ``plugin.antigravity.waiting_reason`` as ``mngr list`` publishes them."""
-    listed_agent = _read_listed_agent(profile, ctx, agent_name)
-    return listed_agent["state"], listed_agent["plugin"].get("antigravity", {}).get("waiting_reason")
-
-
-@pytest.mark.release
-@pytest.mark.harness_internals(harness="antigravity")
-@pytest.mark.tmux
-@pytest.mark.rsync
-@pytest.mark.timeout(900)
-def test_antigravity_waiting_reason_reports_permissions_while_a_confirmation_dialog_is_open(tmp_path: Path) -> None:
-    """An agy confirmation dialog reads WAITING on PERMISSIONS; an agent with no open turn reads END_OF_TURN."""
-    profile = _AntigravityPermissionReleaseProfile()
-    reason = profile.unavailable_reason()
-    if reason is not None:
-        pytest.skip(reason)
-
-    ctx = profile.setup(tmp_path)
-    agent_name = f"antigravity-permissions-{get_short_random_string()}"
-    drift = (
-        f"(agy version: {read_installed_agy_version()}; consumer: statusline.sh, which raises the "
-        "permissions_waiting marker from the statusLine payload's tool_confirmation_pending)"
-    )
-    with mngr_agent_cleanup(agent_name, env=dict(ctx.env)):
-        create = profile.run_mngr(
-            ctx,
-            "create",
-            agent_name,
-            profile.agent_type,
-            "--no-connect",
-            "--yes",
-            *profile.create_extra_args(ctx),
-            timeout=_CREATE_TIMEOUT_SECONDS,
-        )
-        assert create.returncode == 0, f"create failed:\n{create.stdout}\n{create.stderr}"
-        state_dir = agent_state_dir(ctx.host_dir)
-        permissions_marker = state_dir / PERMISSIONS_WAITING_FILENAME
-
-        assert poll_until(
-            lambda: _read_state_and_antigravity_waiting_reason(profile, ctx, agent_name) == ("WAITING", "END_OF_TURN"),
-            timeout=_TURN_TIMEOUT_SECONDS,
-            poll_interval=2.0,
-        ), (
-            "a freshly created agent with no open turn never read WAITING on END_OF_TURN; mngr list reports "
-            f"{_read_state_and_antigravity_waiting_reason(profile, ctx, agent_name)} {drift}"
-        )
-        assert not permissions_marker.exists(), "no confirmation dialog should be open right after create"
-
-        send_expecting_success(profile, ctx, agent_name, _PERMISSION_PROMPT)
-        assert poll_until(permissions_marker.exists, timeout=_PERMISSION_DIALOG_TIMEOUT_SECONDS, poll_interval=0.5), (
-            f"agy never reported a tool confirmation dialog for the echo call {drift}"
-        )
-        assert poll_until(
-            lambda: _read_state_and_antigravity_waiting_reason(profile, ctx, agent_name) == ("WAITING", "PERMISSIONS"),
-            timeout=_TURN_TIMEOUT_SECONDS,
-            poll_interval=2.0,
-        ), (
-            "while agy's confirmation dialog was open the agent never read WAITING on PERMISSIONS; mngr list reports "
-            f"{_read_state_and_antigravity_waiting_reason(profile, ctx, agent_name)} {drift}"
-        )

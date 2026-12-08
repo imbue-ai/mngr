@@ -1783,6 +1783,29 @@ def test_press_key_chord_holds_message_lock(
     assert "send-keys" in stub.sent_commands[0]
 
 
+# get_reported_activity_record tests
+
+
+def test_get_reported_activity_record_returns_none_when_no_activity(
+    test_agent: BaseAgent,
+) -> None:
+    """get_reported_activity_record should return None when no activity recorded."""
+    assert test_agent.get_reported_activity_record(ActivitySource.USER) is None
+
+
+def test_get_reported_activity_record_returns_json_after_recording(
+    test_agent: BaseAgent,
+) -> None:
+    """get_reported_activity_record should return JSON content after recording."""
+    test_agent.record_activity(ActivitySource.PROCESS)
+
+    result = test_agent.get_reported_activity_record(ActivitySource.PROCESS)
+    assert result is not None
+    data = json.loads(result)
+    assert data["agent_id"] == str(test_agent.id)
+    assert data["agent_name"] == str(test_agent.name)
+
+
 # _write_data tests
 
 

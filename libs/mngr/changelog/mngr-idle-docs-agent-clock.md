@@ -1,0 +1,1 @@
+The idle-detection doc now says that only claude and grok agents (except `headless_claude`) write the `agent` activity clock, while a turn is open or a recent background task is recorded, rather than most agents whenever they produce output. Its idle-mode table column and section heading say "Agent Activity" instead of "Agent Output".

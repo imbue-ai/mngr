@@ -42,7 +42,7 @@ _OTHER_SESSION_ID: Final[str] = "0199aaaa-0000-7000-8000-00000000000b"
 _PROMPT_ID: Final[str] = "0199aaaa-0000-7000-8000-000000000001"
 _OTHER_PROMPT_ID: Final[str] = "0199aaaa-0000-7000-8000-000000000002"
 # The recorded hooks whose place among a session's lines depends on when a pass runs.
-_UNBOUNDING_EVENT_TYPES: Final[tuple[str, ...]] = ("subagent_start", "compaction", "tool_start", "tool_result")
+_UNBOUNDING_EVENT_TYPES: Final[tuple[str, ...]] = ("subagent_start", "compaction")
 
 # Records argv and the prompt ids whose closing step is already in the common transcript.
 _STAND_IN_HOOK: Final[str] = """#!/usr/bin/env python3
@@ -161,7 +161,7 @@ def _describe_raw_entry(entry: Mapping[str, Any], label_by_id: Mapping[str, str]
     words = [session if parent_session_id is None else f"{session}<{label_by_id[parent_session_id]}"]
     if "event" in entry:
         event = entry["event"]
-        detail_names = ("phase", "source", "prompt_id", "subagent_id", "tool_name", "kind", "native_type")
+        detail_names = ("phase", "source", "prompt_id", "subagent_id", "kind", "native_type")
         words.append(event["type"])
         words.extend(label_by_id.get(event[name], event[name]) for name in detail_names if event.get(name))
         words.append(f"@{event['transcript_size']}")
@@ -254,7 +254,6 @@ def test_a_line_that_leaves_a_running_turn_s_file_and_returns_is_streamed_once(t
         "R user_prompt p1 @0",
         "R #0 user '<user_query>\\nTOOLTEST write the marker\\n</user_query>'",
         "R #1 assistant tool_use:Shell",
-        "R tool_result run_terminal_command @120",
         "R #2 assistant 'STUB_REPLY k=3: tool finished'",
         "R turn_end p1 COMPLETED end_turn @422 usage=p1",
         "R session_end @422",
@@ -343,15 +342,13 @@ def test_a_subagent_s_lines_carry_its_parent_and_its_ending_line_the_usage_grok_
         "R session_start new @0",
         "R user_prompt p1 @0",
         "R #0 user '<user_query>\\nSUBAGENTBG delegate in the background\\n</user_query>'",
-        "R tool_start spawn_subagent @367",
-        "R tool_result spawn_subagent @132",
         "R subagent_start C1 @132",
         "R #2 assistant 'STUB_REPLY k=4: tool finished'",
         "R turn_end p1 COMPLETED end_turn @467 usage=p1",
         "R #3 user " + repr(f"<user_query>{BACKGROUND_SUBAGENT_FOLLOW_UP_TEXT}</user_query>"),
         "R #4 assistant 'STUB_WAKE_REPLY k=6: acknowledged background completion'",
-        "R turn_end wake1 COMPLETED end_turn @1351 usage=wake1",
-        "R session_end @1351",
+        "R turn_end wake1 COMPLETED end_turn @1353 usage=wake1",
+        "R session_end @1353",
     ]
     assert root_descriptions[3] == "R #1 assistant tool_use:Task"
 
@@ -360,12 +357,11 @@ def test_compaction_hooks_are_streamed_between_the_turns_they_ran_between(tmp_pa
     descriptions = _replay(tmp_path, "compact_resume", 1)
 
     compaction_index = descriptions.index("R compaction pre manual compact1 @643")
-    assert descriptions[compaction_index - 1 : compaction_index + 4] == [
+    assert descriptions[compaction_index - 1 : compaction_index + 3] == [
         "R turn_end p2 COMPLETED end_turn @643 usage=p2",
         "R compaction pre manual compact1 @643",
         "R compaction post manual compact1 @643",
-        "R #5 user '<user_query>\\nTOOLTEST tool before the compaction\\n</user_query>'",
-        "R user_prompt p3 @773",
+        "R user_prompt p3 @643",
     ]
 
 
@@ -609,30 +605,6 @@ def test_a_turn_end_streamed_while_no_turn_is_ending_reaches_the_common_transcri
     assert _hook_argvs(state_dir) == []
     assert [(step["message"], step["extra"]["finish_reason"]) for step in closing_steps] == [
         ("STUB_SLOW_REPLY k=2: w1", "user_interrupt")
-    ]
-
-
-def test_a_tool_call_reaches_the_common_transcript_in_the_pass_that_streams_its_line(
-    tmp_path: Path, stub_mngr_log_sh: str
-) -> None:
-    state_dir = _stage_agent(tmp_path, stub_mngr_log_sh)
-    _, steps = read_session_fixture("narrated_tools")
-    hook_event_names = [step["payload"]["hookEventName"] if step["kind"] == "hook" else None for step in steps]
-    prompt_submit_index = hook_event_names.index("user_prompt_submit")
-    tool_start_index = hook_event_names.index("pre_tool_use")
-    for step in steps[: prompt_submit_index + 1]:
-        apply_session_fixture_step(state_dir, "narrated_tools", step)
-    _run_pass(state_dir)
-    for step in steps[prompt_submit_index + 1 : tool_start_index + 1]:
-        apply_session_fixture_step(state_dir, "narrated_tools", step)
-
-    _run_pass(state_dir)
-
-    records = read_common_transcript_records(state_dir)[1:]
-    assert _hook_argvs(state_dir) == []
-    assert [record["type"] for record in records] == ["step", "step"]
-    assert [call["tool_call_id"] for call in records[1]["tool_calls"]] == [
-        steps[tool_start_index]["payload"]["toolUseId"]
     ]
 
 

@@ -1,10 +1,10 @@
 
-STUB_SIDE_REPLY k=33
+STUB_SIDE_REPLY k=61
 > SLOWTEST 5b
-  STUB_SLOW_REPLY k=35: w1
+  STUB_SLOW_REPLY k=63: w1
 
 Resume this session with:
-  grok --resume 2b266080-d13b-49ed-a2c4-123f1e7cd7f1
+  grok --resume 30d24e62-78ea-469d-a88c-a75e4138f0a4
 GROK_EXITED=0
 
 

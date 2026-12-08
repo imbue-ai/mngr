@@ -1,11 +1,11 @@
 # Grok Build pane captures
 
-Plain `tmux capture-pane -p` text of grok's terminal UI, produced by grok **2.0.13** (xAI's `unified` channel) in a private tmux server.
+Plain `tmux capture-pane -p` text of grok's terminal UI, produced by grok **2.0.9** (xAI's `unified` channel) in a private tmux server.
 `grok_screen_test.py` reads every capture through `manifest.toml`, which records what each predicate in `grok_screen.py` must return for it.
 
 The `gates_consent_notice` and `gates_paywall` captures are the exception: they come from grok **1.0.62**.
-Grok 2.0.13 showed neither on the stub model, without a credential, or with the one real account tried; no capture here comes from a real account.
-Their last line is the version badge without a channel tag (`Grok Build  1.0.62`); 2.0.13's badge, `Grok Build  2.0.13 [unified]`, is in the `trust_dialog` and `gates_sign_in_failed` captures.
+Grok 2.0.9 did not show its consent notice or paywall against the stub of xAI's endpoints, and no real account was used.
+Their last line is the version badge without a channel tag (`Grok Build  1.0.62`); 2.0.9's badge, `Grok Build  2.0.9 [unified]`, is in the `trust_dialog` and `gates_sign_in_failed` captures.
 
 ## How the captures were made
 
@@ -18,7 +18,7 @@ Their last line is the version badge without a channel tag (`Grok Build  1.0.62`
 
 - The capturing scratch directory is replaced by `/tmp/scratch`.
 - Clock times in the transcript read `0:00 PM`.
-- The header path (`/p/t/c/-/b/s/g/p/a/w170/work`) is grok's own abbreviation of the work directory and is kept.
+- The header path (`/p/t/c/-/b/s/g/a/w170/work`) is grok's own abbreviation of the work directory and is kept.
 
 ## What each capture shows
 
@@ -36,7 +36,7 @@ Width-prefixed captures (`w170_`, `w100_`, `w80_`) come from one scripted sessio
 | `f_busy_typed` | a turn running, text in the composer (`Enter:queue`); hints are cut from the right at 100 and 80 columns, where 80 columns lose `Ctrl+c:cancel` |
 | `g_busy_queued1`, `g_busy_queued2` | one and two queued follow-ups (`▾ Queued N` over `#N` rows, `Enter:send now`) |
 | `g_busy_queued1_typed` | one queued follow-up and a second message typed in the composer |
-| `g_after_queue_drained` | idle after both queued follow-ups ran; grok opened the last one on its own page, so the pane starts at its prompt |
+| `g_after_queue_drained` | idle after both queued follow-ups ran |
 | `h_ctrlq_01` | one Ctrl+Q (`Ctrl+q:press again to quit`) |
 | `h_ctrlq_02` (170 only) | the next frame, after the confirmation lapsed |
 | `h_after_quit_shell` (170 only) | the shell after grok quit |

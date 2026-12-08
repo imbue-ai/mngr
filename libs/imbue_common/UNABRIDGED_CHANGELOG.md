@@ -4,10 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-07
-
-The `sentry` extra requires `sentry-sdk` below 3. Version 3.0.0 removed `sentry_sdk.integrations.logging._IGNORED_LOGGERS`, which the loguru handler imports, so importing `imbue.imbue_common.sentry` failed wherever a fresh resolution installed it.
-
 ## 2026-12-04
 
 - The YAML ratchet no longer counts the name of pnpm's lockfile (`pnpm-lock.yaml`): pnpm chooses that name, so a test or a script that reads the lockfile is not YAML used for configuration. Every other mention of `yaml` is counted as before.

@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/p/a/focus/work                                                                                                            40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/focus/work                                                                                                              40k / 131k │ [Dashboard]
 
 
      ❯ hello before focus                                                                                                                                      0:00 PM
 
 
-     STUB_REPLY k=60: OK                                                                                                                                       0:00 PM
+     STUB_REPLY k=88: OK                                                                                                                                       0:00 PM
 
      Worked for 0.4s
 

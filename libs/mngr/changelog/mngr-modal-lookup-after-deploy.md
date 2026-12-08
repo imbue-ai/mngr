@@ -1,0 +1,1 @@
+The flaky-mark comments on the release tests `test_tips_xargs_parallel_exec` and `test_create_modal_idle_timeout_60` no longer call Modal's not-found for a just-deployed snapshot endpoint a transient: its cause is not established. They say what mngr does about it (deploys again and logs what the deploy printed). The marks stay.

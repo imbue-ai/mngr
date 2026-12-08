@@ -1,29 +1,29 @@
 
-  main /p/t/c/-/b/s/g/p/a/w170/work                                                                                                             135 / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w170/work                                                                                                               40k / 131k │ [Dashboard]
 
 
      ❯ hello typed text                                                                                                                                        0:00 PM
 
 
-     STUB_REPLY k=2: OK                                                                                                                                        0:00 PM
+     STUB_REPLY k=30: OK                                                                                                                                       0:00 PM
 
 
      ❯ SLOWTEST e                                                                                                                                              0:00 PM
 
 
-     STUB_SLOW_REPLY k=4: w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17                                                                           0:00 PM
+     STUB_SLOW_REPLY k=32: w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17                                                                          0:00 PM
 
 
      ❯ typed while busy one                                                                                                                                    0:00 PM
 
 
-     STUB_REPLY k=6: OK                                                                                                                                        0:00 PM
+     STUB_REPLY k=34: OK                                                                                                                                       0:00 PM
 
 
      ❯ second queued message two                                                                                                                               0:00 PM
 
 
-     STUB_REPLY k=7: OK                                                                                                                                        0:00 PM
+     STUB_REPLY k=35: OK                                                                                                                                       0:00 PM
 
 
 

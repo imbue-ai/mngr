@@ -4,10 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-07
-
-The `cli_args` setting's description says the flags go to the codex daemon, before its `app-server` subcommand, not after `resume <id>`.
-
 ## 2026-12-03
 
 `mngr observe` now catches a codex agent dying again within seconds of being started or restarted on a local host (by `mngr message --start`, a chat send, or `mngr upgrade`). Before, it missed that for up to five minutes, until its next full read, because no codex hook reports the agent's launch. Once codex's start wait sees the TUI's conversation loaded, it records an activity event, which makes observe re-read the host and watch the new TUI.

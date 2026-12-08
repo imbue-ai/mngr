@@ -110,11 +110,17 @@ def test_decoder_field_map_matches_installed_antigravity_binary(tmp_path: Path) 
     assert step["user_input"] == dat._STEP_USER_INPUT
     assert step["planner_response"] == dat._STEP_PLANNER_RESPONSE
     assert step["error_message"] == dat._STEP_ERROR_MESSAGE
+    assert step["error"] == dat._STEP_ERROR
+    assert step["generic"] == dat._STEP_GENERIC
 
-    # CortexStepMetadata: created_at (a Timestamp) and source.
+    # CortexStepMetadata: timestamp, source, tool call attribution, usage, and model pointers.
     metadata = messages["exa.cortex_pb.CortexStepMetadata"]
     assert metadata["created_at"] == dat._METADATA_CREATED_AT
     assert metadata["source"] == dat._METADATA_SOURCE
+    assert metadata["tool_call"] == dat._METADATA_TOOL_CALL
+    assert metadata["model_usage"] == dat._METADATA_MODEL_USAGE
+    assert metadata["source_trajectory_step_info"] == dat._METADATA_SOURCE_TRAJECTORY_STEP_INFO
+    assert metadata["model_info"] == dat._METADATA_MODEL_INFO
 
     # The content sub-messages the decoder reads text out of.
     user_input = messages["exa.cortex_pb.CortexStepUserInput"]
@@ -127,16 +133,65 @@ def test_decoder_field_map_matches_installed_antigravity_binary(tmp_path: Path) 
     assert planner["tool_calls"] == dat._PLANNER_TOOL_CALLS
 
     tool_call = messages["exa.codeium_common_pb.ChatToolCall"]
+    assert tool_call["id"] == dat._TOOL_CALL_ID
     assert tool_call["name"] == dat._TOOL_CALL_NAME
     assert tool_call["arguments_json"] == dat._TOOL_CALL_ARGS
 
-    # ERROR_MESSAGE text is nested: CortexStepErrorMessage.error (f3) -> CortexErrorDetails.
+    # ERROR_MESSAGE text and Step.error both carry a CortexErrorDetails sub-message.
     error_message = messages["exa.cortex_pb.CortexStepErrorMessage"]
     assert error_message["error"] == dat._ERROR_MESSAGE_DETAILS
     error_details = messages["exa.cortex_pb.CortexErrorDetails"]
     assert error_details["user_error_message"] == dat._ERROR_DETAILS_USER_MESSAGE
     assert error_details["short_error"] == dat._ERROR_DETAILS_SHORT_ERROR
     assert error_details["full_error"] == dat._ERROR_DETAILS_FULL_ERROR
+
+    # GENERIC tool-result steps (step_type 132) and RunCommand exit-code payloads.
+    generic = messages["exa.cortex_pb.CortexStepGeneric"]
+    assert generic["result"] == dat._GENERIC_RESULT
+    generic_result = messages["exa.cortex_pb.GenericStepResult"]
+    assert generic_result["result"] == dat._GENERIC_RESULT_TEXT
+    assert generic_result["payload"] == dat._GENERIC_RESULT_PAYLOAD
+    any_message = messages["google.protobuf.Any"]
+    assert any_message["type_url"] == dat._ANY_TYPE_URL
+    assert any_message["value"] == dat._ANY_VALUE
+    run_command_fqn = dat._RUN_COMMAND_TYPE_URL.removeprefix("type.googleapis.com/")
+    run_command = messages[run_command_fqn]
+    assert run_command["exit_code"] == dat._RUN_COMMAND_EXIT_CODE
+    assert run_command["timed_out"] == dat._RUN_COMMAND_TIMED_OUT
+    assert run_command["exit_code_unknown"] == dat._RUN_COMMAND_EXIT_CODE_UNKNOWN
+
+    # Token usage stats and model/generator metadata (steps + gen_metadata table).
+    usage = messages["exa.codeium_common_pb.ModelUsageStats"]
+    assert usage["input_tokens"] == dat._USAGE_INPUT_TOKENS
+    assert usage["output_tokens"] == dat._USAGE_OUTPUT_TOKENS
+    assert usage["cache_write_tokens"] == dat._USAGE_CACHE_WRITE_TOKENS
+    assert usage["cache_read_tokens"] == dat._USAGE_CACHE_READ_TOKENS
+    assert usage["message_id"] == dat._USAGE_MESSAGE_ID
+    assert usage["thinking_output_tokens"] == dat._USAGE_THINKING_OUTPUT_TOKENS
+    assert usage["response_output_tokens"] == dat._USAGE_RESPONSE_OUTPUT_TOKENS
+
+    model_info = messages["exa.codeium_common_pb.ModelInfo"]
+    assert model_info["model_name"] == dat._MODEL_INFO_MODEL_NAME
+
+    source_step_info = messages["exa.cortex_pb.SourceTrajectoryStepInfo"]
+    assert source_step_info["metadata_index"] == dat._SOURCE_STEP_METADATA_INDEX
+
+    gen_metadata = messages["exa.cortex_pb.CortexStepGeneratorMetadata"]
+    assert gen_metadata["chat_model"] == dat._GEN_METADATA_CHAT_MODEL
+    assert gen_metadata["step_indices"] == dat._GEN_METADATA_STEP_INDICES
+
+    chat_model = messages["exa.cortex_pb.ChatModelMetadata"]
+    assert chat_model["usage"] == dat._CHAT_MODEL_USAGE
+    assert chat_model["completion_config"] == dat._CHAT_MODEL_COMPLETION_CONFIG
+    assert chat_model["response_model"] == dat._CHAT_MODEL_RESPONSE_MODEL
+    assert chat_model["model_display_name"] == dat._CHAT_MODEL_DISPLAY_NAME
+
+    completion_config = messages["exa.codeium_common_pb.CompletionConfiguration"]
+    assert completion_config["thinking_level"] == dat._COMPLETION_CONFIG_THINKING_LEVEL
+
+    thinking_level = enums["genai.ThinkingLevel"]
+    for number, effort in dat._THINKING_LEVEL_EFFORTS.items():
+        assert thinking_level[f"THINKING_LEVEL_{effort.upper()}"] == number
 
     # Enums: every value name the decoder maps must still carry the number it expects. The
     # recovered names are prefixed (e.g. CORTEX_STEP_TYPE_USER_INPUT); the decoder stores the

@@ -48,12 +48,10 @@ STATUS_LINE_SCRIPT_RELATIVE_PATH: Final[Path] = Path("commands", STATUS_LINE_SCR
 # Grok resolves this against the hooks file's directory and execs it directly; a space would route it through sh.
 _HOOK_HANDLER_COMMAND: Final[str] = "./grok_hook.py"
 
-# The events the handler acts on; every registered hook blocks grok for the handler's run time. With PreToolUse
-# registered, grok writes a starting call's line into its transcript before that call's hooks.
+# The events the handler acts on; every registered hook blocks grok for the handler's run time.
 GROK_HOOK_EVENT_NAMES: Final[tuple[str, ...]] = (
     "SessionStart",
     "UserPromptSubmit",
-    "PreToolUse",
     "PostToolUse",
     "PostToolUseFailure",
     "PermissionDenied",
@@ -88,8 +86,8 @@ REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES: Final[tuple[str, ...]] = (
 
 _PERMISSION_MODE_ALWAYS_APPROVE: Final[str] = "always-approve"
 _PERMISSION_MODE_ASK: Final[str] = "ask"
-# A cancelled turn stops running subagents instead of asking with a card.
-_CANCEL_SUBAGENTS_ALWAYS_STOP: Final[str] = "always_stop"
+# A cancelled turn leaves running subagents alone instead of asking with a card.
+_CANCEL_SUBAGENTS_ALWAYS_CONTINUE: Final[str] = "always_continue"
 _STATUS_LINE_COMMAND_TYPE: Final[str] = "command"
 
 _MODELS_DEFAULT_KEY: Final[str] = "default"
@@ -388,7 +386,7 @@ def build_config_toml(
     ui_table: dict[str, Any] = {
         "permission_mode": _PERMISSION_MODE_ALWAYS_APPROVE if is_auto_allow_permissions else _PERMISSION_MODE_ASK,
         "prompt_suggestions": False,
-        "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_STOP,
+        "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_CONTINUE,
     }
     if status_line_command_path is not None:
         # Grok runs a status-line `command` as a shell command line.

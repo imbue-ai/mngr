@@ -17,7 +17,6 @@ from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 from typing import Final
 
 import pytest
@@ -30,7 +29,6 @@ from imbue.mngr.agents.agent_release_testing import agent_state_dir_by_name
 from imbue.mngr.agents.agent_release_testing import run_agent_release_lifecycle
 from imbue.mngr.agents.agent_release_testing import run_concurrent_message_delivery
 from imbue.mngr.agents.agent_release_testing import run_message_delivery_journey
-from imbue.mngr.hosts.tmux import LONG_MESSAGE_THRESHOLD
 from imbue.mngr.hosts.tmux import TmuxWindowTarget
 from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import capture_tmux_pane_contents
@@ -48,19 +46,16 @@ from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import GROK_PROJECTS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import ROOTS_RELATIVE_PATH
-from imbue.mngr_grok.resources.common_transcript_convert import unwrap_user_text
 from imbue.mngr_grok.resources.grok_hook import ACTIVE_MARKER_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
 from imbue.mngr_grok.resources.grok_hook import TURN_END_FILENAME
 from imbue.mngr_grok.resources.grok_hook import normalized_prompt_tail
-from imbue.mngr_grok.resources.grok_transcript_streamer import find_root_transcript_path
 from imbue.mngr_grok.resources.testing import read_common_transcript_records
 from imbue.mngr_grok.resources.testing import read_launch_log_messages
 from imbue.mngr_grok.testing import FOREGROUND_SUBAGENT_TRIGGER
 from imbue.mngr_grok.testing import GrokStubModelServer
 from imbue.mngr_grok.testing import GrokStubScenario
 from imbue.mngr_grok.testing import GrokStubServerConfig
-from imbue.mngr_grok.testing import HELD_REPLY_TRIGGER
 from imbue.mngr_grok.testing import SLOW_REPLY_TRIGGER
 from imbue.mngr_grok.testing import SUBAGENT_PROMPT
 from imbue.mngr_grok.testing import TOOL_CALL_COMMAND
@@ -110,7 +105,8 @@ class _GrokReleaseProfile(AgentReleaseProfile):
 
     agent_type = "grok"
     common_transcript_subdir = "grok"
-    forces_tool_call = True
+    # Grok's transcripts hold no tool results, so the arc's tool turn would find no observation record.
+    forces_tool_call = False
     asserts_usage = True
     native_session_preserved_relpaths = (
         GROK_SESSIONS_RELATIVE_PATH.as_posix(),
@@ -191,34 +187,11 @@ def _read_session_id(state_dir: Path) -> str:
     return (state_dir / SESSION_ID_RELATIVE_PATH).read_text().strip()
 
 
-def _steps_with(records: Sequence[dict[str, Any]], source: str, text: str) -> list[dict[str, Any]]:
-    return [record for record in records if record.get("source") == source and text in str(record.get("message", ""))]
-
-
 def _has_step_with(state_dir: Path, source: str, text: str) -> bool:
-    return len(_steps_with(read_common_transcript_records(state_dir), source, text)) > 0
-
-
-def _read_spawn_calls(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The `Task` calls of the common records' agent steps, in order."""
-    return [
-        call
-        for record in records
-        if record.get("source") == "agent"
-        for call in record.get("tool_calls", [])
-        if call["function_name"] == "Task"
-    ]
-
-
-def _read_spawn_results(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The results of the `Task` calls in the common records, in order."""
-    return [
-        result
-        for record in records
-        if record["type"] == "observation"
-        for result in record["results"]
-        if result["extra"]["tool_name"] == "Task"
-    ]
+    return any(
+        record.get("source") == source and text in str(record.get("message", ""))
+        for record in read_common_transcript_records(state_dir)
+    )
 
 
 def _run_mngr_expecting_success(
@@ -425,9 +398,7 @@ def test_grok_tool_call_runs_in_the_work_dir_and_reaches_the_common_transcript(
     assert [step["extra"].get("finish_reason") for step in agent_steps] == [None, "end_turn"]
     assert "tool finished" in agent_steps[1]["message"]
     assert {"prompt_tokens", "completion_tokens", "cached_tokens"} <= set(agent_steps[1]["metrics"])
-    (observation,) = [record for record in records if record["type"] == "observation"]
-    assert [result["source_call_id"] for result in observation["results"]] == [tool_calls[0]["tool_call_id"]]
-    assert records.index(observation) == records.index(agent_steps[0]) + 1
+    assert {record["type"] for record in records} == {"header", "step"}
 
 
 @pytest.mark.release
@@ -451,99 +422,25 @@ def test_grok_subagent_is_tracked_while_it_runs_and_reaches_the_common_transcrip
                 timeout=_RESPONSE_TIMEOUT_SECONDS,
                 error_message="mngr never registered the running subagent",
             )
-            running_subagent_ids = [path.name for path in subagents_dir.iterdir()]
-            wait_for(
-                lambda: len(_read_spawn_calls(read_common_transcript_records(state_dir))) > 0,
-                timeout=_RESPONSE_TIMEOUT_SECONDS,
-                poll_interval=0.2,
-                error_message="the running subagent's Task call never reached the common transcript",
-            )
-            records_while_it_runs = read_common_transcript_records(state_dir)
-            is_running_at_its_call = any(subagents_dir.iterdir())
-            transcript_path = find_root_transcript_path(state_dir, _read_session_id(state_dir))
-            assert transcript_path is not None
-            transcript_while_it_runs = transcript_path.read_text()
             _wait_for_reply_with(state_dir, "STUB_CHILD_REPLY")
             _wait_for_idle(state_dir)
             records = read_common_transcript_records(state_dir)
             remaining_subagents = list(subagents_dir.iterdir())
 
-    # The Task call is out while its subagent runs, though grok's transcript holds no line of it then: mngr took the
-    # call from the spawn's PreToolUse hook, or from its line when a stream pass fell in the ~50 ms grok keeps that
-    # line. Its result, once the subagent ends, names the subagent.
-    assert is_running_at_its_call
-    assert _read_spawn_results(records_while_it_runs) == []
     assert remaining_subagents == []
-    (spawn_call,) = _read_spawn_calls(records)
-    assert spawn_call["tool_call_id"] not in transcript_while_it_runs, transcript_while_it_runs
-    assert _read_spawn_calls(records_while_it_runs) == [spawn_call]
-    (call_step,) = [record for record in records if spawn_call in record.get("tool_calls", [])]
-    spawn_input = {"description": "stub subagent fg", "prompt": SUBAGENT_PROMPT}
-    if "-start-" in call_step["event_id"]:
-        assert spawn_call["arguments"] == spawn_input
-    else:
-        assert spawn_input.items() <= spawn_call["arguments"].items(), spawn_call
-    (spawn_result,) = _read_spawn_results(records)
-    assert "extra" not in spawn_call
-    assert spawn_result["source_call_id"] == spawn_call["tool_call_id"]
-    child_session_id = spawn_result["extra"]["subagent_session_id"]
-    assert [child_session_id] == running_subagent_ids
-    assert spawn_result["extra"]["subagent_type"] == "general-purpose"
+    spawn_calls = [
+        call
+        for record in records
+        if record.get("source") == "agent"
+        for call in record.get("tool_calls", [])
+        if call["function_name"] == "Task"
+    ]
+    assert len(spawn_calls) == 1
+    child_session_id = spawn_calls[0]["extra"]["subagent_session_id"]
     child_records = [record for record in records if record.get("extra", {}).get("session_id") == child_session_id]
     assert all(record["extra"]["is_sidechain"] for record in child_records)
     assert any(record.get("source") == "user" and SUBAGENT_PROMPT in record["message"] for record in child_records)
     assert any(record.get("source") == "agent" and "STUB_CHILD_REPLY" in record["message"] for record in child_records)
-
-
-@pytest.mark.release
-@pytest.mark.harness_internals(harness="grok")
-@pytest.mark.tmux
-@pytest.mark.rsync
-@pytest.mark.timeout(600)
-def test_grok_prompt_reaches_the_common_transcript_before_grok_writes_it_at_its_turn_s_end(
-    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
-) -> None:
-    run_id = get_short_random_string()
-    lines = [f"Line {index} of a prompt with no tool call, {run_id}." for index in range(40)]
-    message = "\n".join([f"{HELD_REPLY_TRIGGER} hold the reply {run_id}", *lines])
-
-    with _running_grok_profile(
-        build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig(held_reply_seconds=PositiveFloat(15.0))
-    ) as (profile, ctx):
-        agent_name = _new_agent_name("prompt")
-        with _created_grok_agent(profile, ctx, agent_name, profile.create_extra_args(ctx)) as state_dir:
-            _send(profile, ctx, agent_name, message)
-            wait_for(
-                lambda: _has_step_with(state_dir, "user", run_id),
-                timeout=_RESPONSE_TIMEOUT_SECONDS,
-                poll_interval=0.2,
-                error_message="the prompt never reached the common transcript",
-            )
-            records_while_held = read_common_transcript_records(state_dir)
-            is_active_while_held = (state_dir / ACTIVE_MARKER_FILENAME).exists()
-            transcript_path = find_root_transcript_path(state_dir, _read_session_id(state_dir))
-            assert transcript_path is not None
-            transcript_while_held = transcript_path.read_text()
-            _wait_for_reply_with(state_dir, "STUB_HELD_REPLY")
-            _wait_for_idle(state_dir)
-            records = read_common_transcript_records(state_dir)
-            transcript_text = transcript_path.read_text()
-
-    # Grok writes a turn with no tool call into its transcript as it ends: the user step came from its submission.
-    assert message.count("\n") > 0 and len(message) > LONG_MESSAGE_THRESHOLD
-    assert is_active_while_held
-    assert run_id not in transcript_while_held, transcript_while_held
-    assert _steps_with(records_while_held, "agent", "STUB_HELD_REPLY") == []
-    (user_step,) = _steps_with(records, "user", run_id)
-    assert _steps_with(records_while_held, "user", run_id) == [user_step]
-    assert _steps_with(records, "system", run_id) == []
-    prompt_lines = [
-        line for line in transcript_text.splitlines() if json.loads(line).get("role") == "user" and run_id in line
-    ]
-    (prompt_line,) = prompt_lines
-    line_text = "\n".join(part["text"] for part in json.loads(prompt_line)["message"]["content"] if "text" in part)
-    assert user_step["message"] == message
-    assert unwrap_user_text(line_text) == message
 
 
 @pytest.mark.release

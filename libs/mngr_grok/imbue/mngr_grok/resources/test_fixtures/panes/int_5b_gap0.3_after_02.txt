@@ -1,13 +1,13 @@
 
-  main /p/t/c/-/b/s/g/p/a/int/work                                                                                                              40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/int/work                                                                                                                40k / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST 5b                                                                                                                                             0:00 PM
 
 
-     STUB_SLOW_REPLY k=35: w1                                                                                                                                  0:00 PM
+     STUB_SLOW_REPLY k=63: w1                                                                                                                                  0:00 PM
 
-     Turn cancelled by user in 2.2s.
+     Turn cancelled by user in 2.1s.
 
 
 

@@ -1,5 +1,5 @@
 
-  main /p/t/c/-/b/s/g/p/a/perm/work                                                                                                             40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/perm/work                                                                                                               40k / 131k │ [Dashboard]
 
 
      ❯ SUBAGENTBG perm                                                                                                                                         0:00 PM
@@ -33,7 +33,7 @@
 
 
 
-   ◆ Waiting for subagent… 0.5s                                                                                                                       0.6s ⇣40.1k [stop]
+   ◆ Waiting for subagent… 0.5s                                                                                                                       0.5s ⇣40.2k [stop]
 
   ┃
   ┃  ›  Start subagent "stub subagent bg"?

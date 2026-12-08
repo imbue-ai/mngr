@@ -1,5 +1,5 @@
 
-  main /p/t/c/-/b/s/g/p/a/w100/work                                      1.0k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w100/work                                         40k / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST e                                                                        0:00 PM
@@ -17,7 +17,7 @@
 
 
 
-   ⠙ Responding… 0.3s                                                           0.4s ⇣1.03k [stop]
+   ⠋ Responding… 0.4s                                                           0.4s ⇣40.1k [stop]
 
    ▾ Queued 1
      #1 typed while busy one

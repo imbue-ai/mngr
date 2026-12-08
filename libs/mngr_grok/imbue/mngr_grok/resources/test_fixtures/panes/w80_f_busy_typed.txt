@@ -1,5 +1,5 @@
 
-  main /p/t/c/-/b/s/g/p/a/w80/work                    40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/w80/work                      40k / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST e                                                    0:00 PM
@@ -14,7 +14,7 @@
 
 
 
-   ⠋ Responding… 0.1s                                       0.2s ⇣40.0k [stop]
+   ⠋ Responding… 0.1s                                       0.2s ⇣40.1k [stop]
 
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ❯ typed while busy one                                                   │

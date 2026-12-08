@@ -36,6 +36,7 @@ from imbue.mngr.errors import SnapshotNotFoundError
 from imbue.mngr.errors import SnapshotsNotSupportedError
 from imbue.mngr.hosts.background_tasks import determine_agent_probe_result
 from imbue.mngr.hosts.common import check_agent_type_known
+from imbue.mngr.hosts.common import compute_idle_seconds
 from imbue.mngr.hosts.common import resolve_alternate_process_name_prefixes
 from imbue.mngr.hosts.common import resolve_expected_process_name
 from imbue.mngr.hosts.common import timestamp_to_datetime
@@ -99,7 +100,6 @@ from imbue.mngr.providers.ssh_utils import add_host_to_known_hosts
 from imbue.mngr.providers.ssh_utils import create_pyinfra_host
 from imbue.mngr.providers.ssh_utils import resolve_per_host_client_keypair
 from imbue.mngr.providers.ssh_utils import wait_for_sshd
-from imbue.mngr.utils.activity_time import compute_idle_seconds
 from imbue.mngr.utils.polling import poll_for_value
 from imbue.mngr.utils.ssh import build_ssh_connect_command
 from imbue.mngr.utils.thread_cleanup import mngr_executor

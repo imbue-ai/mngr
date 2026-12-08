@@ -1,11 +1,11 @@
 
-  main /p/t/c/-/b/s/g/p/a/int/work                                                                                                              40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/int/work                                                                                                                40k / 131k │ [Dashboard]
 
 
      ❯ SLOWTEST 5d                                                                                                                                             0:00 PM
 
 
-     STUB_SLOW_REPLY k=31: w1                                                                                                                                  0:00 PM
+     STUB_SLOW_REPLY k=59:                                                                                                                                     0:00 PM
 
 
 
@@ -35,7 +35,7 @@
 
 
 
-   ⠧ Responding… 2.0s                                                                                                                                 2.2s ⇣40.1k [stop]
+   ⠼ Responding… 1.9s                                                                                                                                 1.9s ⇣40.1k [stop]
 
    ▾ Queued 1
      #1 queued during 5d

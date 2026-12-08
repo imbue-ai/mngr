@@ -77,26 +77,13 @@ BACKGROUND_SHELL_TRIGGER: Final[str] = "BGTEST"
 AWAITED_TASK_TRIGGER: Final[str] = "AWAITTASK"
 FOREGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTFG"
 BACKGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTBG"
-# Starts a foreground subagent whose prompt, SUBAGENT_TOOL_PROMPT, makes it run the TOOL_CALL_TRIGGER command.
-SUBAGENT_TOOL_TRIGGER: Final[str] = "SUBAGENTTOOL"
-# Calls `Shell` with no command, which grok fails to dispatch.
-UNDISPATCHABLE_TOOL_TRIGGER: Final[str] = "BADCALL"
-# Calls `Read` on READ_TARGET_FILENAME in the work dir.
-READ_FILE_TRIGGER: Final[str] = "READTEST"
-READ_TARGET_FILENAME: Final[str] = "read_target.txt"
-# With a tool trigger, makes the message that calls the tool also say TOOL_CALL_NARRATION.
-NARRATED_TOOL_CALL_TRIGGER: Final[str] = "NARRATETEST"
-TOOL_CALL_NARRATION: Final[str] = "STUB_NARRATION before the tool"
 # Streams the reply slowly; with a tool trigger, the reply after the tool.
 SLOW_REPLY_TRIGGER: Final[str] = "SLOWTEST"
 HELD_REPLY_TRIGGER: Final[str] = "HOLDTEST"
 EMPTY_REPLY_TRIGGER: Final[str] = "EMPTYREPLY"
 # Answers the prompt's model request with HTTP 400, which fails the turn.
 FAILED_REQUEST_TRIGGER: Final[str] = "FAILTEST"
-# Answers the prompt's model requests with HTTP 429, which fails the turn once grok stops retrying.
-RATE_LIMITED_REQUEST_TRIGGER: Final[str] = "RATELIMITTEST"
 SUBAGENT_PROMPT: Final[str] = "say hi from the subagent"
-SUBAGENT_TOOL_PROMPT: Final[str] = f"{TOOL_CALL_TRIGGER} from the subagent"
 # What the TOOL_CALL_TRIGGER command writes in the work dir.
 TOOL_CALL_MARKER_FILENAME: Final[str] = "tool_ran.txt"
 TOOL_CALL_MARKER_TEXT: Final[str] = "stub-tool-ran"
@@ -122,7 +109,6 @@ _USER_QUERY_TAG: Final[str] = "<user_query>"
 # The block that closes the conversation grok sends to be summarized by a compaction.
 _COMPACTION_PROMPT_MARKER: Final[str] = "<summarization_request>"
 _SHELL_TOOL_NAME: Final[str] = "Shell"
-_READ_TOOL_NAME: Final[str] = "Read"
 _SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "Task"
 _SUBAGENT_TYPE: Final[str] = "generalPurpose"
 TASK_OUTPUT_TOOL_NAME: Final[str] = "Await"
@@ -181,16 +167,8 @@ class GrokStubReplyKind(UpperCaseStrEnum):
     HELD = auto()
     EMPTY = auto()
     FAILED = auto()
-    RATE_LIMITED = auto()
     COMPACTION = auto()
     REPLY = auto()
-
-
-# The HTTP status and OpenAI error type the stub answers a failing reply kind with.
-_ERROR_RESPONSE_BY_REPLY_KIND: Final[Mapping[GrokStubReplyKind, tuple[int, str]]] = {
-    GrokStubReplyKind.FAILED: (400, "invalid_request_error"),
-    GrokStubReplyKind.RATE_LIMITED: (429, "rate_limit_error"),
-}
 
 
 class GrokStubScenario(FrozenModel):
@@ -261,8 +239,7 @@ class GrokStubChatReply(FrozenModel):
     kind: GrokStubReplyKind = Field(description="Which scripted behaviour answered")
     model: str = Field(description="The model id the request named")
     text: str = Field(
-        description="The assistant text; empty for an EMPTY reply and for a tool call without"
-        " NARRATED_TOOL_CALL_TRIGGER, the error message for a FAILED one"
+        description="The assistant text; empty for a tool call and an EMPTY reply, the error message for a FAILED one"
     )
     tool_call: GrokStubToolCall | None = Field(description="The tool call, for a TOOL_CALL reply")
     usage: GrokStubUsage = Field(description="The usage the reply reports")
@@ -344,7 +321,7 @@ def put_executable_first_on_path(bin_dir: Path, monkeypatch: pytest.MonkeyPatch,
 
 
 def read_pinned_grok_version() -> str:
-    """The grok version in GROK_VERSION_PIN_PATH, e.g. `2.0.13`."""
+    """The grok version in GROK_VERSION_PIN_PATH, e.g. `2.0.9`."""
     version = GROK_VERSION_PIN_PATH.read_text().strip()
     if _GROK_VERSION_PIN_RE.fullmatch(version) is None:
         raise MalformedGrokVersionPinError(
@@ -531,10 +508,10 @@ def _build_shell_tool_call(command: str, description: str, is_background: bool) 
 
 
 @pure
-def _build_spawn_subagent_tool_call(is_background: bool, prompt: str) -> GrokStubToolCall:
+def _build_spawn_subagent_tool_call(is_background: bool) -> GrokStubToolCall:
     arguments: dict[str, Any] = {
         "description": "stub subagent bg" if is_background else "stub subagent fg",
-        "prompt": prompt,
+        "prompt": SUBAGENT_PROMPT,
         "subagent_type": _SUBAGENT_TYPE,
     }
     if is_background:
@@ -574,16 +551,10 @@ def _find_triggered_tool_call(
             ),
         ),
         (NESTED_GROK_TRIGGER, _build_shell_tool_call(_build_nested_grok_command(config), "nested grok", False)),
-        (
-            UNDISPATCHABLE_TOOL_TRIGGER,
-            GrokStubToolCall(tool_name=_SHELL_TOOL_NAME, arguments={"description": "a call with no command"}),
-        ),
-        (READ_FILE_TRIGGER, GrokStubToolCall(tool_name=_READ_TOOL_NAME, arguments={"path": READ_TARGET_FILENAME})),
     )
     subagent_calls = (
-        (BACKGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(True, SUBAGENT_PROMPT)),
-        (FOREGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(False, SUBAGENT_PROMPT)),
-        (SUBAGENT_TOOL_TRIGGER, _build_spawn_subagent_tool_call(False, SUBAGENT_TOOL_PROMPT)),
+        (BACKGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(True)),
+        (FOREGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(False)),
     )
     offered_calls = (shell_calls if _SHELL_TOOL_NAME in offered_tool_names else ()) + (
         subagent_calls if _SPAWN_SUBAGENT_TOOL_NAME in offered_tool_names else ()
@@ -643,8 +614,7 @@ def _decide_after_tool_reply(
 ) -> _StubTurnDecision:
     awaited_task_output_call = _find_awaited_task_output_call(messages, offered_tool_names)
     if awaited_task_output_call is not None:
-        narration = TOOL_CALL_NARRATION if NARRATED_TOOL_CALL_TRIGGER in find_last_user_text(messages) else ""
-        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text=narration, tool_call=awaited_task_output_call)
+        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text="", tool_call=awaited_task_output_call)
     if SLOW_REPLY_TRIGGER in find_last_user_text(messages):
         return _StubTurnDecision(
             kind=GrokStubReplyKind.SLOW,
@@ -677,8 +647,6 @@ def _decide_user_turn_reply(
         return _StubTurnDecision(kind=GrokStubReplyKind.EMPTY, text="")
     elif FAILED_REQUEST_TRIGGER in user_text:
         return _StubTurnDecision(kind=GrokStubReplyKind.FAILED, text="STUB_ERROR_400 scripted failure")
-    elif RATE_LIMITED_REQUEST_TRIGGER in user_text:
-        return _StubTurnDecision(kind=GrokStubReplyKind.RATE_LIMITED, text="STUB_ERROR_429 scripted rate limit")
     elif SUBAGENT_PROMPT in user_text and scenario.is_child_reply_slow:
         return _StubTurnDecision(
             kind=GrokStubReplyKind.CHILD,
@@ -690,8 +658,7 @@ def _decide_user_turn_reply(
             kind=GrokStubReplyKind.CHILD, text=f"STUB_CHILD_REPLY k={chat_request_index}: hi from the subagent"
         )
     elif tool_call is not None:
-        narration = TOOL_CALL_NARRATION if NARRATED_TOOL_CALL_TRIGGER in user_text else ""
-        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text=narration, tool_call=tool_call)
+        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text="", tool_call=tool_call)
     elif RECALL_PROMPT in user_text:
         secret = _find_secret_in_history(messages)
         return _StubTurnDecision(
@@ -789,35 +756,11 @@ def _build_wire_tool_calls(reply: GrokStubChatReply, tool_call: GrokStubToolCall
 
 
 @pure
-def _build_text_chunks(reply: GrokStubChatReply, is_ending_the_reply: bool) -> list[str]:
-    """One chunk per word of the reply's text; the last one ends the reply when `is_ending_the_reply`."""
-    words = reply.text.split(" ") if reply.text else []
-    return [
-        _build_chunk(
-            reply,
-            [
-                {
-                    "index": 0,
-                    "delta": {"role": "assistant", "content": word} if idx == 0 else {"content": f" {word}"},
-                    "finish_reason": "stop" if is_ending_the_reply and idx == len(words) - 1 else None,
-                }
-            ],
-            False,
-        )
-        for idx, word in enumerate(words)
-    ]
-
-
-@pure
 def _build_chat_completion_sse_events(reply: GrokStubChatReply) -> list[str]:
     """The `data:` payloads of a streamed reply, in the chat-completions chunk format grok reads."""
     if reply.tool_call is not None:
-        text_chunks = _build_text_chunks(reply, is_ending_the_reply=False)
-        delta: dict[str, Any] = {"tool_calls": _build_wire_tool_calls(reply, reply.tool_call)}
-        if not text_chunks:
-            delta = {"role": "assistant", "content": None, **delta}
+        delta = {"role": "assistant", "content": None, "tool_calls": _build_wire_tool_calls(reply, reply.tool_call)}
         events = [
-            *text_chunks,
             _build_chunk(reply, [{"index": 0, "delta": delta, "finish_reason": None}], False),
             _build_chunk(reply, [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], True),
         ]
@@ -827,15 +770,29 @@ def _build_chat_completion_sse_events(reply: GrokStubChatReply) -> list[str]:
             _build_chunk(reply, [], True),
         ]
     else:
-        events = [*_build_text_chunks(reply, is_ending_the_reply=True), _build_chunk(reply, [], True)]
+        words = reply.text.split(" ")
+        word_chunks = [
+            _build_chunk(
+                reply,
+                [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": word} if idx == 0 else {"content": f" {word}"},
+                        "finish_reason": "stop" if idx == len(words) - 1 else None,
+                    }
+                ],
+                False,
+            )
+            for idx, word in enumerate(words)
+        ]
+        events = [*word_chunks, _build_chunk(reply, [], True)]
     return [*events, "[DONE]"]
 
 
 @pure
 def _build_chat_completion_json(reply: GrokStubChatReply) -> dict[str, Any]:
     """A non-streamed reply in the chat-completions format."""
-    content = reply.text if reply.tool_call is None else reply.text or None
-    message: dict[str, Any] = {"role": "assistant", "content": content}
+    message: dict[str, Any] = {"role": "assistant", "content": reply.text if reply.tool_call is None else None}
     if reply.tool_call is not None:
         message["tool_calls"] = _build_wire_tool_calls(reply, reply.tool_call)
     return {
@@ -1103,15 +1060,12 @@ class GrokStubModelServer(MutableModel):
         if reply.kind == GrokStubReplyKind.EMPTY:
             with self._lock:
                 self._empty_reply_count_by_request_key[request_key] = prior_empty_reply_count + 1
-        error_response = _ERROR_RESPONSE_BY_REPLY_KIND.get(reply.kind)
-        if error_response is not None:
-            status, error_type = error_response
+        if reply.kind == GrokStubReplyKind.FAILED:
             self._record_request(
-                handler, raw_body, body, response_status=status, is_proxy_attempt=False, chat_reply=reply
+                handler, raw_body, body, response_status=400, is_proxy_attempt=False, chat_reply=reply
             )
-            _send_json_response(
-                handler, status, {"error": {"message": reply.text, "type": error_type, "code": "stub_error"}}
-            )
+            error = {"message": reply.text, "type": "invalid_request_error", "code": "stub_error"}
+            _send_json_response(handler, 400, {"error": error})
             return
         self._record_request(handler, raw_body, body, response_status=200, is_proxy_attempt=False, chat_reply=reply)
         if reply.kind == GrokStubReplyKind.HELD and self._stop_event.wait(self.config.held_reply_seconds):

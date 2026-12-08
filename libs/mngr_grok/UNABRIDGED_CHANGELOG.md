@@ -4,22 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-07
-
-A grok agent's `config.toml` sets `[ui] cancel_subagents_on_turn_cancel = "always_stop"` instead of `"always_continue"`, so a Ctrl+C pressed through mngr stops the agent's running subagents with the turn, including a background subagent an earlier turn started, and the agent reads `WAITING` once the turn ends. Before, a subagent kept running, and one the cancelled turn had started kept the agent `RUNNING` until it ended and grok's follow-up turn finished. Background commands keep running, and a send-now still leaves subagents running. `settings_overrides` can set the key back (`"ui" = "extend"` in `__mngr_merge`). An existing agent keeps its `config.toml` until `mngr create <name> --reuse --update`.
-
-mngr presses Ctrl+C into a grok turn that waits on a background task's output, so Studio's stop button and `send_key_chord_to_agents` can stop it. Grok hides its `Ctrl+c:cancel` hint there, and mngr no longer requires it. The turn ends as cancelled and the task keeps running; a message queued there runs at once. mngr still refuses Ctrl+C while no top-level turn is in flight, while grok shows `press again to quit`, while the composer holds text, on the login, folder-trust, consent or paywall screen, and when it cannot read grok's pane.
-
-A grok agent's transcript now has the result of each tool call grok runs in its top-level session: an observation record right after the step that made the call, from grok's `PostToolUse` and `PostToolUseFailure` hooks. Its `content` is the result's text, such as a `Shell` command's output and exit code, and its `extra` holds `is_error`, `is_truncated`, `duration_ms` and a command's `exit_code`. A user step is timed when its prompt was submitted, not when mngr read it.
-
-The `Task` call that starts a subagent links to it by the session id grok reports in that call's result, so two subagents started together are told apart, and a call made through `CallDynamicTool` appears as the tool it names, as grok's own models call `Task` and `AwaitShell`.
-
-`mngr message` to a grok agent whose last turn since mngr started it failed with `rate_limit` (as at the account's usage limit), and which shows no composer (as on grok's usage-limit card), fails at once with `grok's last turn hit a rate limit (as at the account's usage limit) and grok shows no composer; answer what grok shows in the agent's terminal` instead of timing out after 30 seconds. Once the composer is back, messages are sent again.
-
-The grok plugin is tested with Grok Build 2.0.13 in place of 2.0.9: the release tests install it, and the screen, hook, transcript and status-line fixtures are recorded from it. After a `/compact`, 2.0.13 writes the prompt before the compaction into its transcript again when the next prompt is submitted; `mngr transcript` shows it as a system step ahead of that prompt. The README describes signing in to 2.x through Cursor.
-
-`mngr start` waits for a grok agent's SessionStart hook, so a grok that exits at launch, which leaves its pane dead, makes `mngr start` exit 1 and list the agent under `failed_agents` instead of reporting it started.
-
 ## 2026-12-06
 
 The grok plugin runs Grok Build 2.x (xAI's `unified` channel) in place of 1.x, tested with 2.0.9.

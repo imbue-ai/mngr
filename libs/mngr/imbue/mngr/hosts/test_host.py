@@ -426,6 +426,22 @@ def test_invalid_activity_type_raises(host_with_temp_dir: tuple[Host, Path]) -> 
         host.record_activity(ActivitySource.START)
 
 
+def test_get_activity_content(host_with_temp_dir: tuple[Host, Path]) -> None:
+    """Test getting activity file content - should be JSON with time in milliseconds."""
+    host, _ = host_with_temp_dir
+    host.record_activity(ActivitySource.BOOT)
+    content = host.get_reported_activity_content(ActivitySource.BOOT)
+    assert content is not None
+    data = json.loads(content)
+    assert "time" in data
+    # Time should be an integer (milliseconds since epoch)
+    assert isinstance(data["time"], int)
+    # Should be a reasonable timestamp (after year 2020, which is 1577836800000 ms)
+    assert data["time"] > 1577836800000
+    # Should also have host_id for debugging
+    assert "host_id" in data
+
+
 # Cooperative Locking Tests
 
 
@@ -725,6 +741,29 @@ def test_reads_bounded_for_clamps_a_slow_command(host_with_temp_dir: tuple[Host,
     # The command was clamped and killed within the budget, not left to run for its full duration.
     assert elapsed < 20.0, f"command was not clamped: took {elapsed}s"
     assert not result.success
+
+
+# Idle Detection Tests
+
+
+def test_get_idle_seconds_with_boot_activity(host_with_temp_dir: tuple[Host, Path]) -> None:
+    """Test idle seconds includes BOOT activity recorded at host creation.
+
+    Since hosts now automatically record BOOT activity when created,
+    idle seconds should not be infinity.
+    """
+    host, _ = host_with_temp_dir
+    idle = host.get_idle_seconds()
+    # BOOT activity is recorded at host creation, so idle should be finite
+    assert 0 <= idle < 10
+
+
+def test_get_idle_seconds_after_boot_activity(host_with_temp_dir: tuple[Host, Path]) -> None:
+    """Test idle seconds after recording BOOT activity."""
+    host, _ = host_with_temp_dir
+    host.record_activity(ActivitySource.BOOT)
+    idle = host.get_idle_seconds()
+    assert 0 <= idle < 10
 
 
 # Agent Creation and Start Tests

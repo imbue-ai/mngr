@@ -1,5 +1,5 @@
 
-  main /p/t/c/-/b/s/g/p/a/p170/work                                                                                                             40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/p170/work                                                                                                               40k / 131k │ [Dashboard]
 
 
      ❯ PASTE6 line 1 marker111 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick brown fox jumps over the lazy    0:00 PM
@@ -7,7 +7,7 @@
        PASTE6 line 2 marker222 the quick brown fox jumps over the lazy dog while the agent waits for paste evidence the quick brown fox jumps over the …
 
 
-     STUB_REPLY k=67: OK                                                                                                                                       0:00 PM
+     STUB_REPLY k=95: OK                                                                                                                                       0:00 PM
 
      Worked for 0.3s
 

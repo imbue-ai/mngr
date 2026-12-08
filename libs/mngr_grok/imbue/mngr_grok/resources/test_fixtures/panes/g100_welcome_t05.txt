@@ -1,5 +1,5 @@
 
-   main /p/t/c/-/b/s/g/p/a/g100_welcome/work
+   main /p/t/c/-/b/s/g/a/g100_welcome/work
 
 
 
@@ -8,7 +8,7 @@
 
    ╭────────────────────────────────────────────────────────────────────────────────────────────╮
    │                                                                                            │
-   │  ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀   Grok Build  2.0.13                                                       │
+   │  ⠀⠀⠀⠀⢀⣠⣴⣦⣄⡀⠀⠀⠀⠀   Grok Build  2.0.9                                                        │
    │  ⠀⣀⣤⣶⣿⣿⣿⣿⣿⣿⣶⣤⣀⠀   Thanks for trying Grok Build, give feedback with /feedback!              │
    │  ⠀⣿⣶⣤⣀⠀⠀⠀⠀⠀⠀⢠⣿⠀                                                                            │
    │  ⠀⣿⣿⣿⣿⣷⣦⠀⠀⠀⣰⣿⣿⠀   Resume session                                                   ctrl+r  │

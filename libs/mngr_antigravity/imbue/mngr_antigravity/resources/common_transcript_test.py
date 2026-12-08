@@ -44,6 +44,7 @@ from imbue.mngr.utils.testing import running_in_own_process_group
 from imbue.mngr.utils.testing import write_spawn_logging_path
 from imbue.mngr_antigravity.resources.testing import code_action_event as _code_action
 from imbue.mngr_antigravity.resources.testing import conversation_history_event as _conversation_history
+from imbue.mngr_antigravity.resources.testing import generic_tool_event as _generic_tool
 from imbue.mngr_antigravity.resources.testing import planner_response_event as _planner_response
 from imbue.mngr_antigravity.resources.testing import transcript_event as _make_event
 from imbue.mngr_antigravity.resources.testing import user_input_event as _user_input
@@ -123,9 +124,6 @@ def _steps(state_dir: Path) -> list[dict[str, Any]]:
 
 def _observations(state_dir: Path) -> list[dict[str, Any]]:
     return [r for r in _read_common_records(state_dir) if r["type"] == "observation"]
-
-
-# -- Tests --
 
 
 def test_user_input_is_converted_to_a_user_step(state_dir: Path) -> None:
@@ -402,22 +400,24 @@ def test_emitted_common_records_conform_to_canonical_schema(state_dir: Path) -> 
                 2,
                 text="hi there",
                 thinking="a file needs writing",
-                tool_calls=[{"name": "write_to_file", "args": json.dumps({"path": "test.txt"})}],
+                model_name="gemini-4-carbon",
+                reasoning_effort="high",
+                usage={"input_tokens": 120, "output_tokens": 45, "cache_read_tokens": 300, "message_id": "m-1"},
+                tool_calls=[{"id": "call_1", "name": "write_file", "args": json.dumps({"Path": "test.txt"})}],
             ),
-            _code_action("conv-A", 3, "Created test.txt"),
+            _generic_tool("conv-A", 3, "Created test.txt", call_id="call_1", tool_name="write_file"),
         ],
     )
 
     _run_converter(state_dir)
 
     records = _read_common_records(state_dir)
-    assert {r["type"] for r in records} <= {"header", "step", "observation"}
-    assert {"header", "step"} <= {r["type"] for r in records}
+    assert {r["type"] for r in records} == {"header", "step", "observation"}
     for record in records:
         assert validate_common_transcript_record(record) is None, record
 
 
-# -- Convert-lock serialization (shared by the 5s daemon and on-demand flush) --
+# Convert-lock serialization (shared by the 5s daemon and on-demand flush).
 
 
 def _lock_dir(state_dir: Path) -> Path:

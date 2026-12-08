@@ -5,7 +5,6 @@ from imbue.imbue_common.primitives import PositiveFloat
 from imbue.imbue_common.primitives import PositiveInt
 from imbue.minds.smoke_tests.data_types import IdleCpuProcess
 from imbue.minds.smoke_tests.data_types import IdleCpuWalks
-from imbue.minds.smoke_tests.idle_cpu import idle_cpu_cores_in_use
 from imbue.minds.smoke_tests.idle_cpu import idle_cpu_markdown
 from imbue.minds.smoke_tests.idle_cpu import idle_cpu_measurement
 from imbue.minds.smoke_tests.idle_cpu import measurement_pids
@@ -127,16 +126,5 @@ def test_the_summary_names_the_usage_the_limit_and_each_busy_process() -> None:
 
     summary = idle_cpu_markdown(idle_cpu_measurement(_walks((_INIT, _PROGRAM, _CHAT), after, None)))
 
-    assert "0.10 cores (5.00% of the workspace's 2) over 100s at rest (the limit is 0.30 cores)." in summary
-    assert "| 0.100 | 70 | `chat-app` |" in summary
-
-
-@pytest.mark.parametrize(("cpu_max", "cores"), [("100000 100000", 1), (None, 2), ("400000 100000", 4)])
-def test_the_cores_in_use_are_the_same_however_many_cores_the_workspace_has(cpu_max: str | None, cores: int) -> None:
-    after = (_INIT, _PROGRAM, _with_ticks(_CHAT, 3_000))
-
-    measurement = idle_cpu_measurement(_walks((_INIT, _PROGRAM, _CHAT), after, cpu_max))
-
-    assert measurement.cores == cores
-    # 1000 busy ticks at 100 ticks/s over 100 s.
-    assert idle_cpu_cores_in_use(measurement) == pytest.approx(0.1)
+    assert "5.00% of the workspace's 2 cores over 100s at rest (the limit is 3%)." in summary
+    assert "| 5.00% | 70 | `chat-app` |" in summary

@@ -31,15 +31,11 @@ CONFIG_FIXTURES_DIR: Final[Path] = TEST_FIXTURES_DIR / "config"
 SESSION_FIXTURE_NAMES: Final[tuple[str, ...]] = tuple(
     sorted(path.stem for path in SESSION_FIXTURES_DIR.glob("*.jsonl"))
 )
-# The sessions fixtures in which grok writes a message's line as its tool starts and again, with the message's text,
-# as the tool ends: a pass that reads the first one streams both.
-REWRITTEN_LINE_SESSION_FIXTURE_NAMES: Final[tuple[str, ...]] = ("narrated_tools", "refused_tools")
-# Every sessions fixture but those and the one whose first line only an early pass sees, with the pass strides to
-# compare.
+# Every sessions fixture but the one whose first line only an early pass sees, with the pass strides to compare.
 SESSION_FIXTURES_AND_PASS_STRIDES: Final[tuple[tuple[str, int | None], ...]] = tuple(
     (scenario, pass_stride)
     for scenario in SESSION_FIXTURE_NAMES
-    if scenario not in ("cancel_before_reply", *REWRITTEN_LINE_SESSION_FIXTURE_NAMES)
+    if scenario != "cancel_before_reply"
     for pass_stride in (2, 5, None)
 )
 TRANSCRIPT_SCRIPT_NAMES: Final[tuple[str, ...]] = RAW_TRANSCRIPT_SCRIPT_NAMES + COMMON_TRANSCRIPT_SCRIPT_NAMES
@@ -47,14 +43,14 @@ RAW_TRANSCRIPT_RELATIVE_PATH: Final[Path] = Path("logs", "grok_transcript", "eve
 _COMMON_TRANSCRIPT_RELATIVE_PATH: Final[Path] = Path("events", "grok", "common_transcript", "events.jsonl")
 _LAUNCH_LOG_RELATIVE_PATH: Final[Path] = Path("events", "logs", "grok_launch", "events.jsonl")
 _AGENT_SCRIPT_TIMEOUT_SECONDS: Final[float] = 60.0
-# What the pinned grok puts in the `<user_query>` block of the user line it writes for its follow-up turn after a
+# What grok 2.0.9 puts in the `<user_query>` block of the user line it writes for its follow-up turn after a
 # background subagent ends.
 BACKGROUND_SUBAGENT_FOLLOW_UP_TEXT: Final[str] = (
     "Perform any necessary follow-up actions in response to the subagent completion above. If no follow-up work is"
     " needed, no further action is required. If you mention an agent or subagent in your response, link it with the"
     " `[Name](id)` Don't use generic label such as `[agent]`, `[worker]`, or `[subagent]`. For cloud subagents, when"
     " the agent has edited code, link to `[Review](bc-id#changes)`, or, if you know the exact added and deleted line"
-    " counts, `[Review +A -D](bc-id#changes)`, replacing A and D with those counts. Never write A or D literally. Use"
+    " counts, `[Review +A −D](bc-id#changes)`, replacing A and D with those counts. Never write A or D literally. Use"
     " `[Try Live](bc-id#desktop)` only when the agent used computer use. Don't repeat the same confirmation every"
     " time."
 )
@@ -95,7 +91,7 @@ def read_session_fixture(scenario: str) -> tuple[dict[str, str], list[dict[str, 
     """A captured scenario's labels by session and prompt id, and its steps in the order observed."""
     records = read_complete_jsonl_records(SESSION_FIXTURES_DIR / f"{scenario}.jsonl")
     header = records[0]
-    assert (header["kind"], header["binary"], header["capture"]) == ("labels", "grok 2.0.13", scenario)
+    assert (header["kind"], header["binary"], header["capture"]) == ("labels", "grok 2.0.9", scenario)
     return {**header["sessions"], **header["prompts"]}, records[1:]
 
 
@@ -167,29 +163,17 @@ def render_jsonl(records: Iterable[Mapping[str, Any]]) -> str:
     return "".join(json.dumps(record) + "\n" for record in records)
 
 
-def read_common_record_extra(record: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The `extra` of a common step, or of an observation's one result."""
-    return record["results"][0]["extra"] if record["type"] == "observation" else record["extra"]
-
-
-def describe_common_record(record: Mapping[str, Any], label_by_id: Mapping[str, str]) -> str:
-    """One common record in a line: its lane, then a step's source, message, the calls its text belongs to, its tool
-    calls and what its `extra` holds, or an observation's tool name, the subagent it started and its flags."""
-    extra = read_common_record_extra(record)
+def describe_common_step(record: Mapping[str, Any], label_by_id: Mapping[str, str]) -> str:
+    """One common step in a line: its lane, source and message, then its tool calls and what its `extra` holds."""
+    extra = record["extra"]
     session = label_by_id.get(extra["session_id"], extra["session_id"])
     parent_session_id = extra.get("parent_session_id")
     words = [session if parent_session_id is None else f"{session}<{label_by_id[parent_session_id]}"]
-    if record["type"] == "observation":
-        subagent_session_id = extra.get("subagent_session_id")
-        link = "" if subagent_session_id is None else f"->{label_by_id[subagent_session_id]}"
-        words.append(f"result:{extra['tool_name']}{link}")
-        flags = ("is_error", "is_truncated", "is_permission_denied", "is_result_missing")
-        words.extend(flag for flag in flags if extra.get(flag))
-        return " ".join(words)
     words.extend([record["source"], repr(record["message"])])
-    if "tool_call_ids" in extra:
-        words.append("text_of:" + ",".join(extra["tool_call_ids"]))
-    words.extend(f"call:{tool_call['function_name']}" for tool_call in record.get("tool_calls", ()))
+    for tool_call in record.get("tool_calls", ()):
+        subagent_session_id = tool_call.get("extra", {}).get("subagent_session_id")
+        link = "" if subagent_session_id is None else f"->{label_by_id[subagent_session_id]}"
+        words.append(f"call:{tool_call['function_name']}{link}")
     for name in ("prompt_id", "finish_reason", "trigger"):
         if name in extra:
             words.append(f"{name}={label_by_id.get(extra[name], extra[name])}")

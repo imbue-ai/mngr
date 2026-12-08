@@ -49,7 +49,6 @@ from imbue.mngr.primitives import ErrorBehavior
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import ProviderBackendName
 from imbue.mngr.primitives import ProviderInstanceName
-from imbue.mngr.utils.activity_time import compute_idle_seconds
 from imbue.mngr.utils.cel_utils import apply_compiled_cel_filters
 from imbue.mngr.utils.cel_utils import build_cel_context
 from imbue.mngr.utils.cel_utils import compile_cel_filters
@@ -855,15 +854,28 @@ def agent_details_to_cel_context(agent: AgentDetails) -> dict[str, Any]:
     if result.get("runtime_seconds") is not None:
         result["runtime"] = result["runtime_seconds"]
 
-    idle_seconds = compute_idle_seconds(
-        agent.user_activity_time, agent.agent_activity_time, agent.host.ssh_activity_time
-    )
-    if idle_seconds is not None:
-        result["idle"] = idle_seconds
+    # Add idle: seconds since the most recent activity across user, agent, and host SSH.
+    host_dict = result["host"] if isinstance(result.get("host"), dict) else None
+    activity_candidates = [
+        result.get("user_activity_time"),
+        result.get("agent_activity_time"),
+        host_dict.get("ssh_activity_time") if host_dict else None,
+    ]
+    latest_activity = None
+    for activity_time in activity_candidates:
+        if not activity_time:
+            continue
+        if isinstance(activity_time, str):
+            activity_dt = datetime.fromisoformat(activity_time.replace("Z", "+00:00"))
+        else:
+            activity_dt = activity_time
+        if latest_activity is None or activity_dt > latest_activity:
+            latest_activity = activity_dt
+    if latest_activity:
+        result["idle"] = (datetime.now(timezone.utc) - latest_activity).total_seconds()
 
     # Expose host.provider_name as host.provider too, so CEL filters can use either name
     # (host.provider is the documented short form; host.provider_name matches the data type)
-    host_dict = result["host"] if isinstance(result.get("host"), dict) else None
     if host_dict is not None and "provider_name" in host_dict:
         host_dict["provider"] = host_dict["provider_name"]
 

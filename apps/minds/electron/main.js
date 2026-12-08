@@ -2669,17 +2669,14 @@ async function stopAllWorkspacesThenDecide(running) {
     }
     const blocked = stillRunning.length > 0 ? stillRunning : remaining;
     const names = blocked.map((workspace) => workspace.name).join(', ');
-    const buttons = ['Cancel quit', 'Quit anyway', 'Retry'];
-    console.log('[workspace-shutdown] prompt: could not stop', JSON.stringify(blocked.map((workspace) => workspace.id)));
     const { response } = await showQuitPrompt({
       type: 'warning',
-      buttons,
+      buttons: ['Cancel quit', 'Quit anyway', 'Retry'],
       defaultId: 2,
       cancelId: 0,
       message: blocked.length === 1 ? 'A workspace could not be stopped' : 'Some workspaces could not be stopped',
       detail: `${names}\n\nRetry stopping them, quit anyway (they keep running and using resources), or cancel and stay open.`,
     });
-    console.log(`[workspace-shutdown] prompt: user chose ${buttons[response]} (response=${response})`);
     if (response === 0) return false;
     if (response === 1) return true;
     remaining = blocked;
@@ -2690,18 +2687,15 @@ async function promptWorkspaceShutdown() {
   if (!getBackendProcess() || !backendBaseUrl) return { proceed: true, stop: false, running: [] };
   const { ok, running } = await getRunningWorkspaces();
   if (!ok) {
-    const buttons = ['Cancel', 'Quit anyway'];
-    console.log('[workspace-shutdown] prompt: could not check for running workspaces');
     const { response } = await showQuitPrompt({
       type: 'warning',
-      buttons,
+      buttons: ['Cancel', 'Quit anyway'],
       defaultId: 1,
       cancelId: 0,
       message: 'Could not check for running workspaces',
       detail: 'Any workspaces still running on this computer would keep using its resources. '
         + 'Quit anyway (they may keep running in the background), or cancel and stay open.',
     });
-    console.log(`[workspace-shutdown] prompt: user chose ${buttons[response]} (response=${response})`);
     if (response === 0) return { proceed: false, stop: false, running: [] };
     return { proceed: true, stop: false, running: [] };
   }

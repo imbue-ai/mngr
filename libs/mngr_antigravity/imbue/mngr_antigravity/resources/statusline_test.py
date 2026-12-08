@@ -6,9 +6,8 @@ agy invokes this on every agent-state change, piping a JSON payload on stdin
 a busy state -- a denylist excluding idle/initializing/authenticating/empty),
 records the root `conversation_id` for resume, touches `antigravity_ready` once
 `agent_state` is past startup, rewrites the background-task
-records from `task_count` and `subagents`, keeps the `permissions_waiting`
-marker present while `tool_confirmation_pending` is true, and fires the tmux
-submission signal when busy. mngr's statusLine is lifecycle-only and prints nothing of its
+records from `task_count` and `subagents`, and fires the tmux submission
+signal when busy. mngr's statusLine is lifecycle-only and prints nothing of its
 own (agy already shows working/idle), so stdout is empty unless a user statusLine
 is composed, in which case the row is that command's output verbatim.
 `tmux wait-for` is `|| true`-guarded, so it is a no-op without a usable TMUX in
@@ -47,13 +46,7 @@ _MODEL = "Claude Sonnet 4.6 (Thinking)"
 _CLOCK_SLACK: Final[timedelta] = timedelta(seconds=5)
 
 
-def _payload(
-    *,
-    agent_state: str | None,
-    conversation_id: str | None = _ROOT_CONV,
-    model: str | None = _MODEL,
-    tool_confirmation_pending: bool = False,
-) -> str:
+def _payload(*, agent_state: str | None, conversation_id: str | None = _ROOT_CONV, model: str | None = _MODEL) -> str:
     """A statusLine payload shaped like the real one (verified live, agy 1.0.6/1.0.7)."""
     fields = []
     if agent_state is not None:
@@ -63,54 +56,11 @@ def _payload(
     if model is not None:
         fields.append(f'"model":"{model}"')
     fields.append('"context_window":{"total_input_tokens":173}')
-    if tool_confirmation_pending:
-        fields.append('"tool_confirmation_pending":true')
     return "{" + ",".join(fields) + "}"
 
 
 def _marker(state_dir: Path) -> Path:
     return state_dir / "active"
-
-
-def _permissions_marker(state_dir: Path) -> Path:
-    return state_dir / "permissions_waiting"
-
-
-def test_pending_tool_confirmation_sets_permissions_marker_on_a_busy_turn(tmp_path: Path) -> None:
-    _run(tmp_path, _payload(agent_state="tool_use", tool_confirmation_pending=True))
-    assert _permissions_marker(tmp_path).exists()
-    assert _marker(tmp_path).exists()
-
-
-def test_answered_tool_confirmation_clears_permissions_marker(tmp_path: Path) -> None:
-    _run(tmp_path, _payload(agent_state="tool_use", tool_confirmation_pending=True))
-    _run(tmp_path, _payload(agent_state="working"))
-    assert not _permissions_marker(tmp_path).exists()
-    assert _marker(tmp_path).exists()
-
-
-def test_idle_after_a_declined_confirmation_clears_permissions_marker_before_the_flush(tmp_path: Path) -> None:
-    sentinel = _install_flush_stubs(tmp_path, witnessed_marker="permissions_waiting")
-    _run(tmp_path, _payload(agent_state="tool_use", tool_confirmation_pending=True))
-    _run(tmp_path, _payload(agent_state="idle"))
-    assert not _permissions_marker(tmp_path).exists()
-    assert not _marker(tmp_path).exists()
-    assert sentinel.read_text().splitlines() == [
-        "stream_transcript.sh:marker=gone",
-        "common_transcript.sh:marker=gone",
-    ]
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        pytest.param(_payload(agent_state="working"), id="key_absent"),
-        pytest.param('{"agent_state":"tool_use","tool_confirmation_pending":false}', id="key_false"),
-    ],
-)
-def test_payload_without_a_pending_confirmation_leaves_no_permissions_marker(tmp_path: Path, payload: str) -> None:
-    _run(tmp_path, payload)
-    assert not _permissions_marker(tmp_path).exists()
 
 
 def _root_file(state_dir: Path) -> Path:
@@ -286,11 +236,11 @@ def test_mngrs_own_command_recorded_as_the_user_statusline_starts_one_nested_cop
     )
 
 
-def _install_flush_stubs(state_dir: Path, witnessed_marker: str = "active") -> Path:
+def _install_flush_stubs(state_dir: Path) -> Path:
     """Install the real shared common-transcript lib (so statusline.sh's source
     succeeds and mngr_common_transcript_flush is defined) plus stub stream/common
-    transcript scripts that record that they ran (and whether `witnessed_marker`
-    was still present at that moment, to pin what changes before the flush).
+    transcript scripts that record that they ran (and whether the active marker
+    was still present at that moment, to pin the flush-before-clear ordering).
     Returns the sentinel path the stubs append to."""
     commands = state_dir / "commands"
     commands.mkdir(parents=True, exist_ok=True)
@@ -302,7 +252,7 @@ def _install_flush_stubs(state_dir: Path, witnessed_marker: str = "active") -> P
         script = commands / name
         script.write_text(
             "#!/usr/bin/env bash\n"
-            f'echo "{name}:marker=$([ -e "$MNGR_AGENT_STATE_DIR/{witnessed_marker}" ] && echo present || echo gone)" '
+            f'echo "{name}:marker=$([ -e "$MNGR_AGENT_STATE_DIR/active" ] && echo present || echo gone)" '
             '>> "$MNGR_AGENT_STATE_DIR/flush_sentinel"\n'
         )
         script.chmod(0o755)
@@ -511,14 +461,10 @@ def test_text_in_a_subagent_role_neither_adds_nor_hides_a_running_subagent(tmp_p
     assert [name for name, _, _ in _records(tmp_path)] == ["agy-subagent-1"]
 
 
-# Runs the real rm; for the turn marker or a background-task record, logs what remains after it.
+# Runs the real rm, then logs whether the turn marker and any record are left after it.
 _REMOVAL_WITNESS_SCRIPT: Final[str] = """#!/bin/sh
 {real_rm} "$@"
 removal_status=$?
-case "$*" in
-    *"/active"* | *"/background_tasks/"*) ;;
-    *) exit $removal_status ;;
-esac
 active=absent
 [ -e "$MNGR_AGENT_STATE_DIR/active" ] && active=present
 records=$(ls "$MNGR_AGENT_STATE_DIR/background_tasks" 2>/dev/null | wc -l | tr -d ' ')

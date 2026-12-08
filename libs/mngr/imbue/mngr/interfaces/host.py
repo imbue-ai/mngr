@@ -565,6 +565,11 @@ class OnlineHostInterface(HostInterface, OuterHostInterface, ABC):
         ...
 
     @abstractmethod
+    def get_reported_activity_content(self, activity_type: ActivitySource) -> str | None:
+        """Return the content associated with the last activity of the given type, or None."""
+        ...
+
+    @abstractmethod
     @contextmanager
     def lock_cooperatively(self, timeout_seconds: float | None = 300.0) -> Generator[None, None, None]:
         """Hold the host's exclusive, cross-actor lock for the duration of the block.
@@ -595,6 +600,11 @@ class OnlineHostInterface(HostInterface, OuterHostInterface, ABC):
     @abstractmethod
     def to_offline_host(self) -> HostInterface:
         """Return an offline representation of this host for use when the host is unreachable."""
+        ...
+
+    @abstractmethod
+    def get_idle_seconds(self) -> float:
+        """Return the number of seconds since the host was last considered active."""
         ...
 
     @abstractmethod

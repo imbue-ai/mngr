@@ -1,5 +1,5 @@
 
-  main /p/t/c/-/b/s/g/p/a/wait/work                                                                                                                                           40k / 131k │ [Dashboard]
+  main /p/t/c/-/b/s/g/a/wait/work                                                                                                                                             40k / 131k │ [Dashboard]
 
 
      ❯ AWAITTASK wait on the task 5709ef3e                                                                                                                                                   0:00 PM
@@ -35,10 +35,10 @@
 
 
 
-   ⠹ background sleep… 0.9s                                                                                                                                                         1.2s ⇣40.1k [stop]
+   ⠹ background sleep… 1.0s                                                                                                                                                         1.2s ⇣40.2k [stop]
 
    ▾ Tasks 1
-   ⸬ Run background sleep                                                                                                                                                                           0s
+   ⸬ Run background sleep                                                                                                                                                                           1s
    ▾ Queued 1
      #1 follow up while awaiting 5709ef3e
 

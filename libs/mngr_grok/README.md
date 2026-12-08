@@ -9,10 +9,10 @@ It runs Grok Build's own agent, with its tools and subagents. To use Grok models
 ```bash
 uv tool install imbue-mngr --with imbue-mngr-grok   # or, on an existing install: mngr plugin add imbue-mngr-grok
 curl -fsSL https://x.ai/cli/unified/install.sh | bash
-grok --version    # grok 2.0.13 (<build hash>, public <version>) [unified]
+grok --version    # grok 2.0.9 (<build hash>, public <version>) [unified]
 ```
 
-- **Supported.** Grok Build 2.x (xAI's `unified` channel), tested with 2.0.13. Nothing is pinned by default; `version = "2.0.13"` installs and enforces that version.
+- **Supported.** Grok Build 2.x (xAI's `unified` channel), tested with 2.0.9. Nothing is pinned by default; `version = "2.0.9"` installs and enforces that version.
 - **`mngr create` refuses Grok Build 1.x** with one line: ``mngr needs Grok Build 2.x, but `grok --version` reports 1.0.100; install 2.x with `curl -fsSL https://x.ai/cli/unified/install.sh | bash`.``
   - The installer replaces a grok that xAI's 1.x installer put in place. It leaves one that npm installed, which can stay first on `PATH`: remove it with `npm uninstall -g @xai-official/grok`.
   - The agent the create had begun stays listed, stopped: run `mngr destroy <name>`, install 2.x, and create again.
@@ -30,7 +30,7 @@ grok --version    # grok 2.0.13 (<build hash>, public <version>) [unified]
 - **`share_auth = false`.** No stored login reaches the agent, neither your credential file nor a `GROK_AUTH_PATH` in its environment. Without `XAI_API_KEY`, grok starts on its login screen and the create fails.
 - **No credential.** Grok calls your browser with a sign-in page as it starts and waits for the sign-in. The create fails on that login screen and says how to sign in.
 - **Remote hosts.** The shared credential is the remote user's `~/.grok/auth.json`, not your local one: run `grok login --device-auth` there once, or pass `XAI_API_KEY`.
-- **Accounts.** Grok Build 2.x signs in through Cursor (`Sign in with Cursor`). The one free account tried showed no paywall and offered one model; once its usage limit was reached, each turn failed with `rate_limit` (`You've hit your usage limit Get Cursor Pro for more Agent usage, …`) and grok showed its usage-limit card (`Upgrade to Pro`, `View Usage`, `View Pricing`, `Try Again`) in place of the composer. The paywall mngr recognises is the one Grok Build 1.0.62 showed.
+- **Subscription.** A login needs an xAI subscription that includes Grok Build; without one grok shows a paywall. API keys are not subject to it.
 
 ## Use
 
@@ -102,7 +102,7 @@ Timing:
 - Grok writes a prompt's marker at about the time it starts the prompt's `UserPromptSubmit` hooks, in no fixed order. Where mngr's hook runs before the marker is there, as can happen on a loaded host, the agent reads RUNNING from mngr's next reading of the marker, within about a second.
 - Grok runs no hook for a `!` shell command, so mngr sees its run only at the once-a-second reading of the marker. A command that ends within a second usually goes unseen: the state and `turn_end` stay as they were.
 - mngr flushes the transcript before it reports a turn's end, except where one of grok's hooks ends the turn first, as after a Ctrl+C.
-- A background subagent's end, unless a Ctrl+C stopped it, leads into grok's follow-up turn. Grok marks that turn's run within a few milliseconds of the subagent's `SessionEnd`, before or after it; where mngr's hook for that `SessionEnd` runs before the marker is there, the agent reads WAITING until mngr's next reading of the marker, within about a second. A background shell's end leaves the agent RUNNING_BACKGROUND until that turn starts.
+- A background subagent's end leads straight into grok's follow-up turn. A background shell's end leaves the agent RUNNING_BACKGROUND until that turn starts.
 - A permission card that a background subagent shows leaves the agent RUNNING_BACKGROUND.
 - A background task last seen within the past day (or within `HOOK_BACKGROUND_TASK_KEEPALIVE_SECONDS`, where the agent's environment sets it) keeps the agent active, and so its host from idling out.
 
@@ -124,7 +124,6 @@ Timing:
 - **During a turn**, `/compact` is queued and compacts once the turn ends; `/model` switches the model at once, for the rest of that turn too.
 - **Enter** is pressed again only while grok's footer shows the text still in the composer.
 - **Other screens.** mngr types only into the session composer. On the login, folder-trust, consent or paywall screen, or a permission card, `mngr create` and `mngr message` fail with an error that names the screen and how to clear it. A create that fails this way removes a new agent and keeps one it updates (`--reuse --update`).
-- **Usage limit.** When the last turn since mngr started the agent failed with `rate_limit` (`turn_end` `FAILED`) and grok shows no composer, as on its usage-limit card, `mngr message` fails at once. Once the composer is back, messages are sent again.
 
 ### Keys
 
@@ -140,7 +139,6 @@ Every other key is pressed as given. Ctrl+O, for one, makes grok copy its latest
 
 A cancelling Ctrl+C:
 
-- It stops every running subagent, including a background one an earlier turn started. Background commands keep running.
 - It also cancels a turn waiting on a background task's output. The task keeps running, and a message queued there runs at once.
 - Presses are at least 1.5 seconds apart.
 - mngr waits up to 5 seconds for the turn to end, and leaves a turn still running for grok to end.
@@ -149,41 +147,30 @@ A cancelling Ctrl+C:
 
 Enter on an empty composer under a queued message is grok's send-now:
 
-- It ends the running turn, also one waiting on a background task's output, and runs the queued message at once. Background commands and subagents keep running.
+- It ends the running turn, also one waiting on a background task's output, and runs the queued message at once. Background commands keep running.
 - Grok runs no hook for the end of the cut turn, so the agent reads RUNNING on to the queued message's turn.
 
 ### Transcript
 
 `mngr transcript` reads a transcript mngr builds from grok's own transcript files and from mngr's hooks.
 
-- **User step**: a submitted prompt, as grok's `UserPromptSubmit` hook gives it, with grok's id for its turn as `extra.prompt_id`, timed when it was submitted. It appears within about a second of that hook, before grok writes the prompt into its own transcript, which for a turn with no tool call is as the turn ends.
+- **User step**: a submitted prompt, with grok's id for its turn as `extra.prompt_id`.
 - **System step**: text grok itself adds to the conversation as a user message, such as a blocking `Stop` hook's feedback or its instruction for the follow-up turn after a background subagent ends.
-- **Agent step**: one message of the model, with its text and its tool calls. A call made through `CallDynamicTool` is the call of the tool it names, with `CallDynamicTool` and its namespace under the call's `extra.called_through`.
-  - **A tool call** appears within about a second of its tool starting, before its result.
-  - **The text of a message that calls a tool** appears when the tool ends at the earliest, which is when grok writes it. Where the call is already out, the text is an agent step of its own after the call's step, and its `extra.tool_call_ids` names the call.
-  - **A message with no tool call** appears once the next message follows it, the next prompt is submitted or its turn ends.
-- **Tool result**: an observation record after the step with the call. `source_call_id` names the call, and `extra` holds `tool_name` and `is_error`.
-  - **A tool that ran**, from grok's `PostToolUse` or `PostToolUseFailure` hook:
-    - `timestamp` is when the hook ran, never earlier than the step with the call.
-    - `content` is the result's text: grok's text when grok gave text (a failure's error, or a result over 128 KiB), else the result's text field, such as a `Shell` command's `output_for_prompt` (its output and exit code), else the result as JSON text.
-    - `extra` also holds `is_truncated` (grok gave a large result as text), `duration_ms` and a `Shell` command's `exit_code`. `is_error` is set from `PostToolUseFailure`: grok could not dispatch the call, or an MCP tool failed.
-  - **A call a permission rule denied**, from grok's `PermissionDenied` hook: `is_error` and `is_permission_denied`, and no `content`.
-  - **A call with no result when its turn's next message arrives**: `is_error` and `is_result_missing`, and no `content`. Grok runs none of those hooks for a call a `PreToolUse` hook refused.
-  - Grok tells the model why a call was denied or refused, and no hook: the transcript has no reason for either.
-  - A call a cancel cut short has no result.
+- **Agent step**: one message of the model, with its text and its tool calls.
 - **The step that ends a turn** carries `extra.finish_reason` in grok's own words (`end_turn`, a cancel's reason such as `user_interrupt`, or a failure's error such as `invalid_request`, with `extra.error_details`) and `metrics` with the turn's token counts.
-  - A turn that ends with no message to carry them gets an empty agent step: one that failed or was cancelled before its first reply, or was cancelled while a tool ran. So does a turn whose end grok reports after the next prompt is submitted, as it can for one cancelled with a message queued behind it; that step follows the next prompt's.
+  - A turn that ends with no message of the model, failed or cancelled before its first reply, gets an empty agent step.
   - A turn grok ends with none of its end-of-turn hooks (see `turn_end` under [States](#states)) has no `finish_reason`.
-- **Subagent**: its messages are sidechain steps (`extra.is_sidechain`, `extra.parent_session_id`). The `Task` call that started it appears as the subagent starts. Grok takes that call's line out of its transcript while the subagent runs, so the call comes from grok's `PreToolUse` hook, with the spawn's input as that hook gives it for its arguments, unless mngr read the line first. The call's result names the subagent's session as `extra.subagent_session_id`, the session grok's result for that call names, and its type as `extra.subagent_type` where grok's `SubagentStart` hook for it ran before the result's hook. The result comes as a foreground subagent ends, or as a background one starts.
-- **Compaction**: a system step, "Context compaction performed". When the next prompt is submitted, grok writes the prompt before the compaction into its transcript again, which appears as a system step holding that prompt, ahead of the new one.
+- **Subagent**: its messages are sidechain steps (`extra.is_sidechain`, `extra.parent_session_id`), and the `Task` call that started it names its session as `extra.subagent_session_id`.
+- **Compaction**: a system step, "Context compaction performed".
 - **`!` shell command**: a system step, `Run the following command: <command>`, and an agent step with its `Shell` call. Grok writes both when the next prompt is submitted, so they appear then.
+- **A prompt cancelled while grok still ran its `UserPromptSubmit` hooks**: a user step. Grok writes it when the next prompt is submitted, so it appears then, ahead of that prompt.
 
 It lacks what grok's transcript lacks:
 
+- **Tool output**: there are no observation records.
 - **Separate reasoning**: there is no `reasoning_content`; the model's reasoning is inside the message text.
-- **Times**: a step other than a user step is timed when mngr read its line, within about a second of grok writing it.
-- **A subagent's tool calls**: grok writes them without their ids in the subagent file mngr reads, so mngr leaves them and their results out.
-- **A call whose tool ends before mngr reads its line**: grok can take that line out as the tool ends and write it again with the next message, so the call and its result appear then.
+- **Times**: a step's `timestamp` is when mngr read its line, within about a second of grok writing it.
+- **The message in progress**: a message of the model appears once the next message follows it or its turn ends.
 
 ### Model state
 
@@ -249,7 +236,7 @@ In every agent's `config.toml` mngr turns off:
 - Remote Control and cloud agents (`[features] remote_control`, `cloud_agents`), so `/remote` and `grok cloud send` refuse in an agent;
 - the daemon grok windows can share (`[features] shared_daemon`);
 - tips, prompt suggestions and the changelog fetch;
-- the question about running subagents when a turn is cancelled (`[ui] cancel_subagents_on_turn_cancel = "always_stop"`): Ctrl+C stops them with the turn;
+- the question about running subagents when a turn is cancelled (`[ui] cancel_subagents_on_turn_cancel = "always_continue"`): Ctrl+C cancels the turn and leaves them running;
 - the fetch of xAI's remote settings, for an agent whose `settings_overrides` defines a model with its own credential (`base_url`, `api_key` or `env_key` in a `[model.<id>]` table);
 - cross-session memory, unless `memory = true`. `[memory] enabled` is always written, so no server default decides. With it on, grok keeps its memory store in the agent's grok home; clones and adoptions start without it.
 
@@ -291,11 +278,11 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - `agent-host/sessions/<session id>/grok-started-run`, the run marker: the id of the session's run in progress, kept from about the start of a prompt's `UserPromptSubmit` hooks until after its last `Stop` hook. mngr's hooks read it each time one runs, and the transcript streamer once a second.
 - `agent-host/sessions/<session id>/meta.json`: a session that has it can be resumed. mngr writes its `workspacePaths` in a [copied session](#sessions).
 - `agent-host/sessions/<top-level session id>/usage.json`: the token counts, model and `turnId` of each turn.
-- `agent-host/projects/<work dir name>/agent-transcripts/<session id>/<session id>.jsonl`, and `<session id>/subagents/<child id>.jsonl` for each subagent: one line per message, with its `role` and the `text` and `tool_use` parts of `message.content`. A message that calls a tool has its line from before the call's `PreToolUse` hooks, holding the `tool_use` parts, and its `text` parts from the tool's end at the earliest; a `tool_use` part keeps its `id`. A `Task` call's line is taken out as its subagent starts and written again as a foreground subagent ends. A prompt is in its user line's `<user_query>` block; a subagent's file ends with a `turn_ended` line.
+- `agent-host/projects/<work dir name>/agent-transcripts/<session id>/<session id>.jsonl`, and `<session id>/subagents/<child id>.jsonl` for each subagent: one line per finished message, with its `role` and the `text` and `tool_use` parts of `message.content`. A prompt is in its user line's `<user_query>` block; a subagent's file ends with a `turn_ended` line.
 - `config.toml`, at a re-render: the `[models]` choice grok saved after `/model` or `/effort`, and `[privacy] privacy_banner_acked`.
 - Outside the agent: `trusted_folders.toml` in your own grok home and, under `share_auth`, the `[consent.answers]` of the `config.toml` beside your credential.
 
-**Hooks.** mngr registers `hooks/mngr.json` for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `StopCancelled`, `Notification`, `PreCompact`, `PostCompact`, `SubagentStart` and `SessionEnd`. It reads these payload fields: `hookEventName`, `sessionId`, `promptId`, `prompt`, `source`, `reason`, `backgroundTasks` (`id`, `type`, `status`), `error`, `errorDetails`, `notificationType`, `subagentId`, `subagentType`, `toolUseId`, `toolName`, `toolInput`, `toolResult`, `toolResultTruncated` and `durationMs`. Grok writes the line of a message that calls a tool into its transcript before it runs that call's `PreToolUse` hooks, and with none registered it writes no line until the tool ends. mngr's `PreToolUse` hook records only the start of a `spawn_subagent` call, the hooks' name for `Task`, with its `toolUseId` and `toolInput`.
+**Hooks.** mngr registers `hooks/mngr.json` for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `StopCancelled`, `Notification`, `PreCompact`, `PostCompact`, `SubagentStart` and `SessionEnd`. It reads these payload fields: `hookEventName`, `sessionId`, `promptId`, `prompt`, `source`, `reason`, `backgroundTasks` (`id`, `type`, `status`), `error`, `errorDetails`, `notificationType`, `subagentId`, `subagentType` and `description`.
 
 **Status line.** `model.id` and `effort.level` of the payload grok gives the `[ui.status_line]` command.
 
@@ -320,7 +307,7 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - The screens grok shows in place of a session:
   - the trust dialog (`Do you trust the contents of this directory?`);
   - login: the footer `esc  continue signed out … quit` while grok waits for a sign-in in the browser, and a `Sign in with …` row once a sign-in failed;
-  - the consent notice (`Quit  q`) and the paywall (`Tier: … [Refresh]`, `Logout  ctrl+l`), read as Grok Build 1.0.62 drew them: Grok Build 2.x has shown neither, without an account or with the one account tried.
+  - the consent notice (`Quit  q`) and the paywall (`Tier: … [Refresh]`, `Logout  ctrl+l`), read as Grok Build 1.0.62 drew them: 2.0.9 has shown neither without an account.
 
   All but the wait for a sign-in end in the version badge `Grok Build  X.Y.Z`.
 
@@ -344,7 +331,6 @@ A session directory holds grok's own files for the session, such as `meta.json` 
 - **"mngr needs Grok Build 2.x"**: see [Install](#install).
 - **An error that names a screen** (login, folder trust, consent notice, permission card) says how to clear it. A trust dialog or consent notice of an agent that exists can also be answered through `mngr connect <agent>`.
 - **"the account has no subscription that includes Grok Build"** (the paywall): sign in with a qualifying account, or use `XAI_API_KEY` with `share_auth = false`. Do not press keys on this screen: `l` logs out and deletes the credential file, which under `share_auth` is your own.
-- **"grok's last turn hit a rate limit ... and grok shows no composer"**: the last turn failed with `rate_limit` and grok shows no composer, as on its usage-limit card. Answer what grok shows through `mngr connect <agent>`.
 - **"grok's SessionStart hook did not run"**: grok did not reach its session view, and mngr recognised no [screen](#what-mngr-reads-from-grok); the agent's pane is in mngr's log.
 - **A hook failure line in grok's TUI** (`◆ <event> hook (global/mngr) failed, ignored: …`): mngr's hook handler could not run, so the agent's state is unreliable. Check that `python3` 3.9 or newer is on the host's `PATH`, then run `mngr upgrade <name>` to reinstall the handler.
 - **`model_state.json` does not follow `/model` or `/effort`**: a `[status line: …]` row in grok means mngr's status-line command could not run; check `python3` as above, then run `mngr upgrade <name>`. An agent whose `config.toml` an older mngr rendered without the command writes no `model_state.json` until `mngr create <name> --reuse --update`.

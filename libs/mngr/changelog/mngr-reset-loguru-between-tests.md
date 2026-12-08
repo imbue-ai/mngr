@@ -1,0 +1,1 @@
+The shared mngr test fixtures now reset loguru to its default handler after each test. A test that ran an mngr command in-process used to leave mngr's console log handler installed for the rest of the pytest process, so a later test that read a `CliRunner` result could find a stray log line (for example the imbue_cloud token-refresh line) ahead of the JSON it expected.

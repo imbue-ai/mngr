@@ -38,7 +38,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The permission dialog describes `minds-workspaces-backups-manage` as updating a workspace's backup service and cancelling a waiting update or restore; configuring, disabling and verifying backups are done in Imbue Studio's window.
 - Changed: The `minds-workspaces-update` permission's description lists the workspace's timezone.
 - Changed: The machine's desktop-forwarding gateway extension no longer reads bodies of any size into memory: a request fanned out to several desktops, a filed permission request, and each desktop's response to either are capped at 1 MiB (413 for a longer request; an `error` entry for a longer response). Single-desktop requests still stream unbounded. The `mngr-latchkey` machine package's version changes accordingly.
-- Changed: The machine package installs latchkey-curl-shims v0.8.1 (was v0.7.1), whose router reads the `curl --config` file latchkey 3.28+ passes, so the gateway's `X-Imbue-Impersonate` requests get Chrome impersonation and desktop routes again; machines take it on their next provisioning pass.
 
 ### Removed
 
@@ -61,7 +60,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Security: Requires `filelock>=4.2.1`, fixing the `ReadWriteLock` advisories (e.g. GHSA-v4x8-3wr5-3wq8) the forward-ownership lock was exposed to.
 - Security: Provisioning no longer installs the owner-exec daemon and removes an existing one (`owner-exec-vm` unit, binary, `/etc/owner-exec/`); the firewall accepts only the gateway port (1989) from the docker bridge and drops the daemon's port 8794 on every interface.
-- Security: The machine's `curl-impersonate` is built from upstream v2.3.3 (curl 8.23.0, brotli 1.2.1), fixing published vulnerabilities in its bundled libraries.
 
 ## [v0.2.1] - 2026-10-28
 
