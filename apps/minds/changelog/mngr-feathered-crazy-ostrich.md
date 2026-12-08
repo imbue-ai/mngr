@@ -1,0 +1,1 @@
+The pool-hosts runbook (`docs/deploy/ops/pool-hosts.md`) says the pool-stock Slack card ends with a `cc` line mentioning the Slack members `_POOL_ALERTING_BY_TIER` records for the tier, if any. The box-telemetry reference names `just provision-observability-alerts <instance-ip>` for provisioning the alerting with an activated env.
