@@ -1,10 +1,12 @@
 """Files shows a file of each type its behaviors name, in a real workspace.
 
-Witnesses ``apps/minds/behaviors/files/``, whose scenarios each name a file type a user can view in Files, the app
-inside every workspace that files are opened in. The test creates a fresh local Docker workspace through the real
-desktop app. For each type it writes a sample into the workspace's container, opens the file's view page in a Files
-window, and waits until the page has drawn the content: drawn, not merely loaded. Each type is a subtest named for
-its scenario's coordinate, with a function of its own that holds its sample and what drawn means for it.
+Witnesses ``apps/minds/behaviors/files/``, whose scenarios each name a file type a user can view or play in Files,
+the app inside every workspace that files are opened in. The test creates a fresh local Docker workspace through the
+real desktop app. For each type it writes a sample into the workspace's container, opens the file's view page in a
+Files window, and waits until the page shows the content, not merely loads: a document's text or pages drawn, a
+picture drawn, or a player that has loaded the recording or video. Each type is a subtest named for its scenario's
+coordinate. A document has a function of its own, holding its sample and what shown means for it; pictures,
+recordings and videos have one per kind, given a sample from ``test_only_assets/files_e2e/``.
 
 It runs on release dispatches alone, in the minds-snapshot offload sandbox, which holds Electron, a browser and
 Docker; ``release_e2e_run`` skips it on every other run. "Files: the file types it shows, and adding one" in
@@ -47,7 +49,9 @@ _VIEW_TIMEOUT_MS: Final[float] = _VIEW_TIMEOUT_SECONDS * 1000
 _WORKSPACE_COMMAND_TIMEOUT_SECONDS: Final[int] = 120
 _FRAME_EVENTS_PAUSE_MS: Final[float] = 500.0
 # Outside the workspace's checkout, so its tree stays clean.
-_SAMPLES_FOLDER: Final[PurePosixPath] = PurePosixPath("/var/tmp/files-viewing-e2e")
+_SAMPLES_IN_WORKSPACE: Final[PurePosixPath] = PurePosixPath("/var/tmp/files-viewing-e2e")
+# At the repository root, so neither the desktop app nor the public mirror carries them (its README says why).
+_SAMPLE_FILES: Final[Path] = Path(__file__).resolve().parents[2] / "test_only_assets" / "files_e2e"
 # The workspace's shell mints window ids as ``win-<hex>``.
 _WINDOW_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"win-[0-9a-f]+")
 _WHERE_A_VIEWER_IS_BUILT: Final[str] = (
@@ -78,7 +82,9 @@ _PAGE_ONE_TEXT_INCLUDES_JS: Final[str] = """(text) => {
 
 def _view_a_pdf(run: _RunInWorkspace, workspace: Frame) -> None:
     """A PDF's view page draws its first page, inked, with the page's text in its text layer."""
-    with _viewing_file(run, workspace, _SAMPLES_FOLDER / "report.pdf", _single_page_pdf(_PDF_TEXT)) as files_page:
+    with _viewing_file(
+        run, workspace, _SAMPLES_IN_WORKSPACE / "report.pdf", _single_page_pdf(_PDF_TEXT)
+    ) as files_page:
         viewer = _viewer_frame(files_page, "iframe.files-pdf-frame")
         viewer.wait_for_function(_PAGE_ONE_IS_INKED_JS, arg=_PAGE_ONE_INKED_MIN_PIXELS, timeout=_VIEW_TIMEOUT_MS)
         viewer.wait_for_function(_PAGE_ONE_TEXT_INCLUDES_JS, arg=_PDF_TEXT, timeout=_VIEW_TIMEOUT_MS)
@@ -123,11 +129,76 @@ _MARKDOWN_IS_FORMATTED_JS: Final[str] = """([heading, bold]) => {
 
 def _view_a_markdown_file(run: _RunInWorkspace, workspace: Frame) -> None:
     """A Markdown file's view page draws its markup formatted: the heading as a heading, the bold words in bold."""
-    with _viewing_file(run, workspace, _SAMPLES_FOLDER / "notes.md", _MARKDOWN.encode()) as files_page:
+    with _viewing_file(run, workspace, _SAMPLES_IN_WORKSPACE / "notes.md", _MARKDOWN.encode()) as files_page:
         viewer = _viewer_frame(files_page, "iframe.files-markdown-frame")
         viewer.wait_for_function(
             _MARKDOWN_IS_FORMATTED_JS, arg=[_MARKDOWN_HEADING, _MARKDOWN_BOLD], timeout=_VIEW_TIMEOUT_MS
         )
+
+
+_PLAIN_TEXT: Final[str] = "A line of plain text, shown as it is written."
+_TEXT_IS_SHOWN_JS: Final[str] = """(text) => {
+    const editor = document.querySelector("textarea.files-editor");
+    return editor !== null && editor.value.includes(text);
+}"""
+
+
+def _view_a_plain_text_file(run: _RunInWorkspace, workspace: Frame) -> None:
+    """A plain text file's view page shows its text, in an editor the view page only reads."""
+    with _viewing_file(run, workspace, _SAMPLES_IN_WORKSPACE / "notes.txt", f"{_PLAIN_TEXT}\n".encode()) as files_page:
+        files_page.wait_for_function(_TEXT_IS_SHOWN_JS, arg=_PLAIN_TEXT, timeout=_VIEW_TIMEOUT_MS)
+
+
+_PICTURE_IS_DRAWN_JS: Final[str] = """() => {
+    const picture = document.querySelector("img.files-file-image");
+    return picture !== null && picture.complete && picture.naturalWidth > 0;
+}"""
+
+
+def _view_a_picture(run: _RunInWorkspace, workspace: Frame, sample: str) -> None:
+    """A picture's view page draws it: the page's image has decoded the file, so it has a width."""
+    with _viewing_file(run, workspace, _SAMPLES_IN_WORKSPACE / sample, _sample_file(sample)) as files_page:
+        files_page.wait_for_function(_PICTURE_IS_DRAWN_JS, timeout=_VIEW_TIMEOUT_MS)
+
+
+# What the page's audio player has made of its file: "ready" once it knows the recording's length, the media error
+# when it cannot read the file, and null until one or the other.
+_RECORDING_STATE_JS: Final[str] = """() => {
+    const player = document.querySelector("audio");
+    if (player === null) return null;
+    if (player.error !== null) return `media error ${player.error.code}: ${player.error.message}`;
+    const isReady = player.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(player.duration)
+        && player.duration > 0;
+    return isReady ? "ready" : null;
+}"""
+
+
+def _play_a_recording(run: _RunInWorkspace, workspace: Frame, sample: str) -> None:
+    """An audio file's view page shows a player that has loaded the recording, ready to play it."""
+    with _viewing_file(run, workspace, _SAMPLES_IN_WORKSPACE / sample, _sample_file(sample)) as files_page:
+        state = files_page.wait_for_function(_RECORDING_STATE_JS, timeout=_VIEW_TIMEOUT_MS).json_value()
+        assert state == "ready", f"The player on {sample}'s view page could not load it: {state}"
+
+
+# What the page's video player has made of its file: "ready" once it knows the video's size, the media error when it
+# cannot read the file, and null until one or the other.
+_VIDEO_STATE_JS: Final[str] = """() => {
+    const player = document.querySelector("video");
+    if (player === null) return null;
+    if (player.error !== null) return `media error ${player.error.code}: ${player.error.message}`;
+    return player.readyState >= HTMLMediaElement.HAVE_METADATA && player.videoWidth > 0 ? "ready" : null;
+}"""
+
+
+def _play_a_video(run: _RunInWorkspace, workspace: Frame, sample: str) -> None:
+    """A video file's view page shows a player that has loaded the video, ready to play it."""
+    with _viewing_file(run, workspace, _SAMPLES_IN_WORKSPACE / sample, _sample_file(sample)) as files_page:
+        state = files_page.wait_for_function(_VIDEO_STATE_JS, timeout=_VIEW_TIMEOUT_MS).json_value()
+        assert state == "ready", f"The player on {sample}'s view page could not load it: {state}"
+
+
+def _sample_file(name: str) -> bytes:
+    return (_SAMPLE_FILES / name).read_bytes()
 
 
 def _run_in_container(container_name: str) -> _RunInWorkspace:
@@ -239,6 +310,24 @@ def _describe_page(files_page: Frame) -> str:
 
 @pytest.mark.witnesses("files.view-pdf")
 @pytest.mark.witnesses("files.view-markdown")
+@pytest.mark.witnesses("files.view-plain-text")
+@pytest.mark.witnesses("files.view-png")
+@pytest.mark.witnesses("files.view-jpeg")
+@pytest.mark.witnesses("files.view-gif")
+@pytest.mark.witnesses("files.view-webp")
+@pytest.mark.witnesses("files.view-avif")
+@pytest.mark.witnesses("files.view-bmp")
+@pytest.mark.witnesses("files.view-ico")
+@pytest.mark.witnesses("files.view-svg")
+@pytest.mark.witnesses("files.view-mp3")
+@pytest.mark.witnesses("files.view-wav")
+@pytest.mark.witnesses("files.view-ogg")
+@pytest.mark.witnesses("files.view-m4a")
+@pytest.mark.witnesses("files.view-aac")
+@pytest.mark.witnesses("files.view-mp4")
+@pytest.mark.witnesses("files.view-m4v")
+@pytest.mark.witnesses("files.view-mov")
+@pytest.mark.witnesses("files.view-webm")
 @pytest.mark.minds_snapshot_resume
 @pytest.mark.docker
 @pytest.mark.rsync
@@ -266,6 +355,46 @@ def test_files_shows_a_file_of_each_type_its_behaviors_name(
             _view_a_pdf(run, workspace)
         with subtests.test(msg="files.view-markdown"):
             _view_a_markdown_file(run, workspace)
+        with subtests.test(msg="files.view-plain-text"):
+            _view_a_plain_text_file(run, workspace)
+
+        with subtests.test(msg="files.view-png"):
+            _view_a_picture(run, workspace, "picture.png")
+        with subtests.test(msg="files.view-jpeg"):
+            _view_a_picture(run, workspace, "photo.jpg")
+            _view_a_picture(run, workspace, "photo.jpeg")
+        with subtests.test(msg="files.view-gif"):
+            _view_a_picture(run, workspace, "animation.gif")
+        with subtests.test(msg="files.view-webp"):
+            _view_a_picture(run, workspace, "picture.webp")
+        with subtests.test(msg="files.view-avif"):
+            _view_a_picture(run, workspace, "picture.avif")
+        with subtests.test(msg="files.view-bmp"):
+            _view_a_picture(run, workspace, "picture.bmp")
+        with subtests.test(msg="files.view-ico"):
+            _view_a_picture(run, workspace, "icon.ico")
+        with subtests.test(msg="files.view-svg"):
+            _view_a_picture(run, workspace, "drawing.svg")
+
+        with subtests.test(msg="files.view-mp3"):
+            _play_a_recording(run, workspace, "tone.mp3")
+        with subtests.test(msg="files.view-wav"):
+            _play_a_recording(run, workspace, "tone.wav")
+        with subtests.test(msg="files.view-ogg"):
+            _play_a_recording(run, workspace, "tone.ogg")
+        with subtests.test(msg="files.view-m4a"):
+            _play_a_recording(run, workspace, "tone.m4a")
+        with subtests.test(msg="files.view-aac"):
+            _play_a_recording(run, workspace, "tone.aac")
+
+        with subtests.test(msg="files.view-mp4"):
+            _play_a_video(run, workspace, "clip.mp4")
+        with subtests.test(msg="files.view-m4v"):
+            _play_a_video(run, workspace, "clip.m4v")
+        with subtests.test(msg="files.view-mov"):
+            _play_a_video(run, workspace, "clip.mov")
+        with subtests.test(msg="files.view-webm"):
+            _play_a_video(run, workspace, "clip.webm")
 
     try:
         create_workspace_via_electron(

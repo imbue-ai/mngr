@@ -54,7 +54,7 @@ run. By area:
 | `test_workspace_programs_e2e.py` | `minds_snapshot_resume` + `docker` + `timeout(600)` | Runs workspace programs inside the snapshot's real DEFAULT_WORKSPACE_TEMPLATE workspace container, through the same zip-application command the app ships them with: the backup gate probe answers without a `gate_error`, and the update program's refreshing `read` installs its own archive as `dispatcher.pyz` and the cron line, whose `tick` then runs from that archive. Only via `just test-offload-minds-snapshot`. |
 | `test_web_workspace_e2e.py` | `minds_snapshot_resume` + `timeout(1100)` | Creates a workspace from the hosted web client (`<connector>/web`) on a slice of a release run's own pool, checks its shell answers through the page, and destroys it from its settings. Needs the per-run CI env, the run's baked pool and `ANTHROPIC_API_KEY`, all of which only a `run_minds_release_tests` dispatch forwards into the sandbox; it skips on every other run. Only via `just test-offload-minds-snapshot`. |
 | `test_workspace_update_e2e.py` (4 tests) | `minds_snapshot_resume` + `timeout` (+ `docker` and `rsync` where the test uses them) | A workspace's update, run by its own agent from start to finish: started from the Updates tab on a local Docker workspace, on an Imbue Cloud workspace through the desktop app (also scheduled and left to run with the app closed), and on a workspace created from the web client, each to a release that exists only inside the workspace (`ci-update-target`, which a release run's pool bake plants in every slice). The desktop Imbue Cloud test first presses Schedule with no AI account, requires the tab's sign-in answer, and connects the account from it. Each update is an agent run of five to ten minutes, so the file runs on `run_minds_release_tests` dispatches alone and skips on every other run. Only via `just test-offload-minds-snapshot`. |
-| `test_files_e2e.py::test_files_shows_a_file_of_each_type_its_behaviors_name` | `minds_snapshot_resume` + `docker` + `rsync` + `timeout(1700)`; skips unless a release run (`release_e2e_run`) | Witnesses the `files/` behaviors (`files.view-pdf`, `files.view-markdown`). Creates a fresh local Docker workspace through the real Electron app (no AI key), writes a sample of each file type into its container, opens the file's view page in a Files window, and waits until the page has drawn the content. Each type is a subtest named for the behavior it witnesses. Runs via `just test-offload-minds-snapshot` on `run_minds_release_tests` dispatches; locally, `just minds-test-electron-files`. See 1.11. |
+| `test_files_e2e.py::test_files_shows_a_file_of_each_type_its_behaviors_name` | `minds_snapshot_resume` + `docker` + `rsync` + `timeout(1700)`; skips unless a release run (`release_e2e_run`) | Witnesses the `files/` behaviors, one scenario per file type Files shows. Creates a fresh local Docker workspace through the real Electron app (no AI key), writes a sample of each file type into its container, opens the file's view page in a Files window, and waits until the page shows the content. Each type is a subtest named for the behavior it witnesses. Runs via `just test-offload-minds-snapshot` on `run_minds_release_tests` dispatches; locally, `just minds-test-electron-files`. See 1.11. |
 | `test_sse_redirect.py::test_sse_redirect_on_done` | `release` | Werkzeug server + Playwright; verifies the creating-page SSE stream delivers `done` and the JS redirects. No Docker/agent. |
 | `imbue/minds/test_claude_version_alignment.py::test_claude_code_version_matches_default_workspace_template_pin` | `release` | Checks the Claude Code CLI pin matches the DEFAULT_WORKSPACE_TEMPLATE pin. |
 
@@ -884,31 +884,43 @@ persistent-account script against production; the Slack webhook secret exists
 ### 1.11 Files: the file types it shows, and adding one
 
 Files is the app inside every workspace that files are opened in. It is built in default-workspace-template, under
-`system/apps/files/`, whose README says how it draws each kind of file. The file types a user can view there are
-specified in `apps/minds/behaviors/files/viewing.feature`: one scenario per type, each with a coordinate of its own
-(`files.view-pdf`, `files.view-markdown`), and each saying only what Files does for the type it names.
+`system/apps/files/`, whose README says how it draws each kind of file. The file types a user can view or play
+there are specified in `apps/minds/behaviors/files/`: a feature per broad kind (documents, pictures, audio and video),
+and in it a scenario per type, each with a coordinate of its own (`files.view-pdf`, `files.view-png`, ...) and each
+saying only what Files does for the type it names.
 
 `apps/minds/test_files_e2e.py` witnesses them with one test on one workspace, created through the real desktop app.
 For each type it writes a sample into the workspace's container, opens the file's view page in a Files window with
-`workspace-layout open files --path <file>?view`, and waits until the page has drawn the content, not merely loaded
-it: for a PDF, the first page inked and that page's text in its text layer; for Markdown, the heading drawn as a
-heading and the bold words in bold. Each type is a subtest named for its coordinate, run by a function of its own
-(`_view_a_pdf`, `_view_a_markdown_file`) that holds its sample and its check; writing the file and opening and
-closing its window are shared. The test carries `release_e2e_run`, so no pull request's CI runs it: it runs on
+`workspace-layout open files --path <file>?view`, and waits until the page shows the content, not merely loads:
+
+- a PDF: its first page inked, and that page's text in its text layer;
+- Markdown: the heading drawn as a heading, and the bold words in bold;
+- plain text: the text in the editor the view page only reads;
+- a picture: the page's image decoded, so it has a width;
+- a recording or a video: the page's player has read the file, knowing its length or its size, with no media error.
+
+Each type is a subtest named for its coordinate. A document has a function of its own (`_view_a_pdf`,
+`_view_a_markdown_file`, `_view_a_plain_text_file`) holding its sample and its check. Pictures, recordings and videos
+have one function per kind (`_view_a_picture`, `_play_a_recording`, `_play_a_video`), given a sample file from
+`test_only_assets/files_e2e/` at the repository root, whose README says how each was made. The samples sit there, not
+beside the test, because nothing under `test_only_assets/` ships: the desktop app packs everything under `apps/minds/`,
+and the public mirror that workspace images install mngr from exports it. Writing the file and opening and closing its
+window are shared. The test carries `release_e2e_run`, so no pull request's CI runs it: it runs on
 `run_minds_release_tests` dispatches, in the snapshot stage (1.6). The guard
 `imbue/minds/test_behavior_corpus.py::test_every_files_behavior_is_witnessed` runs with the unit tests and fails
 while a scenario under `files/` has no test carrying `@pytest.mark.witnesses(<its coordinate>)`.
 
 To add a file type:
 
-1. Add a scenario to `viewing.feature`, tagged `@view-<type>`. Its Given and When repeat its neighbours' with the
-   new type and file name, and its Then says what the view page shows. Say what Files does for the type and nothing
+1. Add a scenario to the feature of its kind, tagged `@view-<type>`. Its Given and When repeat its neighbours' with
+   the new type and file name, and its Then says what the view page shows. Say what Files does for the type and nothing
    about what it does not: a limit is a behavior of its own, which only someone with the authority to set it adds.
    `uv run mngr behaviors validate --root apps/minds/behaviors` checks the language.
 2. The guard now fails, naming the new coordinate.
-3. In `test_files_e2e.py`, add a function beside `_view_a_pdf` that writes a sample and waits for something true only
-   once its content is drawn. Call it in a subtest named for the coordinate, and add the coordinate's
-   `@pytest.mark.witnesses` marker to the test. The guard passes.
+3. In `test_files_e2e.py`, add a subtest named for the coordinate, and the coordinate's `@pytest.mark.witnesses`
+   marker to the test. For a picture, a recording or a video, the subtest calls the function of its kind with a sample
+   added to `test_only_assets/files_e2e/`. For another kind, add a function beside `_view_a_pdf` that writes a sample and
+   waits for something true only once its content is shown. The guard passes.
 4. Run the test (below). If it passes, Files already draws the type.
 5. If it fails, its message says what the page showed instead. Build the viewer in Files as a paired
    default-workspace-template change (`apps/minds/docs/dwt-mngr-pin.md`), and run the test against that branch.

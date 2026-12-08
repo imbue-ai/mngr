@@ -9,8 +9,8 @@ Files belongs to the workspace rather than to the desktop client, so this folder
 
 ## How this folder states what Files does
 
-A file's *view page* is the page Files shows a file on when the file is opened to be looked at.
-A *file type* is a kind of file that Files tells apart from other kinds.
+A file's *view page* is the page Files shows a file on when the file is opened to be seen or heard rather than edited.
+A *file type* is a kind of file that Files tells apart from other kinds, and each feature of this folder holds the file types of one broader kind, such as pictures.
 A scenario that names a file type states what Files does for a file of that type, and sets no limit on what else Files does with it.
 Nothing follows from an absence: what no unit of this folder states is left unspecified, and Files may do it or not.
 A limit on what Files does is a behavior in its own right, and holds only where a unit states it outright.
