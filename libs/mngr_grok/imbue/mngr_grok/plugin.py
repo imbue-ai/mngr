@@ -61,6 +61,8 @@ from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.errors import SendFailureKind
 from imbue.mngr.errors import SendMessageError
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
+from imbue.mngr.hosts.background_tasks import parse_turn_end
 from imbue.mngr.hosts.common import classify_waiting_reason
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.tmux import TmuxWindowTarget
@@ -84,11 +86,14 @@ from imbue.mngr.interfaces.host import HostLocation
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.plugin_catalog import GROK_BUILD_VERSION_LINE_PATTERN
 from imbue.mngr.plugins.hookspecs import OnBeforeCreateArgs
+from imbue.mngr.primitives import ActivitySource
 from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr.primitives import OutputStyleName
 from imbue.mngr.primitives import SystemPromptText
+from imbue.mngr.primitives import TurnEnd
+from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.primitives import WaitingReason
 from imbue.mngr.utils.agent_skills import split_skill_frontmatter
 from imbue.mngr.utils.polling import poll_for_value
@@ -209,6 +214,12 @@ _LOGIN_ADVICE_OPENING: Final[str] = (
     "GROK_AUTH_PATH or XAI_API_KEY in the agent's environment"
 )
 _CONSENT_ADVICE_OPENING: Final[str] = "grok shows a notice from xAI that has to be accepted once"
+_RATE_LIMITED_TURN_REASON: Final[str] = (
+    "grok's last turn hit a rate limit (as at the account's usage limit) and grok shows no composer; answer what grok "
+    "shows in the agent's terminal"
+)
+# The StopFailure `error` grok reports for a rate-limited turn.
+_RATE_LIMIT_ERROR: Final[str] = "rate_limit"
 
 # The labelled lines the cancel probes print: `turn:<promptId>` for the turn, then `pane:` before the pane.
 _TURN_RECORD_LABEL: Final[str] = "turn:"
@@ -508,6 +519,11 @@ def _is_permission_wait_shown(pane_content: str) -> bool:
     The marker outlives the permission card while the approved tool runs, and the composer is back by then.
     """
     return not is_ready_for_paste(pane_content)
+
+
+@pure
+def _is_rate_limited_turn_end(turn_end: TurnEnd) -> bool:
+    return turn_end.kind is TurnEndKind.FAILED and turn_end.native_type == _RATE_LIMIT_ERROR
 
 
 @pure
@@ -882,7 +898,20 @@ class GrokAgent(
                 is_auth_shared=self.agent_config.share_auth,
                 is_at_startup=False,
             )
+        if not is_ready_for_paste(pane_content or "") and self._is_rate_limited_since_start():
+            raise SendMessageError(str(self.name), _RATE_LIMITED_TURN_REASON, SendFailureKind.INPUT_BLOCKED)
         return pane_content
+
+    def _read_turn_end(self) -> TurnEnd | None:
+        turn_end_text = _read_optional_text_file(self.host, self._get_agent_dir() / TURN_END_FILE_NAME)
+        return parse_turn_end(turn_end_text.partition("\n")[0])
+
+    def _is_rate_limited_since_start(self) -> bool:
+        turn_end = self._read_turn_end()
+        if turn_end is None or not _is_rate_limited_turn_end(turn_end):
+            return False
+        started_at = self.get_reported_activity_time(ActivitySource.START)
+        return started_at is not None and turn_end.ended_at >= started_at
 
     def _read_root_turns(self) -> list[GrokRootTurn]:
         """The top-level turns mngr's hook handler records as in flight, by session id."""

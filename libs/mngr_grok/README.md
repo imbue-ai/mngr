@@ -30,7 +30,7 @@ grok --version    # grok 2.0.13 (<build hash>, public <version>) [unified]
 - **`share_auth = false`.** No stored login reaches the agent, neither your credential file nor a `GROK_AUTH_PATH` in its environment. Without `XAI_API_KEY`, grok starts on its login screen and the create fails.
 - **No credential.** Grok calls your browser with a sign-in page as it starts and waits for the sign-in. The create fails on that login screen and says how to sign in.
 - **Remote hosts.** The shared credential is the remote user's `~/.grok/auth.json`, not your local one: run `grok login --device-auth` there once, or pass `XAI_API_KEY`.
-- **Accounts.** Grok Build 2.x signs in through Cursor (`Sign in with Cursor`). The one free account tried showed no paywall and offered one model; once its usage limit was reached, each turn failed with `rate_limit` (`You've hit your usage limit Get Cursor Pro for more Agent usage, …`). The paywall mngr recognises is the one Grok Build 1.0.62 showed.
+- **Accounts.** Grok Build 2.x signs in through Cursor (`Sign in with Cursor`). The one free account tried showed no paywall and offered one model; once its usage limit was reached, each turn failed with `rate_limit` (`You've hit your usage limit Get Cursor Pro for more Agent usage, …`) and grok showed its usage-limit card (`Upgrade to Pro`, `View Usage`, `View Pricing`, `Try Again`) in place of the composer. The paywall mngr recognises is the one Grok Build 1.0.62 showed.
 
 ## Use
 
@@ -124,6 +124,7 @@ Timing:
 - **During a turn**, `/compact` is queued and compacts once the turn ends; `/model` switches the model at once, for the rest of that turn too.
 - **Enter** is pressed again only while grok's footer shows the text still in the composer.
 - **Other screens.** mngr types only into the session composer. On the login, folder-trust, consent or paywall screen, or a permission card, `mngr create` and `mngr message` fail with an error that names the screen and how to clear it. A create that fails this way removes a new agent and keeps one it updates (`--reuse --update`).
+- **Usage limit.** When the last turn since mngr started the agent failed with `rate_limit` (`turn_end` `FAILED`) and grok shows no composer, as on its usage-limit card, `mngr message` fails at once. Once the composer is back, messages are sent again.
 
 ### Keys
 
@@ -337,6 +338,7 @@ A session directory holds grok's own files for the session, such as `meta.json` 
 - **"mngr needs Grok Build 2.x"**: see [Install](#install).
 - **An error that names a screen** (login, folder trust, consent notice, permission card) says how to clear it. A trust dialog or consent notice of an agent that exists can also be answered through `mngr connect <agent>`.
 - **"the account has no subscription that includes Grok Build"** (the paywall): sign in with a qualifying account, or use `XAI_API_KEY` with `share_auth = false`. Do not press keys on this screen: `l` logs out and deletes the credential file, which under `share_auth` is your own.
+- **"grok's last turn hit a rate limit ... and grok shows no composer"**: the last turn failed with `rate_limit` and grok shows no composer, as on its usage-limit card. Answer what grok shows through `mngr connect <agent>`.
 - **"grok's SessionStart hook did not run"**: grok did not reach its session view, and mngr recognised no [screen](#what-mngr-reads-from-grok); the agent's pane is in mngr's log.
 - **A hook failure line in grok's TUI** (`◆ <event> hook (global/mngr) failed, ignored: …`): mngr's hook handler could not run, so the agent's state is unreliable. Check that `python3` 3.9 or newer is on the host's `PATH`, then run `mngr upgrade <name>` to reinstall the handler.
 - **`model_state.json` does not follow `/model` or `/effort`**: a `[status line: …]` row in grok means mngr's status-line command could not run; check `python3` as above, then run `mngr upgrade <name>`. An agent whose `config.toml` an older mngr rendered without the command writes no `model_state.json` until `mngr create <name> --reuse --update`.

@@ -124,6 +124,7 @@ from imbue.mngr_grok.testing import HELD_REPLY_TRIGGER
 from imbue.mngr_grok.testing import NESTED_GROK_OUTPUT_FILENAME
 from imbue.mngr_grok.testing import NESTED_GROK_PROMPT
 from imbue.mngr_grok.testing import NESTED_GROK_TRIGGER
+from imbue.mngr_grok.testing import RATE_LIMITED_REQUEST_TRIGGER
 from imbue.mngr_grok.testing import SLOW_REPLY_TRIGGER
 from imbue.mngr_grok.testing import SLOW_TOOL_TRIGGER
 from imbue.mngr_grok.testing import SUBAGENT_PROMPT
@@ -2573,17 +2574,25 @@ def _find_turn_closing_step(agent: GrokAgent, prompt_id: str) -> dict[str, Any] 
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
+@pytest.mark.parametrize(
+    ("trigger", "expected_error", "expected_details"),
+    [
+        (FAILED_REQUEST_TRIGGER, "invalid_request", "STUB_ERROR_400"),
+        (RATE_LIMITED_REQUEST_TRIGGER, "rate_limit", "STUB_ERROR_429"),
+    ],
+)
 def test_a_failed_turn_s_stop_failure_carries_its_error_and_its_details(
     pinned_grok_binary: Path,
     hermetic_stub_grok_config: GrokAgentConfig,
     temp_mngr_ctx: MngrContext,
     tmp_path: Path,
+    trigger: str,
+    expected_error: str,
+    expected_details: str,
 ) -> None:
     with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
         session_id = _agent_session_id(agent)
-        failed_prompt_id = _send_and_wait_for_turn(
-            agent, f"{FAILED_REQUEST_TRIGGER} failed turn {get_short_random_string()}"
-        )
+        failed_prompt_id = _send_and_wait_for_turn(agent, f"{trigger} failed turn {get_short_random_string()}")
         # Grok removes a failed turn's run marker before its StopFailure hook runs.
         wait_for(
             lambda: agent.probe_lifecycle().turn_end is not None
@@ -2602,10 +2611,10 @@ def test_a_failed_turn_s_stop_failure_carries_its_error_and_its_details(
     assert "stop_failure" in _hook_events_of_turn(hook_log, session_id, failed_prompt_id), failure_context
     assert turn_end is not None and (turn_end.kind, turn_end.native_type) == (
         TurnEndKind.FAILED,
-        "invalid_request",
+        expected_error,
     ), failure_context
-    assert closing_step is not None and closing_step["extra"]["finish_reason"] == "invalid_request", failure_context
-    assert "STUB_ERROR_400" in closing_step["extra"].get("error_details", ""), failure_context
+    assert closing_step is not None and closing_step["extra"]["finish_reason"] == expected_error, failure_context
+    assert expected_details in closing_step["extra"].get("error_details", ""), failure_context
 
 
 @pytest.mark.release

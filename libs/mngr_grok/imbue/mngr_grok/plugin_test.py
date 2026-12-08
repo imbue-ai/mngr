@@ -43,6 +43,7 @@ from imbue.mngr.errors import AgentStartError
 from imbue.mngr.errors import ConfigParseError
 from imbue.mngr.errors import InvalidUpgradeInputError
 from imbue.mngr.errors import SendFailureKind
+from imbue.mngr.errors import SendMessageError
 from imbue.mngr.errors import UserInputError
 from imbue.mngr.hosts.common import resolve_alternate_process_name_prefixes
 from imbue.mngr.hosts.common import resolve_expected_process_name
@@ -193,6 +194,9 @@ _GROK_HOOK_LOG_RELATIVE_PATH: Final[Path] = Path("logs", "grok_hooks.log")
 _INTERRUPT_SPACING_LOG_RE: Final[re.Pattern[str]] = re.compile(r"Spacing this Ctrl\+C (?P<seconds>[0-9.]+)s after")
 _QUEUED_MESSAGE: Final[str] = "typed while busy one"
 _GROK_2_0_9_VERSION_LINE: Final[str] = "grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]"
+_RATE_LIMITED_TURN_END_LINE: Final[str] = "ended:1796674684 kind:FAILED native_type:rate_limit\n"
+_STARTED_BEFORE_THE_TURN_ENDED: Final[datetime] = datetime.fromtimestamp(1796674600, tz=timezone.utc)
+_STARTED_AFTER_THE_TURN_ENDED: Final[datetime] = datetime.fromtimestamp(1796674700, tz=timezone.utc)
 
 
 def _read_resource(file_name: str) -> str:
@@ -297,6 +301,7 @@ class _PaneHost(ScriptedHost):
     capture_count: int = 0
     capture_monotonic_times: list[float] = Field(default_factory=list)
     files: dict[str, str] = Field(default_factory=dict)
+    file_mtimes: dict[str, datetime] = Field(default_factory=dict)
 
     def execute_idempotent_command(
         self, command: str, timeout_seconds: float | None = None, **_: object
@@ -314,6 +319,9 @@ class _PaneHost(ScriptedHost):
         if str(path) not in self.files:
             raise FileNotFoundError(str(path))
         return self.files[str(path)]
+
+    def get_file_mtime(self, path: Path) -> datetime | None:
+        return self.file_mtimes.get(str(path))
 
     def write_text_file(
         self, path: Path, content: str, encoding: str = "utf-8", mode: str | None = None, is_atomic: bool = True
@@ -355,6 +363,10 @@ def _record_root_turn(agent: GrokAgent, host: _PaneHost, prompt_id: str) -> None
 
 def _agent_file_key(agent: GrokAgent, relative_path: Path | str) -> str:
     return str(agent._get_agent_dir() / relative_path)
+
+
+def _record_start(agent: GrokAgent, host: _PaneHost, started_at: datetime) -> None:
+    host.file_mtimes[_agent_file_key(agent, Path("activity", "start"))] = started_at
 
 
 # Configuration and registration
@@ -1540,6 +1552,69 @@ def test_preflight_refuses_to_type_into_a_gate_screen(
         agent._preflight_send_message(agent.tmux_target)
 
     assert error_info.value.gate_screen is gate_screen
+
+
+def test_send_message_after_a_rate_limited_turn_without_the_input_box_fails_at_once_and_types_nothing(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    agent, host = _make_pane_agent(temp_mngr_ctx, _IDLE_PANE)
+    host.pane_contents = [_read_unrecognised_dialog_pane()]
+    host.files[_agent_file_key(agent, "turn_end")] = _RATE_LIMITED_TURN_END_LINE
+    _record_start(agent, host, _STARTED_BEFORE_THE_TURN_ENDED)
+
+    with pytest.raises(SendMessageError) as error_info:
+        agent.send_message("continue the task")
+
+    assert str(error_info.value) == (
+        "Failed to send message to agent pane-grok: grok's last turn hit a rate limit (as at the account's usage limit) "
+        "and grok shows no composer; answer what grok shows in the agent's terminal"
+    )
+    assert error_info.value.kind is SendFailureKind.INPUT_BLOCKED
+    assert host.capture_count == 1
+    assert _sent_keys(host) == []
+
+
+@pytest.mark.parametrize(
+    ("pane_file_name", "turn_end_line", "started_at"),
+    [
+        pytest.param(
+            _IDLE_PANE,
+            _RATE_LIMITED_TURN_END_LINE,
+            _STARTED_BEFORE_THE_TURN_ENDED,
+            id="input_box_shown_after_a_rate_limited_turn",
+        ),
+        pytest.param(
+            None,
+            _RATE_LIMITED_TURN_END_LINE,
+            _STARTED_AFTER_THE_TURN_ENDED,
+            id="no_input_box_while_starting_after_a_rate_limited_turn",
+        ),
+        pytest.param(
+            None,
+            "ended:1796674684 kind:FAILED native_type:invalid_request\n",
+            _STARTED_BEFORE_THE_TURN_ENDED,
+            id="no_input_box_after_another_failure",
+        ),
+        pytest.param(
+            None,
+            "ended:1796674684 kind:COMPLETED native_type:end_turn\n",
+            _STARTED_BEFORE_THE_TURN_ENDED,
+            id="no_input_box_after_a_turn",
+        ),
+        pytest.param(None, None, _STARTED_BEFORE_THE_TURN_ENDED, id="no_input_box_and_no_turn_end"),
+    ],
+)
+def test_preflight_leaves_the_send_to_the_ready_wait_unless_a_rate_limited_turn_hides_the_input_box(
+    temp_mngr_ctx: MngrContext, pane_file_name: str | None, turn_end_line: str | None, started_at: datetime
+) -> None:
+    agent, host = _make_pane_agent(temp_mngr_ctx, _IDLE_PANE)
+    pane = _read_unrecognised_dialog_pane() if pane_file_name is None else read_pane_fixture(pane_file_name)
+    host.pane_contents = [pane]
+    if turn_end_line is not None:
+        host.files[_agent_file_key(agent, "turn_end")] = turn_end_line
+    _record_start(agent, host, started_at)
+
+    assert agent._preflight_send_message(agent.tmux_target) == pane.rstrip("\n")
 
 
 def test_preflight_allows_a_busy_composer_and_returns_the_screen_it_read(temp_mngr_ctx: MngrContext) -> None:

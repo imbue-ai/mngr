@@ -87,6 +87,8 @@ HELD_REPLY_TRIGGER: Final[str] = "HOLDTEST"
 EMPTY_REPLY_TRIGGER: Final[str] = "EMPTYREPLY"
 # Answers the prompt's model request with HTTP 400, which fails the turn.
 FAILED_REQUEST_TRIGGER: Final[str] = "FAILTEST"
+# Answers the prompt's model requests with HTTP 429, which fails the turn once grok stops retrying.
+RATE_LIMITED_REQUEST_TRIGGER: Final[str] = "RATELIMITTEST"
 SUBAGENT_PROMPT: Final[str] = "say hi from the subagent"
 SUBAGENT_TOOL_PROMPT: Final[str] = f"{TOOL_CALL_TRIGGER} from the subagent"
 # What the TOOL_CALL_TRIGGER command writes in the work dir.
@@ -172,8 +174,16 @@ class GrokStubReplyKind(UpperCaseStrEnum):
     HELD = auto()
     EMPTY = auto()
     FAILED = auto()
+    RATE_LIMITED = auto()
     COMPACTION = auto()
     REPLY = auto()
+
+
+# The HTTP status and OpenAI error type the stub answers a failing reply kind with.
+_ERROR_RESPONSE_BY_REPLY_KIND: Final[Mapping[GrokStubReplyKind, tuple[int, str]]] = {
+    GrokStubReplyKind.FAILED: (400, "invalid_request_error"),
+    GrokStubReplyKind.RATE_LIMITED: (429, "rate_limit_error"),
+}
 
 
 class GrokStubScenario(FrozenModel):
@@ -657,6 +667,8 @@ def _decide_user_turn_reply(
         return _StubTurnDecision(kind=GrokStubReplyKind.EMPTY, text="")
     elif FAILED_REQUEST_TRIGGER in user_text:
         return _StubTurnDecision(kind=GrokStubReplyKind.FAILED, text="STUB_ERROR_400 scripted failure")
+    elif RATE_LIMITED_REQUEST_TRIGGER in user_text:
+        return _StubTurnDecision(kind=GrokStubReplyKind.RATE_LIMITED, text="STUB_ERROR_429 scripted rate limit")
     elif SUBAGENT_PROMPT in user_text and scenario.is_child_reply_slow:
         return _StubTurnDecision(
             kind=GrokStubReplyKind.CHILD,
@@ -1070,12 +1082,15 @@ class GrokStubModelServer(MutableModel):
         if reply.kind == GrokStubReplyKind.EMPTY:
             with self._lock:
                 self._empty_reply_count_by_request_key[request_key] = prior_empty_reply_count + 1
-        if reply.kind == GrokStubReplyKind.FAILED:
+        error_response = _ERROR_RESPONSE_BY_REPLY_KIND.get(reply.kind)
+        if error_response is not None:
+            status, error_type = error_response
             self._record_request(
-                handler, raw_body, body, response_status=400, is_proxy_attempt=False, chat_reply=reply
+                handler, raw_body, body, response_status=status, is_proxy_attempt=False, chat_reply=reply
             )
-            error = {"message": reply.text, "type": "invalid_request_error", "code": "stub_error"}
-            _send_json_response(handler, 400, {"error": error})
+            _send_json_response(
+                handler, status, {"error": {"message": reply.text, "type": error_type, "code": "stub_error"}}
+            )
             return
         self._record_request(handler, raw_body, body, response_status=200, is_proxy_attempt=False, chat_reply=reply)
         if reply.kind == GrokStubReplyKind.HELD and self._stop_event.wait(self.config.held_reply_seconds):
