@@ -326,6 +326,10 @@ ACTIVE_MARKER_FILENAME: str = "active"
 # Touched by statusline.sh once agy reports a state past initializing and authenticating.
 READY_MARKER_FILENAME: Final[str] = "antigravity_ready"
 
+# Marker (in ``$MNGR_AGENT_STATE_DIR``) present while agy has a tool confirmation dialog open;
+# ``statusline.sh`` hardcodes this literal.
+PERMISSIONS_WAITING_FILENAME: Final[str] = "permissions_waiting"
+
 # Per-agent file (in ``$MNGR_AGENT_STATE_DIR``) recording every agy conversation
 # ID this agent has touched -- the root agent's and its subagents' -- one per
 # line, appended the first time each is seen (see ``capture_conversation_id.sh``).
@@ -395,8 +399,9 @@ def build_antigravity_statusline_settings() -> dict[str, Any]:
     (``agent_state``, ``conversation_id``, ``model``, ...) on stdin and rendering
     the command's stdout in the prompt's status row. ``statusline.sh`` uses that
     signal as the single source of truth for the agent's lifecycle: it maintains
-    the ``active`` marker, records the root conversation, and fires the tmux
-    submission signal (see the resource script and ``STATUSLINE_SCRIPT_NAME``).
+    the ``active`` and ``permissions_waiting`` markers, records the root
+    conversation, and fires the tmux submission signal (see the resource script
+    and ``STATUSLINE_SCRIPT_NAME``).
 
     This block is mngr-owned and must be applied *after* (winning over) the
     user's ``settings_overrides``: lifecycle correctness depends on it, so the agy

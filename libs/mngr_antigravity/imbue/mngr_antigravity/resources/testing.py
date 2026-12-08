@@ -46,6 +46,7 @@ STATUSLINE_PAYLOAD_FIELD_PATHS: Final[tuple[tuple[str, ...], ...]] = (
     ("subagents", "status"),
     ("model", "id"),
     ("model", "effort"),
+    ("tool_confirmation_pending",),
 )
 
 # CortexStepStatus / CortexStepSource values used by the builders.

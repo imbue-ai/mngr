@@ -41,8 +41,10 @@ from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import OutputStyleName
 from imbue.mngr.primitives import SystemPromptText
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr.providers.local.instance import LOCAL_HOST_NAME
 from imbue.mngr.providers.local.instance import LocalProviderInstance
+from imbue.mngr.utils.testing import make_command_agent
 from imbue.mngr_antigravity.antigravity_config import CAPTURE_CONVERSATION_ID_SCRIPT_NAME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATION_IDS_FILENAME
 from imbue.mngr_antigravity.antigravity_config import ROOT_CONVERSATION_FILENAME
@@ -63,6 +65,8 @@ from imbue.mngr_antigravity.plugin import AntigravityAgent
 from imbue.mngr_antigravity.plugin import AntigravityAgentConfig
 from imbue.mngr_antigravity.plugin import _AGENT_CONVERSATIONS_RELPATH
 from imbue.mngr_antigravity.plugin import _resolve_adopt_session
+from imbue.mngr_antigravity.plugin import _waiting_reason
+from imbue.mngr_antigravity.plugin import agent_field_generators
 from imbue.mngr_antigravity.plugin import on_before_create
 from imbue.mngr_antigravity.plugin import register_agent_aliases
 from imbue.mngr_antigravity.plugin import register_agent_type
@@ -255,6 +259,46 @@ def test_get_permission_policy_returns_configured_permissions_block() -> None:
 def test_get_permission_policy_is_empty_when_unset() -> None:
     agent = AntigravityAgent.model_construct(agent_config=AntigravityAgentConfig())
     assert agent.get_permission_policy() == {}
+
+
+@pytest.mark.parametrize(
+    ("marker_names", "expected_reason"),
+    [
+        pytest.param((), WaitingReason.END_OF_TURN, id="turn_ended"),
+        pytest.param(("active",), None, id="turn_running"),
+        pytest.param(("active", "permissions_waiting"), WaitingReason.PERMISSIONS, id="blocked_on_confirmation"),
+        pytest.param(("permissions_waiting",), WaitingReason.END_OF_TURN, id="stranded_marker_after_turn"),
+    ],
+)
+def test_waiting_reason_reads_the_active_and_permissions_markers(
+    antigravity_agent: AntigravityAgent,
+    marker_names: tuple[str, ...],
+    expected_reason: WaitingReason | None,
+) -> None:
+    for marker_name in marker_names:
+        marker_path = antigravity_agent._get_agent_dir() / marker_name
+        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        marker_path.write_text("")
+
+    assert _waiting_reason(antigravity_agent, antigravity_agent.host) == expected_reason
+    assert antigravity_agent.is_blocked_on_dialog() is ("permissions_waiting" in marker_names)
+
+
+def test_agent_field_generators_expose_waiting_reason_under_the_antigravity_namespace() -> None:
+    result = agent_field_generators()
+    assert result is not None
+    plugin_name, generators = result
+    assert plugin_name == "antigravity"
+    assert generators == {"waiting_reason": _waiting_reason}
+
+
+def test_waiting_reason_is_absent_for_an_agent_of_another_type(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    """A command agent never writes antigravity's markers, so it must not read as END_OF_TURN."""
+    agent, host = make_command_agent(local_provider, tmp_path / "command-work")
+
+    assert _waiting_reason(agent, host) is None
 
 
 class _BinaryPresentStubHost(FakeHost):
@@ -2240,7 +2284,7 @@ def test_get_ready_signal_paths_are_the_markers_the_launch_command_clears(
     command = _current_command(antigravity_agent)
     ready_signal_paths = antigravity_agent.get_ready_signal_paths()
 
-    assert ready_signal_paths == (Path("active"), Path("antigravity_ready"))
+    assert ready_signal_paths == (Path("active"), Path("antigravity_ready"), Path("permissions_waiting"))
     quoted_paths = " ".join(shlex.quote(str(antigravity_agent._get_agent_dir() / path)) for path in ready_signal_paths)
     assert command.index(f"rm -f {quoted_paths} ") < command.index(" agy ")
 

@@ -1,0 +1,3 @@
+An antigravity agent now reports `waiting_reason` in `mngr list` (and `mngr kanpan`). While agy holds a tool confirmation dialog open (such as `Run this command?`), the agent reads `WAITING` with reason `PERMISSIONS`, where it previously read `RUNNING`. agy's statusLine payload carries `tool_confirmation_pending` for as long as the dialog is open, and mngr's statusLine script raises a `permissions_waiting` marker from it. After the turn ends the reason is `END_OF_TURN`.
+
+`mngr upgrade` gives existing antigravity agents the updated statusLine script. An antigravity agent on a confirmation dialog is now skipped with "it is on a dialog" instead of "it is mid-turn"; it is left untouched either way.

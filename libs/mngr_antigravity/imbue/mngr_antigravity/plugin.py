@@ -51,8 +51,10 @@ truth (see ``build_antigravity_statusline_settings``). It maintains an
 ``active`` marker that ``BaseAgent.get_lifecycle_state`` reads to report RUNNING
 while the agent works and WAITING when idle (agy maintains no such marker on its
 own), records the root conversation for resume, records the background tasks
-and running subagents agy reports, which can outlast the root's turn, and fires
-the tmux message-submission signal.
+and running subagents agy reports, which can outlast the root's turn, maintains
+a ``permissions_waiting`` marker while agy's payload reports a tool confirmation
+dialog open (``tool_confirmation_pending``), and fires the tmux
+message-submission signal.
 
 Hooks: a ``PreInvocation`` handler captures every conversation id (incl.
 subagents', which ``statusLine`` does not surface) for transcript scoping, and
@@ -74,9 +76,7 @@ Readiness is signalled by the ``InteractiveTuiAgent`` banner-poll: it gates
 ``agent_state`` does not (that is about the agent loop and can be ``idle`` before
 the input row renders). After an upgrade's restart, readiness is the
 ``antigravity_ready`` marker ``statusline.sh`` touches once agy reports a state
-past startup; a later send still waits for the input row. A permission dialog
-can't be detected via hooks either -- none fires while the agent is blocked at
-it -- so the agent exposes no permission-specific WAITING reason.
+past startup; a later send still waits for the input row.
 
 Transcript support: enabled by default. ``stream_transcript.sh`` tails agy's
 per-conversation JSONL files under ``$ANTIGRAVITY_APP_DATA_DIR`` (pointed at the
@@ -144,7 +144,9 @@ from imbue.mngr.config.data_types import AgentTypeConfig
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import AgentStartError
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.common import classify_waiting_reason
 from imbue.mngr.hosts.common import copy_on_host
+from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.common import symlink_on_host
 from imbue.mngr.hosts.tmux import PANE_SESSION_NAME_SHELL_EXPRESSION
 from imbue.mngr.hosts.tmux import upgrade_literal_session_name_argument
@@ -169,12 +171,15 @@ from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr.primitives import OutputStyleName
 from imbue.mngr.primitives import SystemPromptText
+from imbue.mngr.primitives import WaitingReason
 from imbue.mngr.utils.git_utils import find_git_source_path
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr_antigravity import resources as _antigravity_resources
+from imbue.mngr_antigravity.antigravity_config import ACTIVE_MARKER_FILENAME
 from imbue.mngr_antigravity.antigravity_config import CAPTURE_CONVERSATION_ID_SCRIPT_NAME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATIONS_DIR_RELATIVE_TO_HOME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATION_IDS_FILENAME
+from imbue.mngr_antigravity.antigravity_config import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_antigravity.antigravity_config import READY_MARKER_FILENAME
 from imbue.mngr_antigravity.antigravity_config import ROOT_CONVERSATION_FILENAME
 from imbue.mngr_antigravity.antigravity_config import STATUSLINE_SCRIPT_NAME
@@ -305,12 +310,12 @@ _AGY_WORKSPACE_SYMLINK_PARENT: Final[str] = "/tmp/mngr_antigravity_workspaces"
 # pi_process_started); this is agy's.
 _PROCESS_STARTED_MARKER_FILENAME: Final[str] = "antigravity_process_started"
 
-# agy's busy marker, maintained by its statusLine. Cleared at launch (see assemble_command):
-# a process killed mid-turn cannot run the statusLine's idle branch, so it would otherwise
-# leave this behind forever.
-_ACTIVE_MARKER_FILENAME: Final[str] = "active"
-
-_LAUNCH_CLEARED_MARKER_FILENAMES: Final[tuple[str, ...]] = (_ACTIVE_MARKER_FILENAME, READY_MARKER_FILENAME)
+# Markers the launch command removes, since a previous agy process can leave them behind.
+_LAUNCH_CLEARED_MARKER_FILENAMES: Final[tuple[str, ...]] = (
+    ACTIVE_MARKER_FILENAME,
+    READY_MARKER_FILENAME,
+    PERMISSIONS_WAITING_FILENAME,
+)
 
 _READY_POLL_INTERVAL_SECONDS: Final[float] = 0.2
 
@@ -698,7 +703,7 @@ class AntigravityAgent(
         was enqueued.)
         """
         env_command_prefix = self.host.build_source_env_prefix(self)
-        active_marker_probe = _state_file_changed_probe("active-marker", env_command_prefix, _ACTIVE_MARKER_FILENAME)
+        active_marker_probe = _state_file_changed_probe("active-marker", env_command_prefix, ACTIVE_MARKER_FILENAME)
         match policy:
             case SubmissionConfirmationPolicy.STRICT:
                 return [active_marker_probe]
@@ -852,6 +857,10 @@ class AntigravityAgent(
         # agy's per-resource policy lives in the settings.json `permissions` block.
         policy = self.agent_config.settings_overrides.get("permissions", {})
         return policy if isinstance(policy, Mapping) else {}
+
+    def is_blocked_on_dialog(self) -> bool:
+        """Whether agy's statusLine reported a tool confirmation dialog still open."""
+        return self._check_file_exists(self._get_agent_dir() / PERMISSIONS_WAITING_FILENAME)
 
     def get_install_binary_name(self) -> str:
         return "agy"
@@ -1750,3 +1759,17 @@ def register_agent_type() -> tuple[str, type[AgentInterface] | None, type[AgentT
 def register_agent_aliases() -> dict[str, str]:
     """Register ``agy`` as a short alias for the ``antigravity`` agent type."""
     return {"agy": "antigravity"}
+
+
+def _waiting_reason(agent: AgentInterface, host: OnlineHostInterface) -> WaitingReason | None:
+    """Why an antigravity agent is waiting, or None while its turn runs; None for an agent of another type."""
+    if not isinstance(agent, AntigravityAgent):
+        return None
+    is_active = host.path_exists(get_agent_state_dir_path(host.host_dir, agent.id) / ACTIVE_MARKER_FILENAME)
+    return classify_waiting_reason(is_active, is_active and agent.is_blocked_on_dialog())
+
+
+@hookimpl
+def agent_field_generators() -> tuple[str, dict[str, Callable[[AgentInterface, OnlineHostInterface], Any]]] | None:
+    """Expose why an antigravity agent is waiting."""
+    return ("antigravity", {"waiting_reason": _waiting_reason})

@@ -1,0 +1,1 @@
+The agent capability table in the agent capabilities docs lists antigravity's `waiting_reason_field` as supported. An antigravity agent reports `PERMISSIONS` while its confirmation dialog is open, and `END_OF_TURN` once its turn ends.

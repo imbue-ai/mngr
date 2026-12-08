@@ -40,7 +40,7 @@ Search matches the whole cell: `/PERMISSIONS` and `/FAILED` jump to those agents
 The cell cannot show what mngr does not publish:
 
 - **How long an agent has been `RUNNING`.** mngr publishes no turn-start time. `turn_end` is empty while a turn is open, so `RUNNING` and `WAITING · PERMISSIONS` carry no age.
-- **`PERMISSIONS` for an antigravity agent, or for an agent on a Modal, VPS or imbue_cloud host.** Neither publishes a `waiting_reason`, and on those hosts an agent held on a dialog shows `RUNNING`.
+- **`PERMISSIONS` for an agent on a Modal, VPS or imbue_cloud host.** Those hosts publish no `waiting_reason`, and an agent held on a dialog there shows `RUNNING`.
 - **A turn end for an agent created before mngr recorded one.** It shows its state alone until you run [`mngr upgrade`](../mngr/docs/commands/secondary/upgrade.md) on it and it finishes a turn.
 
 ### Choosing the parts
