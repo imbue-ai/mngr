@@ -67,6 +67,8 @@ _LIFECYCLE_TIMEOUT_SECONDS = 150.0
 
 # The command a tool-forcing profile's seed prompt asks the agent to run.
 SEED_TOOL_COMMAND: Final[str] = "echo SEEDED"
+# The token counts a usage-asserting profile's seed turn reports on an agent step.
+_USAGE_METRIC_KEYS: Final[frozenset[str]] = frozenset({"prompt_tokens", "completion_tokens", "cached_tokens"})
 RECALL_PROMPT: Final[str] = "What was the exact secret I asked you to remember earlier? Reply with just the secret."
 # The message journey's busy step: the next send must meet this prompt's turn still running.
 MESSAGE_JOURNEY_BUSY_PROMPT: Final[str] = "Write a four-line poem about terminals, then reply with just DONE."
@@ -241,11 +243,21 @@ def step_message(record: Mapping[str, Any]) -> str:
     return str(record.get("message", ""))
 
 
-def _seed_turn_captured(records: Sequence[Mapping[str, Any]], secret: str, forces_tool_call: bool) -> bool:
+def _has_usage(records: Sequence[Mapping[str, Any]]) -> bool:
+    # One agent step suffices: claude omits ``metrics`` entirely on lines that report no
+    # usage, and pi can emit a cost-only metrics block, so the counters are not universal.
+    return any(is_step_from(r, "agent") and _USAGE_METRIC_KEYS <= set(r.get("metrics") or {}) for r in records)
+
+
+def _seed_turn_captured(
+    records: Sequence[Mapping[str, Any]], secret: str, forces_tool_call: bool, asserts_usage: bool
+) -> bool:
     has_user_secret = any(is_step_from(r, "user") and secret in step_message(r) for r in records)
     has_agent = any(is_step_from(r, "agent") for r in records)
     has_tool = (not forces_tool_call) or any(r["type"] == "observation" for r in records)
-    return has_user_secret and has_agent and has_tool
+    # A tool's result can be captured before its turn ends, and the turn's usage only once it has.
+    has_usage = (not asserts_usage) or _has_usage(records)
+    return has_user_secret and has_agent and has_tool and has_usage
 
 
 def _agent_recalled_secret(records: Sequence[Mapping[str, Any]], secret: str) -> bool:
@@ -443,11 +455,12 @@ def run_agent_release_lifecycle(profile: AgentReleaseProfile, tmp_path: Path) ->
         ), "agent never reported RUNNING"
 
         # 3. The seed turn must be captured: a user step carries the secret, plus a reply
-        #    (and an observation record when the agent forces a tool call).
+        #    (an observation record when the agent forces a tool call, and the turn's token
+        #    usage when the agent reports it).
         records = wait_for_records(
             host_dir,
             subdir,
-            lambda records: _seed_turn_captured(records, secret, profile.forces_tool_call),
+            lambda records: _seed_turn_captured(records, secret, profile.forces_tool_call, profile.asserts_usage),
             timeout=_RESPONSE_TIMEOUT_SECONDS,
             description="seed turn was not captured",
         )
@@ -467,12 +480,7 @@ def run_agent_release_lifecycle(profile: AgentReleaseProfile, tmp_path: Path) ->
             ), f"expected a tool call on an agent step: {records}"
             assert any(r["type"] == "observation" for r in records), records
         if profile.asserts_usage:
-            # One agent step suffices: claude omits ``metrics`` entirely on lines that report no
-            # usage, and pi can emit a cost-only metrics block, so the counters are not universal.
-            metric_keys = {"prompt_tokens", "completion_tokens", "cached_tokens"}
-            assert any(is_step_from(r, "agent") and metric_keys <= set(r.get("metrics") or {}) for r in records), (
-                records
-            )
+            assert _has_usage(records), records
 
         # 5. Stop then start -> the launch command must resume the prior conversation.
         stop = profile.run_mngr(ctx, "stop", agent_name, timeout=_LIFECYCLE_TIMEOUT_SECONDS)

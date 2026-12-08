@@ -105,6 +105,7 @@ from imbue.mngr_grok.resources.grok_hook import normalized_prompt_tail
 from imbue.mngr_grok.resources.grok_hook import snake_case_event_name
 from imbue.mngr_grok.resources.grok_statusline import MODEL_STATE_FILENAME
 from imbue.mngr_grok.resources.grok_transcript_streamer import find_root_transcript_path
+from imbue.mngr_grok.resources.testing import read_common_record_extra
 from imbue.mngr_grok.resources.testing import read_common_transcript_records
 from imbue.mngr_grok.resources.testing import read_complete_jsonl_records
 from imbue.mngr_grok.resources.testing import read_launch_log_messages
@@ -121,10 +122,13 @@ from imbue.mngr_grok.testing import GrokStubReplyKind
 from imbue.mngr_grok.testing import GrokStubScenario
 from imbue.mngr_grok.testing import GrokStubServerConfig
 from imbue.mngr_grok.testing import HELD_REPLY_TRIGGER
+from imbue.mngr_grok.testing import NARRATED_TOOL_CALL_TRIGGER
 from imbue.mngr_grok.testing import NESTED_GROK_OUTPUT_FILENAME
 from imbue.mngr_grok.testing import NESTED_GROK_PROMPT
 from imbue.mngr_grok.testing import NESTED_GROK_TRIGGER
 from imbue.mngr_grok.testing import RATE_LIMITED_REQUEST_TRIGGER
+from imbue.mngr_grok.testing import READ_FILE_TRIGGER
+from imbue.mngr_grok.testing import READ_TARGET_FILENAME
 from imbue.mngr_grok.testing import SLOW_REPLY_TRIGGER
 from imbue.mngr_grok.testing import SLOW_TOOL_TRIGGER
 from imbue.mngr_grok.testing import SUBAGENT_PROMPT
@@ -132,6 +136,7 @@ from imbue.mngr_grok.testing import SUBAGENT_TOOL_TRIGGER
 from imbue.mngr_grok.testing import TASK_OUTPUT_TOOL_NAME
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_FILENAME
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_TEXT
+from imbue.mngr_grok.testing import TOOL_CALL_NARRATION
 from imbue.mngr_grok.testing import TOOL_CALL_TRIGGER
 from imbue.mngr_grok.testing import TOOL_ENVIRONMENT_FILENAME
 from imbue.mngr_grok.testing import UNDISPATCHABLE_TOOL_TRIGGER
@@ -745,6 +750,7 @@ def test_hooks_run_from_the_relative_path_and_carry_the_fields_the_handler_reads
     assert observed_event_names >= {
         "session_start",
         "user_prompt_submit",
+        "pre_tool_use",
         "post_tool_use",
         "stop",
         "stop_cancelled",
@@ -2094,7 +2100,15 @@ def test_a_turn_cancelled_during_its_prompt_submit_hooks_ends_with_no_hook_and_i
         probe_at_press_return = agent.probe_lifecycle()
         pane_at_press_return = capture_tmux_pane_contents(agent.tmux_target)
         run_marker_at_press_return = _read_run_marker(agent)
-        steps_at_press_return = read_common_transcript_records(_state_dir(agent))[1:]
+        wait_for(
+            lambda: cancelled_message
+            in [step.get("message") for step in read_common_transcript_records(_state_dir(agent))],
+            timeout=_TURN_TIMEOUT_SECONDS,
+            error_message="the cancelled prompt never reached the common transcript",
+        )
+        steps_before_the_next_prompt = read_common_transcript_records(_state_dir(agent))[1:]
+        transcript_path = find_root_transcript_path(_state_dir(agent), session_id)
+        transcript_before_the_next_prompt = "" if transcript_path is None else transcript_path.read_text()
         next_prompt_id = _send_and_wait_for_turn(agent, next_message)
         hook_log = _read_hook_log(agent)
         steps = read_common_transcript_records(_state_dir(agent))[1:]
@@ -2105,8 +2119,13 @@ def test_a_turn_cancelled_during_its_prompt_submit_hooks_ends_with_no_hook_and_i
     assert run_marker_at_press_return == ""
     assert is_idle_and_empty(pane_at_press_return), pane_at_press_return
     assert _hook_events_of_turn(hook_log, session_id, next_prompt_id) == ["user_prompt_submit", "stop"], hook_log
-    # Grok writes the cancelled prompt's user line once the next prompt is submitted, ahead of that prompt's line.
-    assert [step["message"] for step in steps_at_press_return if step["source"] == "user"] == [first_message]
+    # The cancelled prompt is a user step from its submission. Grok writes its user line once the next prompt is
+    # submitted, ahead of that prompt's line, and mngr takes that line for the cancelled prompt's.
+    assert cancelled_message not in transcript_before_the_next_prompt, transcript_before_the_next_prompt
+    assert [step["message"] for step in steps_before_the_next_prompt if step["source"] == "user"] == [
+        first_message,
+        cancelled_message,
+    ]
     assert [
         (step["source"], step["extra"].get("prompt_id"), step["extra"].get("finish_reason")) for step in steps
     ] == [
@@ -2126,7 +2145,7 @@ def test_a_turn_cancelled_during_its_prompt_submit_hooks_ends_with_no_hook_and_i
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
-def test_a_turn_cancelled_with_a_message_queued_behind_it_keeps_its_interrupt_on_its_last_reply(
+def test_a_turn_cancelled_with_a_message_queued_behind_it_ends_on_its_last_reply_unless_the_queued_prompt_came_first(
     pinned_grok_binary: Path,
     hermetic_stub_grok_config: GrokAgentConfig,
     temp_mngr_ctx: MngrContext,
@@ -2164,18 +2183,28 @@ def test_a_turn_cancelled_with_a_message_queued_behind_it_keeps_its_interrupt_on
         failure_context
     )
     # Grok starts the cancelled turn's StopCancelled hook and the queued prompt's UserPromptSubmit hook together.
+    # The queued prompt's user step comes after the cancelled turn's last reply, which carries the interrupt when
+    # mngr recorded the turn's end first, and is followed by an empty step carrying it otherwise.
     assert sorted(recorded_hooks[1:3]) == [("turn_end", cancelled_prompt_id), ("user_prompt", queued_prompt_id)], (
         failure_context
     )
     steps = common_records[1:]
+    if recorded_hooks[1] == ("turn_end", cancelled_prompt_id):
+        expected_steps = [
+            ("user", cancelled_prompt_id, None),
+            ("agent", cancelled_prompt_id, "user_interrupt"),
+            ("user", queued_prompt_id, None),
+        ]
+    else:
+        expected_steps = [
+            ("user", cancelled_prompt_id, None),
+            ("agent", None, None),
+            ("user", queued_prompt_id, None),
+            ("agent", cancelled_prompt_id, "user_interrupt"),
+        ]
     assert [
         (step["source"], step["extra"].get("prompt_id"), step["extra"].get("finish_reason")) for step in steps
-    ] == [
-        ("user", cancelled_prompt_id, None),
-        ("agent", cancelled_prompt_id, "user_interrupt"),
-        ("user", queued_prompt_id, None),
-        ("agent", queued_prompt_id, "end_turn"),
-    ], failure_context
+    ] == [*expected_steps, ("agent", queued_prompt_id, "end_turn")], failure_context
     assert steps[1]["message"].startswith("STUB_SLOW_REPLY"), failure_context
 
 
@@ -2423,9 +2452,15 @@ def test_grok_s_transcript_holds_a_turn_s_messages_when_its_stop_hook_runs_in_th
     assert [entry["record"] for entry in raw_entries if entry["session_id"] == child_session_id] == child_lines
     agent_steps = [record for record in common_records if record.get("source") == "agent"]
     tool_calls = [call for step in agent_steps for call in step.get("tool_calls", [])]
-    assert [(call["function_name"], call.get("extra")) for call in tool_calls] == [
-        ("Shell", None),
-        ("Task", {"subagent_session_id": child_session_id, "subagent_type": "general-purpose"}),
+    assert [(call["function_name"], call.get("extra")) for call in tool_calls] == [("Shell", None), ("Task", None)]
+    assert [
+        (result["source_call_id"], result["extra"].get("subagent_session_id"), result["extra"].get("subagent_type"))
+        for record in common_records
+        if record["type"] == "observation"
+        for result in record["results"]
+    ] == [
+        (tool_calls[0]["tool_call_id"], None, None),
+        (tool_calls[1]["tool_call_id"], child_session_id, "general-purpose"),
     ]
     assert [
         (step["extra"]["finish_reason"], sorted(step["metrics"]), step["model_name"])
@@ -2557,6 +2592,188 @@ def test_a_tool_s_result_hook_names_its_call_in_the_transcript_and_carries_its_r
     assert [step["timestamp"] for step in user_steps if "prompt_id" in step["extra"]] == [
         event["timestamp"] for event in transcript_events if event["type"] == "user_prompt"
     ], failure_context
+
+
+def _read_tool_call_ids_of_steps(records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The id of each tool call of the common records' steps, in order."""
+    return [call["tool_call_id"] for record in records for call in record.get("tool_calls", ())]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_tool_call_s_line_holds_its_call_as_the_tool_starts_and_gets_the_message_s_text_later(
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    message = f"{SLOW_TOOL_TRIGGER} {NARRATED_TOOL_CALL_TRIGGER} slow narrated tool {get_short_random_string()}"
+
+    # The agent has no hooks file but mngr's: grok writes a starting call's line only before a PreToolUse hook.
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
+        state_dir = _state_dir(agent)
+        session_id = _agent_session_id(agent)
+        agent.send_message(message)
+        prompt_id = _find_submitted_prompt_id(agent, message)
+        wait_for(
+            lambda: len(_read_tool_call_ids_of_steps(read_common_transcript_records(state_dir))) > 0,
+            timeout=_TURN_TIMEOUT_SECONDS,
+            error_message="the running tool's call never reached the common transcript",
+        )
+        records_while_the_tool_ran = read_common_transcript_records(state_dir)
+        transcript_path = find_root_transcript_path(state_dir, session_id)
+        assert transcript_path is not None
+        transcript_text_while_the_tool_ran = transcript_path.read_text()
+        hook_log_while_the_tool_ran = _read_hook_log(agent)
+        _wait_for_idle_after_turn(agent, prompt_id)
+        transcript_text = transcript_path.read_text()
+        common_records = read_common_transcript_records(state_dir)
+
+    failure_context = (
+        f"pinned grok {read_pinned_grok_version()}; grok's transcript while the tool ran:\n"
+        f"{transcript_text_while_the_tool_ran}\nand after the turn:\n{transcript_text}"
+    )
+    (tool_call_id,) = _read_tool_call_ids(transcript_text)
+
+    # grok_hook.py's PreToolUse run is what grok writes the call's line for. common_transcript_convert.py takes the
+    # call from that line and the text from the line grok writes later, and tells the two are one message by the
+    # call's id.
+    assert f" event=pre_tool_use session={session_id} " in hook_log_while_the_tool_ran, hook_log_while_the_tool_ran
+    assert " event=post_tool_use " not in hook_log_while_the_tool_ran, hook_log_while_the_tool_ran
+    assert _describe_transcript_line(_parse_jsonl(transcript_text_while_the_tool_ran)[-1]) == (
+        "assistant",
+        ("tool_use", "Shell", ("command", "description")),
+    ), failure_context
+    assert _describe_transcript_line(_parse_jsonl(transcript_text)[1]) == (
+        "assistant",
+        TOOL_CALL_NARRATION,
+        ("tool_use", "Shell", ("command", "description")),
+    ), failure_context
+    assert _read_tool_call_ids(transcript_text_while_the_tool_ran) == [tool_call_id], failure_context
+
+    # mngr's transcript holds the call while the tool runs, then the message's text, the call's result and the reply.
+    assert [record["type"] for record in records_while_the_tool_ran[1:]] == ["step", "step"], failure_context
+    call_step, *later_records, closing_step = common_records[2:]
+    assert (call_step["message"], _read_tool_call_ids_of_steps(common_records)) == ("", [tool_call_id]), (
+        failure_context
+    )
+    assert sorted(
+        (record["type"], record.get("message"), read_common_record_extra(record).get("tool_call_ids"))
+        for record in later_records
+    ) == [("observation", None, None), ("step", TOOL_CALL_NARRATION, [tool_call_id])], failure_context
+    assert [result["source_call_id"] for record in later_records for result in record.get("results", ())] == [
+        tool_call_id
+    ], failure_context
+    assert closing_step["extra"]["finish_reason"] == "end_turn", failure_context
+
+
+_REFUSAL_REASON: Final[str] = "POLICY_REFUSED: the guard refuses this command"
+
+
+def _upload_refusing_hook(tmp_path: Path, mngr_ctx: MngrContext, agent_id: AgentId) -> UploadFileSpec:
+    """A `refusing` hooks file, read after `probe`, whose PreToolUse hook refuses the TOOL_CALL_TRIGGER command as a
+    workspace's guard does: exit 2, the reason on stderr and as the JSON `permissionDecisionReason`."""
+    hook_path = tmp_path / "refusing_hook.py"
+    write_executable_script(
+        hook_path,
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        'payload = json.loads(sys.stdin.read() or "{}")\n'
+        f'if {TOOL_CALL_MARKER_TEXT!r} in json.dumps(payload.get("toolInput")):\n'
+        "    decision = {\n"
+        '        "hookEventName": "PreToolUse",\n'
+        '        "permissionDecision": "deny",\n'
+        f'        "permissionDecisionReason": {_REFUSAL_REASON!r},\n'
+        "    }\n"
+        '    sys.stdout.write(json.dumps({"hookSpecificOutput": decision}))\n'
+        f'    sys.stderr.write({_REFUSAL_REASON!r} + "\\n")\n'
+        "    sys.exit(2)\n",
+    )
+    return _upload_extra_hooks_file(
+        tmp_path, mngr_ctx, agent_id, "refusing", _build_hooks_file(str(hook_path), ("PreToolUse",))
+    )
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_call_a_hook_refuses_runs_no_result_hook_and_one_a_deny_rule_denies_runs_permission_denied(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    agent_id = AgentId.generate()
+    probe_hooks, probe_log_path = _upload_payload_probe_hooks(
+        tmp_path, temp_mngr_ctx, agent_id, ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied")
+    )
+    settings_overrides = {
+        **hermetic_stub_grok_config.settings_overrides,
+        "permission": {"deny": [f"Read({READ_TARGET_FILENAME})"]},
+    }
+    grok_config = hermetic_stub_grok_config.model_copy_update(
+        to_update(hermetic_stub_grok_config.field_ref().settings_overrides, settings_overrides)
+    )
+    work_dir = tmp_path / "project"
+    work_dir.mkdir()
+    (work_dir / READ_TARGET_FILENAME).write_text("read target contents\n")
+    run_id = get_short_random_string()
+    prompts = [f"{TOOL_CALL_TRIGGER} refused command {run_id}", f"{READ_FILE_TRIGGER} denied read {run_id}"]
+
+    with _running_grok_agent(
+        temp_mngr_ctx,
+        grok_config,
+        work_dir,
+        agent_id=agent_id,
+        upload_files=(probe_hooks, _upload_refusing_hook(tmp_path, temp_mngr_ctx, agent_id)),
+    ) as agent:
+        for prompt in prompts:
+            _send_and_wait_for_turn(agent, prompt)
+        state_dir = _state_dir(agent)
+        transcript_path = find_root_transcript_path(state_dir, _agent_session_id(agent))
+        assert transcript_path is not None
+        transcript_text = transcript_path.read_text()
+        common_records = read_common_transcript_records(state_dir)
+        is_refused_command_run = (work_dir / TOOL_CALL_MARKER_FILENAME).exists()
+
+    failure_context = f"pinned grok {read_pinned_grok_version()}; grok's transcript:\n{transcript_text}"
+    payloads = [record["payload"] for record in read_complete_jsonl_records(probe_log_path)]
+    refused_call_id, denied_call_id = _read_tool_call_ids(transcript_text)
+    assert [(payload["hookEventName"], payload["toolName"], payload["toolUseId"]) for payload in payloads] == [
+        ("pre_tool_use", "run_terminal_command", refused_call_id),
+        ("pre_tool_use", "read_file", denied_call_id),
+        ("permission_denied", "read_file", denied_call_id),
+    ], failure_context
+    assert not is_refused_command_run, failure_context
+
+    # Neither refusal's reason is in a payload, though grok gives both to the model.
+    tool_messages = [
+        extract_message_text(get_chat_messages(record.body)[-1])
+        for record in grok_stub_server.get_request_records()
+        if record.chat_reply is not None and record.chat_reply.kind == GrokStubReplyKind.AFTER_TOOL
+    ]
+    assert [_REFUSAL_REASON in tool_messages[0], "Denied by permission policy" in tool_messages[1]] == [
+        True,
+        True,
+    ], tool_messages
+    assert _REFUSAL_REASON not in json.dumps(payloads), failure_context
+    assert "Denied by permission policy" not in json.dumps(payloads), failure_context
+
+    # mngr's transcript: a result with no content after each call's step, saying which of the two it is.
+    assert [
+        (result["source_call_id"], result["content"], result["extra"]["is_error"], sorted(result["extra"]))
+        for record in common_records
+        if record["type"] == "observation"
+        for result in record["results"]
+    ] == [
+        (refused_call_id, None, True, ["is_error", "is_result_missing", "session_id", "tool_name"]),
+        (denied_call_id, None, True, ["is_error", "is_permission_denied", "session_id", "tool_name"]),
+    ], failure_context
+    record_types = [record["type"] for record in common_records[1:]]
+    assert record_types == ["step", "step", "observation", "step"] * 2, failure_context
+    assert _read_tool_call_ids_of_steps(common_records) == [refused_call_id, denied_call_id], failure_context
 
 
 def _find_turn_closing_step(agent: GrokAgent, prompt_id: str) -> dict[str, Any] | None:

@@ -1855,7 +1855,7 @@ def test_event_name_falls_back_to_the_pascal_case_alias_and_the_environment(temp
     assert _hook_log_outcomes(environment_target)[-1].endswith(" prompt:submitted")
 
 
-@pytest.mark.parametrize("event_name", ["subagent_stop", "pre_tool_use", "a_future_event"])
+@pytest.mark.parametrize("event_name", ["subagent_stop", "a_future_event"])
 def test_events_the_handler_has_no_rule_for_are_logged_no_ops(event_name: str, temp_host_dir: Path) -> None:
     fixture = _load_fixture("plain")
     target = _make_target(temp_host_dir)
@@ -2747,6 +2747,23 @@ def test_the_hooks_that_bound_a_root_session_s_turns_are_recorded_with_the_size_
     assert set(events[2]) == {"type", "session_id", "timestamp", "transcript_size", "prompt_id", "kind", "native_type"}
 
 
+def test_a_prompt_s_submission_is_recorded_with_its_id_and_text(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("plain")
+    target = _make_target(temp_host_dir)
+    user_prompt_submit = _payload_of(fixture, "R user_prompt_submit p1")
+
+    _replay(target, fixture, _steps_through(fixture, "R user_prompt_submit p1"))
+
+    (user_prompt,) = [event for event in _transcript_events(target) if event["type"] == "user_prompt"]
+    assert {name: value for name, value in user_prompt.items() if name not in ("timestamp", "transcript_size")} == {
+        "type": "user_prompt",
+        "session_id": _id_of(fixture, "R"),
+        "prompt_id": _id_of(fixture, "p1"),
+        "prompt": user_prompt_submit["prompt"],
+    }
+    assert user_prompt["prompt"] != ""
+
+
 def test_a_failed_turn_is_recorded_with_grok_s_error_and_its_details(temp_host_dir: Path) -> None:
     fixture = _load_fixture("failed_turn")
     target = _make_target(temp_host_dir)
@@ -2774,6 +2791,7 @@ def test_a_subagent_s_start_is_recorded_for_its_parent_and_the_subagent_s_own_ho
     assert [_describe_transcript_event(event, fixture.label_by_id) for event in events] == [
         "R session_start new @0",
         "R user_prompt p1 @0",
+        "R tool_start spawn_subagent @0",
         "R tool_result spawn_subagent @0",
         "R subagent_start C1 general-purpose @0",
         "R turn_end p1 COMPLETED end_turn @0",
@@ -2802,6 +2820,36 @@ def test_a_tool_s_result_is_recorded_with_its_call_id_and_how_long_it_took(temp_
     assert _TIMESTAMP_PATTERN.match(tool_result["timestamp"])
 
 
+def test_a_subagent_spawn_s_start_is_recorded_with_its_call_id_and_input(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("fg_subagent")
+    target = _make_target(temp_host_dir)
+    pre_tool_use = _payload_of(fixture, "R pre_tool_use spawn_subagent")
+
+    _replay(target, fixture, _steps_through(fixture, "R pre_tool_use spawn_subagent"))
+
+    (tool_start,) = [event for event in _transcript_events(target) if event["type"] == "tool_start"]
+    assert {name: value for name, value in tool_start.items() if name not in ("timestamp", "transcript_size")} == {
+        "type": "tool_start",
+        "session_id": _id_of(fixture, "R"),
+        "tool_use_id": pre_tool_use["toolUseId"],
+        "tool_name": "spawn_subagent",
+        "tool_input": pre_tool_use["toolInput"],
+    }
+    assert _hook_log_outcomes(target)[-1] == "tool:spawn-starting"
+
+
+def test_a_tool_s_start_changes_no_state_and_records_nothing_for_the_transcript(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("tool")
+    target = _make_target(temp_host_dir)
+    _replay(target, fixture, _steps_through(fixture, "R user_prompt_submit p1"))
+    plugin_files = read_files_under(_plugin_dir(target))
+
+    _replay(target, fixture, [_hook_step(_payload_of(fixture, "R pre_tool_use run_terminal_command"))])
+
+    assert read_files_under(_plugin_dir(target)) == plugin_files
+    assert _hook_log_outcomes(target)[-1] == "tool:starting"
+
+
 def test_a_failed_tool_is_recorded_with_grok_s_error(temp_host_dir: Path) -> None:
     fixture = _load_fixture("tool")
     target = _make_target(temp_host_dir)
@@ -2823,6 +2871,34 @@ def test_a_failed_tool_is_recorded_with_grok_s_error(temp_host_dir: Path) -> Non
     (tool_result,) = [event for event in _transcript_events(target) if event["type"] == "tool_result"]
     assert (tool_result["result"], tool_result["is_error"], tool_result["duration_ms"]) == (error, True, 1)
     assert "is_truncated" not in tool_result
+
+
+def test_a_call_grok_s_permission_rules_denied_is_recorded_as_a_result_and_one_a_hook_refused_is_not(
+    temp_host_dir: Path,
+) -> None:
+    target = _make_target(temp_host_dir)
+    _, steps = read_session_fixture("refused_tools")
+
+    for step in steps:
+        apply_session_fixture_step(target.state_dir, "refused_tools", step)
+
+    refused_call, denied_call, allowed_call = [
+        step["payload"]
+        for step in steps
+        if step["kind"] == "hook" and step["payload"]["hookEventName"] == "pre_tool_use"
+    ]
+    denied_result, allowed_result = [event for event in _transcript_events(target) if event["type"] == "tool_result"]
+    assert refused_call["toolUseId"] not in (denied_result["tool_use_id"], allowed_result["tool_use_id"])
+    assert {name: value for name, value in denied_result.items() if name not in ("timestamp", "transcript_size")} == {
+        "type": "tool_result",
+        "session_id": denied_call["sessionId"],
+        "tool_use_id": denied_call["toolUseId"],
+        "tool_name": "read_file",
+        "result": None,
+        "is_error": True,
+        "is_permission_denied": True,
+    }
+    assert (allowed_result["tool_use_id"], "is_error" in allowed_result) == (allowed_call["toolUseId"], False)
 
 
 def test_a_subagent_s_tool_result_is_recorded_for_its_parent_and_names_the_subagent(temp_host_dir: Path) -> None:

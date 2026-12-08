@@ -81,6 +81,12 @@ BACKGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTBG"
 SUBAGENT_TOOL_TRIGGER: Final[str] = "SUBAGENTTOOL"
 # Calls `Shell` with no command, which grok fails to dispatch.
 UNDISPATCHABLE_TOOL_TRIGGER: Final[str] = "BADCALL"
+# Calls `Read` on READ_TARGET_FILENAME in the work dir.
+READ_FILE_TRIGGER: Final[str] = "READTEST"
+READ_TARGET_FILENAME: Final[str] = "read_target.txt"
+# With a tool trigger, makes the message that calls the tool also say TOOL_CALL_NARRATION.
+NARRATED_TOOL_CALL_TRIGGER: Final[str] = "NARRATETEST"
+TOOL_CALL_NARRATION: Final[str] = "STUB_NARRATION before the tool"
 # Streams the reply slowly; with a tool trigger, the reply after the tool.
 SLOW_REPLY_TRIGGER: Final[str] = "SLOWTEST"
 HELD_REPLY_TRIGGER: Final[str] = "HOLDTEST"
@@ -116,6 +122,7 @@ _USER_QUERY_TAG: Final[str] = "<user_query>"
 # The block that closes the conversation grok sends to be summarized by a compaction.
 _COMPACTION_PROMPT_MARKER: Final[str] = "<summarization_request>"
 _SHELL_TOOL_NAME: Final[str] = "Shell"
+_READ_TOOL_NAME: Final[str] = "Read"
 _SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "Task"
 _SUBAGENT_TYPE: Final[str] = "generalPurpose"
 TASK_OUTPUT_TOOL_NAME: Final[str] = "Await"
@@ -254,7 +261,8 @@ class GrokStubChatReply(FrozenModel):
     kind: GrokStubReplyKind = Field(description="Which scripted behaviour answered")
     model: str = Field(description="The model id the request named")
     text: str = Field(
-        description="The assistant text; empty for a tool call and an EMPTY reply, the error message for a FAILED one"
+        description="The assistant text; empty for an EMPTY reply and for a tool call without"
+        " NARRATED_TOOL_CALL_TRIGGER, the error message for a FAILED one"
     )
     tool_call: GrokStubToolCall | None = Field(description="The tool call, for a TOOL_CALL reply")
     usage: GrokStubUsage = Field(description="The usage the reply reports")
@@ -570,6 +578,7 @@ def _find_triggered_tool_call(
             UNDISPATCHABLE_TOOL_TRIGGER,
             GrokStubToolCall(tool_name=_SHELL_TOOL_NAME, arguments={"description": "a call with no command"}),
         ),
+        (READ_FILE_TRIGGER, GrokStubToolCall(tool_name=_READ_TOOL_NAME, arguments={"path": READ_TARGET_FILENAME})),
     )
     subagent_calls = (
         (BACKGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(True, SUBAGENT_PROMPT)),
@@ -634,7 +643,8 @@ def _decide_after_tool_reply(
 ) -> _StubTurnDecision:
     awaited_task_output_call = _find_awaited_task_output_call(messages, offered_tool_names)
     if awaited_task_output_call is not None:
-        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text="", tool_call=awaited_task_output_call)
+        narration = TOOL_CALL_NARRATION if NARRATED_TOOL_CALL_TRIGGER in find_last_user_text(messages) else ""
+        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text=narration, tool_call=awaited_task_output_call)
     if SLOW_REPLY_TRIGGER in find_last_user_text(messages):
         return _StubTurnDecision(
             kind=GrokStubReplyKind.SLOW,
@@ -680,7 +690,8 @@ def _decide_user_turn_reply(
             kind=GrokStubReplyKind.CHILD, text=f"STUB_CHILD_REPLY k={chat_request_index}: hi from the subagent"
         )
     elif tool_call is not None:
-        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text="", tool_call=tool_call)
+        narration = TOOL_CALL_NARRATION if NARRATED_TOOL_CALL_TRIGGER in user_text else ""
+        return _StubTurnDecision(kind=GrokStubReplyKind.TOOL_CALL, text=narration, tool_call=tool_call)
     elif RECALL_PROMPT in user_text:
         secret = _find_secret_in_history(messages)
         return _StubTurnDecision(
@@ -778,11 +789,35 @@ def _build_wire_tool_calls(reply: GrokStubChatReply, tool_call: GrokStubToolCall
 
 
 @pure
+def _build_text_chunks(reply: GrokStubChatReply, is_ending_the_reply: bool) -> list[str]:
+    """One chunk per word of the reply's text; the last one ends the reply when `is_ending_the_reply`."""
+    words = reply.text.split(" ") if reply.text else []
+    return [
+        _build_chunk(
+            reply,
+            [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": word} if idx == 0 else {"content": f" {word}"},
+                    "finish_reason": "stop" if is_ending_the_reply and idx == len(words) - 1 else None,
+                }
+            ],
+            False,
+        )
+        for idx, word in enumerate(words)
+    ]
+
+
+@pure
 def _build_chat_completion_sse_events(reply: GrokStubChatReply) -> list[str]:
     """The `data:` payloads of a streamed reply, in the chat-completions chunk format grok reads."""
     if reply.tool_call is not None:
-        delta = {"role": "assistant", "content": None, "tool_calls": _build_wire_tool_calls(reply, reply.tool_call)}
+        text_chunks = _build_text_chunks(reply, is_ending_the_reply=False)
+        delta: dict[str, Any] = {"tool_calls": _build_wire_tool_calls(reply, reply.tool_call)}
+        if not text_chunks:
+            delta = {"role": "assistant", "content": None, **delta}
         events = [
+            *text_chunks,
             _build_chunk(reply, [{"index": 0, "delta": delta, "finish_reason": None}], False),
             _build_chunk(reply, [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], True),
         ]
@@ -792,29 +827,15 @@ def _build_chat_completion_sse_events(reply: GrokStubChatReply) -> list[str]:
             _build_chunk(reply, [], True),
         ]
     else:
-        words = reply.text.split(" ")
-        word_chunks = [
-            _build_chunk(
-                reply,
-                [
-                    {
-                        "index": 0,
-                        "delta": {"role": "assistant", "content": word} if idx == 0 else {"content": f" {word}"},
-                        "finish_reason": "stop" if idx == len(words) - 1 else None,
-                    }
-                ],
-                False,
-            )
-            for idx, word in enumerate(words)
-        ]
-        events = [*word_chunks, _build_chunk(reply, [], True)]
+        events = [*_build_text_chunks(reply, is_ending_the_reply=True), _build_chunk(reply, [], True)]
     return [*events, "[DONE]"]
 
 
 @pure
 def _build_chat_completion_json(reply: GrokStubChatReply) -> dict[str, Any]:
     """A non-streamed reply in the chat-completions format."""
-    message: dict[str, Any] = {"role": "assistant", "content": reply.text if reply.tool_call is None else None}
+    content = reply.text if reply.tool_call is None else reply.text or None
+    message: dict[str, Any] = {"role": "assistant", "content": content}
     if reply.tool_call is not None:
         message["tool_calls"] = _build_wire_tool_calls(reply, reply.tool_call)
     return {

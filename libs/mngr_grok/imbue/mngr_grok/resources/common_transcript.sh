@@ -10,7 +10,7 @@
 #   (no arguments)                   poll every POLL_INTERVAL seconds, converting when the input changed;
 #                                    a step whose closing record has not arrived is held
 #   --single-pass                    convert once, emitting steps still open (final flush)
-#   --single-pass --hold-open-steps  convert once, holding steps still open (turn-end flush)
+#   --single-pass --hold-open-steps  convert once, holding steps still open (the streamer's flush)
 #
 # Environment:
 #   MNGR_AGENT_STATE_DIR       - agent state directory (contains commands/, events/, logs/)

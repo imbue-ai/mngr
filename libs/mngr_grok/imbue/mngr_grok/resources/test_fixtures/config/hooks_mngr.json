@@ -20,6 +20,16 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./grok_hook.py"
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [

@@ -42,7 +42,7 @@ _OTHER_SESSION_ID: Final[str] = "0199aaaa-0000-7000-8000-00000000000b"
 _PROMPT_ID: Final[str] = "0199aaaa-0000-7000-8000-000000000001"
 _OTHER_PROMPT_ID: Final[str] = "0199aaaa-0000-7000-8000-000000000002"
 # The recorded hooks whose place among a session's lines depends on when a pass runs.
-_UNBOUNDING_EVENT_TYPES: Final[tuple[str, ...]] = ("subagent_start", "compaction", "tool_result")
+_UNBOUNDING_EVENT_TYPES: Final[tuple[str, ...]] = ("subagent_start", "compaction", "tool_start", "tool_result")
 
 # Records argv and the prompt ids whose closing step is already in the common transcript.
 _STAND_IN_HOOK: Final[str] = """#!/usr/bin/env python3
@@ -343,6 +343,7 @@ def test_a_subagent_s_lines_carry_its_parent_and_its_ending_line_the_usage_grok_
         "R session_start new @0",
         "R user_prompt p1 @0",
         "R #0 user '<user_query>\\nSUBAGENTBG delegate in the background\\n</user_query>'",
+        "R tool_start spawn_subagent @367",
         "R tool_result spawn_subagent @132",
         "R subagent_start C1 @132",
         "R #2 assistant 'STUB_REPLY k=4: tool finished'",
@@ -608,6 +609,30 @@ def test_a_turn_end_streamed_while_no_turn_is_ending_reaches_the_common_transcri
     assert _hook_argvs(state_dir) == []
     assert [(step["message"], step["extra"]["finish_reason"]) for step in closing_steps] == [
         ("STUB_SLOW_REPLY k=2: w1", "user_interrupt")
+    ]
+
+
+def test_a_tool_call_reaches_the_common_transcript_in_the_pass_that_streams_its_line(
+    tmp_path: Path, stub_mngr_log_sh: str
+) -> None:
+    state_dir = _stage_agent(tmp_path, stub_mngr_log_sh)
+    _, steps = read_session_fixture("narrated_tools")
+    hook_event_names = [step["payload"]["hookEventName"] if step["kind"] == "hook" else None for step in steps]
+    prompt_submit_index = hook_event_names.index("user_prompt_submit")
+    tool_start_index = hook_event_names.index("pre_tool_use")
+    for step in steps[: prompt_submit_index + 1]:
+        apply_session_fixture_step(state_dir, "narrated_tools", step)
+    _run_pass(state_dir)
+    for step in steps[prompt_submit_index + 1 : tool_start_index + 1]:
+        apply_session_fixture_step(state_dir, "narrated_tools", step)
+
+    _run_pass(state_dir)
+
+    records = read_common_transcript_records(state_dir)[1:]
+    assert _hook_argvs(state_dir) == []
+    assert [record["type"] for record in records] == ["step", "step"]
+    assert [call["tool_call_id"] for call in records[1]["tool_calls"]] == [
+        steps[tool_start_index]["payload"]["toolUseId"]
     ]
 
 

@@ -19,9 +19,11 @@ Ids, prompts, transcript lines, usage entries and all other fields are verbatim.
 
 What the files show about grok's transcript:
 
-- a line is one finished message, `{"role": "user" | "assistant", "message": {"content": [...]}}`, with `text` and `tool_use` parts; there is no tool result, no time and no id but a tool call's;
+- a line is one message, `{"role": "user" | "assistant", "message": {"content": [...]}}`, with `text` and `tool_use` parts; there is no tool result, no time and no id but a tool call's;
+- a message that calls a tool gets its line about 25 ms before the call's `PreToolUse` hook, holding only its `tool_use` parts; a grok with no `PreToolUse` hook registered writes no line until the tool ends. As the tool ends, before the call's `PostToolUse` hook, that line is written again with the message's `text` parts ahead of them, or taken out;
 - grok writes a whole new file on every change. A turn's lines are all there when its `Stop`, `StopCancelled` or `StopFailure` hook starts, and the next prompt's `UserPromptSubmit` sees the file as that turn left it, plus, after a `/compact`, the prompt before the compaction written again;
-- during a turn the file can lose its last line and get it back: the `tool_use` line goes when a quick tool finishes and returns with the turn's last message;
+- a `Task` call's line is taken out as its subagent starts, about 30 ms after the call's `PreToolUse` hook starts, and written again as a foreground subagent ends;
+- during a turn the file can lose its last line and get it back: a `tool_use` line taken out as its tool ends returns, with the message's `text` parts, when the next message's line is written;
 - a subagent's file gets its prompt when the subagent starts, its messages as they finish, and `{"type": "turn_ended", "status": ...}` as its last line.
 
 ## Files
@@ -31,6 +33,8 @@ What the files show about grok's transcript:
 | `plain.jsonl` | Two plain turns: both lines of a turn land about 20 ms before its `Stop`. |
 | `tool.jsonl` | A quick foreground tool: the file holds the prompt and the `tool_use` line (322 bytes), then the prompt alone (120), then all three lines (422). |
 | `slow_tool.jsonl` | A slow streamed reply, then an 8 s foreground tool: the `tool_use` line stays through the tool. |
+| `narrated_tools.jsonl` | Three turns whose messages say something and call a tool: an 8 s command and the 8 s `Await` on a background command, whose `tool_use` lines get their text as the tool ends; the background command and a quick command, whose lines go as the tool ends and return with their text. |
+| `refused_tools.jsonl` | A command a `PreToolUse` hook refuses (exit 2 with a JSON `permissionDecisionReason`): no hook follows until `Stop`. A `Read` a `[permission] deny` rule denies: `PermissionDenied`, with no reason. Then a command that runs. The capture also registered the refusing hook. |
 | `fg_subagent.jsonl` | Plain, two tool turns, a foreground subagent turn (the `Task` line goes and returns; the child's files), quit, `--resume` (`SessionStart{load}` sees the file whole) and one more turn. |
 | `bgsubagent.jsonl` | A background subagent outlives its turn; its end starts a run whose user line grok wrote itself (`<user_query>Perform any necessary follow-up actions…`). `usage.json` gets a `usage:<child id>:…` entry. |
 | `bgsubagent_busy_root.jsonl` | The same child ends while the parent runs a second user turn. |

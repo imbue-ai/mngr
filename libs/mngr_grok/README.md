@@ -156,28 +156,34 @@ Enter on an empty composer under a queued message is grok's send-now:
 
 `mngr transcript` reads a transcript mngr builds from grok's own transcript files and from mngr's hooks.
 
-- **User step**: a submitted prompt, with grok's id for its turn as `extra.prompt_id`, timed when it was submitted.
+- **User step**: a submitted prompt, as grok's `UserPromptSubmit` hook gives it, with grok's id for its turn as `extra.prompt_id`, timed when it was submitted. It appears within about a second of that hook, before grok writes the prompt into its own transcript, which for a turn with no tool call is as the turn ends.
 - **System step**: text grok itself adds to the conversation as a user message, such as a blocking `Stop` hook's feedback or its instruction for the follow-up turn after a background subagent ends.
 - **Agent step**: one message of the model, with its text and its tool calls. A call made through `CallDynamicTool` is the call of the tool it names, with `CallDynamicTool` and its namespace under the call's `extra.called_through`.
-- **Tool result**: an observation record right after the step with the call, from grok's `PostToolUse` or `PostToolUseFailure` hook.
-  - `source_call_id` names the call, and `timestamp` is when the hook ran, never earlier than the step with the call.
-  - `content` is the result's text: grok's text when grok gave text (a failure's error, or a result over 128 KiB), else the result's text field, such as a `Shell` command's `output_for_prompt` (its output and exit code), else the result as JSON text.
-  - `extra` holds `tool_name`, `is_error` (from `PostToolUseFailure`: grok could not dispatch the call, or an MCP tool failed), `is_truncated` (grok gave a large result as text), `duration_ms` and a `Shell` command's `exit_code`.
-  - A call grok runs no tool hook for has none: an unknown tool, a denied call, a call a cancel cut short.
+  - **A tool call** appears within about a second of its tool starting, before its result.
+  - **The text of a message that calls a tool** appears when the tool ends at the earliest, which is when grok writes it. Where the call is already out, the text is an agent step of its own after the call's step, and its `extra.tool_call_ids` names the call.
+  - **A message with no tool call** appears once the next message follows it, the next prompt is submitted or its turn ends.
+- **Tool result**: an observation record after the step with the call. `source_call_id` names the call, and `extra` holds `tool_name` and `is_error`.
+  - **A tool that ran**, from grok's `PostToolUse` or `PostToolUseFailure` hook:
+    - `timestamp` is when the hook ran, never earlier than the step with the call.
+    - `content` is the result's text: grok's text when grok gave text (a failure's error, or a result over 128 KiB), else the result's text field, such as a `Shell` command's `output_for_prompt` (its output and exit code), else the result as JSON text.
+    - `extra` also holds `is_truncated` (grok gave a large result as text), `duration_ms` and a `Shell` command's `exit_code`. `is_error` is set from `PostToolUseFailure`: grok could not dispatch the call, or an MCP tool failed.
+  - **A call a permission rule denied**, from grok's `PermissionDenied` hook: `is_error` and `is_permission_denied`, and no `content`.
+  - **A call with no result when its turn's next message arrives**: `is_error` and `is_result_missing`, and no `content`. Grok runs none of those hooks for a call a `PreToolUse` hook refused.
+  - Grok tells the model why a call was denied or refused, and no hook: the transcript has no reason for either.
+  - A call a cancel cut short has no result.
 - **The step that ends a turn** carries `extra.finish_reason` in grok's own words (`end_turn`, a cancel's reason such as `user_interrupt`, or a failure's error such as `invalid_request`, with `extra.error_details`) and `metrics` with the turn's token counts.
-  - A turn that ends with no message of the model, failed or cancelled before its first reply, gets an empty agent step.
+  - A turn that ends with no message to carry them gets an empty agent step: one that failed or was cancelled before its first reply, or was cancelled while a tool ran. So does a turn whose end grok reports after the next prompt is submitted, as it can for one cancelled with a message queued behind it; that step follows the next prompt's.
   - A turn grok ends with none of its end-of-turn hooks (see `turn_end` under [States](#states)) has no `finish_reason`.
-- **Subagent**: its messages are sidechain steps (`extra.is_sidechain`, `extra.parent_session_id`). The `Task` call that started it names its session as `extra.subagent_session_id`, the session grok's result for that call names, and its type as `extra.subagent_type`.
+- **Subagent**: its messages are sidechain steps (`extra.is_sidechain`, `extra.parent_session_id`). The `Task` call that started it appears as the subagent starts. Grok takes that call's line out of its transcript while the subagent runs, so the call comes from grok's `PreToolUse` hook, with the spawn's input as that hook gives it for its arguments, unless mngr read the line first. The call's result names the subagent's session as `extra.subagent_session_id`, the session grok's result for that call names, and its type as `extra.subagent_type` where grok's `SubagentStart` hook for it ran before the result's hook. The result comes as a foreground subagent ends, or as a background one starts.
 - **Compaction**: a system step, "Context compaction performed". When the next prompt is submitted, grok writes the prompt before the compaction into its transcript again, which appears as a system step holding that prompt, ahead of the new one.
 - **`!` shell command**: a system step, `Run the following command: <command>`, and an agent step with its `Shell` call. Grok writes both when the next prompt is submitted, so they appear then.
-- **A prompt cancelled while grok still ran its `UserPromptSubmit` hooks**: a user step. Grok writes it when the next prompt is submitted, so it appears then, ahead of that prompt.
 
 It lacks what grok's transcript lacks:
 
 - **Separate reasoning**: there is no `reasoning_content`; the model's reasoning is inside the message text.
 - **Times**: a step other than a user step is timed when mngr read its line, within about a second of grok writing it.
 - **A subagent's tool calls**: grok writes them without their ids in the subagent file mngr reads, so mngr leaves them and their results out.
-- **The message in progress**: a message of the model appears once the next message follows it or its turn ends.
+- **A call whose tool ends before mngr reads its line**: grok can take that line out as the tool ends and write it again with the next message, so the call and its result appear then.
 
 ### Model state
 
@@ -285,11 +291,11 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - `agent-host/sessions/<session id>/grok-started-run`, the run marker: the id of the session's run in progress, kept from about the start of a prompt's `UserPromptSubmit` hooks until after its last `Stop` hook. mngr's hooks read it each time one runs, and the transcript streamer once a second.
 - `agent-host/sessions/<session id>/meta.json`: a session that has it can be resumed. mngr writes its `workspacePaths` in a [copied session](#sessions).
 - `agent-host/sessions/<top-level session id>/usage.json`: the token counts, model and `turnId` of each turn.
-- `agent-host/projects/<work dir name>/agent-transcripts/<session id>/<session id>.jsonl`, and `<session id>/subagents/<child id>.jsonl` for each subagent: one line per finished message, with its `role` and the `text` and `tool_use` parts of `message.content`. A prompt is in its user line's `<user_query>` block; a subagent's file ends with a `turn_ended` line.
+- `agent-host/projects/<work dir name>/agent-transcripts/<session id>/<session id>.jsonl`, and `<session id>/subagents/<child id>.jsonl` for each subagent: one line per message, with its `role` and the `text` and `tool_use` parts of `message.content`. A message that calls a tool has its line from before the call's `PreToolUse` hooks, holding the `tool_use` parts, and its `text` parts from the tool's end at the earliest; a `tool_use` part keeps its `id`. A `Task` call's line is taken out as its subagent starts and written again as a foreground subagent ends. A prompt is in its user line's `<user_query>` block; a subagent's file ends with a `turn_ended` line.
 - `config.toml`, at a re-render: the `[models]` choice grok saved after `/model` or `/effort`, and `[privacy] privacy_banner_acked`.
 - Outside the agent: `trusted_folders.toml` in your own grok home and, under `share_auth`, the `[consent.answers]` of the `config.toml` beside your credential.
 
-**Hooks.** mngr registers `hooks/mngr.json` for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `StopCancelled`, `Notification`, `PreCompact`, `PostCompact`, `SubagentStart` and `SessionEnd`. It reads these payload fields: `hookEventName`, `sessionId`, `promptId`, `prompt`, `source`, `reason`, `backgroundTasks` (`id`, `type`, `status`), `error`, `errorDetails`, `notificationType`, `subagentId`, `subagentType`, `toolUseId`, `toolName`, `toolResult`, `toolResultTruncated` and `durationMs`.
+**Hooks.** mngr registers `hooks/mngr.json` for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `StopCancelled`, `Notification`, `PreCompact`, `PostCompact`, `SubagentStart` and `SessionEnd`. It reads these payload fields: `hookEventName`, `sessionId`, `promptId`, `prompt`, `source`, `reason`, `backgroundTasks` (`id`, `type`, `status`), `error`, `errorDetails`, `notificationType`, `subagentId`, `subagentType`, `toolUseId`, `toolName`, `toolInput`, `toolResult`, `toolResultTruncated` and `durationMs`. Grok writes the line of a message that calls a tool into its transcript before it runs that call's `PreToolUse` hooks, and with none registered it writes no line until the tool ends. mngr's `PreToolUse` hook records only the start of a `spawn_subagent` call, the hooks' name for `Task`, with its `toolUseId` and `toolInput`.
 
 **Status line.** `model.id` and `effort.level` of the payload grok gives the `[ui.status_line]` command.
 

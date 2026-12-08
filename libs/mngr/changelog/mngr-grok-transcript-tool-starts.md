@@ -1,0 +1,1 @@
+The agent release lifecycle test waits for the seed turn's token usage, where the agent type reports usage, before it stops the agent. An agent type whose transcript shows a tool's result before the turn ends, as grok's now does, would otherwise be stopped mid-turn and fail the usage check.

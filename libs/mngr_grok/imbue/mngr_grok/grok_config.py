@@ -48,10 +48,12 @@ STATUS_LINE_SCRIPT_RELATIVE_PATH: Final[Path] = Path("commands", STATUS_LINE_SCR
 # Grok resolves this against the hooks file's directory and execs it directly; a space would route it through sh.
 _HOOK_HANDLER_COMMAND: Final[str] = "./grok_hook.py"
 
-# The events the handler acts on; every registered hook blocks grok for the handler's run time.
+# The events the handler acts on; every registered hook blocks grok for the handler's run time. With PreToolUse
+# registered, grok writes a starting call's line into its transcript before that call's hooks.
 GROK_HOOK_EVENT_NAMES: Final[tuple[str, ...]] = (
     "SessionStart",
     "UserPromptSubmit",
+    "PreToolUse",
     "PostToolUse",
     "PostToolUseFailure",
     "PermissionDenied",
