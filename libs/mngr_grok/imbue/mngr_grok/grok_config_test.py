@@ -99,6 +99,7 @@ def test_build_config_toml_default_agent_renders_every_pin_and_full_isolation() 
             "permission_mode": "ask",
             "prompt_suggestions": False,
             "cancel_subagents_on_turn_cancel": "always_stop",
+            "single_ctrl_c_quit": False,
             "status_line": _STATUS_LINE_TABLE,
         },
         "privacy": {"privacy_banner_acked": "2026-10-19T18:00:00Z"},
@@ -163,6 +164,7 @@ def test_build_config_toml_carries_over_the_model_choice_made_in_the_agent_when_
         "permission_mode": "ask",
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
+        "single_ctrl_c_quit": False,
         "status_line": _STATUS_LINE_TABLE,
     }
 
@@ -325,6 +327,7 @@ def test_build_config_toml_extend_override_merges_onto_mngr_pins() -> None:
         "permission_mode": "ask",
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
+        "single_ctrl_c_quit": False,
         "status_line": _STATUS_LINE_TABLE,
         "theme": "dark",
     }
@@ -343,6 +346,7 @@ def test_build_config_toml_without_a_status_line_command_leaves_status_line_unse
         "permission_mode": "ask",
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
+        "single_ctrl_c_quit": False,
     }
 
 
@@ -378,10 +382,17 @@ def test_build_config_toml_override_of_a_pinned_scalar_wins() -> None:
     assert config["memory"] == {"enabled": True}
 
 
-def test_build_config_toml_extend_override_of_the_subagent_cancel_choice_wins() -> None:
-    config = _build_config(settings_overrides={"ui__extend": {"cancel_subagents_on_turn_cancel": "always_continue"}})
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        pytest.param("cancel_subagents_on_turn_cancel", "always_continue", id="subagent_cancel_choice"),
+        pytest.param("single_ctrl_c_quit", True, id="single_ctrl_c_quit"),
+    ],
+)
+def test_build_config_toml_extend_override_of_a_pinned_ui_choice_wins(key: str, value: object) -> None:
+    config = _build_config(settings_overrides={"ui__extend": {key: value}})
 
-    assert config["ui"]["cancel_subagents_on_turn_cancel"] == "always_continue"
+    assert config["ui"][key] == value
 
 
 def test_build_config_toml_includes_consent_answers_from_the_shared_credential_side() -> None:

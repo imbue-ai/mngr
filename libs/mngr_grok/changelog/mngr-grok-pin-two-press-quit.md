@@ -1,0 +1,1 @@
+A grok agent's `config.toml` sets `[ui] single_ctrl_c_quit = false`, keeping grok's two-press quit: a Ctrl+C that lands on an idle grok just after a turn ends only arms quit, and grok and its background commands keep running. `settings_overrides` can set it to `true` (`"ui" = "extend"` in `__mngr_merge`). An existing agent picks it up on `mngr create <name> --reuse --update`.

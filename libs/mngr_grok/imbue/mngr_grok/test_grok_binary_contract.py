@@ -2227,6 +2227,19 @@ def _find_agent_grok_process(agent: GrokAgent) -> psutil.Process:
     return min(grok_processes, key=lambda process: process.create_time())
 
 
+def _press_ctrl_c_on_idle_grok(agent: GrokAgent, message: str) -> psutil.Process:
+    """Send one Ctrl+C to the agent's grok once a turn on `message` has left it idle; return the grok process."""
+    _send_and_wait_for_turn(agent, message)
+    wait_for(
+        lambda: is_idle_and_empty(capture_tmux_pane_contents(agent.tmux_target)),
+        timeout=_TURN_TIMEOUT_SECONDS,
+        error_message="grok did not return to an idle, empty composer after the turn",
+    )
+    grok_process = _find_agent_grok_process(agent)
+    _send_tmux_keys(agent, "C-c")
+    return grok_process
+
+
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
@@ -2276,6 +2289,64 @@ def test_a_killed_grok_leaves_its_marker_until_the_resumed_session_s_next_run(
         failure_context
     )
     assert run_marker_after_next_turn == "", failure_context
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_one_ctrl_c_on_an_idle_grok_only_arms_quit_unless_single_ctrl_c_quit_is_on(
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    run_id = get_short_random_string()
+    single_quit_config = hermetic_stub_grok_config.model_copy_update(
+        to_update(
+            hermetic_stub_grok_config.field_ref().settings_overrides,
+            {**hermetic_stub_grok_config.settings_overrides, "ui__extend": {"single_ctrl_c_quit": True}},
+        )
+    )
+
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "two_press") as agent:
+        grok_process = _press_ctrl_c_on_idle_grok(agent, f"a turn before a stray Ctrl+C {run_id}")
+        is_quit_armed = poll_until(
+            lambda: has_press_again_hint(capture_tmux_pane_contents(agent.tmux_target)),
+            timeout=_SETTLED_CANCEL_TIMEOUT_SECONDS,
+        )
+        is_quit_hint_lapsed = poll_until(
+            lambda: not has_press_again_hint(capture_tmux_pane_contents(agent.tmux_target)),
+            timeout=_SETTLED_CANCEL_TIMEOUT_SECONDS,
+        )
+        is_grok_running_after_the_hint = grok_process.is_running()
+        state_after_the_hint = agent.get_lifecycle_state()
+        pane_after_the_hint = capture_tmux_pane_contents(agent.tmux_target)
+        hook_log = _read_hook_log(agent)
+
+    with _running_grok_agent(temp_mngr_ctx, single_quit_config, tmp_path / "single_press") as single_quit_agent:
+        single_quit_grok_process = _press_ctrl_c_on_idle_grok(
+            single_quit_agent, f"a turn before a stray Ctrl+C {run_id}"
+        )
+        is_single_quit_grok_gone = poll_until(
+            lambda: not single_quit_grok_process.is_running(), timeout=_SETTLED_CANCEL_TIMEOUT_SECONDS
+        )
+        single_quit_hook_log = _read_hook_log(single_quit_agent)
+
+    failure_context = (
+        f"pinned grok {read_pinned_grok_version()}; mngr renders [ui] single_ctrl_c_quit = false. "
+        f"Hook log:\n{hook_log}"
+    )
+    assert (is_quit_armed, is_quit_hint_lapsed, is_grok_running_after_the_hint, state_after_the_hint) == (
+        True,
+        True,
+        True,
+        AgentLifecycleState.WAITING,
+    ), failure_context
+    assert is_idle_and_empty(pane_after_the_hint), pane_after_the_hint
+    assert " event=session_end " not in hook_log, failure_context
+    assert is_single_quit_grok_gone, (
+        f"one Ctrl+C did not quit grok under single_ctrl_c_quit = true. Hook log:\n{single_quit_hook_log}"
+    )
 
 
 @pytest.mark.release

@@ -250,6 +250,7 @@ In every agent's `config.toml` mngr turns off:
 - the daemon grok windows can share (`[features] shared_daemon`);
 - tips, prompt suggestions and the changelog fetch;
 - the question about running subagents when a turn is cancelled (`[ui] cancel_subagents_on_turn_cancel = "always_stop"`): Ctrl+C stops them with the turn;
+- quitting on one Ctrl+C (`[ui] single_ctrl_c_quit = false`), keeping grok's two-press quit: a stray Ctrl+C after a turn ends only arms quit;
 - the fetch of xAI's remote settings, for an agent whose `settings_overrides` defines a model with its own credential (`base_url`, `api_key` or `env_key` in a `[model.<id>]` table);
 - cross-session memory, unless `memory = true`. `[memory] enabled` is always written, so no server default decides. With it on, grok keeps its memory store in the agent's grok home; clones and adoptions start without it.
 

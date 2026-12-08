@@ -389,6 +389,7 @@ def build_config_toml(
         "permission_mode": _PERMISSION_MODE_ALWAYS_APPROVE if is_auto_allow_permissions else _PERMISSION_MODE_ASK,
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_STOP,
+        "single_ctrl_c_quit": False,
     }
     if status_line_command_path is not None:
         # Grok runs a status-line `command` as a shell command line.
