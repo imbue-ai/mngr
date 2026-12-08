@@ -1861,51 +1861,64 @@ def test_ctrl_c_during_a_stop_hook_ends_the_turn_cancelled_and_records_it_interr
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
-def test_ctrl_c_cancels_a_turn_without_asking_and_leaves_a_running_background_subagent_running(
+@pytest.mark.parametrize(
+    ("earlier_turn_trigger", "cancelled_turn_trigger"),
+    [
+        pytest.param(None, FOREGROUND_SUBAGENT_TRIGGER, id="foreground"),
+        pytest.param(None, f"{BACKGROUND_SUBAGENT_TRIGGER} {SLOW_REPLY_TRIGGER}", id="background"),
+        pytest.param(BACKGROUND_SUBAGENT_TRIGGER, SLOW_REPLY_TRIGGER, id="background_from_an_earlier_turn"),
+    ],
+)
+def test_ctrl_c_pressed_through_mngr_stops_a_running_subagent_without_asking_and_the_agent_reads_waiting(
+    earlier_turn_trigger: str | None,
+    cancelled_turn_trigger: str,
     pinned_grok_binary: Path,
-    grok_stub_server: GrokStubModelServer,
-    hermetic_stub_grok_config: GrokAgentConfig,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
     temp_mngr_ctx: MngrContext,
     tmp_path: Path,
 ) -> None:
-    grok_stub_server.set_scenario(GrokStubScenario(is_child_reply_slow=True))
-    slow_reply_message = f"{SLOW_REPLY_TRIGGER} stream a slow reply {get_short_random_string()}"
+    run_id = get_short_random_string()
+    cancelled_message = f"{cancelled_turn_trigger} run then cancel {run_id}"
 
-    with _running_grok_agent(
-        temp_mngr_ctx,
-        hermetic_stub_grok_config,
-        tmp_path / "project",
-    ) as agent:
-        delegate_message = (
-            f"{BACKGROUND_SUBAGENT_TRIGGER} please delegate in the background {get_short_random_string()}"
-        )
-        agent.send_message(delegate_message)
-        delegate_prompt_id = _find_submitted_prompt_id(agent, delegate_message)
-        _wait_for_idle_after_turn(agent, delegate_prompt_id)
-        agent.send_message(slow_reply_message)
-        prompt_id = _find_submitted_prompt_id(agent, slow_reply_message)
-        wait_for(
-            lambda: has_cancel_hint(capture_tmux_pane_contents(agent.tmux_target)),
-            timeout=_TURN_TIMEOUT_SECONDS,
-            error_message="the slow reply never showed grok's cancel hint",
-        )
-        agent.press_key_chord("C-c")
-        _wait_for_idle_after_turn(agent, prompt_id)
-        pane_after_cancel = capture_tmux_pane_contents(agent.tmux_target)
-        probe_after_cancel = agent.probe_lifecycle()
-        hook_log_after_cancel = _read_hook_log(agent)
-        wake_prompt_id = _wait_for_ended_wake_turn(agent)
-        hook_log = _read_hook_log(agent)
+    # Only the cancel can end the subagent's reply within _SETTLED_CANCEL_TIMEOUT_SECONDS.
+    with running_grok_stub_model_server(GrokStubServerConfig(slow_reply_seconds=PositiveFloat(60.0))) as stub:
+        stub.set_scenario(GrokStubScenario(is_child_reply_slow=True))
+        grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
+        with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+            if earlier_turn_trigger is not None:
+                _send_and_wait_for_turn(agent, f"{earlier_turn_trigger} delegate in the background {run_id}")
+            agent.send_message(cancelled_message)
+            prompt_id = _find_submitted_prompt_id(agent, cancelled_message)
+            _wait_for_hook_log_containing(agent, " subagent:start")
+            wait_for(
+                lambda: has_cancel_hint(capture_tmux_pane_contents(agent.tmux_target)),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="the turn never showed grok's cancel hint",
+            )
+            agent.press_key_chord("C-c")
+            wait_for(
+                lambda: " subagent:end" in _read_hook_log(agent)
+                and _is_turn_ended(agent, prompt_id)
+                and not _is_active(agent),
+                timeout=_SETTLED_CANCEL_TIMEOUT_SECONDS,
+                error_message="the Ctrl+C did not end both the turn and its running subagent",
+            )
+            probe_after_cancel = agent.probe_lifecycle()
+            hook_log = _read_hook_log(agent)
 
-    session_id = _agent_session_id(agent)
+    failure_context = (
+        f"pinned grok {read_pinned_grok_version()}; mngr renders [ui] cancel_subagents_on_turn_cancel = "
+        f'"always_stop". Hook log:\n{hook_log}'
+    )
+    assert _hook_events_of_turn(hook_log, _agent_session_id(agent), prompt_id)[-1] == "stop_cancelled", failure_context
+    assert hook_log.count(" subagent:end") == 1, failure_context
     assert (
         probe_after_cancel.state,
-        [task.kind for task in probe_after_cancel.background_tasks],
-    ) == (AgentLifecycleState.RUNNING_BACKGROUND, [BackgroundTaskKind.SUBAGENT]), hook_log_after_cancel
-    assert " subagent:end" not in hook_log_after_cancel
-    assert _hook_events_of_turn(hook_log, session_id, prompt_id) == ["user_prompt_submit", "stop_cancelled"]
-    assert "Subagents are still running" not in pane_after_cancel
-    assert _hook_events_of_turn(hook_log, session_id, wake_prompt_id) == ["stop"], hook_log
+        probe_after_cancel.background_tasks,
+        None
+        if probe_after_cancel.turn_end is None
+        else (probe_after_cancel.turn_end.kind, probe_after_cancel.turn_end.native_type),
+    ) == (AgentLifecycleState.WAITING, (), (TurnEndKind.INTERRUPTED, "user_interrupt")), failure_context
 
 
 def _build_one_line_held_message(run_id: str) -> str:

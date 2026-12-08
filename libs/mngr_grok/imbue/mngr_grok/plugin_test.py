@@ -769,7 +769,7 @@ def test_provision_renders_the_grok_home_and_launch_state(
     assert config["ui"] == {
         "permission_mode": "ask",
         "prompt_suggestions": False,
-        "cancel_subagents_on_turn_cancel": "always_continue",
+        "cancel_subagents_on_turn_cancel": "always_stop",
         "status_line": {"type": "command", "command": str(agent_dir / "commands" / "grok_statusline.py")},
     }
     assert config["memory"] == {"enabled": False}
@@ -936,7 +936,7 @@ def test_provision_folds_settings_overrides_onto_the_rendered_config(
     assert config["ui"] == {
         "permission_mode": "ask",
         "prompt_suggestions": False,
-        "cancel_subagents_on_turn_cancel": "always_continue",
+        "cancel_subagents_on_turn_cancel": "always_stop",
         "status_line": {"type": "command", "command": str(agent._get_agent_dir() / "commands" / "grok_statusline.py")},
         "follow_up_behavior": "queue",
     }

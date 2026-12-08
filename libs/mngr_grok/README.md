@@ -102,7 +102,7 @@ Timing:
 - Grok writes a prompt's marker at about the time it starts the prompt's `UserPromptSubmit` hooks, in no fixed order. Where mngr's hook runs before the marker is there, as can happen on a loaded host, the agent reads RUNNING from mngr's next reading of the marker, within about a second.
 - Grok runs no hook for a `!` shell command, so mngr sees its run only at the once-a-second reading of the marker. A command that ends within a second usually goes unseen: the state and `turn_end` stay as they were.
 - mngr flushes the transcript before it reports a turn's end, except where one of grok's hooks ends the turn first, as after a Ctrl+C.
-- A background subagent's end leads into grok's follow-up turn. Grok marks that turn's run within a few milliseconds of the subagent's `SessionEnd`, before or after it; where mngr's hook for that `SessionEnd` runs before the marker is there, the agent reads WAITING until mngr's next reading of the marker, within about a second. A background shell's end leaves the agent RUNNING_BACKGROUND until that turn starts.
+- A background subagent's end, unless a Ctrl+C stopped it, leads into grok's follow-up turn. Grok marks that turn's run within a few milliseconds of the subagent's `SessionEnd`, before or after it; where mngr's hook for that `SessionEnd` runs before the marker is there, the agent reads WAITING until mngr's next reading of the marker, within about a second. A background shell's end leaves the agent RUNNING_BACKGROUND until that turn starts.
 - A permission card that a background subagent shows leaves the agent RUNNING_BACKGROUND.
 - A background task last seen within the past day (or within `HOOK_BACKGROUND_TASK_KEEPALIVE_SECONDS`, where the agent's environment sets it) keeps the agent active, and so its host from idling out.
 
@@ -139,6 +139,7 @@ Every other key is pressed as given. Ctrl+O, for one, makes grok copy its latest
 
 A cancelling Ctrl+C:
 
+- It stops every running subagent, including a background one an earlier turn started. Background commands keep running.
 - It also cancels a turn waiting on a background task's output. The task keeps running, and a message queued there runs at once.
 - Presses are at least 1.5 seconds apart.
 - mngr waits up to 5 seconds for the turn to end, and leaves a turn still running for grok to end.
@@ -147,7 +148,7 @@ A cancelling Ctrl+C:
 
 Enter on an empty composer under a queued message is grok's send-now:
 
-- It ends the running turn, also one waiting on a background task's output, and runs the queued message at once. Background commands keep running.
+- It ends the running turn, also one waiting on a background task's output, and runs the queued message at once. Background commands and subagents keep running.
 - Grok runs no hook for the end of the cut turn, so the agent reads RUNNING on to the queued message's turn.
 
 ### Transcript
@@ -236,7 +237,7 @@ In every agent's `config.toml` mngr turns off:
 - Remote Control and cloud agents (`[features] remote_control`, `cloud_agents`), so `/remote` and `grok cloud send` refuse in an agent;
 - the daemon grok windows can share (`[features] shared_daemon`);
 - tips, prompt suggestions and the changelog fetch;
-- the question about running subagents when a turn is cancelled (`[ui] cancel_subagents_on_turn_cancel = "always_continue"`): Ctrl+C cancels the turn and leaves them running;
+- the question about running subagents when a turn is cancelled (`[ui] cancel_subagents_on_turn_cancel = "always_stop"`): Ctrl+C stops them with the turn;
 - the fetch of xAI's remote settings, for an agent whose `settings_overrides` defines a model with its own credential (`base_url`, `api_key` or `env_key` in a `[model.<id>]` table);
 - cross-session memory, unless `memory = true`. `[memory] enabled` is always written, so no server default decides. With it on, grok keeps its memory store in the agent's grok home; clones and adoptions start without it.
 

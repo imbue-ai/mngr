@@ -86,8 +86,8 @@ REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES: Final[tuple[str, ...]] = (
 
 _PERMISSION_MODE_ALWAYS_APPROVE: Final[str] = "always-approve"
 _PERMISSION_MODE_ASK: Final[str] = "ask"
-# A cancelled turn leaves running subagents alone instead of asking with a card.
-_CANCEL_SUBAGENTS_ALWAYS_CONTINUE: Final[str] = "always_continue"
+# A cancelled turn stops running subagents instead of asking with a card.
+_CANCEL_SUBAGENTS_ALWAYS_STOP: Final[str] = "always_stop"
 _STATUS_LINE_COMMAND_TYPE: Final[str] = "command"
 
 _MODELS_DEFAULT_KEY: Final[str] = "default"
@@ -386,7 +386,7 @@ def build_config_toml(
     ui_table: dict[str, Any] = {
         "permission_mode": _PERMISSION_MODE_ALWAYS_APPROVE if is_auto_allow_permissions else _PERMISSION_MODE_ASK,
         "prompt_suggestions": False,
-        "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_CONTINUE,
+        "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_STOP,
     }
     if status_line_command_path is not None:
         # Grok runs a status-line `command` as a shell command line.

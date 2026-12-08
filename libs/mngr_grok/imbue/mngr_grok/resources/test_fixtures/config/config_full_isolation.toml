@@ -15,7 +15,7 @@ disable_codebase_upload = true
 [ui]
 permission_mode = "ask"
 prompt_suggestions = false
-cancel_subagents_on_turn_cancel = "always_continue"
+cancel_subagents_on_turn_cancel = "always_stop"
 
 [ui.status_line]
 type = "command"
