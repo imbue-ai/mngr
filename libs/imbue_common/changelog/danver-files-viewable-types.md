@@ -1,0 +1,1 @@
+A `pytest --collect-only` session no longer runs the session-cleanup sweeps when it ends. It ran no test, so it has nothing of its own to sweep, and a collection started from inside a test (as `mngr behaviors matrix` does) no longer has the Docker sweep charged to that test by the resource guards.

@@ -575,6 +575,10 @@ def _pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     The durations come first so that timing data is always visible in CI
     output, even when a sweep or the time limit ends the session with
     ``pytest.exit``.
+
+    A ``--collect-only`` session runs no sweeps. It ran no test, so it leaked
+    nothing; and it may be the child of a running test, where a sweep's use of a
+    guarded resource is charged to that test.
     """
     terminalreporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if terminalreporter is not None:
@@ -585,7 +589,8 @@ def _pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     # may end the session (pytest.exit on a leak it attributes to this worker),
     # so the guards are torn down whichever way it exits.
     try:
-        run_session_cleanup_callbacks()
+        if not session.config.option.collectonly:
+            run_session_cleanup_callbacks()
     finally:
         stop_resource_guards()
 

@@ -1,4 +1,4 @@
-"""Tests for the global test lock helpers in conftest_hooks."""
+"""Tests for the shared conftest hooks."""
 
 import json
 import os
@@ -19,6 +19,8 @@ from imbue.imbue_common.conftest_hooks import _resolve_marker_class_timeout
 from imbue.imbue_common.conftest_hooks import _try_break_stale_lock
 from imbue.imbue_common.conftest_hooks import _verify_lock_inode
 from imbue.imbue_common.conftest_hooks import _write_lock_info
+
+pytest_plugins = ["pytester"]
 
 
 def test_current_process_is_alive() -> None:
@@ -294,3 +296,45 @@ def test_a_global_timeout_equal_to_the_class_budget_needs_no_marker() -> None:
 
 def test_the_class_budget_applies_when_no_global_timeout_is_configured() -> None:
     assert _resolve_marker_class_timeout(["tmux"], has_explicit_timeout=False, global_timeout=None) == 60
+
+
+_CLEANUP_MARKER_NAME = "session_cleanup_ran"
+
+# What the pytester runs below install: the session-finish hook, and one cleanup callback that
+# leaves a file behind. The rest of the shared hooks stay out, since their session start takes
+# the global test lock the outer run is holding.
+_SESSION_FINISH_CONFTEST = f"""\
+from pathlib import Path
+
+from imbue.imbue_common.conftest_hooks import _pytest_sessionfinish as pytest_sessionfinish
+from imbue.resource_guards.resource_guards import register_session_cleanup_callback
+
+
+def _record_session_cleanup() -> None:
+    Path(__file__).with_name("{_CLEANUP_MARKER_NAME}").touch()
+
+
+register_session_cleanup_callback(_record_session_cleanup)
+"""
+
+
+def _run_inner_session(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
+    pytester.makeconftest(_SESSION_FINISH_CONFTEST)
+    pytester.makepyfile("def test_passes() -> None:\n    pass\n")
+    return pytester.runpytest_subprocess("-p", "no:cacheprovider", "-p", "no:randomly", "--no-header", *args)
+
+
+def test_a_collect_only_session_runs_no_session_cleanup_callbacks(pytester: pytest.Pytester) -> None:
+    """A session that ran no test has nothing of its own to sweep, and may be the child of a running test."""
+    result = _run_inner_session(pytester, "--collect-only")
+
+    assert result.ret == pytest.ExitCode.OK
+    result.stdout.fnmatch_lines(["*1 test collected*"])
+    assert not (pytester.path / _CLEANUP_MARKER_NAME).exists()
+
+
+def test_a_session_that_runs_tests_runs_its_session_cleanup_callbacks(pytester: pytest.Pytester) -> None:
+    result = _run_inner_session(pytester)
+
+    result.assert_outcomes(passed=1)
+    assert (pytester.path / _CLEANUP_MARKER_NAME).exists()
