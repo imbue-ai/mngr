@@ -324,10 +324,13 @@ def _describe_page(files_page: Frame) -> str:
 @pytest.mark.witnesses("files.view-ogg")
 @pytest.mark.witnesses("files.view-m4a")
 @pytest.mark.witnesses("files.view-aac")
+@pytest.mark.witnesses("files.view-opus")
+@pytest.mark.witnesses("files.view-flac")
 @pytest.mark.witnesses("files.view-mp4")
 @pytest.mark.witnesses("files.view-m4v")
 @pytest.mark.witnesses("files.view-mov")
 @pytest.mark.witnesses("files.view-webm")
+@pytest.mark.witnesses("files.view-mkv")
 @pytest.mark.minds_snapshot_resume
 @pytest.mark.docker
 @pytest.mark.rsync
@@ -386,6 +389,10 @@ def test_files_shows_a_file_of_each_type_its_behaviors_name(
             _play_a_recording(run, workspace, "tone.m4a")
         with subtests.test(msg="files.view-aac"):
             _play_a_recording(run, workspace, "tone.aac")
+        with subtests.test(msg="files.view-opus"):
+            _play_a_recording(run, workspace, "tone.opus")
+        with subtests.test(msg="files.view-flac"):
+            _play_a_recording(run, workspace, "tone.flac")
 
         with subtests.test(msg="files.view-mp4"):
             _play_a_video(run, workspace, "clip.mp4")
@@ -395,6 +402,8 @@ def test_files_shows_a_file_of_each_type_its_behaviors_name(
             _play_a_video(run, workspace, "clip.mov")
         with subtests.test(msg="files.view-webm"):
             _play_a_video(run, workspace, "clip.webm")
+        with subtests.test(msg="files.view-mkv"):
+            _play_a_video(run, workspace, "clip.mkv")
 
     try:
         create_workspace_via_electron(

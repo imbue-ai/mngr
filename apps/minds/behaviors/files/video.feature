@@ -24,3 +24,9 @@ Feature: Playing video in Files
     Given a workspace that holds the WebM video "clip.webm"
     When that file's view page is opened in Files
     Then the page shows a player for the video, ready to play it
+
+  @view-mkv
+  Scenario: A Matroska video can be played
+    Given a workspace that holds the Matroska video "clip.mkv"
+    When that file's view page is opened in Files
+    Then the page shows a player for the video, ready to play it
