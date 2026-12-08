@@ -42,7 +42,7 @@ _OTHER_SESSION_ID: Final[str] = "0199aaaa-0000-7000-8000-00000000000b"
 _PROMPT_ID: Final[str] = "0199aaaa-0000-7000-8000-000000000001"
 _OTHER_PROMPT_ID: Final[str] = "0199aaaa-0000-7000-8000-000000000002"
 # The recorded hooks whose place among a session's lines depends on when a pass runs.
-_UNBOUNDING_EVENT_TYPES: Final[tuple[str, ...]] = ("subagent_start", "compaction")
+_UNBOUNDING_EVENT_TYPES: Final[tuple[str, ...]] = ("subagent_start", "compaction", "tool_result")
 
 # Records argv and the prompt ids whose closing step is already in the common transcript.
 _STAND_IN_HOOK: Final[str] = """#!/usr/bin/env python3
@@ -161,7 +161,7 @@ def _describe_raw_entry(entry: Mapping[str, Any], label_by_id: Mapping[str, str]
     words = [session if parent_session_id is None else f"{session}<{label_by_id[parent_session_id]}"]
     if "event" in entry:
         event = entry["event"]
-        detail_names = ("phase", "source", "prompt_id", "subagent_id", "kind", "native_type")
+        detail_names = ("phase", "source", "prompt_id", "subagent_id", "tool_name", "kind", "native_type")
         words.append(event["type"])
         words.extend(label_by_id.get(event[name], event[name]) for name in detail_names if event.get(name))
         words.append(f"@{event['transcript_size']}")
@@ -254,6 +254,7 @@ def test_a_line_that_leaves_a_running_turn_s_file_and_returns_is_streamed_once(t
         "R user_prompt p1 @0",
         "R #0 user '<user_query>\\nTOOLTEST write the marker\\n</user_query>'",
         "R #1 assistant tool_use:Shell",
+        "R tool_result run_terminal_command @120",
         "R #2 assistant 'STUB_REPLY k=3: tool finished'",
         "R turn_end p1 COMPLETED end_turn @422 usage=p1",
         "R session_end @422",
@@ -342,6 +343,7 @@ def test_a_subagent_s_lines_carry_its_parent_and_its_ending_line_the_usage_grok_
         "R session_start new @0",
         "R user_prompt p1 @0",
         "R #0 user '<user_query>\\nSUBAGENTBG delegate in the background\\n</user_query>'",
+        "R tool_result spawn_subagent @132",
         "R subagent_start C1 @132",
         "R #2 assistant 'STUB_REPLY k=4: tool finished'",
         "R turn_end p1 COMPLETED end_turn @467 usage=p1",

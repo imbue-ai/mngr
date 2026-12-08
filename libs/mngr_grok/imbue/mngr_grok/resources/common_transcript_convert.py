@@ -2,7 +2,7 @@
 """Common-transcript converter for grok agents, run by ``common_transcript.sh``.
 
 Reads the raw transcript ``logs/grok_transcript/events.jsonl`` and appends ATIF-shaped records (``header`` /
-``step``, see ``imbue/mngr/agents/common_transcript_records.py``) to
+``step`` / ``observation``, see ``imbue/mngr/agents/common_transcript_records.py``) to
 ``events/grok/common_transcript/events.jsonl``. Each raw line carries a ``session_id``, a ``parent_session_id`` and
 either a line of one of grok's own transcripts (``record``, with ``line_index`` and ``read_at``) or a hook mngr's
 handler recorded (``event``); ``grok_transcript_streamer.py`` describes both.
@@ -12,31 +12,48 @@ Each session is its own lane; a subagent session's records carry ``extra.is_side
 
   user line              -> user step, with the text inside its ``<user_query>`` block. In a top-level session it
                             is a user step only when a ``user_prompt`` event names its prompt, which
-                            ``extra.prompt_id`` then holds; any other user line is text grok wrote itself (a Stop
-                            hook's feedback, the follow-up for a finished subagent) and becomes a system step.
-  assistant line         -> one agent step: its text and its ``tool_use`` parts as tool calls. The step is held
-                            until the lane's next line, or its next event other than a ``user_prompt``, a
-                            ``subagent_start`` or a compaction's start: grok can report a cancelled turn's end
-                            after what was queued behind it has started.
+                            ``extra.prompt_id`` then holds, timed when that prompt was submitted; any other user
+                            line is text grok wrote itself (a Stop hook's feedback, the follow-up for a finished
+                            subagent) and becomes a system step.
+  assistant line         -> one agent step: its text and its ``tool_use`` parts as tool calls; a ``CallDynamicTool``
+                            part is a call of the tool its ``toolName`` names, with that tool's ``arguments``, and
+                            ``extra.called_through`` holding ``CallDynamicTool`` and its ``namespace``. The step is
+                            held until the lane's next line, or its next event other than a ``user_prompt``, a
+                            ``subagent_start``, a ``tool_result`` or a compaction's start: grok can report a
+                            cancelled turn's end after what was queued behind it has started.
+  tool_result event      -> an observation record for the call ``tool_use_id`` names, emitted right after the step
+                            holding that call, or at once when that step is already out. A subagent's result goes
+                            to the lane of its ``subagent_session_id``. A ``spawn_subagent`` result that reaches its
+                            call before that call's step is emitted sets ``extra.subagent_session_id`` on the call
+                            to the session its ``success.agentId`` names, and ``extra.subagent_type`` to the type
+                            that session's ``subagent_start`` event named.
   turn_end event         -> ``extra.finish_reason`` (grok's own word for how the turn ended), ``extra.prompt_id``
                             and ``metrics`` on the held agent step, or on an empty agent step when none is held or
                             the turn's own user line has not arrived
   turn_ended line        -> ``extra.finish_reason`` (its ``status``) and ``metrics`` on the held agent step of a
                             subagent session
   compaction event       -> a system step "Context compaction performed", once grok reports it done
-  subagent_start event   -> ``extra`` link to the subagent session on the ``Task`` call that started it
+  subagent_start event   -> the subagent's type, for the link above
   session_start or       -> releases the held step
   session_end event
 
 ``metrics`` come from the ``usage`` a turn's end carries: the sum of its entries, less what an earlier end of the
-same prompt already reported. Grok's transcripts hold no tool results, no reasoning and no times, so a step's
-``timestamp`` is when the streamer read its line, or when the hook ran for a step that stands for no line, and never
-earlier than the step before it in its session.
+same prompt already reported. Grok's transcripts hold no reasoning and no times, so a step's ``timestamp`` is when
+its prompt was submitted for a user step, when the streamer read its line for any other step, or when the hook ran for
+a step that stands for no line, and never earlier than the step before it in its session. An observation's
+``timestamp`` is when grok's ``PostToolUse`` or ``PostToolUseFailure`` hook ran, likewise never earlier than the
+record before it. Its one result's ``content`` is the result's text: grok's text when grok gave text (a
+failure's error, a result too large to give whole), else the first text field of the result or of its ``success``
+object among ``_RESULT_TEXT_FIELDS`` (a ``Shell`` command's ``output_for_prompt``), else the result as JSON text. Its
+``extra`` holds ``tool_name`` (the call's ``function_name``), ``is_error``, ``is_truncated`` when grok gave a large
+result as text, ``duration_ms``, a command's ``exit_code`` and the lane's ``session_id``, ``parent_session_id`` and
+``is_sidechain``.
 
 Records are appended in input order, never sorted. Event ids start ``grok-<agent id>-<session id>-`` and end with the
-line index (``line-<n>-<source>``), the prompt id (``<prompt id>-turn-end``) or the count of the session's compactions
-(``compaction-<n>``), so reconverting the same input never duplicates a record, and two agents that resume one session
-never share an id; a step still held at the end of the input is emitted only when ``_MNGR_EMIT_OPEN_STEPS=1``.
+line index (``line-<n>-<source>``), the prompt id (``<prompt id>-turn-end``), the count of the session's compactions
+(``compaction-<n>``) or a digest of the call id (``result-<digest>``), so reconverting the same input never duplicates
+a record, and two agents that resume one session never share an id; a step still held at the end of the input is
+emitted only when ``_MNGR_EMIT_OPEN_STEPS=1``, and a result whose call never arrives is never emitted.
 
 Invoked as ``python3 common_transcript_convert.py`` with ``_INPUT_FILE`` and ``_OUTPUT_FILE`` set; warnings go to
 stderr. Standard library only, compatible with Python 3.9.
@@ -60,8 +77,15 @@ _EMITTER: Final = "grok/common_transcript"
 # Must match PINNED_ATIF_SCHEMA_VERSION in imbue/mngr/agents/common_transcript_records.py.
 _SCHEMA_VERSION: Final = "ATIF-v1.7"
 _USER_QUERY_BLOCK: Final = re.compile(r"<user_query>\n?(.*?)\n?</user_query>", re.DOTALL)
-_SPAWN_SUBAGENT_TOOL_NAME: Final = "Task"
+# The hook's name for the tool that starts a subagent, whose result names the subagent's session.
+_SPAWN_SUBAGENT_HOOK_TOOL_NAME: Final = "spawn_subagent"
+# The tool that calls another tool, named by its input's `toolName`, with that tool's input as `arguments`.
+_DYNAMIC_TOOL_CALL_NAME: Final = "CallDynamicTool"
 _TURN_ENDED_RECORD_TYPE: Final = "turn_ended"
+_TOOL_RESULT_EVENT_TYPE: Final = "tool_result"
+# The fields grok's own session import reads a tool result's text from, in its order.
+_RESULT_TEXT_FIELDS: Final = ("output_for_prompt", "content", "output", "stdout", "result")
+_EVENT_ID_DIGEST_LENGTH: Final = 16
 # The message of the system step a compaction becomes.
 _COMPACTION_MESSAGE: Final = "Context compaction performed"
 _COMPACTION_DONE_PHASE: Final = "post"
@@ -159,8 +183,14 @@ def _new_lane(agent_id: str, session_id: str, parent_session_id: Optional[str]) 
         "held_step": None,
         # Prompt ids of the `user_prompt` events whose user line has not arrived, oldest first.
         "awaited_prompt_ids": [],
-        # Links of the `subagent_start` events whose `Task` call has not arrived, oldest first.
-        "awaited_subagent_links": [],
+        # When each awaited prompt was submitted.
+        "submitted_at_by_prompt_id": {},
+        # The `tool_result` events of calls whose step has not been emitted, by call id.
+        "results_by_call_id": {},
+        # The function name of each call of an emitted step, by call id.
+        "emitted_function_name_by_call_id": {},
+        # The type of each subagent a `subagent_start` event named, by its session id.
+        "subagent_type_by_session_id": {},
         # The usage counts already reported for each prompt id.
         "reported_usage_by_prompt_id": {},
         "compaction_count": 0,
@@ -194,46 +224,117 @@ def _advance_lane_time(lane: dict[str, Any], timestamp: str) -> str:
     return lane["last_timestamp"]
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:_EVENT_ID_DIGEST_LENGTH]
+
+
+def build_result_content(result: Any) -> Optional[str]:
+    """The text of a tool's result: a text result as it is, else the first of ``_RESULT_TEXT_FIELDS`` that holds text
+    in the result or in its ``success`` object, else the result as JSON text."""
+    if result is None or isinstance(result, str):
+        return result
+    for fields in (_as_dict(result), _as_dict(_as_dict(result).get("success"))):
+        for field_name in _RESULT_TEXT_FIELDS:
+            text = _as_text(fields.get(field_name))
+            if text is not None:
+                return text
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
+def _build_observation(lane: dict[str, Any], result_event: Mapping[str, Any], function_name: str) -> dict[str, Any]:
+    tool_call_id = result_event["tool_use_id"]
+    extra: dict[str, Any] = {
+        **_lane_extra(lane),
+        "tool_name": function_name,
+        "is_error": result_event.get("is_error") is True,
+    }
+    if result_event.get("is_truncated") is True:
+        extra["is_truncated"] = True
+    duration_ms = _as_count(result_event.get("duration_ms"))
+    if duration_ms is not None:
+        extra["duration_ms"] = duration_ms
+    exit_code = _as_count(_as_dict(result_event.get("result")).get("exit_code"))
+    if exit_code is not None:
+        extra["exit_code"] = exit_code
+    return {
+        "type": "observation",
+        "event_id": "{}-result-{}".format(lane["event_id_prefix"], _digest(tool_call_id)),
+        "emitter": _EMITTER,
+        "timestamp": _advance_lane_time(lane, _as_text(result_event.get("timestamp")) or ""),
+        "results": [
+            {
+                "source_call_id": tool_call_id,
+                "content": build_result_content(result_event.get("result")),
+                "extra": extra,
+            }
+        ],
+    }
+
+
+def _read_spawned_session_id(result_event: Mapping[str, Any]) -> Optional[str]:
+    """The subagent session a spawn's result names in its ``success.agentId``, or None for any other result."""
+    if result_event.get("tool_name") != _SPAWN_SUBAGENT_HOOK_TOOL_NAME:
+        return None
+    return _as_text(_as_dict(_as_dict(result_event.get("result")).get("success")).get("agentId"))
+
+
+def _link_subagent(lane: Mapping[str, Any], tool_call: dict[str, Any], subagent_session_id: str) -> None:
+    link = {"subagent_session_id": subagent_session_id}
+    subagent_type = lane["subagent_type_by_session_id"].get(subagent_session_id)
+    if subagent_type:
+        link["subagent_type"] = subagent_type
+    tool_call["extra"] = {**tool_call.get("extra", {}), **link}
+
+
+def _emit_step(lane: dict[str, Any], step: dict[str, Any], records: list[dict[str, Any]]) -> None:
+    """Emit a step, linking each call that started a subagent, then the result already recorded for each call."""
+    observations = []
+    for tool_call in step.get("tool_calls", ()):
+        tool_call_id = tool_call["tool_call_id"]
+        lane["emitted_function_name_by_call_id"][tool_call_id] = tool_call["function_name"]
+        result_event = lane["results_by_call_id"].pop(tool_call_id, None)
+        if result_event is None:
+            continue
+        subagent_session_id = _read_spawned_session_id(result_event)
+        if subagent_session_id is not None:
+            _link_subagent(lane, tool_call, subagent_session_id)
+        observations.append(_build_observation(lane, result_event, tool_call["function_name"]))
+    records.append(step)
+    records.extend(observations)
+
+
 def _release_held_step(lane: dict[str, Any], records: list[dict[str, Any]]) -> None:
     if lane["held_step"] is not None:
-        records.append(lane["held_step"])
+        _emit_step(lane, lane["held_step"], records)
         lane["held_step"] = None
 
 
-def _link_subagent(tool_call: dict[str, Any], link: Mapping[str, Any]) -> None:
-    tool_call["extra"] = {name: value for name, value in link.items() if name != "description"}
+def build_tool_call(tool_call_id: str, name: str, raw_input: Any) -> dict[str, Any]:
+    """A tool call; one made through CallDynamicTool is the call of the tool it names, the wrapper under `extra`."""
+    dynamic_tool_name = _as_text(raw_input.get("toolName")) if isinstance(raw_input, dict) else None
+    if name != _DYNAMIC_TOOL_CALL_NAME or not dynamic_tool_name:
+        return {"tool_call_id": tool_call_id, "function_name": name, "arguments": build_tool_arguments(raw_input)}
+    called_through = {"function_name": name}
+    namespace = _as_text(raw_input.get("namespace"))
+    if namespace:
+        called_through["namespace"] = namespace
+    return {
+        "tool_call_id": tool_call_id,
+        "function_name": dynamic_tool_name,
+        "arguments": build_tool_arguments(raw_input.get("arguments")),
+        "extra": {"called_through": called_through},
+    }
 
 
-def _find_unlinked_spawn_call(
-    tool_calls: Sequence[dict[str, Any]], description: Optional[str]
-) -> Optional[dict[str, Any]]:
-    """The subagent-starting call without a link whose description matches, else the first one without a link."""
-    candidates = [
-        call for call in tool_calls if call["function_name"] == _SPAWN_SUBAGENT_TOOL_NAME and "extra" not in call
-    ]
-    matching = [call for call in candidates if _as_text(call["arguments"].get("description")) == description]
-    return (matching or candidates or [None])[0]
-
-
-def _build_tool_calls(lane: dict[str, Any], content: Sequence[Any]) -> list[dict[str, Any]]:
+def _build_tool_calls(content: Sequence[Any]) -> list[dict[str, Any]]:
     tool_calls: list[dict[str, Any]] = []
     for part in content:
         part_fields = _as_dict(part)
         tool_call_id = _as_text(part_fields.get("id"))
-        if part_fields.get("type") != "tool_use" or tool_call_id is None:
-            continue
-        tool_calls.append(
-            {
-                "tool_call_id": tool_call_id,
-                "function_name": _as_text(part_fields.get("name")) or "",
-                "arguments": build_tool_arguments(part_fields.get("input")),
-            }
-        )
-    for link in list(lane["awaited_subagent_links"]):
-        spawn_call = _find_unlinked_spawn_call(tool_calls, link["description"])
-        if spawn_call is not None:
-            _link_subagent(spawn_call, link)
-            lane["awaited_subagent_links"].remove(link)
+        if part_fields.get("type") == "tool_use" and tool_call_id is not None:
+            tool_calls.append(
+                build_tool_call(tool_call_id, _as_text(part_fields.get("name")) or "", part_fields.get("input"))
+            )
     return tool_calls
 
 
@@ -250,11 +351,13 @@ def _on_message_line(
     event_id_prefix = "{}-line-{}".format(lane["event_id_prefix"], line_index)
     if role == "user":
         _release_held_step(lane, records)
-        timestamp = _advance_lane_time(lane, read_at)
         extra = _lane_extra(lane)
         is_user_prompt = lane["parent_session_id"] is not None or bool(lane["awaited_prompt_ids"])
+        submitted_at = ""
         if lane["awaited_prompt_ids"]:
             extra["prompt_id"] = lane["awaited_prompt_ids"].pop(0)
+            submitted_at = lane["submitted_at_by_prompt_id"].pop(extra["prompt_id"], "")
+        timestamp = _advance_lane_time(lane, submitted_at or read_at)
         source = "user" if is_user_prompt else "system"
         message = unwrap_user_text(_join_text_parts(content))
         records.append(_build_step("{}-{}".format(event_id_prefix, source), timestamp, source, message, extra))
@@ -264,7 +367,7 @@ def _on_message_line(
         step = _build_step(
             event_id_prefix + "-agent", timestamp, "agent", _join_text_parts(content), _lane_extra(lane)
         )
-        tool_calls = _build_tool_calls(lane, content)
+        tool_calls = _build_tool_calls(content)
         if tool_calls:
             step["tool_calls"] = tool_calls
         lane["held_step"] = step
@@ -273,6 +376,7 @@ def _on_message_line(
 
 
 def _emit_turn_closing_step(
+    lane: dict[str, Any],
     step: dict[str, Any],
     extra: Mapping[str, Any],
     usage: Mapping[str, int],
@@ -288,7 +392,7 @@ def _emit_turn_closing_step(
     model_name = _find_model_name(usage_entries)
     if model_name is not None:
         step["model_name"] = model_name
-    records.append(step)
+    _emit_step(lane, step, records)
 
 
 def _find_model_name(usage_entries: Sequence[Any]) -> Optional[str]:
@@ -317,7 +421,7 @@ def _on_turn_end_event(
         timestamp = _advance_lane_time(lane, _as_text(event.get("timestamp")) or "")
         step = _build_step(event_id, timestamp, "agent", "", _lane_extra(lane))
     lane["held_step"] = None
-    _emit_turn_closing_step(step, extra, unreported_usage, usage_entries, records)
+    _emit_turn_closing_step(lane, step, extra, unreported_usage, usage_entries, records)
 
 
 def _on_compaction_event(lane: dict[str, Any], event: Mapping[str, Any], records: list[dict[str, Any]]) -> None:
@@ -335,23 +439,23 @@ def _on_compaction_event(lane: dict[str, Any], event: Mapping[str, Any], records
     records.append(_build_step(event_id, timestamp, "system", _COMPACTION_MESSAGE, extra))
 
 
+def _on_tool_result_event(lane: dict[str, Any], event: Mapping[str, Any], records: list[dict[str, Any]]) -> None:
+    """Emit a tool call's result after its call's step, holding it until that step is emitted."""
+    tool_call_id = _as_text(event.get("tool_use_id"))
+    if not tool_call_id:
+        return
+    function_name = lane["emitted_function_name_by_call_id"].get(tool_call_id)
+    if function_name is None:
+        lane["results_by_call_id"][tool_call_id] = event
+    else:
+        records.append(_build_observation(lane, event, function_name))
+
+
 def _on_subagent_start_event(lane: dict[str, Any], event: Mapping[str, Any]) -> None:
     subagent_session_id = _as_text(event.get("subagent_id"))
-    if subagent_session_id is None:
-        return
-    link: dict[str, Any] = {
-        "subagent_session_id": subagent_session_id,
-        "description": _as_text(event.get("description")),
-    }
     subagent_type = _as_text(event.get("subagent_type"))
-    if subagent_type:
-        link["subagent_type"] = subagent_type
-    held_tool_calls = _as_dict(lane["held_step"]).get("tool_calls", [])
-    spawn_call = _find_unlinked_spawn_call(held_tool_calls, link["description"])
-    if spawn_call is not None:
-        _link_subagent(spawn_call, link)
-    else:
-        lane["awaited_subagent_links"].append(link)
+    if subagent_session_id is not None and subagent_type:
+        lane["subagent_type_by_session_id"][subagent_session_id] = subagent_type
 
 
 def _on_event(
@@ -364,19 +468,19 @@ def _on_event(
             _release_held_step(lane, records)
         _on_turn_end_event(lane, event, usage_entries, records)
         lane["awaited_prompt_ids"] = [awaited for awaited in lane["awaited_prompt_ids"] if awaited != prompt_id]
-        lane["awaited_subagent_links"] = []
     elif event_type == "compaction":
         _on_compaction_event(lane, event, records)
     elif event_type == "subagent_start":
         _on_subagent_start_event(lane, event)
     elif event_type == "user_prompt":
-        lane["awaited_subagent_links"] = []
         if prompt_id is not None:
             lane["awaited_prompt_ids"].append(prompt_id)
+            lane["submitted_at_by_prompt_id"][prompt_id] = _as_text(event.get("timestamp")) or ""
+    elif event_type == _TOOL_RESULT_EVENT_TYPE:
+        _on_tool_result_event(lane, event, records)
     elif event_type in ("session_start", "session_end"):
         _release_held_step(lane, records)
         lane["awaited_prompt_ids"] = []
-        lane["awaited_subagent_links"] = []
     else:
         pass
 
@@ -388,11 +492,16 @@ def _apply_raw_entry(
     session_id = _as_text(entry.get("session_id"))
     if session_id is None:
         return
+    parent_session_id = _as_text(entry.get("parent_session_id"))
+    event = entry.get("event")
+    if isinstance(event, dict) and event.get("type") == _TOOL_RESULT_EVENT_TYPE:
+        subagent_session_id = _as_text(event.get("subagent_session_id"))
+        if subagent_session_id:
+            session_id, parent_session_id = subagent_session_id, session_id
     if session_id not in lanes:
-        lanes[session_id] = _new_lane(agent_id, session_id, _as_text(entry.get("parent_session_id")))
+        lanes[session_id] = _new_lane(agent_id, session_id, parent_session_id)
     lane = lanes[session_id]
     usage_entries = _as_list(entry.get("usage"))
-    event = entry.get("event")
     record = entry.get("record")
     line_index = _as_count(entry.get("line_index"))
     read_at = _as_text(entry.get("read_at"))
@@ -406,7 +515,7 @@ def _apply_raw_entry(
         if step is not None:
             status = _as_text(record.get("status"))
             extra = {"finish_reason": status} if status else {}
-            _emit_turn_closing_step(step, extra, sum_usage_entries(usage_entries), usage_entries, records)
+            _emit_turn_closing_step(lane, step, extra, sum_usage_entries(usage_entries), usage_entries, records)
     else:
         _on_message_line(lane, record, line_index, read_at, records)
 

@@ -77,6 +77,10 @@ BACKGROUND_SHELL_TRIGGER: Final[str] = "BGTEST"
 AWAITED_TASK_TRIGGER: Final[str] = "AWAITTASK"
 FOREGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTFG"
 BACKGROUND_SUBAGENT_TRIGGER: Final[str] = "SUBAGENTBG"
+# Starts a foreground subagent whose prompt, SUBAGENT_TOOL_PROMPT, makes it run the TOOL_CALL_TRIGGER command.
+SUBAGENT_TOOL_TRIGGER: Final[str] = "SUBAGENTTOOL"
+# Calls `Shell` with no command, which grok fails to dispatch.
+UNDISPATCHABLE_TOOL_TRIGGER: Final[str] = "BADCALL"
 # Streams the reply slowly; with a tool trigger, the reply after the tool.
 SLOW_REPLY_TRIGGER: Final[str] = "SLOWTEST"
 HELD_REPLY_TRIGGER: Final[str] = "HOLDTEST"
@@ -84,6 +88,7 @@ EMPTY_REPLY_TRIGGER: Final[str] = "EMPTYREPLY"
 # Answers the prompt's model request with HTTP 400, which fails the turn.
 FAILED_REQUEST_TRIGGER: Final[str] = "FAILTEST"
 SUBAGENT_PROMPT: Final[str] = "say hi from the subagent"
+SUBAGENT_TOOL_PROMPT: Final[str] = f"{TOOL_CALL_TRIGGER} from the subagent"
 # What the TOOL_CALL_TRIGGER command writes in the work dir.
 TOOL_CALL_MARKER_FILENAME: Final[str] = "tool_ran.txt"
 TOOL_CALL_MARKER_TEXT: Final[str] = "stub-tool-ran"
@@ -508,10 +513,10 @@ def _build_shell_tool_call(command: str, description: str, is_background: bool) 
 
 
 @pure
-def _build_spawn_subagent_tool_call(is_background: bool) -> GrokStubToolCall:
+def _build_spawn_subagent_tool_call(is_background: bool, prompt: str) -> GrokStubToolCall:
     arguments: dict[str, Any] = {
         "description": "stub subagent bg" if is_background else "stub subagent fg",
-        "prompt": SUBAGENT_PROMPT,
+        "prompt": prompt,
         "subagent_type": _SUBAGENT_TYPE,
     }
     if is_background:
@@ -551,10 +556,15 @@ def _find_triggered_tool_call(
             ),
         ),
         (NESTED_GROK_TRIGGER, _build_shell_tool_call(_build_nested_grok_command(config), "nested grok", False)),
+        (
+            UNDISPATCHABLE_TOOL_TRIGGER,
+            GrokStubToolCall(tool_name=_SHELL_TOOL_NAME, arguments={"description": "a call with no command"}),
+        ),
     )
     subagent_calls = (
-        (BACKGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(True)),
-        (FOREGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(False)),
+        (BACKGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(True, SUBAGENT_PROMPT)),
+        (FOREGROUND_SUBAGENT_TRIGGER, _build_spawn_subagent_tool_call(False, SUBAGENT_PROMPT)),
+        (SUBAGENT_TOOL_TRIGGER, _build_spawn_subagent_tool_call(False, SUBAGENT_TOOL_PROMPT)),
     )
     offered_calls = (shell_calls if _SHELL_TOOL_NAME in offered_tool_names else ()) + (
         subagent_calls if _SPAWN_SUBAGENT_TOOL_NAME in offered_tool_names else ()

@@ -127,11 +127,13 @@ from imbue.mngr_grok.testing import NESTED_GROK_TRIGGER
 from imbue.mngr_grok.testing import SLOW_REPLY_TRIGGER
 from imbue.mngr_grok.testing import SLOW_TOOL_TRIGGER
 from imbue.mngr_grok.testing import SUBAGENT_PROMPT
+from imbue.mngr_grok.testing import SUBAGENT_TOOL_TRIGGER
 from imbue.mngr_grok.testing import TASK_OUTPUT_TOOL_NAME
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_FILENAME
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_TEXT
 from imbue.mngr_grok.testing import TOOL_CALL_TRIGGER
 from imbue.mngr_grok.testing import TOOL_ENVIRONMENT_FILENAME
+from imbue.mngr_grok.testing import UNDISPATCHABLE_TOOL_TRIGGER
 from imbue.mngr_grok.testing import build_stub_custom_model_settings_overrides
 from imbue.mngr_grok.testing import build_stub_grok_config
 from imbue.mngr_grok.testing import extract_message_text
@@ -2434,6 +2436,126 @@ def test_grok_s_transcript_holds_a_turn_s_messages_when_its_stop_hook_runs_in_th
         for record in common_records
         if record.get("extra", {}).get("is_sidechain")
     ] == [("user", SUBAGENT_PROMPT, None), ("agent", child_reply_line[1], "success")]
+
+
+def _read_tool_call_ids(transcript_text: str) -> list[str]:
+    """The id of each `tool_use` part in a grok transcript, in order."""
+    return [
+        part["id"]
+        for line in _parse_jsonl(transcript_text)
+        for part in line.get("message", {}).get("content", [])
+        if part["type"] == "tool_use"
+    ]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_tool_s_result_hook_names_its_call_in_the_transcript_and_carries_its_result(
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    agent_id = AgentId.generate()
+    probe_hooks, probe_log_path = _upload_payload_probe_hooks(
+        tmp_path, temp_mngr_ctx, agent_id, ("PostToolUse", "PostToolUseFailure", "SubagentStart")
+    )
+    run_id = get_short_random_string()
+    prompts = [
+        f"{TOOL_CALL_TRIGGER} tool turn {run_id}",
+        f"{UNDISPATCHABLE_TOOL_TRIGGER} undispatchable call {run_id}",
+        f"{SUBAGENT_TOOL_TRIGGER} subagent tool turn {run_id}",
+    ]
+
+    with _running_grok_agent(
+        temp_mngr_ctx,
+        hermetic_stub_grok_config,
+        tmp_path / "project",
+        agent_id=agent_id,
+        upload_files=(probe_hooks,),
+    ) as agent:
+        for prompt in prompts:
+            _send_and_wait_for_turn(agent, prompt)
+        state_dir = _state_dir(agent)
+        session_id = _agent_session_id(agent)
+        (child_session_id,) = _read_ended_subagent_session_ids(agent)
+        transcript_path = find_root_transcript_path(state_dir, session_id)
+        assert transcript_path is not None
+        transcript_text = transcript_path.read_text()
+        transcript_events = _read_transcript_events(agent)
+        common_records = read_common_transcript_records(state_dir)
+
+    failure_context = f"pinned grok {read_pinned_grok_version()}; grok's transcript:\n{transcript_text}"
+    payloads = [record["payload"] for record in read_complete_jsonl_records(probe_log_path)]
+    root_results = [
+        payload
+        for payload in payloads
+        if payload["hookEventName"] in ("post_tool_use", "post_tool_use_failure")
+        and payload["sessionId"] == session_id
+    ]
+    shell_result, failed_dispatch, spawn_result = root_results
+
+    # grok_hook.py records a result under its toolUseId, the id of the call in grok's transcript.
+    assert [payload["toolUseId"] for payload in root_results] == _read_tool_call_ids(transcript_text), failure_context
+    assert (
+        shell_result["hookEventName"],
+        shell_result["toolName"],
+        shell_result["toolResult"]["type"],
+        shell_result["toolResultTruncated"],
+        type(shell_result["durationMs"]),
+    ) == ("post_tool_use", "run_terminal_command", "Bash", False, int), failure_context
+    assert failed_dispatch["hookEventName"] == "post_tool_use_failure", failure_context
+    assert isinstance(failed_dispatch["error"], str) and failed_dispatch["error"] != "", failure_context
+    assert "toolResult" not in failed_dispatch, failure_context
+
+    # A spawn's result names the subagent session, and a subagent's own result names its session and type.
+    (subagent_start,) = [payload for payload in payloads if payload["hookEventName"] == "subagent_start"]
+    assert spawn_result["toolName"] == "spawn_subagent", failure_context
+    assert spawn_result["toolResult"]["success"]["agentId"] == subagent_start["subagentId"] == child_session_id, (
+        failure_context
+    )
+    (child_result,) = [payload for payload in payloads if payload["sessionId"] == child_session_id]
+    assert (child_result["hookEventName"], child_result["subagentType"] != "", child_result["toolUseId"] != "") == (
+        "post_tool_use",
+        True,
+        True,
+    ), failure_context
+
+    # mngr's transcript: each top-level call's result right after the step that made it, and each prompt timed
+    # when it was submitted.
+    observations = [record for record in common_records if record["type"] == "observation"]
+    root_observations = [
+        record for record in observations if record["results"][0]["extra"]["session_id"] == session_id
+    ]
+    assert [
+        (record["results"][0]["source_call_id"], record["results"][0]["extra"]["is_error"])
+        for record in root_observations
+    ] == [
+        (shell_result["toolUseId"], False),
+        (failed_dispatch["toolUseId"], True),
+        (spawn_result["toolUseId"], False),
+    ], failure_context
+    shell_observation_result = root_observations[0]["results"][0]
+    assert (shell_observation_result["content"], shell_observation_result["extra"]["exit_code"]) == (
+        shell_result["toolResult"]["output_for_prompt"],
+        shell_result["toolResult"]["exit_code"],
+    ), failure_context
+    assert root_observations[1]["results"][0]["content"] == failed_dispatch["error"], failure_context
+    for observation in root_observations:
+        call_step_index = next(
+            index
+            for index, record in enumerate(common_records)
+            if any(
+                call["tool_call_id"] == observation["results"][0]["source_call_id"]
+                for call in record.get("tool_calls", [])
+            )
+        )
+        assert common_records[call_step_index + 1] is observation, failure_context
+    user_steps = [record for record in common_records if record["type"] == "step" and record["source"] == "user"]
+    assert [step["timestamp"] for step in user_steps if "prompt_id" in step["extra"]] == [
+        event["timestamp"] for event in transcript_events if event["type"] == "user_prompt"
+    ], failure_context
 
 
 def _find_turn_closing_step(agent: GrokAgent, prompt_id: str) -> dict[str, Any] | None:

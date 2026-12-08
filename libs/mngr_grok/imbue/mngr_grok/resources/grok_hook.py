@@ -41,8 +41,11 @@ Files under ``$MNGR_AGENT_STATE_DIR/plugin/grok``:
 - ``transcript_events.jsonl``: one JSON line per hook of a session in ``roots`` that the transcript streamer places,
   e.g. ``{"type":"turn_end","session_id":"<id>","timestamp":"<UTC>","transcript_size":422,"prompt_id":"<id>",
   "kind":"COMPLETED","native_type":"end_turn"}``. ``type`` is ``session_start``, ``user_prompt``, ``turn_end``,
-  ``compaction``, ``subagent_start`` or ``session_end``, and ``transcript_size`` is the size in bytes of the
-  session's transcript file when the hook ran.
+  ``compaction``, ``subagent_start``, ``tool_result`` or ``session_end``, and ``transcript_size`` is the size in
+  bytes of the session's transcript file when the hook ran. A ``tool_result`` is a ``PostToolUse`` or
+  ``PostToolUseFailure`` of the session or of one of its subagents (``subagent_session_id``): ``tool_use_id``,
+  ``tool_name``, ``result`` (grok's ``toolResult``, or the failure's ``error``), ``is_truncated`` or ``is_error``, and
+  ``duration_ms``.
 
 ``<tail>`` is the normalized tail of a user prompt (its lowercased ASCII letters and digits, the last
 ``NORMALIZED_PROBE_MAX_LENGTH`` of them, possibly none), and ``AUTO_WAKE_TAIL_MARKER`` for a run with no
@@ -382,7 +385,7 @@ def _read_transcript_size(state_dir: Path, session_id: str) -> int:
 
 
 def _append_transcript_event(
-    state_dir: Path, session_id: str, event_type: str, fields: Mapping[str, str], now: datetime
+    state_dir: Path, session_id: str, event_type: str, fields: Mapping[str, Any], now: datetime
 ) -> None:
     """Append one record of a known root session's hook to the file the transcript streamer reads."""
     if not _is_known_root(state_dir, session_id):
@@ -720,7 +723,6 @@ def _handle_subagent_start(state_dir: Path, host_dir: str, payload: Mapping[str,
     subagent_fields = {
         "subagent_id": subagent_id,
         "subagent_type": _payload_text(payload, "subagentType", "subagent_type"),
-        "description": _payload_field_text(payload, "description"),
     }
     _append_transcript_event(state_dir, parent_id, "subagent_start", subagent_fields, now)
     _write_text_atomically(subagent_path, parent_id + "\n")
@@ -757,6 +759,40 @@ def _handle_notification(state_dir: Path, host_dir: str, payload: Mapping[str, A
 
 def _handle_permission_resolved(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
     return _clear_session_permission_waiting(state_dir, _payload_session_id(payload))
+
+
+def _record_tool_result(
+    state_dir: Path, payload: Mapping[str, Any], result_fields: Mapping[str, Any], now: datetime
+) -> None:
+    """Record a tool call's result for the transcript, under the root session it or its subagent session ran in."""
+    session_id = _payload_session_id(payload)
+    tool_use_id = _payload_text(payload, "toolUseId", "tool_use_id")
+    if session_id is None or tool_use_id == "":
+        return
+    fields: dict[str, Any] = {
+        "tool_use_id": tool_use_id,
+        "tool_name": _payload_text(payload, "toolName", "tool_name"),
+        **result_fields,
+    }
+    duration_ms = payload.get("durationMs")
+    if isinstance(duration_ms, int) and not isinstance(duration_ms, bool):
+        fields["duration_ms"] = duration_ms
+    root_session_id = session_id
+    if _is_subagent_payload(payload):
+        root_session_id = _read_first_line(_subagent_path(state_dir, session_id)) or ""
+        fields["subagent_session_id"] = session_id
+    _append_transcript_event(state_dir, root_session_id, "tool_result", fields, now)
+
+
+def _handle_post_tool_use(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
+    result_fields = {"result": payload.get("toolResult"), "is_truncated": payload.get("toolResultTruncated") is True}
+    _record_tool_result(state_dir, payload, result_fields, now)
+    return _handle_permission_resolved(state_dir, host_dir, payload, now)
+
+
+def _handle_post_tool_use_failure(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
+    _record_tool_result(state_dir, payload, {"result": payload.get("error"), "is_error": True}, now)
+    return _handle_permission_resolved(state_dir, host_dir, payload, now)
 
 
 def _clear_session_permission_waiting(state_dir: Path, session_id: Optional[str]) -> str:
@@ -808,8 +844,8 @@ HOOK_EVENT_HANDLERS: Final[Mapping[str, _EventHandler]] = {
     "notification": _handle_notification,
     "pre_compact": _handle_pre_compact,
     "post_compact": _handle_post_compact,
-    "post_tool_use": _handle_permission_resolved,
-    "post_tool_use_failure": _handle_permission_resolved,
+    "post_tool_use": _handle_post_tool_use,
+    "post_tool_use_failure": _handle_post_tool_use_failure,
     "permission_denied": _handle_permission_resolved,
 }
 

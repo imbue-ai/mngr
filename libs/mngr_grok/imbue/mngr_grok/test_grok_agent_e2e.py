@@ -105,8 +105,7 @@ class _GrokReleaseProfile(AgentReleaseProfile):
 
     agent_type = "grok"
     common_transcript_subdir = "grok"
-    # Grok's transcripts hold no tool results, so the arc's tool turn would find no observation record.
-    forces_tool_call = False
+    forces_tool_call = True
     asserts_usage = True
     native_session_preserved_relpaths = (
         GROK_SESSIONS_RELATIVE_PATH.as_posix(),
@@ -398,7 +397,9 @@ def test_grok_tool_call_runs_in_the_work_dir_and_reaches_the_common_transcript(
     assert [step["extra"].get("finish_reason") for step in agent_steps] == [None, "end_turn"]
     assert "tool finished" in agent_steps[1]["message"]
     assert {"prompt_tokens", "completion_tokens", "cached_tokens"} <= set(agent_steps[1]["metrics"])
-    assert {record["type"] for record in records} == {"header", "step"}
+    (observation,) = [record for record in records if record["type"] == "observation"]
+    assert [result["source_call_id"] for result in observation["results"]] == [tool_calls[0]["tool_call_id"]]
+    assert records.index(observation) == records.index(agent_steps[0]) + 1
 
 
 @pytest.mark.release

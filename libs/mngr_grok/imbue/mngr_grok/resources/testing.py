@@ -163,12 +163,22 @@ def render_jsonl(records: Iterable[Mapping[str, Any]]) -> str:
     return "".join(json.dumps(record) + "\n" for record in records)
 
 
-def describe_common_step(record: Mapping[str, Any], label_by_id: Mapping[str, str]) -> str:
-    """One common step in a line: its lane, source and message, then its tool calls and what its `extra` holds."""
-    extra = record["extra"]
+def read_common_record_extra(record: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The `extra` of a common step, or of an observation's one result."""
+    return record["results"][0]["extra"] if record["type"] == "observation" else record["extra"]
+
+
+def describe_common_record(record: Mapping[str, Any], label_by_id: Mapping[str, str]) -> str:
+    """One common record in a line: its lane, then a step's source, message, tool calls and what its `extra` holds,
+    or an observation's tool name and flags."""
+    extra = read_common_record_extra(record)
     session = label_by_id.get(extra["session_id"], extra["session_id"])
     parent_session_id = extra.get("parent_session_id")
     words = [session if parent_session_id is None else f"{session}<{label_by_id[parent_session_id]}"]
+    if record["type"] == "observation":
+        words.append(f"result:{extra['tool_name']}")
+        words.extend(flag for flag in ("is_error", "is_truncated") if extra.get(flag))
+        return " ".join(words)
     words.extend([record["source"], repr(record["message"])])
     for tool_call in record.get("tool_calls", ()):
         subagent_session_id = tool_call.get("extra", {}).get("subagent_session_id")

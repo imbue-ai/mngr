@@ -2718,7 +2718,7 @@ def test_a_prompt_submitted_after_a_cut_last_line_is_logged_on_a_line_of_its_own
 
 def _describe_transcript_event(event: Mapping[str, Any], label_by_id: Mapping[str, str]) -> str:
     """One recorded hook in a line: its session, type and fields, then the transcript size it saw."""
-    detail_names = ("phase", "source", "prompt_id", "subagent_id", "subagent_type", "kind", "native_type")
+    detail_names = ("phase", "source", "prompt_id", "subagent_id", "subagent_type", "tool_name", "kind", "native_type")
     words = [label_by_id.get(event["session_id"], event["session_id"]), event["type"]]
     words.extend(label_by_id.get(event[name], event[name]) for name in detail_names if event.get(name))
     return " ".join([*words, f"@{event['transcript_size']}"])
@@ -2739,6 +2739,7 @@ def test_the_hooks_that_bound_a_root_session_s_turns_are_recorded_with_the_size_
         "R user_prompt p1 @0",
         "R turn_end p1 COMPLETED end_turn @217",
         "R user_prompt p2 @217",
+        "R tool_result run_terminal_command @551",
         "R turn_end p2 COMPLETED end_turn @659",
         "R session_end @659",
     ]
@@ -2773,12 +2774,88 @@ def test_a_subagent_s_start_is_recorded_for_its_parent_and_the_subagent_s_own_ho
     assert [_describe_transcript_event(event, fixture.label_by_id) for event in events] == [
         "R session_start new @0",
         "R user_prompt p1 @0",
+        "R tool_result spawn_subagent @0",
         "R subagent_start C1 general-purpose @0",
         "R turn_end p1 COMPLETED end_turn @0",
         "R turn_end wake-C1 COMPLETED end_turn @0",
         "R session_end @0",
     ]
-    assert events[2]["description"] == "stub subagent bg"
+
+
+def test_a_tool_s_result_is_recorded_with_its_call_id_and_how_long_it_took(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("tool")
+    target = _make_target(temp_host_dir)
+    post_tool_use = _payload_of(fixture, "R post_tool_use run_terminal_command")
+
+    _replay(target, fixture, fixture.steps)
+
+    (tool_result,) = [event for event in _transcript_events(target) if event["type"] == "tool_result"]
+    assert {name: value for name, value in tool_result.items() if name not in ("timestamp", "transcript_size")} == {
+        "type": "tool_result",
+        "session_id": _id_of(fixture, "R"),
+        "tool_use_id": "call_stub_2",
+        "tool_name": "run_terminal_command",
+        "result": post_tool_use["toolResult"],
+        "is_truncated": False,
+        "duration_ms": post_tool_use["durationMs"],
+    }
+    assert _TIMESTAMP_PATTERN.match(tool_result["timestamp"])
+
+
+def test_a_failed_tool_is_recorded_with_grok_s_error(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("tool")
+    target = _make_target(temp_host_dir)
+    post_tool_use = _payload_of(fixture, "R post_tool_use run_terminal_command")
+    error = "Invalid arguments:\ncommand: Invalid input: expected string, received undefined"
+    post_tool_use_failure = {
+        **_without_keys(post_tool_use, ("toolResult", "tool_response", "toolResultTruncated", "isBackgrounded")),
+        "hookEventName": "post_tool_use_failure",
+        "hook_event_name": "PostToolUseFailure",
+        "error": error,
+        "isInterrupt": False,
+        "is_interrupt": False,
+        "durationMs": 1,
+        "duration_ms": 1,
+    }
+
+    _replay(target, fixture, [*_steps_through(fixture, "R user_prompt_submit p1"), _hook_step(post_tool_use_failure)])
+
+    (tool_result,) = [event for event in _transcript_events(target) if event["type"] == "tool_result"]
+    assert (tool_result["result"], tool_result["is_error"], tool_result["duration_ms"]) == (error, True, 1)
+    assert "is_truncated" not in tool_result
+
+
+def test_a_subagent_s_tool_result_is_recorded_for_its_parent_and_names_the_subagent(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    child_id = _id_of(fixture, "C1")
+    child_tool_result = {
+        **_as_subagent_payload(_payload_of(fixture, "R post_tool_use spawn_subagent"), child_id),
+        "toolName": "run_terminal_command",
+        "toolUseId": "call_stub_9",
+        "toolResult": "exit: 0\nhi\n",
+    }
+
+    _replay(target, fixture, [*_steps_through(fixture, "R subagent_start C1"), _hook_step(child_tool_result)])
+
+    (tool_result,) = [event for event in _transcript_events(target) if "subagent_session_id" in event]
+    assert (tool_result["session_id"], tool_result["subagent_session_id"], tool_result["tool_use_id"]) == (
+        _id_of(fixture, "R"),
+        child_id,
+        "call_stub_9",
+    )
+
+
+def test_a_tool_result_that_names_no_call_is_not_recorded(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("tool")
+    target = _make_target(temp_host_dir)
+    post_tool_use = _without_keys(
+        _payload_of(fixture, "R post_tool_use run_terminal_command"), ("toolUseId", "tool_use_id")
+    )
+
+    _replay(target, fixture, [*_steps_through(fixture, "R user_prompt_submit p1"), _hook_step(post_tool_use)])
+
+    assert [event["type"] for event in _transcript_events(target)] == ["session_start", "user_prompt"]
 
 
 def test_compaction_hooks_are_recorded_with_their_phase_and_what_started_the_compaction(
