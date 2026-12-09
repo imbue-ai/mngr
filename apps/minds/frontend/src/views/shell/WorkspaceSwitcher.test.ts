@@ -583,7 +583,11 @@ describe("the workspace menu's shortcut hint", () => {
 
     const hint = required(document.querySelector("#workspace-switcher-shortcut") ?? undefined);
     expect(hint.textContent).toBe("⌘K");
+    // Beside the field in its frame, not laid over it, so typed text stops short of it by the frame's own gap.
     expect(hint.parentElement).toBe(searchField().parentElement);
+    expect(searchField().nextElementSibling).toBe(hint);
+    expect(hint.classList.contains("absolute")).toBe(false);
+    expect(searchField().className).not.toMatch(/\bpr-/);
   });
 
   it("shows nothing while the shortcut is off", async () => {
@@ -1153,9 +1157,20 @@ describe("where the workspace menu hangs", () => {
     // Square where it meets the raised button.
     expect(menu.classList.contains("rounded-tl-none")).toBe(true);
     expect(menu.classList.contains("!rounded-tl-lg")).toBe(false);
+    // Its right edge lines up with the button's square one, so that corner is square too.
+    expect(menu.classList.contains("rounded-tr-none")).toBe(true);
     const raised = required(document.querySelector<HTMLElement>("#workspace-switcher-btn-raised") ?? undefined);
     expect(raised.getAttribute("aria-selected")).toBe("true");
     expect(raised.style.left).toBe("210px");
+  });
+
+  it("keeps its round top-right corner where it is wider than a narrow button", async () => {
+    placeMeasuredElement("workspace-switcher-btn", { left: 210, top: 8, width: 140, height: 28 });
+    const menu = await openMenu(makeShell(EVERYTHING, ALPHA.id));
+
+    expect(menu.style.width).toBe("260px");
+    expect(menu.classList.contains("rounded-tl-none")).toBe(true);
+    expect(menu.classList.contains("rounded-tr-none")).toBe(false);
   });
 
   it("hangs from the left edge of the page crumb, with no raised tab, where the bar shows no workspace button", async () => {
@@ -1167,6 +1182,7 @@ describe("where the workspace menu hangs", () => {
     expect(menu.style.width).toBe("260px");
     // With no button to join, every corner is round.
     expect(menu.classList.contains("!rounded-tl-lg")).toBe(true);
+    expect(menu.classList.contains("rounded-tr-none")).toBe(false);
     expect(document.querySelector("#workspace-switcher-btn-raised")).toBeNull();
   });
 });

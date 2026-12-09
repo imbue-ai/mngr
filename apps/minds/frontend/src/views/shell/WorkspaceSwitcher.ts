@@ -25,6 +25,7 @@ import {
   MENU_CLASS,
   MENU_ROW_CLASS,
   MenuHighlight,
+  isMenuFlushWithAnchor,
   menuActionRow,
   menuCurrentCheck,
   menuDivider,
@@ -326,55 +327,65 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
               role: "menu",
               "aria-label": "Workspaces",
               style: menuStyle(hasButton ? WORKSPACE_BUTTON_ID : PAGE_CRUMB_ID),
-              // With no button to join, every corner is round.
-              class: MENU_CLASS + (hasButton ? "" : " !rounded-tl-lg"),
+              // With no button to join, every corner is round; flush with a wide one, the top-right is square too.
+              class:
+                MENU_CLASS +
+                (!hasButton ? " !rounded-tl-lg" : isMenuFlushWithAnchor(WORKSPACE_BUTTON_ID) ? " rounded-tr-none" : ""),
               // The arrow keys' row stays in view in a menu that scrolls.
               onupdate: ({ dom }: m.VnodeDOM) =>
                 dom.querySelector("[data-highlighted]")?.scrollIntoView({ block: "nearest" }),
             },
             [
-              m("div", { class: "relative flex items-center p-1" }, [
-                shortcutLabel === null
-                  ? null
-                  : m(
-                      "kbd",
-                      {
-                        id: "workspace-switcher-shortcut",
-                        "aria-hidden": "true",
-                        class:
-                          "pointer-events-none absolute right-3 rounded border border-subtle bg-fill-subtle px-1 font-sans type-helper text-tertiary",
-                      },
-                      shortcutLabel,
-                    ),
-                m("input#workspace-switcher-search", {
-                  type: "text",
-                  role: "searchbox",
-                  "aria-label": "Search workspaces and apps",
-                  placeholder: "Search workspaces and apps",
-                  autocomplete: "off",
-                  spellcheck: false,
+              // The field's frame is the label's, so the text stops the same gap short of the hint as the hint
+              // stops short of the frame, whatever the hint's width; a click on the hint still lands in the field.
+              m(
+                "label",
+                {
                   class:
-                    "h-8 w-full rounded-md border border-subtle bg-surface-primary pl-2 pr-24 type-helper text-primary " +
-                    "placeholder:text-tertiary outline-none",
-                  value: query,
-                  oncreate: ({ dom }: m.VnodeDOM) => (dom as HTMLInputElement).focus(),
-                  oninput: (event: Event) => {
-                    query = (event.target as HTMLInputElement).value;
-                    highlight.key = null;
-                  },
-                  onkeydown: (event: KeyboardEvent & { redraw?: boolean }) => {
-                    const menu = (event.currentTarget as Element).closest("#workspace-switcher-menu");
-                    if (menu === null) return;
-                    if (highlight.handleKey(event, menu)) return;
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      openFirstMatch(shell, rows);
-                      return;
-                    }
-                    event.redraw = false;
-                  },
-                }),
-              ]),
+                    "m-1 flex h-8 cursor-text items-center gap-2 rounded-md border border-subtle bg-surface-primary px-2",
+                },
+                [
+                  m("input#workspace-switcher-search", {
+                    type: "text",
+                    role: "searchbox",
+                    "aria-label": "Search workspaces and apps",
+                    placeholder: "Search workspaces and apps",
+                    autocomplete: "off",
+                    spellcheck: false,
+                    class:
+                      "min-w-0 flex-1 bg-transparent type-helper text-primary placeholder:text-tertiary outline-none",
+                    value: query,
+                    oncreate: ({ dom }: m.VnodeDOM) => (dom as HTMLInputElement).focus(),
+                    oninput: (event: Event) => {
+                      query = (event.target as HTMLInputElement).value;
+                      highlight.key = null;
+                    },
+                    onkeydown: (event: KeyboardEvent & { redraw?: boolean }) => {
+                      const menu = (event.currentTarget as Element).closest("#workspace-switcher-menu");
+                      if (menu === null) return;
+                      if (highlight.handleKey(event, menu)) return;
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        openFirstMatch(shell, rows);
+                        return;
+                      }
+                      event.redraw = false;
+                    },
+                  }),
+                  shortcutLabel === null
+                    ? null
+                    : m(
+                        "kbd",
+                        {
+                          id: "workspace-switcher-shortcut",
+                          "aria-hidden": "true",
+                          class:
+                            "shrink-0 rounded border border-subtle bg-fill-subtle px-1 font-sans type-helper text-tertiary",
+                        },
+                        shortcutLabel,
+                      ),
+                ],
+              ),
               menuDivider(),
               query.trim() !== "" && !isAnyListed
                 ? m(

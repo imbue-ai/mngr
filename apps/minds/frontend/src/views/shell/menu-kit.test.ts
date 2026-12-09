@@ -17,6 +17,7 @@ import {
   MENU_MIN_WIDTH_PX,
   MENU_ROW_CLASS,
   MenuHighlight,
+  isMenuFlushWithAnchor,
   menuActionRow,
   menuCurrentCheck,
   menuDivider,
@@ -244,6 +245,12 @@ describe("menuStyle", () => {
     expect(menuStyle("the-button")).toBe("left: 132px; top: 36px; width: 310px;");
   });
 
+  it("takes the width of a button within a corner's radius of the least width, rather than stick out past it", () => {
+    placeMeasuredElement("the-button", { left: 132, top: 8, width: 255, height: 28 });
+
+    expect(menuStyle("the-button")).toBe("left: 132px; top: 36px; width: 255px;");
+  });
+
   it("grows to fit its content within the window when asked to, never narrower than the least width", () => {
     placeMeasuredElement("the-button", { left: 132, top: 8, width: 120, height: 28 });
 
@@ -263,6 +270,24 @@ describe("menuStyle", () => {
     placeMeasuredElement("the-button", { left: 0, top: 0, width: 0, height: 0 });
 
     expect(menuStyle("the-button")).toBe("left: 80px; top: var(--titlebar-height); width: 260px;");
+  });
+});
+
+describe("isMenuFlushWithAnchor", () => {
+  it.each([
+    [310, true],
+    [260, true],
+    [255, true],
+    [252, false],
+    [120, false],
+  ])("for a button %ipx wide is %s", (width, isFlush) => {
+    placeMeasuredElement("the-button", { left: 132, top: 8, width, height: 28 });
+
+    expect(isMenuFlushWithAnchor("the-button")).toBe(isFlush);
+  });
+
+  it("does not hold with no button to hang from", () => {
+    expect(isMenuFlushWithAnchor("the-button")).toBe(false);
   });
 });
 

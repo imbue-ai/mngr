@@ -6,7 +6,7 @@
 import m from "mithril";
 import { Icon16 } from "../components/Icon";
 import type { IconName } from "../components/icons";
-import { readAnchorRect } from "./RaisedTitlebarIcons";
+import { type AnchorRect, readAnchorRect } from "./RaisedTitlebarIcons";
 
 export const MENU_MIN_WIDTH_PX = 260;
 
@@ -25,8 +25,22 @@ export function menuCurrentCheck(): m.Children {
   return m(Icon16, { name: "check", extra: "shrink-0 text-secondary" });
 }
 
-/** Where a menu hangs: straight from its button, left edges lined up, and at least as wide as it. `fallbackLeft`
- * is where it goes with no button to hang from. */
+/** The radius of MENU_CLASS's `rounded-lg` corners. */
+const MENU_CORNER_RADIUS_PX = 8;
+
+function flushWidth(rect: AnchorRect | null): number | null {
+  return rect !== null && rect.width > MENU_MIN_WIDTH_PX - MENU_CORNER_RADIUS_PX ? rect.width : null;
+}
+
+/** Whether a menu that `menuStyle` hangs from this button, unfitted, is exactly the button's width. Its top-right
+ * corner then meets the button's square one, so it must be square too. A button nearly MENU_MIN_WIDTH_PX wide
+ * counts: past it, the menu's round corner would stick out by less than its own curve. */
+export function isMenuFlushWithAnchor(anchorId: string): boolean {
+  return flushWidth(readAnchorRect(anchorId)) !== null;
+}
+
+/** Where a menu hangs: straight from its button, left edges lined up, and at least as wide as it (exactly as wide
+ * when `isMenuFlushWithAnchor`). `fallbackLeft` is where it goes with no button to hang from. */
 export function menuStyle(
   anchorId: string,
   options: { isFittedToContent?: boolean; fallbackLeft?: number } = {},
@@ -37,7 +51,7 @@ export function menuStyle(
   const least = Math.max(MENU_MIN_WIDTH_PX, rect?.width ?? 0);
   return options.isFittedToContent === true
     ? `left: ${left}px; top: ${top}; width: max-content; min-width: ${least}px; max-width: calc(100vw - ${left}px - 8px);`
-    : `left: ${left}px; top: ${top}; width: ${least}px;`;
+    : `left: ${left}px; top: ${top}; width: ${flushWidth(rect) ?? least}px;`;
 }
 
 /** A menu's rule: across the whole menu, past its padding, with 8px clear above and below. */
