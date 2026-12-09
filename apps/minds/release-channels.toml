@@ -89,13 +89,13 @@ mac_minimum_system_version = "22.0.0"
 # (below), and then, in a pull request of its own, the template that names it.
 
 [web_channels.stable]
-template_ref = "minds-v0.11.2"
+template_ref = "minds-v0.11.3"
 
 [web_channels.beta]
-template_ref = "minds-v0.11.2"
+template_ref = "minds-v0.11.3"
 
 [web_channels.alpha]
-template_ref = "minds-v0.11.2"
+template_ref = "minds-v0.11.3"
 
 # Which release of the doorway (libs/doorway, the `imbue-doorway` package a
 # workspace's machine runs) each channel serves, and the digests of each
