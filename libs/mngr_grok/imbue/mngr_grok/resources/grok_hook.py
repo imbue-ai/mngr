@@ -19,11 +19,23 @@ the marker does not name ends, and the run it names starts. A marker listed in `
 ``active`` exists iff ``plugin/grok/turns/`` holds a file or ``plugin/grok/subagents/`` holds one not marked
 ``background``; a task a ``Stop`` lists in flight is recorded at ``background_tasks/task-<id>`` instead, as is a task
 a root session's call starts in the background, and a ``task_complete`` notification drops the record of a task whose
-terminal file, ``terminals/<id>.txt``, no longer reads ``running``. Every state change runs under ``fcntl.flock`` on
-``plugin/grok/state.lock``; a recompute that flips ``active``, and a ``task_complete`` that drops a record, each append
-a ``mngr/activity`` event to ``$MNGR_HOST_DIR/events/mngr/activity/events.jsonl``, and a recompute that removes
-``active`` writes ``idle_since``. A root ``Stop{end_turn}``, ``StopFailure`` or ``StopCancelled`` writes how its turn
-ended to ``turn_end`` only when its promptId is the session's turn in flight or, with none in flight, the one on
+terminal file, ``terminals/<id>.txt``, no longer reads ``running``.
+
+Grok follows a background subagent that ends by itself with a run in its parent, and writes that run's marker
+shortly before or after it starts the subagent's ``SessionEnd`` hook. That hook marks a recorded background subagent
+``ended`` and keeps its record when its parent has a turn in flight or ``turn_end`` reads ``COMPLETED``. Each
+``ended`` subagent whose parent has no turn in flight goes, with its record, when a turn ends and at a root
+``Stop{end_turn}``, ``StopFailure`` or ``StopCancelled``; every one goes at a root ``SessionStart`` or ``SessionEnd``.
+The record so outlasts the invocation that turns ``active`` on for the parent's run, and no reader of ``active`` and
+then the records finds neither. Any other ``SessionEnd`` of a subagent, and its ``StopCancelled`` or ``StopFailure``,
+removes it and its record at once.
+
+Every state change runs under ``fcntl.flock`` on ``plugin/grok/state.lock``. A ``mngr/activity`` event is appended to
+``$MNGR_HOST_DIR/events/mngr/activity/events.jsonl`` by a recompute that flips ``active``, by a ``task_complete`` that
+drops a record, by a root ``Stop{end_turn}``, ``StopFailure`` or ``StopCancelled`` that removes an ``ended`` subagent,
+and by a subagent's end that drops its record with no flip of ``active``; a recompute that removes ``active`` writes
+``idle_since``. A root ``Stop{end_turn}``, ``StopFailure`` or ``StopCancelled`` writes how its turn ended to
+``turn_end`` only when its promptId is the session's turn in flight or, with none in flight, the one on
 ``submissions.log``'s last line; a turn starting removes it.
 
 ``permissions_waiting`` holds the session ids grok asked the user about, one per line (empty when a notification named
@@ -36,7 +48,8 @@ Files under ``$MNGR_AGENT_STATE_DIR/plugin/grok``:
 - ``turns/<sessionId>``: ``<promptId>\\n<tail>\\n``, a top-level turn in flight.
 - ``submissions.log``: ``<promptId> <tail>\\n`` per top-level ``UserPromptSubmit``, and per run without one once it
   has ended.
-- ``subagents/<subagentId>``: ``<parent sessionId>\\n``, then ``background\\n`` once a parent ``Stop`` lists it.
+- ``subagents/<subagentId>``: ``<parent sessionId>\\n``, then ``background\\n`` once a parent ``Stop`` lists it,
+  then ``ended\\n`` once its session ended with its record kept.
 - ``stale_runs``: ``<sessionId> <promptId>\\n`` per run marker that outlived its run: the ones ``grok_launch.sh``
   found before it started grok, and the one a root session left at its ``SessionEnd``.
 - ``session_id``, ``roots``: the latest root session, and every root session (one per line).
@@ -86,6 +99,7 @@ from urllib.parse import quote
 NORMALIZED_PROBE_MAX_LENGTH: Final[int] = 60
 AUTO_WAKE_TAIL_MARKER: Final[str] = "<auto-wake>"
 _BACKGROUND_SUBAGENT_MARK: Final[str] = "background"
+_ENDED_SUBAGENT_MARK: Final[str] = "ended"
 SYNC_RUN_FLAG: Final[str] = "--sync-run"
 STATE_LOCK_TIMEOUT_SECONDS: Final[float] = 0.5
 # The --sync-run call does not hold grok up, so it waits longer.
@@ -120,6 +134,8 @@ _STANDARD_STREAM_DESCRIPTORS: Final[tuple[int, ...]] = (1, 2)
 _PERMISSION_NOTIFICATION_TYPES: Final[frozenset[str]] = frozenset({"permission_prompt", "elicitation_dialog"})
 _TASK_COMPLETE_NOTIFICATION_TYPE: Final[str] = "task_complete"
 _END_TURN_REASON: Final[str] = "end_turn"
+_COMPLETED_TURN_END_KIND: Final[str] = "COMPLETED"
+_TURN_END_KIND_TOKEN_PREFIX: Final[str] = "kind:"
 # The hook's name for the tool that starts a subagent.
 SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "spawn_subagent"
 _SUBAGENT_TASK_TYPE: Final[str] = "subagent"
@@ -187,6 +203,10 @@ def _turn_path(state_dir: Path, session_id: str) -> Path:
 
 def _subagent_path(state_dir: Path, subagent_id: str) -> Path:
     return _plugin_dir(state_dir) / _SUBAGENTS_DIRNAME / subagent_id
+
+
+def _session_ids_with_a_turn(state_dir: Path) -> list[str]:
+    return _visible_entry_names(_plugin_dir(state_dir) / _TURNS_DIRNAME)
 
 
 def _run_marker_path(state_dir: Path, session_id: str) -> Path:
@@ -392,6 +412,14 @@ def _write_turn_end(
     return f" turn_end:{kind}"
 
 
+def _read_turn_end_kind(state_dir: Path) -> Optional[str]:
+    """The kind on the ``turn_end`` line, e.g. ``COMPLETED``; None when no turn end is recorded."""
+    for token in (_read_first_line(state_dir / TURN_END_FILENAME) or "").split(" "):
+        if token.startswith(_TURN_END_KIND_TOKEN_PREFIX):
+            return token[len(_TURN_END_KIND_TOKEN_PREFIX) :]
+    return None
+
+
 def _read_transcript_size(state_dir: Path, session_id: str) -> int:
     """The size in bytes of a root session's transcript file; 0 when grok has not written one."""
     transcript_paths = sorted(_plugin_dir(state_dir).glob(TRANSCRIPT_GLOB_FORMAT.format(session_id=session_id)))
@@ -430,7 +458,7 @@ def _record_turn_end(
 
 def _recompute_active_marker(state_dir: Path, host_dir: str, now: datetime) -> str:
     plugin_dir = _plugin_dir(state_dir)
-    turn_ids = _visible_entry_names(plugin_dir / _TURNS_DIRNAME)
+    turn_ids = _session_ids_with_a_turn(state_dir)
     # A background subagent is a recorded task outside any turn, and can hold a dialog after the marker is off.
     has_work = bool(turn_ids or _foreground_subagent_ids(state_dir))
     can_hold_a_dialog = bool(turn_ids or _visible_entry_names(plugin_dir / _SUBAGENTS_DIRNAME))
@@ -518,7 +546,9 @@ def _sync_run_marker(state_dir: Path, host_dir: str, session_id: str, now: datet
     changes = []
     if recorded_prompt_id is not None:
         _end_turn(state_dir, session_id)
-        changes.append(f"turn-ended={recorded_prompt_id}")
+        # Ahead of the recompute, so no probe sees the marker off before the records go.
+        ended_outcome = _remove_ended_subagents(state_dir, _session_ids_with_a_turn(state_dir))
+        changes.append(f"turn-ended={recorded_prompt_id}" + ended_outcome)
     if marker_prompt_id is not None:
         _start_turn(state_dir, session_id, marker_prompt_id, _read_submitted_tail(state_dir, marker_prompt_id))
         changes.append(f"turn-started={marker_prompt_id}")
@@ -544,8 +574,9 @@ def _end_root_session(state_dir: Path, host_dir: str, session_id: str, now: date
     if left_prompt_id is not None:
         _append_line(_plugin_dir(state_dir) / STALE_RUNS_FILENAME, f"{session_id} {left_prompt_id}")
     removed_subagent_count = _remove_subagents_of_parent(state_dir, session_id)
+    _remove_ended_subagents(state_dir, ())
     # The records this session wrote name tasks inside it.
-    _clear_background_task_records(state_dir)
+    _clear_background_task_records(state_dir, ())
     _clear_session_permission_waiting(state_dir, session_id)
     outcome = f"root:end turn-removed={str(is_turn_removed).lower()} subagents-removed={removed_subagent_count}"
     return outcome + _recompute_active_marker(state_dir, host_dir, now)
@@ -567,9 +598,9 @@ def _record_name_of(task_id: str) -> str:
     return BACKGROUND_TASK_NAME_PREFIX + _RECORD_NAME_DISALLOWED_PATTERN.sub("_", task_id)
 
 
-def _drop_background_task_record(state_dir: Path, task_id: str) -> None:
-    """Remove the record of a task that has ended."""
-    _remove_file(_record_dir(state_dir) / _record_name_of(task_id))
+def _drop_background_task_record(state_dir: Path, task_id: str) -> bool:
+    """Remove the record of a task that has ended; whether there was one."""
+    return _remove_file(_record_dir(state_dir) / _record_name_of(task_id))
 
 
 def _in_flight_tasks(background_tasks: Sequence[Any]) -> list[dict[str, Any]]:
@@ -591,18 +622,19 @@ def _record_line_of(task: Mapping[str, Any], seen_at: int) -> str:
     return _with_native_type(line, task_type)
 
 
-def _clear_background_task_records(state_dir: Path) -> str:
-    """Drop every record under this writer's own prefix."""
+def _clear_background_task_records(state_dir: Path, kept_record_names: Sequence[str]) -> str:
+    """Drop every record under this writer's own prefix but ``kept_record_names``."""
     record_dir = _record_dir(state_dir)
     for record_name in _visible_entry_names(record_dir):
-        if record_name.startswith(BACKGROUND_TASK_NAME_PREFIX):
+        if record_name.startswith(BACKGROUND_TASK_NAME_PREFIX) and record_name not in kept_record_names:
             _remove_file(record_dir / record_name)
     return " background_tasks=0"
 
 
 def _write_background_task_records(state_dir: Path, background_tasks: Sequence[Any], now: datetime) -> str:
-    """Rewrite this writer's whole record set, one per in-flight task, each seen now."""
-    cleared_outcome = _clear_background_task_records(state_dir)
+    """Rewrite this writer's record set but the ended subagents' records, one per in-flight task, each seen now."""
+    ended_record_names = [_record_name_of(subagent_id) for subagent_id in _ended_subagent_ids(state_dir)]
+    cleared_outcome = _clear_background_task_records(state_dir, ended_record_names)
     tasks = _in_flight_tasks(background_tasks)
     if not tasks:
         return cleared_outcome
@@ -669,13 +701,13 @@ def _drop_ended_background_task_records(state_dir: Path, host_dir: str, now: dat
 
 
 def _reconcile_subagents_with_snapshot(state_dir: Path, parent_id: str, running_subagent_ids: frozenset[str]) -> str:
-    """Drop the parent's subagents absent from its Stop snapshot and mark the listed ones as background work."""
+    """Drop the parent's running subagents absent from its Stop snapshot and mark the listed ones as background work."""
     pruned_count = 0
     marked_count = 0
     for subagent_id in _visible_entry_names(_plugin_dir(state_dir) / _SUBAGENTS_DIRNAME):
         subagent_path = _subagent_path(state_dir, subagent_id)
         lines = _read_lines(subagent_path)
-        if not lines or lines[0] != parent_id:
+        if not lines or lines[0] != parent_id or _ENDED_SUBAGENT_MARK in lines[1:]:
             continue
         if subagent_id not in running_subagent_ids:
             _remove_file(subagent_path)
@@ -704,7 +736,8 @@ def _handle_session_start(state_dir: Path, host_dir: str, payload: Mapping[str, 
         state_dir, session_id, "session_start", {"source": _payload_field_text(payload, "source")}, now
     )
     # The tasks these stood for were processes the restart killed.
-    record_outcome = _clear_background_task_records(state_dir)
+    _remove_ended_subagents(state_dir, ())
+    record_outcome = _clear_background_task_records(state_dir, ())
     return ("root:new" if is_new_root else "root:known") + record_outcome
 
 
@@ -739,50 +772,113 @@ def _handle_stop(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now
     reconcile_outcome = _reconcile_subagents_with_snapshot(
         state_dir, session_id, _running_subagent_ids(background_tasks)
     )
+    ended_outcome = _remove_ended_subagents(state_dir, _session_ids_with_a_turn(state_dir))
     # Ahead of the recompute, so no probe sees the marker off before the records land.
     record_outcome = _write_background_task_records(state_dir, background_tasks, now)
     prompt_id = _payload_prompt_id(payload)
     turn_end_outcome = (
-        "" if prompt_id is None else _record_turn_end(state_dir, session_id, prompt_id, "COMPLETED", reason, "", now)
+        ""
+        if prompt_id is None
+        else _record_turn_end(state_dir, session_id, prompt_id, _COMPLETED_TURN_END_KIND, reason, "", now)
     )
     recompute_outcome = _recompute_active_marker(state_dir, host_dir, now)
-    return f"stop {reconcile_outcome}" + record_outcome + recompute_outcome + turn_end_outcome
+    event_outcome = _append_activity_event(host_dir, now) if ended_outcome else ""
+    outcome = f"stop {reconcile_outcome}" + ended_outcome + record_outcome + recompute_outcome + turn_end_outcome
+    return outcome + event_outcome
 
 
 def _end_subagent(state_dir: Path, host_dir: str, subagent_id: str, now: datetime) -> str:
     is_removed = _remove_file(_subagent_path(state_dir, subagent_id))
-    _drop_background_task_record(state_dir, subagent_id)
+    is_record_dropped = _drop_background_task_record(state_dir, subagent_id)
     _clear_session_permission_waiting(state_dir, subagent_id)
     outcome = "subagent:end" if is_removed else "ignored:unknown-subagent"
-    return outcome + _recompute_active_marker(state_dir, host_dir, now)
+    flip_outcome = _recompute_active_marker(state_dir, host_dir, now)
+    event_outcome = _append_activity_event(host_dir, now) if is_record_dropped and not flip_outcome else ""
+    return outcome + flip_outcome + event_outcome
+
+
+def _ended_subagent_ids(state_dir: Path) -> list[str]:
+    """The subagents whose session ended with their record kept."""
+    return [
+        subagent_id
+        for subagent_id in _visible_entry_names(_plugin_dir(state_dir) / _SUBAGENTS_DIRNAME)
+        if _ENDED_SUBAGENT_MARK in _read_lines(_subagent_path(state_dir, subagent_id))[1:]
+    ]
+
+
+def _remove_ended_subagents(state_dir: Path, kept_parent_ids: Sequence[str]) -> str:
+    """Remove each ended subagent and its record but those of ``kept_parent_ids``; empty when none goes."""
+    removed_count = 0
+    for subagent_id in _ended_subagent_ids(state_dir):
+        subagent_path = _subagent_path(state_dir, subagent_id)
+        if _read_first_line(subagent_path) not in kept_parent_ids:
+            _drop_background_task_record(state_dir, subagent_id)
+            _remove_file(subagent_path)
+            removed_count += 1
+    return f" ended-subagents-removed={removed_count}" if removed_count else ""
+
+
+def _is_followed_by_a_run_in_its_parent(state_dir: Path, subagent_id: str, lines: Sequence[str]) -> bool:
+    """Whether a subagent whose session ended is a recorded background one that no Ctrl+C or failed turn stopped."""
+    if _BACKGROUND_SUBAGENT_MARK not in lines[1:]:
+        return False
+    if not (_record_dir(state_dir) / _record_name_of(subagent_id)).exists():
+        return False
+    return _turn_path(state_dir, lines[0]).exists() or _read_turn_end_kind(state_dir) == _COMPLETED_TURN_END_KIND
+
+
+def _end_subagent_session(state_dir: Path, host_dir: str, subagent_id: str, now: datetime) -> str:
+    """End a subagent at its ``SessionEnd``, keeping its record when grok follows it with a run in its parent."""
+    subagent_path = _subagent_path(state_dir, subagent_id)
+    lines = _read_lines(subagent_path)
+    if not _is_followed_by_a_run_in_its_parent(state_dir, subagent_id, lines):
+        return _end_subagent(state_dir, host_dir, subagent_id, now)
+    _write_text_atomically(subagent_path, f"{lines[0]}\n{_BACKGROUND_SUBAGENT_MARK}\n{_ENDED_SUBAGENT_MARK}\n")
+    _clear_session_permission_waiting(state_dir, subagent_id)
+    return "subagent:awaits-parent-run" + _recompute_active_marker(state_dir, host_dir, now)
+
+
+def _record_root_turn_report(
+    state_dir: Path,
+    host_dir: str,
+    payload: Mapping[str, Any],
+    kind: str,
+    native_type: str,
+    error_details: str,
+    now: datetime,
+) -> str:
+    """Record a root session's ``StopFailure`` or ``StopCancelled``: the ended subagents it removes and its turn end."""
+    session_id = _payload_session_id(payload)
+    prompt_id = _payload_prompt_id(payload)
+    if session_id is None:
+        return "ignored:no-session-id"
+    ended_outcome = _remove_ended_subagents(state_dir, _session_ids_with_a_turn(state_dir))
+    turn_end_outcome = (
+        ""
+        if prompt_id is None
+        else _record_turn_end(state_dir, session_id, prompt_id, kind, native_type, error_details, now)
+    )
+    event_outcome = _append_activity_event(host_dir, now) if ended_outcome else ""
+    report_outcome = "ignored:no-prompt-id" if prompt_id is None else "root-session"
+    return report_outcome + ended_outcome + turn_end_outcome + event_outcome
 
 
 def _handle_stop_failure(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
     """End a failed subagent, or record a failed root turn, which ends with its run marker."""
     session_id = _payload_session_id(payload)
-    prompt_id = _payload_prompt_id(payload)
-    if session_id is None:
-        return "ignored:no-session-id"
-    if _is_subagent_payload(payload):
+    if session_id is not None and _is_subagent_payload(payload):
         return _end_subagent(state_dir, host_dir, session_id, now)
-    if prompt_id is None:
-        return "ignored:no-prompt-id"
     error = _payload_field_text(payload, "error")
     error_details = _payload_field_text(payload, "errorDetails")
-    return "root-session" + _record_turn_end(state_dir, session_id, prompt_id, "FAILED", error, error_details, now)
+    return _record_root_turn_report(state_dir, host_dir, payload, "FAILED", error, error_details, now)
 
 
 def _handle_stop_cancelled(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
     session_id = _payload_session_id(payload)
-    prompt_id = _payload_prompt_id(payload)
-    if session_id is None:
-        return "ignored:no-session-id"
-    if _is_subagent_payload(payload):
+    if session_id is not None and _is_subagent_payload(payload):
         return _end_subagent(state_dir, host_dir, session_id, now)
-    if prompt_id is None:
-        return "ignored:no-prompt-id"
     reason = _payload_field_text(payload, "reason")
-    return "root-session" + _record_turn_end(state_dir, session_id, prompt_id, "INTERRUPTED", reason, "", now)
+    return _record_root_turn_report(state_dir, host_dir, payload, "INTERRUPTED", reason, "", now)
 
 
 def _handle_subagent_start(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
@@ -791,8 +887,11 @@ def _handle_subagent_start(state_dir: Path, host_dir: str, payload: Mapping[str,
     if parent_id is None or subagent_id is None:
         return "ignored:no-session-or-subagent-id"
     subagent_path = _subagent_path(state_dir, subagent_id)
-    if subagent_path.exists():
+    is_ended = subagent_id in _ended_subagent_ids(state_dir)
+    if subagent_path.exists() and not is_ended:
         return "subagent:known" + _recompute_active_marker(state_dir, host_dir, now)
+    if is_ended:
+        _drop_background_task_record(state_dir, subagent_id)
     subagent_fields = {
         "subagent_id": subagent_id,
         "subagent_type": _payload_text(payload, "subagentType", "subagent_type"),
@@ -807,7 +906,7 @@ def _handle_session_end(state_dir: Path, host_dir: str, payload: Mapping[str, An
     if session_id is None:
         return "ignored:no-session-id"
     if _is_subagent_payload(payload):
-        return _end_subagent(state_dir, host_dir, session_id, now)
+        return _end_subagent_session(state_dir, host_dir, session_id, now)
     _append_transcript_event(state_dir, session_id, "session_end", {}, now)
     return _end_root_session(state_dir, host_dir, session_id, now)
 

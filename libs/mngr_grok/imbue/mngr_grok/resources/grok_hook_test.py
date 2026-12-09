@@ -28,6 +28,7 @@ from imbue.mngr.agents.tui_utils import build_normalized_message_probe
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_DIR_NAME
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
+from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.utils.testing import HOSTILE_NATIVE_TYPES
 from imbue.mngr.utils.testing import file_lock_held_by_another_process
@@ -213,6 +214,12 @@ def _file_lines(path: Path) -> list[str]:
     return path.read_text().splitlines()
 
 
+def _describe_subagent_marks(marks: Sequence[str]) -> str:
+    if "ended" in marks:
+        return "(ended)"
+    return "(bg)" if "background" in marks else ""
+
+
 def _describe_marker_state(target: _HookTarget, fixture: _HookFixture) -> str:
     plugin_dir = _plugin_dir(target)
     turns = [
@@ -220,7 +227,7 @@ def _describe_marker_state(target: _HookTarget, fixture: _HookFixture) -> str:
         for name in _visible_names(plugin_dir / "turns")
     ]
     subagents = [
-        _label(name, fixture) + ("(bg)" if "background" in _file_lines(plugin_dir / "subagents" / name)[1:] else "")
+        _label(name, fixture) + _describe_subagent_marks(_file_lines(plugin_dir / "subagents" / name)[1:])
         for name in _visible_names(plugin_dir / "subagents")
     ]
     record_names = [
@@ -420,11 +427,11 @@ _BGSUBAGENT_EXPECTED: Final = (
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "idle subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "idle subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "idle"),
-    ("R run-marker wake-C1", "idle"),
-    ("R --sync-run", "active turns=R:wake-C1"),
-    ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
-    ("R run-marker -", "active turns=R:wake-C1"),
+    ("C1 session_end shutdown", "idle subagents=C1(ended) records=task-C1"),
+    ("R run-marker wake-C1", "idle subagents=C1(ended) records=task-C1"),
+    ("R --sync-run", "active turns=R:wake-C1 subagents=C1(ended) records=task-C1"),
+    ("R stop end_turn wake-C1", "active turns=R:wake-C1 subagents=C1(ended) records=task-C1"),
+    ("R run-marker -", "active turns=R:wake-C1 subagents=C1(ended) records=task-C1"),
     ("R --sync-run", "idle"),
     ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
@@ -446,9 +453,9 @@ _BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R run-marker p2", "idle subagents=C1(bg) records=task-C1"),
     ("R --sync-run", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "active turns=R:p2 subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "active turns=R:p2"),
-    ("R stop end_turn p2", "active turns=R:p2"),
-    ("R run-marker -", "active turns=R:p2"),
+    ("C1 session_end shutdown", "active turns=R:p2 subagents=C1(ended) records=task-C1"),
+    ("R stop end_turn p2", "active turns=R:p2 subagents=C1(ended) records=task-C1"),
+    ("R run-marker -", "active turns=R:p2 subagents=C1(ended) records=task-C1"),
     ("R --sync-run", "idle"),
     ("R run-marker wake-C1", "idle"),
     ("R --sync-run", "active turns=R:wake-C1"),
@@ -819,10 +826,10 @@ _HOOKS_ONLY_BGSUBAGENT_EXPECTED: Final = (
     ("R stop end_turn p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("R run-marker -", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "active turns=R:p1 subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "idle"),
-    ("R run-marker wake-C1", "idle"),
-    ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
-    ("R run-marker -", "active turns=R:wake-C1"),
+    ("C1 session_end shutdown", "idle subagents=C1(ended) records=task-C1"),
+    ("R run-marker wake-C1", "idle subagents=C1(ended) records=task-C1"),
+    ("R stop end_turn wake-C1", "active turns=R:wake-C1 subagents=C1(ended) records=task-C1"),
+    ("R run-marker -", "active turns=R:wake-C1 subagents=C1(ended) records=task-C1"),
     ("R session_end shutdown", "idle"),
     ("R stop shutdown", "idle"),
 )
@@ -840,10 +847,10 @@ _HOOKS_ONLY_BGSUBAGENT_BUSY_ROOT_EXPECTED: Final = (
     ("R user_prompt_submit p2", "idle subagents=C1(bg) records=task-C1"),
     ("R run-marker p2", "idle subagents=C1(bg) records=task-C1"),
     ("C1 subagent_stop C1.p1", "idle subagents=C1(bg) records=task-C1"),
-    ("C1 session_end shutdown", "active turns=R:p2"),
-    ("R stop end_turn p2", "active turns=R:p2"),
-    ("R run-marker -", "active turns=R:p2"),
-    ("R run-marker wake-C1", "active turns=R:p2"),
+    ("C1 session_end shutdown", "active turns=R:p2 subagents=C1(ended) records=task-C1"),
+    ("R stop end_turn p2", "active turns=R:p2 subagents=C1(ended) records=task-C1"),
+    ("R run-marker -", "active turns=R:p2 subagents=C1(ended) records=task-C1"),
+    ("R run-marker wake-C1", "active turns=R:p2 subagents=C1(ended) records=task-C1"),
     ("R stop end_turn wake-C1", "active turns=R:wake-C1"),
     ("R run-marker -", "active turns=R:wake-C1"),
     ("R stop shutdown", "idle"),
@@ -1268,7 +1275,7 @@ def test_stop_snapshot_prunes_a_lost_subagent_and_never_recreates_an_ended_one(t
         "active turns=R:p1 subagents=C1(bg) records=task-C1",
         "active turns=R:p1 subagents=C1(bg) records=task-C1",
         "idle subagents=C1(bg) records=task-C1",
-        "idle",
+        "idle subagents=C1(ended) records=task-C1",
         "idle records=task-C1",
     ]
 
@@ -1573,7 +1580,7 @@ def _steps_leaving_two_background_subagents_running(
     ]
 
 
-def test_background_subagents_ending_leave_their_idle_parent_idle_until_grok_marks_the_wake_run(
+def test_background_subagents_ending_keep_their_records_until_their_parent_s_next_turn_ends(
     temp_host_dir: Path,
 ) -> None:
     fixture = _load_fixture("bgsubagent")
@@ -1585,16 +1592,326 @@ def test_background_subagents_ending_leave_their_idle_parent_idle_until_grok_mar
         _hook_step(_payload_of(fixture, "C1 session_end shutdown")),
         _run_marker_step(root_id, _id_of(fixture, "wake-C1")),
         _hook_step({**_payload_of(fixture, "C1 session_end shutdown"), "sessionId": second_child_id}),
+        _hook_step(_payload_of(fixture, "R stop end_turn wake-C1")),
+        *_turn_end_steps(fixture),
+    ]
+
+    observed = [state for _, state in _replay(target, fixture, steps)]
+
+    both_ended_during_the_wake_turn = (
+        f"active turns=R:wake-C1 subagents=C1(ended),{second_child_id}(ended) records=task-C1,task-{second_child_id}"
+    )
+    assert observed[-7:] == [
+        f"idle subagents=C1(bg),{second_child_id}(bg) records=task-C1,task-{second_child_id}",
+        f"idle subagents=C1(ended),{second_child_id}(bg) records=task-C1,task-{second_child_id}",
+        f"idle subagents=C1(ended),{second_child_id}(bg) records=task-C1,task-{second_child_id}",
+        both_ended_during_the_wake_turn,
+        both_ended_during_the_wake_turn,
+        both_ended_during_the_wake_turn,
+        "idle",
+    ]
+    assert _hook_log_outcomes(target)[-4:] == [
+        "subagent:awaits-parent-run",
+        f"turn-started={_id_of(fixture, 'wake-C1')} active:on subagent:awaits-parent-run",
+        "stop subagents-pruned=0 subagents-marked-background=0 background_tasks=0 turn_end:COMPLETED",
+        f"turn-ended={_id_of(fixture, 'wake-C1')} ended-subagents-removed=2 active:off",
+    ]
+
+
+def _read_lifecycle_state(target: _HookTarget) -> AgentLifecycleState:
+    """The state mngr reads from the agent's files while grok runs and no dialog holds it."""
+    if (target.state_dir / "active").exists():
+        return AgentLifecycleState.RUNNING
+    is_task_recorded = len(read_background_task_records_in(target.state_dir / BACKGROUND_TASK_DIR_NAME)) > 0
+    return AgentLifecycleState.RUNNING_BACKGROUND if is_task_recorded else AgentLifecycleState.WAITING
+
+
+def _with_the_wake_marker_ahead_of_the_subagent_s_end(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The bgsubagent capture's steps with the wake run's marker written before the subagent's SessionEnd hook."""
+    reordered_steps = [dict(step) for step in steps]
+    session_end_index = next(
+        index
+        for index, step in enumerate(reordered_steps)
+        if step["kind"] == "hook"
+        and (step["payload"]["hookEventName"], "subagentType" in step["payload"]) == ("session_end", True)
+    )
+    wake_marker_step = reordered_steps.pop(session_end_index + 1)
+    assert wake_marker_step["kind"] == "run_marker" and wake_marker_step["promptId"] is not None
+    reordered_steps.insert(session_end_index, wake_marker_step)
+    return reordered_steps
+
+
+@pytest.mark.parametrize(
+    "is_wake_marker_written_first",
+    [pytest.param(True, id="marker_first"), pytest.param(False, id="session_end_first")],
+)
+@pytest.mark.parametrize(
+    "is_wake_marker_read_by_the_streamer",
+    [pytest.param(True, id="streamer_reads_the_marker"), pytest.param(False, id="next_hook_reads_the_marker")],
+)
+def test_an_agent_reads_running_background_from_its_subagent_s_turn_to_the_wake_run_in_either_order_of_grok_s_hooks(
+    is_wake_marker_written_first: bool, is_wake_marker_read_by_the_streamer: bool, temp_host_dir: Path
+) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    captured_steps = (
+        _with_the_wake_marker_ahead_of_the_subagent_s_end(fixture.steps)
+        if is_wake_marker_written_first
+        else [dict(step) for step in fixture.steps]
+    )
+    spawning_turn_step_count = len(_steps_through(fixture, "R run-marker -"))
+    steps = [
+        *_with_a_sync_run_after_each_marker_change(captured_steps[:spawning_turn_step_count]),
+        *(
+            _with_a_sync_run_after_each_marker_change(captured_steps[spawning_turn_step_count:])
+            if is_wake_marker_read_by_the_streamer
+            else captured_steps[spawning_turn_step_count:]
+        ),
+    ]
+
+    states: list[AgentLifecycleState] = []
+    for step in steps:
+        _run_step(target, step)
+        state = _read_lifecycle_state(target)
+        if not states or states[-1] != state:
+            states.append(state)
+
+    assert states == [
+        AgentLifecycleState.WAITING,
+        AgentLifecycleState.RUNNING,
+        AgentLifecycleState.RUNNING_BACKGROUND,
+        AgentLifecycleState.RUNNING,
+        AgentLifecycleState.WAITING,
+    ]
+    assert _describe_marker_state(target, fixture) == "idle"
+
+
+def _steps_through_a_background_subagent_s_own_end(fixture: _HookFixture) -> list[dict[str, Any]]:
+    """The bgsubagent capture through the subagent's SessionEnd, the streamer's sync after each marker change."""
+    return _with_a_sync_run_after_each_marker_change(_steps_through(fixture, "C1 session_end shutdown"))
+
+
+def _wake_run_report_steps(fixture: _HookFixture, case: str) -> list[dict[str, Any]]:
+    """The hooks and marker changes of a wake run that ends as ``case`` names, for the bgsubagent capture."""
+    root_id = _id_of(fixture, "R")
+    wake_stop = _payload_of(fixture, "R stop end_turn wake-C1")
+    wake_marker_step = _run_marker_step(root_id, wake_stop["promptId"])
+    wake_marker_steps = [wake_marker_step, _sync_run_step(root_id)]
+    if case == "a_stop_of_a_run_mngr_never_recorded":
+        return [_hook_step(wake_stop)]
+    elif case == "a_stop_cancelled_of_a_run_mngr_never_recorded":
+        return [_hook_step(_stop_cancelled_of(wake_stop))]
+    elif case == "a_stop_failure_of_a_run_mngr_never_recorded":
+        return [_hook_step(_stop_failure_of(wake_stop))]
+    elif case == "a_stop_cancelled_of_a_recorded_run":
+        return [*wake_marker_steps, _run_marker_step(root_id, None), _hook_step(_stop_cancelled_of(wake_stop))]
+    elif case == "a_stop_failure_of_a_recorded_run":
+        return [*wake_marker_steps, _run_marker_step(root_id, None), _hook_step(_stop_failure_of(wake_stop))]
+    elif case == "a_stop_cancelled_that_records_the_run":
+        return [wake_marker_step, _hook_step(_stop_cancelled_of(wake_stop)), *_turn_end_steps(fixture)]
+    elif case == "a_stop_failure_that_records_the_run":
+        return [wake_marker_step, _hook_step(_stop_failure_of(wake_stop)), *_turn_end_steps(fixture)]
+    elif case == "a_recorded_run_cut_with_no_hook":
+        return [*wake_marker_steps, *_turn_end_steps(fixture)]
+    elif case == "the_parent_session_ending":
+        return [_hook_step(_payload_of(fixture, "R session_end shutdown"))]
+    elif case == "another_root_session_ending":
+        other_root_id = f"other-root-{uuid4().hex}"
+        return [_hook_step({**_payload_of(fixture, "R session_end shutdown"), "sessionId": other_root_id})]
+    elif case == "a_root_session_starting":
+        return [_hook_step(_payload_of(fixture, "R session_start new"))]
+    else:
+        raise AssertionError(f"unknown case {case!r}")
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_activity_event_count"),
+    [
+        pytest.param("a_stop_of_a_run_mngr_never_recorded", 1, id="stop_of_an_unrecorded_run"),
+        pytest.param("a_stop_cancelled_of_a_run_mngr_never_recorded", 1, id="stop_cancelled_of_an_unrecorded_run"),
+        pytest.param("a_stop_failure_of_a_run_mngr_never_recorded", 1, id="stop_failure_of_an_unrecorded_run"),
+        pytest.param("a_stop_cancelled_of_a_recorded_run", 2, id="stop_cancelled_of_a_recorded_run"),
+        pytest.param("a_stop_failure_of_a_recorded_run", 2, id="stop_failure_of_a_recorded_run"),
+        pytest.param("a_stop_cancelled_that_records_the_run", 2, id="stop_cancelled_that_records_the_run"),
+        pytest.param("a_stop_failure_that_records_the_run", 2, id="stop_failure_that_records_the_run"),
+        pytest.param("a_recorded_run_cut_with_no_hook", 2, id="recorded_run_cut_with_no_hook"),
+        pytest.param("the_parent_session_ending", 0, id="parent_session_end"),
+        pytest.param("another_root_session_ending", 0, id="another_root_session_end"),
+        pytest.param("a_root_session_starting", 0, id="root_session_start"),
+    ],
+)
+def test_an_ended_background_subagent_s_record_goes_with_each_report_that_ends_the_wait_for_its_parent_s_run(
+    case: str, expected_activity_event_count: int, temp_host_dir: Path
+) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    steps_before = _steps_through_a_background_subagent_s_own_end(fixture)
+    states_before = [state for _, state in _replay(target, fixture, steps_before)]
+    activity_event_count_before = len(_activity_events(target))
+
+    observed = [state for _, state in _replay(target, fixture, _wake_run_report_steps(fixture, case))]
+
+    assert states_before[-1] == "idle subagents=C1(ended) records=task-C1"
+    assert all("subagents=C1(ended) records=task-C1" in state for state in observed[:-1]), observed
+    assert observed[-1] == "idle"
+    assert _visible_names(target.state_dir / BACKGROUND_TASK_DIR_NAME) == []
+    assert _visible_names(_plugin_dir(target) / "subagents") == []
+    assert len(_activity_events(target)) == activity_event_count_before + expected_activity_event_count
+
+
+def test_a_stop_that_still_lists_an_ended_subagent_leaves_its_record_to_go_when_the_turn_ends(
+    temp_host_dir: Path,
+) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    root_id = _id_of(fixture, "R")
+    wake_stop_listing_the_child = {
+        **_payload_of(fixture, "R stop end_turn wake-C1"),
+        "backgroundTasks": _payload_of(fixture, "R stop end_turn p1")["backgroundTasks"],
+    }
+    steps = [
+        *_steps_through_a_background_subagent_s_own_end(fixture),
+        _run_marker_step(root_id, wake_stop_listing_the_child["promptId"]),
+        _hook_step(wake_stop_listing_the_child),
+        *_turn_end_steps(fixture),
     ]
 
     observed = [state for _, state in _replay(target, fixture, steps)]
 
     assert observed[-4:] == [
-        f"idle subagents=C1(bg),{second_child_id}(bg) records=task-C1,task-{second_child_id}",
-        f"idle subagents={second_child_id}(bg) records=task-{second_child_id}",
-        f"idle subagents={second_child_id}(bg) records=task-{second_child_id}",
-        "active turns=R:wake-C1",
+        "idle subagents=C1(ended) records=task-C1",
+        "active turns=R:wake-C1 subagents=C1(ended) records=task-C1",
+        "active turns=R:wake-C1 subagents=C1(ended) records=task-C1",
+        "idle",
     ]
+
+
+def test_a_background_subagent_a_ctrl_c_stops_goes_with_its_own_stop_cancelled(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("bgsubagent_busy_root")
+    target = _make_target(temp_host_dir)
+    root_id = _id_of(fixture, "R")
+    child_session_end = _payload_of(fixture, "C1 session_end shutdown")
+    child_stop_cancelled = {
+        **child_session_end,
+        "hookEventName": "stop_cancelled",
+        "hook_event_name": "StopCancelled",
+        "promptId": _id_of(fixture, "C1.p1"),
+        "reason": "unknown",
+    }
+    steps = [
+        *_with_a_sync_run_after_each_marker_change(_steps_through(fixture, "R run-marker p2")),
+        _run_marker_step(root_id, None),
+        _hook_step(child_stop_cancelled),
+        _hook_step(_stop_cancelled_of(_payload_of(fixture, "R stop end_turn p2"))),
+        _hook_step(child_session_end),
+    ]
+
+    observed = [state for _, state in _replay(target, fixture, steps)]
+
+    assert observed[-5:] == [
+        "active turns=R:p2 subagents=C1(bg) records=task-C1",
+        "active turns=R:p2 subagents=C1(bg) records=task-C1",
+        "idle",
+        "idle",
+        "idle",
+    ]
+    assert _hook_log_outcomes(target)[-3:] == [
+        f"turn-ended={_id_of(fixture, 'p2')} active:off subagent:end",
+        "root-session turn_end:INTERRUPTED",
+        "ignored:unknown-subagent",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("is_parent_report_first", "expected_states"),
+    [
+        pytest.param(True, ["idle subagents=C1(bg) records=task-C1", "idle"], id="parent_stop_cancelled_first"),
+        pytest.param(False, ["idle subagents=C1(ended) records=task-C1", "idle"], id="subagent_session_end_first"),
+    ],
+)
+def test_a_background_subagent_stopped_by_a_ctrl_c_in_its_spawning_turn_s_stop_hook_leaves_the_agent_idle(
+    is_parent_report_first: bool, expected_states: Sequence[str], temp_host_dir: Path
+) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    parent_stop_cancelled = _hook_step(_stop_cancelled_of(_payload_of(fixture, "R stop end_turn p1")))
+    child_session_end = _hook_step(_payload_of(fixture, "C1 session_end shutdown"))
+    cancel_steps = [parent_stop_cancelled, child_session_end]
+    steps = [
+        *_with_a_sync_run_after_each_marker_change(_steps_through(fixture, "R stop end_turn p1")),
+        _run_marker_step(_id_of(fixture, "R"), None),
+        *(cancel_steps if is_parent_report_first else reversed(cancel_steps)),
+    ]
+    activity_event_count_before = len(_activity_events(target))
+
+    observed = [state for _, state in _replay(target, fixture, steps)]
+
+    assert observed[-2:] == list(expected_states)
+    assert _turn_end_word(target) == "INTERRUPTED/user_interrupt"
+    # The turn's start, its end, and the record's removal, which flips nothing.
+    assert len(_activity_events(target)) == activity_event_count_before + 3
+
+
+def _hookless_run_steps(fixture: _HookFixture, prompt_id: str) -> list[dict[str, Any]]:
+    """A run of the root session that grok reports with no hook, such as a `/compact`, seen by the streamer."""
+    root_id = _id_of(fixture, "R")
+    return [_run_marker_step(root_id, prompt_id), _sync_run_step(root_id), *_turn_end_steps(fixture)]
+
+
+@pytest.mark.parametrize("is_parent_run_failed", [pytest.param(False, id="hookless"), pytest.param(True, id="failed")])
+def test_a_background_subagent_that_ends_after_a_parent_run_with_no_completed_stop_goes_at_once(
+    is_parent_run_failed: bool, temp_host_dir: Path
+) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    later_prompt_id = f"later-run-{uuid4().hex}"
+    later_run_failure = _stop_failure_of({**_payload_of(fixture, "R stop end_turn p1"), "promptId": later_prompt_id})
+    steps = [
+        *_with_a_sync_run_after_each_marker_change(_steps_through(fixture, "R run-marker -")),
+        *_hookless_run_steps(fixture, later_prompt_id),
+        *([_hook_step(later_run_failure)] if is_parent_run_failed else []),
+        _hook_step(_payload_of(fixture, "C1 session_end shutdown")),
+    ]
+
+    observed = [state for _, state in _replay(target, fixture, steps)]
+
+    assert observed[-2:] == ["idle subagents=C1(bg) records=task-C1", "idle"]
+    assert _turn_end_word(target) == ("FAILED/unknown" if is_parent_run_failed else "-")
+    assert _hook_log_outcomes(target)[-1] == "subagent:end"
+
+
+def test_a_background_subagent_whose_record_a_session_start_dropped_goes_at_its_end(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    steps = [
+        *_with_a_sync_run_after_each_marker_change(_steps_through(fixture, "R run-marker -")),
+        _hook_step(_payload_of(fixture, "R session_start new")),
+        _hook_step(_payload_of(fixture, "C1 session_end shutdown")),
+    ]
+
+    observed = [state for _, state in _replay(target, fixture, steps)]
+
+    assert observed[-3:] == ["idle subagents=C1(bg) records=task-C1", "idle subagents=C1(bg)", "idle"]
+
+
+def test_a_subagent_start_for_an_ended_subagent_records_it_running_again(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("bgsubagent")
+    target = _make_target(temp_host_dir)
+    root_id = _id_of(fixture, "R")
+    steps = [
+        *_steps_through_a_background_subagent_s_own_end(fixture),
+        _run_marker_step(root_id, _id_of(fixture, "wake-C1")),
+        _hook_step(_payload_of(fixture, "R subagent_start C1")),
+    ]
+
+    observed = [state for _, state in _replay(target, fixture, steps)]
+
+    assert observed[-3:] == [
+        "idle subagents=C1(ended) records=task-C1",
+        "idle subagents=C1(ended) records=task-C1",
+        "active turns=R:wake-C1 subagents=C1",
+    ]
+    assert _hook_log_outcomes(target)[-1].split(" ")[-1] == "subagent:start"
 
 
 def test_stop_snapshot_leaves_the_subagents_of_other_sessions_alone(temp_host_dir: Path) -> None:
@@ -1712,15 +2029,18 @@ def test_a_permission_dialog_of_each_session_is_cleared_by_that_session(temp_hos
 
 
 @pytest.mark.parametrize(
-    ("ending_event_name", "ending_event_pascal_case_name"),
+    ("ending_event_name", "ending_event_pascal_case_name", "expected_ended_subagent_words"),
     [
-        pytest.param("session_end", "SessionEnd", id="session_end"),
-        pytest.param("stop_cancelled", "StopCancelled", id="stop_cancelled"),
-        pytest.param("stop_failure", "StopFailure", id="stop_failure"),
+        pytest.param("session_end", "SessionEnd", ("C1(ended),", "task-C1,"), id="session_end"),
+        pytest.param("stop_cancelled", "StopCancelled", ("", ""), id="stop_cancelled"),
+        pytest.param("stop_failure", "StopFailure", ("", ""), id="stop_failure"),
     ],
 )
 def test_a_subagent_ending_clears_its_own_permission_dialog_while_other_work_runs(
-    ending_event_name: str, ending_event_pascal_case_name: str, temp_host_dir: Path
+    ending_event_name: str,
+    ending_event_pascal_case_name: str,
+    expected_ended_subagent_words: tuple[str, str],
+    temp_host_dir: Path,
 ) -> None:
     fixture = _load_fixture("bgsubagent")
     target = _make_target(temp_host_dir)
@@ -1740,9 +2060,10 @@ def test_a_subagent_ending_clears_its_own_permission_dialog_while_other_work_run
 
     observed = [state for _, state in _replay(target, fixture, steps)]
 
+    ended_subagent_word, ended_record_word = expected_ended_subagent_words
     assert observed[-2:] == [
         f"idle subagents=C1(bg),{second_child_id}(bg) records=task-C1,task-{second_child_id} permissions-waiting",
-        f"idle subagents={second_child_id}(bg) records=task-{second_child_id}",
+        f"idle subagents={ended_subagent_word}{second_child_id}(bg) records={ended_record_word}task-{second_child_id}",
     ]
 
 
