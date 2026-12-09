@@ -200,7 +200,7 @@ _CANCEL_SETTLE_POLL_INTERVAL_SECONDS: Final[float] = 0.1
 # A Ctrl chord as tmux names it: `C-c`, `C-Enter`, `^c`.
 _CTRL_CHORD_RE: Final[re.Pattern[str]] = re.compile(r"\A(?:C-|\^)(?P<key>[^ ]+)\Z", re.IGNORECASE)
 _INTERRUPT_CTRL_KEY: Final[str] = "c"
-_QUIT_CTRL_KEY: Final[str] = "q"
+_QUIT_CTRL_KEYS: Final[frozenset[str]] = frozenset({"q", "d"})
 # Shift+Tab as tmux names it (lowercased).
 _MODE_CYCLE_KEYS: Final[frozenset[str]] = frozenset({"btab", "s-tab"})
 # Enter as tmux names it (lowercased); `C-m` is Enter's control code.
@@ -229,6 +229,10 @@ _PANE_LABEL: Final[str] = "pane:"
 
 # Grok's slash commands that switch the model or reasoning effort.
 _MODEL_SWITCH_COMMANDS: Final[frozenset[str]] = frozenset({"/model", "/m", "/effort"})
+# Grok's slash commands that switch its input or layout, and `/settings` with its aliases; grok takes any letter case.
+_INPUT_MODE_COMMANDS: Final[frozenset[str]] = frozenset(
+    {"/multiline", "/ml", "/compact-mode", "/minimal", "/vim-mode", "/settings", "/config", "/preferences", "/prefs"}
+)
 
 # The record separators the agent-definition listing puts before each file's path and before its content.
 _DEFINITION_PATH_SEPARATOR: Final[str] = "\x1e"
@@ -355,6 +359,19 @@ class GrokKeyRefusedError(SendMessageError):
     def __init__(self, agent_name: str, key: str, refusal_reason: str) -> None:
         self.key = key
         super().__init__(agent_name, f"refused to press {key}: {refusal_reason}", SendFailureKind.INPUT_BLOCKED)
+
+
+class GrokCommandRefusedError(SendMessageError):
+    """Raised when a message is a grok command that switches grok's input or layout, or opens its settings."""
+
+    def __init__(self, agent_name: str, command: str) -> None:
+        self.command = command
+        super().__init__(
+            agent_name,
+            f"refused to send {command}: mngr cannot drive grok in the mode it switches to; run it from `mngr connect`, "
+            "and switch the mode back off before mngr sends again",
+            SendFailureKind.INPUT_BLOCKED,
+        )
 
 
 class GrokCancelUnsettledError(SendMessageError):
@@ -507,6 +524,16 @@ def is_model_switch_command(message: str) -> bool:
 
 
 @pure
+def find_input_mode_command(message: str) -> str | None:
+    """The command a message sends when it is one of grok's that switch its input or layout or open its settings.
+
+    `  /ML` -> "/ML", `/vim-mode nav` -> "/vim-mode", `/model` -> None.
+    """
+    words = message.split(maxsplit=1)
+    return words[0] if len(words) > 0 and words[0].lower() in _INPUT_MODE_COMMANDS else None
+
+
+@pure
 def _build_permission_wait_capture_command(marker_path: Path, pane_capture_command: str) -> str:
     """A host command printing the pane while `marker_path` exists (nothing if the capture fails), failing otherwise."""
     return (
@@ -579,8 +606,8 @@ def find_grok_key_refusal(key: str, pane_content: str, is_cancellable_turn_in_fl
             "Shift+Tab cycles grok's permission mode, which can turn always-approve on and save it to the agent's "
             "config"
         )
-    if ctrl_key == _QUIT_CTRL_KEY:
-        return "Ctrl+Q quits grok (at its second press); `mngr stop` stops the agent"
+    if ctrl_key in _QUIT_CTRL_KEYS:
+        return f"Ctrl+{ctrl_key.upper()} quits grok (at its second press); `mngr stop` stops the agent"
     gate_screen = detect_gate_screen(pane_content)
     gate_refusal = None if gate_screen is None else _find_gate_screen_key_refusal(gate_screen, key, pane_content)
     if gate_refusal is not None:
@@ -883,6 +910,12 @@ class GrokAgent(
             "grok agent {} is not ready; pane content:\n{}", self.name, self._capture_pane_content(target_arg)
         )
         raise AgentStartError(str(self.name), f"{reason} (the pane content is in the log)")
+
+    def _send_message_holding_lock(self, message: str) -> None:
+        input_mode_command = find_input_mode_command(message)
+        if input_mode_command is not None:
+            raise GrokCommandRefusedError(str(self.name), input_mode_command)
+        super()._send_message_holding_lock(message)
 
     def _preflight_send_message(self, tmux_target: TmuxWindowTarget | str) -> str | None:
         pane_content = self._capture_pane_content(tmux_target)

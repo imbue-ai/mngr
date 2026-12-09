@@ -128,6 +128,7 @@ Timing:
 - **During a turn**, `/compact` is queued and compacts once the turn ends; `/model` switches the model at once, for the rest of that turn too.
 - **Enter** is pressed again only while grok's footer shows the text still in the composer.
 - **Other screens.** mngr types only into the session composer. On the login, folder-trust, consent or paywall screen, or a permission card, `mngr create` and `mngr message` fail with an error that names the screen and how to clear it. A create that fails this way removes a new agent and keeps one it updates (`--reuse --update`).
+- **Refused commands.** `mngr message` refuses `/multiline` (`/ml`), `/compact-mode`, `/minimal`, `/vim-mode` and `/settings` (`/config`, `/preferences`, `/prefs`), in any letter case: mngr cannot drive grok in the mode they switch to. Run them from `mngr connect`, and switch the mode back off before mngr sends again.
 - **Usage limit.** When the last turn since mngr started the agent failed with `rate_limit` (`turn_end` `FAILED`) and grok shows no composer, as on its usage-limit card, `mngr message` fails at once. Once the composer is back, messages are sent again.
 
 ### Keys
@@ -135,7 +136,7 @@ Timing:
 mngr refuses to press:
 
 - **Shift+Tab**: it cycles grok's mode, and grok saves the permission mode it lands on, always-approve included, to the agent's `config.toml`.
-- **Ctrl+Q**: it quits grok. `mngr stop` stops the agent.
+- **Ctrl+Q** and **Ctrl+D**: two presses quit grok. `mngr stop` stops the agent.
 - **Enter on a permission card** while its always-approve option is selected.
 - **Any key on the login, folder-trust, consent or paywall screen.**
 - **Ctrl+C**, unless it cancels a running top-level turn: a turn is in flight (a background subagent does not count), and a fresh look at the pane shows an empty composer and no `press again to quit`.

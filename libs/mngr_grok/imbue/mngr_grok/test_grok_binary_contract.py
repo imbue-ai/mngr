@@ -99,6 +99,7 @@ from imbue.mngr_grok.grok_sessions import find_local_session_dir
 from imbue.mngr_grok.grok_sessions import list_local_root_session_dirs
 from imbue.mngr_grok.plugin import GrokAgent
 from imbue.mngr_grok.plugin import GrokAgentConfig
+from imbue.mngr_grok.plugin import GrokCommandRefusedError
 from imbue.mngr_grok.plugin import GrokInputBlockedError
 from imbue.mngr_grok.plugin import GrokKeyRefusedError
 from imbue.mngr_grok.resources import common_transcript_convert
@@ -261,6 +262,8 @@ _OUTRANKING_GROK_ENVIRONMENT: Final[Mapping[str, str]] = {
     "GROK_SEND_FEEDBACK_TOOL": "1",
     "AGENT_CLI_EXIT_ON_COMPLETION": "true",
 }
+# The end of the composer's bottom border in grok's multiline mode: `╰──── Stub · ask ─multiline ─╯`.
+_MULTILINE_BORDER_END: Final[str] = "─multiline ─╯"
 
 
 def _build_hermetic_stub_grok_config(
@@ -773,29 +776,37 @@ def _press_enter(agent: GrokAgent) -> None:
     _send_tmux_keys(agent, "Enter")
 
 
-def _wait_for_footer_first_hint(agent: GrokAgent, expected_hint: str) -> str:
-    """Wait until the footer's first hint reads `expected_hint`, and return that pane."""
+def _wait_for_pane_matching(
+    agent: GrokAgent,
+    predicate: Callable[[str], bool],
+    description: str,
+    timeout_seconds: float = _TURN_TIMEOUT_SECONDS,
+) -> str:
+    """Wait until the agent's pane meets `predicate`, and return that pane."""
     panes: list[str] = []
 
-    def is_expected_hint_shown() -> bool:
+    def is_matching() -> bool:
         panes.append(capture_tmux_pane_contents(agent.tmux_target))
-        return _footer_first_hint(panes[-1]) == expected_hint
+        return predicate(panes[-1])
 
-    is_shown = poll_until(is_expected_hint_shown, timeout=15.0, poll_interval=0.2)
-    assert is_shown, f"the footer never started with {expected_hint!r}; last pane:\n{panes[-1] if panes else ''}"
+    is_matched = poll_until(is_matching, timeout=timeout_seconds, poll_interval=0.2)
+    assert is_matched, f"the pane never showed {description}; last pane:\n{panes[-1] if panes else ''}"
     return panes[-1]
+
+
+def _wait_for_footer_first_hint(agent: GrokAgent, expected_hint: str) -> str:
+    """Wait until the footer's first hint reads `expected_hint`, and return that pane."""
+    return _wait_for_pane_matching(
+        agent,
+        lambda pane: _footer_first_hint(pane) == expected_hint,
+        f"a footer starting with {expected_hint!r}",
+        timeout_seconds=15.0,
+    )
 
 
 def _wait_for_pane_words(agent: GrokAgent, words: str) -> None:
     """Wait until the pane shows `words`, however the pane wraps them."""
-    panes: list[str] = []
-
-    def is_shown() -> bool:
-        panes.append(capture_tmux_pane_contents(agent.tmux_target))
-        return words in " ".join(panes[-1].split())
-
-    is_found = poll_until(is_shown, timeout=15.0, poll_interval=0.2)
-    assert is_found, f"the pane never showed {words!r}; last pane:\n{panes[-1] if panes else ''}"
+    _wait_for_pane_matching(agent, lambda pane: words in " ".join(pane.split()), repr(words), timeout_seconds=15.0)
 
 
 def _stub_requests_with_reply_kind(stub: GrokStubModelServer, kind: GrokStubReplyKind) -> list[Mapping[str, Any]]:
@@ -3331,6 +3342,62 @@ def test_grok_variables_in_the_agent_environment_do_not_outrank_the_keys_mngr_wr
         f"(idle after the turn, one Ctrl+C armed quit, its hint lapsed within {_QUIT_HINT_LAPSE_BOUND_SECONDS}s)"
     )
     assert outranking_names_in_grok_environment == []
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_send_refuses_the_commands_that_switch_grok_s_input_or_open_its_settings(
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    message = f"a message after the refused commands {get_short_random_string()}"
+    refused_commands = ("/multiline", "/ML", "/compact-mode", "/minimal", "/vim-mode all", "/settings", "/config")
+
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
+        for command in refused_commands:
+            with pytest.raises(GrokCommandRefusedError):
+                agent.send_message(command)
+        pane_after_the_refusals = capture_tmux_pane_contents(agent.tmux_target)
+        _send_and_wait_for_turn(agent, message)
+        submitted_tails = _read_submitted_tails(agent)
+        _type_into_pane(agent, "/ML")
+        _wait_for_pane_words(agent, "/ML")
+        _press_enter(agent)
+        _wait_for_pane_matching(
+            agent, lambda pane: _MULTILINE_BORDER_END in pane, "the multiline mode grok's /ML command switches to"
+        )
+
+    assert is_idle_and_empty(pane_after_the_refusals), pane_after_the_refusals
+    assert submitted_tails == [normalized_prompt_tail(message)]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_two_ctrl_d_presses_quit_grok_and_mngr_refuses_to_press_ctrl_d(
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
+        _send_and_wait_for_turn(agent, f"a turn before Ctrl+D {get_short_random_string()}")
+        _wait_for_pane_matching(agent, is_idle_and_empty, "an idle, empty composer")
+        grok_process = _find_agent_grok_process(agent)
+        with pytest.raises(GrokKeyRefusedError, match=re.escape("Ctrl+D quits grok")):
+            agent.press_key_chord("C-d")
+        pane_after_the_refusal = capture_tmux_pane_contents(agent.tmux_target)
+        _send_tmux_keys(agent, "C-d")
+        pane_after_one_press = _wait_for_pane_matching(agent, has_press_again_hint, "the press-again hint")
+        _send_tmux_keys(agent, "C-d")
+        is_grok_gone = poll_until(lambda: not grok_process.is_running(), timeout=_SETTLED_CANCEL_TIMEOUT_SECONDS)
+
+    assert is_idle_and_empty(pane_after_the_refusal), pane_after_the_refusal
+    assert _footer_first_hint(pane_after_one_press).startswith("Ctrl+d:"), pane_after_one_press
+    assert is_grok_gone, f"two Ctrl+D presses did not quit pinned grok {read_pinned_grok_version()}"
 
 
 @pytest.mark.release

@@ -118,6 +118,7 @@ from imbue.mngr_grok.plugin import GrokAgent
 from imbue.mngr_grok.plugin import GrokAgentConfig
 from imbue.mngr_grok.plugin import GrokCancelReading
 from imbue.mngr_grok.plugin import GrokCancelUnsettledError
+from imbue.mngr_grok.plugin import GrokCommandRefusedError
 from imbue.mngr_grok.plugin import GrokHostPaths
 from imbue.mngr_grok.plugin import GrokInputBlockedError
 from imbue.mngr_grok.plugin import GrokKeyRefusedError
@@ -136,6 +137,7 @@ from imbue.mngr_grok.plugin import build_submissions_log_evidence_probe
 from imbue.mngr_grok.plugin import collect_agent_definition_names
 from imbue.mngr_grok.plugin import describe_grok_role
 from imbue.mngr_grok.plugin import find_grok_key_refusal
+from imbue.mngr_grok.plugin import find_input_mode_command
 from imbue.mngr_grok.plugin import is_cancel_settled
 from imbue.mngr_grok.plugin import is_grok_interrupt_key
 from imbue.mngr_grok.plugin import is_model_switch_command
@@ -1923,6 +1925,47 @@ def test_is_model_switch_command_matches_only_model_and_effort(message: str, is_
 
 
 @pytest.mark.parametrize(
+    ("message", "command"),
+    [
+        ("/multiline", "/multiline"),
+        ("/ml", "/ml"),
+        ("  /ML", "/ML"),
+        ("/compact-mode", "/compact-mode"),
+        ("/minimal", "/minimal"),
+        ("/vim-mode nav", "/vim-mode"),
+        ("/settings", "/settings"),
+        ("/config", "/config"),
+        ("/prefs", "/prefs"),
+        ("/preferences", "/preferences"),
+        ("/m grok-4.6", None),
+        ("/fullscreen", None),
+        ("/mlx", None),
+        ("turn on /ml", None),
+        ("", None),
+    ],
+)
+def test_find_input_mode_command_matches_the_input_and_settings_commands_in_any_case(
+    message: str, command: str | None
+) -> None:
+    assert find_input_mode_command(message) == command
+
+
+@pytest.mark.parametrize("message", ["/ml", " /Settings", "/vim-mode all"])
+def test_send_message_refuses_an_input_mode_command_without_reading_or_typing(
+    temp_mngr_ctx: MngrContext, message: str
+) -> None:
+    agent, host = _make_pane_agent(temp_mngr_ctx, _IDLE_PANE)
+
+    with pytest.raises(GrokCommandRefusedError, match="mngr connect") as error_info:
+        agent.send_message(message)
+
+    assert error_info.value.command == message.split()[0]
+    assert error_info.value.kind is SendFailureKind.INPUT_BLOCKED
+    assert host.capture_count == 0
+    assert _sent_keys(host) == []
+
+
+@pytest.mark.parametrize(
     ("message", "policy"),
     [
         ("!git status", SubmissionConfirmationPolicy.RELAXED),
@@ -2016,6 +2059,8 @@ def test_build_submission_evidence_probes_reads_the_pane_the_send_resolved_witho
         ("BTab", _IDLE_PANE, False, "Shift+Tab cycles grok's permission mode"),
         ("S-Tab", _BUSY_PANE, True, "Shift+Tab cycles grok's permission mode"),
         ("C-q", _IDLE_PANE, False, "Ctrl+Q quits grok"),
+        ("C-d", _IDLE_PANE, False, "Ctrl+D quits grok"),
+        ("^D", _BUSY_PANE, True, "Ctrl+D quits grok"),
         ("Enter", _SEND_NOW_PANE, True, None),
         ("C-Enter", _SEND_NOW_PANE, True, None),
         ("Enter", _BUSY_TYPED_PANE, True, None),
