@@ -57,9 +57,9 @@ platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
 
 [channels.alpha]
-build_id = "261207348a0qg93"
-version = "0.11.2"
-fallback_branch = "minds-v0.11.2"
+build_id = "261209e6jdkxcrm"
+version = "0.11.3"
+fallback_branch = "minds-v0.11.3"
 rollout_percentage = 100
 platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
