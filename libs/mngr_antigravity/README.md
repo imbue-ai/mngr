@@ -80,6 +80,8 @@ mngr create my-agent readonly_agy
 
 When a turn ends while agy still holds a background task (a command it left running, a timer, a workflow) or a running subagent, the agent reads `RUNNING_BACKGROUND`, and `mngr list` shows one `agy-task-<n>` (kind `SHELL`) per task and one `agy-subagent-<n>` (kind `SUBAGENT`) per running subagent. agy reports how many tasks it holds, not which, so the names are numbers.
 
+While a turn is open or agy holds a background task or a running subagent, mngr's background supervisor refreshes the agent's activity every 15 seconds, so `mngr list` reports its `agent_activity_time` and a host with idle detection on does not stop while the agent works.
+
 ## Waiting reason
 
 `mngr list` reports `plugin.antigravity.waiting_reason` for each antigravity agent. While agy holds a tool confirmation dialog open (for example `Run this command?`), the agent reads `WAITING` with reason `PERMISSIONS`. agy reports the open dialog as `tool_confirmation_pending` in the statusLine payload, and mngr's statusLine script raises a `permissions_waiting` marker from it for as long as the dialog is open. Once the turn ends the reason is `END_OF_TURN`; while the turn runs it is empty. With `auto_allow_permissions = true` agy starts with `--dangerously-skip-permissions`, which should keep a confirmation dialog from opening, so the reason should not be `PERMISSIONS`.

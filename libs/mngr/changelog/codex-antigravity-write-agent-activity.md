@@ -1,0 +1,1 @@
+Added `install_background_task_library` and `write_stale_agent_activity` test helpers to `imbue.mngr.utils.testing`: the first installs the shared background task record library into a test agent's `commands/`, the second writes a backdated `activity/agent` (used by the codex and antigravity background-supervisor tests).

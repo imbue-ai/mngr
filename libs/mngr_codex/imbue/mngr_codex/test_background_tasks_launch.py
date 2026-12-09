@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from imbue.mngr import resources as _mngr_resources
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import build_background_tasks_supervisor_env
 from imbue.mngr.utils.testing import create_background_tasks_state_dir
+from imbue.mngr.utils.testing import install_background_task_library
 from imbue.mngr.utils.testing import renamed_tmux_session
 from imbue.mngr.utils.testing import running_background_tasks_supervisor
 from imbue.mngr_codex import resources as _codex_resources
@@ -32,8 +32,7 @@ from imbue.mngr_codex.resources.testing import serving_fake_codex_app_server_for
 def _provision_record_writer(state_dir: Path) -> None:
     """Install the record writer and the shared record library into the agent's commands/."""
     provision_commands_dir(state_dir, [RECORD_BACKGROUND_TASKS_SCRIPT_NAME])
-    library = importlib.resources.files(_mngr_resources) / "mngr_background_task_lib.sh"
-    (state_dir / "commands" / "mngr_background_task_lib.sh").write_text(library.read_text())
+    install_background_task_library(state_dir)
 
 
 @pytest.mark.tmux

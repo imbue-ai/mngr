@@ -16,6 +16,10 @@
 #      record_background_tasks.py rewrites
 #      $MNGR_AGENT_STATE_DIR/background_tasks/task-* from what codex's app-server
 #      lists, and each new outcome is logged.
+#   4. Activity tracking: every pass, while a turn is open (the `active` marker)
+#      or a background task record is recent, it writes
+#      $MNGR_AGENT_STATE_DIR/activity/agent, whose mtime the host's idle watcher
+#      and `mngr list` read.
 #
 # At start it removes the `active` and `permissions_waiting` markers and the
 # task-* records a previous codex process left behind, and exports the launch time
@@ -62,7 +66,7 @@ fi
 
 echo $$ > "$_MNGR_CODEX_LOCK"
 
-mkdir -p "$MNGR_AGENT_STATE_DIR/events"
+mkdir -p "$MNGR_AGENT_STATE_DIR/activity" "$MNGR_AGENT_STATE_DIR/events"
 
 _MNGR_LOG_TYPE="codex_background_tasks"
 _MNGR_LOG_SOURCE="logs/codex_background_tasks"
@@ -202,6 +206,12 @@ while [ -n "$SESSION_ID" ] && tmux has-session -t "$SESSION_ID" 2>/dev/null; do
     _start_usage_if_needed
     if _is_record_pass_needed; then
         _record_background_tasks
+    fi
+    # Work left running past a turn counts as working too, so the idle watcher does not stop the host under it.
+    if [ -f "$MNGR_AGENT_STATE_DIR/active" ] \
+        || { command -v mngr_background_task_any_recent >/dev/null 2>&1 && mngr_background_task_any_recent; }; then
+        printf '{"time": %d, "source": "activity_updater"}' \
+            "$(($(date +%s) * 1000))" > "$MNGR_AGENT_STATE_DIR/activity/agent"
     fi
     sleep 5
 done

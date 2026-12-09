@@ -100,6 +100,10 @@ clears the records at each launch. The writer runs `python3` on the agent's host
 without it (e.g. a docker image with only mngr's required packages) the agent reads `WAITING`
 once its turn ends.
 
+While a turn is open or work is left running, the background supervisor refreshes the agent's
+activity every 5 seconds, so `mngr list` reports its `agent_activity_time` and a host with idle
+detection on does not stop while the agent works.
+
 `mngr list` shows a `waiting_reason` for each codex agent:
 
 - `PERMISSIONS` — blocked on a tool-approval dialog or on a question codex asked you (plan
@@ -118,8 +122,9 @@ With `auto_allow_permissions = true` codex never asks for an approval.
   question.
 - A turn that fails runs no `Stop` hook, so work it leaves running reads `WAITING` for up to 5
   seconds after it.
-- Work left running after a turn does not count as the agent's activity, so it does not keep a
-  docker, lima, vps or modal host with idle detection on from stopping.
+- On a host without `python3`, work left running after a turn does not count as the agent's
+  activity, so it does not keep a docker, lima, vps or modal host with idle detection on from
+  stopping.
 - An agent created before the turn hook reads its turn from codex's app-server instead, on a
   local host only, until it is re-provisioned (`mngr create <name> --reuse --update`).
 - An agent whose launch does not trust its hooks, which `mngr upgrade` skips, shows codex's

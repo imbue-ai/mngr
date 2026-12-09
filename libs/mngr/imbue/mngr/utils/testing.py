@@ -923,6 +923,24 @@ def create_background_tasks_state_dir(state_dir: Path) -> Path:
     return state_dir
 
 
+def install_background_task_library(state_dir: Path) -> None:
+    """Install the shared background task record library into the agent's ``commands/``."""
+    library = importlib.resources.files(_mngr_resources) / "mngr_background_task_lib.sh"
+    (state_dir / "commands" / "mngr_background_task_lib.sh").write_text(library.read_text())
+
+
+_STALE_AGENT_ACTIVITY_AGE_SECONDS: Final[int] = 3600
+
+
+def write_stale_agent_activity(state_dir: Path) -> Path:
+    """Write the agent's ``activity/agent`` with an mtime an hour in the past, and return its path."""
+    activity_path = state_dir / "activity" / "agent"
+    activity_path.write_text('{"time": 0, "source": "activity_updater"}')
+    stale_time = time.time() - _STALE_AGENT_ACTIVITY_AGE_SECONDS
+    os.utime(activity_path, (stale_time, stale_time))
+    return activity_path
+
+
 def build_background_tasks_supervisor_env(state_dir: Path, pane_id: str | None) -> dict[str, str]:
     """Build the minimal environment a background-tasks supervisor runs with, under a fresh agent id.
 
