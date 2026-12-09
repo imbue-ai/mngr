@@ -1810,13 +1810,20 @@ so a grant left behind by a disconnected account is never invisible --
 plus **Add connection** (which also holds the [experimental
 connectors](#experimental-connectors)), **Local files** (the
 `minds-file-server-*` shared-path grants) and **Other workspaces** (the
-`minds-workspaces-*` verbs). The nav ends with **Client permissions**, which
+`minds-workspaces-*` verbs). After them comes **Client permissions**, which
 is not a latchkey grant at all: it holds this computer's own decisions about
 which of its capabilities the workspace's pages may use (the microphone, in
 phase 1), kept per install and never pushed to the machine, so it renders
 even when the gateway cannot be reached. How a decision is asked for and
 changed is in [desktop-app.md](./desktop-app.md#immersive-mode); the design
-is `specs/workspace-microphone-permission/spec.md`. A "Waiting on you" strip
+is `specs/workspace-microphone-permission/spec.md`. The nav ends with
+**Cloud connectors**, which is no latchkey grant either: one switch for
+whether the workspace's agents load the connectors of the Claude or ChatGPT
+account each runs on (claude.ai connectors, ChatGPT apps), which reach
+services outside the permissions granted here. The workspace keeps the
+setting and serves it through its own routes, so this section too renders
+when the gateway cannot be reached (see
+[desktop-app.md](./desktop-app.md#app-shell)). A "Waiting on you" strip
 leads the pane when this workspace's agents have pending requests; each row
 opens the review popup on that request.
 

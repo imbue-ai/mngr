@@ -56,11 +56,11 @@ async function sectionsWithoutComputer(capabilities: Partial<Capabilities>): Pro
 
 describe("the Permissions tab's sections on a platform with no computer", () => {
   it.each([false, true])(
-    "lists the workspace's connections and Add connection, and none of what a computer keeps for it (a browser to sign in with: %s)",
+    "lists the workspace's connections, Add connection and Cloud connectors, and none of what a computer keeps for it (a browser to sign in with: %s)",
     async (hasServiceSignIn) => {
       const { sections, asked } = await sectionsWithoutComputer({ hasMachinePermissions: true, hasServiceSignIn });
 
-      expect(sections).toEqual(["conn:slack:", "add-connection"]);
+      expect(sections).toEqual(["conn:slack:", "add-connection", "account-connectors"]);
       // The computer is asked for nothing: neither who it is, nor the grants it keeps.
       expect(asked.filter((url) => url.includes("device-grants") || url.includes("this-computer"))).toEqual([]);
     },

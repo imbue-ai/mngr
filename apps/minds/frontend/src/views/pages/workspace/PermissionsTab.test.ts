@@ -339,7 +339,11 @@ async function render(
   };
   const rerenderFor = (other: PermissionsModel): m.Vnode => draw({ ...attrs, model: other });
   const nav = (): unknown => permissionsNav(model, attrs.requestedSection, attrs.onSelectSection);
-  const remove = (): void => (instance.onremove as unknown as () => void).call(instance);
+  const remove = (): void =>
+    (instance.onremove as unknown as (v: m.Vnode) => void).call(
+      instance,
+      m(instance, attrs as unknown as m.Attributes) as m.Vnode,
+    );
   return {
     root: rerender(),
     rerender,
@@ -506,7 +510,10 @@ describe("PermissionsTab loading", () => {
       reopened,
       m(reopened, attrs as unknown as m.Attributes) as m.Vnode,
     );
-    (reopened.onremove as unknown as () => void).call(reopened);
+    (reopened.onremove as unknown as (v: m.Vnode) => void).call(
+      reopened,
+      m(reopened, attrs as unknown as m.Attributes) as m.Vnode,
+    );
 
     expect(recheck).toHaveBeenCalledOnce();
     expect(reread).toHaveBeenCalledOnce();
@@ -642,6 +649,7 @@ describe("permissionsNav", () => {
       "other-machines",
       "this-computer",
       "client-permissions",
+      "account-connectors",
     ]);
   });
 
@@ -658,7 +666,7 @@ describe("permissionsNav", () => {
     expect(sectionsOf(quiet.nav())).not.toContain("waiting");
   });
 
-  it("lists the connections, Add connection, the three self families, and Client permissions last", async () => {
+  it("lists the connections, Add connection, the three self families, Client permissions, and Cloud connectors", async () => {
     const { nav } = await render(
       permissionsView({
         connections: [slackConnection(), slackConnection({ service_name: "notion", display_name: "Notion", account: "n@x.com" })],
@@ -673,8 +681,12 @@ describe("permissionsNav", () => {
       "other-machines",
       "this-computer",
       "client-permissions",
+      "account-connectors",
     ]);
-    expect(allText(withAttr(nav(), "data-perm-nav").at(-1))).toBe("Client permissions");
+    expect(withAttr(nav(), "data-perm-nav").slice(-2).map((entry) => allText(entry))).toEqual([
+      "Client permissions",
+      "Cloud connectors",
+    ]);
   });
 
   it("shows the account label under a connection only when it disambiguates", async () => {

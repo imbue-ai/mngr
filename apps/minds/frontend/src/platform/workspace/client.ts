@@ -1,5 +1,6 @@
 // A workspace's own state: what its container owns and serves.
 
+import type { WorkspaceAccountConnectors } from "./accountConnectors";
 import type { WorkspaceAddresses } from "./addresses";
 import type { WorkspaceBackupBrowser } from "./backupBrowser";
 import type { WorkspaceBackupService } from "./backupService";
@@ -16,6 +17,9 @@ import type { WorkspaceVisitingAgents } from "./visitingAgents";
 import type { WorkspaceWelcomeChat } from "./welcomeChat";
 
 export interface WorkspaceClient {
+  /** Whether the workspace's agents load the connectors of their own AI
+   * accounts. */
+  readonly accountConnectors: WorkspaceAccountConnectors;
   readonly addresses: WorkspaceAddresses;
   /** The backups a workspace's repository holds: listing and downloading. */
   readonly backupBrowser: WorkspaceBackupBrowser;

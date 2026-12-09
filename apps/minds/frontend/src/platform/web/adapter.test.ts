@@ -2095,6 +2095,30 @@ describe("a workspace the web can act on", () => {
       await browser.platform.workspace.sharing.publish(workspaceId),
     ).toMatchObject({ ok: false, body: { code: "MANAGED_FROM_DESKTOP" } });
   });
+
+  it("reads and changes whether a workspace's agents load their accounts' connectors through the workspace's own routes", async () => {
+    const { world, browser, workspaceId } = await created();
+    const connectors = browser.platform.workspace.accountConnectors;
+    world.shell.cloudConnections = { is_enabled: false };
+
+    expect(await connectors.get(workspaceId)).toEqual({
+      ok: true,
+      status: 200,
+      body: { is_enabled: false },
+    });
+    expect(await connectors.put(workspaceId, true)).toEqual({
+      ok: true,
+      status: 200,
+      body: { is_enabled: true },
+    });
+    expect(world.shell.cloudConnections.is_enabled).toBe(true);
+    expect(world.shell.lines).toEqual(
+      expect.arrayContaining([
+        "GET /api/workspace/cloud-connections",
+        "PUT /api/workspace/cloud-connections",
+      ]),
+    );
+  });
 });
 
 describe("the tab's own notices", () => {

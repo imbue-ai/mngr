@@ -933,6 +933,34 @@ export class InertEventSource {
   close(): void {}
 }
 
+/** The requests of a fake a test answers by hand. */
+export interface AnswersByHand<Result> {
+  /** The answer to a request just sent, which stays out until the test gives it. */
+  wait: () => Promise<Result>;
+  /** Answer the request that has waited longest, and let what awaited it run. */
+  answer: (result: Result) => Promise<void>;
+  /** Answer the request sent last, ahead of any that has waited longer, and let what awaited it run. */
+  answerNewest: (result: Result) => Promise<void>;
+}
+
+export function answersByHand<Result>(): AnswersByHand<Result> {
+  const resolvers: ((result: Result) => void)[] = [];
+  const give = async (resolve: ((result: Result) => void) | undefined, result: Result): Promise<void> => {
+    if (resolve === undefined) throw new Error("no request is waiting for an answer");
+    resolve(result);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  return {
+    wait: () =>
+      new Promise<Result>((resolve) => {
+        resolvers.push(resolve);
+      }),
+    answer: (result) => give(resolvers.shift(), result),
+    answerNewest: (result) => give(resolvers.pop(), result),
+  };
+}
+
 /** Flush pending promise work: a timer turn runs only after the microtask queue
  * is empty, so every await chain the models queued has run by the time it
  * fires -- including `Response.json()`, whose body read takes more microtask

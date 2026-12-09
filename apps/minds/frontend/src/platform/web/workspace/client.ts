@@ -4,6 +4,7 @@
 import type { AccountClient } from "../../account/client";
 import type { ConnectorClient } from "../../connector/client";
 import type { Schedule } from "../../lifecycle/operation";
+import { createAccountConnectors } from "../../workspace/accountConnectors";
 import { oneSupplyAtATime, supplyBackupStorage } from "../../workspace/backups";
 import { createRouteChatMessages } from "../../workspace/chatMessages";
 import type { WorkspaceClient } from "../../workspace/client";
@@ -104,6 +105,7 @@ export function createWebWorkspaceClient(
         },
   );
   return {
+    accountConnectors: createAccountConnectors(routes),
     addresses: createWebAddresses(
       reach.addresses,
       deps.routePrefix,

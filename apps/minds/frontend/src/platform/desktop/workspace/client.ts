@@ -1,4 +1,5 @@
 import type { ConnectorClient } from "../../connector/client";
+import { createAccountConnectors } from "../../workspace/accountConnectors";
 import { createChatMessages } from "../../workspace/chatMessages";
 import type { WorkspaceClient } from "../../workspace/client";
 import { createHeldSettings } from "../../workspace/heldSettings";
@@ -62,6 +63,7 @@ export function createDesktopWorkspaceClient(
     machine: deps.machine,
   });
   return {
+    accountConnectors: createAccountConnectors(routes),
     addresses: createDesktopAddresses(forwardOrigin),
     backupBrowser: createDesktopBackupBrowser(
       routes,

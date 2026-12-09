@@ -70,6 +70,8 @@ export type WorkspaceOperation =
   | "update.dismiss"
   | "suggestions.read"
   | "suggestions.write"
+  | "cloud_connections.read"
+  | "cloud_connections.write"
   | "apps.read"
   | "wallpaper.read"
   | "chats.message.send";

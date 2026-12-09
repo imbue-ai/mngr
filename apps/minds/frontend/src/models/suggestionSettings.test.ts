@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ClientResult } from "../platform/result";
 import type { SuggestionSwitches } from "../platform/workspace/suggestionSettings";
+import { answersByHand } from "../testing";
 import type { RequestResult } from "./errors";
 import type { SuggestionSettings } from "./suggestionSettings";
 import { SuggestionSettingsModel, suggestionSettingsFromBody } from "./suggestionSettings";
@@ -27,40 +28,25 @@ function harness(): {
   redraws: () => number;
 } {
   const sent: Sent[] = [];
-  const resolvers: ((result: RequestResult) => void)[] = [];
+  const answers = answersByHand<RequestResult>();
   let redrawCount = 0;
   const model = new SuggestionSettingsModel(
     AGENT,
     {
       get: (workspaceId) => {
         sent.push({ workspaceId, method: "GET", body: null });
-        return new Promise<SwitchesResult>((resolve) => {
-          resolvers.push(resolve as (result: RequestResult) => void);
-        });
+        return answers.wait() as Promise<SwitchesResult>;
       },
       put: (workspaceId, change) => {
         sent.push({ workspaceId, method: "PUT", body: change });
-        return new Promise<SwitchesResult>((resolve) => {
-          resolvers.push(resolve as (result: RequestResult) => void);
-        });
+        return answers.wait() as Promise<SwitchesResult>;
       },
     },
     () => {
       redrawCount += 1;
     },
   );
-  return {
-    model,
-    sent,
-    answer: async (result) => {
-      const resolve = resolvers.shift();
-      if (resolve === undefined) throw new Error("no request is waiting for an answer");
-      resolve(result);
-      await Promise.resolve();
-      await Promise.resolve();
-    },
-    redraws: () => redrawCount,
-  };
+  return { model, sent, answer: answers.answer, redraws: () => redrawCount };
 }
 
 async function readyHarness(settings: SuggestionSettings = ALL_ON): Promise<ReturnType<typeof harness>> {

@@ -98,6 +98,7 @@ import type { RequestOutcome, RequestResult, ResponseBody, UserFacingError } fro
 import { errorFromSentenceResponse, reasonFromBody, refusalDetailFromBody, remedyFromBody, responseDetails } from "./errors";
 import type { ErrorDialogQueue } from "./errorDialog";
 import { errorDialogs } from "./errorDialog";
+import { AccountConnectorsModel } from "./accountConnectors";
 import { ClientPermissionsModel } from "./clientPermissions";
 import {
   readComputerGrants,
@@ -155,6 +156,7 @@ export const LOCAL_FILES_SECTION = "local-files";
 export const OTHER_MACHINES_SECTION = "other-machines";
 export const THIS_COMPUTER_SECTION = "this-computer";
 export const CLIENT_PERMISSIONS_SECTION = "client-permissions";
+export const ACCOUNT_CONNECTORS_SECTION = "account-connectors";
 
 const FIXED_SECTIONS: readonly string[] = [
   WAITING_SECTION,
@@ -163,6 +165,7 @@ const FIXED_SECTIONS: readonly string[] = [
   OTHER_MACHINES_SECTION,
   THIS_COMPUTER_SECTION,
   CLIENT_PERMISSIONS_SECTION,
+  ACCOUNT_CONNECTORS_SECTION,
 ];
 
 /** Left-nav key for a connection. Keyed by (service, account) rather than by
@@ -466,6 +469,9 @@ export class PermissionsModel {
    * computer, so it is loaded and answers on its own: the section stands when
    * the machine behind everything else here cannot be reached. */
   readonly clientPermissions: ClientPermissionsModel;
+  /** The Cloud connectors section's own model. The workspace's own route answers it, not the machine, so
+   * the section stands when the machine behind the connections cannot be reached. */
+  readonly accountConnectors: AccountConnectorsModel;
   /** Service whose credential form is open in Add connection, or null. */
   credentialFormServiceName: string | null = null;
   /** What the user typed into that form, keyed by parameter name. */
@@ -522,6 +528,7 @@ export class PermissionsModel {
     this.present = dependencies.present ?? buildPermissionsView;
     this.confirmImpl = dependencies.confirm ?? ((message) => window.confirm(message));
     this.clientPermissions = new ClientPermissionsModel(agentId, dependencies);
+    this.accountConnectors = new AccountConnectorsModel(agentId, dependencies);
   }
 
   /** Start the first read. The tab mounts on every visit, so later calls are

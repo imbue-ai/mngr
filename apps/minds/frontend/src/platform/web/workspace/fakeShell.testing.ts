@@ -43,6 +43,8 @@ export const EVERY_WORKSPACE_OPERATION = [
   "update.dismiss",
   "suggestions.read",
   "suggestions.write",
+  "cloud_connections.read",
+  "cloud_connections.write",
   "apps.read",
   "wallpaper.read",
   "chats.message.send",
@@ -158,6 +160,7 @@ export class FakeShell {
     is_next_step_suggestions_enabled: true,
     is_new_chat_suggestions_enabled: true,
   };
+  cloudConnections = { is_enabled: false };
   grants: JsonObject = EMPTY_GRANTS;
   skippedTarget: JsonObject | null = null;
   /** The version the workspace's release channel is on, as it last read it. */
@@ -345,6 +348,11 @@ export class FakeShell {
       case "PUT /api/workspace/suggestions":
         this.suggestions = { ...this.suggestions, ...body };
         return jsonResponse(this.suggestions);
+      case "GET /api/workspace/cloud-connections":
+        return jsonResponse(this.cloudConnections);
+      case "PUT /api/workspace/cloud-connections":
+        this.cloudConnections = { is_enabled: body["is_enabled"] === true };
+        return jsonResponse(this.cloudConnections);
       case "GET /api/workspace/sharing":
         return this.sharing();
       case "PUT /api/workspace/sharing/grants":

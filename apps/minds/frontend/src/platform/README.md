@@ -38,7 +38,7 @@ A call goes on the client of whatever owns the state it reads or changes.
 | Owner | Client |
 |---|---|
 | The connector: accounts, shares, leases, backup repositories | `connector(accountId)` |
-| A workspace's container: sharing grants and materials, update state, backup state, suggestion switches, visiting agents, a message for one of its chats, and what its pages in Settings show | `workspace` |
+| A workspace's container: sharing grants and materials, update state, backup state, suggestion switches, whether its agents load their AI accounts' connectors, visiting agents, a message for one of its chats, and what its pages in Settings show | `workspace` |
 | A machine: its stored accounts, its registered services, its policy, its routes, its pending permission requests, and the status of its doorway | `machine` |
 | Creating a workspace and running its lifecycle | `lifecycle` |
 | Signing in and out, an account's keys, workspace records | `account` |
@@ -410,6 +410,11 @@ It is one request with no second try.
 The workspace's status names the shell's route as the operation `chats.message.send`, and the send goes through `routes.call` like every workspace route.
 A workspace that does not name it is on a template from before the route: nothing is sent, and the page says the agent was not told, as it does for a workspace that was not reached and for a message the chat app refused.
 A 200 and a 202 (a message held while the chat is between agents) both count as told.
+
+`workspace/accountConnectors.ts` reads and changes whether a workspace's agents load the connectors of their own AI accounts (claude.ai connectors, ChatGPT apps), which the Cloud connectors section of a workspace's Permissions page draws as one switch.
+The workspace calls the setting its cloud connections and serves it at `GET` and `PUT /api/workspace/cloud-connections`, the operations `cloud_connections.read` and `cloud_connections.write`: `is_enabled`.
+It is a shared method on every platform, with no older path: a workspace whose status names neither operation, or whose route answers a 501, is one to update.
+A write is sent only for a flip the user made, since turning the connectors off also ends the chat's own question about them.
 
 ## A workspace's backups
 

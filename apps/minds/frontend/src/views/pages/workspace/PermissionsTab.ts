@@ -2,9 +2,10 @@
 // toggles. Left nav is one entry per connection (a signed-in or granted
 // (service, account) pair), then Add connection, then the latchkey-self
 // families -- Local files (shared paths), Other workspaces (cross-workspace
-// verbs), This computer -- and last Client permissions, the capabilities of
-// this computer the workspace's own pages may use. The right pane holds the
-// selected entry's controls.
+// verbs), This computer -- then Client permissions, the capabilities of
+// this computer the workspace's own pages may use, and last Cloud
+// connectors, whether the workspace's agents load the connectors of their
+// own AI accounts. The right pane holds the selected entry's controls.
 //
 // Port of WorkspacePermissionsSection.jinja + workspace_permissions.js. The
 // one behavior change: a flip re-renders from the server's refreshed view
@@ -21,6 +22,7 @@ import type { ErrorAction, UserFacingError } from "../../../models/errors";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
 import { ErrorNotice } from "../../components/ErrorDisplay";
+import { CONNECTORS_SECTION_LABEL, renderAccountConnectorsPanel } from "./AccountConnectorsPanel";
 import {
   EXPERIMENTAL_CONNECTOR_RISK_DETAIL,
   renderExperimentalConnectorRisk,
@@ -60,6 +62,7 @@ import {
   storedValueForChoice,
 } from "../../../models/clientPermissions";
 import {
+  ACCOUNT_CONNECTORS_SECTION,
   ADD_CONNECTION_SECTION,
   CLIENT_PERMISSIONS_SECTION,
   FILE_SHARING_ACCESSES,
@@ -245,9 +248,11 @@ export function PermissionsTab(): m.Component<PermissionsTabAttrs> {
         void model.refreshLiveFolderSyncs();
       }, FOLDER_SYNC_POLL_MS);
     },
-    onremove() {
+    onremove(vnode) {
       disarmRevoke(local);
       local.disconnectSectionId = null;
+      // The model outlives the tab, and leaving the tab leaves the section it showed.
+      vnode.attrs.model.accountConnectors.forgetLastFlip();
       if (local.folderSyncPollTimer !== null) {
         clearInterval(local.folderSyncPollTimer);
         local.folderSyncPollTimer = null;
@@ -258,6 +263,12 @@ export function PermissionsTab(): m.Component<PermissionsTabAttrs> {
       if (model.status === "ready" && model.data !== null) {
         const selected = resolvePermissionsSection(model.data, requestedSection);
         if (shownSection !== null && selected !== shownSection) leaveSection(model, local);
+        if (selected === ACCOUNT_CONNECTORS_SECTION && selected !== shownSection) {
+          // A flip still out when the section was left may have been answered since.
+          model.accountConnectors.forgetLastFlip();
+          // The chat changes this setting too, so it is read each time its section is opened.
+          void model.accountConnectors.load();
+        }
         shownSection = selected;
       }
       return renderBody(model, local, workspaceName.trim(), requestedSection, onSelectSection, onReviewRequest);
@@ -350,6 +361,7 @@ function leaveSection(model: PermissionsModel, local: PermissionsTabLocalState):
   local.desktopEgressDraft = null;
   model.clearWriteError();
   model.clientPermissions.clearErrorMessage();
+  model.accountConnectors.forgetLastFlip();
 }
 
 /** Said in place of a pane the gateway (or the machine's host) could not
@@ -592,6 +604,11 @@ function renderNav(
             m("span", { class: "truncate" }, "Client permissions"),
           )
         : null,
+      navEntry(
+        ACCOUNT_CONNECTORS_SECTION,
+        m(Icon16, { name: "link", extra: "shrink-0" }),
+        m("span", { class: "truncate" }, CONNECTORS_SECTION_LABEL),
+      ),
     ]),
   ];
 }
@@ -626,8 +643,9 @@ function renderSelectedPanel(
   const connections: PermissionConnection[] = data.connections;
   if (!isSectionOffered(selected)) return null;
   if (selected === CLIENT_PERMISSIONS_SECTION) return renderClientPermissionsPanel(model.clientPermissions);
-  // Every section the gateway feeds says it is unreachable; Client
-  // permissions, above, needs neither the gateway nor the machine.
+  if (selected === ACCOUNT_CONNECTORS_SECTION) return renderAccountConnectorsPanel(model.accountConnectors);
+  // Every section the gateway feeds says it is unreachable; the sections
+  // above need neither the gateway nor the machine.
   if (data.permissions_unavailable) return renderUnavailableNotice(model, data, "shrink-0");
   if (selected === WAITING_SECTION) return renderWaitingPanel(data.waiting_requests, model.agentId, onReviewRequest);
   if (selected === LOCAL_FILES_SECTION) return renderLocalFilesPanel(model);
