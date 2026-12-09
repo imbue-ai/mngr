@@ -461,7 +461,7 @@ def find_last_user_text(messages: Sequence[Mapping[str, Any]]) -> str:
 
 
 @pure
-def _get_offered_tool_names(body: Mapping[str, Any]) -> tuple[str, ...]:
+def get_offered_tool_names(body: Mapping[str, Any]) -> tuple[str, ...]:
     tools = body.get("tools")
     if not isinstance(tools, list):
         return ()
@@ -725,7 +725,7 @@ def _plan_chat_reply(
 ) -> GrokStubChatReply:
     """Decide how the stub answers one chat-completions request; only a scenario count yields an empty reply."""
     messages = get_chat_messages(body)
-    offered_tool_names = _get_offered_tool_names(body)
+    offered_tool_names = get_offered_tool_names(body)
     last_role = messages[-1].get("role") if messages else None
     if _COMPACTION_PROMPT_MARKER in find_last_user_text(messages):
         decision = _StubTurnDecision(

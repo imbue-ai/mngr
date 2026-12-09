@@ -803,6 +803,7 @@ def test_provision_renders_the_grok_home_and_launch_state(
         "remote_control": False,
         "cloud_agents": False,
         "shared_daemon": False,
+        "send_feedback_tool": False,
     }
     assert config["harness"] == {"disable_workspace_teleport": True, "disable_codebase_upload": True}
     assert config["claude_compat"] == {"imported": True}
@@ -982,6 +983,78 @@ def test_provision_refuses_settings_overrides_that_drop_mngr_keys(
 
     with pytest.raises(ConfigParseError, match="__mngr_merge"):
         _provision(agent)
+
+
+@pytest.mark.parametrize(
+    ("agent_config", "agent_args", "error_type", "message"),
+    [
+        pytest.param(
+            GrokAgentConfig(settings_overrides={"ui__extend": {"multiline_default": True}}),
+            (),
+            ConfigParseError,
+            r"mngr requires \[ui\] multiline_default = false",
+            id="settings_overrides",
+        ),
+        pytest.param(
+            GrokAgentConfig(cli_args=("--minimal",)),
+            (),
+            UserInputError,
+            r'screen_mode = "fullscreen", which cli_args override with `--minimal`',
+            id="cli_args",
+        ),
+        pytest.param(
+            GrokAgentConfig(),
+            ("--sandbox", "workspace"),
+            UserInputError,
+            r"after `--` override with `--sandbox workspace`",
+            id="agent_args",
+        ),
+    ],
+)
+def test_preflight_check_refuses_a_grok_agent_that_changes_a_locked_key(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    agent_config: GrokAgentConfig,
+    agent_args: tuple[str, ...],
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    with pytest.raises(error_type, match=message):
+        GrokAgent.preflight_check(
+            source_host=local_provider.create_host(HostName(LOCAL_HOST_NAME)),
+            source_path=tmp_path,
+            agent_options=CreateAgentOptions(agent_type=AgentTypeName("grok"), agent_args=agent_args),
+            agent_config=agent_config,
+            mngr_ctx=local_provider.mngr_ctx,
+        )
+
+
+def test_create_refuses_a_grok_agent_whose_settings_overrides_change_a_locked_key_before_registering_it(
+    temp_mngr_ctx: MngrContext, temp_work_dir: Path
+) -> None:
+    grok_config = GrokAgentConfig(check_installation=False, settings_overrides={"keys__extend": {"vim": "nav"}})
+    agent_types = {**temp_mngr_ctx.config.agent_types, AgentTypeName("grok"): grok_config}
+    config = temp_mngr_ctx.config.model_copy_update(
+        to_update(temp_mngr_ctx.config.field_ref().agent_types, agent_types)
+    )
+    mngr_ctx = temp_mngr_ctx.model_copy_update(to_update(temp_mngr_ctx.field_ref().config, config))
+    host = get_local_host(mngr_ctx)
+
+    with pytest.raises(ConfigParseError, match=r'mngr requires \[keys\] vim = "off"'):
+        create(
+            source_location=HostLocation(host=host, path=temp_work_dir),
+            target_host=host,
+            agent_options=CreateAgentOptions(
+                name=AgentName("locked-grok"),
+                agent_type=AgentTypeName("grok"),
+                transfer_mode=TransferMode.NONE,
+                label_options=AgentLabelOptions(),
+            ),
+            mngr_ctx=mngr_ctx,
+            create_work_dir=False,
+        )
+
+    assert host.get_agents() == []
 
 
 def test_provision_disables_claude_and_legacy_grok_agent_definitions(

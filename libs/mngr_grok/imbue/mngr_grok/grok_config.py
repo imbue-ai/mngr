@@ -20,7 +20,9 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.mngr.agents.base_agent import quote_agent_args
 from imbue.mngr.config.external_settings import apply_settings_patch
+from imbue.mngr.errors import ConfigParseError
 from imbue.mngr.errors import PluginMngrError
+from imbue.mngr.errors import UserInputError
 from imbue.mngr.primitives import CommandString
 from imbue.mngr.utils.file_utils import atomic_write
 
@@ -94,6 +96,7 @@ REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES: Final[tuple[str, ...]] = (
     "GROK_SANDBOX",
     "GROK_DOUBLE_PRESS_MS",
     "GROK_DEFAULT_PERMISSION_MODE",
+    "GROK_SEND_FEEDBACK_TOOL",
     "AGENT_CLI_EXIT_ON_COMPLETION",
 )
 
@@ -108,6 +111,9 @@ _VIM_KEYS_OFF: Final[str] = "off"
 _NEW_SESSION_WORKTREE_MODE_NEVER: Final[str] = "never"
 _SANDBOX_PROFILE_OFF: Final[str] = "off"
 _STATUS_LINE_COMMAND_TYPE: Final[str] = "command"
+# The grok flags that set a locked key for the session.
+_MINIMAL_SCREEN_FLAG: Final[str] = "--minimal"
+_SANDBOX_FLAG: Final[str] = "--sandbox"
 
 _MODELS_DEFAULT_KEY: Final[str] = "default"
 _MODELS_DEFAULT_REASONING_EFFORT_KEY: Final[str] = "default_reasoning_effort"
@@ -122,6 +128,31 @@ _RFC_3339_UTC_FORMAT: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
 
 class MalformedGrokConfigError(PluginMngrError, ValueError):
     """Raised when a file mngr reads to render a grok config.toml cannot be parsed or has an unexpected shape."""
+
+
+class GrokLockedSetting(FrozenModel):
+    """A config.toml key mngr requires at one value: under any other, mngr cannot create, message or read the agent."""
+
+    table: str = Field(description="The table holding the key, such as `ui`")
+    key: str = Field(description="The key in that table")
+    value: bool | str = Field(description="The value mngr writes and requires")
+
+
+_SCREEN_MODE_SETTING: Final[GrokLockedSetting] = GrokLockedSetting(
+    table="ui", key="screen_mode", value=_SCREEN_MODE_FULLSCREEN
+)
+_SANDBOX_PROFILE_SETTING: Final[GrokLockedSetting] = GrokLockedSetting(
+    table="sandbox", key="profile", value=_SANDBOX_PROFILE_OFF
+)
+LOCKED_GROK_SETTINGS: Final[tuple[GrokLockedSetting, ...]] = (
+    GrokLockedSetting(table="ui", key="multiline_default", value=False),
+    GrokLockedSetting(table="ui", key="compact_mode", value=False),
+    _SCREEN_MODE_SETTING,
+    GrokLockedSetting(table="ui", key="follow_up_behavior", value=_FOLLOW_UP_BEHAVIOR_QUEUE),
+    GrokLockedSetting(table="keys", key="vim", value=_VIM_KEYS_OFF),
+    GrokLockedSetting(table="hints", key="new_session_worktree_mode", value=_NEW_SESSION_WORKTREE_MODE_NEVER),
+    _SANDBOX_PROFILE_SETTING,
+)
 
 
 class RenderedGrokConfig(FrozenModel):
@@ -348,6 +379,7 @@ def _build_claude_compat_tables(
     if is_isolated_from_claude_config:
         all_cells_off = {cell: False for cell in COMPAT_CELL_NAMES}
         tables: dict[str, Any] = {
+            # Without this marker grok loads a work tree's `.mcp.json` servers even with every compat cell off.
             "claude_compat": {"imported": True},
             "compat": {"claude": dict(all_cells_off), "cursor": dict(all_cells_off), "codex": {"sessions": False}},
         }
@@ -360,6 +392,103 @@ def _build_claude_compat_tables(
     if disabled_plugin_names:
         opt_out_tables["plugins"] = {"disabled": disabled_plugin_names}
     return opt_out_tables
+
+
+@pure
+def _get_locked_table(table: str) -> dict[str, bool | str]:
+    return {setting.key: setting.value for setting in LOCKED_GROK_SETTINGS if setting.table == table}
+
+
+@pure
+def _describe_locked_setting(setting: GrokLockedSetting) -> str:
+    """`[ui] screen_mode = "fullscreen"`."""
+    return f"[{setting.table}] {setting.key} = {json.dumps(setting.value)}"
+
+
+@pure
+def _find_locked_setting_overrides(config: Mapping[str, Any]) -> list[str]:
+    """A line, with its fix, for each locked key that a patched config.toml body does not hold at mngr's value."""
+    departures: list[str] = []
+    for setting in LOCKED_GROK_SETTINGS:
+        table = config.get(setting.table)
+        value = table.get(setting.key) if isinstance(table, Mapping) else None
+        if value is None:
+            departures.append(
+                f"mngr requires {_describe_locked_setting(setting)}, which settings_overrides drops: merge the "
+                f'[{setting.table}] table instead, with `"{setting.table}" = "extend"` in `__mngr_merge`'
+            )
+        elif not _is_same_config_value(value, setting.value):
+            departures.append(
+                f"mngr requires {_describe_locked_setting(setting)}, which settings_overrides sets to "
+                f"{json.dumps(value, default=str)}: remove [{setting.table}] {setting.key} from settings_overrides"
+            )
+        else:
+            pass
+    return departures
+
+
+@pure
+def _raise_on_locked_setting_overrides(config: Mapping[str, Any]) -> None:
+    departures = _find_locked_setting_overrides(config)
+    if departures:
+        raise ConfigParseError("; ".join(departures) + ".")
+
+
+@pure
+def verify_settings_overrides_keep_locked_settings(settings_overrides: Mapping[str, Any]) -> None:
+    """Raise when `settings_overrides` changes or drops a locked key of the agent's config.toml."""
+    locked_tables = {setting.table: _get_locked_table(setting.table) for setting in LOCKED_GROK_SETTINGS}
+    _raise_on_locked_setting_overrides(
+        apply_settings_patch(
+            locked_tables,
+            settings_overrides,
+            allow_narrowing=True,
+            base_description="mngr's locked grok config.toml keys",
+        )
+    )
+
+
+@pure
+def _find_locked_setting_flags(argv: Sequence[str], source_description: str) -> list[str]:
+    """A line for each grok flag in `argv` that sets a locked key to another value for the session."""
+    departures: list[str] = []
+    for index, word in enumerate(argv):
+        if word == _MINIMAL_SCREEN_FLAG:
+            departures.append(
+                f"mngr requires {_describe_locked_setting(_SCREEN_MODE_SETTING)}, which {source_description} "
+                f"override with `{word}`"
+            )
+        elif word == _SANDBOX_FLAG or word.startswith(f"{_SANDBOX_FLAG}="):
+            profile = word.partition("=")[2] if "=" in word else (argv[index + 1] if index + 1 < len(argv) else "")
+            if profile != _SANDBOX_PROFILE_OFF:
+                departures.append(
+                    f"mngr requires {_describe_locked_setting(_SANDBOX_PROFILE_SETTING)}, which {source_description} "
+                    f"override with `{_SANDBOX_FLAG} {profile}`"
+                )
+        else:
+            pass
+    return departures
+
+
+def _split_cli_args(cli_args: Sequence[str]) -> list[str]:
+    """The words of `cli_args`, split on whitespace where they use bash quoting that POSIX shlex cannot read."""
+    joined_cli_args = " ".join(cli_args)
+    try:
+        return shlex.split(joined_cli_args)
+    except ValueError as e:
+        logger.debug("Splitting the grok agent's cli_args on whitespace, as shlex cannot read them: {}", e)
+        return joined_cli_args.split()
+
+
+def verify_grok_arguments_keep_locked_settings(cli_args: Sequence[str], agent_args: Sequence[str]) -> None:
+    """Raise when `cli_args` (shell words, as written) or `agent_args` (raw argv) pass a flag that overrides a locked key."""
+    departures = _find_locked_setting_flags(_split_cli_args(cli_args), "cli_args") + _find_locked_setting_flags(
+        agent_args, "the arguments after `--`"
+    )
+    if departures:
+        raise UserInputError(
+            "; ".join(departures) + ". Remove those flags: mngr cannot drive grok without these keys."
+        )
 
 
 @pure
@@ -399,6 +528,7 @@ def build_config_toml(
         "features": {
             "remote_fetch": not is_session_login_bypassed,
             **{feature_name: False for feature_name in OUTWARD_FEATURE_NAMES},
+            "send_feedback_tool": False,
         },
         "harness": {"disable_workspace_teleport": True, "disable_codebase_upload": True},
     }
@@ -407,10 +537,7 @@ def build_config_toml(
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_STOP,
         "single_ctrl_c_quit": False,
-        "multiline_default": False,
-        "compact_mode": False,
-        "screen_mode": _SCREEN_MODE_FULLSCREEN,
-        "follow_up_behavior": _FOLLOW_UP_BEHAVIOR_QUEUE,
+        **_get_locked_table("ui"),
         "combine_queued_prompts": False,
         "default_selected_permission": _SELECTED_PERMISSION_ALLOW_ONCE,
     }
@@ -421,9 +548,8 @@ def build_config_toml(
             "command": shlex.quote(str(status_line_command_path)),
         }
     config["ui"] = ui_table
-    config["keys"] = {"vim": _VIM_KEYS_OFF}
-    config["hints"] = {"new_session_worktree_mode": _NEW_SESSION_WORKTREE_MODE_NEVER}
-    config["sandbox"] = {"profile": _SANDBOX_PROFILE_OFF}
+    for locked_table_name in ("keys", "hints", "sandbox"):
+        config[locked_table_name] = _get_locked_table(locked_table_name)
 
     models_table = {
         key: value
@@ -455,6 +581,7 @@ def build_config_toml(
         allow_narrowing=is_settings_narrowing_allowed,
         base_description="mngr's rendered grok config.toml",
     )
+    _raise_on_locked_setting_overrides(patched_config)
     return RenderedGrokConfig(
         body=_fill_in_carried_over_model_settings(patched_config, existing_config, previously_rendered_model_settings),
         own_model_settings=_get_own_model_settings(patched_config),

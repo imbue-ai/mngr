@@ -125,6 +125,8 @@ from imbue.mngr_grok.grok_config import parse_root_turn
 from imbue.mngr_grok.grok_config import read_carried_over_privacy_banner_ack
 from imbue.mngr_grok.grok_config import render_rendered_model_settings
 from imbue.mngr_grok.grok_config import render_toml
+from imbue.mngr_grok.grok_config import verify_grok_arguments_keep_locked_settings
+from imbue.mngr_grok.grok_config import verify_settings_overrides_keep_locked_settings
 from imbue.mngr_grok.grok_screen import GROK_ENTER_RETRY_CONDITION
 from imbue.mngr_grok.grok_screen import GrokGateScreen
 from imbue.mngr_grok.grok_screen import build_queued_message_count_command
@@ -1147,6 +1149,23 @@ class GrokAgent(
             mismatch_policy=self.agent_config.version_mismatch,
             own_version_pattern=_GROK_BUILD_VERSION_LINE_RE,
         )
+
+    @classmethod
+    def preflight_check(
+        cls,
+        source_host: OnlineHostInterface,
+        source_path: Path,
+        agent_options: CreateAgentOptions,
+        agent_config: AgentTypeConfig,
+        mngr_ctx: MngrContext,
+    ) -> None:
+        """Refuse a create whose settings_overrides, cli_args or arguments after `--` change a key mngr requires."""
+        if not isinstance(agent_config, GrokAgentConfig):
+            raise GrokProvisioningError(
+                f"A grok agent type resolved to a {type(agent_config).__name__}, not a {GrokAgentConfig.__name__}"
+            )
+        verify_settings_overrides_keep_locked_settings(agent_config.settings_overrides)
+        verify_grok_arguments_keep_locked_settings(agent_config.cli_args, agent_options.agent_args)
 
     def provision(self, host: OnlineHostInterface, options: CreateAgentOptions, mngr_ctx: MngrContext) -> None:
         """Install and check grok, settle folder trust, render the per-agent grok home and install the scripts."""

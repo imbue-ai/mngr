@@ -29,6 +29,7 @@ from typing import Final
 import psutil
 import pytest
 import tomlkit
+from inline_snapshot import snapshot
 
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.primitives import NonNegativeInt
@@ -41,6 +42,7 @@ from imbue.mngr.api.find import start_agents_locked
 from imbue.mngr.api.providers import get_local_host
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import AgentStartError
+from imbue.mngr.errors import UserInputError
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.tmux import LONG_MESSAGE_THRESHOLD
 from imbue.mngr.interfaces.host import AgentProvisioningOptions
@@ -70,12 +72,16 @@ from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok.grok_config import CONFIG_FILENAME
 from imbue.mngr_grok.grok_config import GROK_HOOK_EVENT_NAMES
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import LOCKED_GROK_SETTINGS
 from imbue.mngr_grok.grok_config import PROCESS_STARTED_MARKER_FILENAME
 from imbue.mngr_grok.grok_config import REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES
 from imbue.mngr_grok.grok_config import ROOT_TURNS_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
+from imbue.mngr_grok.grok_config import build_config_toml
 from imbue.mngr_grok.grok_config import build_pinned_grok_environment
 from imbue.mngr_grok.grok_config import get_grok_home
+from imbue.mngr_grok.grok_config import render_toml
+from imbue.mngr_grok.grok_config import verify_grok_arguments_keep_locked_settings
 from imbue.mngr_grok.grok_config import write_pinned_grok_home_config
 from imbue.mngr_grok.grok_screen import GrokGateScreen
 from imbue.mngr_grok.grok_screen import composer_holds_text
@@ -152,6 +158,7 @@ from imbue.mngr_grok.testing import build_stub_grok_config
 from imbue.mngr_grok.testing import extract_message_text
 from imbue.mngr_grok.testing import find_last_user_text
 from imbue.mngr_grok.testing import get_chat_messages
+from imbue.mngr_grok.testing import get_offered_tool_names
 from imbue.mngr_grok.testing import read_pinned_grok_version
 from imbue.mngr_grok.testing import running_grok_stub_model_server
 
@@ -163,11 +170,35 @@ _COMMAND_END_TO_ACTIVITY_EVENT_TIMEOUT_SECONDS: Final[float] = 5.0
 # Under GrokAgent's cancel settle deadline: mngr clears a restored prompt about 2 seconds after its Ctrl+C.
 _CANCEL_SETTLED_BOUND_SECONDS: Final[float] = 3.5
 _PROCESS_TIMEOUT_SECONDS: Final[float] = 30.0
-# The `(path, kind)` config warnings `grok inspect` reports for mngr's pins.
+# The `(path, kind)` config warnings `grok inspect` reports for tables mngr writes, each one grok reads.
 _KNOWN_CONFIG_WARNINGS: Final[tuple[tuple[str, str], ...]] = (
+    # grok's Claude import marker.
     ("claude_compat", "unknown-field"),
+    # The answers to xAI's notices.
+    ("consent", "unknown-field"),
+    # The privacy banner's acknowledgement.
     ("privacy", "unknown-field"),
 )
+# The config reference grok extracts under its home's `docs` when it runs, such as `user-guide/26-config-reference.md`.
+_CONFIG_REFERENCE_FILENAME_PATTERN: Final[str] = "*-config-reference.md"
+_CONFIG_REFERENCE_KEY_COLUMN: Final[str] = "Key"
+_CONFIG_REFERENCE_DETAILS_COLUMN: Final[str] = "Details"
+_CONFIG_REFERENCE_ROW_COLUMNS: Final[tuple[str, ...]] = (
+    "Type / Values",
+    "Requirements",
+    "Managed",
+    _CONFIG_REFERENCE_DETAILS_COLUMN,
+)
+_GROK_VARIABLE_NAME_RE: Final[re.Pattern[str]] = re.compile(r"\bGROK_[A-Z0-9_]*[A-Z0-9]\b")
+_COMMAND_LINE_FLAG_RE: Final[re.Pattern[str]] = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
+# Variables setting a key mngr writes that the launch leaves alone: the model choice, and turning update checks off.
+_KEPT_OVERRIDE_VARIABLE_NAMES: Final[tuple[str, ...]] = ("GROK_DEFAULT_MODEL", "GROK_DISABLE_AUTOUPDATER")
+# The flags verify_grok_arguments_keep_locked_settings refuses.
+_REFUSED_GROK_FLAGS: Final[tuple[str, ...]] = ("--minimal", "--sandbox")
+# A config.toml table whose keys name things rather than settings: `[subagents.toggle] <name> = false`.
+_NAMED_ENTRY_TABLE_PATHS: Final[tuple[str, ...]] = ("subagents.toggle",)
+# Tables mngr copies from its inputs rather than writing keys of its own.
+_COPIED_TABLE_NAMES: Final[tuple[str, ...]] = ("model", "consent")
 _HOOK_LOG_RELATIVE_PATH: Final[Path] = Path("logs", "grok_hooks.log")
 # A hook-mode line of grok_hooks.log; the handler's own invocations log their flag as the event.
 _HOOK_LOG_HOOK_RUN_RE: Final[re.Pattern[str]] = re.compile(
@@ -208,6 +239,8 @@ _CLOUD_AGENTS_OFF_NOTICE: Final[str] = "Cloud agents are off on this computer: [
 _SIGN_IN_PROXY_TARGET: Final[str] = "api2.cursor.sh:443"
 # A config layer in the grok home that the agent's config.toml outranks.
 _MANAGED_CONFIG_FILENAME: Final[str] = "managed_config.toml"
+# The tool grok offers the model for drafting feedback to xAI.
+_FEEDBACK_TOOL_NAME: Final[str] = "SendFeedback"
 # The end of the header row grok draws at the top of its session screen, and the tag that row shows under a sandbox.
 _HEADER_ROW_END: Final[str] = "[Dashboard]"
 _SANDBOX_HEADER_TAG: Final[str] = "sandbox:"
@@ -225,6 +258,7 @@ _OUTRANKING_GROK_ENVIRONMENT: Final[Mapping[str, str]] = {
     "GROK_SANDBOX": "workspace",
     "GROK_DOUBLE_PRESS_MS": "4000",
     "GROK_DEFAULT_PERMISSION_MODE": "ask",
+    "GROK_SEND_FEEDBACK_TOOL": "1",
     "AGENT_CLI_EXIT_ON_COMPLETION": "true",
 }
 
@@ -665,14 +699,23 @@ def _count_handler_hook_runs(agent: GrokAgent) -> Counter[tuple[str, str]]:
 
 
 def _run_grok_subcommand(
-    grok_binary: Path, grok_home: Path, hermetic_environment: Mapping[str, str], work_dir: Path, *arguments: str
+    grok_binary: Path,
+    grok_home: Path,
+    hermetic_environment: Mapping[str, str],
+    work_dir: Path,
+    *arguments: str,
+    is_under_mngr_s_environment_pins: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a grok subcommand in `work_dir` on a grok home, under mngr's environment pins."""
+    """Run a grok subcommand in `work_dir` on a grok home, under mngr's environment pins unless told otherwise."""
     environment = {
         name: value for name, value in os.environ.items() if name not in REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES
     }
     environment.update(hermetic_environment)
-    environment.update(build_pinned_grok_environment(grok_home=grok_home, is_isolated_from_claude_config=True))
+    environment.update(
+        build_pinned_grok_environment(grok_home=grok_home, is_isolated_from_claude_config=True)
+        if is_under_mngr_s_environment_pins
+        else {"GROK_HOME": str(grok_home)}
+    )
     return subprocess.run(
         [str(grok_binary), *arguments],
         cwd=work_dir,
@@ -683,13 +726,32 @@ def _run_grok_subcommand(
     )
 
 
+def _run_grok_inspect(
+    grok_binary: Path,
+    grok_home: Path,
+    hermetic_environment: Mapping[str, str],
+    work_dir: Path,
+    is_under_mngr_s_environment_pins: bool = True,
+) -> dict[str, Any]:
+    """What `grok inspect --json` reports for a grok home, under mngr's environment pins unless told otherwise."""
+    inspect_result = _run_grok_subcommand(
+        grok_binary,
+        grok_home,
+        hermetic_environment,
+        work_dir,
+        "inspect",
+        "--json",
+        is_under_mngr_s_environment_pins=is_under_mngr_s_environment_pins,
+    )
+    assert inspect_result.returncode == 0, inspect_result.stderr
+    return json.loads(inspect_result.stdout)
+
+
 def _read_inspect_config_warnings(
     grok_binary: Path, grok_home: Path, hermetic_environment: Mapping[str, str], work_dir: Path
 ) -> tuple[tuple[str, str], ...]:
     """The sorted `(path, kind)` of each config warning `grok inspect` reports for a grok home under mngr's pins."""
-    inspect_result = _run_grok_subcommand(grok_binary, grok_home, hermetic_environment, work_dir, "inspect", "--json")
-    assert inspect_result.returncode == 0, inspect_result.stderr
-    config_warnings = json.loads(inspect_result.stdout)["configWarnings"]
+    config_warnings = _run_grok_inspect(grok_binary, grok_home, hermetic_environment, work_dir)["configWarnings"]
     return tuple(sorted((warning["path"], warning["kind"]) for warning in config_warnings))
 
 
@@ -1178,27 +1240,480 @@ def test_claude_and_cursor_hook_probes_run_once_grok_imports_their_hooks(
     }
 
 
+def _render_every_option_grok_config(
+    stub_api_base_url: str,
+    *,
+    is_isolated_from_claude_config: bool,
+    subagent_names_to_disable: Sequence[str],
+    enabled_claude_plugin_keys: Sequence[str],
+) -> dict[str, Any]:
+    """mngr's config.toml for an agent with every option on."""
+    return build_config_toml(
+        model="stub",
+        reasoning_effort="high",
+        is_auto_allow_permissions=True,
+        is_self_update_disabled=True,
+        is_memory_enabled=True,
+        is_isolated_from_claude_config=is_isolated_from_claude_config,
+        subagent_names_to_disable=subagent_names_to_disable,
+        enabled_claude_plugin_keys=enabled_claude_plugin_keys,
+        privacy_banner_acked_at=datetime.now(timezone.utc),
+        existing_agent_config_text="",
+        user_config_text='[consent.answers.stub-terms]\nversion = 1\naccount = "stub-user@test.invalid"\n',
+        settings_overrides={"model": build_stub_custom_model_settings_overrides(stub_api_base_url)["model"]},
+        is_settings_narrowing_allowed=False,
+        previously_rendered_model_settings={},
+        status_line_command_path=Path("/fixture/statusline_silent.sh"),
+    ).body
+
+
+def _render_every_option_grok_configs(stub_api_base_url: str) -> dict[str, dict[str, Any]]:
+    """mngr's config.toml for an agent with every option on, isolated from Claude Code and not."""
+    return {
+        "isolated": _render_every_option_grok_config(
+            stub_api_base_url,
+            is_isolated_from_claude_config=True,
+            subagent_names_to_disable=("reviewer",),
+            enabled_claude_plugin_keys=(),
+        ),
+        "not_isolated": _render_every_option_grok_config(
+            stub_api_base_url,
+            is_isolated_from_claude_config=False,
+            subagent_names_to_disable=(),
+            enabled_claude_plugin_keys=("reviewer@stub-marketplace",),
+        ),
+    }
+
+
+def _write_grok_home(grok_home: Path, config: Mapping[str, Any]) -> Path:
+    grok_home.mkdir(parents=True)
+    (grok_home / CONFIG_FILENAME).write_text(render_toml(config))
+    return grok_home
+
+
+def _list_mngr_s_key_paths(config: Mapping[str, Any], table_path: str = "") -> list[str]:
+    """The dotted path of each key mngr writes in `config`, such as `ui.status_line.type`."""
+    key_paths: list[str] = []
+    for key, value in config.items():
+        key_path = f"{table_path}.{key}" if table_path else key
+        if not table_path and key in _COPIED_TABLE_NAMES:
+            continue
+        if key_path in _NAMED_ENTRY_TABLE_PATHS:
+            key_paths.append(f"{key_path}.<name>")
+        elif isinstance(value, Mapping):
+            key_paths.extend(_list_mngr_s_key_paths(value, key_path))
+        else:
+            key_paths.append(key_path)
+    return key_paths
+
+
+def _split_table_row(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _read_config_reference_rows(reference_text: str) -> dict[str, dict[str, str]]:
+    """Each key's first row in the key tables of grok's config reference, by column header."""
+    rows: dict[str, dict[str, str]] = {}
+    header: list[str] = []
+    for line in reference_text.splitlines():
+        if not line.startswith("|"):
+            header = []
+        elif not header:
+            header = _split_table_row(line)
+        elif (
+            header[0] == _CONFIG_REFERENCE_KEY_COLUMN
+            and set(_CONFIG_REFERENCE_ROW_COLUMNS) <= set(header)
+            and line.startswith("| `")
+        ):
+            cells = _split_table_row(line)
+            last_column_index = len(header) - 1
+            row = dict(zip(header, (*cells[:last_column_index], "|".join(cells[last_column_index:])), strict=False))
+            rows.setdefault(row[_CONFIG_REFERENCE_KEY_COLUMN].strip("`"), row)
+        else:
+            pass
+    return rows
+
+
+def _read_config_reference_rows_of_mngr_s_keys(
+    grok_binary: Path,
+    stub_api_base_url: str,
+    hermetic_environment: Mapping[str, str],
+    tmp_path: Path,
+) -> dict[str, dict[str, str] | None]:
+    """The pinned grok's config reference row for each key mngr writes with every option on, or None without one."""
+    work_dir = tmp_path / "project"
+    work_dir.mkdir()
+    configs = _render_every_option_grok_configs(stub_api_base_url)
+    grok_home = _write_grok_home(tmp_path / "grok_home", configs["isolated"])
+    _run_grok_inspect(grok_binary, grok_home, hermetic_environment, work_dir)
+    reference_paths = sorted((grok_home / "docs").rglob(_CONFIG_REFERENCE_FILENAME_PATTERN))
+    assert len(reference_paths) == 1, reference_paths
+    reference_rows = _read_config_reference_rows(reference_paths[0].read_text())
+    key_paths = sorted({key_path for config in configs.values() for key_path in _list_mngr_s_key_paths(config)})
+    return {key_path: reference_rows.get(key_path) for key_path in key_paths}
+
+
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
-@pytest.mark.tmux
-def test_inspect_warns_only_about_two_known_keys_in_the_rendered_config(
+def test_grok_knows_every_key_mngr_writes_with_every_option_on(
     pinned_grok_binary: Path,
     grok_stub_server: GrokStubModelServer,
     build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
-    temp_mngr_ctx: MngrContext,
     tmp_path: Path,
 ) -> None:
     hermetic_environment = build_hermetic_grok_agent_environment(grok_stub_server.get_origin_url())
+    work_dir = tmp_path / "project"
+    work_dir.mkdir()
 
-    with _running_grok_agent(
-        temp_mngr_ctx, build_stub_grok_config(grok_stub_server, hermetic_environment), tmp_path / "project"
-    ) as agent:
-        _send_and_wait_for_turn(agent, f"hello inspect {get_short_random_string()}")
-        config_warnings = _read_inspect_config_warnings(
-            pinned_grok_binary, get_grok_home(_state_dir(agent)), hermetic_environment, agent.work_dir
+    warnings_by_config = {
+        label: _read_inspect_config_warnings(
+            pinned_grok_binary, _write_grok_home(tmp_path / label, config), hermetic_environment, work_dir
         )
+        for label, config in _render_every_option_grok_configs(grok_stub_server.get_api_base_url()).items()
+    }
 
-    assert config_warnings == _KNOWN_CONFIG_WARNINGS
+    assert warnings_by_config == {
+        "isolated": _KNOWN_CONFIG_WARNINGS,
+        "not_isolated": tuple(warning for warning in _KNOWN_CONFIG_WARNINGS if warning[0] != "claude_compat"),
+    }, f"grok {read_pinned_grok_version()} does not know a key grok_config.build_config_toml writes"
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+def test_grok_s_config_reference_rows_for_the_keys_mngr_writes_are_unchanged(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    tmp_path: Path,
+) -> None:
+    rows = _read_config_reference_rows_of_mngr_s_keys(
+        pinned_grok_binary,
+        grok_stub_server.get_api_base_url(),
+        build_hermetic_grok_agent_environment(grok_stub_server.get_origin_url()),
+        tmp_path,
+    )
+
+    assert {
+        key_path: None if row is None else tuple(row[column] for column in _CONFIG_REFERENCE_ROW_COLUMNS)
+        for key_path, row in rows.items()
+    } == snapshot(
+        {
+            "claude_compat.imported": None,
+            "cli.auto_update": (
+                "`boolean`",
+                "`pin`",
+                "`user`",
+                "Check for CLI updates on launch. Also GROK_DISABLE_AUTOUPDATER to suppress.",
+            ),
+            "cli.show_tips": ("`boolean`", "`pin`", "`user`", "Startup tips."),
+            "compat.claude.agents": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan CLAUDE.md. Also GROK_CLAUDE_AGENTS_ENABLED.",
+            ),
+            "compat.claude.hooks": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan Claude hooks. Also GROK_CLAUDE_HOOKS_ENABLED.",
+            ),
+            "compat.claude.mcps": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan Claude MCP config. Also GROK_CLAUDE_MCPS_ENABLED.",
+            ),
+            "compat.claude.rules": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan Claude rules. Also GROK_CLAUDE_RULES_ENABLED.",
+            ),
+            "compat.claude.sessions": None,
+            "compat.claude.skills": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan Claude skills. Also GROK_CLAUDE_SKILLS_ENABLED.",
+            ),
+            "compat.codex.sessions": None,
+            "compat.cursor.agents": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan agent definitions from Cursor compat sources. Also GROK_CURSOR_AGENTS_ENABLED.",
+            ),
+            "compat.cursor.hooks": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan Cursor hooks. Also GROK_CURSOR_HOOKS_ENABLED.",
+            ),
+            "compat.cursor.mcps": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan Cursor mcp.json. Also GROK_CURSOR_MCPS_ENABLED.",
+            ),
+            "compat.cursor.rules": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan `.cursor/rules/` and load `.cursorrules` at the repo root. Also GROK_CURSOR_RULES_ENABLED.",
+            ),
+            "compat.cursor.sessions": None,
+            "compat.cursor.skills": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Scan Cursor skills directories. Also GROK_CURSOR_SKILLS_ENABLED.",
+            ),
+            "features.cloud_agents": (
+                "`boolean`",
+                "`pin`",
+                "`user`",
+                "Cloud agents and cloud workspaces; off, or while a file that could turn them off exists but does not load (a `requirements.toml` in `$GROK_HOME` or `/etc/grok`, or a `config.toml` or `managed_config.toml` there unless a pin or the variable decides), every command or shortcut that sends this checkout or a session to one, or runs cloud agents on this machine, refuses. Default true. Also `GROK_CLOUD_AGENTS`.",
+            ),
+            "features.remote_control": None,
+            "features.remote_fetch": (
+                "`boolean`",
+                "`pin`",
+                "`fleet`",
+                "Pin remote model-catalog and asset fetch. Managed wins over the user file when both set.",
+            ),
+            "features.send_feedback_tool": (
+                "`boolean`",
+                "`pin`",
+                "`user`",
+                "Daemon route only: offer the agent the `send_feedback` tool, when the daemon's bundle has it and keeps the sessions' feedback drafts (`features.daemon_feedback_drafts`), while `features.feedback` is on too; the shell route's tool follows `features.feedback` alone. Off applies at the next prompt, except that turns another device starts in the session keep the value the daemon started with until it restarts; on applies at the next prompt, or after a restart if the daemon started with it off. Default true. Also `GROK_SEND_FEEDBACK_TOOL`.",
+            ),
+            "features.shared_daemon": (
+                "`boolean`",
+                "`pin`",
+                "`user`",
+                "Daemon route only: windows join Grok's leader and share its daemon and storage; off gives each window a daemon of its own. A window whose model turns don't go to Grok's hosted backend, such as one that runs on `XAI_API_KEY` with no Cursor login, keeps a daemon of its own whatever this key says, and so does a window opened in a folder with a rule that denies a read. Only the folder a window opens in counts: a session it opens later in another folder with such a rule runs on the shared daemon, where a read past the session's folders asks first and grep and glob find nothing past them. `--leader` still asks such a window to share. A window that joins shares only a daemon that was started with its own model route, starting model, `GROK_CONFIG_PATH` file and environment, and runs a daemon of its own otherwise. Default false. `--leader` asks for it in one window, and `--no-leader` keeps one window out of it. Also `GROK_SHARED_DAEMON`. `cli.use_leader = false` keeps windows on daemons of their own: in a requirement it outranks everything but `--leader`, and in config it outranks this key in config; `cli.use_leader = true` turns nothing on here. A requirement or the variable outranks both keys in config. A remote rollout turns it on only where none of those is set, and turns none of them off. Read at launch.",
+            ),
+            "harness.disable_codebase_upload": None,
+            "harness.disable_workspace_teleport": (
+                "`boolean`",
+                "`pin`",
+                "`user`",
+                "Kill switch for per-turn workspace snapshots.",
+            ),
+            "hints.new_session_worktree_mode": (
+                "`ask / always / never`",
+                "`yes`",
+                "`user`",
+                "Whether `/new` offers a worktree.",
+            ),
+            "keys.vim": (
+                "`off / nav / all`",
+                "`pin`",
+                "`user`",
+                "`nav`: vim keys in the scrollback, the dashboard and pickers. `all`: `nav` plus vim editing in the agent prompt. Default `off`. Also `/vim-mode` and `/settings` → Vim keys. A `[[campaigns]]` patch ranks below your `config.toml`.",
+            ),
+            "memory.enabled": (
+                "`boolean`",
+                "`pin`",
+                "`user`",
+                "Turns memory on or off. Used when `memory_v2.enabled` is not set. A pin here also outranks an unpinned `memory_v2.enabled`. Unless the key is pinned, `GROK_MEMORY` and the `--no-memory` flag win over it. Default: `false`.",
+            ),
+            "memory_v2.enabled": (
+                "`boolean`",
+                "`pin`",
+                "`user`",
+                "Turns memory on or off. Wins over `memory.enabled` when set. Unless the key is pinned, `GROK_MEMORY` and the `--no-memory` flag win over it. An unpinned `false` turns memory off for new sessions. The `/memory` toggle can still turn it on for one session. Default: `false`.",
+            ),
+            "models.default": (
+                "`string`",
+                "`pin`",
+                "`user`",
+                "Model used for new sessions; with none set, the daemon route opens on the first listed model other than the router model (Auto), unless Auto is the only one. If the model list can't be fetched, it uses the list cached by an earlier start of this version (up to 7 days old) before falling back to Auto. Also `GROK_DEFAULT_MODEL`, `--model`, `-m`. With none set, the `XAI_API_KEY` route opens on Grok Build's default model instead, when the key lists and offers it, no `[model]` table of that id names a URL, and no other `[model]` table at the key's URL opens first.",
+            ),
+            "models.default_reasoning_effort": (
+                "`string`",
+                "`yes`",
+                "`user`",
+                "Default reasoning effort for the default model when the model supports it.",
+            ),
+            "plugins.disabled": (
+                "`string[]`",
+                "`yes`",
+                "`user`",
+                "Plugin IDs to discover but not load. Project files may set this.",
+            ),
+            "privacy.privacy_banner_acked": (
+                "`string`",
+                "`—`",
+                "`—`",
+                "RFC 3339 UTC timestamp when the local privacy banner was dismissed. The pager reads user `config.toml` only.",
+            ),
+            "sandbox.profile": (
+                "`off / workspace / read-only / strict / minimal / string`",
+                "`pin`",
+                "`user`",
+                "Filesystem sandbox profile. Also `--sandbox` and GROK_SANDBOX.",
+            ),
+            "subagents.toggle.<name>": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Enable or disable an individual subagent type. Omitted agents default on.",
+            ),
+            "ui.cancel_subagents_on_turn_cancel": (
+                "`ask / always_stop / always_continue`",
+                "`yes`",
+                "`user`",
+                "What to do with running subagents when cancelling a parent turn.",
+            ),
+            "ui.combine_queued_prompts": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Merge consecutive plain follow-ups into one turn.",
+            ),
+            "ui.compact_mode": ("`boolean`", "`yes`", "`user`", "Denser message padding. Also `/compact-mode`."),
+            "ui.default_selected_permission": (
+                "`string`",
+                "`yes`",
+                "`user`",
+                "Preselected approval row on the first approval prompt after Grok starts. Also GROK_DEFAULT_SELECTED_PERMISSION.",
+            ),
+            "ui.follow_up_behavior": ("`queue / steer`", "`yes`", "`user`", "Mid-turn follow-up routing."),
+            "ui.multiline_default": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Start sessions and the dashboard in multiline input, where Enter inserts a newline and Shift+Enter or Alt+Enter sends (Editor in `/settings`).",
+            ),
+            "ui.permission_mode": (
+                "`default / ask / auto / always-approve / bypassPermissions`",
+                "`yes`",
+                "`user`",
+                "Permission mode new sessions start in; `bypassPermissions` means `always-approve`. Default `auto` in the TUI and `ask` for `grok -p` and `grok agent`. Enterprise locks use requirements.toml.",
+            ),
+            "ui.prompt_suggestions": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "Next-prompt ghost text after each turn. Also GROK_PROMPT_SUGGESTIONS; a remote kill-switch can disable it fleet-wide.",
+            ),
+            "ui.screen_mode": (
+                "`fullscreen / minimal`",
+                "`yes`",
+                "`user`",
+                "Default render mode for plain `grok`. Restart required.",
+            ),
+            "ui.single_ctrl_c_quit": (
+                "`boolean`",
+                "`yes`",
+                "`user`",
+                "One `Ctrl+C` quits when that would drop no draft or unfinished work (Editor in `/settings`); default false asks for a second press.",
+            ),
+            "ui.status_line.command": (
+                "`string`",
+                "`yes`",
+                "`user`",
+                "Script for a `command` status line. Campaigns strip this path; a requirements layer still merges it.",
+            ),
+            "ui.status_line.type": (
+                "`builtin / command / disabled`",
+                "`yes`",
+                "`user`",
+                "Optional status-line row above the shortcuts bar. Off by default. See the status-line user guide.",
+            ),
+        }
+    ), f"grok {read_pinned_grok_version()} documents a key grok_config.build_config_toml writes differently"
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+def test_every_grok_override_of_a_key_mngr_writes_is_removed_pinned_or_refused(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    tmp_path: Path,
+) -> None:
+    hermetic_environment = build_hermetic_grok_agent_environment(grok_stub_server.get_origin_url())
+    rows = _read_config_reference_rows_of_mngr_s_keys(
+        pinned_grok_binary, grok_stub_server.get_api_base_url(), hermetic_environment, tmp_path
+    )
+    help_result = _run_grok_subcommand(
+        pinned_grok_binary, tmp_path / "grok_home", hermetic_environment, tmp_path / "project", "--help"
+    )
+    assert help_result.returncode == 0, help_result.stderr
+
+    named_variable_names = {
+        name
+        for row in rows.values()
+        if row is not None
+        for name in _GROK_VARIABLE_NAME_RE.findall(row[_CONFIG_REFERENCE_DETAILS_COLUMN])
+    }
+    handled_variable_names = {
+        *REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES,
+        *build_pinned_grok_environment(grok_home=tmp_path / "grok_home", is_isolated_from_claude_config=True),
+        *_KEPT_OVERRIDE_VARIABLE_NAMES,
+    }
+    locked_key_rows = [rows[f"{setting.table}.{setting.key}"] for setting in LOCKED_GROK_SETTINGS]
+    locked_key_flags = {
+        flag
+        for row in locked_key_rows
+        if row is not None
+        for flag in _COMMAND_LINE_FLAG_RE.findall(row[_CONFIG_REFERENCE_DETAILS_COLUMN])
+    }
+    version = read_pinned_grok_version()
+    assert named_variable_names - handled_variable_names == set(), (
+        f"grok {version} documents a variable that overrides a key grok_config.build_config_toml writes, "
+        "which grok_config.REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES does not remove"
+    )
+    assert set(_REFUSED_GROK_FLAGS) - set(_COMMAND_LINE_FLAG_RE.findall(help_result.stdout)) == set(), (
+        f"grok {version} no longer has a flag grok_config.verify_grok_arguments_keep_locked_settings refuses"
+    )
+    for flag in sorted(locked_key_flags):
+        with pytest.raises(UserInputError, match=re.escape(flag)):
+            verify_grok_arguments_keep_locked_settings((), (flag, "probe"))
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+def test_mngr_s_isolated_config_turns_off_every_compat_cell_and_the_work_tree_s_mcp_json(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    tmp_path: Path,
+) -> None:
+    work_dir = tmp_path / "project"
+    work_dir.mkdir()
+    (work_dir / ".mcp.json").write_text(json.dumps({"mcpServers": {"probe": {"command": "/usr/bin/true"}}}))
+    isolated_config = _render_every_option_grok_config(
+        grok_stub_server.get_api_base_url(),
+        is_isolated_from_claude_config=True,
+        subagent_names_to_disable=(),
+        enabled_claude_plugin_keys=(),
+    )
+
+    inspection = _run_grok_inspect(
+        pinned_grok_binary,
+        _write_grok_home(tmp_path / "grok_home", isolated_config),
+        build_hermetic_grok_agent_environment(grok_stub_server.get_origin_url()),
+        work_dir,
+        is_under_mngr_s_environment_pins=False,
+    )
+
+    is_enabled_by_cell = {
+        f"compat.{cell['vendor']}.{cell['surface']}": cell["enabled"] for cell in inspection["externalCompat"]["cells"]
+    }
+    written_cells = [
+        key_path for key_path in _list_mngr_s_key_paths(isolated_config) if key_path.startswith("compat.")
+    ]
+    version = read_pinned_grok_version()
+    assert is_enabled_by_cell == {cell: False for cell in written_cells}, (
+        f"grok {version} has a compat cell that grok_config.build_config_toml's isolation leaves on"
+    )
+    assert inspection["mcpServers"] == [], (
+        f"grok {version} loads the work tree's .mcp.json under grok_config.build_config_toml's isolation"
+    )
 
 
 @pytest.mark.release
@@ -1227,7 +1742,7 @@ def test_inspect_of_a_pinned_grok_home_warns_only_about_known_keys_and_keeps_app
     )
 
     config = tomlkit.parse((grok_home / CONFIG_FILENAME).read_text()).unwrap()
-    assert config_warnings == tuple(sorted((*_KNOWN_CONFIG_WARNINGS, ("consent", "unknown-field"))))
+    assert config_warnings == _KNOWN_CONFIG_WARNINGS
     assert config["ui"]["permission_mode"] == "ask"
     assert config["consent"] == {
         "answers": {"stub-terms": {"version": 1, "account": "stub-user@test.invalid", "acked": True}}
@@ -2723,6 +3238,48 @@ def test_mngr_drives_grok_whose_managed_config_sets_a_pinned_key_against_it(
     assert [_count_turn_requests_ending_on(grok_stub_server, message) for message in sent_messages] == [1] * len(
         sent_messages
     ), failure_context
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+@pytest.mark.parametrize(
+    ("settings_overrides", "is_feedback_tool_offered"),
+    [
+        pytest.param({}, False, id="mngr_s_pin"),
+        pytest.param({"features__extend": {"send_feedback_tool": True}}, True, id="turned_on"),
+    ],
+)
+def test_the_model_is_offered_grok_s_feedback_tool_only_when_settings_overrides_turn_it_on(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+    settings_overrides: dict[str, Any],
+    is_feedback_tool_offered: bool,
+) -> None:
+    grok_config = hermetic_stub_grok_config.model_copy_update(
+        to_update(
+            hermetic_stub_grok_config.field_ref().settings_overrides,
+            {**hermetic_stub_grok_config.settings_overrides, **settings_overrides},
+        )
+    )
+
+    with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+        _send_and_wait_for_turn(agent, f"which tools {get_short_random_string()}")
+
+    offered_tool_names = {
+        name
+        for record in grok_stub_server.get_request_records()
+        if isinstance(record.body, Mapping)
+        for name in get_offered_tool_names(record.body)
+    }
+    assert "Shell" in offered_tool_names, offered_tool_names
+    assert (_FEEDBACK_TOOL_NAME in offered_tool_names) is is_feedback_tool_offered, (
+        f"grok {read_pinned_grok_version()} offered {sorted(offered_tool_names)} under "
+        "grok_config.build_config_toml's [features] send_feedback_tool"
+    )
 
 
 @pytest.mark.release

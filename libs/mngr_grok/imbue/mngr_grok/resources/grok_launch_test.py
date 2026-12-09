@@ -400,6 +400,7 @@ def test_launch_removes_inherited_overrides_and_sets_the_pinned_environment(tmp_
         "GROK_SANDBOX": "workspace",
         "GROK_DOUBLE_PRESS_MS": "4000",
         "GROK_DEFAULT_PERMISSION_MODE": "always-approve",
+        "GROK_SEND_FEEDBACK_TOOL": "1",
         "AGENT_CLI_EXIT_ON_COMPLETION": "true",
         "GROK_HOME": "/inherited/home",
     }

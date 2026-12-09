@@ -12,6 +12,7 @@ import pytest
 import tomlkit
 
 from imbue.mngr.errors import ConfigParseError
+from imbue.mngr.errors import UserInputError
 from imbue.mngr.primitives import CommandString
 from imbue.mngr_grok.grok_config import COMPAT_CELL_NAMES
 from imbue.mngr_grok.grok_config import CONFIG_FILENAME
@@ -34,6 +35,8 @@ from imbue.mngr_grok.grok_config import read_carried_over_privacy_banner_ack
 from imbue.mngr_grok.grok_config import render_rendered_model_settings
 from imbue.mngr_grok.grok_config import render_toml
 from imbue.mngr_grok.grok_config import strip_claude_plugin_marketplace_suffixes
+from imbue.mngr_grok.grok_config import verify_grok_arguments_keep_locked_settings
+from imbue.mngr_grok.grok_config import verify_settings_overrides_keep_locked_settings
 from imbue.mngr_grok.grok_config import write_pinned_grok_home_config
 from imbue.mngr_grok.resources import grok_hook
 from imbue.mngr_grok.resources.testing import CONFIG_FIXTURES_DIR
@@ -93,7 +96,13 @@ def test_build_config_toml_default_agent_renders_every_pin_and_full_isolation() 
 
     assert config == {
         "cli": {"auto_update": False, "show_tips": False},
-        "features": {"remote_fetch": True, "remote_control": False, "cloud_agents": False, "shared_daemon": False},
+        "features": {
+            "remote_fetch": True,
+            "remote_control": False,
+            "cloud_agents": False,
+            "shared_daemon": False,
+            "send_feedback_tool": False,
+        },
         "harness": {"disable_workspace_teleport": True, "disable_codebase_upload": True},
         "ui": {
             "permission_mode": "ask",
@@ -399,9 +408,19 @@ def test_build_config_toml_bare_override_that_drops_mngr_pins_is_a_narrowing_err
 
 
 def test_build_config_toml_bare_override_replaces_the_table_when_narrowing_is_allowed() -> None:
-    config = _build_config(settings_overrides={"ui": {"theme": "dark"}}, is_settings_narrowing_allowed=True)
+    config = _build_config(settings_overrides={"cli": {"show_tips": True}}, is_settings_narrowing_allowed=True)
 
-    assert config["ui"] == {"theme": "dark"}
+    assert config["cli"] == {"show_tips": True}
+
+
+def test_build_config_toml_refuses_a_bare_override_that_drops_a_locked_key_even_when_narrowing_is_allowed() -> None:
+    with pytest.raises(ConfigParseError) as exc_info:
+        _build_config(settings_overrides={"ui": {"theme": "dark"}}, is_settings_narrowing_allowed=True)
+
+    assert (
+        'mngr requires [ui] screen_mode = "fullscreen", which settings_overrides drops: merge the [ui] table '
+        'instead, with `"ui" = "extend"` in `__mngr_merge`'
+    ) in str(exc_info.value)
 
 
 def test_build_config_toml_override_of_a_pinned_scalar_wins() -> None:
@@ -415,15 +434,9 @@ def test_build_config_toml_override_of_a_pinned_scalar_wins() -> None:
     [
         pytest.param("ui", "cancel_subagents_on_turn_cancel", "always_continue", id="subagent_cancel_choice"),
         pytest.param("ui", "single_ctrl_c_quit", True, id="single_ctrl_c_quit"),
-        pytest.param("ui", "multiline_default", True, id="multiline_default"),
-        pytest.param("ui", "compact_mode", True, id="compact_mode"),
-        pytest.param("ui", "screen_mode", "minimal", id="screen_mode"),
-        pytest.param("ui", "follow_up_behavior", "steer", id="follow_up_behavior"),
         pytest.param("ui", "combine_queued_prompts", True, id="combine_queued_prompts"),
         pytest.param("ui", "default_selected_permission", "allow_command_always", id="default_selected_permission"),
-        pytest.param("keys", "vim", "nav", id="vim_keys"),
-        pytest.param("hints", "new_session_worktree_mode", "ask", id="new_session_worktree_mode"),
-        pytest.param("sandbox", "profile", "workspace", id="sandbox_profile"),
+        pytest.param("features", "send_feedback_tool", True, id="send_feedback_tool"),
         pytest.param("memory_v2", "enabled", True, id="memory_v2"),
     ],
 )
@@ -431,6 +444,84 @@ def test_build_config_toml_extend_override_of_a_pinned_choice_wins(table: str, k
     config = _build_config(settings_overrides={f"{table}__extend": {key: value}})
 
     assert config[table][key] == value
+
+
+@pytest.mark.parametrize(
+    ("table", "key", "value", "message"),
+    [
+        pytest.param(
+            "ui", "multiline_default", True, r"\[ui\] multiline_default = false, .* sets to true", id="multiline"
+        ),
+        pytest.param("ui", "compact_mode", True, r"\[ui\] compact_mode = false, .* sets to true", id="compact_mode"),
+        pytest.param("ui", "screen_mode", "minimal", r'screen_mode = "fullscreen", .* sets to "minimal"', id="screen"),
+        pytest.param("ui", "follow_up_behavior", "steer", r'follow_up_behavior = "queue", .* to "steer"', id="steer"),
+        pytest.param("keys", "vim", "nav", r'\[keys\] vim = "off", .* sets to "nav"', id="vim_keys"),
+        pytest.param("keys", "vim", False, r'\[keys\] vim = "off", .* sets to false', id="vim_keys_bool"),
+        pytest.param("hints", "new_session_worktree_mode", "ask", r'worktree_mode = "never", .* "ask"', id="worktree"),
+        pytest.param("sandbox", "profile", "workspace", r'profile = "off", .* to "workspace"', id="sandbox_profile"),
+    ],
+)
+def test_verify_settings_overrides_keep_locked_settings_refuses_a_changed_locked_key_naming_the_value_mngr_requires(
+    table: str, key: str, value: object, message: str
+) -> None:
+    with pytest.raises(ConfigParseError, match=message) as exc_info:
+        verify_settings_overrides_keep_locked_settings({f"{table}__extend": {key: value}})
+
+    assert f"remove [{table}] {key} from settings_overrides" in str(exc_info.value)
+
+
+def test_verify_settings_overrides_keep_locked_settings_refuses_a_bare_override_that_drops_a_locked_key() -> None:
+    with pytest.raises(ConfigParseError) as exc_info:
+        verify_settings_overrides_keep_locked_settings({"keys": {}})
+
+    assert str(exc_info.value) == (
+        'mngr requires [keys] vim = "off", which settings_overrides drops: merge the [keys] table instead, '
+        'with `"keys" = "extend"` in `__mngr_merge`.'
+    )
+
+
+def test_verify_settings_overrides_keep_locked_settings_accepts_other_keys_and_mngr_s_values() -> None:
+    verify_settings_overrides_keep_locked_settings(
+        {
+            "ui__extend": {"theme": "dark", "follow_up_behavior": "queue"},
+            "features__extend": {"send_feedback_tool": True},
+        }
+    )
+
+
+def test_build_config_toml_accepts_an_override_that_sets_a_locked_key_to_mngr_s_value() -> None:
+    config = _build_config(settings_overrides={"ui__extend": {"follow_up_behavior": "queue"}})
+
+    assert config["ui"]["follow_up_behavior"] == "queue"
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "agent_args", "message"),
+    [
+        pytest.param(
+            ("--minimal",), (), r'screen_mode = "fullscreen", which cli_args override with `--minimal`', id="cli"
+        ),
+        pytest.param(
+            (), ("--sandbox", "workspace"), r"after `--` override with `--sandbox workspace`", id="agent_args"
+        ),
+        pytest.param(("--sandbox=strict",), (), r"cli_args override with `--sandbox strict`", id="equals_form"),
+        pytest.param(("--verbose --minimal",), (), r"cli_args override with `--minimal`", id="one_shell_word_string"),
+        pytest.param(
+            ("--rules", "$'it\\'s'", "--minimal"), (), r"cli_args override with `--minimal`", id="ansi_c_quoting"
+        ),
+    ],
+)
+def test_verify_grok_arguments_keep_locked_settings_refuses_a_flag_overriding_a_locked_key(
+    cli_args: tuple[str, ...], agent_args: tuple[str, ...], message: str
+) -> None:
+    with pytest.raises(UserInputError, match=message):
+        verify_grok_arguments_keep_locked_settings(cli_args, agent_args)
+
+
+def test_verify_grok_arguments_keep_locked_settings_accepts_mngr_s_values_and_other_flags() -> None:
+    verify_grok_arguments_keep_locked_settings(
+        ("--fullscreen", "--sandbox off", "--rules", "$'it\\'s'"), ("--sandbox=off", "--no-plan")
+    )
 
 
 def test_build_config_toml_includes_consent_answers_from_the_shared_credential_side() -> None:
@@ -671,6 +762,7 @@ def test_build_removed_grok_environment_names_removes_the_auth_path_only_when_au
         "GROK_SANDBOX",
         "GROK_DOUBLE_PRESS_MS",
         "GROK_DEFAULT_PERMISSION_MODE",
+        "GROK_SEND_FEEDBACK_TOOL",
         "AGENT_CLI_EXIT_ON_COMPLETION",
     )
     assert unshared_names == shared_names + ("GROK_AUTH_PATH",)
@@ -743,7 +835,7 @@ def test_build_launch_env_renders_shell_quoted_assignments_and_arrays() -> None:
         "launch_removed_environment=(GROK_AGENT CURSOR_AGENT CURSOR_CONVERSATION_ID CURSOR_REQUEST_ID GROK_CONFIG "
         "GROK_CONFIG_PATH GROK_FOLDER_TRUST CLAUDECODE GROK_PROMPT_SUGGESTIONS GROK_REMOTE_CONTROL GROK_CLOUD_AGENTS "
         "GROK_SHARED_DAEMON GROK_SHARED_DAEMON_KEEP_ALIVE GROK_MEMORY GROK_DEFAULT_SELECTED_PERMISSION GROK_SANDBOX "
-        "GROK_DOUBLE_PRESS_MS GROK_DEFAULT_PERMISSION_MODE AGENT_CLI_EXIT_ON_COMPLETION)",
+        "GROK_DOUBLE_PRESS_MS GROK_DEFAULT_PERMISSION_MODE GROK_SEND_FEEDBACK_TOOL AGENT_CLI_EXIT_ON_COMPLETION)",
     ]
 
 

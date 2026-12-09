@@ -1,0 +1,3 @@
+`mngr create` fails before it sets anything up, naming the key, the value mngr requires and the fix, when a grok agent's `settings_overrides` changes or drops `[ui] multiline_default`, `compact_mode`, `screen_mode` or `follow_up_behavior`, `[keys] vim`, `[hints] new_session_worktree_mode` or `[sandbox] profile`, or its `cli_args` or arguments after `--` pass `--minimal` or a `--sandbox` other than `off`.
+
+A grok agent's `config.toml` sets `[features] send_feedback_tool = false`, so on grok's daemon route the model is not offered grok's tool for drafting feedback to xAI; `/feedback` still works, and `settings_overrides` can turn the tool back on. The launch removes `GROK_SEND_FEEDBACK_TOOL`.
