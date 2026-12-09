@@ -37,8 +37,16 @@
 
 import m from "mithril";
 import type { ErrorRemedy, UiFolderSyncCensus } from "../generated/ui";
-import { connectActionFor, isCredentialFormComplete, typedCredentialValues } from "../machine/credentialsForm";
-import { buildPermissionsView, sharedPathsOf, withComputerGrants } from "../machine/permissionsView";
+import {
+  connectActionFor,
+  isCredentialFormComplete,
+  typedCredentialValues,
+} from "../machine/credentialsForm";
+import {
+  buildPermissionsView,
+  sharedPathsOf,
+  withComputerGrants,
+} from "../machine/permissionsView";
 import { NO_COMPUTER, folderSyncRowsOf } from "../machine/thisComputer";
 import type { ThisComputer } from "../machine/thisComputer";
 import type {
@@ -71,7 +79,11 @@ import {
   storeCredentialsAction,
   takingAwayAction,
 } from "../machine/wording";
-import type { FailedAction, MachineFailure, MachineNotice } from "../machine/wording";
+import type {
+  FailedAction,
+  MachineFailure,
+  MachineNotice,
+} from "../machine/wording";
 import { askComputer } from "../platform/adapter";
 import type { PlatformAdapter } from "../platform/adapter";
 import type { ComputerDeviceGrants } from "../platform/computer/deviceGrants";
@@ -94,8 +106,19 @@ import type {
 } from "../platform/machine/operations";
 import { refusalCodeOf } from "../platform/machine/sender";
 import type { ClientResult } from "../platform/result";
-import type { RequestOutcome, RequestResult, ResponseBody, UserFacingError } from "./errors";
-import { errorFromSentenceResponse, reasonFromBody, refusalDetailFromBody, remedyFromBody, responseDetails } from "./errors";
+import type {
+  RequestOutcome,
+  RequestResult,
+  ResponseBody,
+  UserFacingError,
+} from "./errors";
+import {
+  errorFromSentenceResponse,
+  reasonFromBody,
+  refusalDetailFromBody,
+  remedyFromBody,
+  responseDetails,
+} from "./errors";
 import type { ErrorDialogQueue } from "./errorDialog";
 import { errorDialogs } from "./errorDialog";
 import { AccountConnectorsModel } from "./accountConnectors";
@@ -141,7 +164,10 @@ export interface PermissionsModelOptions {
   confirm?: (message: string) => boolean;
 }
 
-export function folderSyncMirrorWarning(access: FileSharingAccess, isLocalDeletionBlocked = false): string {
+export function folderSyncMirrorWarning(
+  access: FileSharingAccess,
+  isLocalDeletionBlocked = false,
+): string {
   if (access !== "WRITE" || isLocalDeletionBlocked) {
     return "This is a mirror, not a backup: a file deleted on your computer is deleted from the workspace's copy too.";
   }
@@ -171,9 +197,7 @@ const FIXED_SECTIONS: readonly string[] = [
 /** Left-nav key for a connection. Keyed by (service, account) rather than by
  * position so a ?section deep link survives a connection being added or
  * revoked out from under it. */
-export function connectionSectionId(
-  connection: PermissionConnection,
-): string {
+export function connectionSectionId(connection: PermissionConnection): string {
   return `conn:${connection.service_name}:${connection.account}`;
 }
 
@@ -275,7 +299,9 @@ export function formatByteSize(byteCount: number): string {
   let size = byteCount;
   for (const unit of BYTE_UNITS) {
     if (Math.abs(size) < 1024 || unit === BYTE_UNITS[BYTE_UNITS.length - 1]) {
-      return unit === "B" ? `${Math.round(size)} ${unit}` : `${size.toFixed(1)} ${unit}`;
+      return unit === "B"
+        ? `${Math.round(size)} ${unit}`
+        : `${size.toFixed(1)} ${unit}`;
     }
     size /= 1024;
   }
@@ -315,7 +341,9 @@ export function fileSharingAccessLabel(access: FileSharingAccess): string {
   return FILE_SHARING_ACCESS_LABELS[access];
 }
 
-export const FILE_SHARING_ACCESSES = Object.keys(FILE_SHARING_ACCESS_LABELS) as FileSharingAccess[];
+export const FILE_SHARING_ACCESSES = Object.keys(
+  FILE_SHARING_ACCESS_LABELS,
+) as FileSharingAccess[];
 
 const FOLDER_SYNC_CONFLICT_LABELS: Record<FolderSyncConflict, string> = {
   NEWER: "Whichever was changed more recently",
@@ -390,7 +418,10 @@ const CREDENTIALS_UNUSABLE_CODE = "CREDENTIALS_UNUSABLE";
 
 /** The view of a pane whose machine could not be read: nothing but the
  * notice saying why, so an empty tree never reads as "nothing is granted". */
-function unavailableView(error: UserFacingError, remedy: ErrorRemedy | null): WorkspacePermissionsView {
+function unavailableView(
+  error: UserFacingError,
+  remedy: ErrorRemedy | null,
+): WorkspacePermissionsView {
   return {
     connections: [],
     available_connections: [],
@@ -401,7 +432,11 @@ function unavailableView(error: UserFacingError, remedy: ErrorRemedy | null): Wo
     desktops: [],
     waiting_requests: [],
     permissions_unavailable: true,
-    unavailable_notice: { message: error.message, detail: error.details, remedy },
+    unavailable_notice: {
+      message: error.message,
+      detail: error.details,
+      remedy,
+    },
     can_share_files: false,
     is_sync_supported: false,
     // No connection is drawn from this view, so nothing reads it; the shared
@@ -421,13 +456,17 @@ const HTTP_NOT_FOUND = 404;
 
 /** What a write answers that the pane adopts: the machine's snapshot, this
  * computer's own grants, or neither. */
-type AdoptedAnswer = MaybeSnapshotAnswer & Partial<Pick<DeviceGrantsWriteAnswer, "own_permissions">>;
+type AdoptedAnswer = MaybeSnapshotAnswer &
+  Partial<Pick<DeviceGrantsWriteAnswer, "own_permissions">>;
 
 /** What the pane says of the gateway of the user's own computer, from the
  * status of the doorway that answers for the workspace: a notice when that
  * doorway is such a computer's and serves no agent, and nothing of any other
  * machine's. `isThisComputer` is whether the pane is drawn on that computer. */
-function gatewayNoticeFrom(status: ClientResult<DoorwayStatus>, isThisComputer: boolean): MachineNotice | null {
+function gatewayNoticeFrom(
+  status: ClientResult<DoorwayStatus>,
+  isThisComputer: boolean,
+): MachineNotice | null {
   if (!status.ok || status.body.role !== DESKTOP_DOORWAY_ROLE) return null;
   const listener = status.body.agent_listener;
   return listener.state === AGENT_LISTENER_NOT_SERVING
@@ -526,7 +565,8 @@ export class PermissionsModel {
     this.errorDialogs = dependencies.errorDialogs ?? errorDialogs;
     this.workspaceNameOf = dependencies.workspaceNameOf ?? (() => null);
     this.present = dependencies.present ?? buildPermissionsView;
-    this.confirmImpl = dependencies.confirm ?? ((message) => window.confirm(message));
+    this.confirmImpl =
+      dependencies.confirm ?? ((message) => window.confirm(message));
     this.clientPermissions = new ClientPermissionsModel(agentId, dependencies);
     this.accountConnectors = new AccountConnectorsModel(agentId, dependencies);
   }
@@ -599,13 +639,14 @@ export class PermissionsModel {
     // later read is its own.
     const warmed = readWarmedPermissionsOverview(this.agentId);
     forgetWarmedPermissionsOverview();
-    const [state, thisComputer, computerGrants, requests, doorwayStatus] = await Promise.all([
-      warmed ?? readMachineState(this.machine(), this.agentId),
-      readThisComputer(this.platform),
-      readComputerGrants(this.platform, this.agentId),
-      this.machine().requests.list(),
-      this.machine().doorway.keptStatus(this.agentId),
-    ]);
+    const [state, thisComputer, computerGrants, requests, doorwayStatus] =
+      await Promise.all([
+        warmed ?? readMachineState(this.machine(), this.agentId),
+        readThisComputer(this.platform),
+        readComputerGrants(this.platform, this.agentId),
+        this.machine().requests.list(),
+        this.machine().doorway.keptStatus(this.agentId),
+      ]);
     this.gatewayNotice = this.gatewayNoticeOf(doorwayStatus);
     // The computer's own facts and the pending requests are drawn beside the
     // machine's state, and a pane that could read the machine stands without them.
@@ -631,7 +672,10 @@ export class PermissionsModel {
     // What this computer grants could not be read, so the sections drawn from
     // it may show less than is granted, and the pane says so.
     if (!computerGrants.ok)
-      this.refreshError = { message: STALE_REFRESH_SENTENCE, details: responseDetails(computerGrants) };
+      this.refreshError = {
+        message: STALE_REFRESH_SENTENCE,
+        details: responseDetails(computerGrants),
+      };
     // Which folders are shared is read first, so their syncs are read once it has been.
     await this.readFolderSyncs();
     this.rebuild();
@@ -645,7 +689,11 @@ export class PermissionsModel {
    * refresh. */
   private async readFolderSyncs(): Promise<void> {
     if (this.machineState === null) return;
-    const rows = await readFolderSyncs(this.platform, this.agentId, this.sharedPaths());
+    const rows = await readFolderSyncs(
+      this.platform,
+      this.agentId,
+      this.sharedPaths(),
+    );
     if (rows !== null) this.folderSyncs = rows;
   }
 
@@ -654,12 +702,17 @@ export class PermissionsModel {
   private sharedPaths(): readonly string[] {
     const state = this.machineState;
     if (state === null) return [];
-    return sharedPathsOf(withComputerGrants(state.snapshot, this.computerGrants), this.thisComputer.deviceId);
+    return sharedPathsOf(
+      withComputerGrants(state.snapshot, this.computerGrants),
+      this.thisComputer.deviceId,
+    );
   }
 
   /** Keep what a read of this computer's grants answered. One that was not
    * answered leaves the grants as they were held. */
-  private adoptComputerGrantsRead(read: ClientResult<DeviceGrantsAnswer>): void {
+  private adoptComputerGrantsRead(
+    read: ClientResult<DeviceGrantsAnswer>,
+  ): void {
     this.isComputerGrantsRead = read.ok;
     if (read.ok) this.computerGrants = read.body.own_permissions;
   }
@@ -680,11 +733,20 @@ export class PermissionsModel {
   }
 
   /** How a failed operation reads in the client this pane is drawn in. */
-  private failureOf(action: FailedAction, outcome: RequestOutcome): MachineFailure {
-    return machineFailure(action, outcome, this.platform.workspace.routes.gettingCurrent);
+  private failureOf(
+    action: FailedAction,
+    outcome: RequestOutcome,
+  ): MachineFailure {
+    return machineFailure(
+      action,
+      outcome,
+      this.platform.workspace.routes.gettingCurrent,
+    );
   }
 
-  private gatewayNoticeOf(status: ClientResult<DoorwayStatus>): MachineNotice | null {
+  private gatewayNoticeOf(
+    status: ClientResult<DoorwayStatus>,
+  ): MachineNotice | null {
     return gatewayNoticeFrom(status, this.platform.capabilities.hasComputer);
   }
 
@@ -697,7 +759,9 @@ export class PermissionsModel {
    * comes back.
    */
   forgetWaitingRequest(requestId: string): void {
-    const remaining = this.requests.filter((request) => request.request_id !== requestId);
+    const remaining = this.requests.filter(
+      (request) => request.request_id !== requestId,
+    );
     if (remaining.length === this.requests.length) return;
     this.requests = remaining;
     this.rebuild();
@@ -755,7 +819,11 @@ export class PermissionsModel {
     ]);
     if (requests.ok) this.requests = [...requests.body.requests];
     this.adoptComputerGrantsRead(computerGrants);
-    const unread = !state.ok ? state : !computerGrants.ok ? computerGrants : null;
+    const unread = !state.ok
+      ? state
+      : !computerGrants.ok
+        ? computerGrants
+        : null;
     if (state.ok) this.machineState = state.body;
     if (unread !== null) {
       // Inline rather than silent: the pane is now knowingly out of date. One
@@ -817,7 +885,10 @@ export class PermissionsModel {
         // A conflict means the pane is out of date (this workspace can no
         // longer route through this computer, or its machine is not located
         // right now), so the re-read shows what holds instead of the switch.
-        if (outcome.status === 409 || refusalCodeOf({ ok: false, ...outcome }) === "INVALID_ROUTE")
+        if (
+          outcome.status === 409 ||
+          refusalCodeOf({ ok: false, ...outcome }) === "INVALID_ROUTE"
+        )
           void this.retryRefresh();
       },
     );
@@ -847,7 +918,8 @@ export class PermissionsModel {
     onAgreementLeft: (outcome: RequestOutcome) => void,
   ): Promise<RequestResult> {
     const deviceId = this.thisComputer.deviceId;
-    const setRoute = (): Promise<RequestResult> => this.adopting(this.machine().policy.route(this.agentId, change));
+    const setRoute = (): Promise<RequestResult> =>
+      this.adopting(this.machine().policy.route(this.agentId, change));
     if (!this.isComputerGrantsRead) {
       // A route set without knowing whether this computer has to agree to it
       // could name a computer that refuses, so that is read first.
@@ -862,7 +934,10 @@ export class PermissionsModel {
     const setAgreement = (isAgreed: boolean): Promise<RequestResult> =>
       this.adopting(
         this.askDeviceGrants((grants) =>
-          grants.setRouteAgreement(this.agentId, { service: change.service, is_agreed: isAgreed }),
+          grants.setRouteAgreement(this.agentId, {
+            service: change.service,
+            is_agreed: isAgreed,
+          }),
         ),
       );
     if (change.route.includes(deviceId)) {
@@ -880,7 +955,10 @@ export class PermissionsModel {
     const change = { permission, is_enabled: enabled };
     await this.writeFlip(
       selfToggleRowKey(permission),
-      () => this.askDeviceGrants((grants) => grants.setOwnPermission(this.agentId, change)),
+      () =>
+        this.askDeviceGrants((grants) =>
+          grants.setOwnPermission(this.agentId, change),
+        ),
       SET_OWN_PERMISSION,
     );
   }
@@ -912,11 +990,16 @@ export class PermissionsModel {
    * and the pane must stay where it is. */
   async disconnect(connection: PermissionConnection): Promise<string | null> {
     const sectionId = connectionSectionId(connection);
-    const disconnected = { service: connection.service_name, account: connection.account };
+    const disconnected = {
+      service: connection.service_name,
+      account: connection.account,
+    };
     const isDisconnected = await this.writeFlip(
       disconnectRowKey(connection.service_name, connection.account),
       () => this.machine().credentials.clear(this.agentId, disconnected),
-      takingAwayAction(disconnectAction(connection.account_label, connection.display_name)),
+      takingAwayAction(
+        disconnectAction(connection.account_label, connection.display_name),
+      ),
     );
     if (!isDisconnected) return null;
     return resolvePermissionsSection(this.data, sectionId);
@@ -925,8 +1008,12 @@ export class PermissionsModel {
   /** What the pane calls a service: its label where the pane lists it, else its name. */
   private serviceLabelOf(serviceName: string): string {
     const listed =
-      this.data?.connections.find((connection) => connection.service_name === serviceName) ??
-      this.data?.available_connections.find((service) => service.service_name === serviceName);
+      this.data?.connections.find(
+        (connection) => connection.service_name === serviceName,
+      ) ??
+      this.data?.available_connections.find(
+        (service) => service.service_name === serviceName,
+      );
     return listed?.display_name ?? serviceName;
   }
 
@@ -937,7 +1024,10 @@ export class PermissionsModel {
   /** The section of the connection a connect just added to `serviceName`, or
    * null when it added none: a service may already own other accounts, so
    * the added one is the one that was not there before. */
-  private addedConnectionSection(serviceName: string, sectionIdsBefore: ReadonlySet<string>): string | null {
+  private addedConnectionSection(
+    serviceName: string,
+    sectionIdsBefore: ReadonlySet<string>,
+  ): string | null {
     const added = (this.data?.connections ?? []).find(
       (connection) =>
         connection.service_name === serviceName &&
@@ -996,7 +1086,13 @@ export class PermissionsModel {
         // explains the empty pane it sits on, the second belongs beside its row.
         this.errorDialogs.show({
           title: "Couldn't connect",
-          error: this.failureOf(signInAction(this.serviceLabelOf(serviceName), latchkeyDetailOf(result)), result).error,
+          error: this.failureOf(
+            signInAction(
+              this.serviceLabelOf(serviceName),
+              latchkeyDetailOf(result),
+            ),
+            result,
+          ).error,
           actions: [{ label: "Try again", onclick: retry }],
           workspaceAgentId: this.agentId,
         });
@@ -1013,7 +1109,9 @@ export class PermissionsModel {
   async cancelSignIn(): Promise<void> {
     const serviceName = this.signInServiceName;
     if (serviceName === null) return;
-    const cancelled = await this.machine().credentials.cancelSignIn(this.agentId);
+    const cancelled = await this.machine().credentials.cancelSignIn(
+      this.agentId,
+    );
     // The sign-in still runs, and its row stays busy for as long as it does.
     if (cancelled.ok || this.signInServiceName !== serviceName) return;
     this.showMachineFailure(CANCEL_SIGN_IN, cancelled);
@@ -1044,14 +1142,23 @@ export class PermissionsModel {
     if (this.busyRowKeys.has(rowKey)) return null;
     const serviceLabel = this.serviceLabelOf(serviceName);
     const signIn =
-      this.data?.connections.find((connection) => connection.service_name === serviceName)?.sign_in ??
-      this.data?.available_connections.find((service) => service.service_name === serviceName)?.sign_in ??
+      this.data?.connections.find(
+        (connection) => connection.service_name === serviceName,
+      )?.sign_in ??
+      this.data?.available_connections.find(
+        (service) => service.service_name === serviceName,
+      )?.sign_in ??
       null;
     // The first account of a service is the unnamed default, which needs no name.
     const isAccountNameRequired = signIn?.is_account_name_required ?? false;
-    const account = isAccountNameRequired ? this.credentialAccountName.trim() : "";
+    const account = isAccountNameRequired
+      ? this.credentialAccountName.trim()
+      : "";
     if (isAccountNameRequired && account === "") {
-      this.credentialError = { message: accountNameMissingSentence(serviceLabel), details: "" };
+      this.credentialError = {
+        message: accountNameMissingSentence(serviceLabel),
+        details: "",
+      };
       this.credentialErrorRemedy = null;
       this.isCredentialErrorReportable = false;
       this.redrawImpl();
@@ -1063,19 +1170,30 @@ export class PermissionsModel {
     this.setWriteError(null);
     this.redrawImpl();
     const sectionIdsBefore = this.connectionSectionIds();
-    const values = typedCredentialValues(signIn?.credential_parameters ?? [], this.credentialValues);
+    const values = typedCredentialValues(
+      signIn?.credential_parameters ?? [],
+      this.credentialValues,
+    );
     const result = await this.enqueueWrite(async () => {
       const added = await this.adopting(
-        this.machine().credentials.add(this.agentId, { service: serviceName, account, values }),
+        this.machine().credentials.add(this.agentId, {
+          service: serviceName,
+          account,
+          values,
+        }),
       );
       // Credentials the service did not accept stay stored, so the account
       // they made is read into the pane.
-      if (!added.ok && refusalCodeOf(added) === CREDENTIALS_UNUSABLE_CODE) await this.reloadInPlace();
+      if (!added.ok && refusalCodeOf(added) === CREDENTIALS_UNUSABLE_CODE)
+        await this.reloadInPlace();
       return added;
     });
     this.busyRowKeys.delete(rowKey);
     if (!result.ok) {
-      const failure = this.failureOf(storeCredentialsAction(serviceLabel), result);
+      const failure = this.failureOf(
+        storeCredentialsAction(serviceLabel),
+        result,
+      );
       this.credentialError = failure.error;
       this.credentialErrorRemedy = failure.remedy;
       this.isCredentialErrorReportable = failure.isReportable;
@@ -1115,10 +1233,17 @@ export class PermissionsModel {
    * read the way the clash rule is: the user's choice on this row first, then
    * the running sync's, then off. */
   isLocalDeletionBlockedFor(row: SharedPath): boolean {
-    return this.pendingLocalDeletionBlockByPath.get(row.path) ?? row.sync?.is_local_deletion_blocked ?? false;
+    return (
+      this.pendingLocalDeletionBlockByPath.get(row.path) ??
+      row.sync?.is_local_deletion_blocked ??
+      false
+    );
   }
 
-  async setLocalDeletionBlocked(row: SharedPath, isBlocked: boolean): Promise<void> {
+  async setLocalDeletionBlocked(
+    row: SharedPath,
+    isBlocked: boolean,
+  ): Promise<void> {
     this.pendingLocalDeletionBlockByPath.set(row.path, isBlocked);
     this.redrawImpl();
     await this.restartSyncIfRunning(row);
@@ -1153,14 +1278,20 @@ export class PermissionsModel {
       is_local_deletion_blocked: this.isLocalDeletionBlockedFor(row),
     };
     const result = await this.enqueueWrite(() =>
-      this.adoptingFolderSyncs(this.askFolderSyncs((syncs) => syncs.toggle(this.agentId, body, this.sharedPaths()))),
+      this.adoptingFolderSyncs(
+        this.askFolderSyncs((syncs) =>
+          syncs.toggle(this.agentId, body, this.sharedPaths()),
+        ),
+      ),
     );
     if (result.ok) {
       this.setWriteError(null);
     } else {
       this.setWriteError(
         errorFromSentenceResponse(
-          enabled ? "Imbue Studio couldn't start syncing that folder" : "Imbue Studio couldn't stop syncing that folder",
+          enabled
+            ? "Imbue Studio couldn't start syncing that folder"
+            : "Imbue Studio couldn't stop syncing that folder",
           result,
         ),
         result.body,
@@ -1178,12 +1309,21 @@ export class PermissionsModel {
     this.redrawImpl();
     let census: RequestResult;
     try {
-      census = await this.askFolderSyncs((syncs) => syncs.census(this.agentId, { path: row.path }));
+      census = await this.askFolderSyncs((syncs) =>
+        syncs.census(this.agentId, { path: row.path }),
+      );
     } finally {
       this.busyRowKeys.delete(rowKey);
     }
-    const summary = census.ok ? ((census.body as UiFolderSyncCensus).summary ?? "") : "";
-    const message = [folderSyncMirrorWarning(row.access, this.isLocalDeletionBlockedFor(row)), summary, "Start syncing?"]
+    const censusBody = census.ok ? (census.body as UiFolderSyncCensus) : null;
+    const summary = censusBody?.summary ?? "";
+    const roomWarning = censusBody?.room_warning ?? "";
+    const message = [
+      folderSyncMirrorWarning(row.access, this.isLocalDeletionBlockedFor(row)),
+      summary,
+      roomWarning,
+      "Start syncing?",
+    ]
       .filter((line) => line !== "")
       .join("\n\n");
     if (!this.confirmImpl(message)) {
@@ -1202,7 +1342,8 @@ export class PermissionsModel {
   async retrySync(row: SharedPath): Promise<void> {
     await this.writeFolderSync(
       folderSyncRetryRowKey(row.path),
-      (syncs) => syncs.retry(this.agentId, { path: row.path }, this.sharedPaths()),
+      (syncs) =>
+        syncs.retry(this.agentId, { path: row.path }, this.sharedPaths()),
       "Imbue Studio couldn't start syncing that folder again",
       (outcome) => {
         // Nothing is left to retry: drop the row's sync so it offers the
@@ -1213,7 +1354,9 @@ export class PermissionsModel {
   }
 
   private forgetRowSync(path: string): void {
-    this.folderSyncs = this.folderSyncs.map((row) => (row.path === path ? { ...row, sync: null } : row));
+    this.folderSyncs = this.folderSyncs.map((row) =>
+      row.path === path ? { ...row, sync: null } : row,
+    );
     this.rebuild();
   }
 
@@ -1223,7 +1366,8 @@ export class PermissionsModel {
   async discardCopy(row: SharedPath): Promise<void> {
     await this.writeFolderSync(
       folderSyncDiscardCopyRowKey(row.path),
-      (syncs) => syncs.discardCopy(this.agentId, { path: row.path }, this.sharedPaths()),
+      (syncs) =>
+        syncs.discardCopy(this.agentId, { path: row.path }, this.sharedPaths()),
       "Imbue Studio couldn't delete that copy",
     );
   }
@@ -1233,7 +1377,10 @@ export class PermissionsModel {
   async setSharedPath(path: string, access: FileSharingAccess): Promise<void> {
     await this.writeSharedPath(
       pathAccessRowKey(path),
-      () => this.askDeviceGrants((grants) => grants.sharePath(this.agentId, { path, access })),
+      () =>
+        this.askDeviceGrants((grants) =>
+          grants.sharePath(this.agentId, { path, access }),
+        ),
       SHARE_PATH,
     );
   }
@@ -1246,10 +1393,14 @@ export class PermissionsModel {
    * the same write would re-grade it to read-only, taking its write access
    * away and turning a two-way sync one-way. */
   async addSharedPath(path: string): Promise<void> {
-    if ((this.data?.shared_paths ?? []).some((row) => row.path === path)) return;
+    if ((this.data?.shared_paths ?? []).some((row) => row.path === path))
+      return;
     await this.writeSharedPath(
       ADD_SHARED_PATH_ROW_KEY,
-      () => this.askDeviceGrants((grants) => grants.sharePath(this.agentId, { path, access: "READ" })),
+      () =>
+        this.askDeviceGrants((grants) =>
+          grants.sharePath(this.agentId, { path, access: "READ" }),
+        ),
       SHARE_PATH,
     );
   }
@@ -1258,7 +1409,10 @@ export class PermissionsModel {
   async removeSharedPath(path: string): Promise<void> {
     await this.writeSharedPath(
       pathRemoveRowKey(path),
-      () => this.askDeviceGrants((grants) => grants.stopSharingPath(this.agentId, { path })),
+      () =>
+        this.askDeviceGrants((grants) =>
+          grants.stopSharingPath(this.agentId, { path }),
+        ),
       STOP_SHARING_PATH,
     );
   }
@@ -1319,7 +1473,10 @@ export class PermissionsModel {
     } else {
       const state = await withCatalog(this.machine(), this.agentId, snapshot);
       if (!state.ok) {
-        this.refreshError = { message: STALE_REFRESH_SENTENCE, details: responseDetails(state) };
+        this.refreshError = {
+          message: STALE_REFRESH_SENTENCE,
+          details: responseDetails(state),
+        };
         return;
       }
       this.machineState = state.body;
@@ -1338,13 +1495,25 @@ export class PermissionsModel {
    *
    * CLEANUP: drop this in phase 14 of specs/web-desktop-consolidation/spec.md,
    * once every machine leaves each computer its own grants. */
-  private async followGrantsLeftToThisComputer(snapshot: MachineSnapshot): Promise<void> {
-    if (this.computerGrants !== null || !this.isComputerGrantsRead || snapshot.is_store_shared) return;
+  private async followGrantsLeftToThisComputer(
+    snapshot: MachineSnapshot,
+  ): Promise<void> {
+    if (
+      this.computerGrants !== null ||
+      !this.isComputerGrantsRead ||
+      snapshot.is_store_shared
+    )
+      return;
     const status = await this.machine().doorway.keptStatus(this.agentId);
-    if (!status.ok || !status.body.operations.includes(POLICY_ROUTE_OPERATION)) return;
+    if (!status.ok || !status.body.operations.includes(POLICY_ROUTE_OPERATION))
+      return;
     const read = await readComputerGrants(this.platform, this.agentId);
     this.adoptComputerGrantsRead(read);
-    if (!read.ok) this.refreshError = { message: STALE_REFRESH_SENTENCE, details: responseDetails(read) };
+    if (!read.ok)
+      this.refreshError = {
+        message: STALE_REFRESH_SENTENCE,
+        details: responseDetails(read),
+      };
   }
 
   /** Put what a write answered on screen. A snapshot is the machine as the
@@ -1364,7 +1533,9 @@ export class PermissionsModel {
   }
 
   /** A write, with what it answered adopted before anything queued behind it runs. */
-  private async adopting<T extends AdoptedAnswer>(sending: Promise<ClientResult<T>>): Promise<ClientResult<T>> {
+  private async adopting<T extends AdoptedAnswer>(
+    sending: Promise<ClientResult<T>>,
+  ): Promise<ClientResult<T>> {
     const result = await sending;
     if (result.ok) await this.adoptAnswer(result.body);
     return result;
@@ -1372,7 +1543,9 @@ export class PermissionsModel {
 
   /** A write of this computer's syncs. One that says how they then stand is
    * adopted, and any other is followed by a read of them. */
-  private async adoptingFolderSyncs(sending: Promise<RequestResult>): Promise<RequestResult> {
+  private async adoptingFolderSyncs(
+    sending: Promise<RequestResult>,
+  ): Promise<RequestResult> {
     const result = await sending;
     if (!result.ok) return result;
     const body = result.body as { rows?: unknown } | null;
@@ -1385,11 +1558,15 @@ export class PermissionsModel {
     return result;
   }
 
-  private setWriteError(error: UserFacingError | null, refusalBody: ResponseBody = null): void {
+  private setWriteError(
+    error: UserFacingError | null,
+    refusalBody: ResponseBody = null,
+  ): void {
     this.isStopOffered = false;
     this.writeError = error;
     this.writeErrorRemedy = error === null ? null : remedyFromBody(refusalBody);
-    this.writeErrorReason = error === null ? "" : refusalDetailFromBody(refusalBody);
+    this.writeErrorReason =
+      error === null ? "" : refusalDetailFromBody(refusalBody);
   }
 
   /** One write of a row. Resolves to whether it was taken, so a caller that
@@ -1427,12 +1604,16 @@ export class PermissionsModel {
    * change that takes access away and that its machine did not confirm comes
    * with the offer to stop the workspace: only a path that crosses the
    * workspace's container ends in such a code. */
-  private showMachineFailure(action: FailedAction, outcome: RequestOutcome): void {
+  private showMachineFailure(
+    action: FailedAction,
+    outcome: RequestOutcome,
+  ): void {
     const failure = this.failureOf(action, outcome);
     this.writeError = failure.error;
     this.writeErrorRemedy = failure.remedy;
     this.writeErrorReason = latchkeyDetailOf(outcome);
-    this.isStopOffered = action.isTakingAway === true && isChangeUnconfirmedCode(failure.code);
+    this.isStopOffered =
+      action.isTakingAway === true && isChangeUnconfirmedCode(failure.code);
   }
 
   /** Stop the workspace, for a change that took access away and was not
@@ -1444,7 +1625,9 @@ export class PermissionsModel {
     this.isStopping = true;
     this.redrawImpl();
     const started = await this.platform.lifecycle.workspaces.stop(this.agentId);
-    const ended: RequestResult = started.ok ? await operationEnd(started.body) : started;
+    const ended: RequestResult = started.ok
+      ? await operationEnd(started.body)
+      : started;
     this.isStopping = false;
     if (ended.ok) this.setWriteError(null);
     else {
@@ -1455,7 +1638,8 @@ export class PermissionsModel {
       // A change that is still unconfirmed keeps its offer beside why the stop failed, unless this client
       // has no machine to stop for the workspace, which no later press changes. An offer taken back while
       // the stop ran, by a write the machine went on to take or by leaving the section, stays taken back.
-      this.isStopOffered = this.isStopOffered && ended.status !== HTTP_NOT_FOUND;
+      this.isStopOffered =
+        this.isStopOffered && ended.status !== HTTP_NOT_FOUND;
     }
     this.redrawImpl();
   }
@@ -1506,7 +1690,10 @@ export class PermissionsModel {
       rowKey,
       () => this.adoptingFolderSyncs(this.askFolderSyncs(send)),
       (outcome) => {
-        this.setWriteError(errorFromSentenceResponse(whatFailed, outcome), outcome.body);
+        this.setWriteError(
+          errorFromSentenceResponse(whatFailed, outcome),
+          outcome.body,
+        );
         onRefused(outcome);
       },
     );
@@ -1544,7 +1731,10 @@ export class PermissionsModel {
       const pending = makeRequest();
       // Settled on a side branch rather than awaited, so dropping the warm adds
       // no hop to the chain the responses come back through.
-      void pending.then(forgetWarmedPermissionsOverview, forgetWarmedPermissionsOverview);
+      void pending.then(
+        forgetWarmedPermissionsOverview,
+        forgetWarmedPermissionsOverview,
+      );
       return pending;
     };
     const result = this.writeChain.then(request, request);
@@ -1562,15 +1752,23 @@ export class PermissionsModel {
   /** The grants for this computer's own features are asked of this computer,
    * whichever of the two keeps them. */
   private askDeviceGrants(
-    ask: (grants: ComputerDeviceGrants) => Promise<ClientResult<DeviceGrantsWriteAnswer>>,
+    ask: (
+      grants: ComputerDeviceGrants,
+    ) => Promise<ClientResult<DeviceGrantsWriteAnswer>>,
   ): Promise<ClientResult<DeviceGrantsWriteAnswer>> {
-    return askComputer(this.platform, "hasComputer", (computer) => ask(computer.deviceGrants));
+    return askComputer(this.platform, "hasComputer", (computer) =>
+      ask(computer.deviceGrants),
+    );
   }
 
   /** The syncs are this computer's, not the machine's, even though one pane
    * draws both: a sync is not a permission, and none of its writes touch the
    * machine's policy. */
-  private askFolderSyncs(ask: (syncs: ComputerFolderSyncs) => Promise<RequestResult>): Promise<RequestResult> {
-    return askComputer(this.platform, "hasComputer", (computer) => ask(computer.folderSyncs));
+  private askFolderSyncs(
+    ask: (syncs: ComputerFolderSyncs) => Promise<RequestResult>,
+  ): Promise<RequestResult> {
+    return askComputer(this.platform, "hasComputer", (computer) =>
+      ask(computer.folderSyncs),
+    );
   }
 }

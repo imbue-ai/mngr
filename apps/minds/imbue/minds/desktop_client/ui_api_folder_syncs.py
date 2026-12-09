@@ -42,6 +42,7 @@ from imbue.minds.desktop_client.folder_sync_census import CENSUS_MAX_FILES
 from imbue.minds.desktop_client.folder_sync_census import CENSUS_MAX_SECONDS
 from imbue.minds.desktop_client.folder_sync_census import describe_folder_census
 from imbue.minds.desktop_client.folder_sync_census import take_folder_census
+from imbue.minds.desktop_client.folder_sync_room import describe_low_workspace_room
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncActivity
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncDirection
@@ -478,8 +479,9 @@ def _handle_folder_sync_retry(agent_id: str) -> Response:
 def _handle_folder_sync_census(agent_id: str) -> Response:
     """GET .../folder-syncs/census?path=: how much a folder holds, for the confirmation before syncing it.
 
-    Counts this computer's side only, with a bounded walk, so a folder too big
-    to count in a few seconds answers with a lower bound rather than a wait.
+    Counts this computer's side with a bounded walk, so a folder too big to count
+    in a few seconds answers with a lower bound rather than a wait, then asks the
+    workspace how much room it has, to warn when the sync would nearly fill it.
     """
     if not is_ui_request_authenticated():
         return make_json_error_response("Not authenticated", 401)
@@ -491,7 +493,14 @@ def _handle_folder_sync_census(agent_id: str) -> Response:
     if not folder.is_absolute() or not folder.is_dir():
         return make_json_error_response("path must be an absolute path to a folder.", status_code=400)
     census = take_folder_census(folder, CENSUS_MAX_FILES, CENSUS_MAX_SECONDS)
-    return json_response(UiFolderSyncCensus(summary=describe_folder_census(census) if census is not None else ""), 200)
+    if census is None:
+        return json_response(UiFolderSyncCensus(summary=""), 200)
+    room_warning = ""
+    manager = get_state().folder_sync_manager
+    room = None if manager is None else manager.measure_workspace_room(agent_id, str(folder))
+    if room is not None:
+        room_warning = describe_low_workspace_room(census.total_bytes, not census.is_complete, room) or ""
+    return json_response(UiFolderSyncCensus(summary=describe_folder_census(census), room_warning=room_warning), 200)
 
 
 def register_folder_sync_routes(blueprint: Blueprint) -> None:

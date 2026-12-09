@@ -84,6 +84,10 @@ from imbue.minds.desktop_client.folder_sync_census import assess_folder_growth
 from imbue.minds.desktop_client.folder_sync_census import describe_folder_growth
 from imbue.minds.desktop_client.folder_sync_census import folder_census_slices
 from imbue.minds.desktop_client.folder_sync_census import take_folder_census
+from imbue.minds.desktop_client.folder_sync_room import WorkspaceRoom
+from imbue.minds.desktop_client.folder_sync_room import describe_low_workspace_room
+from imbue.minds.desktop_client.folder_sync_room import parse_workspace_room
+from imbue.minds.desktop_client.folder_sync_room import workspace_room_script
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncActivity
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncConflict
 from imbue.minds.desktop_client.folder_sync_settings import FolderSyncDirection
@@ -558,7 +562,10 @@ class _PairEventSink(MutableModel):
         default=False, description="The user asked for this sync to stop, so its exit is not a failure"
     )
     settle_count: int = Field(default=0, description="How many passes have settled, each leaving the two sides level")
-    notice: str = Field(default="", description="The last large addition this sync carried; empty when none")
+    notice: str = Field(
+        default="",
+        description="The last large addition this sync carried, or its low-disk warning; empty when none",
+    )
     _left_starting: threading.Event = PrivateAttr(default_factory=threading.Event)
     _settled: threading.Condition = PrivateAttr(default_factory=threading.Condition)
 
@@ -895,6 +902,11 @@ class FolderSyncManager(MutableModel):
         default=None,
         frozen=True,
         description="Told when a running sync's folder grows a lot, with the sentence that says how much",
+    )
+    on_low_workspace_room: LargeGrowthCallback | None = Field(
+        default=None,
+        frozen=True,
+        description="Told when a running sync would leave the workspace's disk nearly full, with the warning",
     )
     census_min_interval_seconds: float = Field(
         default=_CENSUS_MIN_INTERVAL_SECONDS,
@@ -1478,6 +1490,8 @@ class FolderSyncManager(MutableModel):
                 return
             reference = None
         reference_at = datetime.now().astimezone()
+        if reference is not None:
+            self._warn_if_workspace_room_low(run, reference)
         seen_count = 0
         while (settle_count := run.sink.wait_for_settle_after(seen_count, _CENSUS_POLL_SECONDS)) is not None:
             seen_count = settle_count
@@ -1494,10 +1508,45 @@ class FolderSyncManager(MutableModel):
                     reference, reference_at = census, now
                     if self.on_large_growth is not None:
                         self.on_large_growth(run.spec, notice)
+                    self._warn_if_workspace_room_low(run, census)
                 if not census.is_complete:
                     return
             if not run.sink.wait_while_live(self.census_min_interval_seconds, _CENSUS_POLL_SECONDS):
                 return
+
+    def measure_workspace_room(self, agent_id: str, raw_local_path: str) -> WorkspaceRoom | None:
+        """How much the workspace's disk can still take, and how much of this folder it holds; None when unknown."""
+        try:
+            spec = self._spec_for(
+                agent_id, raw_local_path, FolderSyncDirection.TO_WORKSPACE, FolderSyncConflict.NEWER, False
+            )
+            active, inactive = _workspace_paths(spec)
+        except FolderSyncError as e:
+            logger.debug("Not measuring the workspace's room for {}: {}", raw_local_path, e)
+            return None
+        argv = _exec_argv(self.mngr_binary, self._agent_address_for(spec), workspace_room_script(active, inactive))
+        try:
+            stdout = run_mngr_to_completion(
+                self.concurrency_group, argv, self._subprocess_env(), timeout_seconds=_WORKSPACE_MKDIR_TIMEOUT_SECONDS
+            )
+        except MngrCommandError as e:
+            logger.debug("Could not measure the workspace's room for {}: {}", raw_local_path, e)
+            return None
+        answer = extract_exec_stdout(stdout)
+        return None if answer is None else parse_workspace_room(answer)
+
+    def _warn_if_workspace_room_low(self, run: _FolderSyncRun, census: FolderCensus) -> None:
+        """Show a notice, and tell the activity feed, when the folder leaves the workspace nearly full."""
+        room = self.measure_workspace_room(run.spec.agent_id, run.spec.local_path)
+        if room is None:
+            return
+        warning = describe_low_workspace_room(census.total_bytes, not census.is_complete, room)
+        if warning is None:
+            return
+        logger.info("Synced folder {} leaves the workspace low on disk: {}", run.spec.local_path, warning)
+        run.sink.notice = warning
+        if self.on_low_workspace_room is not None:
+            self.on_low_workspace_room(run.spec, warning)
 
     def _take_settled_census(
         self, run: _FolderSyncRun, settle_count: int, slice_seconds: float

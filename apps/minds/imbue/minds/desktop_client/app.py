@@ -95,6 +95,7 @@ from imbue.minds.desktop_client.environment_signals import EnvironmentCondition
 from imbue.minds.desktop_client.environment_signals import SleepTracker
 from imbue.minds.desktop_client.error_notifications import AccountSignedOutReporter
 from imbue.minds.desktop_client.error_notifications import ErrorNotificationGate
+from imbue.minds.desktop_client.error_notifications import FOLDER_SYNC_LOW_WORKSPACE_ROOM_TITLE
 from imbue.minds.desktop_client.error_notifications import FolderSyncLargeGrowthReporter
 from imbue.minds.desktop_client.error_notifications import WorkspaceRecoveryFailureReporter
 from imbue.minds.desktop_client.folder_sync import FolderSyncManager
@@ -3158,6 +3159,12 @@ def create_desktop_client(
                 notification_feed=notification_feed,
                 backend_resolver=backend_resolver,
                 home_dir=str(Path.home()),
+            ),
+            on_low_workspace_room=FolderSyncLargeGrowthReporter(
+                notification_feed=notification_feed,
+                backend_resolver=backend_resolver,
+                home_dir=str(Path.home()),
+                title=FOLDER_SYNC_LOW_WORKSPACE_ROOM_TITLE,
             ),
         )
 

@@ -46,6 +46,8 @@ ACCOUNT_SIGNED_OUT_TITLE: Final[str] = "Signed out"
 
 FOLDER_SYNC_LARGE_GROWTH_TITLE: Final[str] = "Synced folder grew"
 
+FOLDER_SYNC_LOW_WORKSPACE_ROOM_TITLE: Final[str] = "Workspace disk nearly full"
+
 WORKSPACE_RECOVERY_FAILED_TITLE: Final[str] = "Workspace isn't responding"
 
 _WORKSPACE_RECOVERY_FAILED_BODY: Final[str] = "Studio couldn't start it again. Open it to restart it."
@@ -176,13 +178,14 @@ class WorkspaceRecoveryFailureReporter(FrozenModel):
 
 
 class FolderSyncLargeGrowthReporter(FrozenModel):
-    """Record a large addition to a synced folder in the activity feed, already read."""
+    """Record a large addition to a synced folder, or its low-disk warning, in the activity feed, already read."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True, extra="forbid")
 
     notification_feed: NotificationFeed = Field(frozen=True, description="The feed the entry is appended to")
     backend_resolver: BackendResolverInterface = Field(frozen=True, description="Resolves the workspace's display")
     home_dir: str = Field(frozen=True, description="Written as ``~`` at the start of the folder's path")
+    title: str = Field(default=FOLDER_SYNC_LARGE_GROWTH_TITLE, frozen=True, description="The entry's title")
 
     def __call__(self, spec: FolderSyncSpec, notice: str) -> None:
         path = collapse_home(spec.local_path, self.home_dir.rstrip("/"))
@@ -190,7 +193,7 @@ class FolderSyncLargeGrowthReporter(FrozenModel):
         self.notification_feed.append_system_event(
             build_workspace_system_event_card(
                 agent_id=agent_id,
-                title=FOLDER_SYNC_LARGE_GROWTH_TITLE,
+                title=self.title,
                 body=f"{path}: {notice}",
                 link_path=f"/workspace/{agent_id}/options?tab=permissions",
                 backend_resolver=self.backend_resolver,

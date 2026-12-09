@@ -1283,7 +1283,8 @@ class UiPathSync(FrozenModel):
     bytes_done: int = Field(default=0, description="Bytes carried across so far in the transfer running now")
     bytes_total: int = Field(default=0, description="Bytes that transfer set out to carry; 0 when none is running")
     notice: str = Field(
-        default="", description="The last large addition this sync carried, as one sentence; empty when none"
+        default="",
+        description="The last large addition this sync carried, or its low-disk warning, as one sentence; empty when none",
     )
 
 
@@ -1291,6 +1292,9 @@ class UiFolderSyncCensus(FrozenModel):
     """The payload of GET .../folder-syncs/census: what a folder holds, asked before syncing it."""
 
     summary: str = Field(description="How much the folder holds, as one sentence")
+    room_warning: str = Field(
+        default="", description="Why syncing it would leave the workspace's disk nearly full; empty when it would not"
+    )
 
 
 class UiFolderSyncRow(FrozenModel):

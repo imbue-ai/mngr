@@ -434,7 +434,7 @@ def test_folder_census_says_how_much_a_folder_holds(tmp_path: Path) -> None:
     response = client.get(f"/ui/api/workspaces/{agent_id}/folder-syncs/census", query_string={"path": str(shared)})
 
     assert response.status_code == 200
-    assert json.loads(response.data) == {"summary": "This folder holds 2 files (5 B)."}
+    assert json.loads(response.data) == {"summary": "This folder holds 2 files (5 B).", "room_warning": ""}
 
 
 def test_folder_census_refuses_a_path_that_is_not_an_absolute_folder(tmp_path: Path) -> None:
