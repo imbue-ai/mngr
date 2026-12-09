@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [minds-v0.11.3] - 2026-12-09
+
+Imbue Studio 0.11.3 is a patch release over 0.11.2. Imbue Studio no longer starts the update of a workspace whose machine has to be recreated, which auto-update could do on the first launch after 0.11. Imbue Studio on the web keeps an existing account out until one of its desktops has been seen on a current release, and each of its pages is served on one host. A workspace shared with you whole now holds its apps instead of listing them a second time, folder sync warns when it would leave a workspace's disk nearly full, a workspace's Permissions page gains a Cloud connectors switch, and a bug report from a slow workspace keeps what it could collect.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.3/CHANGELOG.md
+
 ### Added
 
 - Added: A workspace's Permissions page has a Cloud connectors switch for whether its agents load the Claude/ChatGPT account's connectors, so the chat dialog's answer can be changed later; it applies to chats started or restarted afterwards.
@@ -22,6 +27,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Imbue Studio no longer auto-starts the update of a workspace whose machine must be recreated (possible on the first launch after 0.11); the Updates tab's wording for such a workspace no longer contradicts itself.
 - Fixed: Bug-report workspace collection no longer loses everything to a slow workspace: the collector gets a time budget and ships a partial archive, the gateway-log tail rides the report, and failed uploads are retried for up to ten minutes.
 - Fixed: The workspace switcher's search field no longer stops text well short of a short shortcut hint, and its top-right corner no longer shows a notch under a full-width workspace button.
+- Fixed: Restoring a workspace from a backup leaves the same folders out of its safety and restored-state snapshots as the workspace's hourly backups do; the runtime Grok unpacks at its first start and the disk space a workspace keeps in reserve had gone missing from the restore's list.
 
 ## [minds-v0.11.2] - 2026-12-07
 
