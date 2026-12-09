@@ -29,8 +29,8 @@ const {
   downloadBinaries,
   assertStagedExecutablesMatchTarget,
   assertTreeFitsUploadBudget,
-  assertUploadFitsToDesktopLimit,
 } = require('./download-binaries.js');
+const { assertUploadFitsToDesktopLimit } = require('./todesktop-dry-run.js');
 const { BUNDLE_MANIFEST_FILENAME, writeBundleManifest } = require('./bundle-manifest.js');
 const { requireSharedDependenciesInBundle, stageDoorwayOwnDependencies } = require('./doorway-dependencies.js');
 const { stageDoorwayMachineInstaller } = require('./doorway-machine-installer.js');
@@ -590,12 +590,12 @@ function bundleClientConfig() {
   console.log(`Bundled ${resolvedConfig} -> ${bundledClient}`);
   console.log(`Bundled MINDS_ROOT_NAME=${rootNameBundle} -> ${bundledRootNameFile}`);
 
-  // The source-tree _bundled/ above ends up inside app.asar, which the
-  // Python backend subprocess cannot read. paths.js getBundledConfigDir()
-  // resolves the packaged-mode bundle under the pyproject resources dir
-  // (the shared payload lands at the root of every target's packaged
-  // resources dir), so stage a second copy there on the real filesystem
-  // where `minds run --config-file` can reach it.
+  // The source-tree _bundled/ above never ships: appFiles leaves imbue/ out
+  // of app.asar, which the Python backend subprocess could not read anyway.
+  // paths.js getBundledConfigDir() resolves the packaged-mode bundle under
+  // the pyproject resources dir (the shared payload lands at the root of
+  // every target's packaged resources dir), so stage a second copy there on
+  // the real filesystem where `minds run --config-file` can reach it.
   const packagedBundledDir = path.join(
     SHARED_RESOURCES_DIR,
     'pyproject',
@@ -705,11 +705,12 @@ async function main() {
   // upload time -- if the app-source upload would blow todesktop.js's
   // uploadSizeLimit.
   const todesktopConfig = require(path.join(ROOT, 'todesktop.js'));
-  const { appFilesBytes, extraBytes, totalBytes } = assertUploadFitsToDesktopLimit(ROOT, todesktopConfig);
+  const { sourceBytes, uploadSizeLimitBytes, groups } = assertUploadFitsToDesktopLimit(ROOT);
+  const asMb = (bytes) => (bytes / 1e6).toFixed(1);
   console.log(
-    `estimated ToDesktop upload: ${(totalBytes / 1e6).toFixed(1)}MB ` +
-    `(app files ${(appFilesBytes / 1e6).toFixed(1)}MB + extraResources/icon ${(extraBytes / 1e6).toFixed(1)}MB) ` +
-    `against the ${todesktopConfig.uploadSizeLimit}MB limit`,
+    `ToDesktop upload: ${asMb(sourceBytes)}MB ` +
+    `(${groups.map((group) => `${group.path} ${asMb(group.size)}MB`).join(' + ')}) ` +
+    `against the ${uploadSizeLimitBytes / 1e6}MB limit`,
   );
   // Separately: the shipped payload must stay symlink-free so downstream
   // symlink-dereferencing copiers (electron-builder's extraResources copy)

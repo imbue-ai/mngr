@@ -1609,16 +1609,6 @@ def _run_download_binaries_function(expression: str, *arguments: str) -> subproc
     )
 
 
-def _estimate_todesktop_upload(app_root: Path, config: Mapping[str, object]) -> subprocess.CompletedProcess[str]:
-    """Price ``config``'s upload from ``app_root`` through the estimator; stdout carries the JSON estimate."""
-    return _run_download_binaries_function(
-        "console.log(JSON.stringify(db.estimateToDesktopUploadBytes(process.argv[2], JSON.parse("
-        + json.dumps(json.dumps(config))
-        + "))));",
-        str(app_root),
-    )
-
-
 def _make_fake_git_payload(payload_root: Path) -> None:
     """Lay out a miniature dugite-native-shaped payload with the real link shapes.
 
@@ -1838,7 +1828,7 @@ def test_build_pipeline_keeps_payload_shim_and_budget_guards() -> None:
     )
     build_text = (APP_ROOT / "scripts" / "build.js").read_text()
     assert "assertUploadFitsToDesktopLimit(ROOT" in build_text, (
-        "build.js must estimate the WHOLE ToDesktop app-source upload (appFiles + "
+        "build.js must check the WHOLE ToDesktop app-source upload (appFiles + "
         "extraResources) against uploadSizeLimit -- a resources/-only check passed at "
         "371MB while the real upload was 701MB (2026-07 launch-to-msg failures)"
     )
@@ -1846,167 +1836,6 @@ def test_build_pipeline_keeps_payload_shim_and_budget_guards() -> None:
         "build.js must keep the payload symlink-inflation guard so downstream "
         "symlink-dereferencing copiers cannot balloon the final app"
     )
-
-
-def test_estimate_todesktop_upload_mirrors_cli_composition(tmp_path: Path) -> None:
-    """The upload estimator must reproduce @todesktop/cli's selection rules.
-
-    App files drop node_modules/.git at any depth, .gitignore files, symlinks,
-    and appFiles-excluded prefixes; extraResources are priced whole (lstat) on
-    top, even when the same directory is excluded from app files. These are
-    exactly the semantics that made resources/ upload twice (701MB, 2026-07),
-    so the estimator asserting them is what keeps the build-time guard honest.
-    """
-    app_root = tmp_path / "app"
-    (app_root / "electron").mkdir(parents=True)
-    (app_root / "electron" / "main.js").write_bytes(b"m" * 1_000)
-    (app_root / "node_modules" / "dep").mkdir(parents=True)
-    (app_root / "node_modules" / "dep" / "big.js").write_bytes(b"n" * 50_000)
-    (app_root / "nested").mkdir()
-    (app_root / "nested" / "node_modules").mkdir()
-    (app_root / "nested" / "node_modules" / "inner.js").write_bytes(b"n" * 40_000)
-    (app_root / ".gitignore").write_bytes(b"resources/\n")
-    (app_root / "electron" / "main-link.js").symlink_to("main.js")
-    resources_dir = app_root / "resources"
-    (resources_dir / "latchkey" / "node_modules").mkdir(parents=True)
-    (resources_dir / "latchkey" / "node_modules" / "dep.js").write_bytes(b"r" * 30_000)
-    (resources_dir / "payload.bin").write_bytes(b"r" * 20_000)
-    icon = app_root / "icon.png"
-    icon.write_bytes(b"i" * 500)
-
-    config = {
-        "appFiles": ["**", "!resources/**"],
-        "extraResources": [{"from": "resources/", "to": "."}],
-        "icon": "./icon.png",
-        "uploadSizeLimit": 600,
-    }
-    result = _estimate_todesktop_upload(app_root, config)
-    assert result.returncode == 0, f"estimator failed:\nstderr:\n{result.stderr}"
-    estimate = json.loads(result.stdout)
-    # App files: electron/main.js (1000) plus icon.png (500) -- the icon
-    # matches '**' AND uploads again to icons/, mirroring the real CLI.
-    # node_modules at both depths, the symlink, the .gitignore file, and
-    # resources/** are all out.
-    assert estimate["appFilesBytes"] == 1_500
-    # Extra: the whole resources tree INCLUDING its nested node_modules
-    # (30000 + 20000) plus the 500-byte icon again.
-    assert estimate["extraBytes"] == 50_500
-    assert estimate["totalBytes"] == 52_000
-
-
-def test_estimate_todesktop_upload_prices_every_list(tmp_path: Path) -> None:
-    """One upload serves every platform, so the base, platform, and target lists are all charged.
-
-    Each list's entries go to their own archive directory, so a source two lists
-    name is uploaded twice and is priced twice. Skipping an override would pass
-    builds that do not fit.
-    """
-    app_root = tmp_path / "app"
-    (app_root / "resources" / "shared").mkdir(parents=True)
-    (app_root / "resources" / "shared" / "wheel.whl").write_bytes(b"s" * 10_000)
-    (app_root / "resources" / "darwin-arm64").mkdir()
-    (app_root / "resources" / "darwin-arm64" / "uv").write_bytes(b"d" * 3_000)
-    (app_root / "resources" / "linux-x64").mkdir()
-    (app_root / "resources" / "linux-x64" / "uv").write_bytes(b"l" * 5_000)
-    (app_root / "main.js").write_bytes(b"m" * 100)
-
-    config = {
-        "appFiles": ["**", "!resources/**"],
-        "extraResources": [{"from": "resources/shared/", "to": "."}, {"from": "resources/darwin-arm64/", "to": "."}],
-        "platformOverrides": {
-            "linux": {
-                "extraResources": [
-                    {"from": "resources/shared/", "to": "."},
-                ]
-            }
-        },
-        "targetOverrides": {"linux": {"x64": {"extraResources": [{"from": "resources/linux-x64/", "to": "."}]}}},
-        "uploadSizeLimit": 600,
-    }
-    result = _estimate_todesktop_upload(app_root, config)
-    assert result.returncode == 0, f"estimator failed:\nstderr:\n{result.stderr}"
-    estimate = json.loads(result.stdout)
-    assert estimate["appFilesBytes"] == 100
-    assert estimate["extraBytes"] == 10_000 + 3_000 + 10_000 + 5_000
-    assert estimate["totalBytes"] == 28_100
-
-
-def test_estimate_todesktop_upload_rejects_unsupported_globs(tmp_path: Path) -> None:
-    """Unsupported appFiles shapes must throw rather than silently mis-estimate.
-
-    The estimator only models the glob shapes this repo uses ('**' and
-    '!<dir>/**'); anything fancier must fail loudly so the guard is extended
-    together with todesktop.js instead of drifting from the real zip.
-    """
-    app_root = tmp_path / "app"
-    app_root.mkdir()
-    (app_root / "main.js").write_bytes(b"m")
-    config = {"appFiles": ["dist/**"], "uploadSizeLimit": 600}
-    result = _estimate_todesktop_upload(app_root, config)
-    assert result.returncode != 0
-    assert "only understands" in result.stderr
-
-
-def test_assert_upload_fits_todesktop_limit_enforces_the_limit(tmp_path: Path) -> None:
-    """The whole-upload guard must fail past uploadSizeLimit and pass under it.
-
-    Uses a sparse file so a >limit tree is instant to create. The passing case
-    re-runs with a limit above the tree size.
-    """
-    app_root = tmp_path / "app"
-    app_root.mkdir()
-    (app_root / "main.js").write_bytes(b"m" * 1_000)
-    sparse = app_root / "huge.bin"
-    sparse.touch()
-    os.truncate(sparse, 700 * 1_000_000)
-
-    def run_with_limit(limit_mb: int) -> subprocess.CompletedProcess[str]:
-        config = {"uploadSizeLimit": limit_mb}
-        return _run_download_binaries_function(
-            "db.assertUploadFitsToDesktopLimit(process.argv[2], JSON.parse(" + json.dumps(json.dumps(config)) + "));",
-            str(app_root),
-        )
-
-    over = run_with_limit(600)
-    assert over.returncode != 0, "700MB of app files must fail a 600MB limit"
-    assert "uploadSizeLimit" in over.stderr
-    under = run_with_limit(800)
-    assert under.returncode == 0, f"700MB of app files must pass an 800MB limit:\nstderr:\n{under.stderr}"
-
-
-def test_todesktop_config_excludes_resources_from_app_files() -> None:
-    """Drift guard: resources/ must reach the app only through extraResources.
-
-    ``extraResources`` uploads the tree whole regardless of the appFiles
-    globs, and it is the only channel that fills ``Contents/Resources`` --
-    what ``paths.getResourcesDir()`` reads. Anything appFiles also matches is
-    packed into ``app.asar``, where nothing reads it -- and it is charged to
-    the upload twice, which is what breached ``uploadSizeLimit`` in 2026-07.
-    """
-    config = _load_todesktop_config()
-    app_files = config.get("appFiles")
-    assert app_files is not None and "**" in app_files, "todesktop.js appFiles must include '**' for the app code"
-    exclusions = [glob for glob in app_files if glob.startswith("!")]
-    assert "!resources/**" in exclusions, (
-        "todesktop.js appFiles must exclude resources/ wholesale; extraResources already "
-        f"delivers it, and anything left in appFiles ships a dead copy in app.asar. Got {exclusions}."
-    )
-    listed = _run_download_binaries_function(
-        "console.log(JSON.stringify(db.extraFileEntries(require(process.argv[2]))));",
-        str(APP_ROOT / "todesktop.js"),
-    )
-    assert listed.returncode == 0, listed.stderr
-    extra_resource_sources = [entry["from"] for entry in json.loads(listed.stdout)]
-    assert extra_resource_sources, (
-        "todesktop.js must keep uploading resources/ via extraResources; it is the only "
-        "channel that reaches the packaged resources dir, so excluding it from appFiles "
-        "without these entries would ship an app with no bundled binaries at all"
-    )
-    for source in extra_resource_sources:
-        assert source.startswith("resources/"), (
-            f"extraResources source {source!r} lives outside resources/, where appFiles would "
-            "upload it a second time into app.asar"
-        )
 
 
 def test_macos_icon_package_declares_a_flat_material() -> None:

@@ -16,17 +16,30 @@ module.exports = {
   appProtocolScheme: [...DEEPLINK_SCHEMES],
   icon: './electron/assets/icon.png',
   appPath: '.',
-  // `extraResources` is the only channel that reaches the shipped app: it
-  // fills the packaged resources dir. Anything matching `appFiles` is packed
-  // into app.asar instead, which nothing reads at runtime, so resources/ is
-  // excluded wholesale. The app-files glob also strips **/node_modules at any
-  // depth, so it could not carry resources/latchkey's nested ones even if it
-  // were the delivery channel. scripts/build.js estimates the upload and fails
-  // the build when it approaches uploadSizeLimit. Dotenv files hold a
-  // developer's credentials and must never ride along in a local build.
-  appFiles: ['**', '!resources/**', '!.env', '!.env.*'],
-  // One upload carries every target's tools (see scripts/build.js), which is
-  // what the estimate in build.js is held against.
+  // Everything `appFiles` matches is packed into app.asar, and the packaged app
+  // loads only its Electron shell from there: electron/ (less its dev-only
+  // pyproject, a test fixture and the module a start from source reads the
+  // doorway repository with) and this file, which electron/updater.js reads
+  // the app id from. The rest is what ToDesktop's agent installs
+  // node_modules from. The backend runs from the wheels in the resources
+  // payload, which `extraResources` delivers, so nothing else under apps/minds
+  // -- tests, docs, Python sources, a developer's dotenv files -- may ride
+  // along. test/unit/todesktop-app-files.test.js holds this list to what the
+  // main process loads.
+  appFiles: [
+    'electron/**',
+    '!electron/pyproject/**',
+    '!electron/link-externality-vectors.json',
+    '!electron/doorway-repository.js',
+    'todesktop.js',
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    '.npmrc',
+    '.nvmrc',
+  ],
+  // One upload carries every target's tools (see scripts/build.js), and
+  // build.js fails before uploading when ToDesktop's dry run puts it over this.
   uploadSizeLimit: 1100,
   nodeVersion: pkg.engines.node,
   pnpmVersion: pkg.engines.pnpm,

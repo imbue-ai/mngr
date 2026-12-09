@@ -1094,115 +1094,6 @@ function assertTreeFitsUploadBudget(rootDir, { uploadSizeLimitMb, label }) {
 }
 
 /**
- * Estimate the ToDesktop app-source upload in bytes, mirroring how
- * @todesktop/cli@1.28 composes it (dist/cli.js, uploadApplicationSource):
- *
- * - App files: every regular file under the app root matching `appFiles`
- *   (default `['**']`), always minus `node_modules` and `.git` at any depth
- *   and minus `.gitignore` files. Symlinks contribute NOTHING here -- the
- *   CLI globs with `followSymbolicLinks: false, onlyFiles: true`, which
- *   drops them. NOTE: gitignored *content* is NOT excluded; only the
- *   `.gitignore` files themselves are.
- * - `extraResources` / `extraContentFiles`: each `from` is uploaded whole
- *   and priced via get-folder-size (lstat, so symlinks at link size),
- *   REGARDLESS of the appFiles globs. This is why resources/ must be
- *   excluded from appFiles or the whole tree uploads twice (the 701MB
- *   launch-to-msg failures, 2026-07).
- * - Icons / entitlements: individual small files; the icon is counted for
- *   completeness, the rest is noise.
- *
- * Only the appFiles shapes this repo uses are supported (see
- * parseAppFilesExclusions). Any other shape throws, so the estimate can
- * never silently diverge from the real zip's selection semantics.
- */
-function estimateToDesktopUploadBytes(appRoot, todesktopConfig) {
-  const exclusions = parseAppFilesExclusions(todesktopConfig.appFiles || ['**']);
-
-  let appFilesBytes = 0;
-  const walkAppFiles = (dir, relativePrefix) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === '.git') continue;
-      const relativePath = relativePrefix + entry.name;
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        if (exclusions.isExcludedDirectory(relativePath)) continue;
-        walkAppFiles(path.join(dir, entry.name), relativePath + '/');
-      } else if (entry.isFile()) {
-        if (entry.name === '.gitignore') continue;
-        if (exclusions.isExcludedFile(relativePath)) continue;
-        appFilesBytes += fs.lstatSync(path.join(dir, entry.name)).size;
-      }
-    }
-  };
-  walkAppFiles(appRoot, '');
-
-  // Every list is uploaded, since one upload serves every build, and each
-  // list's entries go to their own archive directory, so a source named by
-  // two lists is uploaded -- and priced -- once per list.
-  let extraBytes = 0;
-  const extraEntries = extraFileEntries(todesktopConfig);
-  for (const { from } of extraEntries) {
-    const fromPath = path.resolve(appRoot, from);
-    const stats = fs.lstatSync(fromPath);
-    extraBytes += stats.isDirectory() ? measureTreeAsArchived(fromPath).realBytes : stats.size;
-  }
-  if (todesktopConfig.icon) {
-    extraBytes += fs.lstatSync(path.resolve(appRoot, todesktopConfig.icon)).size;
-  }
-  return { appFilesBytes, extraBytes, totalBytes: appFilesBytes + extraBytes };
-}
-
-/**
- * Turn todesktop.js's `appFiles` globs into the two exclusion tests the
- * estimator's walk applies, with fast-glob's semantics (the CLI globs with
- * it): a pattern without a slash is matched against the top-level entry
- * only, so `!.env` drops the root `.env` and leaves a nested one in.
- *
- * Only the shapes this repo uses are understood: the positive `**`,
- * `!<dir>/**` directory exclusions, and the root-level file exclusions
- * `!<file>` and `!<name>.*`. Any other shape throws, so a todesktop.js edit
- * that the estimator cannot price fails the build instead of skewing it.
- */
-function parseAppFilesExclusions(appFilesGlobs) {
-  const excludedDirectoryPrefixes = [];
-  const excludedRootFileNames = [];
-  const excludedRootFilePrefixes = [];
-  for (const glob of appFilesGlobs) {
-    if (glob === '**') continue;
-    const directoryMatch = /^!([A-Za-z0-9._/-]+)\/\*\*$/.exec(glob);
-    if (directoryMatch) {
-      excludedDirectoryPrefixes.push(directoryMatch[1] + '/');
-      continue;
-    }
-    const rootFileMatch = /^!([A-Za-z0-9._-]+)$/.exec(glob);
-    if (rootFileMatch) {
-      excludedRootFileNames.push(rootFileMatch[1]);
-      continue;
-    }
-    const rootPrefixMatch = /^!([A-Za-z0-9._-]+)\.\*$/.exec(glob);
-    if (rootPrefixMatch) {
-      excludedRootFilePrefixes.push(rootPrefixMatch[1] + '.');
-      continue;
-    }
-    throw new Error(
-      `estimateToDesktopUploadBytes only understands '**', '!<dir>/**', '!<file>' and '!<name>.*' ` +
-      `appFiles patterns; got ${JSON.stringify(glob)}. Extend the estimator alongside todesktop.js.`,
-    );
-  }
-  const isExcludedDirectory = (relativePath) =>
-    excludedDirectoryPrefixes.some((prefix) => (relativePath + '/').startsWith(prefix));
-  const isExcludedFile = (relativePath) => {
-    if (excludedDirectoryPrefixes.some((prefix) => relativePath.startsWith(prefix))) return true;
-    if (relativePath.includes('/')) return false;
-    return (
-      excludedRootFileNames.includes(relativePath) ||
-      excludedRootFilePrefixes.some((prefix) => relativePath.startsWith(prefix))
-    );
-  };
-  return { isExcludedDirectory, isExcludedFile };
-}
-
-/**
  * Every extraResources / extraContentFiles entry the config names: the base
  * lists, each platformOverrides list, and each targetOverrides list.
  */
@@ -1213,34 +1104,6 @@ function extraFileEntries(todesktopConfig) {
     ...Object.values(todesktopConfig.targetOverrides || {}).flatMap((byArch) => Object.values(byArch)),
   ];
   return scopes.flatMap((scope) => [...(scope.extraResources || []), ...(scope.extraContentFiles || [])]);
-}
-
-/**
- * Fail the build if the estimated ToDesktop app-source upload exceeds
- * todesktop.js's `uploadSizeLimit`; warn when it consumes most of it.
- * Returns the estimate for logging.
- */
-function assertUploadFitsToDesktopLimit(appRoot, todesktopConfig) {
-  const uploadSizeLimitMb = todesktopConfig.uploadSizeLimit;
-  const estimate = estimateToDesktopUploadBytes(appRoot, todesktopConfig);
-  // The CLI compares against uploadSizeLimit * 1e6 (decimal megabytes).
-  const limitBytes = uploadSizeLimitMb * 1e6;
-  const asMb = (bytes) => (bytes / 1e6).toFixed(1);
-  if (estimate.totalBytes > limitBytes) {
-    throw new Error(
-      `estimated ToDesktop app-source upload is ${asMb(estimate.totalBytes)}MB ` +
-      `(app files ${asMb(estimate.appFilesBytes)}MB + extraResources/icon ${asMb(estimate.extraBytes)}MB), ` +
-      `over the ${uploadSizeLimitMb}MB uploadSizeLimit in todesktop.js. Trim what uploads ` +
-      `(appFiles exclusions, staged binaries) rather than raising the limit.`,
-    );
-  }
-  if (estimate.totalBytes > limitBytes * 0.85) {
-    console.warn(
-      `[download-binaries] WARNING: estimated ToDesktop upload ${asMb(estimate.totalBytes)}MB is over ` +
-      `85% of the ${uploadSizeLimitMb}MB uploadSizeLimit in todesktop.js.`,
-    );
-  }
-  return estimate;
 }
 
 /**
@@ -1437,9 +1300,6 @@ module.exports = {
   convertGitPayloadSymlinksToShims,
   measureTreeAsArchived,
   assertTreeFitsUploadBudget,
-  parseAppFilesExclusions,
-  estimateToDesktopUploadBytes,
-  assertUploadFitsToDesktopLimit,
 };
 
 if (require.main === module) {
