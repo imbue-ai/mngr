@@ -27,8 +27,8 @@ Each session is its own lane; a subagent session's records carry ``extra.is_side
                             ``subagent_start``, a ``tool_result`` or a compaction's start: grok can report a cancelled
                             turn's end after a compaction queued behind it has started.
   tool_start event       -> an agent step with the ``Task`` call of the spawn it names, with the spawn's
-                            ``tool_input`` as its arguments, unless a line gave that call first: grok takes a
-                            ``Task`` call's line out of its transcript as the subagent starts.
+                            ``tool_input`` as its arguments, unless a line gave that call first: grok's
+                            transcript does not always hold a ``Task`` call's line while its subagent runs.
   tool_result event      -> an observation record for the call ``tool_use_id`` names, emitted right after the step
                             holding that call, or at once when that step is already out. A subagent's result goes
                             to the lane of its ``subagent_session_id``. The observation of a ``spawn_subagent``

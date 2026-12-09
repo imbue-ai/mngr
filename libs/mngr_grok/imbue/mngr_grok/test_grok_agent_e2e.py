@@ -460,22 +460,19 @@ def test_grok_subagent_is_tracked_while_it_runs_and_reaches_the_common_transcrip
             )
             records_while_it_runs = read_common_transcript_records(state_dir)
             is_running_at_its_call = any(subagents_dir.iterdir())
-            transcript_path = find_root_transcript_path(state_dir, _read_session_id(state_dir))
-            assert transcript_path is not None
-            transcript_while_it_runs = transcript_path.read_text()
             _wait_for_reply_with(state_dir, "STUB_CHILD_REPLY")
             _wait_for_idle(state_dir)
             records = read_common_transcript_records(state_dir)
             remaining_subagents = list(subagents_dir.iterdir())
 
-    # The Task call is out while its subagent runs, though grok's transcript holds no line of it then: mngr took the
-    # call from the spawn's PreToolUse hook, or from its line when a stream pass fell in the ~50 ms grok keeps that
-    # line. Its result, once the subagent ends, names the subagent.
+    # The Task call is out while its subagent runs, whether or not grok's transcript holds its line then: grok writes
+    # that line before the subagent starts in some runs and only as it ends in others. mngr took the call from the
+    # line where a stream pass found one, and from the spawn's PreToolUse hook otherwise. Its result, once the
+    # subagent ends, names the subagent.
     assert is_running_at_its_call
     assert _read_spawn_results(records_while_it_runs) == []
     assert remaining_subagents == []
     (spawn_call,) = _read_spawn_calls(records)
-    assert spawn_call["tool_call_id"] not in transcript_while_it_runs, transcript_while_it_runs
     assert _read_spawn_calls(records_while_it_runs) == [spawn_call]
     (call_step,) = [record for record in records if spawn_call in record.get("tool_calls", [])]
     spawn_input = {"description": "stub subagent fg", "prompt": SUBAGENT_PROMPT}

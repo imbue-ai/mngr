@@ -860,8 +860,8 @@ def _record_tool_result(
 
 
 def _handle_pre_tool_use(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
-    """Record a subagent spawn's start for the transcript: grok takes the spawn's line out of its transcript as the
-    subagent starts, and writes it again as a foreground subagent ends."""
+    """Record a subagent spawn's start for the transcript: grok's transcript does not always hold the spawn's line
+    while the subagent runs, and in some runs gets it only as a foreground subagent ends."""
     session_id = _payload_session_id(payload)
     tool_use_id = _payload_text(payload, "toolUseId", "tool_use_id")
     tool_name = _payload_text(payload, "toolName", "tool_name")

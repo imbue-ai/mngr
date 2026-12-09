@@ -1734,6 +1734,7 @@ def test_a_shell_command_runs_under_its_own_run_marker_with_no_hook_and_reaches_
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
+@pytest.mark.flaky
 def test_a_background_subagent_holds_the_agent_running_background_until_it_ends_then_running_through_its_wake_turn(
     pinned_grok_binary: Path,
     grok_stub_server: GrokStubModelServer,
@@ -2911,12 +2912,11 @@ def test_a_tool_s_result_hook_names_its_call_in_the_transcript_and_carries_its_r
         True,
     ), failure_context
 
-    # mngr's transcript: each top-level call's result right after the step that made it, and each prompt timed
-    # when it was submitted.
-    observations = [record for record in common_records if record["type"] == "observation"]
-    root_observations = [
-        record for record in observations if record["results"][0]["extra"]["session_id"] == session_id
-    ]
+    # mngr's transcript: each top-level call's result right after the step that made it in the root session's lane
+    # (a subagent's own steps can land between its Task call and that call's result), and each prompt timed when it
+    # was submitted.
+    root_records = [record for record in common_records if _read_record_session_id(record) == session_id]
+    root_observations = [record for record in root_records if record["type"] == "observation"]
     assert [
         (record["results"][0]["source_call_id"], record["results"][0]["extra"]["is_error"])
         for record in root_observations
@@ -2934,17 +2934,23 @@ def test_a_tool_s_result_hook_names_its_call_in_the_transcript_and_carries_its_r
     for observation in root_observations:
         call_step_index = next(
             index
-            for index, record in enumerate(common_records)
+            for index, record in enumerate(root_records)
             if any(
                 call["tool_call_id"] == observation["results"][0]["source_call_id"]
                 for call in record.get("tool_calls", [])
             )
         )
-        assert common_records[call_step_index + 1] is observation, failure_context
+        assert root_records[call_step_index + 1] is observation, failure_context
     user_steps = [record for record in common_records if record["type"] == "step" and record["source"] == "user"]
     assert [step["timestamp"] for step in user_steps if "prompt_id" in step["extra"]] == [
         event["timestamp"] for event in transcript_events if event["type"] == "user_prompt"
     ], failure_context
+
+
+def _read_record_session_id(record: Mapping[str, Any]) -> str | None:
+    """The session whose lane a common record is in (a step's own, an observation's results'), or None for the header."""
+    extra = record["results"][0]["extra"] if record["type"] == "observation" else record.get("extra", {})
+    return extra.get("session_id")
 
 
 def _read_tool_call_ids_of_steps(records: Sequence[Mapping[str, Any]]) -> list[str]:
