@@ -1,0 +1,1 @@
+The reference page of `mngr latchkey` (`docs/commands/secondary/latchkey.md`) says, for `forward` and `set-machine-generation`, that a package `--doorway-package-directory` holds is installed on a machine only with `--doorway-repository dev`, and is left alone with `release`.

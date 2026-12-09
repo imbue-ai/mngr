@@ -65,8 +65,10 @@ machine's doorway binds port 1990 itself. Without the flag nothing changes.
 `--doorway-package-directory <dir>` names the directory holding what installs
 the doorway on a machine, and `--doorway-repository <release|dev>` and
 `--doorway-channel <stable|beta|alpha>` name where a machine takes the doorway
-from when that directory holds no package for it (see
-[Machine generations](#machine-generations)). A pass names no version: the
+from when it is given no package from that directory (see
+[Machine generations](#machine-generations)). A machine is given one only with
+`--doorway-repository dev`: with `release`, which is the default, the
+directory's packages are left off every machine. A pass names no version: the
 newest the channel lists is what such a machine gets.
 
 ### Wiring a new agent using the CLI interface
@@ -844,23 +846,31 @@ The installer holds each repository's address and public key, so whoever sends
 it names a repository and holds no key. It writes the machine's keyring and
 its apt sources entry, each only where the machine holds none, keeps an entry
 it wrote only where apt can read the repository through it, and then
-installs. What it installs depends on what
-the directory holds, and on the machine's architecture, which the pass's
+installs. What it installs depends on the repository the machine follows, on
+what the directory holds, and on the machine's architecture, which the pass's
 first command reads with `dpkg --print-architecture`, beside the docker bridge
-address and the generation:
+address and the generation.
 
-| The directory | What the pass does |
+A package the directory holds is a development build of a checkout's doorway,
+and reaches a machine only where the machine follows the `dev` repository
+(`doorway_package_for_source`). A machine that follows the `release`
+repository runs a released doorway and nothing else: the forward and `mngr
+latchkey set-machine-generation` give it the installer alone, as though the
+directory held no package, and say so in one warning that names the packages
+left alone (once for as long as a forward runs, and nothing per machine).
+
+| What the machine is given | What the pass does |
 |---|---|
-| Holds a package for the machine's architecture | Uploads it and runs the installer with it, on every pass, whatever version the machine runs |
-| Holds no package | Runs the installer with none: it installs the version `_dw_version` names, else the newest the channel's suite lists, from the repository on a machine that holds no doorway able to update itself, and nothing on one that does |
-| Holds a package for other architectures alone | Fails the pass of a machine that runs the doorway (`RemoteGatewayError`), and says which architecture no package was built for; a generation 1 machine is left on its gateway with a warning, and not moved |
+| A package for its architecture (`dev` alone) | Uploads it and runs the installer with it, on every pass, whatever version the machine runs |
+| No package: the directory holds none, or the machine follows `release` | Runs the installer with none: it installs the version `_dw_version` names, else the newest the channel's suite lists, from the repository on a machine that holds no doorway able to update itself, and nothing on one that does |
+| Packages for other architectures alone (`dev` alone) | Fails the pass of a machine that runs the doorway (`RemoteGatewayError`), and says which architecture no package was built for; a generation 1 machine is left on its gateway with a warning, and not moved |
 
 So an app that ships no package installs the doorway on a machine once, and
 afterwards leaves the machine's version to its workspace's update. A checkout in which
 `just doorway-package` built a package keeps getting that build onto a machine
-with each pass. It is not replaced by the repository's version in the third
-case, because a build that holds a package is one whose package is meant to
-reach the machine.
+that follows the `dev` repository with each pass. It is not replaced by the
+repository's version in the third case, because a build that holds a package
+for such a machine is one whose package is meant to reach it.
 
 Whatever creates a machine installs the same way before any desktop reaches it
 (`install_doorway_on_new_machine`, which `minds-admin pool create` runs on each

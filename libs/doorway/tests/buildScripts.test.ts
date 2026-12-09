@@ -205,4 +205,52 @@ describe('a build of the doorway and its package', () => {
 
     expect(project.readPnpmRuns()).toEqual([...RUNS_OF_ONE_INSTALLER_BUILD, ...RUNS_OF_ONE_BUILD]);
   });
+
+  it('builds the doorway beside the installer alone with --with-program, and builds neither again while both are current', () => {
+    const project = makePackageProject();
+
+    project.build('--if-stale', '--no-packages', '--with-program');
+    const runsOfTheFirstBuild = project.readPnpmRuns();
+    const saidWhileCurrent = project.build('--if-stale', '--no-packages', '--with-program');
+
+    expect(runsOfTheFirstBuild).toEqual(['run build', ...RUNS_OF_ONE_INSTALLER_BUILD]);
+    expect(existsSync(join(project.directory, 'dist', 'main.js'))).toBe(true);
+    expect(existsSync(join(project.directory, 'dist-package', 'install.sh'))).toBe(true);
+    expect(saidWhileCurrent).toContain('The doorway is the one this checkout builds; not built again.');
+    expect(saidWhileCurrent).toContain("The doorway's installer is the one this checkout builds; not built again.");
+    expect(project.readPnpmRuns()).toEqual(runsOfTheFirstBuild);
+  });
+
+  it('builds the doorway again with --with-program once its source moved, even where the installer was built since', () => {
+    const project = makePackageProject();
+    project.build('--if-stale', '--no-packages', '--with-program');
+    writeFileAt(join(project.directory, 'src', 'main.ts'), 'export const answer = 30175;\n');
+    // What a bake on a release tier runs: the installer alone, which records the inputs as they now are.
+    project.build('--if-stale', '--no-packages');
+    const runsBefore = project.readPnpmRuns();
+
+    project.build('--if-stale', '--no-packages', '--with-program');
+
+    expect(project.readPnpmRuns()).toEqual([...runsBefore, 'run build']);
+  });
+
+  it('takes a doorway that a build with packages made as built, and one nothing recorded as another build', () => {
+    const packaged = makePackageProject();
+    packaged.build();
+    const unrecorded = makePackageProject();
+    writeFileAt(join(unrecorded.directory, 'dist', 'main.js'), '// built by hand\n');
+
+    packaged.build('--if-stale', '--no-packages', '--with-program');
+    unrecorded.build('--if-stale', '--no-packages', '--with-program');
+
+    expect(packaged.readPnpmRuns()).toEqual([...RUNS_OF_ONE_BUILD, ...RUNS_OF_ONE_INSTALLER_BUILD]);
+    expect(unrecorded.readPnpmRuns()).toEqual(['run build', ...RUNS_OF_ONE_INSTALLER_BUILD]);
+  });
+
+  it('refuses --with-program without --no-packages, since a build with packages always builds the doorway', () => {
+    const project = makePackageProject();
+
+    expect(() => project.build('--with-program')).toThrow(/Usage: build-package\.mjs/);
+    expect(project.readPnpmRuns()).toEqual([]);
+  });
 });

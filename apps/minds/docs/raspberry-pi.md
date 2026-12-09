@@ -97,7 +97,8 @@ The launcher runs against production, so data lives in
 `$XDG_STATE_HOME/imbue-studio/production/log/` (by default
 `~/.local/share/...` and `~/.local/state/...`; see the data directory table in
 [desktop-app.md](./desktop-app.md)). It runs `pnpm start`, whose `prestart` hook
-re-provisions binaries and rebuilds the SPA on every launch, and raises mngr's
+re-provisions binaries, builds the doorway where it is not current, and rebuilds
+the SPA on every launch, and raises mngr's
 Docker build timeout to an hour (`MNGR__PROVIDERS__DOCKER__BUILD_TIMEOUT_SECONDS`),
 since the first workspace image build on a Pi runs past the 600s default.
 

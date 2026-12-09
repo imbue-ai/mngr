@@ -133,6 +133,9 @@ from imbue.minds.desktop_client.latchkey.local_doorway import choose_local_doorw
 from imbue.minds.desktop_client.latchkey.local_doorway import decide_is_local_doorway_enabled
 from imbue.minds.desktop_client.latchkey.local_doorway import desktop_gateway_directory_preparer
 from imbue.minds.desktop_client.latchkey.local_doorway import doorway_source_for_machines
+from imbue.minds.desktop_client.latchkey.local_doorway import find_checkout_root
+from imbue.minds.desktop_client.latchkey.local_doorway import is_doorway_missing_from_build
+from imbue.minds.desktop_client.latchkey.local_doorway import is_doorway_program_present
 from imbue.minds.desktop_client.latchkey.local_doorway import resolve_doorway_binary
 from imbue.minds.desktop_client.latchkey.local_doorway import resolve_doorway_machine_package_directory
 from imbue.minds.desktop_client.latchkey.local_doorway import resolve_local_doorway_answer_key_path
@@ -367,8 +370,10 @@ def run(
         mngr_cli_events_dir=get_default_cli_events_log_dir(mngr_host_dir),
     )
     client_env_config = load_client_config(client_config_path)
+    checkout_root = find_checkout_root()
+    doorway_binary = resolve_doorway_binary(os.environ, checkout_root)
     is_local_doorway_enabled = decide_is_local_doorway_enabled(
-        local_doorway_setting, client_env_config.is_doorway_on_by_default, resolve_doorway_binary(os.environ)
+        local_doorway_setting, client_env_config.is_doorway_on_by_default, doorway_binary
     )
     connector_url_str = str(client_env_config.connector_url).rstrip("/")
     output_format: OutputFormat = ctx.obj.get("output_format", OutputFormat.HUMAN)
@@ -470,7 +475,7 @@ def run(
         # The identity the forward gives the gateway it starts itself.
         local_device = DesktopDeviceIdentity(device_id=DesktopDeviceId(str(device_id)), hostname=socket.gethostname())
         local_doorway = LocalDoorway(
-            doorway_binary=resolve_doorway_binary(os.environ),
+            doorway_binary=doorway_binary,
             latchkey=latchkey,
             device=local_device,
             prepare_directory=desktop_gateway_directory_preparer(
@@ -492,12 +497,12 @@ def run(
             local_doorway.addresses.owner_socket_path,
         )
 
-    doorway_package_directory = resolve_doorway_machine_package_directory(os.environ)
+    doorway_package_directory = resolve_doorway_machine_package_directory(os.environ, checkout_root)
     if client_env_config.is_doorway_on_by_default and doorway_package_directory is None:
-        logger.info(
+        logger.warning(
             "This env creates workspaces on the doorway by default, but this build has no doorway package to "
-            "install on a machine, so its creates use the latchkey gateway's package. Build it with "
-            "`just doorway-package` in a checkout."
+            "install on a machine, so its creates use the latchkey gateway's package. A start from a checkout "
+            "builds it (`pnpm start`), and so does `just doorway-package`."
         )
 
     # Build the supervisor once and keep the handle: the startup restart runs on
@@ -1240,6 +1245,12 @@ def run(
         session_preauth_cookie=session_preauth_cookie,
         latchkey_forward_supervisor=latchkey_forward_supervisor,
         local_doorway=local_doorway,
+        is_doorway_missing_from_build=is_doorway_missing_from_build(
+            local_doorway_setting,
+            client_env_config.is_doorway_on_by_default,
+            is_program_present=is_doorway_program_present(doorway_binary),
+            is_machine_installer_present=doorway_package_directory is not None,
+        ),
         machine_operator=machine_operator,
         discovery_health_watchdog=discovery_health_watchdog,
         mngr_caller=mngr_caller,

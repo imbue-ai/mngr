@@ -23,8 +23,11 @@ const DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR = 'MINDS_DOORWAY_MACHINE_PACKAGE
 const MACHINE_PACKAGE_MANIFEST_FILENAME = 'manifest.json';
 
 /**
- * The doorway of a build from source: the monorepo's own, once `just
- * doorway-package` has built it. An exported value names another instead.
+ * The doorway of a build from source: the monorepo's own, once a start from
+ * source (scripts/ensure-doorway.js) or `just doorway-package` has built it.
+ * An exported value names another instead. An empty one names none: it is
+ * how a backend with no shell is told its build has no doorway, and a shell
+ * that inherits it still names what the monorepo built.
  */
 function devDoorwayLocations(monorepoRoot, env) {
   const doorwayDir = path.join(monorepoRoot, 'libs', 'doorway');

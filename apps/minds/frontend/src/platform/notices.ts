@@ -20,6 +20,3 @@ export interface PlatformNotices {
   /** The notices that stand now, the most pressing first. */
   current(): readonly PlatformNotice[];
 }
-
-/** A platform with nothing of its own to say. */
-export const NO_PLATFORM_NOTICES: PlatformNotices = { current: () => [] };

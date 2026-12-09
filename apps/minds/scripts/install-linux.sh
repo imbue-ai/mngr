@@ -552,7 +552,9 @@ step "Electron app dependencies (pnpm install)"
 # Playwright's browsers are only for the e2e suite.
 (cd "$CHECKOUT/apps/minds" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 pnpm install --frozen-lockfile --reporter=silent)
 
-step "Bundled binaries and the UI bundle (what 'pnpm start' does before every launch)"
+step "Bundled binaries and the UI bundle (as 'pnpm start' does before every launch)"
+# 'pnpm start' also builds the doorway (scripts/ensure-doorway.js), which is
+# left to the launch: a checkout of an earlier ref has no such script.
 (cd "$CHECKOUT/apps/minds" && node scripts/ensure-binaries.js && pnpm run build:ui)
 
 # sandbox

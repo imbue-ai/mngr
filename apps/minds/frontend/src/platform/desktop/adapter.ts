@@ -2,11 +2,12 @@
 // the local backend.
 
 import { electronBridge } from "../../electron-bridge";
+import type { UiBootstrap } from "../../generated/ui";
 import type { PlatformAdapter, StateFeed } from "../adapter";
 import type { Capabilities } from "../capabilities";
 import type { ConnectorClient } from "../connector/client";
 import { DEVICE_ACCOUNT_ID } from "../deviceAccount";
-import { NO_PLATFORM_NOTICES } from "../notices";
+import { createDesktopNotices } from "./notices";
 import { startThroughLifecycle } from "../workspace/updateTracker";
 import { createDesktopAccountClient } from "./account/client";
 import { createDesktopComputerClient } from "./computer/client";
@@ -60,6 +61,13 @@ function desktopCapabilities(): Capabilities {
       return electronBridge.opensExternalLinks;
     },
   };
+}
+
+/** What the page was served with: null for a page served with nothing, and
+ * where there is no window to have been served one. */
+function servedBootstrap(): UiBootstrap | null {
+  if (typeof window === "undefined") return null;
+  return window.__MINDS_BOOTSTRAP__ ?? null;
 }
 
 /** `forwardOrigin`, when given, answers the local forward's origin in place
@@ -117,10 +125,11 @@ export function createDesktopAdapter(
     lifecycle,
     account,
     computer: createDesktopComputerClient(transport),
-    // The app's own conditions reach the page as state, through the feed.
-    notices: NO_PLATFORM_NOTICES,
+    // The app's own conditions reach the page as state, through the feed. What
+    // the build itself lacks is known when the page is served, and never moves.
+    notices: createDesktopNotices(servedBootstrap),
     routePrefix: "",
-    readBootstrap: () => window.__MINDS_BOOTSTRAP__ ?? null,
+    readBootstrap: servedBootstrap,
     startTracing: (bootstrap) => {
       if (bootstrap?.profiling?.is_enabled === true) installProfiling();
     },

@@ -86,6 +86,16 @@ DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: Final[str] = "MINDS_DOORWAY_MACHINE_P
 LOCAL_DOORWAY_ENV_VAR: Final[str] = "MINDS_LOCAL_DOORWAY"
 
 _DEFAULT_DOORWAY_BINARY: Final[str] = "doorway"
+# Where a checkout holds the doorway, as the Electron shell finds it there (``electron/doorway-env.js``):
+# its project, the launcher of its built program, the file whose presence says the program was built, and
+# the directory its build writes the machine installer to.
+_CHECKOUT_DOORWAY_PROJECT: Final[Path] = Path("libs") / "doorway"
+_CHECKOUT_DOORWAY_PROGRAM: Final[Path] = _CHECKOUT_DOORWAY_PROJECT / "bin" / "doorway.mjs"
+_CHECKOUT_DOORWAY_PROGRAM_EVIDENCE: Final[Path] = _CHECKOUT_DOORWAY_PROJECT / "dist" / "main.js"
+_CHECKOUT_DOORWAY_MACHINE_PACKAGE_DIRECTORY: Final[Path] = _CHECKOUT_DOORWAY_PROJECT / "dist-package"
+# This module's file is six directories below the root of a checkout
+# (apps/minds/imbue/minds/desktop_client/latchkey).
+_CHECKOUT_ROOT_PARENT_COUNT: Final[int] = 6
 _DESKTOP_ROLE: Final[str] = "desktop"
 _START_TIMEOUT_SECONDS: Final[float] = 10.0
 _PORT_ALLOCATION_ATTEMPTS: Final[int] = 10
@@ -165,42 +175,106 @@ def decide_is_local_doorway_enabled(
         return False
     if is_doorway_program_present(doorway_binary):
         return True
-    logger.info(
+    logger.warning(
         "This env runs the doorway by default, but this build has no doorway program, so this computer "
-        "runs the latchkey gateway. Build it with `just doorway-package` in a checkout."
+        "runs the latchkey gateway. A start from a checkout builds it (`pnpm start`), and so does "
+        "`just doorway-package`."
     )
     return False
 
 
-def resolve_doorway_binary(environment: Mapping[str, str]) -> str | None:
+@pure
+def is_doorway_missing_from_build(
+    setting: bool | None,
+    is_on_by_default: bool,
+    is_program_present: bool,
+    is_machine_installer_present: bool,
+) -> bool:
+    """Whether the env's default is the doorway and this build lacks the part a default would use.
+
+    The program is missed only by an install that leaves the choice to the
+    env: one that turned the doorway off chose the gateway for this computer,
+    and one that turned it on fails where the doorway is started. The
+    installer is missed whatever the install says, since it is what gives a
+    new workspace's machine its doorway.
+    """
+    if not is_on_by_default:
+        return False
+    is_program_missed = setting is None and not is_program_present
+    return is_program_missed or not is_machine_installer_present
+
+
+def find_checkout_root() -> Path | None:
+    """The checkout this backend runs from, or None for one installed any other way, as a packaged app's is."""
+    return _checkout_root_holding(Path(__file__))
+
+
+def _checkout_root_holding(module_file: Path) -> Path | None:
+    """The checkout that holds this module as ``module_file``, or None when that path is in no checkout.
+
+    A checkout is known by the doorway's project being where a checkout holds it. A path with too few
+    directories above it to be in one is in none.
+    """
+    parents = module_file.resolve().parents
+    if len(parents) <= _CHECKOUT_ROOT_PARENT_COUNT:
+        return None
+    candidate = parents[_CHECKOUT_ROOT_PARENT_COUNT]
+    return candidate if (candidate / _CHECKOUT_DOORWAY_PROJECT / "package.json").is_file() else None
+
+
+def resolve_doorway_binary(
+    environment: Mapping[str, str],
+    # The checkout the backend runs from, or None when it runs from none.
+    checkout_root: Path | None,
+) -> str | None:
     """The doorway program: the one the Electron shell names, or None when it says this build has none.
 
-    The shell says so with an empty value. A backend that no shell started has no such variable, and uses
-    ``doorway`` on ``PATH``.
+    The shell says so with an empty value. A backend that no shell started has no such variable: it uses the
+    doorway its checkout has built, where the shell would have found it, and ``doorway`` on ``PATH`` otherwise.
     """
     named = environment.get(DOORWAY_BINARY_ENV_VAR)
-    if named is None:
-        return _DEFAULT_DOORWAY_BINARY
-    return named or None
+    if named is not None:
+        return named or None
+    if checkout_root is not None and (checkout_root / _CHECKOUT_DOORWAY_PROGRAM_EVIDENCE).is_file():
+        return str(checkout_root / _CHECKOUT_DOORWAY_PROGRAM)
+    return _DEFAULT_DOORWAY_BINARY
 
 
-def resolve_doorway_machine_package_directory(environment: Mapping[str, str]) -> Path | None:
-    """Where what installs the doorway on a machine is, when the environment names a directory that holds it.
+def resolve_doorway_machine_package_directory(
+    environment: Mapping[str, str],
+    # The checkout the backend runs from, or None when it runs from none.
+    checkout_root: Path | None,
+) -> Path | None:
+    """Where what installs the doorway on a machine is: the directory the environment names, or the checkout's, when it holds it.
 
-    The Electron shell names the directory only when the doorway's build wrote its manifest there. A value from
-    anywhere else is held to the same, and the manifest is read as the forward reads it: a directory without
-    one, or with one the forward refuses (as an earlier build of the doorway leaves in a checkout), holds no
-    installer, so that this app never marks a machine for a doorway its forward cannot install. The forward
-    runs in another directory, so the path is made absolute here.
+    The Electron shell names the directory only when the doorway's build wrote its manifest there, and names
+    an empty value otherwise. A backend that no shell started has no such variable, and looks where its
+    checkout's build writes the installer. A value from anywhere is held to the same, and the manifest is
+    read as the forward reads it: a directory without one, or with one the forward refuses (as an earlier
+    build of the doorway leaves in a checkout), holds no installer, so that this app never marks a machine
+    for a doorway its forward cannot install. The forward runs in another directory, so the path is made
+    absolute here.
     """
     named = environment.get(DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR)
-    if not named:
+    if named is None:
+        built_in_checkout = (
+            None if checkout_root is None else checkout_root / _CHECKOUT_DOORWAY_MACHINE_PACKAGE_DIRECTORY
+        )
+        # A checkout that has built no installer is not one that named a directory with none in it.
+        if built_in_checkout is None or not (built_in_checkout / DOORWAY_PACKAGE_MANIFEST_FILENAME).is_file():
+            return None
+        return _usable_doorway_machine_package_directory(built_in_checkout)
+    if named == "":
         return None
-    directory = Path(named).expanduser().resolve()
+    return _usable_doorway_machine_package_directory(Path(named).expanduser())
+
+
+def _usable_doorway_machine_package_directory(named_directory: Path) -> Path | None:
+    """``named_directory`` made absolute when it holds an installer the forward accepts, else None, with a warning that says why."""
+    directory = named_directory.resolve()
     if not (directory / DOORWAY_PACKAGE_MANIFEST_FILENAME).is_file():
         logger.warning(
-            "{} names {}, which holds no doorway package (no {}); this app installs the doorway on no machine",
-            DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR,
+            "{} holds no doorway package (no {}); this app installs the doorway on no machine",
             directory,
             DOORWAY_PACKAGE_MANIFEST_FILENAME,
         )
@@ -209,9 +283,8 @@ def resolve_doorway_machine_package_directory(environment: Mapping[str, str]) ->
         load_doorway_machine_package(directory)
     except DoorwayPackageError as e:
         logger.warning(
-            "{} names {}, whose doorway package cannot be used, so this app installs the doorway on no machine: {}. "
+            "The doorway package in {} cannot be used, so this app installs the doorway on no machine: {}. "
             "Build it again with `just doorway-package` in a checkout.",
-            DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR,
             directory,
             e,
         )

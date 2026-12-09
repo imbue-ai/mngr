@@ -163,8 +163,9 @@ class ClientEnvConfig(FrozenModel):
     doorway_repository: DoorwayRepository = Field(
         default=DoorwayRepository.RELEASE,
         description=(
-            "The apt repository a workspace's machine on this env takes the doorway from, when the app installs "
-            "it there and holds no package of its own. The release repository unless the file says otherwise; "
+            "The apt repository a workspace's machine on this env takes the doorway from when the app installs "
+            "it there. An app gives a machine a package of its own instead only where this is the repository "
+            "of development builds and the app holds one. The release repository unless the file says otherwise; "
             "`minds-admin env deploy` writes the repository of development builds for a dev or ci env."
         ),
     )

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -34,6 +35,11 @@ def _write_manifest(tmp_path: Path) -> Path:
         )
     )
     return manifest_path
+
+
+def _bootstrap_served_in(html: str) -> dict[str, Any]:
+    """The bootstrap document the served page inlines for the window."""
+    return json.loads(html.split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0])
 
 
 def test_ui_index_redirects_to_login_when_unauthenticated(tmp_path: Path) -> None:
@@ -73,8 +79,7 @@ def test_ui_index_inlines_bootstrap_and_hashed_asset_tags(tmp_path: Path, monkey
     assert "embed_contract.js" not in html
     # The bootstrap document is inlined with the full snapshot.
     assert "window.__MINDS_BOOTSTRAP__ = " in html
-    bootstrap_json = html.split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0]
-    bootstrap = json.loads(bootstrap_json)
+    bootstrap = _bootstrap_served_in(html)
     assert bootstrap["schema_version"] == UI_SCHEMA_VERSION
     assert bootstrap["snapshot"]["workspaces"]["type"] == "workspaces"
     assert bootstrap["seed"]["mngr_forward_origin"].startswith("https://localhost:")
@@ -89,10 +94,7 @@ def test_ui_index_bootstrap_says_profiling_is_on_while_the_backend_records_a_tra
 
     response = client.get("/ui/")
 
-    bootstrap_json = (
-        response.get_data(as_text=True).split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0]
-    )
-    assert json.loads(bootstrap_json)["profiling"] == {"is_enabled": True}
+    assert _bootstrap_served_in(response.get_data(as_text=True))["profiling"] == {"is_enabled": True}
 
 
 def test_ui_index_bootstrap_seed_reflects_mac_user_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,10 +103,23 @@ def test_ui_index_bootstrap_seed_reflects_mac_user_agent(tmp_path: Path, monkeyp
 
     response = client.get("/ui/", headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"})
 
-    bootstrap_json = (
-        response.get_data(as_text=True).split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0]
+    assert _bootstrap_served_in(response.get_data(as_text=True))["seed"]["is_mac"] is True
+
+
+@pytest.mark.parametrize("is_doorway_missing_from_build", [True, False])
+def test_ui_index_bootstrap_seed_says_whether_the_build_lacks_the_doorway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_doorway_missing_from_build: bool
+) -> None:
+    """The seed is where the window reads whether to say that the app runs without the doorway."""
+    monkeypatch.setenv("MINDS_UI_MANIFEST_PATH", str(_write_manifest(tmp_path)))
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path, is_authenticated=True, is_doorway_missing_from_build=is_doorway_missing_from_build
     )
-    assert json.loads(bootstrap_json)["seed"]["is_mac"] is True
+
+    response = client.get("/ui/")
+
+    seed = _bootstrap_served_in(response.get_data(as_text=True))["seed"]
+    assert seed["is_doorway_missing_from_build"] is is_doorway_missing_from_build
 
 
 def test_ui_index_serves_an_accounts_home_page_with_and_without_its_trailing_slash(
@@ -118,9 +133,7 @@ def test_ui_index_serves_an_accounts_home_page_with_and_without_its_trailing_sla
         response = client.get(path)
 
         assert response.status_code == 200, path
-        html = response.get_data(as_text=True)
-        bootstrap_json = html.split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0]
-        assert json.loads(bootstrap_json)["seed"]["account_id"] == "local"
+        assert _bootstrap_served_in(response.get_data(as_text=True))["seed"]["account_id"] == "local"
 
 
 def test_ui_index_bootstrap_seeds_a_workspace_urls_account_from_its_record_alone(
@@ -150,9 +163,7 @@ def test_ui_index_bootstrap_seeds_a_workspace_urls_account_from_its_record_alone
     )
 
     def seed_account_id(path: str) -> str:
-        html = client.get(path).get_data(as_text=True)
-        bootstrap_json = html.split("window.__MINDS_BOOTSTRAP__ = ", 1)[1].split(";</script>", 1)[0]
-        return json.loads(bootstrap_json)["seed"]["account_id"]
+        return _bootstrap_served_in(client.get(path).get_data(as_text=True))["seed"]["account_id"]
 
     assert seed_account_id(f"/workspace/{host_id}") == "user-alice"
     assert seed_account_id(f"/workspace/{HostId.generate()}") == "local"

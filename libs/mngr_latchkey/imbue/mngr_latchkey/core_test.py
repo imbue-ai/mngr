@@ -3970,11 +3970,12 @@ def test_a_pass_that_provisions_a_machine_drops_the_record_that_it_was_newer(
 def test_a_pass_installs_the_doorway_from_the_directory_the_handler_was_given(
     tmp_path: Path, temp_mngr_ctx: MngrContext
 ) -> None:
-    """A machine marked for the doorway gets the package the directory holds for it, read at each pass."""
+    """A machine of an env that follows the dev repository gets the package the directory holds for it, read at each pass."""
     machine = ScriptedOuter(machine_generation=2)
     host_id = HostId()
     package_directory = write_doorway_package_directory(tmp_path / "doorway-package")
-    with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine, package_directory) as handler:
+    source = DoorwaySource(repository=DoorwayRepository.DEV, channel=DoorwayChannel.ALPHA)
+    with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine, package_directory, source) as handler:
         _run_provisioning_pass(handler, tmp_path, AgentId(), host_id)
 
     uploaded_path = f"/tmp/{doorway_test_package_filename('amd64')}"
@@ -3983,13 +3984,43 @@ def test_a_pass_installs_the_doorway_from_the_directory_the_handler_was_given(
     ]
     assert any(
         command.startswith(
-            f"_dw_repository=release\n_dw_channel=stable\n_dw_local_package='{uploaded_path}'\n"
+            f"_dw_repository=dev\n_dw_channel=alpha\n_dw_local_package='{uploaded_path}'\n"
             f"_dw_local_package_version='{DOORWAY_TEST_PACKAGE_VERSION}'\n"
         )
         for command in machine.recorded_commands()
     )
     assert handler._is_provisioned(host_id)
     assert not is_machine_recorded_as_newer(handler.latchkey.plugin_data_dir, host_id)
+
+
+def test_a_pass_leaves_the_directorys_package_off_a_machine_that_follows_the_release_repository(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """A package a checkout holds is a development build: a release tier's machine installs from the repository."""
+    machine = ScriptedOuter(machine_generation=2)
+    first_host_id = HostId()
+    second_host_id = HostId()
+    package_directory = write_doorway_package_directory(tmp_path / "doorway-package")
+    with _captured_log_records() as records:
+        with _handler_over_scripted_machine(tmp_path, temp_mngr_ctx, machine, package_directory) as handler:
+            _run_provisioning_pass(handler, tmp_path, AgentId(), first_host_id)
+            _run_provisioning_pass(handler, tmp_path, AgentId(), second_host_id)
+
+    assert machine.written == []
+    install_commands = [command for command in machine.recorded_commands() if command.startswith("_dw_repository=")]
+    assert len(install_commands) == 2
+    for command in install_commands:
+        assert command.startswith(
+            "_dw_repository=release\n_dw_channel=stable\n_dw_local_package=''\n_dw_local_package_version=''\n"
+        )
+    assert handler._is_provisioned(first_host_id)
+    assert handler._is_provisioned(second_host_id)
+    # Said once for as long as the process runs, and never once a machine.
+    left_off = [(level, message) for level, message in records if "Left the doorway packages" in message]
+    assert len(left_off) == 1
+    level, message = left_off[0]
+    assert level == "WARNING"
+    assert f"amd64 {DOORWAY_TEST_PACKAGE_VERSION}" in message
 
 
 def test_a_pass_has_the_installer_follow_the_repository_and_channel_the_handler_was_given(

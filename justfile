@@ -163,7 +163,8 @@ doorway-package *arguments="amd64":
 # the recipe. Run it in an activated minds env: the pass has to use the latchkey
 # directory and program the app itself uses for that env, which hold this
 # computer's record of the machine. A move to the doorway installs the package
-# `just doorway-package` built.
+# `just doorway-package` built on an env that follows the dev repository, and
+# a released doorway from the repository on production and staging.
 # Move a workspace's machine to the doorway (generation 2) or back to the mngr-latchkey package (1).
 [group("doorway")]
 doorway-set-machine-generation host_id agent_id generation:
@@ -195,10 +196,9 @@ doorway-set-machine-generation host_id agent_id generation:
 # Run the minds JS suites (Electron shell node:test units + SPA frontend vitest).
 [group("minds test")]
 test-minds-js:
-  # --ignore-scripts: the units load `semver`, read `electron-updater`'s
-  # AppUpdater.js off disk, and are otherwise node builtins -- so the packages
-  # are needed but their postinstalls are not, and a plain install fetches
-  # Playwright's browsers, which they never run.
+  # --ignore-scripts: the units need the packages they load but none of the
+  # packages' postinstalls, and a plain install fetches Playwright's browsers,
+  # which they never run.
   cd apps/minds && pnpm install --frozen-lockfile --ignore-scripts && pnpm test:unit
   # `generate` before `check`: src/generated/ is gitignored, so a fresh checkout
   # has no ui.ts and tsc would otherwise fail on the missing import rather than

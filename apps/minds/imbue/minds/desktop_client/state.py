@@ -377,6 +377,15 @@ class DesktopClientState(MutableModel):
             "says so. None otherwise."
         ),
     )
+    is_doorway_missing_from_build: bool = Field(
+        default=False,
+        frozen=True,
+        description=(
+            "Whether this env runs the doorway by default and this build lacks part of it, so that this "
+            "computer runs the latchkey gateway, or the machines of new workspaces get its package, where a "
+            "packaged app would use the doorway. Only a run from a checkout whose doorway was not built is so."
+        ),
+    )
     latchkey_access: LatchkeyAccess | None = Field(
         default=None,
         frozen=True,

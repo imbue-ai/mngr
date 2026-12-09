@@ -101,6 +101,7 @@ from imbue.mngr_latchkey.devices import DesktopDeviceIdentity
 from imbue.mngr_latchkey.devices import DeviceRecord
 from imbue.mngr_latchkey.doorway_source import DEFAULT_DOORWAY_SOURCE
 from imbue.mngr_latchkey.doorway_source import DoorwaySource
+from imbue.mngr_latchkey.doorway_source import doorway_repository_word
 from imbue.mngr_latchkey.migrations.interface import PermissionsMigrationContext
 from imbue.mngr_latchkey.remote._machine import announce_device
 from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_keeping_gateway
@@ -112,6 +113,8 @@ from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_ma
 from imbue.mngr_latchkey.remote.doorway_owner import DEVICES_ANNOUNCE_OPERATION
 from imbue.mngr_latchkey.remote.doorway_owner import announce_device_by_operation
 from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
+from imbue.mngr_latchkey.remote.doorway_package import describe_local_packages
+from imbue.mngr_latchkey.remote.doorway_package import doorway_package_for_source
 from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
 from imbue.mngr_latchkey.remote.errors import DoorwayOperationNotServedError
 from imbue.mngr_latchkey.remote.errors import DoorwayRepositoryNotReadError
@@ -426,16 +429,19 @@ class LatchkeyDiscoveryHandler(MutableModel):
     doorway_package_directory: Path | None = Field(
         default=None,
         description=(
-            "Where the doorway's installer for a machine is, with any package this build holds, which a machine "
-            "that runs the doorway is installed from. ``None`` leaves such a machine alone, as a machine of a "
-            "newer generation is left."
+            "Where the doorway's installer for a machine is, which a machine that runs the doorway is installed "
+            "with, and any package this build holds, which such a machine is given only where ``doorway_source`` "
+            "follows the dev repository. ``None`` leaves such a machine alone, as a machine of a newer "
+            "generation is left."
         ),
     )
     doorway_source: DoorwaySource = Field(
         default=DEFAULT_DOORWAY_SOURCE,
         description=(
-            "The apt repository and the channel a machine that runs the doorway takes it from, where the "
-            "directory holds no package for the machine."
+            "The apt repository and the channel a machine that runs the doorway takes it from, where it is "
+            "given no package. The repository also says whether the directory's packages are given to a "
+            "machine: they are development builds, which a machine that follows the release repository "
+            "never runs."
         ),
     )
     signed_listener_port: int | None = Field(
@@ -447,6 +453,8 @@ class LatchkeyDiscoveryHandler(MutableModel):
         ),
     )
 
+    _is_local_package_notice_logged: bool = PrivateAttr(default=False)
+    _local_package_notice_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _pending_remote_agents: set[str] = PrivateAttr(default_factory=set)
     _pending_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     # host_ids with a provisioning pass currently in flight, so multiple agents
@@ -1621,7 +1629,30 @@ class LatchkeyDiscoveryHandler(MutableModel):
         directory = self.doorway_package_directory
         if directory is None:
             return None
-        return lambda: load_doorway_machine_package(directory)
+        return lambda: self._load_doorway_package_for_source(directory)
+
+    def _load_doorway_package_for_source(self, directory: Path) -> DoorwayMachinePackage:
+        """What ``directory`` holds, as the machines of the env this process serves are given it.
+
+        The packages a directory holds are left alone where the env follows
+        the release repository, which is said once for as long as this
+        process runs.
+        """
+        held_package = load_doorway_machine_package(directory)
+        given_package = doorway_package_for_source(held_package, self.doorway_source)
+        with self._local_package_notice_lock:
+            is_notice_due = given_package != held_package and not self._is_local_package_notice_logged
+            if is_notice_due:
+                self._is_local_package_notice_logged = True
+        if is_notice_due:
+            logger.warning(
+                "Left the doorway packages in {} ({}) off every machine: this env follows the {} repository, whose "
+                "machines install a released doorway from it",
+                directory,
+                describe_local_packages(held_package),
+                doorway_repository_word(self.doorway_source.repository),
+            )
+        return given_package
 
     def _provision_remote_gateway_for_agent(
         self,

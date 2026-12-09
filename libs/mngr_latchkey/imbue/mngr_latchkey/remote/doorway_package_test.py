@@ -3,8 +3,12 @@ from pathlib import Path
 
 import pytest
 
+from imbue.mngr_latchkey.doorway_source import DoorwayChannel
+from imbue.mngr_latchkey.doorway_source import DoorwayRepository
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.primitives import DebianArchitecture
 from imbue.mngr_latchkey.remote.doorway_package import DOORWAY_PACKAGE_MANIFEST_FILENAME
+from imbue.mngr_latchkey.remote.doorway_package import doorway_package_for_source
 from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
 from imbue.mngr_latchkey.remote.errors import DoorwayPackageError
 from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_INSTALLER_FILENAME
@@ -37,6 +41,45 @@ def test_what_a_packaged_app_ships_holds_the_installer_and_no_package(tmp_path: 
 
     assert package.installer_script == DOORWAY_TEST_INSTALLER_SCRIPT
     assert package.local_package_by_architecture == {}
+
+
+@pytest.mark.parametrize("channel", list(DoorwayChannel))
+def test_a_machine_that_follows_the_release_repository_is_given_the_installer_and_no_package(
+    tmp_path: Path, channel: DoorwayChannel
+) -> None:
+    """A package a checkout holds is a development build, which no machine of a release tier is to run."""
+    held = load_doorway_machine_package(
+        write_doorway_package_directory(tmp_path / "dist-package", package_architectures=("amd64", "arm64"))
+    )
+
+    given = doorway_package_for_source(held, DoorwaySource(repository=DoorwayRepository.RELEASE, channel=channel))
+
+    assert given.installer_script == DOORWAY_TEST_INSTALLER_SCRIPT
+    assert given.local_package_by_architecture == {}
+    # What the directory held is left as it was read, for whoever else is given it.
+    assert sorted(held.local_package_by_architecture) == ["amd64", "arm64"]
+
+
+def test_a_machine_that_follows_the_dev_repository_is_given_the_packages_the_directory_holds(tmp_path: Path) -> None:
+    held = load_doorway_machine_package(
+        write_doorway_package_directory(tmp_path / "dist-package", package_architectures=("amd64",))
+    )
+
+    given = doorway_package_for_source(
+        held, DoorwaySource(repository=DoorwayRepository.DEV, channel=DoorwayChannel.ALPHA)
+    )
+
+    assert given == held
+
+
+def test_an_installer_with_no_package_is_given_as_it_is_whatever_the_repository(tmp_path: Path) -> None:
+    held = load_doorway_machine_package(
+        write_doorway_package_directory(tmp_path / "machine-package", package_architectures=())
+    )
+
+    for repository in DoorwayRepository:
+        source = DoorwaySource(repository=repository, channel=DoorwayChannel.STABLE)
+        assert doorway_package_for_source(held, source) == held
 
 
 def test_a_manifest_of_a_newer_build_may_say_more(tmp_path: Path) -> None:

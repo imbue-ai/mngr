@@ -38,6 +38,27 @@ export function packageInputsDigest(projectDirectory, architectures) {
   return digest.digest('hex');
 }
 
+/** The file, in the built doorway, that holds the digest of what the doorway was built from. */
+export const PROGRAM_INPUTS_DIGEST_FILENAME = 'inputs.sha256';
+
+/** Record, in the built doorway, the digest of what it was built from. */
+export function recordProgramInputs(distDirectory, digest) {
+  writeFileSync(join(distDirectory, PROGRAM_INPUTS_DIGEST_FILENAME), `${digest}\n`);
+}
+
+/**
+ * Whether `distDirectory` holds the doorway a build from inputs of `digest`
+ * writes: the built program is there, with that digest recorded in it. A
+ * doorway built by anything that recorded none is taken as another build.
+ */
+export function isBuiltProgramCurrent({ distDirectory, digest }) {
+  const digestPath = join(distDirectory, PROGRAM_INPUTS_DIGEST_FILENAME);
+  if (!existsSync(join(distDirectory, 'main.js')) || !existsSync(digestPath)) {
+    return false;
+  }
+  return readFileSync(digestPath, 'utf-8').trim() === digest;
+}
+
 /** Record, beside the package, the digest of what it was built from. */
 export function recordPackageInputs(outputDirectory, digest) {
   writeFileSync(join(outputDirectory, INPUTS_DIGEST_FILENAME), `${digest}\n`);

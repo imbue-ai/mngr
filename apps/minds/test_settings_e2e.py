@@ -84,11 +84,11 @@ from imbue.minds.testing import create_workspace_from_web
 from imbue.minds.testing import destroy_web_workspace_best_effort
 from imbue.minds.testing import exec_in_workspace_container
 from imbue.minds.testing import find_web_workspace_frame
-from imbue.minds.testing import give_app_the_doorway_machine_package
 from imbue.minds.testing import prepare_desktop_e2e_runtime
 from imbue.minds.testing import prepare_electron_workspace_inputs
 from imbue.minds.testing import release_account_pool_hosts_best_effort
 from imbue.minds.testing import remove_containers_named_with_prefix
+from imbue.minds.testing import require_the_checkouts_doorway_machine_package
 from imbue.minds.testing import run_mngr_for_profile
 from imbue.minds.testing import running_workspace_container_names
 from imbue.minds.testing import sign_in_desktop_headless
@@ -1118,7 +1118,7 @@ def test_the_desktop_changes_the_settings_of_an_imbue_cloud_workspace_and_of_its
 ) -> None:
     # The app asks the pool for a slice at the run's own commit, and drives the machine it gets.
     monkeypatch.setenv(WORKSPACE_BRANCH_ENV_VAR, str(release_e2e_pool.ref))
-    give_app_the_doorway_machine_package(monkeypatch)
+    require_the_checkouts_doorway_machine_package()
     runtime = prepare_desktop_e2e_runtime(tmp_path, monkeypatch, sync_e2e_env)
     template_path = clone_template_at_commit(runtime.template_path, str(release_e2e_pool.ref), tmp_path)
     connector_url = sync_e2e_env.connector_url

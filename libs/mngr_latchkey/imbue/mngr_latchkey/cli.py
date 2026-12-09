@@ -97,6 +97,8 @@ from imbue.mngr_latchkey.remote.credentials import is_host_policy_this_computers
 from imbue.mngr_latchkey.remote.credentials import is_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote.credentials import read_host_permissions
 from imbue.mngr_latchkey.remote.doorway_package import DoorwayMachinePackage
+from imbue.mngr_latchkey.remote.doorway_package import describe_local_packages
+from imbue.mngr_latchkey.remote.doorway_package import doorway_package_for_source
 from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
 from imbue.mngr_latchkey.remote.errors import RemoteGatewayError
 from imbue.mngr_latchkey.remote.provisioning import DEFAULT_REMOTE_PACKAGE_LAYOUT
@@ -219,7 +221,9 @@ def _doorway_source_options(command: Callable[..., Any]) -> Callable[..., Any]:
         show_default=True,
         help=(
             "The apt repository a machine that runs the doorway is set to follow, and takes the doorway from "
-            "when --doorway-package-directory holds no package: Imbue's releases, or its development builds."
+            "when it is given no package: Imbue's releases, or its development builds. A package that "
+            "--doorway-package-directory holds is given to a machine only with 'dev'; with 'release' it is left "
+            "alone, with a warning."
         ),
     )(with_channel)
 
@@ -797,6 +801,7 @@ def _move_machine(
     doorway_package: DoorwayMachinePackage | None,
 ) -> None:
     """Move the machine ``outer`` is to the generation the command line names, with what it says of a doorway's source."""
+    doorway_source = _doorway_source_of_options(opts.doorway_repository, opts.doorway_channel)
     set_machine_generation(
         outer,
         host_id=host_id,
@@ -805,9 +810,33 @@ def _move_machine(
         desktop_gateway_password=desktop_gateway_password,
         package_layout=DEFAULT_REMOTE_PACKAGE_LAYOUT,
         migration_context=PermissionsMigrationContext(device_id=device.device_id),
-        doorway_package=doorway_package,
-        doorway_source=_doorway_source_of_options(opts.doorway_repository, opts.doorway_channel),
+        doorway_package=_doorway_package_given_to_machines(doorway_package, doorway_source, opts.generation),
+        doorway_source=doorway_source,
     )
+
+
+def _doorway_package_given_to_machines(
+    held_package: DoorwayMachinePackage | None,
+    doorway_source: DoorwaySource,
+    # The generation the machine is moved to: only a move to the doorway's installs a doorway.
+    target_generation: int,
+) -> DoorwayMachinePackage | None:
+    """What the directory held, as a machine of an env that follows ``doorway_source`` is given it.
+
+    The packages it held are left off a machine that follows the release
+    repository, and a move that installs the doorway says so.
+    """
+    if held_package is None:
+        return None
+    given_package = doorway_package_for_source(held_package, doorway_source)
+    if given_package != held_package and target_generation == DOORWAY_MACHINE_GENERATION:
+        logger.warning(
+            "Left the doorway packages the directory holds ({}) off the machine: it follows the {} repository, "
+            "whose machines install a released doorway from it",
+            describe_local_packages(held_package),
+            doorway_repository_word(doorway_source.repository),
+        )
+    return given_package
 
 
 @click.command(name="set-machine-generation")
@@ -839,7 +868,8 @@ def _move_machine(
     type=click.Path(),
     default=None,
     help=(
-        "The directory holding the doorway's installer for a machine, and any package built beside it. "
+        "The directory holding the doorway's installer for a machine, and any package built beside it, which "
+        "is installed only with --doorway-repository dev. "
         f"Required to move a machine to generation {DOORWAY_MACHINE_GENERATION}."
     ),
 )
@@ -911,8 +941,8 @@ A machine whose container reaches the gateway over the reverse tunnel is not
 moved to the doorway, which has no tunnel. Moving a machine to the doorway
 needs the doorway's installer (--doorway-package-directory), which installs
 the doorway as a provisioning pass does: a package built beside the installer
-when there is one, and otherwise the version --doorway-channel names in the
-apt repository --doorway-repository names.
+when there is one and --doorway-repository is dev, and otherwise the version
+--doorway-channel names in the apt repository --doorway-repository names.
 
 A machine is not moved back to the ``mngr-latchkey`` package once its doorway
 has rewritten its policy in the format a machine keeps from then on (format
@@ -998,8 +1028,9 @@ add_pager_help_option(_set_machine_generation_command)
     help=(
         "The directory holding what installs the doorway on a machine: the doorway's installer, a manifest, "
         "and a .deb for each architecture a package was built for. A remote host's machine that runs the "
-        "doorway is installed from it: with the .deb for its architecture on every pass, or, when the "
-        "directory holds no .deb, from the apt repository, once. Without it such a machine is left alone."
+        "doorway is installed from it: with the .deb for its architecture on every pass when "
+        "--doorway-repository is dev, and otherwise, or when the directory holds no .deb, from the apt "
+        "repository, once. Without it such a machine is left alone."
     ),
 )
 @_doorway_source_options

@@ -72,6 +72,26 @@ test('a build from source honors an exported doorway that exists, and drops one 
   });
 });
 
+test('a build from source takes an empty exported value as naming nothing, and names the monorepo doorway', (t) => {
+  const monorepoRoot = scratchDir(t);
+  const doorwayDir = path.join(monorepoRoot, 'libs', 'doorway');
+  touch(path.join(doorwayDir, 'bin', 'doorway.mjs'));
+  touch(path.join(doorwayDir, 'dist', 'main.js'));
+  touch(path.join(doorwayDir, 'dist-package', 'manifest.json'));
+  // What the backend's own tests export (apps/minds/conftest.py), which an app they launch inherits.
+  const options = {
+    isDev: true,
+    monorepoRoot,
+    resourcesDir: path.join(monorepoRoot, 'resources'),
+    env: { [DOORWAY_BINARY_ENV_VAR]: '', [DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR]: '' },
+  };
+
+  assert.deepEqual(doorwayEnv(options), {
+    [DOORWAY_BINARY_ENV_VAR]: path.join(doorwayDir, 'bin', 'doorway.mjs'),
+    [DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR]: path.join(doorwayDir, 'dist-package'),
+  });
+});
+
 test('a packaged build names only what it staged, whatever was exported', (t) => {
   const dir = scratchDir(t);
   const resourcesDir = path.join(dir, 'resources');

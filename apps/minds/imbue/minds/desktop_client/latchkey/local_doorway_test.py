@@ -10,10 +10,13 @@ from imbue.minds.desktop_client.latchkey.local_doorway import DOORWAY_BINARY_ENV
 from imbue.minds.desktop_client.latchkey.local_doorway import DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR
 from imbue.minds.desktop_client.latchkey.local_doorway import LOCAL_DOORWAY_ENV_VAR
 from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
+from imbue.minds.desktop_client.latchkey.local_doorway import _checkout_root_holding
 from imbue.minds.desktop_client.latchkey.local_doorway import allocate_free_port_other_than
 from imbue.minds.desktop_client.latchkey.local_doorway import choose_local_doorway_addresses
 from imbue.minds.desktop_client.latchkey.local_doorway import decide_is_local_doorway_enabled
 from imbue.minds.desktop_client.latchkey.local_doorway import doorway_source_for_machines
+from imbue.minds.desktop_client.latchkey.local_doorway import find_checkout_root
+from imbue.minds.desktop_client.latchkey.local_doorway import is_doorway_missing_from_build
 from imbue.minds.desktop_client.latchkey.local_doorway import read_local_doorway_operations
 from imbue.minds.desktop_client.latchkey.local_doorway import resolve_doorway_binary
 from imbue.minds.desktop_client.latchkey.local_doorway import resolve_doorway_machine_package_directory
@@ -450,11 +453,123 @@ def test_what_the_install_says_is_followed_whatever_its_env_and_its_build(tmp_pa
     assert decide_is_local_doorway_enabled(True, False, None) is True
 
 
-def test_the_doorway_program_comes_from_the_environment() -> None:
-    assert resolve_doorway_binary({}) == "doorway"
-    # How the Electron shell says its build has no doorway: nothing on PATH stands in for it.
-    assert resolve_doorway_binary({DOORWAY_BINARY_ENV_VAR: ""}) is None
-    assert resolve_doorway_binary({DOORWAY_BINARY_ENV_VAR: "/opt/studio/doorway"}) == "/opt/studio/doorway"
+def _checkout_with_the_doorway(tmp_path: Path, is_program_built: bool, is_installer_built: bool) -> Path:
+    """A directory laid out as a checkout holds the doorway, with whichever of its two builds was made."""
+    checkout_root = tmp_path / "checkout"
+    doorway_project = checkout_root / "libs" / "doorway"
+    (doorway_project / "bin").mkdir(parents=True)
+    (doorway_project / "bin" / "doorway.mjs").write_text("#!/usr/bin/env node\n")
+    if is_program_built:
+        (doorway_project / "dist").mkdir()
+        (doorway_project / "dist" / "main.js").write_text("")
+    if is_installer_built:
+        write_doorway_package_directory(doorway_project / "dist-package", package_architectures=())
+    return checkout_root
+
+
+@pytest.mark.parametrize(
+    ("setting", "is_on_by_default", "is_program_present", "is_machine_installer_present", "expected"),
+    [
+        pytest.param(None, True, True, True, False, id="a-build-that-holds-both"),
+        pytest.param(None, True, False, True, True, id="no-program-and-the-choice-left-to-the-env"),
+        pytest.param(None, True, True, False, True, id="no-installer"),
+        pytest.param(None, True, False, False, True, id="neither"),
+        # Whoever turned the doorway off chose the gateway for this computer, which then lacks nothing it uses.
+        pytest.param(False, True, False, True, False, id="no-program-with-the-doorway-turned-off"),
+        pytest.param(False, True, True, False, True, id="no-installer-with-the-doorway-turned-off"),
+        # Turned on by hand with no program, the doorway fails where it is started, which says so itself.
+        pytest.param(True, True, False, True, False, id="no-program-with-the-doorway-turned-on"),
+        pytest.param(None, False, False, False, False, id="an-env-whose-default-is-the-gateway"),
+    ],
+)
+def test_a_build_lacks_the_doorway_only_where_the_envs_default_would_have_used_the_missing_part(
+    setting: bool | None,
+    is_on_by_default: bool,
+    is_program_present: bool,
+    is_machine_installer_present: bool,
+    expected: bool,
+) -> None:
+    assert (
+        is_doorway_missing_from_build(
+            setting,
+            is_on_by_default,
+            is_program_present=is_program_present,
+            is_machine_installer_present=is_machine_installer_present,
+        )
+        is expected
+    )
+
+
+def test_the_doorway_program_comes_from_the_environment(tmp_path: Path) -> None:
+    built_checkout = _checkout_with_the_doorway(tmp_path, is_program_built=True, is_installer_built=False)
+
+    assert resolve_doorway_binary({}, None) == "doorway"
+    # How the Electron shell says its build has no doorway: nothing on PATH, and nothing a checkout built, stands
+    # in for it.
+    assert resolve_doorway_binary({DOORWAY_BINARY_ENV_VAR: ""}, None) is None
+    assert resolve_doorway_binary({DOORWAY_BINARY_ENV_VAR: ""}, built_checkout) is None
+    assert resolve_doorway_binary({DOORWAY_BINARY_ENV_VAR: "/opt/studio/doorway"}, None) == "/opt/studio/doorway"
+    assert (
+        resolve_doorway_binary({DOORWAY_BINARY_ENV_VAR: "/opt/studio/doorway"}, built_checkout)
+        == "/opt/studio/doorway"
+    )
+
+
+_MODULE_PATH_IN_A_CHECKOUT = (
+    Path("apps") / "minds" / "imbue" / "minds" / "desktop_client" / "latchkey" / "local_doorway.py"
+)
+
+
+def test_the_checkout_these_tests_run_from_is_found() -> None:
+    checkout_root = find_checkout_root()
+
+    assert checkout_root is not None
+    assert (checkout_root / _MODULE_PATH_IN_A_CHECKOUT).is_file()
+    assert (checkout_root / "libs" / "doorway" / "package.json").is_file()
+
+
+def test_a_checkout_is_known_by_the_doorways_project_where_a_checkout_holds_it(tmp_path: Path) -> None:
+    checkout_root = _checkout_with_the_doorway(tmp_path, is_program_built=False, is_installer_built=False)
+    (checkout_root / "libs" / "doorway" / "package.json").write_text("{}")
+    installed_module = tmp_path / "site-packages" / "imbue" / "minds" / "desktop_client" / "latchkey"
+
+    assert _checkout_root_holding(checkout_root / _MODULE_PATH_IN_A_CHECKOUT) == checkout_root
+    # As a wheel installs the module: what is as far above it as a checkout's root would be holds no doorway.
+    assert _checkout_root_holding(installed_module / "local_doorway.py") is None
+    # Too few directories above the module for any of them to be a checkout's root.
+    assert _checkout_root_holding(Path("/imbue/minds/desktop_client/latchkey/local_doorway.py")) is None
+
+
+def test_a_backend_no_shell_started_runs_the_doorway_its_checkout_built(tmp_path: Path) -> None:
+    built_checkout = _checkout_with_the_doorway(tmp_path / "built", is_program_built=True, is_installer_built=False)
+    unbuilt_checkout = _checkout_with_the_doorway(
+        tmp_path / "unbuilt", is_program_built=False, is_installer_built=False
+    )
+
+    assert resolve_doorway_binary({}, built_checkout) == str(
+        built_checkout / "libs" / "doorway" / "bin" / "doorway.mjs"
+    )
+    # The committed launcher imports the build's output, so it is no program until that is there.
+    assert resolve_doorway_binary({}, unbuilt_checkout) == "doorway"
+
+
+def test_a_backend_no_shell_started_holds_the_installer_its_checkout_built(tmp_path: Path) -> None:
+    built_checkout = _checkout_with_the_doorway(tmp_path / "built", is_program_built=False, is_installer_built=True)
+    unbuilt_checkout = _checkout_with_the_doorway(
+        tmp_path / "unbuilt", is_program_built=True, is_installer_built=False
+    )
+    built_directory = built_checkout / "libs" / "doorway" / "dist-package"
+
+    assert resolve_doorway_machine_package_directory({}, built_checkout) == built_directory
+    with capture_log_warnings() as warnings:
+        assert resolve_doorway_machine_package_directory({}, unbuilt_checkout) is None
+    # A checkout that built none named no directory, so nothing is wrong with one.
+    assert warnings == []
+    # What the shell says of its build is followed whatever the checkout holds.
+    assert (
+        resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: ""}, built_checkout)
+        is None
+    )
 
 
 def test_the_machine_package_is_the_directory_the_environment_names_when_it_holds_one(
@@ -464,15 +579,20 @@ def test_the_machine_package_is_the_directory_the_environment_names_when_it_hold
     (tmp_path / "empty").mkdir()
     monkeypatch.chdir(tmp_path)
 
-    assert resolve_doorway_machine_package_directory({}) is None
-    assert resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: ""}) is None
-    assert resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(built)}) == built
+    assert resolve_doorway_machine_package_directory({}, None) is None
+    assert resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: ""}, None) is None
+    assert (
+        resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(built)}, None)
+        == built
+    )
     # The forward that is handed the directory runs somewhere else, so a relative one is made absolute.
-    assert resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: "built"}) == built
+    assert (
+        resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: "built"}, None) == built
+    )
     # A directory nothing was built into, and one that is not there, are no package.
     for missing in (tmp_path / "empty", tmp_path / "absent"):
         assert (
-            resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(missing)})
+            resolve_doorway_machine_package_directory({DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(missing)}, None)
             is None
         )
 
@@ -487,7 +607,7 @@ def test_a_directory_whose_manifest_the_forward_would_refuse_holds_no_machine_pa
 
     with capture_log_warnings() as warnings:
         resolved = resolve_doorway_machine_package_directory(
-            {DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(left_by_an_earlier_build)}
+            {DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(left_by_an_earlier_build)}, None
         )
 
     assert resolved is None

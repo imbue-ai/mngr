@@ -42,6 +42,8 @@ from imbue.minds.bootstrap import STUDIO_ROOTS_OVERRIDE_ENV_VAR
 from imbue.minds.deployment_tests.helpers import create_verified_user_via_admin_api
 from imbue.minds.deployment_tests.helpers import delete_user_via_admin_api
 from imbue.minds.desktop_client.e2e_workspace_runner import SignInOnFirstRunProviderPage
+from imbue.minds.desktop_client.latchkey.local_doorway import DOORWAY_BINARY_ENV_VAR
+from imbue.minds.desktop_client.latchkey.local_doorway import DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR
 from imbue.minds.testing import RELEASE_E2E_ENV
 from imbue.minds.testing import RELEASE_E2E_POOL_REF_ENV
 from imbue.minds.testing import RELEASE_E2E_POOL_REGION_ENV
@@ -129,6 +131,21 @@ def isolated_minds_data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     # Without it the suite runs entirely on space-free paths and cannot see the
     # shell-quoting and whitespace-splitting failures that layout provokes.
     monkeypatch.setenv(STUDIO_ROOTS_OVERRIDE_ENV_VAR, str(tmp_path / "minds data home"))
+
+
+@pytest.fixture(autouse=True)
+def _backends_started_in_process_hold_no_doorway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have a backend a test starts in its own process hold no doorway, whatever the checkout has built.
+
+    A backend that no Electron shell started runs the doorway its checkout
+    built, so a test that starts one would otherwise run the doorway on a
+    machine whose checkout built it and the gateway on any other. An empty
+    value is how the shell says its build has none. A test that launches the
+    app is not affected: the shell names both anew for the backend it starts,
+    from what the checkout holds.
+    """
+    monkeypatch.setenv(DOORWAY_BINARY_ENV_VAR, "")
+    monkeypatch.setenv(DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR, "")
 
 
 @pytest.fixture(autouse=True)

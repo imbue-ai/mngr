@@ -56,7 +56,6 @@ from imbue.minds.testing import WebWorkspace
 from imbue.minds.testing import clone_template_at_commit
 from imbue.minds.testing import exec_in_workspace_container
 from imbue.minds.testing import find_web_workspace_frame
-from imbue.minds.testing import give_app_the_doorway_machine_package
 from imbue.minds.testing import open_updates_tab_until
 from imbue.minds.testing import prepare_desktop_e2e_runtime
 from imbue.minds.testing import prepare_electron_workspace_inputs
@@ -66,6 +65,7 @@ from imbue.minds.testing import read_update_state_through_app
 from imbue.minds.testing import read_update_state_through_frame
 from imbue.minds.testing import release_account_pool_hosts_best_effort
 from imbue.minds.testing import remove_containers_named_with_prefix
+from imbue.minds.testing import require_the_checkouts_doorway_machine_package
 from imbue.minds.testing import run_mngr_for_profile
 from imbue.minds.testing import running_workspace_container_names
 from imbue.minds.testing import sign_in_desktop_headless
@@ -264,7 +264,7 @@ def _prepare_the_app_for_the_runs_pool(monkeypatch: pytest.MonkeyPatch, pool: Re
     from this variable. Set before the app is launched, whose launch leaves a value it finds.
     """
     monkeypatch.setenv(WORKSPACE_BRANCH_ENV_VAR, str(pool.ref))
-    give_app_the_doorway_machine_package(monkeypatch)
+    require_the_checkouts_doorway_machine_package()
 
 
 def _create_from_the_runs_pool(

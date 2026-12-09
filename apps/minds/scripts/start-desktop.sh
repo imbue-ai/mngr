@@ -7,23 +7,24 @@
 #     apps/minds/scripts/start-desktop.sh --reopen
 #
 # `--reopen` is for when the app is already running from this checkout: it
-# skips the dependency sync and the UI build and starts Electron as-is. The
-# new process hands its launch to the running instance through Electron's
-# single-instance lock (which brings a window forward, or reopens one when
-# none is open) and exits, so this is how a desktop without a tray icon gets
-# its window back. Both processes have to resolve the same state root, so run
-# it with the same env activated as the running app.
+# skips the dependency sync, the doorway's build and the UI build and starts
+# Electron as-is. The new process hands its launch to the running instance
+# through Electron's single-instance lock (which brings a window forward, or
+# reopens one when none is open) and exits, so this is how a desktop without
+# a tray icon gets its window back. Both processes have to resolve the same
+# state root, so run it with the same env activated as the running app.
 #
 # This is the one place that knows how to launch the dev app -- the Linux
 # installer's launcher and the internal `just minds-start` recipes all end
 # here. It selects the pinned Node (apps/minds/.nvmrc) via nvm, requires the
 # pinned pnpm (engines.pnpm in apps/minds/package.json), installs the Electron
 # dependencies from the lockfile, and execs `pnpm start`, whose prestart hook
-# provisions the bundled binaries and builds the UI. A missing Node or pnpm
-# is an error with the install hint, never an install: that is the job of
-# install-linux.sh on Linux and docs/dev-setup.md on macOS. The same goes for
-# a Linux system where Electron could not sandbox its processes
-# (electron-sandbox.sh): the launch stops with the command that fixes it.
+# provisions the bundled binaries, builds the doorway (ensure-doorway.js) and
+# builds the UI. A missing Node or pnpm is an error with the install hint,
+# never an install: that is the job of install-linux.sh on Linux and
+# docs/dev-setup.md on macOS. The same goes for a Linux system where Electron
+# could not sandbox its processes (electron-sandbox.sh): the launch stops with
+# the command that fixes it.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -7,7 +7,7 @@
   "author": "Imbue <dev@imbue.com>",
   "main": "electron/main.js",
   "scripts": {
-    "prestart": "node scripts/ensure-binaries.js && pnpm run build:ui",
+    "prestart": "node scripts/ensure-binaries.js && node scripts/ensure-doorway.js && pnpm run build:ui",
     "start": "pnpm run start:prebuilt",
     "start:prebuilt": "MINDS_DISABLE_CRASHPAD=1 electron .",
     "build": "node scripts/build.js",

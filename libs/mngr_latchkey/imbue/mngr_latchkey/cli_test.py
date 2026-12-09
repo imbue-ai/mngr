@@ -71,6 +71,7 @@ from imbue.mngr_latchkey.doorway_source import DoorwayChannel
 from imbue.mngr_latchkey.doorway_source import DoorwayRepository
 from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
+from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine_policy import project_policy_for_machine
 from imbue.mngr_latchkey.remote._mirror import generate_machine_encryption_key
 from imbue.mngr_latchkey.remote._mirror import machine_key_path
@@ -80,10 +81,13 @@ from imbue.mngr_latchkey.remote.credentials import MachineCredentials
 from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
 from imbue.mngr_latchkey.remote.doorway_package import load_doorway_machine_package
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DEFAULT_DEBIAN_ARCHITECTURE
+from imbue.mngr_latchkey.remote.mock_outer_host_test import DOORWAY_TEST_PACKAGE_VERSION
 from imbue.mngr_latchkey.remote.mock_outer_host_test import SLACK_GRANTED
 from imbue.mngr_latchkey.remote.mock_outer_host_test import as_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import desktop_latchkey
 from imbue.mngr_latchkey.remote.mock_outer_host_test import documents_sent
+from imbue.mngr_latchkey.remote.mock_outer_host_test import doorway_test_package_filename
 from imbue.mngr_latchkey.remote.mock_outer_host_test import fake_vps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import grant_host_permissions
 from imbue.mngr_latchkey.remote.mock_outer_host_test import scripted_outer
@@ -804,13 +808,11 @@ def test_forward_hands_what_its_options_say_of_the_doorway_to_the_handler_of_dis
     assert handler.signed_listener_port == 41878
 
 
-def test_set_machine_generation_installs_the_doorway_from_what_its_options_say(tmp_path: Path) -> None:
-    """The repository and the channel a moved machine is set up to follow are the ones the command line named."""
-    host_id = HostId.generate()
-    outer, machine = scripted_outer(
-        machine_generation=1, container_extra_hosts=(f"{OUTER_HOST_HOSTNAME_IN_CONTAINER}:host-gateway",)
-    )
-    opts = _SetMachineGenerationCliOptions(
+def _options_to_move_a_machine(
+    host_id: HostId, generation: int, doorway_repository: str, doorway_channel: str
+) -> _SetMachineGenerationCliOptions:
+    """What ``set-machine-generation`` was given, for a machine that is to follow the source named."""
+    return _SetMachineGenerationCliOptions(
         output_format="human",
         quiet=False,
         verbose=0,
@@ -820,14 +822,24 @@ def test_set_machine_generation_installs_the_doorway_from_what_its_options_say(t
         disable_plugin=(),
         host_id=str(host_id),
         agent_id=str(AgentId.generate()),
-        generation=DOORWAY_MACHINE_GENERATION,
-        doorway_repository="dev",
-        doorway_channel="beta",
+        generation=generation,
+        doorway_repository=doorway_repository,
+        doorway_channel=doorway_channel,
+    )
+
+
+def test_set_machine_generation_installs_the_doorway_from_what_its_options_say(tmp_path: Path) -> None:
+    """The repository and the channel a moved machine is set up to follow are the ones the command line named."""
+    host_id = HostId.generate()
+    outer, machine = scripted_outer(
+        machine_generation=1, container_extra_hosts=(f"{OUTER_HOST_HOSTNAME_IN_CONTAINER}:host-gateway",)
     )
 
     _move_machine(
         outer,
-        opts,
+        _options_to_move_a_machine(
+            host_id, DOORWAY_MACHINE_GENERATION, doorway_repository="dev", doorway_channel="beta"
+        ),
         host_id,
         desktop_latchkey(tmp_path, host_id=host_id),
         "desktop-gateway-password",
@@ -842,6 +854,80 @@ def test_set_machine_generation_installs_the_doorway_from_what_its_options_say(t
     installs = [command for command in machine.recorded_commands() if command.startswith("_dw_repository=")]
     assert len(installs) == 1
     assert installs[0].startswith("_dw_repository=dev\n_dw_channel=beta\n_dw_local_package=''\n")
+
+
+@pytest.mark.parametrize(
+    ("doorway_repository", "is_package_given"),
+    [pytest.param("release", False, id="release"), pytest.param("dev", True, id="dev")],
+)
+def test_set_machine_generation_gives_a_held_package_only_to_a_machine_that_follows_the_dev_repository(
+    tmp_path: Path, doorway_repository: str, is_package_given: bool
+) -> None:
+    """A package the directory holds is a development build, which a machine of a release tier is not to run."""
+    host_id = HostId.generate()
+    outer, machine = scripted_outer(
+        machine_generation=1, container_extra_hosts=(f"{OUTER_HOST_HOSTNAME_IN_CONTAINER}:host-gateway",)
+    )
+    held_package = load_doorway_machine_package(write_doorway_package_directory(tmp_path / "doorway-package"))
+
+    with capture_loguru() as log:
+        _move_machine(
+            outer,
+            _options_to_move_a_machine(
+                host_id, DOORWAY_MACHINE_GENERATION, doorway_repository=doorway_repository, doorway_channel="stable"
+            ),
+            host_id,
+            desktop_latchkey(tmp_path, host_id=host_id),
+            "desktop-gateway-password",
+            DesktopDeviceIdentity(device_id=MIGRATING_DEVICE_ID, hostname="laptop.local"),
+            held_package,
+        )
+
+    assert machine.machine_generation == DOORWAY_MACHINE_GENERATION
+    uploaded_path = f"/tmp/{doorway_test_package_filename(DEFAULT_DEBIAN_ARCHITECTURE)}"
+    assert [entry.path for entry in machine.written if entry.path.endswith(".deb")] == (
+        [uploaded_path] if is_package_given else []
+    )
+    installs = [command for command in machine.recorded_commands() if command.startswith("_dw_repository=")]
+    assert len(installs) == 1
+    named_package = f"'{uploaded_path}'" if is_package_given else "''"
+    assert installs[0].startswith(
+        f"_dw_repository={doorway_repository}\n_dw_channel=stable\n_dw_local_package={named_package}\n"
+    )
+    left_off_warning = (
+        f"Left the doorway packages the directory holds ({DEFAULT_DEBIAN_ARCHITECTURE} {DOORWAY_TEST_PACKAGE_VERSION}) "
+        "off the machine"
+    )
+    assert (left_off_warning in log.getvalue()) is not is_package_given
+
+
+def test_set_machine_generation_says_nothing_of_a_held_package_on_a_move_back_to_the_gateways_package(
+    tmp_path: Path,
+) -> None:
+    """A move back installs no doorway, so there is no machine the directory's packages were left off."""
+    host_id = HostId.generate()
+    outer, machine = scripted_outer(
+        machine_generation=DOORWAY_MACHINE_GENERATION,
+        container_extra_hosts=(f"{OUTER_HOST_HOSTNAME_IN_CONTAINER}:host-gateway",),
+    )
+    held_package = load_doorway_machine_package(write_doorway_package_directory(tmp_path / "doorway-package"))
+
+    with capture_loguru() as log:
+        _move_machine(
+            outer,
+            _options_to_move_a_machine(
+                host_id, MACHINE_GENERATION, doorway_repository="release", doorway_channel="stable"
+            ),
+            host_id,
+            desktop_latchkey(tmp_path, host_id=host_id),
+            "desktop-gateway-password",
+            DesktopDeviceIdentity(device_id=MIGRATING_DEVICE_ID, hostname="laptop.local"),
+            held_package,
+        )
+
+    assert machine.machine_generation == MACHINE_GENERATION
+    assert not any(command.startswith("_dw_repository=") for command in machine.recorded_commands())
+    assert "Left the doorway packages" not in log.getvalue()
 
 
 @pytest.mark.parametrize("generation", ["0", "3", "doorway"])

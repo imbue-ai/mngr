@@ -729,6 +729,8 @@ A doorway that is running keeps the code it loaded, and the next one started run
 `node scripts/build-package.mjs` runs the build and the package build one after the other, and records beside the package a digest of everything they read (`dist-package/inputs.sha256`, `package/inputs.mjs`).
 With `--if-stale` it builds nothing when that digest is still the checkout's, which is how the pool bake's recipes ask for the package.
 With `--no-packages` it builds the installer alone, with no package beside it and no build of the doorway, which is what those recipes ask for on a tier that follows the release repository, where the bake installs a released version and refuses a directory that holds a package (`just doorway-package --no-packages` runs it so by hand).
+With `--no-packages --with-program` it builds the doorway beside the installer alone, which is what a start of Imbue Studio from a checkout asks for against an env that follows the release repository: this computer runs the checkout's doorway, and its machines install a released one.
+A build that builds the doorway records what it read in the built doorway too (`dist/inputs.sha256`), and with `--if-stale` the doorway is built again only once that has moved, whatever was built of the installer since.
 `pnpm run package` on its own removes the digest recorded beside the package it writes over, so `--if-stale` builds after it.
 
 `tests/vectors/` holds the documents and answers that this project and the Python that sends them are both held to, and `tests/vectors/operations/` the cases the owner's operations and the desktop's own handlers of them are both held to.

@@ -1169,6 +1169,13 @@ class UiBootstrapSeed(FrozenModel):
             "?account= parameter, else the install's most recently used account): the window's account at first paint"
         )
     )
+    is_doorway_missing_from_build: bool = Field(
+        default=False,
+        description=(
+            "Whether the env runs the doorway by default and this build lacks part of it, which only a run "
+            "from a checkout whose doorway was not built does: the window says so"
+        ),
+    )
 
 
 class UiSwitchAccountRequest(FrozenModel):

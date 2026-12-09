@@ -531,7 +531,7 @@ apps/minds/scripts/start-desktop.sh --reopen   # the app is already running: giv
 
 The script selects the pinned Node, requires the pinned pnpm, installs the
 Electron dependencies, and launches the app in dev mode against production.
-`--reopen` skips the install and the UI build and just starts Electron, which
+`--reopen` skips the install, the doorway's build and the UI build and just starts Electron, which
 hands the launch to the already-running app through the single-instance lock
 and exits: the dev-mode equivalent of launching a packaged install's shortcut
 again, and the way back to a window on a desktop with no tray icon (the
@@ -606,6 +606,7 @@ apps/minds/
     build.js                # Build orchestrator: downloads binaries, builds wheels, stages resources/
     download-binaries.js    # BINARIES table: pinned, hash-verified downloads (uv, git, restic, desync, lima, curl, unison, unison-fsmonitor) + the generated uv-shims
     ensure-binaries.js      # Dev: provisions BINARIES into the shared cache, symlinks resources/ at it
+    ensure-doorway.js       # Dev: builds the doorway (libs/doorway) and its machine installer where they are not current
     git-manifest.json       # Pinned dugite-native git payload: tag, version, per-target hashes
   resources/                # (gitignored) Built artifacts for packaging
 ```

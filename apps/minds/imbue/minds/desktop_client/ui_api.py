@@ -160,6 +160,7 @@ def _build_bootstrap_json() -> str:
         mngr_forward_origin=f"https://localhost:{state.mngr_forward_port or 8421}",
         is_onboarding_complete=resolve_is_onboarding_complete(state.minds_config, state.backend_resolver),
         account_id=account_id,
+        is_doorway_missing_from_build=state.is_doorway_missing_from_build,
     )
     bootstrap = UiBootstrap(
         seed=seed,

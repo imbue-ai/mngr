@@ -79,7 +79,7 @@ It selects the pinned Node, checks for the pinned pnpm (erroring with the
 install command if either is missing), installs the Electron dependencies,
 and runs `pnpm start`, which provisions the bundled binaries (git, restic,
 lima, desync, the latchkey curl, unison and its file watcher) into a per-user
-cache, builds the UI, and
+cache, builds the doorway (see [Trying the doorway](#trying-the-doorway)), builds the UI, and
 launches Electron. The Linux launcher and the internal `just minds-start`
 recipes end in this same script. You create your first agent in the app's
 window, which opens already signed in.
@@ -129,7 +129,19 @@ packages.
 
 The doorway (`libs/doorway`) takes the place of the latchkey gateway, behind two switches.
 Both are on by default on every env (`is_doorway_offered` and `is_doorway_on_by_default` in its `client.toml`, which `minds-admin env deploy` writes as true and a file that leaves them out reads as true), for a checkout that has built the doorway.
-Both need the doorway built once, and again after a change to it:
+
+Starting the app from a checkout builds it: `pnpm start` runs `apps/minds/scripts/ensure-doorway.js` before the UI build, and `apps/minds/scripts/start-desktop.sh`, the Linux launcher and the `just minds-start` recipes all end in it ([`specs/doorway-from-source/spec.md`](../../../specs/doorway-from-source/spec.md)).
+Every start builds the doorway's program and its installer for a machine, and builds nothing again while what it built is what the checkout builds (about a second).
+`start-desktop.sh --reopen`, which `just minds-start` runs when its app is already up, starts no new app and builds nothing.
+Which else it builds follows the env the start is against, read from the `client.toml` the backend will read (`MINDS_CLIENT_CONFIG_PATH`, else production's):
+
+- Against an env that follows the dev repository (`doorway_repository = "DEV"`, which `minds-admin env deploy` writes for a dev or ci env), it also builds a development package of this checkout's doorway, for `amd64`, and for `arm64` as well on an `arm64` computer. The first build of a package downloads what the package carries (about 170 MB, kept in `libs/doorway/.package-cache`) and takes under half a minute; a later one about ten seconds.
+- Against any other env, production included, it builds no package, and the app's machines install a released doorway from the release repository.
+
+A build that fails does not stop the start: the app runs the latchkey gateway, says so at warning level in its log, and shows a notice in its window.
+A backend started with no Electron shell (`uv run minds run`) finds the doorway where the checkout's build wrote it, as the shell does.
+
+To build it by hand, and again after a change to it:
 
 ```bash
 just doorway-package
@@ -138,7 +150,7 @@ just doorway-package
 That writes three things to `libs/doorway/dist-package`: the doorway's installer for a machine (`install.sh`), a Debian package of this checkout's doorway for `amd64` (a development build, `imbue-doorway_<version>~dev.<time>.<hash>_amd64.deb`), and a manifest that names both.
 Beside them it records a digest of what the build read (`inputs.sha256`), by which a pool bake builds the package again only once the doorway has changed.
 
-- **This computer's gateway.** The app runs it as the doorway once the doorway is built, and runs the latchkey gateway, saying so in its log, until then.
+- **This computer's gateway.** The app runs it as the doorway once the doorway is built, and runs the latchkey gateway, saying so in its log and in a notice in its window, until then.
   `MINDS_LOCAL_DOORWAY=1` or `0` (or `use_local_doorway` in the state directory's `config.toml`) says which, whatever the env's default.
   With the doorway, the backend runs it itself and tells `mngr latchkey forward` its port.
   Its owner side is a socket file in the state directory (`doorway/owner-<backend pid>.sock`), which only your user can open.
@@ -153,7 +165,8 @@ Beside them it records a digest of what the build read (`inputs.sha256`), by whi
   To move one machine by hand, run `just doorway-set-machine-generation <host-id> <agent-id> <1|2>` in a shell with the env activated, which runs `mngr latchkey set-machine-generation` over that env's latchkey directory with the built package.
   A machine whose doorway has rewritten its policy in format 2 is not moved back to the gateway's package, and one that was moved back is moved to the doorway again by the forward's next pass.
 - **Which doorway a machine gets.** The app's forward runs the installer on a machine that is marked for the doorway, with each provisioning pass.
-  With the package `just doorway-package` built, it uploads that package and installs it every time, so a change to the doorway reaches a machine once you have built it again and the forward has made its next pass (restart the app to have one made now).
+  With a package built, on an env that follows the dev repository, it uploads that package and installs it every time, so a change to the doorway reaches a machine once you have built it again and the forward has made its next pass (restart the app to have one made now).
+  On an env that follows the release repository the forward leaves a package the checkout holds off every machine, and says so once in its log: a machine of staging or production runs a released doorway alone. `mngr latchkey set-machine-generation` follows the same rule for the repository it is given.
   That holds for an `amd64` machine; a pass fails on a machine of an architecture no package was built for, and says which.
   `just doorway-package amd64 arm64` builds for both: a build removes the packages of the one before it, so name every architecture your machines are of.
   With the installer and no package, which is what a packaged build holds, a machine that has no doorway yet installs one from Imbue's apt repository, and a machine that has one keeps its version: the workspace's own update is what updates it.

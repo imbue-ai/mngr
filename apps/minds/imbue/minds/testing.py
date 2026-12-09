@@ -852,8 +852,6 @@ def run_workspace_program_in_container(
 
 # Set on a release run alone, for the release tests of the snapshot stage that need nothing else of the run.
 RELEASE_E2E_ENV: Final[str] = "MINDS_RELEASE_E2E"
-# Names the directory that holds what installs the doorway on a machine, where the snapshot image built it.
-RELEASE_E2E_DOORWAY_PACKAGE_DIR_ENV: Final[str] = "MINDS_RELEASE_E2E_DOORWAY_PACKAGE_DIR"
 RELEASE_E2E_POOL_REPO_URL_ENV: Final[str] = "MINDS_RELEASE_E2E_POOL_REPO_URL"
 RELEASE_E2E_POOL_REF_ENV: Final[str] = "MINDS_RELEASE_E2E_POOL_REF"
 RELEASE_E2E_POOL_REGION_ENV: Final[str] = "MINDS_RELEASE_E2E_POOL_REGION"
@@ -1473,26 +1471,23 @@ def release_account_pool_hosts_best_effort(runtime: DesktopE2ERuntime, account: 
             logger.warning("Could not release pool host {} of {}: {}", workspace.host_db_id, account.email, e)
 
 
-def give_app_the_doorway_machine_package(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Have the app under test hold what installs the doorway on a machine, and fail where there is none to hold.
+def require_the_checkouts_doorway_machine_package() -> None:
+    """Fail where the app under test, launched from this checkout, would hold nothing that installs the doorway on a machine.
 
     An app that holds none leaves a machine that runs the doorway alone: it reads nothing from it and
     registers no agent on it, so a workspace leased from a pool whose machines run the doorway shows no
-    machine software, and its update cannot ask its machine anything. The snapshot image names the directory
-    of what it built; a checkout that ran ``just doorway-package`` holds it where the app looks by itself.
+    machine software, and its update cannot ask its machine anything. The app finds the installer where its
+    checkout's build writes it, which is where the snapshot image builds it and where a start of the app from
+    a checkout does.
     """
-    named_directory = os.environ.get(RELEASE_E2E_DOORWAY_PACKAGE_DIR_ENV)
-    directory = Path(named_directory) if named_directory else _REPO_ROOT / "libs" / "doorway" / "dist-package"
+    directory = _REPO_ROOT / "libs" / "doorway" / "dist-package"
     usable_directory = resolve_doorway_machine_package_directory(
-        {DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(directory)}
+        {DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR: str(directory)}, None
     )
     assert usable_directory is not None, (
         f"This app would hold no doorway package, so it would leave the pool's machines alone: {directory} "
-        f"holds none it can use. The snapshot image names the one it built in "
-        f"{RELEASE_E2E_DOORWAY_PACKAGE_DIR_ENV}; in a checkout, build one with `just doorway-package`."
+        "holds none it can use. Build one with `just doorway-package`, or start the app once from this checkout."
     )
-    if named_directory:
-        monkeypatch.setenv(DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR, named_directory)
 
 
 def wait_for_account_imbue_cloud_provider(runtime: DesktopE2ERuntime, user_id: str) -> None:

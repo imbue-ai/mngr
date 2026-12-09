@@ -13,6 +13,7 @@ machine it has just created
 
 from pathlib import Path
 from typing import Final
+from typing import assert_never
 
 from pydantic import ConfigDict
 from pydantic import Field
@@ -20,6 +21,8 @@ from pydantic import ValidationError
 
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
+from imbue.mngr_latchkey.doorway_source import DoorwayRepository
+from imbue.mngr_latchkey.doorway_source import DoorwaySource
 from imbue.mngr_latchkey.primitives import DebianArchitecture
 from imbue.mngr_latchkey.remote._machine import DOORWAY_MACHINE_GENERATION
 from imbue.mngr_latchkey.remote._machine import MACHINE_GENERATION_FILE
@@ -94,6 +97,25 @@ def describe_local_packages(package: DoorwayMachinePackage) -> str:
         f"{architecture} {local_package.version}"
         for architecture, local_package in sorted(package.local_package_by_architecture.items())
     )
+
+
+@pure
+def doorway_package_for_source(package: DoorwayMachinePackage, source: DoorwaySource) -> DoorwayMachinePackage:
+    """``package`` as the machines of an env that follows ``source`` are given it.
+
+    A machine of an env that follows the release repository runs a released
+    doorway and nothing else, so it is given the installer alone, whatever
+    packages this computer holds: a package here is a development build of a
+    checkout's doorway. An env that follows the dev repository takes the
+    package, which is how a change to the doorway reaches its machines.
+    """
+    match source.repository:
+        case DoorwayRepository.RELEASE:
+            return DoorwayMachinePackage(installer_script=package.installer_script, local_package_by_architecture={})
+        case DoorwayRepository.DEV:
+            return package
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def load_doorway_machine_package(directory: Path) -> DoorwayMachinePackage:
