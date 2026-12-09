@@ -37,6 +37,7 @@ from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import read_turn_end_in
 from imbue.mngr.utils.testing import wait_for_a_pass_after_the_first
 from imbue.mngr.utils.testing import write_spawn_logging_path
+from imbue.mngr_claude.claude_config import encode_claude_project_dir_name
 
 # Helpers
 
@@ -117,6 +118,23 @@ def _read_lines(path: Path) -> list[str]:
     return [line for line in path.read_text().splitlines() if line.strip()]
 
 
+def _count_projects_tree_searches(trace: str, session_id: str) -> int:
+    """How many times a ``bash -x`` trace of the streamer searched all of ``projects/`` for ``session_id``'s file
+    and missed: a glob that matches nothing stays the literal pattern, which the search then tests for."""
+    return sum(1 for line in trace.splitlines() if " -f " in line and f"/projects/*/{session_id}.jsonl" in line)
+
+
+def _count_poll_waits(trace_file: Path) -> int:
+    """How many waits between poll cycles a ``bash -x`` trace of the daemon has started."""
+    if not trace_file.exists():
+        return 0
+    return sum(
+        1
+        for line in trace_file.read_text().splitlines()
+        if line.lstrip("+").startswith(" mngr_common_transcript_poll_wait ")
+    )
+
+
 def _extract_uuids(lines: list[str]) -> list[str]:
     uuids = []
     for line in lines:
@@ -173,6 +191,7 @@ class ScriptRunner:
         self.history_file = self.agent_state_dir / "claude_session_id_history"
         self.output_file = self.agent_state_dir / "logs" / "claude_transcript" / "events.jsonl"
         self.offset_dir = self.agent_state_dir / "plugin" / "claude" / ".transcript_offsets"
+        self.session_search_backoff_dir = self.offset_dir / ".session_search_backoff"
         # The mkdir-based mutex the streamer takes around its emit and reconciliation.
         self.lock_dir = self.agent_state_dir / ".common_transcript_convert.lock"
 
@@ -206,25 +225,34 @@ class ScriptRunner:
     def get_output_uuids(self) -> list[str]:
         return _extract_uuids(self.get_output_lines())
 
-    def start_daemon(self, extra_env: Mapping[str, str] | None = None) -> subprocess.Popen[bytes]:
+    def get_work_dir_project_dir(self, work_dir: Path) -> Path:
+        """The projects/ subdir Claude files the sessions of a claude started in ``work_dir`` under."""
+        return self.claude_projects_dir / encode_claude_project_dir_name(work_dir.resolve())
+
+    def start_daemon(
+        self, extra_env: Mapping[str, str] | None = None, trace_file: Path | None = None
+    ) -> subprocess.Popen[bytes]:
         """Start the real poll loop (no --single-pass); it never exits on its own.
 
         Its own process group, so stop_daemon can reach the whole loop with one
         signal. The caller owns the handle and must stop it by that exact handle.
+        With ``trace_file``, the loop runs under ``bash -x`` and its trace goes there.
         """
-        return subprocess.Popen(
-            ["bash", str(self.script_path)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env={
-                **os.environ,
-                "MNGR_AGENT_STATE_DIR": str(self.agent_state_dir),
-                "HOME": str(self.fake_home),
-                "CLAUDE_CONFIG_DIR": str(self.fake_home / ".claude"),
-                **(extra_env or {}),
-            },
-            start_new_session=True,
-        )
+        bash_command = ["bash", "-x"] if trace_file is not None else ["bash"]
+        with open(trace_file if trace_file is not None else os.devnull, "w") as stderr:
+            return subprocess.Popen(
+                [*bash_command, str(self.script_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=stderr,
+                env={
+                    **os.environ,
+                    "MNGR_AGENT_STATE_DIR": str(self.agent_state_dir),
+                    "HOME": str(self.fake_home),
+                    "CLAUDE_CONFIG_DIR": str(self.fake_home / ".claude"),
+                    **(extra_env or {}),
+                },
+                start_new_session=True,
+            )
 
     def stop_daemon(self, daemon: subprocess.Popen[bytes]) -> None:
         """Stop a daemon started by ``start_daemon``, along with anything it is running.
@@ -253,9 +281,16 @@ class ScriptRunner:
         return _read_lines(self.host_dir / "events" / "mngr" / "activity" / "events.jsonl")
 
     def run_single_pass(
-        self, timeout: float = 10.0, path_prefix: Path | None = None
+        self,
+        timeout: float = 10.0,
+        path_prefix: Path | None = None,
+        work_dir: Path | None = None,
+        is_traced: bool = False,
     ) -> subprocess.CompletedProcess[str]:
-        """Run the script with --single-pass (initialize + one cycle + exit)."""
+        """Run the script with --single-pass (initialize + one cycle + exit).
+
+        ``is_traced`` runs it under ``bash -x``, so the trace lands in the result's stderr.
+        """
         env = {
             **os.environ,
             "MNGR_AGENT_STATE_DIR": str(self.agent_state_dir),
@@ -265,8 +300,11 @@ class ScriptRunner:
         }
         if path_prefix is not None:
             env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
+        if work_dir is not None:
+            env["MNGR_AGENT_WORK_DIR"] = str(work_dir)
+        bash_command = ["bash", "-x"] if is_traced else ["bash"]
         result = subprocess.run(
-            ["bash", str(self.script_path), "--single-pass"],
+            [*bash_command, str(self.script_path), "--single-pass"],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -388,6 +426,8 @@ def test_waiting_for_an_unwritten_session_file_spawns_no_find(
     runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
     with runner.history_file.open("a") as f:
         f.write("sess-unwritten hook\n")
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
 
     real_find = shutil.which("find")
     assert real_find is not None
@@ -400,18 +440,119 @@ def test_waiting_for_an_unwritten_session_file_spawns_no_find(
     )
     find_shim.chmod(0o755)
 
-    result = runner.run_single_pass(path_prefix=shim_dir)
+    result = runner.run_single_pass(path_prefix=shim_dir, work_dir=work_dir)
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert not find_calls_log.exists(), f"find was spawned: {find_calls_log.read_text()}"
     assert runner.get_output_lines() == []
 
     uuids = [uuid4().hex for _ in range(2)]
     _write_lines(
-        runner.claude_projects_dir / "encoded-work-dir" / "sess-unwritten.jsonl", [_make_jsonl_line(u) for u in uuids]
+        runner.get_work_dir_project_dir(work_dir) / "sess-unwritten.jsonl", [_make_jsonl_line(u) for u in uuids]
     )
-    result = runner.run_single_pass(path_prefix=shim_dir)
+    result = runner.run_single_pass(path_prefix=shim_dir, work_dir=work_dir)
     assert result.returncode == 0, f"stderr: {result.stderr}"
     assert runner.get_output_uuids() == uuids
+
+
+def test_a_session_filed_under_the_work_dirs_project_is_read_from_there(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """Claude files a session under the project named after its physical cwd, the agent's work dir.
+
+    The work dir is reached through a symlink and its name holds characters the encoding replaces,
+    and a copy of the session filed under another project sorts ahead of it, so a search of the
+    whole ``projects/`` tree would read that copy instead.
+    """
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    real_work_dir = tmp_path / "real.work_dir"
+    real_work_dir.mkdir()
+    work_dir_link = tmp_path / "work-link"
+    work_dir_link.symlink_to(real_work_dir)
+    filed_uuids = [uuid4().hex for _ in range(2)]
+    _write_lines(
+        runner.get_work_dir_project_dir(real_work_dir) / "sess-filed.jsonl",
+        [_make_jsonl_line(u) for u in filed_uuids],
+    )
+    _write_lines(runner.claude_projects_dir / "-0-another-project" / "sess-filed.jsonl", [_make_jsonl_line()])
+    _write_lines(runner.history_file, ["sess-filed startup"])
+
+    result = runner.run_single_pass(work_dir=work_dir_link)
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert runner.get_output_uuids() == filed_uuids
+
+
+def test_a_flush_skips_the_projects_search_that_just_missed_but_still_reads_the_work_dirs_project(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """A session whose file is gone (Claude deletes old ones) would otherwise cost every flush a search of
+    the whole ``projects/`` tree; the next search waits out the last miss, across processes."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _write_lines(runner.history_file, ["sess-later startup"])
+
+    first_pass = runner.run_single_pass(work_dir=work_dir, is_traced=True)
+    assert first_pass.returncode == 0, f"stderr: {first_pass.stderr}"
+    assert _count_projects_tree_searches(first_pass.stderr, "sess-later") == 1
+
+    second_pass = runner.run_single_pass(work_dir=work_dir, is_traced=True)
+    assert second_pass.returncode == 0, f"stderr: {second_pass.stderr}"
+    assert _count_projects_tree_searches(second_pass.stderr, "sess-later") == 0
+
+    uuids = [uuid4().hex for _ in range(2)]
+    _write_lines(runner.get_work_dir_project_dir(work_dir) / "sess-later.jsonl", [_make_jsonl_line(u) for u in uuids])
+    third_pass = runner.run_single_pass(work_dir=work_dir, is_traced=True)
+
+    assert third_pass.returncode == 0, f"stderr: {third_pass.stderr}"
+    assert _count_projects_tree_searches(third_pass.stderr, "sess-later") == 0
+    assert runner.get_output_uuids() == uuids
+
+
+def test_a_projects_search_deferred_past_the_longest_delay_runs_anyway(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """A miss recorded before the clock stepped back must not hold off the search for longer than a minute."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    _write_lines(runner.history_file, ["sess-skewed startup"])
+    runner.session_search_backoff_dir.mkdir(parents=True)
+    (runner.session_search_backoff_dir / "sess-skewed").write_text(f"{int(time.time()) + 3600} 60\n")
+
+    result = runner.run_single_pass(is_traced=True)
+
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert _count_projects_tree_searches(result.stderr, "sess-skewed") == 1
+
+
+def test_an_idle_daemon_searches_the_projects_tree_for_a_missing_session_less_and_less_often(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """A search of a large ``projects/`` tree is expensive, so a session whose file never turns up must not
+    be searched for on every one-second cycle; the search still runs now and then, and finds a late file."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    _write_lines(runner.history_file, ["sess-elsewhere startup"])
+    trace_file = tmp_path / "daemon_trace"
+
+    daemon = runner.start_daemon(trace_file=trace_file)
+    try:
+        assert poll_until(lambda: _count_poll_waits(trace_file) >= 8, timeout=20.0, poll_interval=0.1), (
+            "the daemon never waited through eight cycles"
+        )
+        searches = _count_projects_tree_searches(trace_file.read_text(), "sess-elsewhere")
+        assert 2 <= searches <= 3, f"searched the projects tree {searches} times in eight cycles"
+        _due_at, delay = (runner.session_search_backoff_dir / "sess-elsewhere").read_text().split()
+        assert int(delay) == 5 * 2 ** (searches - 1), f"deferred {delay}s after {searches} misses"
+
+        late_uuids = [uuid4().hex for _ in range(2)]
+        _write_lines(
+            runner.claude_projects_dir / "another-project" / "sess-elsewhere.jsonl",
+            [_make_jsonl_line(u) for u in late_uuids],
+        )
+        assert poll_until(lambda: runner.get_output_uuids() == late_uuids, timeout=30.0, poll_interval=0.2), (
+            f"the daemon never found the late session file: {runner.get_output_uuids()}"
+        )
+    finally:
+        runner.stop_daemon(daemon)
 
 
 def test_empty_session_file(tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str) -> None:
@@ -743,8 +884,12 @@ def test_an_idle_daemon_starts_no_process_until_a_session_is_written(
     with runner.history_file.open("a") as f:
         f.write("sess-unwritten hook\n")
     spawn_log = tmp_path / "spawned"
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
 
-    daemon = runner.start_daemon({"PATH": write_spawn_logging_path(tmp_path / "bin", spawn_log)})
+    daemon = runner.start_daemon(
+        {"PATH": write_spawn_logging_path(tmp_path / "bin", spawn_log), "MNGR_AGENT_WORK_DIR": str(work_dir)}
+    )
     try:
         # The startup backlog emit streams the batch; the loop then opens its wait (an `rm`)
         # and runs its first pass, which counts lines and finds nothing more to emit.
@@ -762,7 +907,7 @@ def test_an_idle_daemon_starts_no_process_until_a_session_is_written(
         spawned_while_idle = len(read_spawned_commands(spawn_log))
         late_batch = [uuid4().hex for _ in range(2)]
         _write_lines(
-            runner.claude_projects_dir / "encoded-work-dir" / "sess-unwritten.jsonl",
+            runner.get_work_dir_project_dir(work_dir) / "sess-unwritten.jsonl",
             [_make_jsonl_line(u) for u in late_batch],
         )
         assert poll_until(

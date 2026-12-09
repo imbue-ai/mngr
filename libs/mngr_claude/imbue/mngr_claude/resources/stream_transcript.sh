@@ -5,7 +5,8 @@
 # logs/claude_transcript/events.jsonl. Designed to handle:
 #   - Any session file being written to at any time (not just the "current" one)
 #   - Restarts (reconciles per-session offsets against the output file)
-#   - Late-appearing session files (re-checks each poll cycle, no timeouts)
+#   - Late-appearing session files (re-checked with no timeout; see
+#     _find_session_jsonl)
 #   - Sessions added out of order or with gaps
 #   - Two instances at once: the poll daemon and a `--single-pass` flush
 #
@@ -32,6 +33,8 @@
 # Optional environment variables:
 #   MNGR_HOST_DIR         - the host directory the heal emits its activity
 #                           event under; the heal is skipped when unset
+#   MNGR_AGENT_WORK_DIR   - claude's cwd, which names the project its sessions
+#                           are filed under; without it every lookup is a search
 
 set -euo pipefail
 
@@ -41,8 +44,15 @@ OFFSET_DIR="$MNGR_AGENT_STATE_DIR/plugin/claude/.transcript_offsets"
 POLL_INTERVAL=1
 # Marked at the start of each daemon pass; see mngr_common_transcript_changed_since.
 PASS_STAMP_FILE="$OFFSET_DIR/.daemon_pass_stamp"
+CLAUDE_PROJECTS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
+# One file per session whose file a search of the whole projects tree missed,
+# holding "<epoch the next search is due> <seconds the last miss deferred it>".
+# On disk so a --single-pass flush honours the daemon's misses and vice versa.
+SESSION_SEARCH_BACKOFF_DIR="$OFFSET_DIR/.session_search_backoff"
+SESSION_SEARCH_FIRST_DELAY_SECONDS=5
+SESSION_SEARCH_MAX_DELAY_SECONDS=60
 
-mkdir -p "$(dirname "$OUTPUT_FILE")" "$OFFSET_DIR"
+mkdir -p "$(dirname "$OUTPUT_FILE")" "$OFFSET_DIR" "$SESSION_SEARCH_BACKOFF_DIR"
 touch "$OUTPUT_FILE"
 
 # Configure and source the shared logging library
@@ -66,6 +76,7 @@ fi
 declare -A _FILE_BY_SID=()    # session_id -> resolved file path ("" if not yet found)
 declare -A _OFFSET_BY_SID=()  # session_id -> lines already emitted from this session
 _KNOWN_HISTORY_LINES=0        # lines of the history file already processed
+_WORK_DIR_PROJECT_DIR=""
 
 # Line counts captured once at the top of each poll cycle by
 # _refresh_line_counts. Counting every tracked file in a single wc invocation
@@ -85,21 +96,74 @@ declare -A _MNGR_TRANSCRIPT_ID_SET=()
 
 # Helpers
 
+# The projects/ subdir Claude files this agent's sessions under: its physical
+# cwd, the work dir, with every character but an ASCII letter, digit or '-'
+# replaced by '-' (as encode_claude_project_dir_name in claude_config.py does).
+# Empty when the work dir is unknown.
+_resolve_work_dir_project_dir() {
+    _WORK_DIR_PROJECT_DIR=""
+    [ -n "${MNGR_AGENT_WORK_DIR:-}" ] || return 0
+    local physical_work_dir
+    physical_work_dir=$(cd "$MNGR_AGENT_WORK_DIR" 2>/dev/null && pwd -P) || return 0
+    _WORK_DIR_PROJECT_DIR="$CLAUDE_PROJECTS_DIR/${physical_work_dir//[^ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-]/-}"
+}
+
+# Whether the projects-tree search for session $1 is due: it has not missed yet,
+# or its last miss's deferral has run out. A due time further out than the
+# longest deferral was set before the clock stepped back, so it is due too.
+_is_session_search_due() {
+    local backoff_file="$SESSION_SEARCH_BACKOFF_DIR/$1" due_at _delay now
+    [ -f "$backoff_file" ] || return 0
+    read -r due_at _delay < "$backoff_file" || return 0
+    case "$due_at" in
+        '' | *[!0-9]*) return 0 ;;
+    esac
+    printf -v now '%(%s)T' -1
+    [ "$now" -ge "$due_at" ] || [ "$((due_at - now))" -gt "$SESSION_SEARCH_MAX_DELAY_SECONDS" ]
+}
+
+# Defer the next projects-tree search for session $1, twice as long as the last
+# deferral, within SESSION_SEARCH_FIRST_DELAY_SECONDS..SESSION_SEARCH_MAX_DELAY_SECONDS.
+_defer_session_search() {
+    local backoff_file="$SESSION_SEARCH_BACKOFF_DIR/$1" _due_at delay="" now
+    if [ -f "$backoff_file" ]; then
+        read -r _due_at delay < "$backoff_file" || true
+    fi
+    case "$delay" in
+        '' | *[!0-9]*) delay=$SESSION_SEARCH_FIRST_DELAY_SECONDS ;;
+        *) delay=$((delay * 2)) ;;
+    esac
+    if [ "$delay" -lt "$SESSION_SEARCH_FIRST_DELAY_SECONDS" ]; then
+        delay=$SESSION_SEARCH_FIRST_DELAY_SECONDS
+    elif [ "$delay" -gt "$SESSION_SEARCH_MAX_DELAY_SECONDS" ]; then
+        delay=$SESSION_SEARCH_MAX_DELAY_SECONDS
+    fi
+    printf -v now '%(%s)T' -1
+    printf '%s %s\n' "$((now + delay))" "$delay" > "$backoff_file"
+}
+
 # Find the JSONL file for a session ID, setting _FOUND_SESSION_JSONL to its path
-# (or "" when it does not exist yet).
-# Claude stores session files at $CLAUDE_CONFIG_DIR/projects/<hash>/<session_id>.jsonl
-# Falls back to ~/.claude/projects/ when CLAUDE_CONFIG_DIR is not set.
-# A chat that has never been messaged has no file, so this runs every poll cycle
-# for as long as the chat stays idle; a glob keeps that from spawning a process.
+# (or "" when it is not found).
+# A session that has no file yet (a chat never messaged) or no longer has one
+# (Claude deletes old sessions) is looked for on every poll cycle, so the work
+# dir's project is checked first, with no process and no directory listing. The
+# search of every project, costly on a large projects/ tree, is the backstop for
+# a session filed elsewhere, and a miss defers the next one.
 _find_session_jsonl() {
-    local match
+    local sid="$1" match
     _FOUND_SESSION_JSONL=""
-    for match in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/"*/"${1}.jsonl"; do
+    if [ -n "$_WORK_DIR_PROJECT_DIR" ] && [ -f "$_WORK_DIR_PROJECT_DIR/$sid.jsonl" ]; then
+        _FOUND_SESSION_JSONL="$_WORK_DIR_PROJECT_DIR/$sid.jsonl"
+        return 0
+    fi
+    _is_session_search_due "$sid" || return 0
+    for match in "$CLAUDE_PROJECTS_DIR/"*/"$sid.jsonl"; do
         if [ -f "$match" ]; then
             _FOUND_SESSION_JSONL="$match"
             return 0
         fi
     done
+    _defer_session_search "$sid"
 }
 
 _line_count() {
@@ -173,6 +237,9 @@ _try_resolve_file() {
     _find_session_jsonl "$sid"
     if [ -n "$_FOUND_SESSION_JSONL" ]; then
         _FILE_BY_SID[$sid]="$_FOUND_SESSION_JSONL"
+        if [ -e "$SESSION_SEARCH_BACKOFF_DIR/$sid" ]; then
+            rm -f "$SESSION_SEARCH_BACKOFF_DIR/$sid"
+        fi
         log_debug "Resolved session $sid -> $_FOUND_SESSION_JSONL"
         return 0
     fi
@@ -547,6 +614,7 @@ main() {
     log_info "  Output: $OUTPUT_FILE"
     log_info "  Poll interval: ${POLL_INTERVAL}s"
 
+    _resolve_work_dir_project_dir
     _initialize
 
     # Emit any backlog in history-file order (for rough ordering on startup)
