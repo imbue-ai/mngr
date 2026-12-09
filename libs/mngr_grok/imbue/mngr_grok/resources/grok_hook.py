@@ -17,11 +17,13 @@ before grok writes its prompt's marker or removes the previous run's. Every invo
 the marker does not name ends, and the run it names starts. A marker listed in ``stale_runs`` names no run.
 
 ``active`` exists iff ``plugin/grok/turns/`` holds a file or ``plugin/grok/subagents/`` holds one not marked
-``background``; a task a ``Stop`` lists in flight is recorded at ``background_tasks/task-<id>`` instead. Every state
-change runs under ``fcntl.flock`` on ``plugin/grok/state.lock``; a recompute that flips ``active`` appends a
-``mngr/activity`` event to ``$MNGR_HOST_DIR/events/mngr/activity/events.jsonl``, and one that removes it writes
-``idle_since``. A root ``Stop{end_turn}``, ``StopFailure`` or ``StopCancelled`` writes how its turn ended to
-``turn_end`` only when its promptId is the session's turn in flight or, with none in flight, the one on
+``background``; a task a ``Stop`` lists in flight is recorded at ``background_tasks/task-<id>`` instead, as is a task
+a root session's call starts in the background, and a ``task_complete`` notification drops the record of a task whose
+terminal file, ``terminals/<id>.txt``, no longer reads ``running``. Every state change runs under ``fcntl.flock`` on
+``plugin/grok/state.lock``; a recompute that flips ``active``, and a ``task_complete`` that drops a record, each append
+a ``mngr/activity`` event to ``$MNGR_HOST_DIR/events/mngr/activity/events.jsonl``, and a recompute that removes
+``active`` writes ``idle_since``. A root ``Stop{end_turn}``, ``StopFailure`` or ``StopCancelled`` writes how its turn
+ended to ``turn_end`` only when its promptId is the session's turn in flight or, with none in flight, the one on
 ``submissions.log``'s last line; a turn starting removes it.
 
 ``permissions_waiting`` holds the session ids grok asked the user about, one per line (empty when a notification named
@@ -116,10 +118,18 @@ _ACTIVITY_EVENTS_PATH_PARTS: Final[tuple[str, ...]] = ("events", "mngr", "activi
 _STANDARD_STREAM_DESCRIPTORS: Final[tuple[int, ...]] = (1, 2)
 
 _PERMISSION_NOTIFICATION_TYPES: Final[frozenset[str]] = frozenset({"permission_prompt", "elicitation_dialog"})
+_TASK_COMPLETE_NOTIFICATION_TYPE: Final[str] = "task_complete"
 _END_TURN_REASON: Final[str] = "end_turn"
 # The hook's name for the tool that starts a subagent.
 SPAWN_SUBAGENT_TOOL_NAME: Final[str] = "spawn_subagent"
 _SUBAGENT_TASK_TYPE: Final[str] = "subagent"
+# The `type` of grok's result for a call that started a background task, e.g. a `Shell` call with `block_until_ms: 0`.
+BACKGROUND_TASK_STARTED_RESULT_TYPE: Final[str] = "BackgroundTaskStarted"
+# A background shell's terminal file, under the plugin directory; grok names the `*` directory after the work dir.
+TERMINAL_FILE_GLOB_FORMAT: Final[str] = "home/agent-host/projects/*/terminals/{task_id}.txt"
+# The line on each side of a terminal file's opening front matter, and its `status` until the command ends.
+_TERMINAL_FRONT_MATTER_DELIMITER: Final[str] = "---"
+_TERMINAL_RUNNING_STATUS: Final[str] = "running"
 
 # One record file per in-flight background task, under the agent's own state dir, in the format mngr reads.
 BACKGROUND_TASK_DIRNAME: Final[str] = "background_tasks"
@@ -128,6 +138,8 @@ _RECORD_NAME_DISALLOWED_PATTERN: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0
 # grok's task types as the BackgroundTaskKind names they stand for.
 BACKGROUND_TASK_KIND_BY_TASK_TYPE: Final[Mapping[str, str]] = {
     "shell": "SHELL",
+    # A background shell's type in the result of the call that started it.
+    "bash": "SHELL",
     _SUBAGENT_TASK_TYPE: "SUBAGENT",
     "monitor": "MONITOR",
 }
@@ -601,6 +613,61 @@ def _write_background_task_records(state_dir: Path, background_tasks: Sequence[A
     return f" background_tasks={len(tasks)}"
 
 
+def _record_started_background_task(state_dir: Path, payload: Mapping[str, Any], now: datetime) -> str:
+    """Record the task a root session's call started in the background, from grok's result for the call."""
+    result = payload.get("toolResult")
+    if _is_subagent_payload(payload) or not isinstance(result, dict):
+        return ""
+    if result.get("type") != BACKGROUND_TASK_STARTED_RESULT_TYPE:
+        return ""
+    task = {"id": result.get("task_id"), "type": result.get("task_type"), "status": result.get("status")}
+    if not _in_flight_tasks([task]):
+        return ""
+    record_name = _record_name_of(task["id"])
+    _write_text_atomically(_record_dir(state_dir) / record_name, _record_line_of(task, int(now.timestamp())) + "\n")
+    return f" background_task:{record_name}"
+
+
+def _read_terminal_status(path: Path) -> Optional[str]:
+    """The ``status`` in the front matter of grok's terminal file, e.g. ``running``; None when it has none."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            if handle.readline().strip() != _TERMINAL_FRONT_MATTER_DELIMITER:
+                return None
+            for line in handle:
+                if line.strip() == _TERMINAL_FRONT_MATTER_DELIMITER:
+                    return None
+                key, separator, value = line.partition(":")
+                if separator and key == "status":
+                    return value.strip()
+    except FileNotFoundError:
+        return None
+    return None
+
+
+def _is_ended_in_terminal_file(state_dir: Path, task_id: str) -> bool:
+    """Whether grok keeps a terminal file for the task and each one reports a status other than running."""
+    terminal_paths = _plugin_dir(state_dir).glob(TERMINAL_FILE_GLOB_FORMAT.format(task_id=task_id))
+    statuses = [_read_terminal_status(path) for path in terminal_paths]
+    return bool(statuses) and all(status not in (None, _TERMINAL_RUNNING_STATUS) for status in statuses)
+
+
+def _drop_ended_background_task_records(state_dir: Path, host_dir: str, now: datetime) -> str:
+    """Drop each record of this writer whose task grok's terminal file reports ended, with an activity event if any."""
+    record_dir = _record_dir(state_dir)
+    dropped_count = 0
+    for record_name in _visible_entry_names(record_dir):
+        if not record_name.startswith(BACKGROUND_TASK_NAME_PREFIX):
+            continue
+        task_id = record_name[len(BACKGROUND_TASK_NAME_PREFIX) :]
+        if _is_ended_in_terminal_file(state_dir, task_id) and _remove_file(record_dir / record_name):
+            dropped_count += 1
+    outcome = f"background_tasks-ended={dropped_count}"
+    if dropped_count == 0:
+        return outcome
+    return outcome + _append_activity_event(host_dir, now)
+
+
 def _reconcile_subagents_with_snapshot(state_dir: Path, parent_id: str, running_subagent_ids: frozenset[str]) -> str:
     """Drop the parent's subagents absent from its Stop snapshot and mark the listed ones as background work."""
     pruned_count = 0
@@ -759,6 +826,8 @@ def _handle_notification(state_dir: Path, host_dir: str, payload: Mapping[str, A
     if notification_type in _PERMISSION_NOTIFICATION_TYPES:
         _record_permission_waiting(state_dir, _payload_session_id(payload))
         return "permissions:waiting"
+    elif notification_type == _TASK_COMPLETE_NOTIFICATION_TYPE:
+        return _drop_ended_background_task_records(state_dir, host_dir, now)
     else:
         return f"ignored:notification={notification_type or '-'}"
 
@@ -807,7 +876,8 @@ def _handle_pre_tool_use(state_dir: Path, host_dir: str, payload: Mapping[str, A
 def _handle_post_tool_use(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:
     result_fields = {"result": payload.get("toolResult"), "is_truncated": payload.get("toolResultTruncated") is True}
     _record_tool_result(state_dir, payload, result_fields, now)
-    return _handle_permission_resolved(state_dir, host_dir, payload, now)
+    record_outcome = _record_started_background_task(state_dir, payload, now)
+    return _handle_permission_resolved(state_dir, host_dir, payload, now) + record_outcome
 
 
 def _handle_post_tool_use_failure(state_dir: Path, host_dir: str, payload: Mapping[str, Any], now: datetime) -> str:

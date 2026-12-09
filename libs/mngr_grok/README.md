@@ -93,7 +93,7 @@ Each agent has its own `GROK_HOME`, `$MNGR_AGENT_STATE_DIR/plugin/grok/home`. Yo
 ### States
 
 - **RUNNING**: a top-level session has a run in progress, or a subagent runs that no end-of-turn `Stop` has listed as background work. A run is a prompt's turn (through any continuation by a blocking `Stop` hook), grok's follow-up turn after a background task ends, a `/compact`, or a `!` shell command that mngr saw (see Timing).
-- **RUNNING_BACKGROUND**: no run is in progress, and the last end-of-turn `Stop` listed background work in flight.
+- **RUNNING_BACKGROUND**: no run is in progress, and background work is in flight: work the last end-of-turn `Stop` listed, or a command a top-level call started in the background since, such as one a Ctrl+C left running.
 - **WAITING**: neither.
 
 Timing:
@@ -102,13 +102,13 @@ Timing:
 - Grok writes a prompt's marker at about the time it starts the prompt's `UserPromptSubmit` hooks, in no fixed order. Where mngr's hook runs before the marker is there, as can happen on a loaded host, the agent reads RUNNING from mngr's next reading of the marker, within about a second.
 - Grok runs no hook for a `!` shell command, so mngr sees its run only at the once-a-second reading of the marker. A command that ends within a second usually goes unseen: the state and `turn_end` stay as they were.
 - mngr flushes the transcript before it reports a turn's end, except where one of grok's hooks ends the turn first, as after a Ctrl+C.
-- A background subagent's end, unless a Ctrl+C stopped it, leads into grok's follow-up turn. Grok marks that turn's run within a few milliseconds of the subagent's `SessionEnd`, before or after it; where mngr's hook for that `SessionEnd` runs before the marker is there, the agent reads WAITING until mngr's next reading of the marker, within about a second. A background shell's end leaves the agent RUNNING_BACKGROUND until that turn starts.
+- A background subagent's end, unless a Ctrl+C stopped it, leads into grok's follow-up turn. Grok marks that turn's run within a few milliseconds of the subagent's `SessionEnd`, before or after it; where mngr's hook for that `SessionEnd` runs before the marker is there, the agent reads WAITING until mngr's next reading of the marker, within about a second. A background shell's end leads into grok's follow-up turn too. Grok marks that turn's run within about half a second of its `task_complete` notification, before or after it; where mngr's hook for that notification runs before the marker is there, the agent reads WAITING until mngr's next reading of the marker, within about a second. After a Ctrl+C, grok starts none for a command the cancelled turn started unless a later turn's `Stop` listed it, and the agent reads WAITING once the command ends.
 - A permission card that a background subagent shows leaves the agent RUNNING_BACKGROUND.
 - A background task last seen within the past day (or within `HOOK_BACKGROUND_TASK_KEEPALIVE_SECONDS`, where the agent's environment sets it) keeps the agent active, and so its host from idling out.
 
 `mngr list` also shows:
 
-- `background_tasks`: each task with its `kind` (`SHELL`, or `SUBAGENT`, which is also how grok lists a workflow run), grok's own task type as `native_type`, and the time of the `Stop` that listed it as `last_seen_at`. A task stays listed until a later end-of-turn `Stop` leaves it out, its subagent ends, or a top-level session starts or ends. It never expires by age.
+- `background_tasks`: each task with its `kind` (`SHELL`, or `SUBAGENT`, which is also how grok lists a workflow run), grok's own task type as `native_type` (`shell` from a `Stop`, `bash` from the call that started the command), and the time of the `Stop` that listed it, or of the call that started it, as `last_seen_at`. A task stays listed until a later end-of-turn `Stop` leaves it out, a `task_complete` notification finds its [terminal file](#what-mngr-reads-from-grok) no longer `running`, its subagent ends, or a top-level session starts or ends. It never expires by age.
 - `turn_end`, how the last top-level turn ended:
   - `COMPLETED` (native type `end_turn`), from the turn's end-of-turn `Stop` hook;
   - `FAILED`, with the `StopFailure` hook's `error`;
@@ -140,7 +140,7 @@ Every other key is pressed as given. Ctrl+O, for one, makes grok copy its latest
 
 A cancelling Ctrl+C:
 
-- It stops every running subagent, including a background one an earlier turn started. Background commands keep running.
+- It stops every running subagent, including a background one an earlier turn started. Background commands keep running, and the agent reads RUNNING_BACKGROUND until they end.
 - It also cancels a turn waiting on a background task's output. The task keeps running, and a message queued there runs at once.
 - Presses are at least 1.5 seconds apart.
 - mngr waits up to 5 seconds for the turn to end, and leaves a turn still running for grok to end.
@@ -303,11 +303,12 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - `agent-host/sessions/<session id>/grok-started-run`, the run marker: the id of the session's run in progress, kept from about the start of a prompt's `UserPromptSubmit` hooks until after its last `Stop` hook. mngr's hooks read it each time one runs, and the transcript streamer once a second.
 - `agent-host/sessions/<session id>/meta.json`: a session that has it can be resumed. mngr writes its `workspacePaths` in a [copied session](#sessions).
 - `agent-host/sessions/<top-level session id>/usage.json`: the token counts, model and `turnId` of each turn.
+- `agent-host/projects/<work dir name>/terminals/<task id>.txt`, a background command's terminal file: the `status` in the front matter between its first two `---` lines, `running` until the command ends, then `succeeded` or `failed`. mngr reads it at a `task_complete` notification.
 - `agent-host/projects/<work dir name>/agent-transcripts/<session id>/<session id>.jsonl`, and `<session id>/subagents/<child id>.jsonl` for each subagent: one line per message, with its `role` and the `text` and `tool_use` parts of `message.content`. A message that calls a tool has its line from before the call's `PreToolUse` hooks, holding the `tool_use` parts, and its `text` parts from the tool's end at the earliest; a `tool_use` part keeps its `id`. A `Task` call's line is taken out as its subagent starts and written again as a foreground subagent ends. A prompt is in its user line's `<user_query>` block; a subagent's file ends with a `turn_ended` line.
 - `config.toml`, at a re-render: the `[models]` choice grok saved after `/model` or `/effort`, and `[privacy] privacy_banner_acked`.
 - Outside the agent: `trusted_folders.toml` in your own grok home and, under `share_auth`, the `[consent.answers]` of the `config.toml` beside your credential.
 
-**Hooks.** mngr registers `hooks/mngr.json` for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `StopCancelled`, `Notification`, `PreCompact`, `PostCompact`, `SubagentStart` and `SessionEnd`. It reads these payload fields: `hookEventName`, `sessionId`, `promptId`, `prompt`, `source`, `reason`, `backgroundTasks` (`id`, `type`, `status`), `error`, `errorDetails`, `notificationType`, `subagentId`, `subagentType`, `toolUseId`, `toolName`, `toolInput`, `toolResult`, `toolResultTruncated` and `durationMs`. Grok writes the line of a message that calls a tool into its transcript before it runs that call's `PreToolUse` hooks, and with none registered it writes no line until the tool ends. mngr's `PreToolUse` hook records only the start of a `spawn_subagent` call, the hooks' name for `Task`, with its `toolUseId` and `toolInput`.
+**Hooks.** mngr registers `hooks/mngr.json` for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `StopCancelled`, `Notification`, `PreCompact`, `PostCompact`, `SubagentStart` and `SessionEnd`. It reads these payload fields: `hookEventName`, `sessionId`, `promptId`, `prompt`, `source`, `reason`, `backgroundTasks` (`id`, `type`, `status`), `error`, `errorDetails`, `notificationType`, `subagentId`, `subagentType`, `toolUseId`, `toolName`, `toolInput`, `toolResult` (for a call that started a background command, its `type` `BackgroundTaskStarted`, `task_id`, `task_type` and `status`), `toolResultTruncated` and `durationMs`. Grok writes the line of a message that calls a tool into its transcript before it runs that call's `PreToolUse` hooks, and with none registered it writes no line until the tool ends. mngr's `PreToolUse` hook records only the start of a `spawn_subagent` call, the hooks' name for `Task`, with its `toolUseId` and `toolInput`.
 
 **Status line.** `model.id` and `effort.level` of the payload grok gives the `[ui.status_line]` command.
 

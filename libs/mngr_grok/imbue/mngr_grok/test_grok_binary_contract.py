@@ -20,6 +20,8 @@ from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 from typing import Any
 from typing import Final
@@ -33,6 +35,7 @@ from imbue.imbue_common.primitives import NonNegativeInt
 from imbue.imbue_common.primitives import PositiveFloat
 from imbue.imbue_common.primitives import PositiveInt
 from imbue.mngr.agents.agent_release_testing import RECALL_PROMPT
+from imbue.mngr.api.activity_events import get_activity_events_path
 from imbue.mngr.api.create import create
 from imbue.mngr.api.find import start_agents_locked
 from imbue.mngr.api.providers import get_local_host
@@ -96,11 +99,13 @@ from imbue.mngr_grok.resources import common_transcript_convert
 from imbue.mngr_grok.resources.grok_hook import ACTIVE_MARKER_FILENAME
 from imbue.mngr_grok.resources.grok_hook import AUTO_WAKE_TAIL_MARKER
 from imbue.mngr_grok.resources.grok_hook import BACKGROUND_TASK_NAME_PREFIX
+from imbue.mngr_grok.resources.grok_hook import BACKGROUND_TASK_STARTED_RESULT_TYPE
 from imbue.mngr_grok.resources.grok_hook import HOOK_EVENT_HANDLERS
 from imbue.mngr_grok.resources.grok_hook import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_grok.resources.grok_hook import RUN_MARKER_PATH_FORMAT
 from imbue.mngr_grok.resources.grok_hook import STALE_RUNS_FILENAME
 from imbue.mngr_grok.resources.grok_hook import SUBMISSIONS_LOG_FILENAME
+from imbue.mngr_grok.resources.grok_hook import TERMINAL_FILE_GLOB_FORMAT
 from imbue.mngr_grok.resources.grok_hook import TRANSCRIPT_EVENTS_FILENAME
 from imbue.mngr_grok.resources.grok_hook import normalized_prompt_tail
 from imbue.mngr_grok.resources.grok_hook import snake_case_event_name
@@ -153,6 +158,7 @@ _GROK_AGENT_TYPE: Final[AgentTypeName] = AgentTypeName("grok")
 _READY_TIMEOUT_SECONDS: Final[float] = 90.0
 _TURN_TIMEOUT_SECONDS: Final[float] = 60.0
 _SETTLED_CANCEL_TIMEOUT_SECONDS: Final[float] = 10.0
+_COMMAND_END_TO_ACTIVITY_EVENT_TIMEOUT_SECONDS: Final[float] = 5.0
 # Under GrokAgent's cancel settle deadline: mngr clears a restored prompt about 2 seconds after its Ctrl+C.
 _CANCEL_SETTLED_BOUND_SECONDS: Final[float] = 3.5
 _PROCESS_TIMEOUT_SECONDS: Final[float] = 30.0
@@ -818,6 +824,16 @@ def test_hooks_run_from_the_relative_path_and_carry_the_fields_the_handler_reads
     background_shell = background_tasks_by_stop[3][0]
     assert (background_shell["type"], background_shell["status"]) == ("shell", "running")
     assert isinstance(background_shell["id"], str) and background_shell["id"].isdecimal()
+    # The call that started the command names the task as the Stop does, so both write the same record.
+    background_starts = [
+        payload["toolResult"]
+        for payload in _read_probe_payloads(probe_log_path, "post_tool_use")
+        if isinstance(payload.get("toolResult"), dict)
+        and payload["toolResult"].get("type") == BACKGROUND_TASK_STARTED_RESULT_TYPE
+    ]
+    assert [(start["task_id"], start["task_type"], start["status"]) for start in background_starts] == [
+        (background_shell["id"], "bash", "running")
+    ]
 
     subagent_starts = _read_probe_payloads(probe_log_path, "subagent_start")
     assert [payload["sessionId"] for payload in subagent_starts] == [root_session_id]
@@ -3623,6 +3639,93 @@ def test_ctrl_c_pressed_through_mngr_cancels_a_turn_waiting_on_task_output_and_t
         assert _hook_events_of_turn(hook_log, session_id, last_prompt_id) == ["user_prompt_submit", "stop"], (
             failure_context
         )
+
+
+def _read_terminal_statuses(agent: GrokAgent, task_id: str) -> list[str]:
+    """The `status` in the front matter of each terminal file grok keeps for the task, e.g. `running`."""
+    plugin_dir = _state_dir(agent) / GROK_PLUGIN_STATE_RELATIVE_PATH
+    statuses = []
+    for terminal_path in sorted(plugin_dir.glob(TERMINAL_FILE_GLOB_FORMAT.format(task_id=task_id))):
+        lines = terminal_path.read_text().split("\n")
+        assert lines[0] == "---", f"{terminal_path} opens with no front matter: {lines[:3]}"
+        front_matter = lines[1 : lines.index("---", 1)]
+        statuses.extend(
+            value.strip() for key, _, value in (line.partition(":") for line in front_matter) if key == "status"
+        )
+    return statuses
+
+
+def _read_background_shell_end_time(agent: GrokAgent) -> datetime:
+    """When the stub's background command wrote its done file, its last act."""
+    return datetime.fromtimestamp((agent.work_dir / BACKGROUND_SHELL_DONE_FILENAME).stat().st_mtime, timezone.utc)
+
+
+def _has_activity_event_since(agent: GrokAgent, since: datetime) -> bool:
+    """Whether the host's `mngr/activity` stream, which `mngr observe` follows, has an event stamped since `since`."""
+    records = read_complete_jsonl_records(get_activity_events_path(agent.host.host_dir))
+    return any(datetime.fromisoformat(record["timestamp"]) >= since for record in records)
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_a_command_a_ctrl_c_leaves_running_holds_the_agent_running_background_until_grok_reports_it_ended(
+    pinned_grok_binary: Path,
+    build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]],
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    awaiting_message = f"{AWAITED_TASK_TRIGGER} wait for the background task {get_short_random_string()}"
+
+    with running_grok_stub_model_server(GrokStubServerConfig(background_shell_seconds=PositiveInt(15))) as stub:
+        grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
+        with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+            agent.send_message(awaiting_message)
+            awaiting_prompt_id = _find_submitted_prompt_id(agent, awaiting_message)
+            wait_for(
+                lambda: _is_waiting_on_task_output(agent, stub),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="the turn never waited on the background command's output",
+            )
+            agent.press_key_chord("C-c")
+            _wait_for_idle_after_turn(agent, awaiting_prompt_id)
+            probe_after_the_cancel = agent.probe_lifecycle()
+            is_command_running_after_the_cancel = not _is_background_shell_done(agent)
+            task_ids = [
+                task.name.removeprefix(BACKGROUND_TASK_NAME_PREFIX) for task in probe_after_the_cancel.background_tasks
+            ]
+            statuses_while_it_runs = [_read_terminal_statuses(agent, task_id) for task_id in task_ids]
+            wait_for(
+                lambda: _is_background_shell_done(agent),
+                timeout=_TURN_TIMEOUT_SECONDS,
+                error_message="the background command never finished after the Ctrl+C",
+            )
+            command_ended_at = _read_background_shell_end_time(agent)
+            wait_for(
+                lambda: _has_activity_event_since(agent, command_ended_at),
+                timeout=_COMMAND_END_TO_ACTIVITY_EVENT_TIMEOUT_SECONDS,
+                error_message="no mngr/activity event followed the background command's end",
+            )
+            probe_after_the_command = agent.probe_lifecycle()
+            statuses_after_it_ended = [_read_terminal_statuses(agent, task_id) for task_id in task_ids]
+            hook_log = _read_hook_log(agent)
+
+    failure_context = f"pinned grok {read_pinned_grok_version()}. Hook log:\n{hook_log}"
+    assert is_command_running_after_the_cancel
+    assert (
+        probe_after_the_cancel.state,
+        [(task.kind, task.native_type) for task in probe_after_the_cancel.background_tasks],
+    ) == (AgentLifecycleState.RUNNING_BACKGROUND, [(BackgroundTaskKind.SHELL, "bash")]), failure_context
+    assert task_ids[0].isdecimal(), failure_context
+    assert (statuses_while_it_runs, statuses_after_it_ended) == ([["running"]], [["succeeded"]]), failure_context
+    assert " event=notification " in hook_log and " background_tasks-ended=1" in hook_log, failure_context
+    assert (
+        probe_after_the_command.state,
+        probe_after_the_command.background_tasks,
+        None
+        if probe_after_the_command.turn_end is None
+        else (probe_after_the_command.turn_end.kind, probe_after_the_command.turn_end.native_type),
+    ) == (AgentLifecycleState.WAITING, (), (TurnEndKind.INTERRUPTED, "user_interrupt")), failure_context
 
 
 def _is_reply_after_the_background_command_streaming(agent: GrokAgent, stub: GrokStubModelServer) -> bool:

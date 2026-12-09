@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
@@ -49,6 +50,7 @@ _EVENT_DETAIL_KEY_BY_EVENT: Final[Mapping[str, str]] = {
     "post_tool_use": "toolName",
 }
 _TIMESTAMP_PATTERN: Final[re.Pattern[str]] = re.compile(r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z\Z")
+_TERMINAL_STATUS_PATTERN: Final[re.Pattern[str]] = re.compile(r"^status: *(?P<status>\S+)", re.MULTILINE)
 # How far the test's clock and the hook's may read apart
 _CLOCK_SLACK: Final[timedelta] = timedelta(seconds=30)
 _HOLD_LOCK_SCRIPT: Final[str] = (
@@ -78,8 +80,9 @@ def _load_fixture(name: str) -> _HookFixture:
     records = read_complete_jsonl_records(HOOK_FIXTURES_DIR / f"{name}.jsonl")
     header = records[0]
     assert (header["kind"], header["binary"]) == ("labels", "grok 2.0.13")
-    assert {record["kind"] for record in records[1:]} <= {"hook", "run_marker"}
-    return _HookFixture(label_by_id={**header["sessions"], **header["prompts"]}, steps=tuple(records[1:]))
+    assert {record["kind"] for record in records[1:]} <= {"hook", "run_marker", "terminal_file"}
+    label_by_id = {**header["sessions"], **header["prompts"], **header.get("tasks", {})}
+    return _HookFixture(label_by_id=label_by_id, steps=tuple(records[1:]))
 
 
 def _make_target(temp_host_dir: Path) -> _HookTarget:
@@ -163,6 +166,10 @@ def _run_step(target: _HookTarget, step: Mapping[str, Any]) -> None:
         else:
             marker_path.parent.mkdir(parents=True, exist_ok=True)
             marker_path.write_text(step["promptId"])
+    elif step["kind"] == "terminal_file":
+        terminal_path = _plugin_dir(target) / "home" / step["path"]
+        terminal_path.parent.mkdir(parents=True, exist_ok=True)
+        terminal_path.write_text(step["text"])
     else:
         _run_handler(target, [], json.dumps(step["payload"]), {})
 
@@ -177,6 +184,10 @@ def _describe_step(step: Mapping[str, Any], fixture: _HookFixture) -> str:
     if step["kind"] == "run_marker":
         marker_word = "-" if step["promptId"] is None else _label(step["promptId"], fixture)
         return f"{_label(step['sessionId'], fixture)} run-marker {marker_word}"
+    if step["kind"] == "terminal_file":
+        status_match = _TERMINAL_STATUS_PATTERN.search(step["text"])
+        status = "-" if status_match is None else status_match.group("status")
+        return f"{_label(step['taskId'], fixture)} terminal-file {status}"
     payload = step["payload"]
     event = payload["hookEventName"]
     words = [_label(payload["sessionId"], fixture), event]
@@ -232,9 +243,24 @@ def _replay(target: _HookTarget, fixture: _HookFixture, steps: Sequence[Mapping[
     return observed
 
 
-def _count_active_flips(states: Sequence[str]) -> int:
-    activity = ["idle"] + [state.split(" ")[0] for state in states]
-    return sum(1 for previous, current in zip(activity, activity[1:], strict=False) if previous != current)
+def _record_names_in(state: str) -> set[str]:
+    """The record names a `_describe_marker_state` line lists, e.g. `{"task-T1"}`."""
+    record_words = [word for word in state.split(" ") if word.startswith("records=")]
+    return set(record_words[0].removeprefix("records=").split(",")) if record_words else set()
+
+
+def _count_expected_activity_events(observed: Sequence[tuple[str, str]]) -> int:
+    """One per flip of `active`, and one per `task_complete` notification that dropped a record."""
+    states = ["idle"] + [state for _, state in observed]
+    activity = [state.split(" ")[0] for state in states]
+    flip_count = sum(1 for previous, current in zip(activity, activity[1:], strict=False) if previous != current)
+    drop_count = sum(
+        1
+        for (description, state), previous_state in zip(observed, states, strict=False)
+        if description.endswith(" notification task_complete")
+        and _record_names_in(state) < _record_names_in(previous_state)
+    )
+    return flip_count + drop_count
 
 
 def _activity_events(target: _HookTarget) -> list[dict[str, Any]]:
@@ -439,7 +465,7 @@ _BGSHELL_EXPECTED: Final = (
     ("R --sync-run", "active turns=R:p1"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R post_tool_use run_terminal_command", "active turns=R:p1"),
+    ("R post_tool_use run_terminal_command", "active turns=R:p1 records=task-469933"),
     ("R stop end_turn p1", "active turns=R:p1 records=task-469933"),
     ("R run-marker -", "active turns=R:p1 records=task-469933"),
     ("R --sync-run", "idle records=task-469933"),
@@ -451,6 +477,31 @@ _BGSHELL_EXPECTED: Final = (
     ("R --sync-run", "idle"),
     ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+)
+
+_AWAIT_CANCEL_EXPECTED: Final = (
+    ("R session_start new", "idle"),
+    ("R run-marker p1", "idle"),
+    ("R --sync-run", "active turns=R:p1"),
+    ("R user_prompt_submit p1", "active turns=R:p1"),
+    ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
+    ("T1 terminal-file running", "active turns=R:p1"),
+    ("R post_tool_use run_terminal_command", "active turns=R:p1 records=task-T1"),
+    ("R pre_tool_use get_command_or_subagent_output", "active turns=R:p1 records=task-T1"),
+    ("R run-marker -", "active turns=R:p1 records=task-T1"),
+    ("R --sync-run", "idle records=task-T1"),
+    ("R stop_cancelled p1", "idle records=task-T1"),
+    ("T1 terminal-file running", "idle records=task-T1"),
+    ("T1 terminal-file succeeded", "idle records=task-T1"),
+    ("R notification task_complete", "idle"),
+    ("R run-marker p2", "idle"),
+    ("R --sync-run", "active turns=R:p2"),
+    ("R user_prompt_submit p2", "active turns=R:p2"),
+    ("R stop end_turn p2", "active turns=R:p2"),
+    ("R run-marker -", "active turns=R:p2"),
+    ("R --sync-run", "idle"),
+    ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _INTERRUPT_EXPECTED: Final = (
@@ -526,7 +577,7 @@ _STOP_BLOCK_EXPECTED: Final = (
     ("R --sync-run", "active turns=R:p2"),
     ("R user_prompt_submit p2", "active turns=R:p2"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p2"),
-    ("R post_tool_use run_terminal_command", "active turns=R:p2"),
+    ("R post_tool_use run_terminal_command", "active turns=R:p2 records=task-585165"),
     ("R stop end_turn p2", "active turns=R:p2 records=task-585165"),
     ("R stop end_turn p2 again", "active turns=R:p2 records=task-585165"),
     ("R run-marker -", "active turns=R:p2 records=task-585165"),
@@ -618,7 +669,7 @@ _FAILED_WAKE_EXPECTED: Final = (
     ("R --sync-run", "active turns=R:p1"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R post_tool_use run_terminal_command", "active turns=R:p1"),
+    ("R post_tool_use run_terminal_command", "active turns=R:p1 records=task-533558"),
     ("R stop end_turn p1", "active turns=R:p1 records=task-533558"),
     ("R run-marker -", "active turns=R:p1 records=task-533558"),
     ("R --sync-run", "idle records=task-533558"),
@@ -716,6 +767,7 @@ _STOP_GATE_CANCEL_EXPECTED: Final = (
         pytest.param("bgsubagent", _BGSUBAGENT_EXPECTED, id="background_subagent_idle_parent"),
         pytest.param("bgsubagent_busy_root", _BGSUBAGENT_BUSY_ROOT_EXPECTED, id="background_subagent_busy_parent"),
         pytest.param("bgshell", _BGSHELL_EXPECTED, id="background_shell"),
+        pytest.param("await_cancel", _AWAIT_CANCEL_EXPECTED, id="ctrl_c_during_a_wait_on_a_background_shell"),
         pytest.param("interrupt", _INTERRUPT_EXPECTED, id="interrupt"),
         pytest.param("send_now", _SEND_NOW_EXPECTED, id="send_now"),
         pytest.param("queued", _QUEUED_EXPECTED, id="queued_message"),
@@ -739,8 +791,8 @@ def test_replayed_capture_leaves_the_expected_markers_after_every_step(
     observed = _replay(target, fixture, steps)
 
     assert observed == list(expected)
-    assert len(_activity_events(target)) == _count_active_flips([state for _, state in observed])
-    assert len(_hook_log_lines(target)) == len([step for step in steps if step["kind"] != "run_marker"])
+    assert len(_activity_events(target)) == _count_expected_activity_events(observed)
+    assert len(_hook_log_lines(target)) == len([step for step in steps if step["kind"] in ("hook", "sync_run")])
 
 
 # Replays without the streamer: each hook brings its session's turn in line with the run marker.
@@ -803,7 +855,7 @@ _HOOKS_ONLY_BGSHELL_EXPECTED: Final = (
     ("R run-marker p1", "idle"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R post_tool_use run_terminal_command", "active turns=R:p1"),
+    ("R post_tool_use run_terminal_command", "active turns=R:p1 records=task-469933"),
     ("R stop end_turn p1", "active turns=R:p1 records=task-469933"),
     ("R run-marker -", "active turns=R:p1 records=task-469933"),
     ("R run-marker wake-T1", "active turns=R:p1 records=task-469933"),
@@ -812,6 +864,27 @@ _HOOKS_ONLY_BGSHELL_EXPECTED: Final = (
     ("R run-marker -", "active turns=R:wake-T1"),
     ("R stop shutdown", "idle"),
     ("R session_end shutdown", "idle"),
+)
+
+_HOOKS_ONLY_AWAIT_CANCEL_EXPECTED: Final = (
+    ("R session_start new", "idle"),
+    ("R run-marker p1", "idle"),
+    ("R user_prompt_submit p1", "active turns=R:p1"),
+    ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
+    ("T1 terminal-file running", "active turns=R:p1"),
+    ("R post_tool_use run_terminal_command", "active turns=R:p1 records=task-T1"),
+    ("R pre_tool_use get_command_or_subagent_output", "active turns=R:p1 records=task-T1"),
+    ("R run-marker -", "active turns=R:p1 records=task-T1"),
+    ("R stop_cancelled p1", "idle records=task-T1"),
+    ("T1 terminal-file running", "idle records=task-T1"),
+    ("T1 terminal-file succeeded", "idle records=task-T1"),
+    ("R notification task_complete", "idle"),
+    ("R run-marker p2", "idle"),
+    ("R user_prompt_submit p2", "active turns=R:p2"),
+    ("R stop end_turn p2", "active turns=R:p2"),
+    ("R run-marker -", "active turns=R:p2"),
+    ("R session_end shutdown", "idle"),
+    ("R stop shutdown", "idle"),
 )
 
 _HOOKS_ONLY_INTERRUPT_EXPECTED: Final = (
@@ -880,7 +953,7 @@ _HOOKS_ONLY_FAILED_WAKE_EXPECTED: Final = (
     ("R run-marker p1", "idle"),
     ("R user_prompt_submit p1", "active turns=R:p1"),
     ("R pre_tool_use run_terminal_command", "active turns=R:p1"),
-    ("R post_tool_use run_terminal_command", "active turns=R:p1"),
+    ("R post_tool_use run_terminal_command", "active turns=R:p1 records=task-533558"),
     ("R stop end_turn p1", "active turns=R:p1 records=task-533558"),
     ("R run-marker -", "active turns=R:p1 records=task-533558"),
     ("R run-marker wake-T1", "active turns=R:p1 records=task-533558"),
@@ -920,6 +993,9 @@ _HOOKS_ONLY_COMPACT_EXPECTED: Final = (
             "bgsubagent_busy_root", _HOOKS_ONLY_BGSUBAGENT_BUSY_ROOT_EXPECTED, id="background_subagent_busy_parent"
         ),
         pytest.param("bgshell", _HOOKS_ONLY_BGSHELL_EXPECTED, id="background_shell"),
+        pytest.param(
+            "await_cancel", _HOOKS_ONLY_AWAIT_CANCEL_EXPECTED, id="ctrl_c_during_a_wait_on_a_background_shell"
+        ),
         pytest.param("interrupt", _HOOKS_ONLY_INTERRUPT_EXPECTED, id="interrupt"),
         pytest.param("send_now", _HOOKS_ONLY_SEND_NOW_EXPECTED, id="send_now"),
         pytest.param("queued", _HOOKS_ONLY_QUEUED_EXPECTED, id="queued_message"),
@@ -937,7 +1013,7 @@ def test_replayed_capture_without_the_streamer_brings_each_turn_in_line_at_the_n
     observed = _replay(target, fixture, fixture.steps)
 
     assert observed == list(expected)
-    assert len(_activity_events(target)) == _count_active_flips([state for _, state in observed])
+    assert len(_activity_events(target)) == _count_expected_activity_events(observed)
 
 
 # The run marker.
@@ -1275,14 +1351,23 @@ def test_root_session_end_drops_its_running_subagents(temp_host_dir: Path) -> No
 
 
 @pytest.mark.parametrize(
-    "fixture_name, kind, native_type",
+    "fixture_name, last_step, kind, native_type",
     [
-        pytest.param("bgshell", BackgroundTaskKind.SHELL, "shell", id="background_shell"),
-        pytest.param("bgsubagent", BackgroundTaskKind.SUBAGENT, "subagent", id="background_subagent"),
+        pytest.param("bgshell", "R stop end_turn p1", BackgroundTaskKind.SHELL, "shell", id="background_shell"),
+        pytest.param(
+            "bgsubagent", "R stop end_turn p1", BackgroundTaskKind.SUBAGENT, "subagent", id="background_subagent"
+        ),
+        pytest.param(
+            "await_cancel",
+            "R stop_cancelled p1",
+            BackgroundTaskKind.SHELL,
+            "bash",
+            id="background_shell_of_a_cancelled_turn",
+        ),
     ],
 )
 def test_a_recorded_grok_task_parses_the_way_mngr_reads_it(
-    fixture_name: str, kind: BackgroundTaskKind, native_type: str, temp_host_dir: Path
+    fixture_name: str, last_step: str, kind: BackgroundTaskKind, native_type: str, temp_host_dir: Path
 ) -> None:
     """The record written here and the reader in imbue.mngr are two halves of one format.
 
@@ -1293,7 +1378,7 @@ def test_a_recorded_grok_task_parses_the_way_mngr_reads_it(
     fixture = _load_fixture(fixture_name)
     target = _make_target(temp_host_dir)
 
-    _replay(target, fixture, _steps_through(fixture, "R stop end_turn p1"))
+    _replay(target, fixture, _steps_through(fixture, last_step))
 
     record_dir = target.state_dir / BACKGROUND_TASK_DIR_NAME
     record_names = _visible_names(record_dir)
@@ -1344,6 +1429,97 @@ def test_grok_background_task_kinds_are_ones_mngr_publishes() -> None:
 
     assert spelled <= {kind.value for kind in BackgroundTaskKind}
     assert grok_hook.OTHER_BACKGROUND_TASK_KIND == BackgroundTaskKind.OTHER.value
+
+
+def _terminal_file_step(fixture: _HookFixture, task_label: str, status: str) -> dict[str, Any]:
+    """The task's terminal file as grok last wrote it in the capture, with `status` in its front matter."""
+    task_id = _id_of(fixture, task_label)
+    last_write = [step for step in fixture.steps if step["kind"] == "terminal_file" and step["taskId"] == task_id][-1]
+    return {**last_write, "text": _TERMINAL_STATUS_PATTERN.sub(f"status: {status}", last_write["text"], count=1)}
+
+
+def _without_terminal_files(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(step) for step in steps if step["kind"] != "terminal_file"]
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "aborted"])
+def test_a_task_complete_drops_the_record_of_a_command_its_terminal_file_reports_ended_and_appends_an_activity_event(
+    status: str, temp_host_dir: Path
+) -> None:
+    fixture = _load_fixture("await_cancel")
+    target = _make_target(temp_host_dir)
+    steps = [*_steps_through(fixture, "R stop_cancelled p1"), _terminal_file_step(fixture, "T1", status)]
+    states_before = [state for _, state in _replay(target, fixture, steps)]
+    activity_event_count_before = len(_activity_events(target))
+
+    observed = _replay(target, fixture, [_hook_step(_payload_of(fixture, "R notification task_complete"))])
+
+    assert (states_before[-2:], [state for _, state in observed]) == (
+        ["idle records=task-T1", "idle records=task-T1"],
+        ["idle"],
+    )
+    assert _hook_log_outcomes(target)[-1] == "background_tasks-ended=1"
+    assert len(_activity_events(target)) == activity_event_count_before + 1
+
+
+def _with_the_terminal_file_still_running(fixture: _HookFixture, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [*steps, _terminal_file_step(fixture, "T1", "running")]
+
+
+def _with_no_terminal_file(fixture: _HookFixture, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return _without_terminal_files(steps)
+
+
+def _with_a_terminal_file_without_front_matter(
+    fixture: _HookFixture, steps: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    return [*steps, {**_terminal_file_step(fixture, "T1", "succeeded"), "text": "status: succeeded\n"}]
+
+
+def _with_a_second_terminal_file_still_running(
+    fixture: _HookFixture, steps: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    running = _terminal_file_step(fixture, "T1", "running")
+    in_another_project = {**running, "path": running["path"].replace("/projects/", "/projects/other-", 1)}
+    return [*steps, _terminal_file_step(fixture, "T1", "succeeded"), in_another_project]
+
+
+@pytest.mark.parametrize(
+    "add_terminal_files",
+    [
+        pytest.param(_with_the_terminal_file_still_running, id="still_running"),
+        pytest.param(_with_no_terminal_file, id="no_terminal_file"),
+        pytest.param(_with_a_terminal_file_without_front_matter, id="no_front_matter"),
+        pytest.param(_with_a_second_terminal_file_still_running, id="a_second_terminal_file_still_running"),
+    ],
+)
+def test_a_task_complete_keeps_the_record_of_a_command_no_terminal_file_reports_ended_and_appends_no_activity_event(
+    add_terminal_files: Callable[[_HookFixture, list[dict[str, Any]]], list[dict[str, Any]]], temp_host_dir: Path
+) -> None:
+    fixture = _load_fixture("await_cancel")
+    target = _make_target(temp_host_dir)
+    _replay(target, fixture, add_terminal_files(fixture, _steps_through(fixture, "R stop_cancelled p1")))
+    activity_event_count_before = len(_activity_events(target))
+
+    observed = _replay(target, fixture, [_hook_step(_payload_of(fixture, "R notification task_complete"))])
+
+    assert [state for _, state in observed] == ["idle records=task-T1"]
+    assert _hook_log_outcomes(target)[-1] == "background_tasks-ended=0"
+    assert len(_activity_events(target)) == activity_event_count_before
+
+
+def test_a_background_command_a_subagent_s_call_starts_is_not_recorded(temp_host_dir: Path) -> None:
+    fixture = _load_fixture("await_cancel")
+    target = _make_target(temp_host_dir)
+    child_id = f"child-{uuid4().hex}"
+    steps = [
+        *_turn_start_steps(fixture, "p1"),
+        _hook_step(_as_subagent_payload(_payload_of(fixture, "R post_tool_use run_terminal_command"), child_id)),
+    ]
+
+    observed = [state for _, state in _replay(target, fixture, steps)]
+
+    assert observed[-1] == "active turns=R:p1"
 
 
 def test_repeated_subagent_start_and_stop_listing_keep_one_background_subagent(temp_host_dir: Path) -> None:
